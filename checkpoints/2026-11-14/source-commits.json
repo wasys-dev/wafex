@@ -1,0 +1,42 @@
+{
+  "builder": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/linux-wasm-builder",
+    "head": "8d4f8b8fe88cb33a0fb8e48cb05a377d3e62ad0a",
+    "branch": "codex/mmap-initialized-backing"
+  },
+  "distro": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/linux-wasm-builder/sources/distro",
+    "head": "43f709be31c1304b62d0c1948d52eb55c9f7f9f7",
+    "branch": "codex/mmap-initialized-backing"
+  },
+  "linux": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/linux-wasm-builder/sources/linux",
+    "head": "16e342a1a13537a393e8e2a8c162fa759bf88e4f",
+    "branch": "codex/mmap-staging-copy"
+  },
+  "llvm": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/linux-wasm-builder/sources/llvm-project",
+    "head": "cf190112703fcea097ea55b5a7dcf83e4e9f2179",
+    "branch": "codex/wasm-ld-no-undefined"
+  },
+  "musl": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/linux-wasm-builder/sources/musl",
+    "head": "d485dfd92bc6c6f94b7d1a8a10103f67e25209e8",
+    "branch": "codex/wasm-brk-bounds"
+  },
+  "fex": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/FEX-wasm",
+    "head": "7761056c190dcaa25a3d73b17300f5c828f9e4a5",
+    "branch": "codex/convergence-20261114"
+  },
+  "prototype": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/fex-wasm-jit",
+    "head": "227df23299c9b62a63c556cb3144458698e8439c",
+    "branch": "codex/convergence-20261114"
+  },
+  "jemalloc": {
+    "path": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/FEX-wasm/External/jemalloc_glibc",
+    "head": "fadf54cd5f4d14f20b2fda5c8b51de331fc8b63e",
+    "branch": "codex/convergence-20261114"
+  }
+}
