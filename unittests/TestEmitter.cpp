@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: MIT
+/*
+$info$
+tags: backend|wasm64
+desc: Byte-level unit tests for the CodeEmitter. LEB128 goldens, module
+structure goldens and the emitter-level CPS invariant checks (block exits are
+ReturnCall/ReturnCallIndirect/Return only). The wasm2wat golden loop in
+test/ runs against real engine bytes; this file pins the byte layer.
+$end_info$
+*/
+
+#include <CodeEmitter/Wasm/Emitter.h>
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+
+namespace {
+
+uint64_t ReadULEB(uint8_t const* Data, size_t& Position, size_t End) {
+  uint64_t Value = 0;
+  unsigned Shift = 0;
+  for (unsigned I = 0; I < 10; ++I) {
+    assert(Position < End);
+    uint8_t Byte = Data[Position++];
+    uint8_t Payload = Byte & 0x7F;
+    assert(Shift < 64 && (Shift != 63 || Payload <= 1));
+    Value |= static_cast<uint64_t>(Payload) << Shift;
+    if ((Byte & 0x80) == 0) {
+      return Value;
+    }
+    Shift += 7;
+  }
+  assert(false && "unterminated u64 LEB128");
+  return 0;
+}
+
+void ExpectName(uint8_t const* Data, size_t& Position, size_t End, const char* Expected) {
+  uint64_t Length = ReadULEB(Data, Position, End);
+  size_t ExpectedLength = strlen(Expected);
+  assert(Length == ExpectedLength);
+  assert(Position + Length <= End);
+  assert(memcmp(Data + Position, Expected, ExpectedLength) == 0);
+  Position += Length;
+}
+
+void TestLEB128() {
+  CodeEmitter::CodeBuffer B;
+  B.EmitULEB128(0);
+  B.EmitULEB128(1);
+  B.EmitULEB128(127);
+  B.EmitULEB128(128);
+  B.EmitULEB128(624485);
+  uint8_t const Expected[] = {0x00, 0x01, 0x7F, 0x80, 0x01, 0xE5, 0x8E, 0x26};
+  assert(B.Size() == sizeof(Expected));
+  assert(memcmp(B.Ptr(), Expected, sizeof(Expected)) == 0);
+
+  CodeEmitter::CodeBuffer S;
+  S.EmitSLEB128(0);
+  S.EmitSLEB128(-1);
+  S.EmitSLEB128(64);
+  S.EmitSLEB128(-64);
+  S.EmitSLEB128(-123456);
+  uint8_t const ExpectedS[] = {0x00, 0x7F, 0xC0, 0x00, 0x40, 0xC0, 0xBB, 0x78};
+  assert(S.Size() == sizeof(ExpectedS));
+  assert(memcmp(S.Ptr(), ExpectedS, sizeof(ExpectedS)) == 0);
+}
+
+void TestModuleGolden() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder;
+  FunctionType Type{{ValType::I64}, {ValType::I64}};
+  uint32_t TypeIndex = Builder.GetOrAddType(Type);
+  uint32_t FuncA = Builder.AddFunction(TypeIndex);
+  uint32_t FuncB = Builder.AddFunction(TypeIndex);
+  assert(TypeIndex == 0);
+  assert(FuncA == 0 && FuncB == 1); // no imports: indices start at 0
+
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.I64Const(2);
+    FE.Return();
+    Builder.SetCodeBody(FuncA, FE.Finish());
+  }
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.ReturnCall(FuncA);
+    Builder.SetCodeBody(FuncB, FE.Finish());
+  }
+  Builder.ExportFunction(FuncB, "run");
+
+  fextl::vector<uint8_t> M = Builder.Finalize();
+
+  // Hand-assembled golden for the module above:
+  // header + type(1 sig) + func(2 idx) + export("run"=1) + code(2 bodies)
+  uint8_t const Expected[] = {
+      0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,       // magic + version
+      0x01, 0x06, 0x01, 0x60, 0x01, 0x7E, 0x01, 0x7E,       // type: 1x (i64)->(i64)
+      0x03, 0x03, 0x02, 0x00, 0x00,                         // func: 2 funcs, both type 0
+      0x07, 0x07, 0x01, 0x03, 'r', 'u', 'n', 0x00, 0x01,    // export "run" -> func 1
+      0x0A, 0x0E, 0x02,                                     // code: 2 bodies
+      0x05, 0x00, 0x42, 0x02, 0x0F, 0x0B,                   // A: locals=0, i64.const 2, return, end
+      0x06, 0x00, 0x20, 0x00, 0x12, 0x00, 0x0B,             // B: locals=0, local.get 0, return_call 0, end
+  };
+  assert(M.size() == sizeof(Expected));
+  assert(memcmp(M.data(), Expected, sizeof(Expected)) == 0);
+}
+
+void TestTypeDedup() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder;
+  uint32_t T0 = Builder.GetOrAddType(BlockABIType());
+  uint32_t T1 = Builder.GetOrAddType(BlockABIType());
+  uint32_t T2 = Builder.GetOrAddType(FunctionType{{ValType::I32}, {ValType::I32}});
+  assert(T0 == T1);
+  assert(T2 == 1);
+}
+
+void TestCPSInvariant() {
+  // Emitter-level discipline: a body ending in ReturnCall/Return must have
+  // its final instruction byte in the allowed exit set. Blocks are built from
+  // the op mixins; this pins the invariant at the emitter seam.
+  using namespace CodeEmitter;
+  FunctionEmitter FE{{ValType::I64}};
+  FE.LocalGet(0);
+  FE.ReturnCallIndirect(0, 0);
+  WasmFunctionBody Body = FE.Finish();
+  uint8_t Last = Body.Data[Body.Size - 1];
+  assert(Last == Wasm::End);
+  // Second-to-last meaningful op must be the tail call.
+  assert(Body.Data[Body.Size - 4] == Wasm::ReturnCallIndirect);
+}
+
+void TestMemory64Table64ImportsAndDylink() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder{ModuleConfig{TableIndexWidth::I64}};
+  assert(Builder.ImportTable("env", "__indirect_function_table", 64, 128));
+  assert(Builder.ImportSharedMemory64("env", "memory", 2, 8));
+  assert(!Builder.TryDefineTable(1));
+  assert(!Builder.TryDefineMemory(1));
+
+  uint32_t TypeIndex = Builder.GetOrAddType(BlockABIType());
+  uint32_t FuncIndex = Builder.AddFunction(TypeIndex);
+  FunctionEmitter FE{{ValType::I64}};
+  FE.LocalGet(0);
+  FE.I32Const(0x1234);
+  assert(FE.I32Store(0x80));
+  FE.LocalGet(0);
+  FE.I64Const(7);
+  assert(FE.I64Store(0x80));
+  FE.LocalGet(0);
+  assert(FE.I32Load(0x40));
+  FE.Drop();
+  FE.LocalGet(0);
+  assert(FE.I64Load(0x100));
+  FE.I64Const(5); // table64 slot index is an i64 stack operand.
+  FE.ReturnCallIndirect(TypeIndex, 0);
+  Builder.SetCodeBody(FuncIndex, FE.Finish());
+
+  assert(Builder.SetDylinkInfo(DylinkInfo{128, 4, 64, 2}));
+  assert(!Builder.SetDylinkInfo(DylinkInfo{
+      static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) + 1, 1, 0, 0}));
+  assert(!Builder.SetDylinkInfo(DylinkInfo{0, 64, 0, 0}));
+  Builder.SetTailDispatchV1();
+
+  fextl::vector<uint8_t> M = Builder.Finalize();
+  assert(M.size() > 8);
+  assert(memcmp(M.data(), "\0asm\1\0\0\0", 8) == 0);
+
+  size_t Position = 8;
+  bool SawDylinkFirst = false;
+  bool SawTailDispatchV1 = false;
+  bool SawImports = false;
+  bool SawMemorySection = false;
+  bool SawCode = false;
+  while (Position < M.size()) {
+    uint8_t SectionID = M[Position++];
+    uint64_t PayloadLength = ReadULEB(M.data(), Position, M.size());
+    size_t SectionEnd = Position + PayloadLength;
+    assert(SectionEnd <= M.size());
+
+    if (Position == 10) {
+      assert(SectionID == 0); // dylink.0 must be the first section.
+    }
+    if (SectionID == 0) {
+      size_t CustomPosition = Position;
+      uint64_t NameLength = ReadULEB(M.data(), CustomPosition, SectionEnd);
+      assert(CustomPosition + NameLength <= SectionEnd);
+      if (NameLength == 8 && memcmp(M.data() + CustomPosition, "dylink.0", 8) == 0) {
+        assert(!SawDylinkFirst);
+        SawDylinkFirst = true;
+        CustomPosition += NameLength;
+        assert(M[CustomPosition++] == 1); // WASM_DYLINK_MEM_INFO
+        uint64_t SubsectionSize = ReadULEB(M.data(), CustomPosition, SectionEnd);
+        assert(CustomPosition + SubsectionSize == SectionEnd);
+        assert(ReadULEB(M.data(), CustomPosition, SectionEnd) == 128);
+        assert(ReadULEB(M.data(), CustomPosition, SectionEnd) == 4);
+        assert(ReadULEB(M.data(), CustomPosition, SectionEnd) == 64);
+        assert(ReadULEB(M.data(), CustomPosition, SectionEnd) == 2);
+        assert(CustomPosition == SectionEnd);
+      } else if (NameLength == strlen("linux.dylink.tail.v1") &&
+                 memcmp(M.data() + CustomPosition, "linux.dylink.tail.v1", NameLength) == 0) {
+        assert(CustomPosition + NameLength + 1 == SectionEnd);
+        assert(M[CustomPosition + NameLength] == 1);
+        SawTailDispatchV1 = true;
+      }
+    } else if (SectionID == 2) {
+      SawImports = true;
+      size_t ImportPosition = Position;
+      assert(ReadULEB(M.data(), ImportPosition, SectionEnd) == 2);
+
+      ExpectName(M.data(), ImportPosition, SectionEnd, "env");
+      ExpectName(M.data(), ImportPosition, SectionEnd, "__indirect_function_table");
+      assert(M[ImportPosition++] == 0x01); // table import
+      assert(M[ImportPosition++] == static_cast<uint8_t>(ValType::FuncRef));
+      assert(M[ImportPosition++] == 0x05); // table64 + maximum
+      assert(ReadULEB(M.data(), ImportPosition, SectionEnd) == 64);
+      assert(ReadULEB(M.data(), ImportPosition, SectionEnd) == 128);
+
+      ExpectName(M.data(), ImportPosition, SectionEnd, "env");
+      ExpectName(M.data(), ImportPosition, SectionEnd, "memory");
+      assert(M[ImportPosition++] == 0x02); // memory import
+      assert(M[ImportPosition++] == 0x07); // shared + memory64 + maximum
+      assert(ReadULEB(M.data(), ImportPosition, SectionEnd) == 2);
+      assert(ReadULEB(M.data(), ImportPosition, SectionEnd) == 8);
+      assert(ImportPosition == SectionEnd);
+    } else if (SectionID == 5) {
+      SawMemorySection = true;
+    } else if (SectionID == 10) {
+      SawCode = true;
+      size_t CodePosition = Position;
+      assert(ReadULEB(M.data(), CodePosition, SectionEnd) == 1);
+      uint64_t BodySize = ReadULEB(M.data(), CodePosition, SectionEnd);
+      static uint8_t const ExpectedBody[] = {
+          0x00,                         // locals
+          0x20, 0x00, 0x41, 0xB4, 0x24, // i64 address, i32 value
+          0x36, 0x02, 0x80, 0x01,       // i32.store offset 128
+          0x20, 0x00, 0x42, 0x07,
+          0x37, 0x03, 0x80, 0x01,       // i64.store offset 128
+          0x20, 0x00, 0x28, 0x02, 0x40, // i32.load offset 64
+          0x1A,                         // drop
+          0x20, 0x00, 0x29, 0x03, 0x80, 0x02, // i64.load offset 256
+          0x42, 0x05,                   // i64 table slot
+          0x13, 0x00, 0x00,             // return_call_indirect type 0/table 0
+          0x0B,                         // end
+      };
+      assert(BodySize == sizeof(ExpectedBody));
+      assert(CodePosition + BodySize == SectionEnd);
+      assert(memcmp(M.data() + CodePosition, ExpectedBody, sizeof(ExpectedBody)) == 0);
+    }
+    Position = SectionEnd;
+  }
+  assert(SawDylinkFirst && SawTailDispatchV1 && SawImports && SawCode);
+  assert(!SawMemorySection); // imported memory is host-owned, never duplicated.
+}
+
+void TestTable64LimitsAndInvalidMemoryAlignment() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder{ModuleConfig{TableIndexWidth::I64}};
+  assert(Builder.TryDefineTable(4));
+  fextl::vector<uint8_t> M = Builder.Finalize();
+
+  size_t Position = 8;
+  bool SawTable = false;
+  while (Position < M.size()) {
+    uint8_t SectionID = M[Position++];
+    uint64_t PayloadLength = ReadULEB(M.data(), Position, M.size());
+    size_t End = Position + PayloadLength;
+    assert(End <= M.size());
+    if (SectionID == 4) {
+      SawTable = true;
+      assert(ReadULEB(M.data(), Position, End) == 1);
+      assert(M[Position++] == static_cast<uint8_t>(ValType::FuncRef));
+      assert(M[Position++] == 0x04); // table64, min only
+      assert(ReadULEB(M.data(), Position, End) == 4);
+      assert(Position == End);
+    }
+    Position = End;
+  }
+  assert(SawTable);
+
+  FunctionEmitter FE{{ValType::I64}};
+  assert(!FE.I64Load(0, 4)); // over-aligned memarg is rejected without output.
+  WasmFunctionBody Body = FE.Finish();
+  uint8_t const EmptyBody[] = {0x00, 0x0B};
+  assert(Body.Size == sizeof(EmptyBody));
+  assert(memcmp(Body.Data, EmptyBody, sizeof(EmptyBody)) == 0);
+}
+
+void TestTable32DefaultCompatibility() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder;
+  Builder.ImportTable("env", "table", 10);
+  fextl::vector<uint8_t> M = Builder.Finalize();
+  uint8_t const Expected[] = {
+      0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+      0x02, 0x0F, 0x01,
+      0x03, 'e', 'n', 'v',
+      0x05, 't', 'a', 'b', 'l', 'e',
+      0x01, 0x70, 0x00, 0x0A, // table32, funcref, min-only
+  };
+  assert(M.size() == sizeof(Expected));
+  assert(memcmp(M.data(), Expected, sizeof(Expected)) == 0);
+}
+
+void TestZeroSizeDylinkMetadata() {
+  using namespace CodeEmitter;
+  ModuleBuilder Builder{ModuleConfig{TableIndexWidth::I64}};
+  assert(Builder.SetDylinkInfo(DylinkInfo{0, 0, 0, 0}));
+  fextl::vector<uint8_t> M = Builder.Finalize();
+  uint8_t const Expected[] = {
+      0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x0F, 0x08, 'd', 'y', 'l', 'i', 'n', 'k', '.', '0',
+      0x01, 0x04, 0x00, 0x00, 0x00, 0x00,
+  };
+  assert(M.size() == sizeof(Expected));
+  assert(memcmp(M.data(), Expected, sizeof(Expected)) == 0);
+}
+
+void TestNarrowIntegerMemoryOpcodes() {
+  using namespace CodeEmitter;
+  FunctionEmitter FE{{ValType::I64}};
+  assert(FE.I32Load8S(0x80));
+  assert(FE.I32Load8U(0x80));
+  assert(FE.I32Load16S(0x80));
+  assert(FE.I32Load16U(0x80));
+  assert(FE.I64Load8S(0x80));
+  assert(FE.I64Load8U(0x80));
+  assert(FE.I64Load16S(0x80));
+  assert(FE.I64Load16U(0x80));
+  assert(FE.I64Load32S(0x80));
+  assert(FE.I64Load32U(0x80));
+  assert(FE.I32Store8(0x80));
+  assert(FE.I32Store16(0x80));
+  assert(FE.I64Store8(0x80));
+  assert(FE.I64Store16(0x80));
+  assert(FE.I64Store32(0x80));
+  assert(FE.I32Load16S(0x7F, 0)); // Explicit under-alignment is valid.
+  assert(!FE.I64Load32U(0, 3));   // Alignment cannot exceed natural.
+
+  WasmFunctionBody Body = FE.Finish();
+  uint8_t const Expected[] = {
+      0x00, // locals
+      0x2C, 0x00, 0x80, 0x01, // i32.load8_s
+      0x2D, 0x00, 0x80, 0x01, // i32.load8_u
+      0x2E, 0x01, 0x80, 0x01, // i32.load16_s
+      0x2F, 0x01, 0x80, 0x01, // i32.load16_u
+      0x30, 0x00, 0x80, 0x01, // i64.load8_s
+      0x31, 0x00, 0x80, 0x01, // i64.load8_u
+      0x32, 0x01, 0x80, 0x01, // i64.load16_s
+      0x33, 0x01, 0x80, 0x01, // i64.load16_u
+      0x34, 0x02, 0x80, 0x01, // i64.load32_s
+      0x35, 0x02, 0x80, 0x01, // i64.load32_u
+      0x3A, 0x00, 0x80, 0x01, // i32.store8
+      0x3B, 0x01, 0x80, 0x01, // i32.store16
+      0x3C, 0x00, 0x80, 0x01, // i64.store8
+      0x3D, 0x01, 0x80, 0x01, // i64.store16
+      0x3E, 0x02, 0x80, 0x01, // i64.store32
+      0x2E, 0x00, 0x7F,       // i32.load16_s, align=1
+      0x0B,                   // end
+  };
+  assert(Body.Size == sizeof(Expected));
+  assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+}
+
+void TestScalarOpcodeEncoding() {
+  using namespace CodeEmitter;
+  FunctionEmitter FE{{}};
+  FE.I32Add();
+  FE.I32Sub();
+  FE.I32And();
+  FE.I32Or();
+  FE.I32Xor();
+  FE.I32Shl();
+  FE.I32ShrU();
+  FE.I32ShrS();
+  FE.I32Rotr();
+  FE.I64And();
+  FE.I64Or();
+  FE.I64Xor();
+  FE.I64Shl();
+  FE.I64ShrU();
+  FE.I64ShrS();
+  FE.I64Rotr();
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  WasmFunctionBody Body = FE.Finish();
+
+  uint8_t const Expected[] = {
+      0x00, // locals
+      0x6A, 0x6B, // i32 add/sub
+      0x71, 0x72, 0x73, 0x74, 0x76, 0x75, 0x78, // i32 bitwise/shift/rotr
+      0x83, 0x84, 0x85, 0x86, 0x88, 0x87, 0x8A, // i64 bitwise/shift/rotr
+      0xA7, 0xAD, // width conversions
+      0x0B,
+  };
+  assert(Body.Size == sizeof(Expected));
+  assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+}
+
+void TestSelectOpcode() {
+  using namespace CodeEmitter;
+  FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I32}};
+  FE.LocalGet(0);
+  FE.LocalGet(1);
+  FE.LocalGet(2);
+  FE.Select();
+  WasmFunctionBody Body = FE.Finish();
+
+  uint8_t const Expected[] = {
+      0x00,                         // no locals
+      0x20, 0x00, 0x20, 0x01,       // true and false values
+      0x20, 0x02, 0x1B, 0x0B,       // i32 condition, select, end
+  };
+  assert(Body.Size == sizeof(Expected));
+  assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+}
+
+void TestFunctionImportsAndAbsoluteIndices() {
+  using namespace CodeEmitter;
+  const FunctionType ThunkType{
+      {ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64},
+      {}};
+  const FunctionType RunType{
+      {ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64},
+      {ValType::I64}};
+
+  ModuleBuilder Builder;
+  const uint32_t ThunkTypeIndex = Builder.GetOrAddType(ThunkType);
+  const uint32_t RunTypeIndex = Builder.GetOrAddType(RunType);
+  assert(!Builder.TryImportFunction("env", "thunk", 99).has_value());
+  assert(Builder.FunctionImportCount() == 0);
+  assert(Builder.NumFunctions() == 0);
+
+  char TooLongName[34];
+  memset(TooLongName, 'x', sizeof(TooLongName) - 1);
+  TooLongName[sizeof(TooLongName) - 1] = '\0';
+  assert(!WasmName{TooLongName}.IsValid());
+  char MaxName[WasmName::Capacity + 1];
+  memset(MaxName, 'm', WasmName::Capacity);
+  MaxName[WasmName::Capacity] = '\0';
+  WasmName ValidMaxName{MaxName};
+  assert(ValidMaxName.IsValid() && ValidMaxName.Size() == WasmName::Capacity);
+  assert(ValidMaxName.CStr()[WasmName::Capacity] == '\0');
+  assert(!Builder.TryImportFunction("env", TooLongName, ThunkTypeIndex).has_value());
+  assert(Builder.FunctionImportCount() == 0);
+  assert(Builder.TryImportFunction("env", "thunk", ThunkTypeIndex) == 0);
+  assert(Builder.FunctionImportCount() == 1);
+
+  // Function imports do not consume the table or memory index spaces.
+  assert(Builder.TryImportTable("env", "table", 2));
+  assert(Builder.ImportSharedMemory64("env", "memory", 1, 2));
+
+  const uint32_t RunIndex = Builder.AddFunction(RunTypeIndex);
+  assert(RunIndex == 1); // imported function 0, first definition 1
+  FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64,
+                      ValType::I64, ValType::I64, ValType::I64}};
+  for (uint32_t I = 0; I < 6; ++I) {
+    FE.LocalGet(I);
+  }
+  FE.Call(0); // absolute function index of the imported thunk
+  FE.I64Const(42);
+  FE.Return();
+  WasmFunctionBody Body = FE.Finish();
+  assert(!Builder.SetCodeBody(0, Body)); // imports never have defined bodies
+  assert(Builder.SetCodeBody(RunIndex, Body));
+  assert(!Builder.SetCodeBody(2, Body));
+
+  assert(Builder.ExportFunction(0, "thunk"));
+  assert(Builder.ExportFunction(RunIndex, "run"));
+  assert(!Builder.ExportFunction(Builder.NumFunctions(), "out-of-range"));
+  assert(!Builder.ExportFunction(RunIndex, WasmName{TooLongName}));
+  assert(!Builder.TryImportFunction("env", "too-late", ThunkTypeIndex).has_value());
+  assert(Builder.FunctionImportCount() == 1);
+  assert(Builder.NumFunctions() == 2);
+
+  fextl::vector<uint8_t> M = Builder.Finalize();
+  size_t Position = 8;
+  bool SawImports = false;
+  bool SawFunctions = false;
+  bool SawExports = false;
+  bool SawCode = false;
+  while (Position < M.size()) {
+    const uint8_t SectionID = M[Position++];
+    const uint64_t PayloadLength = ReadULEB(M.data(), Position, M.size());
+    const size_t SectionEnd = Position + PayloadLength;
+    assert(SectionEnd <= M.size());
+
+    if (SectionID == 2) {
+      SawImports = true;
+      size_t Cursor = Position;
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 3);
+
+      ExpectName(M.data(), Cursor, SectionEnd, "env");
+      ExpectName(M.data(), Cursor, SectionEnd, "thunk");
+      assert(M[Cursor++] == 0x00); // function import
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == ThunkTypeIndex);
+
+      ExpectName(M.data(), Cursor, SectionEnd, "env");
+      ExpectName(M.data(), Cursor, SectionEnd, "table");
+      assert(M[Cursor++] == 0x01); // table import remains table index 0
+      assert(M[Cursor++] == static_cast<uint8_t>(ValType::FuncRef));
+      assert(M[Cursor++] == 0x00);
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 2);
+
+      ExpectName(M.data(), Cursor, SectionEnd, "env");
+      ExpectName(M.data(), Cursor, SectionEnd, "memory");
+      assert(M[Cursor++] == 0x02); // memory import remains memory index 0
+      assert(M[Cursor++] == 0x07);
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 1);
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 2);
+      assert(Cursor == SectionEnd);
+    } else if (SectionID == 3) {
+      SawFunctions = true;
+      size_t Cursor = Position;
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 1); // definitions only
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == RunTypeIndex);
+      assert(Cursor == SectionEnd);
+    } else if (SectionID == 7) {
+      SawExports = true;
+      size_t Cursor = Position;
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 2);
+      ExpectName(M.data(), Cursor, SectionEnd, "thunk");
+      assert(M[Cursor++] == 0x00);
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 0);
+      ExpectName(M.data(), Cursor, SectionEnd, "run");
+      assert(M[Cursor++] == 0x00);
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 1);
+      assert(Cursor == SectionEnd);
+    } else if (SectionID == 10) {
+      SawCode = true;
+      size_t Cursor = Position;
+      assert(ReadULEB(M.data(), Cursor, SectionEnd) == 1);
+      const uint64_t BodySize = ReadULEB(M.data(), Cursor, SectionEnd);
+      static const uint8_t ExpectedBody[] = {
+          0x00, // no locals
+          0x20, 0x00, 0x20, 0x01, 0x20, 0x02,
+          0x20, 0x03, 0x20, 0x04, 0x20, 0x05,
+          0x10, 0x00, // call imported function index 0
+          0x42, 0x2A, 0x0F, 0x0B,
+      };
+      assert(BodySize == sizeof(ExpectedBody));
+      assert(Cursor + BodySize == SectionEnd);
+      assert(memcmp(M.data() + Cursor, ExpectedBody, sizeof(ExpectedBody)) == 0);
+    }
+    Position = SectionEnd;
+  }
+  assert(SawImports && SawFunctions && SawExports && SawCode);
+
+  ModuleBuilder LateImport;
+  const uint32_t LateType = LateImport.GetOrAddType(ThunkType);
+  assert(LateImport.AddFunction(LateType) == 0);
+  assert(!LateImport.TryImportFunction("env", "late", LateType).has_value());
+  assert(LateImport.FunctionImportCount() == 0);
+  assert(LateImport.NumFunctions() == 1);
+}
+
+} // namespace
+
+int main() {
+  TestLEB128();
+  TestModuleGolden();
+  TestTypeDedup();
+  TestCPSInvariant();
+  TestMemory64Table64ImportsAndDylink();
+  TestTable64LimitsAndInvalidMemoryAlignment();
+  TestTable32DefaultCompatibility();
+  TestZeroSizeDylinkMetadata();
+  TestNarrowIntegerMemoryOpcodes();
+  TestScalarOpcodeEncoding();
+  TestSelectOpcode();
+  TestFunctionImportsAndAbsoluteIndices();
+  printf("TestEmitter: all pass\n");
+  return 0;
+}
