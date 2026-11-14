@@ -1,0 +1,17 @@
+{
+  "existing_uncovered_roots": [
+    "ci-directory-42952563808.log",
+    "ci-linux64-dynamic-42960172525.log",
+    "ci-nested-thread64-42943318052.log",
+    "ci-spawn64-42926966930.log",
+    "cpio-metadata-wasm32-public-ci.log",
+    "cxx-dynamic-131216449549.log",
+    "fex-native-thunkgen-char-tooling",
+    "fex-sdk-d0800f7-artifact.zip",
+    "fex-thunk-host-64.o",
+    "linux-file-mmap-c5debac-20261113",
+    "loader-lease-wasm32-public-ci-complete.log",
+    "loader-lease-wasm64-public-ci-complete.log",
+    "rwlock-comparison-wasm.log"
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "verified_files": {
+    "ci-directory-42952563808.log": "5f9bfdcb1c3cb3f492ed4606b901af4bb63a261364a5f2e8fb504334ba063eb3",
+    "ci-linux64-dynamic-42960172525.log": "d0e25e9a32ffbd73e7c410377a5c8ccd72d935befa39b84b840c65505d9a6f2c",
+    "ci-nested-thread64-42943318052.log": "9abc4595ee884b8cb298c75b6bd3d7e464163edcc6f5bc46ad8ff9e88ad8d144",
+    "ci-spawn64-42926966930.log": "130b33da7a8c68b1d0208b59f794429bc991afdee78d535642fe0da243da6fdb",
+    "cpio-metadata-wasm32-public-ci.log": "ee8e1fbbdf415d61e40aeab8d9e23725175be88e7336a5bb30c20634145bf0cd",
+    "cxx-dynamic-131216449549.log": "f4cee3b6a777a84f46a1a053d42248271156f91a621bef304e88c695ecf5b023",
+    "linux-file-mmap-c5debac-20261113/wasm64/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/0BSD": "6b50bcee8c2f90c73558dee62e444dde54f3cea86ccfcea84aa8be60005e67b4",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/CC0-1.0": "c8a97e7369419869e2d60eab21a9f13bf293bfc33aed0de3c459644a8edd0c80",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/GFDL-1.1": "8f13a0664b7e0f30d7a9001f3ecd87d3dea7964559d08337ca1a4b129d9e0e0d",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/GFDL-1.2": "e43e6da62a83b8bf96819ff1226151da373cb87f165cd538f405978a0a8c6b7a",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/GPL-1.0": "e72efc63ce52380f374733ec7a733f5c11efa3c1f2b0cb48a9c355868ee5b09c",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/ISC": "cbdf535b99a9f4cb208c5495c6dd9a1f84104d83c03f8f0d98ee7a0c43805388",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/Linux-OpenIB": "8ae20d34c2a74c85ae2760dd0034baf18e44bee3289b9b3a4fe46768b4ea2cd6",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/X11": "21115f2385035c1ceeda8820b7f050c89a30418457a5e2a5c6091f2545d40e44",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/deprecated/Zlib": "3b42160485d3d596ff8a4956958c4360dc55f1e2414c964aef0ad2d3c2a92abb",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/dual/Apache-2.0": "7e4d3fba250d15e9e0afa380d4b611828fa2560cc8fdebe95bcf2f01a487de12",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/dual/CC-BY-4.0": "84d5ad08940d29065d8a6f062effa4204c2235c9f2487aa53748ed0a0a6cce86",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/dual/CDDL-1.0": "490abf7869e4638fbb43df99a20e5683224617a6bf9ffd06971cb02b153e53c1",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/dual/MPL-1.1": "ccbda1d2f0cfef821f39e1880aae9213c7933e07713ee638ad1fb02547c0b97b",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/dual/copyleft-next-0.3.1": "28386705873e5eacf16b5d34dd06e58737a2c5a3622acda380a0f236c0a6d02a",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/exceptions/GCC-exception-2.0": "0dca50b78073055447d02e8f6ae4fa94c1d0e6d7fbb4c874c9db5eb960c8b3d4",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/exceptions/Linux-syscall-note": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/BSD-2-Clause": "6313108c23efffa36948f8b2cff1560a5935373b527b0e1a837cc77e6ed1bacd",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/BSD-3-Clause": "7a83b1aeb460458db9a4bd521d7f237c45b1650f6e60ea5ffc71e49472454de3",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/BSD-3-Clause-Clear": "3f8a01d020e77c045e364c4681ee78c591041b7a38aa61972f689f4bc4cb5088",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/GPL-2.0": "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/LGPL-2.0": "967792c8a6a57bbbc123a69fff6c3020af80b04623916b82ba721b0347e64433",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/LGPL-2.1": "fe482a156acd576ecc147de2b0bee8e97b7adb461afb11efaf4022b9e8e9a229",
+    "linux-file-mmap-c5debac-20261113/wasm64/LICENSES/preferred/MIT": "323c587d0ccf10e376f8bf9a7f31fb4ca6078105194b42e0b1e0ee2bc9bde71f",
+    "linux-file-mmap-c5debac-20261113/wasm64/build-metadata.json": "f43d873bf2a40ff2ef1c17e2d5b900498b0797104d8f5a6729f2e966f72eca2f",
+    "linux-file-mmap-c5debac-20261113/wasm64/kernel.config": "cc07542de91493791c70dbe254c53377b7d4434ade5baacb05d7829c36921c86",
+    "linux-file-mmap-c5debac-20261113/wasm64/profile.txt": "170541d30ef683b6f5854d3595cbeadd568cfb23b2444b0f57f34d30c76b5e67",
+    "linux-file-mmap-c5debac-20261113/wasm64/vmlinux.wasm": "06296fa95fba5f62c4199463c1446defe0894b9d2015f74feb6c3aa798be2a42",
+    "loader-lease-wasm32-public-ci-complete.log": "a65c9f833baba91b7d567f675a12f6e3804299978e1aa9e01b1768cfc7d307b8",
+    "loader-lease-wasm64-public-ci-complete.log": "7b462c5474d860f7851e9d3dc57a261f30ba5742502355d9ab45bd1434eca0c5",
+    "rwlock-comparison-wasm.log": "1d09f9996c338b8ed0ac0efea8eefef10e33bb07e7daa001dd4564585543978e"
+  },
+  "excluded_rebuildable_or_persistent": {
+    "fex-sdk-d0800f7-artifact.zip": {
+      "persistent_target": "/mnt/s/VirtualHuman2026/repos/web86/FEX-exp/.private-sdk-cache/previous-d0800f7-artifact.zip"
+    },
+    "/tmp/fex-thunk-host-64.o": "rebuildable compiler intermediate"
+  }
+}
