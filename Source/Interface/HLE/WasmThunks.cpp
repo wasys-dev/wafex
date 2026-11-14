@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+
+#include "WasmThunks.h"
+
+#include "FEXWasm/CallbackABI.h"
+#include "FEXWasm/CallbackPacket.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/ThunkArguments.h"
+#include "Interface/Context/Context.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm thunk ABI requires 64-bit pointers");
+
+namespace {
+using FEXCore::Core::CpuStateFrame;
+
+[[noreturn]] void InvalidCallbackPacketContext(const char* Reason) {
+  ERROR_AND_DIE_FMT("Invalid Wasm callback packet context: {}", Reason);
+}
+
+class GuestStackPointerGuard final {
+public:
+  explicit GuestStackPointerGuard(CpuStateFrame* Frame)
+    : Frame {Frame}
+    , OriginalStackPointer {Frame->State.gregs[FEXCore::X86State::REG_RSP]} {}
+
+  ~GuestStackPointerGuard() {
+    Restore();
+  }
+
+  void Set(uint64_t StackPointer) {
+    Frame->State.gregs[FEXCore::X86State::REG_RSP] = StackPointer;
+  }
+
+  void Restore() {
+    if (Frame != nullptr) {
+      Frame->State.gregs[FEXCore::X86State::REG_RSP] = OriginalStackPointer;
+      Frame = nullptr;
+    }
+  }
+
+  uint64_t Original() const {
+    return OriginalStackPointer;
+  }
+
+private:
+  CpuStateFrame* Frame;
+  uint64_t OriginalStackPointer;
+};
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FEXCore::CPU::CallbackInstanceInfo* GuestCall,
+                                                                        void* HostPacket, std::size_t Size, std::size_t Alignment) {
+  CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr) {
+    InvalidCallbackPacketContext("missing active guest frame");
+  }
+  if (GuestCall == nullptr || GuestCall->CallCallback == nullptr || HostPacket == nullptr || Size == 0) {
+    InvalidCallbackPacketContext("invalid callback descriptor or packet");
+  }
+  if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+    return false;
+  }
+
+  const auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
+  const bool Is64BitGuest = Context->Config.Is64BitMode;
+  const uint64_t RedZone = Is64BitGuest ? 128 : 0;
+  GuestStackPointerGuard StackPointer {Frame};
+  const uint64_t OriginalRSP = StackPointer.Original();
+
+  if (Alignment == 0 || (Alignment & (Alignment - 1)) != 0) {
+    InvalidCallbackPacketContext("packet alignment is not a power of two");
+  }
+  const uint64_t PacketAlignment = std::max<uint64_t>(16, static_cast<uint64_t>(Alignment));
+
+  if (!Is64BitGuest && OriginalRSP > std::numeric_limits<uint32_t>::max()) {
+    FEXWasmRecordThunkWriteFault(OriginalRSP);
+    return false;
+  }
+
+  if (OriginalRSP < RedZone || static_cast<uint64_t>(Size) > OriginalRSP - RedZone) {
+    FEXWasmRecordThunkWriteFault(0);
+    return false;
+  }
+
+  const uint64_t UnalignedPacket = OriginalRSP - RedZone - static_cast<uint64_t>(Size);
+  const uint64_t GuestPacket = UnalignedPacket & ~(PacketAlignment - 1);
+  if (GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)) {
+    FEXWasmRecordThunkWriteFault(GuestPacket);
+    return false;
+  }
+  const uint64_t PacketEnd = GuestPacket + static_cast<uint64_t>(Size);
+  if (Is64BitGuest && PacketEnd > OriginalRSP - RedZone) {
+    InvalidCallbackPacketContext("aligned packet overlaps the guest red zone");
+  }
+  if (!Is64BitGuest && (GuestPacket > std::numeric_limits<uint32_t>::max() || PacketEnd > (uint64_t {1} << 32))) {
+    FEXWasmRecordThunkWriteFault(GuestPacket > std::numeric_limits<uint32_t>::max() ? GuestPacket : (uint64_t {1} << 32));
+    return false;
+  }
+
+  if (!FEXWasmWriteThunkResult(GuestPacket, HostPacket, Size)) {
+    return false;
+  }
+
+  StackPointer.Set(GuestPacket);
+  GuestCall->CallCallback(GuestCall->GuestUnpacker, GuestCall->GuestTarget, reinterpret_cast<void*>(static_cast<uintptr_t>(GuestPacket)));
+  StackPointer.Restore();
+
+  if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+    return false;
+  }
+  return FEXWasmReadThunkArguments(HostPacket, GuestPacket, Size);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,
+                                                    std::uint64_t Hash1, std::uint64_t Hash2, std::uint64_t Hash3) {
+  if (Frame == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm thunk called without a CPU state frame");
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  FEXCore::Core::InternalThreadState* Thread = Frame->Thread;
+  if (Thread == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm thunk called without an internal thread state");
+  }
+  if (Thread->CTX == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm thunk called without a context");
+  }
+
+  auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Thread->CTX);
+  FEXCore::ThunkHandler* Handler = Context->ThunkHandler;
+  if (Handler == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm thunk called without a thunk handler");
+  }
+
+  Frame->SynchronousFaultData = {};
+  Frame->WasmMemoryFaultAddress = 0;
+  try {
+    if (!FEXCore::CPU::WasmThunkDetail::LookupAndInvoke(*Handler, Args, Hash0, Hash1, Hash2, Hash3)) {
+      ERROR_AND_DIE_FMT("Wasm thunk lookup failed");
+    }
+  } catch (const FEXWasmCallbackPacketFault&) {
+    if (!Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+      ERROR_AND_DIE_FMT("Wasm callback packet fault marker had no materialized guest fault");
+    }
+  }
+}

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/SoftFloat.h"
+
+#include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <type_traits>
+
+namespace FEXCore::CPU {
+namespace {
+  using GuestVector = FEXCore::VectorRegType;
+  using GuestFrame = FEXCore::Core::CpuStateFrame;
+
+  static_assert(sizeof(WasmSoftFloatVector) == 16);
+  static_assert(sizeof(GuestVector) == 16);
+  static_assert(std::is_trivially_copyable_v<WasmSoftFloatVector>);
+  static_assert(std::is_trivially_copyable_v<GuestVector>);
+  static_assert(std::endian::native == std::endian::little, "The FEX x87 SoftFloat bridge requires the little-endian FEX guest vector "
+                                                            "layout");
+
+  void RequireValidFrame(GuestFrame* Frame, const char* Operation) {
+    if (!Frame) {
+      ERROR_AND_DIE_FMT("{} called without a CPU state frame", Operation);
+    }
+    if (!Frame->Thread) {
+      ERROR_AND_DIE_FMT("{} called without an active FEX thread", Operation);
+    }
+  }
+
+  GuestVector ToGuestVector(WasmSoftFloatVector Value) {
+    return std::bit_cast<GuestVector>(Value);
+  }
+
+  WasmSoftFloatVector ToWasmVector(GuestVector Value) {
+    std::array<uint64_t, 2> Words = std::bit_cast<std::array<uint64_t, 2>>(Value);
+    // extFloat80_t occupies 10 bytes. The upper six bytes are vector padding,
+    // not part of the value, and must not leak into the Wasm ABI.
+    Words[1] &= 0xffff;
+    return std::bit_cast<WasmSoftFloatVector>(Words);
+  }
+
+  std::array<uint32_t, 4> ToWords(WasmSoftFloatVector Value) {
+    return std::bit_cast<std::array<uint32_t, 4>>(Value);
+  }
+
+  WasmSoftFloatVector FromWords(const std::array<uint32_t, 4>& Words) {
+    return std::bit_cast<WasmSoftFloatVector>(Words);
+  }
+
+  double ToDouble(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    const uint64_t Bits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
+    return std::bit_cast<double>(Bits);
+  }
+
+  WasmSoftFloatVector FromDouble(double Value) {
+    const uint64_t Bits = std::bit_cast<uint64_t>(Value);
+    return FromWords({static_cast<uint32_t>(Bits), static_cast<uint32_t>(Bits >> 32), 0, 0});
+  }
+
+  [[noreturn]] void UnknownOperation(const char* Kind, uint32_t Operation) {
+    ERROR_AND_DIE_FMT("Unknown Wasm {} operation {}", Kind, Operation);
+  }
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+                                                                             WasmSoftFloatVector Left, WasmSoftFloatVector Right) {
+  RequireValidFrame(Frame, "FEXWasmSoftFloatBinary");
+  const uint16_t FCW = Frame->State.FCW;
+  const GuestVector LHS = ToGuestVector(Left);
+  const GuestVector RHS = ToGuestVector(Right);
+  GuestVector Result {};
+
+  switch (static_cast<WasmSoftFloatBinary>(Operation)) {
+  case WasmSoftFloatBinary::Add: Result = OpHandlers<IR::OP_F80ADD>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Subtract: Result = OpHandlers<IR::OP_F80SUB>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Multiply: Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Scale: Result = OpHandlers<IR::OP_F80SCALE>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fyl2x: Result = OpHandlers<IR::OP_F80FYL2X>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fyl2xp1: Result = OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Atan: Result = OpHandlers<IR::OP_F80ATAN>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fprem: Result = OpHandlers<IR::OP_F80FPREM>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fprem1: Result = OpHandlers<IR::OP_F80FPREM1>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::ReducedAtan: return FromDouble(OpHandlers<IR::OP_F64ATAN>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  case WasmSoftFloatBinary::ReducedFprem: return FromDouble(OpHandlers<IR::OP_F64FPREM>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  case WasmSoftFloatBinary::ReducedFprem1: return FromDouble(OpHandlers<IR::OP_F64FPREM1>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  case WasmSoftFloatBinary::ReducedScale: return FromDouble(OpHandlers<IR::OP_F64SCALE>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  case WasmSoftFloatBinary::ReducedFyl2x: return FromDouble(OpHandlers<IR::OP_F64FYL2X>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  case WasmSoftFloatBinary::ReducedFyl2xp1:
+    return FromDouble(OpHandlers<IR::OP_F64FYL2XP1>::handle(ToDouble(Left), ToDouble(Right), Frame));
+  default: UnknownOperation("x87 binary", Operation);
+  }
+
+  return ToWasmVector(Result);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+                                                                              WasmSoftFloatVector Value) {
+  RequireValidFrame(Frame, "FEXWasmSoftFloatConvert");
+  const uint16_t FCW = Frame->State.FCW;
+
+  switch (static_cast<WasmSoftFloatConversion>(Operation)) {
+  case WasmSoftFloatConversion::FromFloat32: {
+    const uint32_t InputBits = ToWords(Value)[0];
+    const float Input = std::bit_cast<float>(InputBits);
+    const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle4(FCW, Input, Frame);
+    return ToWasmVector(Result);
+  }
+  case WasmSoftFloatConversion::FromFloat64: {
+    const auto Words = ToWords(Value);
+    const uint64_t InputBits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
+    const double Input = std::bit_cast<double>(InputBits);
+    const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle8(FCW, Input, Frame);
+    return ToWasmVector(Result);
+  }
+  case WasmSoftFloatConversion::ToFloat32: {
+    const GuestVector Input = ToGuestVector(Value);
+    const float Result = OpHandlers<IR::OP_F80CVT>::handle4(FCW, Input, Frame);
+    return FromWords({std::bit_cast<uint32_t>(Result), 0, 0, 0});
+  }
+  case WasmSoftFloatConversion::ToFloat64: {
+    const GuestVector Input = ToGuestVector(Value);
+    const double Result = OpHandlers<IR::OP_F80CVT>::handle8(FCW, Input, Frame);
+    const uint64_t ResultBits = std::bit_cast<uint64_t>(Result);
+    return FromWords({static_cast<uint32_t>(ResultBits), static_cast<uint32_t>(ResultBits >> 32), 0, 0});
+  }
+  default: UnknownOperation("x87 conversion", Operation);
+  }
+}
+} // namespace FEXCore::CPU

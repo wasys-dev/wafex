@@ -1,0 +1,52 @@
+/* Match pinned upstream zlib symbol versions for the APIs this thunk exports.
+ * Exports omitted from a named node remain Base (unversioned), as in zlib.
+ */
+ZLIB_1.2.0 {
+  global:
+    compressBound;
+    deflateBound;
+    inflateCopy;
+  local: FEXWasmGzip*Bridge;
+};
+ZLIB_1.2.0.2 {
+  global:
+    gzclearerr;
+    gzungetc;
+} ZLIB_1.2.0;
+ZLIB_1.2.0.8 { } ZLIB_1.2.0.2;
+ZLIB_1.2.2 { } ZLIB_1.2.0.8;
+ZLIB_1.2.2.3 {
+  global:
+    gzdirect;
+} ZLIB_1.2.2;
+ZLIB_1.2.2.4 { } ZLIB_1.2.2.3;
+ZLIB_1.2.3.3 {
+  global:
+    gzseek64;
+    gztell64;
+} ZLIB_1.2.2.4;
+ZLIB_1.2.3.4 {
+  global:
+    inflateReset2;
+} ZLIB_1.2.3.3;
+ZLIB_1.2.3.5 {
+  global:
+    gzbuffer;
+    gzclose_r;
+    gzclose_w;
+} ZLIB_1.2.3.4;
+ZLIB_1.2.5.1 {
+  global:
+    deflatePending;
+} ZLIB_1.2.3.5;
+ZLIB_1.2.5.2 { } ZLIB_1.2.5.1;
+ZLIB_1.2.7.1 {
+  global:
+    gzvprintf;
+    inflateGetDictionary;
+} ZLIB_1.2.5.2;
+ZLIB_1.2.9 {
+  global:
+    deflateGetDictionary;
+    uncompress2;
+} ZLIB_1.2.7.1;

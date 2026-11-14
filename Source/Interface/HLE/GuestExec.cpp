@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestExec.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserMemory.h"
+
+#include "LinuxSyscalls/Syscalls.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <vector>
+#include <limits.h>
+
+namespace {
+constexpr std::uint64_t GuestPageSize = 4096;
+constexpr std::uint64_t GuestPageMask = GuestPageSize - 1;
+constexpr std::uint64_t X86MaxArgStringBytes = GuestPageSize * 32; // MAX_ARG_STRLEN for the x86-64 guest ABI, including NUL.
+constexpr std::uint64_t LinuxMaxArgStrings = 0x7FFFFFFF;           // linux/binfmts.h MAX_ARG_STRINGS.
+
+// Mirrored from arch/wasm/kernel/binfmt_wasm.c. Its process_size is limited to
+// 256 KiB and includes this header, 50 wasm64 auxv words, AT_RANDOM, the
+// argument strings, and argc+envc+2 pointers. Wasm pages are 64 KiB; the 4 KiB
+// boundary below is only for x86 guest string-copy chunks.
+constexpr std::uint64_t WasmArgBlobLimit = 256 * 1024;
+constexpr std::uint64_t WasmAuxvBytes = 50 * sizeof(std::uint64_t);
+constexpr std::uint64_t WasmAtRandomBytes = 16;
+
+struct WasmProcessArgsHeader {
+  std::int32_t Length;
+  std::int32_t EnvironmentCount;
+  std::int32_t ArgumentCount;
+  char** Arguments;
+  char** Environment;
+};
+
+static_assert(sizeof(void*) == sizeof(std::uint64_t), "execve guest adapter requires wasm64 host pointers");
+static_assert(sizeof(std::size_t) == sizeof(std::uint64_t));
+static_assert(sizeof(WasmProcessArgsHeader) == 32, "binfmt_wasm wasm64 process_args header changed");
+static_assert(PATH_MAX == 4096, "x86-64 pathname limit must be 4096 bytes");
+static_assert(WasmArgBlobLimit > sizeof(WasmProcessArgsHeader) + WasmAuxvBytes + WasmAtRandomBytes);
+
+constexpr std::uint64_t WasmArgPayloadLimit = WasmArgBlobLimit - sizeof(WasmProcessArgsHeader) - WasmAuxvBytes - WasmAtRandomBytes;
+
+std::uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<std::uint64_t>(-Error);
+}
+
+int AppendGuestCString(std::uint64_t GuestString, std::uint64_t MaxStringBytes, std::uint64_t MaxAggregateBytes, std::uint32_t GuestPointerSize,
+                       int TooLongError, std::vector<char>& Storage, std::size_t& StringOffset, std::uint64_t& CopiedBytes) {
+  if (GuestString == 0) {
+    return EFAULT;
+  }
+
+  const std::uint64_t MaxGuestAddress =
+    GuestPointerSize == sizeof(std::uint32_t) ? std::numeric_limits<std::uint32_t>::max() : std::numeric_limits<std::uint64_t>::max();
+  if (GuestString > MaxGuestAddress) {
+    return EFAULT;
+  }
+
+  StringOffset = Storage.size();
+  CopiedBytes = 0;
+  std::array<char, GuestPageSize> Buffer {};
+  while (CopiedBytes < MaxStringBytes) {
+    if (CopiedBytes == MaxAggregateBytes) {
+      return E2BIG;
+    }
+    if (CopiedBytes > MaxGuestAddress - GuestString) {
+      return EFAULT;
+    }
+
+    const std::uint64_t CurrentAddress = GuestString + CopiedBytes;
+    const std::uint64_t PageRemaining = GuestPageSize - (CurrentAddress & GuestPageMask);
+    const std::uint64_t StringRemaining = MaxStringBytes - CopiedBytes;
+    const std::uint64_t AggregateRemaining = MaxAggregateBytes - CopiedBytes;
+    const std::uint64_t ChunkBytes = std::min({PageRemaining, StringRemaining, AggregateRemaining});
+    if (ChunkBytes == 0 || ChunkBytes - 1 > MaxGuestAddress - CurrentAddress) {
+      return EFAULT;
+    }
+
+    const int CopyError = FEXWasmCopyFromUser(Buffer.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(CurrentAddress)),
+                                              static_cast<std::size_t>(ChunkBytes));
+    if (CopyError != 0) {
+      return CopyError;
+    }
+
+    const auto* Null = static_cast<const char*>(std::memchr(Buffer.data(), '\0', static_cast<std::size_t>(ChunkBytes)));
+    if (Null != nullptr) {
+      const std::uint64_t BytesBeforeNull = static_cast<std::uint64_t>(Null - Buffer.data());
+      Storage.insert(Storage.end(), Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(BytesBeforeNull));
+      Storage.push_back('\0');
+      CopiedBytes += BytesBeforeNull + 1;
+      return 0;
+    }
+
+    Storage.insert(Storage.end(), Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(ChunkBytes));
+    CopiedBytes += ChunkBytes;
+  }
+
+  return TooLongError;
+}
+
+int CaptureGuestVector(std::uint64_t GuestVector, std::vector<char>& StringStorage, std::vector<std::size_t>& StringOffsets,
+                       std::uint32_t GuestPointerSize, std::uint64_t ArgMax, std::uint64_t WasmPayloadMax, std::uint64_t PathBytes,
+                       std::uint64_t& GuestPointerBytes, std::uint64_t& WasmPointerBytes, std::uint64_t& ArgumentStringBytes,
+                       std::uint64_t& StringCount) {
+  if (GuestVector == 0) {
+    return 0;
+  }
+
+  if (GuestPointerSize != sizeof(std::uint32_t) && GuestPointerSize != sizeof(std::uint64_t)) {
+    return EINVAL;
+  }
+  const std::uint64_t MaxGuestAddress =
+    GuestPointerSize == sizeof(std::uint32_t) ? std::numeric_limits<std::uint32_t>::max() : std::numeric_limits<std::uint64_t>::max();
+  if (GuestVector > MaxGuestAddress) {
+    return EFAULT;
+  }
+
+  for (std::uint64_t Index = 0;; ++Index) {
+    if (Index > (MaxGuestAddress - GuestVector) / GuestPointerSize) {
+      return EFAULT;
+    }
+    const std::uint64_t PointerAddress = GuestVector + Index * GuestPointerSize;
+    if (GuestPointerSize - 1 > MaxGuestAddress - PointerAddress) {
+      return EFAULT;
+    }
+    std::uint64_t GuestString {};
+    int PointerCopyError {};
+    if (GuestPointerSize == sizeof(std::uint32_t)) {
+      std::uint32_t GuestString32 {};
+      PointerCopyError =
+        FEXWasmCopyFromUser(&GuestString32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString32));
+      GuestString = GuestString32;
+    } else {
+      PointerCopyError =
+        FEXWasmCopyFromUser(&GuestString, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(PointerAddress)), sizeof(GuestString));
+    }
+    if (PointerCopyError != 0) {
+      return PointerCopyError;
+    }
+    if (GuestString == 0) {
+      return 0;
+    }
+
+    if (StringCount >= LinuxMaxArgStrings || GuestPointerBytes > ArgMax || GuestPointerSize > ArgMax - GuestPointerBytes ||
+        WasmPointerBytes > WasmPayloadMax || sizeof(std::uint64_t) > WasmPayloadMax - WasmPointerBytes) {
+      return E2BIG;
+    }
+    GuestPointerBytes += GuestPointerSize;
+    WasmPointerBytes += sizeof(std::uint64_t);
+    if (GuestPointerBytes > ArgMax || PathBytes > ArgMax - GuestPointerBytes ||
+        ArgumentStringBytes > ArgMax - GuestPointerBytes - PathBytes || WasmPointerBytes > WasmPayloadMax ||
+        PathBytes > WasmPayloadMax - WasmPointerBytes || ArgumentStringBytes > WasmPayloadMax - PathBytes - WasmPointerBytes) {
+      return E2BIG;
+    }
+
+    const std::uint64_t RemainingArgBytes = ArgMax - PathBytes - GuestPointerBytes - ArgumentStringBytes;
+    const std::uint64_t RemainingWasmBytes = WasmPayloadMax - PathBytes - WasmPointerBytes - ArgumentStringBytes;
+    const std::uint64_t RemainingBytes = std::min(RemainingArgBytes, RemainingWasmBytes);
+    std::size_t StringOffset {};
+    std::uint64_t StringBytes {};
+    const int StringCopyError =
+      AppendGuestCString(GuestString, X86MaxArgStringBytes, RemainingBytes, GuestPointerSize, E2BIG, StringStorage, StringOffset, StringBytes);
+    if (StringCopyError != 0) {
+      return StringCopyError;
+    }
+    StringOffsets.push_back(StringOffset);
+    ArgumentStringBytes += StringBytes;
+    ++StringCount;
+  }
+}
+
+int BuildHostPointerVector(const std::vector<std::size_t>& StringOffsets, const std::vector<char>& StringStorage,
+                           bool GuestVectorWasPresent, std::vector<char*>& HostVector, char* const*& HostPointer) {
+  if (!GuestVectorWasPresent) {
+    HostPointer = nullptr;
+    return 0;
+  }
+
+  HostVector.reserve(StringOffsets.size() + 1);
+  for (std::size_t Offset : StringOffsets) {
+    if (Offset >= StringStorage.size()) {
+      return EFAULT;
+    }
+    HostVector.push_back(const_cast<char*>(StringStorage.data() + Offset));
+  }
+  HostVector.push_back(nullptr);
+  HostPointer = HostVector.data();
+  return 0;
+}
+
+int GetHostArgMax(std::uint64_t& ArgMax) noexcept {
+  errno = 0;
+  const long Result = ::sysconf(_SC_ARG_MAX);
+  if (Result < 0) {
+    if (errno != 0) {
+      return errno;
+    }
+    // POSIX uses -1 with errno unchanged to indicate no finite limit. The
+    // stricter binfmt_wasm payload bound still caps this adapter's snapshot.
+    ArgMax = std::numeric_limits<std::uint64_t>::max();
+    return 0;
+  }
+  ArgMax = static_cast<std::uint64_t>(Result);
+  return ArgMax == 0 ? E2BIG : 0;
+}
+} // namespace
+
+static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestArgv,
+                                     std::uint64_t GuestEnvp, std::int32_t DirFD, std::int32_t Flags, std::uint32_t GuestPointerSize) {
+  if (Frame == nullptr || GuestPath == 0) {
+    return ErrorResult(EFAULT);
+  }
+  if (GuestPointerSize != sizeof(std::uint32_t) && GuestPointerSize != sizeof(std::uint64_t)) {
+    return ErrorResult(EINVAL);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  try {
+    std::vector<char> StringStorage;
+    std::size_t PathOffset {};
+    std::uint64_t PathBytes {};
+    const std::uint64_t InitialGuestPointerBytes = 2 * GuestPointerSize;
+    const std::uint64_t InitialWasmPointerBytes = 2 * sizeof(std::uint64_t);
+    if (InitialWasmPointerBytes > WasmArgPayloadLimit) {
+      return ErrorResult(E2BIG);
+    }
+    const int PathError = AppendGuestCString(GuestPath, PATH_MAX, WasmArgPayloadLimit - InitialWasmPointerBytes, GuestPointerSize,
+                                             ENAMETOOLONG, StringStorage, PathOffset, PathBytes);
+    if (PathError != 0) {
+      return ErrorResult(PathError);
+    }
+
+    std::uint64_t ArgMax {};
+    const int ArgMaxError = GetHostArgMax(ArgMax);
+    if (ArgMaxError != 0) {
+      return ErrorResult(ArgMaxError);
+    }
+    if (PathBytes > ArgMax || InitialGuestPointerBytes > ArgMax - PathBytes || PathBytes > WasmArgPayloadLimit ||
+        InitialWasmPointerBytes > WasmArgPayloadLimit - PathBytes) {
+      return ErrorResult(E2BIG);
+    }
+
+    std::uint64_t GuestPointerBytes = InitialGuestPointerBytes;
+    std::uint64_t WasmPointerBytes = InitialWasmPointerBytes;
+    std::uint64_t ArgumentStringBytes {};
+    std::uint64_t StringCount {};
+    std::vector<std::size_t> ArgumentOffsets;
+    std::vector<std::size_t> EnvironmentOffsets;
+    int CaptureError = CaptureGuestVector(GuestArgv, StringStorage, ArgumentOffsets, GuestPointerSize, ArgMax, WasmArgPayloadLimit,
+                                          PathBytes, GuestPointerBytes, WasmPointerBytes, ArgumentStringBytes, StringCount);
+    if (CaptureError != 0) {
+      return ErrorResult(CaptureError);
+    }
+
+    // Linux adds argv[0]="" when execve receives an empty argv vector.
+    // Reserve that string and pointer slot for the bounded Wasm process blob,
+    // while preserving the caller's original null/non-null argv to the handler.
+    if (ArgumentOffsets.empty()) {
+      const auto CanReserveEmptyArgument = [&](std::uint64_t Limit, std::uint64_t CurrentPointerBytes, std::uint64_t AddedPointerBytes) {
+        if (CurrentPointerBytes > Limit || AddedPointerBytes > Limit - CurrentPointerBytes) {
+          return false;
+        }
+        const std::uint64_t AfterPointer = Limit - CurrentPointerBytes - AddedPointerBytes;
+        if (PathBytes > AfterPointer) {
+          return false;
+        }
+        const std::uint64_t StringSpace = AfterPointer - PathBytes;
+        return ArgumentStringBytes < StringSpace;
+      };
+      if (!CanReserveEmptyArgument(ArgMax, GuestPointerBytes, GuestPointerSize) ||
+          !CanReserveEmptyArgument(WasmArgPayloadLimit, WasmPointerBytes, sizeof(std::uint64_t))) {
+        return ErrorResult(E2BIG);
+      }
+      GuestPointerBytes += GuestPointerSize;
+      WasmPointerBytes += sizeof(std::uint64_t);
+      ArgumentStringBytes += 1;
+      ++StringCount;
+    }
+
+    CaptureError = CaptureGuestVector(GuestEnvp, StringStorage, EnvironmentOffsets, GuestPointerSize, ArgMax, WasmArgPayloadLimit,
+                                      PathBytes, GuestPointerBytes, WasmPointerBytes, ArgumentStringBytes, StringCount);
+    if (CaptureError != 0) {
+      return ErrorResult(CaptureError);
+    }
+
+    std::vector<char*> HostArgv;
+    std::vector<char*> HostEnvp;
+    char* const* HostArgvPointer {};
+    char* const* HostEnvpPointer {};
+    const int ArgvBuildError = BuildHostPointerVector(ArgumentOffsets, StringStorage, GuestArgv != 0, HostArgv, HostArgvPointer);
+    if (ArgvBuildError != 0) {
+      return ErrorResult(ArgvBuildError);
+    }
+    const int EnvpBuildError = BuildHostPointerVector(EnvironmentOffsets, StringStorage, GuestEnvp != 0, HostEnvp, HostEnvpPointer);
+    if (EnvpBuildError != 0) {
+      return ErrorResult(EnvpBuildError);
+    }
+
+    auto* HostPath = StringStorage.data() + PathOffset;
+    if (GuestArgv == 0 && (Flags & AT_EMPTY_PATH) != 0 && HostPath[0] == '\0') {
+      // Linux supplies an empty argv[0] when execveat is given a null argv.
+      // Keep a real one-element host vector so the FD re-exec path can carry
+      // the empty argument through its filename placeholder.
+      HostArgv.push_back(nullptr);
+      HostArgvPointer = HostArgv.data();
+    }
+
+    const FEX::HLE::ExecveAtArgs AtArgs {.dirfd = DirFD, .flags = Flags};
+    return FEX::HLE::ExecveHandler(Frame, HostPath, HostArgvPointer, HostEnvpPointer, AtArgs);
+  } catch (const std::bad_alloc&) {
+    return ErrorResult(ENOMEM);
+  } catch (const std::length_error&) {
+    return ErrorResult(E2BIG);
+  }
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestExecve64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
+                                                                     std::uint64_t GuestArgv, std::uint64_t GuestEnvp, std::int32_t DirFD,
+                                                                     std::int32_t Flags) {
+  return GuestExecveImpl(Frame, GuestPath, GuestArgv, GuestEnvp, DirFD, Flags, sizeof(std::uint64_t));
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestExecve32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
+                                                                     std::uint64_t GuestArgv, std::uint64_t GuestEnvp, std::int32_t DirFD,
+                                                                     std::int32_t Flags) {
+  return GuestExecveImpl(Frame, GuestPath, GuestArgv, GuestEnvp, DirFD, Flags, sizeof(std::uint32_t));
+}

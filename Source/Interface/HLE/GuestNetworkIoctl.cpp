@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestNetworkIoctl.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <array>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <linux/ethtool.h>
+#include <linux/sockios.h>
+#include <sys/syscall.h>
+
+namespace {
+struct alignas(8) X64Ifreq {
+  std::array<std::byte, 16> Name;
+  std::array<std::byte, 24> Union;
+};
+
+static_assert(sizeof(void*) == sizeof(std::uint64_t));
+static_assert(sizeof(int) == 4);
+static_assert(sizeof(short) == 2);
+static_assert(SIOCGIFNAME == 0x8910);
+static_assert(SIOCGIFINDEX == 0x8933);
+static_assert(sizeof(X64Ifreq) == 40);
+static_assert(offsetof(X64Ifreq, Name) == 0);
+static_assert(offsetof(X64Ifreq, Union) == 16);
+
+struct X32Ifreq {
+  std::array<std::byte, 16> Name;
+  std::array<std::byte, 16> Union;
+};
+
+static_assert(sizeof(X32Ifreq) == 32);
+static_assert(offsetof(X32Ifreq, Name) == 0);
+static_assert(offsetof(X32Ifreq, Union) == 16);
+
+struct alignas(8) EttoolQueryBuffer {
+  std::array<std::byte, sizeof(struct ethtool_drvinfo)> Bytes {};
+};
+
+static_assert(sizeof(struct ethtool_value) == 8);
+static_assert(sizeof(struct ethtool_cmd) == 44);
+static_assert(sizeof(struct ethtool_drvinfo) == 196);
+
+#if !defined(SYS_ioctl)
+#error "Wasm64 network interface ioctl support requires SYS_ioctl"
+#endif
+
+std::uint64_t NegativeErrno(int Error) noexcept {
+  return static_cast<std::uint64_t>(-Error);
+}
+
+void* InvalidHostPointer() noexcept {
+  return reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max());
+}
+
+bool IsGetterCommand(std::uint32_t Command) noexcept {
+  switch (Command) {
+  case SIOCGIFNAME:
+  case SIOCGIFINDEX:
+  case SIOCGIFFLAGS:
+  case SIOCGIFMTU:
+  case SIOCGIFMETRIC:
+  case SIOCGIFTXQLEN:
+  case SIOCGIFHWADDR:
+  case SIOCGIFADDR:
+  case SIOCGIFDSTADDR:
+  case SIOCGIFBRDADDR:
+  case SIOCGIFNETMASK: return true;
+  default: return false;
+  }
+}
+
+bool IsSetterCommand(std::uint32_t Command) noexcept {
+  switch (Command) {
+  case SIOCSIFFLAGS:
+  case SIOCSIFMTU:
+  case SIOCSIFMETRIC:
+  case SIOCSIFTXQLEN:
+  case SIOCSIFHWADDR:
+  case SIOCSIFADDR:
+  case SIOCSIFDSTADDR:
+  case SIOCSIFBRDADDR:
+  case SIOCSIFNETMASK: return true;
+  default: return false;
+  }
+}
+
+bool IsSupportedCommand(std::uint32_t Command) noexcept {
+  return IsGetterCommand(Command) || IsSetterCommand(Command);
+}
+
+bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std::size_t& Size) noexcept {
+  switch (Command) {
+  case ETHTOOL_GDRVINFO: Size = sizeof(struct ethtool_drvinfo); break;
+  case ETHTOOL_GSET: Size = sizeof(struct ethtool_cmd); break;
+  case ETHTOOL_GLINK: Size = sizeof(struct ethtool_value); break;
+  default: return false;
+  }
+  std::memcpy(Buffer.Bytes.data(), &Command, sizeof(Command));
+  return true;
+}
+
+long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
+  errno = 0;
+  return static_cast<long>(::syscall(static_cast<long>(SYS_ioctl), static_cast<long>(FD), static_cast<unsigned long>(Command), Argument));
+}
+
+std::uint64_t FinishSyscall(long Result) noexcept {
+  if (Result == -1) {
+    const int Error = errno;
+    return NegativeErrno(Error == 0 ? EIO : Error);
+  }
+  return static_cast<std::uint64_t>(Result);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
+  if (Frame == nullptr) {
+    return NegativeErrno(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  X64Ifreq Ifreq {};
+  void* HostArgument = InvalidHostPointer();
+  // Linux socket ioctls copy the complete x64 ifreq, including the unused
+  // union bytes. Keep that shape for both input faults and getter copyout.
+  const bool IsEttoolCommand = Command == SIOCETHTOOL;
+  if ((IsSupportedCommand(Command) || IsEttoolCommand) &&
+      FEXWasmCopyFromUser(&Ifreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Ifreq)) == 0) {
+    HostArgument = &Ifreq;
+  }
+
+  EttoolQueryBuffer EttoolBuffer {};
+  std::array<std::byte, sizeof(std::uint64_t)> OriginalEttoolPointer {};
+  std::uint64_t GuestEttoolAddress = 0;
+  std::size_t EttoolSize = 0;
+  bool HasEttoolQuery = false;
+  bool IfreqWasCopied = HostArgument == &Ifreq;
+  if (IsEttoolCommand && IfreqWasCopied) {
+    std::memcpy(OriginalEttoolPointer.data(), Ifreq.Union.data(), OriginalEttoolPointer.size());
+    std::memcpy(&GuestEttoolAddress, OriginalEttoolPointer.data(), sizeof(GuestEttoolAddress));
+
+    std::uint32_t EttoolCommand = 0;
+    if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
+                            sizeof(EttoolCommand)) == 0) {
+      if (!InitializeEttoolQuery(EttoolCommand, EttoolBuffer, EttoolSize)) {
+        return NegativeErrno(EOPNOTSUPP);
+      }
+      const auto HostEttoolPointer = reinterpret_cast<std::uintptr_t>(EttoolBuffer.Bytes.data());
+      std::memcpy(Ifreq.Union.data(), &HostEttoolPointer, sizeof(HostEttoolPointer));
+      HasEttoolQuery = true;
+    } else {
+      const auto InvalidPointer = reinterpret_cast<std::uintptr_t>(InvalidHostPointer());
+      std::memcpy(Ifreq.Union.data(), &InvalidPointer, sizeof(InvalidPointer));
+    }
+  }
+
+  const auto Result = RawIoctl(FD, Command, HostArgument);
+  const auto GuestResult = FinishSyscall(Result);
+  if (Result != 0) {
+    return GuestResult;
+  }
+
+  if (HasEttoolQuery) {
+    const int EttoolCopyError =
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)), EttoolBuffer.Bytes.data(), EttoolSize);
+    if (EttoolCopyError != 0) {
+      return NegativeErrno(EFAULT);
+    }
+    std::memcpy(Ifreq.Union.data(), OriginalEttoolPointer.data(), OriginalEttoolPointer.size());
+  } else if (!IsGetterCommand(Command)) {
+    return GuestResult;
+  }
+
+  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Ifreq, sizeof(Ifreq));
+  return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
+}
+
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint32_t GuestArgument) {
+  if (Frame == nullptr) {
+    return NegativeErrno(EFAULT);
+  }
+  const bool IsEttoolCommand = Command == SIOCETHTOOL;
+  if (!IsSupportedCommand(Command) && !IsEttoolCommand) {
+    return NegativeErrno(ENOTTY);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  X32Ifreq GuestIfreq {};
+  X64Ifreq HostIfreq {};
+  void* HostArgument = InvalidHostPointer();
+  if (FEXWasmCopyFromUser(&GuestIfreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(GuestIfreq)) == 0) {
+    // Both ABIs place the 16-byte interface name and 16-byte ioctl union at
+    // offsets 0 and 16. Zero the host-only union tail and copy the full i386
+    // wire object so unused guest bytes survive the kernel round trip.
+    std::memcpy(&HostIfreq, &GuestIfreq, sizeof(GuestIfreq));
+    HostArgument = &HostIfreq;
+  }
+
+  std::uint32_t GuestEttoolAddress = 0;
+  EttoolQueryBuffer EttoolBuffer {};
+  std::size_t EttoolSize = 0;
+  bool HasEttoolQuery = false;
+  const bool IfreqWasCopied = HostArgument == &HostIfreq;
+  if (IsEttoolCommand && IfreqWasCopied) {
+    std::memcpy(&GuestEttoolAddress, GuestIfreq.Union.data(), sizeof(GuestEttoolAddress));
+
+    std::uint32_t EttoolCommand = 0;
+    if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
+                            sizeof(EttoolCommand)) == 0) {
+      if (!InitializeEttoolQuery(EttoolCommand, EttoolBuffer, EttoolSize)) {
+        return NegativeErrno(EOPNOTSUPP);
+      }
+      const auto HostEttoolPointer = reinterpret_cast<std::uintptr_t>(EttoolBuffer.Bytes.data());
+      std::memcpy(HostIfreq.Union.data(), &HostEttoolPointer, sizeof(HostEttoolPointer));
+      HasEttoolQuery = true;
+    } else {
+      const auto InvalidPointer = reinterpret_cast<std::uintptr_t>(InvalidHostPointer());
+      std::memcpy(HostIfreq.Union.data(), &InvalidPointer, sizeof(InvalidPointer));
+    }
+  }
+
+  const auto Result = RawIoctl(FD, Command, HostArgument);
+  const auto GuestResult = FinishSyscall(Result);
+  if (Result != 0) {
+    return GuestResult;
+  }
+
+  if (HasEttoolQuery) {
+    const int EttoolCopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
+                                                 EttoolBuffer.Bytes.data(), EttoolSize);
+    if (EttoolCopyError != 0) {
+      return NegativeErrno(EFAULT);
+    }
+    // The host ioctl saw an eight-byte host pointer in the union. Restore the
+    // complete guest union before copying the 32-byte ifreq back, including
+    // bytes beyond the i386 pointer field.
+    std::memcpy(HostIfreq.Union.data(), GuestIfreq.Union.data(), GuestIfreq.Union.size());
+  } else if (!IsGetterCommand(Command)) {
+    return GuestResult;
+  }
+
+  // Setters consume the converted host ifreq but do not copy it back to the
+  // guest. Getters return the fixed 32-byte i386 wire layout.
+  if (!IsGetterCommand(Command)) {
+    return GuestResult;
+  }
+
+  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &HostIfreq, sizeof(GuestIfreq));
+  return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
+}

@@ -1,0 +1,817 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "ArithmeticFlags.h"
+
+namespace FEXCore::CPU::Wasm64 {
+
+uint32_t RequireIntegerBitWidth(IR::OpSize Size) {
+  switch (Size) {
+  case IR::OpSize::i32Bit: return 32;
+  case IR::OpSize::i64Bit: return 64;
+  default: Require(false, "Wasm64 integer lowering requires i32 or i64 IR"); return 0;
+  }
+}
+
+void NormalizeIntegerTop(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
+  (void)RequireIntegerBitWidth(Size);
+  if (Size == IR::OpSize::i32Bit) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+  }
+}
+
+uint64_t LowBitsMask(uint32_t Width) {
+  if (Width == 0) {
+    return 0;
+  }
+  if (Width >= 64) {
+    return ~uint64_t {0};
+  }
+  return (uint64_t {1} << Width) - 1;
+}
+
+void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
+                    uint64_t GuestEntry) {
+  EmitValue(Function, IR, Count, GuestEntry);
+  if (BitWidth == 32) {
+    Function.I64Const(31);
+    Function.I64And();
+  }
+}
+
+
+void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  if (IROp->Op == IR::IROps::OP_NZCVSELECT) {
+    (void)RequireIntegerBitWidth(IROp->Size);
+    const auto* Select = IR.GetOp<IR::IROp_NZCVSelect>(CodeNode);
+    EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+    EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+    EmitNZCVCondition(Function, Select->Cond);
+    Function.Select();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  if (IROp->Op == IR::IROps::OP_NZCVSELECTINCREMENT) {
+    (void)RequireIntegerBitWidth(IROp->Size);
+    const auto* Select = IR.GetOp<IR::IROp_NZCVSelectIncrement>(CodeNode);
+
+    // Read both values before writing the destination. This preserves aliases
+    // after register allocation, including the common TrueVal == FalseVal case.
+    EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+    EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+    Function.I64Const(1);
+    Function.I64Add();
+    EmitNZCVCondition(Function, Select->Cond);
+    Function.Select();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  Require(IROp->Op == IR::IROps::OP_SELECT, "Wasm64 conditional select received unsupported IR op {}", IR::GetName(IROp->Op));
+  const auto* Select = IR.GetOp<IR::IROp_Select>(CodeNode);
+  if (Select->Cond != IR::CondClass::AL) {
+    Require(Select->CompareSize != IR::OpSize::i128Bit, "Wasm64 integer select does not support 128-bit comparisons");
+    (void)RequireIntegerBitWidth(Select->CompareSize);
+  }
+  (void)RequireIntegerBitWidth(IROp->Size);
+
+  if (Select->Cond == IR::CondClass::AL) {
+    EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+  } else {
+    // The non-NZCV condition helper consumes only these comparison fields.
+    // This keeps Select's comparison independent from the packed flag state.
+    IR::IROp_CondJump CondJump;
+    CondJump.Cmp1 = Select->Cmp1;
+    CondJump.Cmp2 = Select->Cmp2;
+    CondJump.Cond = Select->Cond;
+    CondJump.CompareSize = Select->CompareSize;
+    CondJump.FromNZCV = false;
+
+    EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+    EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+    EmitCondJumpCondition(Function, IR, &CondJump, GuestEntry);
+    Function.Select();
+  }
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)RequireIntegerBitWidth(IROp->Size);
+  const auto* Neg = IR.GetOp<IR::IROp_Neg>(CodeNode);
+
+  Function.I64Const(0);
+  EmitValue(Function, IR, Neg->Src, GuestEntry);
+  Function.I64Sub();
+  if (Neg->Cond != IR::CondClass::AL) {
+    EmitValue(Function, IR, Neg->Src, GuestEntry);
+    EmitNZCVCondition(Function, Neg->Cond);
+    Function.Select();
+  }
+
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_LoadFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t ExpectedRegister = IROp->Op == IR::IROps::OP_LOADPF ? GuestPFRegister : GuestAFRegister;
+  const IR::PhysicalRegister Destination = IR::PhysicalRegister(CodeNode);
+  Require(Destination.AsRegClass() == IR::RegClass::GPRFixed && Destination.Reg == ExpectedRegister, "Wasm64 PF/AF load did not map to its "
+                                                                                                     "fixed guest register");
+  // Register allocation aliases LoadPF/LoadAF with the dedicated fixed
+  // register locals seeded from CpuStateFrame at block entry.
+  return;
+}
+
+void LoweringContext::Op_StoreFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)RequireIntegerBitWidth(IROp->Size);
+  IR::OrderedNodeWrapper Value;
+  const uint32_t Destination = IROp->Op == IR::IROps::OP_STOREPF ? GuestPFRegister : GuestAFRegister;
+  if (IROp->Op == IR::IROps::OP_STOREPF) {
+    const auto* Store = IR.GetOp<IR::IROp_StorePF>(CodeNode);
+    Value = Store->Value;
+  } else {
+    const auto* Store = IR.GetOp<IR::IROp_StoreAF>(CodeNode);
+    Value = Store->Value;
+  }
+  EmitValue(Function, IR, Value, GuestEntry);
+  Function.LocalSet(WasmFixedRegisterLocalBase + Destination);
+  return;
+}
+
+void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+  (void)RequireIntegerBitWidth(IROp->Size);
+  Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 LoadNZCV must produce an i32 value");
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV state");
+  Function.I64Const(0xf000'0000);
+  Function.I64And();
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_StoreConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+  const auto* Store = IR.GetOp<IR::IROp_StoreNZCV>(CodeNode);
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, IR, Store->Value, GuestEntry);
+  Function.I64Const(0xf000'0000);
+  Function.I64And();
+  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV state");
+  return;
+}
+
+void LoweringContext::Op_LoadDirectionFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  constexpr uint32_t DFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]);
+  Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 LoadDF must produce an i64 value");
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load8S(DFOffset), "Wasm64 could not sign-extend the guest DF byte");
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)RequireIntegerBitWidth(IROp->Size);
+  const auto* Add = IR.GetOp<IR::IROp_Add>(CodeNode);
+  EmitValue(Function, IR, Add->Src1, GuestEntry);
+  EmitValue(Function, IR, Add->Src2, GuestEntry);
+  Function.I64Add();
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)RequireIntegerBitWidth(IROp->Size);
+  const auto* Sub = IR.GetOp<IR::IROp_Sub>(CodeNode);
+  EmitValue(Function, IR, Sub->Src1, GuestEntry);
+  EmitValue(Function, IR, Sub->Src2, GuestEntry);
+  Function.I64Sub();
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+namespace {
+  constexpr int64_t MultiplyLow32Mask = 0xffff'ffffLL;
+
+  void EmitMultiplyHigh64(CodeEmitter::FunctionEmitter& Function, uint32_t Src1Local, uint32_t Src2Local, bool IsSigned) {
+    // Split each operand into two 32-bit limbs. Let B=2^32. With
+    // t=a1*b0+(a0*b0>>32), the high half is
+    // a1*b1+(t>>32)+(((t&B-1)+a0*b1)>>32). Every intermediate fits in i64.
+    Function.LocalGet(Src1Local);
+    Function.I64Const(MultiplyLow32Mask);
+    Function.I64And();
+    Function.LocalGet(Src2Local);
+    Function.I64Const(MultiplyLow32Mask);
+    Function.I64And();
+    Function.I64Mul();
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.LocalSet(WasmScratchLocal2); // high 32 bits of a0*b0
+
+    Function.LocalGet(Src1Local);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.LocalGet(Src2Local);
+    Function.I64Const(MultiplyLow32Mask);
+    Function.I64And();
+    Function.I64Mul();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Add();
+    Function.LocalSet(WasmArithmeticResultLocal); // t=a1*b0+(a0*b0>>32)
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(MultiplyLow32Mask);
+    Function.I64And();
+    Function.LocalGet(Src1Local);
+    Function.I64Const(MultiplyLow32Mask);
+    Function.I64And();
+    Function.LocalGet(Src2Local);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I64Mul();
+    Function.I64Add();
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.LocalSet(WasmScratchLocal2); // carry from t_low+a0*b1
+
+    Function.LocalGet(Src1Local);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.LocalGet(Src2Local);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I64Mul();
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I64Add();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Add();
+
+    if (IsSigned) {
+      // Convert the unsigned product's high half to signed multiplication:
+      // high_s = high_u - (a<0 ? b : 0) - (b<0 ? a : 0), modulo 2^64.
+      Function.LocalGet(Src1Local);
+      Function.I64Const(63);
+      Function.I64ShrS();
+      Function.LocalGet(Src2Local);
+      Function.I64And();
+      Function.I64Sub();
+      Function.LocalGet(Src2Local);
+      Function.I64Const(63);
+      Function.I64ShrS();
+      Function.LocalGet(Src1Local);
+      Function.I64And();
+      Function.I64Sub();
+    }
+  }
+} // namespace
+
+void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  switch (IROp->Op) {
+  case IR::IROps::OP_MUL: {
+    const auto* Multiply = IR.GetOp<IR::IROp_Mul>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  case IR::IROps::OP_UMUL: {
+    const auto* Multiply = IR.GetOp<IR::IROp_UMul>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  case IR::IROps::OP_UMULL: {
+    const auto* Multiply = IR.GetOp<IR::IROp_UMull>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  case IR::IROps::OP_SMULL: {
+    const auto* Multiply = IR.GetOp<IR::IROp_SMull>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  case IR::IROps::OP_MULH: {
+    const auto* Multiply = IR.GetOp<IR::IROp_MulH>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  case IR::IROps::OP_UMULH: {
+    const auto* Multiply = IR.GetOp<IR::IROp_UMulH>(CodeNode);
+    Src1 = Multiply->Src1;
+    Src2 = Multiply->Src2;
+    break;
+  }
+  default: Require(false, "Wasm64 multiply lowering received non-multiply opcode {}", IR::GetName(IROp->Op)); return;
+  }
+
+  const bool IsSigned = IROp->Op == IR::IROps::OP_MUL || IROp->Op == IR::IROps::OP_SMULL || IROp->Op == IR::IROps::OP_MULH;
+  const bool IsLong = IROp->Op == IR::IROps::OP_UMULL || IROp->Op == IR::IROps::OP_SMULL;
+  const bool IsHigh = IROp->Op == IR::IROps::OP_MULH || IROp->Op == IR::IROps::OP_UMULH;
+  const uint32_t Width = IsLong ? 32 : RequireIntegerBitWidth(IROp->Size);
+
+  if (!IsHigh && !IsLong) {
+    // Signed and unsigned multiplication have the same low W bits.
+    EmitValue(Function, IR, Src1, GuestEntry);
+    if (Width == 32) {
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    }
+    EmitValue(Function, IR, Src2, GuestEntry);
+    if (Width == 32) {
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    }
+    Function.I64Mul();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  if (IsLong) {
+    // UMull and SMull consume the low 32 bits of each input and return all 64
+    // product bits. SMull must sign-extend those 32-bit operands explicitly.
+    for (const IR::OrderedNodeWrapper Operand : {Src1, Src2}) {
+      EmitValue(Function, IR, Operand, GuestEntry);
+      if (IsSigned) {
+        Function.I64Const(32);
+        Function.I64Shl();
+        Function.I64Const(32);
+        Function.I64ShrS();
+      } else {
+        Function.I64Const(MultiplyLow32Mask);
+        Function.I64And();
+      }
+    }
+    Function.I64Mul();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  if (Width == 32) {
+    EmitValue(Function, IR, Src1, GuestEntry);
+    if (IsSigned) {
+      Function.I64Const(32);
+      Function.I64Shl();
+      Function.I64Const(32);
+      Function.I64ShrS();
+    } else {
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    }
+    EmitValue(Function, IR, Src2, GuestEntry);
+    if (IsSigned) {
+      Function.I64Const(32);
+      Function.I64Shl();
+      Function.I64Const(32);
+      Function.I64ShrS();
+    } else {
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    }
+    Function.I64Mul();
+    if (IsSigned) {
+      Function.I64Const(32);
+      Function.I64ShrS();
+    } else {
+      Function.I64Const(32);
+      Function.I64ShrU();
+    }
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  EmitValue(Function, IR, Src1, GuestEntry);
+  Function.LocalSet(WasmScratchLocal0);
+  EmitValue(Function, IR, Src2, GuestEntry);
+  Function.LocalSet(WasmScratchLocal1);
+  EmitMultiplyHigh64(Function, WasmScratchLocal0, WasmScratchLocal1, IsSigned);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const bool IsAdd = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_ADDNZCV;
+  const bool HasResult = IROp->Op == IR::IROps::OP_ADDWITHFLAGS || IROp->Op == IR::IROps::OP_SUBWITHFLAGS;
+  uint32_t Width;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 add/sub flags require an 8, 16, 32, or 64-bit size"); return;
+  }
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  switch (IROp->Op) {
+  case IR::IROps::OP_ADDWITHFLAGS: {
+    const auto* Op = IR.GetOp<IR::IROp_AddWithFlags>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+    break;
+  }
+  case IR::IROps::OP_SUBWITHFLAGS: {
+    const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+    break;
+  }
+  case IR::IROps::OP_ADDNZCV: {
+    const auto* Op = IR.GetOp<IR::IROp_AddNZCV>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+    break;
+  }
+  case IR::IROps::OP_SUBNZCV: {
+    const auto* Op = IR.GetOp<IR::IROp_SubNZCV>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+    break;
+  }
+  default: ERROR_AND_DIE_FMT("unreachable Wasm add/sub flags dispatch");
+  }
+
+  EmitValue(Function, IR, Src1, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal0);
+  EmitValue(Function, IR, Src2, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal1);
+  Wasm64::EmitAddSubNZCV(Function, Width, !IsAdd, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
+
+  // The helper leaves packed flags on the stack and preserves both input
+  // locals. Src2 is dead after this op, so use its local to stage flags.
+  Function.LocalSet(WasmScratchLocal1);
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmScratchLocal1);
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed add/sub NZCV state");
+  if (HasResult) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  }
+  return;
+}
+
+void LoweringContext::Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  uint32_t BitWidth;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: BitWidth = 8; break;
+  case IR::OpSize::i16Bit: BitWidth = 16; break;
+  case IR::OpSize::i32Bit: BitWidth = 32; break;
+  case IR::OpSize::i64Bit: BitWidth = 64; break;
+  default: Require(false, "Wasm64 NOT supports only 8/16/32/64-bit IR"); return;
+  }
+
+  const auto* Not = IR.GetOp<IR::IROp_Not>(CodeNode);
+  EmitValue(Function, IR, Not->Src, GuestEntry);
+  Function.I64Const(-1);
+  Function.I64Xor();
+  if (BitWidth < 32) {
+    Function.I64Const(static_cast<int64_t>(LowBitsMask(BitWidth)));
+    Function.I64And();
+  } else {
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  uint32_t BitWidth;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: BitWidth = 8; break;
+  case IR::OpSize::i16Bit: BitWidth = 16; break;
+  case IR::OpSize::i32Bit: BitWidth = 32; break;
+  case IR::OpSize::i64Bit: BitWidth = 64; break;
+  default: Require(false, "Wasm64 AND/OR/XOR supports only 8/16/32/64-bit IR"); return;
+  }
+
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  if (IROp->Op == IR::IROps::OP_AND) {
+    const auto* Binary = IR.GetOp<IR::IROp_And>(CodeNode);
+    Src1 = Binary->Src1;
+    Src2 = Binary->Src2;
+  } else if (IROp->Op == IR::IROps::OP_OR) {
+    const auto* Binary = IR.GetOp<IR::IROp_Or>(CodeNode);
+    Src1 = Binary->Src1;
+    Src2 = Binary->Src2;
+  } else {
+    const auto* Binary = IR.GetOp<IR::IROp_Xor>(CodeNode);
+    Src1 = Binary->Src1;
+    Src2 = Binary->Src2;
+  }
+  EmitValue(Function, IR, Src1, GuestEntry);
+  EmitValue(Function, IR, Src2, GuestEntry);
+  if (IROp->Op == IR::IROps::OP_AND) {
+    Function.I64And();
+  } else if (IROp->Op == IR::IROps::OP_OR) {
+    Function.I64Or();
+  } else {
+    Function.I64Xor();
+  }
+  if (BitWidth < 32) {
+    Function.I64Const(static_cast<int64_t>(LowBitsMask(BitWidth)));
+    Function.I64And();
+  } else {
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  uint8_t BitShift;
+  if (IROp->Op == IR::IROps::OP_ORLSHL) {
+    const auto* Fused = IR.GetOp<IR::IROp_Orlshl>(CodeNode);
+    Src1 = Fused->Src1;
+    Src2 = Fused->Src2;
+    BitShift = Fused->BitShift;
+  } else if (IROp->Op == IR::IROps::OP_ORLSHR) {
+    const auto* Fused = IR.GetOp<IR::IROp_Orlshr>(CodeNode);
+    Src1 = Fused->Src1;
+    Src2 = Fused->Src2;
+    BitShift = Fused->BitShift;
+  } else {
+    const auto* Fused = IR.GetOp<IR::IROp_Ornror>(CodeNode);
+    Src1 = Fused->Src1;
+    Src2 = Fused->Src2;
+    BitShift = Fused->BitShift;
+  }
+  Require(BitShift < BitWidth, "Wasm64 fused OR shift is outside the selected bit width");
+
+  EmitValue(Function, IR, Src1, GuestEntry);
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(WasmScratchLocal0);
+  EmitValue(Function, IR, Src2, GuestEntry);
+  NormalizeIntegerTop(Function, IROp->Size);
+
+  if (IROp->Op == IR::IROps::OP_ORLSHL) {
+    Function.I64Const(BitShift);
+    Function.I64Shl();
+  } else if (IROp->Op == IR::IROps::OP_ORLSHR) {
+    Function.I64Const(BitShift);
+    Function.I64ShrU();
+  } else if (BitWidth == 64) {
+    Function.I64Const(BitShift);
+    Function.I64Rotr();
+    Function.I64Const(-1);
+    Function.I64Xor();
+  } else {
+    // Wasm rotates i64 values at 64 bits, so implement ROR32 explicitly.
+    Function.LocalSet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(BitShift);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const((32 - BitShift) & 31);
+    Function.I64Shl();
+    Function.I64Or();
+    Function.I64Const(-1);
+    Function.I64Xor();
+  }
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Or();
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  if (IROp->Op == IR::IROps::OP_LSHL) {
+    const auto* Shift = IR.GetOp<IR::IROp_Lshl>(CodeNode);
+    Src1 = Shift->Src1;
+    Src2 = Shift->Src2;
+  } else if (IROp->Op == IR::IROps::OP_LSHR) {
+    const auto* Shift = IR.GetOp<IR::IROp_Lshr>(CodeNode);
+    Src1 = Shift->Src1;
+    Src2 = Shift->Src2;
+  } else {
+    const auto* Shift = IR.GetOp<IR::IROp_Ashr>(CodeNode);
+    Src1 = Shift->Src1;
+    Src2 = Shift->Src2;
+  }
+  EmitValue(Function, IR, Src1, GuestEntry);
+  if (IROp->Op == IR::IROps::OP_ASHR && BitWidth == 32) {
+    // I32 values are zero-extended in locals; sign-extend the operand
+    // before using the Wasm i64 arithmetic shift.
+    Function.I64Const(32);
+    Function.I64Shl();
+    Function.I64Const(32);
+    Function.I64ShrS();
+  }
+  EmitShiftCount(Function, IR, Src2, BitWidth, GuestEntry);
+  if (IROp->Op == IR::IROps::OP_LSHL) {
+    Function.I64Shl();
+  } else if (IROp->Op == IR::IROps::OP_LSHR) {
+    Function.I64ShrU();
+  } else {
+    Function.I64ShrS();
+  }
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  const auto* Rotate = IR.GetOp<IR::IROp_Ror>(CodeNode);
+  if (BitWidth == 64) {
+    EmitValue(Function, IR, Rotate->Src1, GuestEntry);
+    EmitValue(Function, IR, Rotate->Src2, GuestEntry);
+    Function.I64Rotr();
+  } else {
+    EmitValue(Function, IR, Rotate->Src1, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Rotate->Src2, GuestEntry);
+    Function.I64Const(31);
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(32);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    Function.I64Const(31);
+    Function.I64And();
+    Function.I64Shl();
+    Function.I64Or();
+  }
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  IR::OrderedNodeWrapper Dest;
+  IR::OrderedNodeWrapper Src;
+  uint8_t Width;
+  uint8_t LSB;
+  if (IROp->Op == IR::IROps::OP_BFI) {
+    const auto* Bfi = IR.GetOp<IR::IROp_Bfi>(CodeNode);
+    Dest = Bfi->Dest;
+    Src = Bfi->Src;
+    Width = Bfi->Width;
+    LSB = Bfi->lsb;
+  } else {
+    Require(IROp->Op == IR::IROps::OP_BFXIL, "Wasm64 bitfield insertion received unsupported IR op {}", IR::GetName(IROp->Op));
+    const auto* Bfxil = IR.GetOp<IR::IROp_Bfxil>(CodeNode);
+    Dest = Bfxil->Dest;
+    Src = Bfxil->Src;
+    Width = Bfxil->Width;
+    LSB = Bfxil->lsb;
+  }
+  Require(static_cast<uint16_t>(Width) + LSB <= BitWidth, "Wasm64 bitfield insertion is outside the selected bit width");
+
+  // BFXIL extracts from Src at LSB and writes the result at bit zero; BFI
+  // reads Src from bit zero and writes at LSB.
+  const uint32_t SourceLSB = IROp->Op == IR::IROps::OP_BFXIL ? LSB : 0;
+  const uint32_t DestinationLSB = IROp->Op == IR::IROps::OP_BFXIL ? 0 : LSB;
+  if (Width == 0) {
+    EmitValue(Function, IR, Dest, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+  } else if (Width == BitWidth && LSB == 0) {
+    EmitValue(Function, IR, Src, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+  } else {
+    const uint64_t FieldMask = LowBitsMask(Width);
+    const uint64_t InsertMask = FieldMask << DestinationLSB;
+    EmitValue(Function, IR, Dest, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Src, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    if (SourceLSB != 0) {
+      Function.I64Const(SourceLSB);
+      Function.I64ShrU();
+    }
+    Function.I64Const(std::bit_cast<int64_t>(FieldMask));
+    Function.I64And();
+    if (DestinationLSB != 0) {
+      Function.I64Const(DestinationLSB);
+      Function.I64Shl();
+    }
+    Function.LocalSet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(std::bit_cast<int64_t>(~InsertMask));
+    Function.I64And();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Or();
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  uint8_t Width;
+  uint8_t LSB;
+  IR::OrderedNodeWrapper Src;
+  if (IROp->Op == IR::IROps::OP_BFE) {
+    const auto* Bfe = IR.GetOp<IR::IROp_Bfe>(CodeNode);
+    Width = Bfe->Width;
+    LSB = Bfe->lsb;
+    Src = Bfe->Src;
+  } else {
+    const auto* Bfe = IR.GetOp<IR::IROp_Sbfe>(CodeNode);
+    Width = Bfe->Width;
+    LSB = Bfe->lsb;
+    Src = Bfe->Src;
+  }
+  Require(static_cast<uint16_t>(Width) + LSB <= BitWidth, "Wasm64 bitfield extraction is outside the selected bit width");
+
+  if (Width == 0) {
+    Function.I64Const(0);
+  } else {
+    EmitValue(Function, IR, Src, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    if (LSB != 0) {
+      Function.I64Const(LSB);
+      Function.I64ShrU();
+    }
+    if (Width != BitWidth) {
+      Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
+      Function.I64And();
+    }
+    if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
+      // Values live in i64 locals even for i32 IR. Move the extracted sign
+      // bit to bit 63 before the arithmetic shift, then normalize the result.
+      const uint32_t Shift = 64 - Width;
+      Function.I64Const(Shift);
+      Function.I64Shl();
+      Function.I64Const(Shift);
+      Function.I64ShrS();
+    }
+  }
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_Parity(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 Parity must produce an i32 value");
+  const auto* Parity = IR.GetOp<IR::IROp_Parity>(CodeNode);
+  EmitValue(Function, IR, Parity->Raw, GuestEntry);
+  NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  Function.LocalSet(WasmScratchLocal0);
+
+  // Match the ARM backend's i32 xor-folding sequence. Invert complements
+  // the result across 32 bits; Mask keeps only the parity bit.
+  for (const uint32_t Shift : {4, 2}) {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(Shift);
+    Function.I64ShrU();
+    Function.I64Xor();
+    Function.LocalSet(WasmScratchLocal0);
+  }
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Const(1);
+  Function.I64ShrU();
+  Function.I64Xor();
+  if (Parity->Invert) {
+    Function.I64Const(0xffff'ffff);
+    Function.I64Xor();
+  }
+  if (Parity->Mask) {
+    Function.I64Const(1);
+    Function.I64And();
+  }
+  NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+} // namespace FEXCore::CPU::Wasm64

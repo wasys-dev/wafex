@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source_dir="${FEX_WASM64_SOURCE_DIR:-$(cd -- "$script_dir/../../FEX-wasm" && pwd)}"
+sdk_root="${FEX_WASM64_SDK_ROOT:-}"
+host_thunkgen="${FEX_HOST_THUNKGEN:-}"
+maximum_memory_pages="${FEX_WASM64_MAX_MEMORY_PAGES:-}"
+build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
+build_thunks=ON
+
+usage() {
+  cat <<'EOF'
+Usage: build-fex-sdk-wasm64.sh --sdk-root PATH --host-thunkgen PATH \
+                               [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
+                               [--source-dir PATH] [--build-dir PATH]
+
+Configure and build the full FEX wasm64/Linux source tree using a previously
+exported Linux64-ABI dynamic SDK. The SDK must contain wasm-linux-dlopen-cc/c++,
+its startup sysroot and compiler materials. The page count is checked against
+the SDK's executable linker response file before being passed as
+FEX_WASM_MAX_MEMORY_PAGES. Builds are kept under /tmp.
+
+The native thunkgen path is passed to FEX's FEX_HOST_THUNKGEN option while
+BUILD_THUNKS is enabled by default. Use --build-thunks OFF for the core-only
+build phase when the SDK lacks optional thunk dependencies. No SDK or host
+tool is built by this script.
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+  --sdk-root)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    sdk_root="$2"
+    shift 2
+    ;;
+  --host-thunkgen)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    host_thunkgen="$2"
+    shift 2
+    ;;
+  --max-memory-pages)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    maximum_memory_pages="$2"
+    shift 2
+    ;;
+  --build-thunks)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    build_thunks="$2"
+    if [[ $build_thunks != ON && $build_thunks != OFF ]]; then
+      printf 'invalid --build-thunks value: %s (expected ON or OFF)\n' "$build_thunks" >&2
+      usage >&2
+      exit 2
+    fi
+    shift 2
+    ;;
+  --source-dir)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    source_dir="$2"
+    shift 2
+    ;;
+  --build-dir)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    build_dir="$2"
+    shift 2
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    printf 'unknown argument: %s\n' "$1" >&2
+    usage >&2
+    exit 2
+    ;;
+  esac
+done
+
+if [[ -z $sdk_root ]]; then
+  printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set FEX_WASM64_SDK_ROOT\n' >&2
+  exit 2
+fi
+if [[ -z $host_thunkgen ]]; then
+  printf 'native thunkgen is required; pass --host-thunkgen or set FEX_HOST_THUNKGEN\n' >&2
+  exit 2
+fi
+if [[ ! -d $sdk_root ]]; then
+  printf 'Linux64-ABI dynamic SDK path does not exist or is not a directory: %s\n' "$sdk_root" >&2
+  exit 2
+fi
+if [[ ! -f $host_thunkgen || ! -x $host_thunkgen ]]; then
+  printf 'native host thunkgen path is missing or not executable: %s\n' "$host_thunkgen" >&2
+  exit 2
+fi
+if [[ ! -d $source_dir || ! -f "$source_dir/CMakeLists.txt" ]]; then
+  printf 'FEX source directory is missing CMakeLists.txt: %s\n' "$source_dir" >&2
+  exit 2
+fi
+if [[ ! -f "$source_dir/Data/CMake/toolchain_wasm64.cmake" ]]; then
+  printf 'FEX wasm64 CMake toolchain is missing under source directory: %s\n' "$source_dir" >&2
+  exit 2
+fi
+
+command -v cmake >/dev/null || {
+  printf 'cmake is required to configure FEX\n' >&2
+  exit 2
+}
+command -v ninja >/dev/null || {
+  printf 'ninja is required to configure FEX with the selected generator\n' >&2
+  exit 2
+}
+command -v realpath >/dev/null || {
+  printf 'realpath is required to validate SDK and host-tool paths\n' >&2
+  exit 2
+}
+
+sdk_root="$(realpath -e -- "$sdk_root")"
+source_dir="$(realpath -e -- "$source_dir")"
+host_thunkgen="$(realpath -e -- "$host_thunkgen")"
+build_dir="$(realpath -m -- "$build_dir")"
+
+case "$build_dir/" in
+/tmp/*)
+  if [[ $build_dir == /tmp ]]; then
+    printf 'build directory must be a subdirectory of /tmp: %s\n' "$build_dir" >&2
+    exit 2
+  fi
+  ;;
+*)
+  printf 'build directory must be under /tmp: %s\n' "$build_dir" >&2
+  exit 2
+  ;;
+esac
+
+sdk_bin="$sdk_root/bin"
+sdk_materials="$sdk_root/share/linux-wasm-dynamic-sdk/build-materials"
+compiler_config="$sdk_materials/recipes/compiler.cfg"
+cxx_config="$sdk_materials/recipes/compiler-cxx.cfg"
+startup_sysroot="$sdk_materials/startup-sysroot"
+linker_response="$startup_sysroot/lib/wasm-linux-executable.rsp"
+
+for tool in \
+  "$sdk_bin/wasm-linux-dlopen-cc" \
+  "$sdk_bin/wasm-linux-dlopen-c++" \
+  "$sdk_materials/compiler/bin/llvm-ar" \
+  "$sdk_materials/compiler/bin/llvm-ranlib" \
+  "$sdk_materials/compiler/bin/llvm-nm" \
+  "$sdk_materials/compiler/bin/wasm-ld"; do
+  if [[ ! -x $tool || -d $tool ]]; then
+    printf 'required SDK tool is missing or not executable: %s\n' "$tool" >&2
+    exit 2
+  fi
+done
+if [[ ! -x $host_thunkgen || -d $host_thunkgen ]]; then
+  printf 'native host thunkgen is missing or not executable: %s\n' "$host_thunkgen" >&2
+  exit 2
+fi
+for material in "$startup_sysroot" "$compiler_config" "$cxx_config" "$linker_response"; do
+  if [[ ! -e $material ]]; then
+    printf 'required Linux64-ABI SDK material is missing: %s\n' "$material" >&2
+    exit 2
+  fi
+done
+if [[ ! -d $startup_sysroot ]]; then
+  printf 'SDK startup sysroot is not a directory: %s\n' "$startup_sysroot" >&2
+  exit 2
+fi
+for config in "$compiler_config" "$cxx_config"; do
+  if ! grep -Fq -- '--target=wasm64-unknown-linux-musl' "$config" ||
+    ! grep -Fq -- '-mabi=linux64' "$config"; then
+    printf 'compiler configuration is not a Linux64-ABI wasm64 profile: %s\n' "$config" >&2
+    exit 2
+  fi
+done
+
+read_sdk_max_memory_bytes() {
+  local response_file="$1"
+  local line token first_char last_char value count=0 result=""
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -n $line ]] || continue
+    token="$line"
+    first_char="${line:0:1}"
+    if [[ $first_char == "'" || $first_char == '"' ]]; then
+      last_char="${line: -1}"
+      if [[ $first_char != "$last_char" ]]; then
+        if [[ ${line:1} == --max-memory* ]]; then
+          printf 'Malformed quoting on SDK --max-memory token: %s\n' "$line" >&2
+          return 2
+        fi
+        continue
+      fi
+      token="${line:1:${#line}-2}"
+    fi
+
+    if [[ $token == --max-memory || $token == --max-memory=* ]]; then
+      ((count += 1))
+      if [[ $token != --max-memory=* ]]; then
+        printf 'SDK --max-memory token has no numeric value: %s\n' "$line" >&2
+        return 2
+      fi
+      value="${token#*=}"
+      if [[ ! $value =~ ^[1-9][0-9]*$ ]]; then
+        printf 'Invalid SDK --max-memory value: %s\n' "$line" >&2
+        return 2
+      fi
+      result="$value"
+    fi
+  done <"$response_file"
+
+  if ((count != 1)); then
+    printf 'SDK executable linker response must contain exactly one --max-memory token: %s\n' \
+      "$response_file" >&2
+    return 2
+  fi
+  printf '%s\n' "$result"
+}
+
+memory_bytes="$(read_sdk_max_memory_bytes "$linker_response")"
+if ((10#$memory_bytes % 65536 != 0)); then
+  printf 'SDK maximum memory is not an integral number of 64-KiB pages: %s\n' "$memory_bytes" >&2
+  exit 2
+fi
+sdk_memory_pages=$((10#$memory_bytes / 65536))
+
+if [[ -z $maximum_memory_pages ]]; then
+  maximum_memory_pages="$sdk_memory_pages"
+elif [[ ! $maximum_memory_pages =~ ^[1-9][0-9]*$ ]] ||
+  ((maximum_memory_pages != sdk_memory_pages)); then
+  printf 'requested max memory pages (%s) do not match SDK profile (%s)\n' \
+    "$maximum_memory_pages" "$sdk_memory_pages" >&2
+  exit 2
+fi
+if ((maximum_memory_pages > 281474976710656)); then
+  printf 'max memory pages exceeds the wasm64 memory64 limit: %s\n' "$maximum_memory_pages" >&2
+  exit 2
+fi
+
+printf 'FEX source: %s\n' "$source_dir"
+printf 'Linux64-ABI SDK: %s\n' "$sdk_root"
+printf 'Host thunkgen: %s\n' "$host_thunkgen"
+printf 'Build FEX thunks: %s\n' "$build_thunks"
+printf 'SDK maximum memory: %s pages (%s bytes)\n' "$maximum_memory_pages" "$memory_bytes"
+printf 'Build output: %s\n' "$build_dir"
+
+cmake -S "$source_dir" -B "$build_dir" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$source_dir/Data/CMake/toolchain_wasm64.cmake" \
+  -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
+  -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
+  -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
+  -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
+  -DCMAKE_BUILD_TYPE:STRING=Release \
+  -DCMAKE_INSTALL_PREFIX:PATH=/tmp/fex-wasm64-sdk-install \
+  -DBUILD_TESTING:BOOL=OFF \
+  -DBUILD_FEXCONFIG:BOOL=OFF \
+  -DBUILD_THUNKS:BOOL="$build_thunks"
+
+if [[ -n ${CMAKE_BUILD_PARALLEL_LEVEL:-} ]]; then
+  cmake --build "$build_dir" --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
+else
+  cmake --build "$build_dir" --parallel 2
+fi
+
+printf 'built FEX wasm64/Linux tree (BUILD_THUNKS=%s) in %s\n' "$build_thunks" "$build_dir"

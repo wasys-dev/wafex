@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  constexpr const char* Operation = "VStoreNonTemporal";
+
+  void RequireGPRAddress(const IR::IRListView& IR, IR::OrderedNodeWrapper Address, const char* OpName) {
+    Require(!Address.IsInvalid(), "Wasm64 {} received an invalid memory address", OpName);
+
+    bool IsInlineAddress = false;
+    if (!Address.IsImmediate()) {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Address);
+      Require(Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit, "Wasm64 {} address must be an i32 or i64 GPR", OpName);
+      IsInlineAddress = Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+    }
+
+    if (!IsInlineAddress) {
+      const IR::PhysicalRegister Register = Address.IsImmediate() ? IR::PhysicalRegister(Address) : IR::PhysicalRegister(IR.GetNode(Address));
+      Require(Register.AsRegClass() == IR::RegClass::GPR || Register.AsRegClass() == IR::RegClass::GPRFixed,
+              "Wasm64 {} address must use a GPR local", OpName);
+    }
+  }
+
+  void RequireVector128(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* OpName) {
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid vector value", OpName);
+    if (!Value.IsImmediate()) {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+      Require(Header->Size == IR::OpSize::i128Bit, "Wasm64 {} requires an i128 source vector", OpName);
+    }
+  }
+
+  void EmitEffectiveAddress(LoweringContext& Context, IR::OrderedNodeWrapper Address, int8_t Offset) {
+    EmitValue(Context.Function, Context.IR, Address, Context.GuestEntry);
+    Context.Function.I64Const(static_cast<int64_t>(Offset));
+    Context.Function.I64Add();
+    Context.Function.LocalSet(WasmScratchLocal0);
+  }
+
+  void EmitSingleStore(LoweringContext& Context, const IR::IROp_Header* IROp, const IR::IROp_VStoreNonTemporal* Op) {
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VStoreNonTemporal supports only i128 stores; i256 requires a split pair");
+    Require(static_cast<int32_t>(Op->Offset) % 16 == 0, "Wasm64 VStoreNonTemporal offset must be 16-byte aligned");
+    RequireGPRAddress(Context.IR, Op->Addr, Operation);
+    RequireVector128(Context.IR, Op->Value, Operation);
+
+    EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
+    Context.Function.LocalGet(WasmScratchLocal0);
+    EmitFPRValue(Context.Function, Context.IR, Op->Value);
+    EmitGuestMemoryVectorStore(Context, IROp->Size);
+  }
+
+  void EmitPairStore(LoweringContext& Context, const IR::IROp_VStoreNonTemporalPair* Op) {
+    Require(static_cast<int32_t>(Op->Offset) % 16 == 0, "Wasm64 VStoreNonTemporalPair offset must be 16-byte aligned");
+    RequireGPRAddress(Context.IR, Op->Addr, "VStoreNonTemporalPair");
+    RequireVector128(Context.IR, Op->ValueLow, "VStoreNonTemporalPair");
+    RequireVector128(Context.IR, Op->ValueHigh, "VStoreNonTemporalPair");
+
+    // Capture the effective base and both source vectors before the first
+    // write. The dedicated system vector local temporarily holds the high
+    // half while the low half is stored.
+    EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
+    Context.Function.LocalGet(WasmScratchLocal0);
+    EmitFPRValue(Context.Function, Context.IR, Op->ValueLow);
+    EmitFPRValue(Context.Function, Context.IR, Op->ValueHigh);
+    Context.Function.LocalSet(WasmSystemVectorLocal);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+
+    Context.Function.LocalGet(WasmScratchLocal0);
+    Context.Function.I64Const(16);
+    Context.Function.I64Add();
+    Context.Function.LocalGet(WasmSystemVectorLocal);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+  }
+} // namespace
+
+void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VSTORENONTEMPORAL: {
+    const auto* Op = Context.IR.GetOp<IR::IROp_VStoreNonTemporal>(CodeNode);
+    EmitSingleStore(Context, IROp, Op);
+    return;
+  }
+  case IR::IROps::OP_VSTORENONTEMPORALPAIR: {
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VStoreNonTemporalPair supports only i128 elements");
+    const auto* Op = Context.IR.GetOp<IR::IROp_VStoreNonTemporalPair>(CodeNode);
+    EmitPairStore(Context, Op);
+    return;
+  }
+  default: EmitUnsupported(IROp); return;
+  }
+}
+} // namespace FEXCore::CPU::Wasm64

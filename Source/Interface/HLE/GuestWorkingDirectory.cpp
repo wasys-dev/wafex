@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestWorkingDirectory.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestPath.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <limits.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm cwd helpers require 64-bit pointers");
+static_assert(sizeof(unsigned long) == sizeof(std::uint64_t), "x86-64 getcwd size argument must be 64 bits");
+static_assert(PATH_MAX == 4096, "Linux x86-64 getcwd uses a PATH_MAX-sized kernel buffer");
+
+namespace {
+std::uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<std::uint64_t>(-Error);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestChdir(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  std::array<char, PATH_MAX> HostPath {};
+  const int PathError = FEX::HLE::FEXWasmCopyGuestPath(Frame, GuestPath, HostPath.data(), HostPath.size());
+  if (PathError != 0) {
+    return ErrorResult(PathError);
+  }
+
+  if (::chdir(HostPath.data()) == -1) {
+    const int Error = errno;
+    return ErrorResult(Error);
+  }
+  return 0;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffer, std::uint64_t Size) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  // Linux's getcwd syscall uses an internal PATH_MAX buffer and returns the
+  // number of copied bytes, including NUL. Calling it directly preserves the
+  // raw ABI's ERANGE ordering and any "(unreachable)" prefix; libc getcwd
+  // would instead return a pointer and may rewrite that path.
+  std::array<char, PATH_MAX> HostPath {};
+  const long Result = ::syscall(SYS_getcwd, HostPath.data(), static_cast<unsigned long>(Size));
+  if (Result == -1) {
+    const int Error = errno;
+    return ErrorResult(Error);
+  }
+  if (Result <= 0 || static_cast<unsigned long>(Result) > HostPath.size()) {
+    return ErrorResult(EIO);
+  }
+
+  const int CopyError =
+    FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostPath.data(), static_cast<std::size_t>(Result));
+  if (CopyError != 0) {
+    return ErrorResult(CopyError);
+  }
+  return static_cast<std::uint64_t>(Result);
+}

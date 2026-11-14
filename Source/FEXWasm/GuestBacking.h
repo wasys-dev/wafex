@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <FEXCore/Utils/CompilerDefs.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace FEXCore::CPU {
+class WasmGuestBacking;
+
+// Stable reference to the file object behind a guest file mapping. Mappings
+// retain this independently of the original guest descriptor so they can
+// recreate file views and derive same-address-space shared-futex keys after
+// the original descriptor is closed.
+class FEX_DEFAULT_VISIBILITY WasmGuestFileSource final {
+public:
+  ~WasmGuestFileSource() noexcept;
+
+  WasmGuestFileSource(const WasmGuestFileSource&) = delete;
+  WasmGuestFileSource& operator=(const WasmGuestFileSource&) = delete;
+
+  [[nodiscard]] int GetFileDescriptor() const noexcept {
+    return FD;
+  }
+
+  [[nodiscard]] std::uint64_t GetDevice() const noexcept {
+    return Device;
+  }
+
+  [[nodiscard]] std::uint64_t GetInode() const noexcept {
+    return Inode;
+  }
+
+  [[nodiscard]] bool IsRegularFile() const noexcept {
+    return RegularFile;
+  }
+
+  [[nodiscard]] bool IsZeroDevice() const noexcept {
+    return ZeroDevice;
+  }
+
+  [[nodiscard]] bool IsWritable() const noexcept {
+    return Writable;
+  }
+
+private:
+  friend class WasmGuestBacking;
+  WasmGuestFileSource(int FD, std::uint64_t Device, std::uint64_t Inode, bool RegularFile, bool ZeroDevice, bool Writable) noexcept;
+
+  int FD {-1};
+  std::uint64_t Device {};
+  std::uint64_t Inode {};
+  bool RegularFile {};
+  bool ZeroDevice {};
+  bool Writable {};
+};
+
+// Tracks write-fault/COW state for one private file-mapping image. It is
+// deliberately separate from WasmGuestFileSource: independent MAP_PRIVATE
+// images of the same file do not share private dirty pages.
+class FEX_DEFAULT_VISIBILITY WasmGuestPrivateFileState final {
+public:
+  static std::shared_ptr<WasmGuestPrivateFileState> Create(std::uint64_t ImageLength, std::uint64_t ObservedFileSize) noexcept;
+
+  [[nodiscard]] std::uint64_t Length() const noexcept {
+    return ImageLength;
+  }
+
+  [[nodiscard]] std::uint64_t ObservedFileSize() const noexcept {
+    return FileSizeAtLastSync;
+  }
+
+  void SetObservedFileSize(std::uint64_t NewSize) noexcept {
+    FileSizeAtLastSync = NewSize;
+  }
+
+  // Callers must hold WasmGuestMemoryGuard while querying or mutating this
+  // bitmap. Ranges are byte offsets within this mapping image, not file offsets.
+  void MarkCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept;
+  [[nodiscard]] bool IsCowPage(std::uint64_t ImagePageOffset) const noexcept;
+  void ClearCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept;
+
+private:
+  explicit WasmGuestPrivateFileState(std::uint64_t ImageLength, std::uint64_t ObservedFileSize);
+
+  static constexpr std::uint64_t GuestPageSize = 4096;
+  std::uint64_t ImageLength {};
+  std::uint64_t FileSizeAtLastSync {};
+  std::vector<std::uint64_t> CowPages;
+};
+
+struct WasmGuestFileBacking {
+  std::shared_ptr<WasmGuestBacking> Backing;
+  std::uint64_t DataOffset;
+  // Bytes in the requested guest range through page-rounded EOF. The rest
+  // must fault as a guest bus error and must not be read from the host mapping.
+  std::uint64_t FileAccessibleLength;
+  // Guest permissions supported by this backing. For shared mappings, Write
+  // reflects whether the host actually established a writable mapping; guest
+  // Execute is enforced by FEX rather than host mmap protection.
+  std::uint32_t MaximumProtection;
+  std::shared_ptr<const WasmGuestFileSource> FileSource;
+  // File offset corresponding to the first guest byte in the mapping.
+  std::uint64_t FileOffset;
+  // Independent COW state for this private mapping image. The image offset is
+  // tracked separately in guest mapping metadata from the underlying file offset.
+  std::shared_ptr<WasmGuestPrivateFileState> PrivateFileState;
+};
+
+struct WasmGuestFileSourceInfo {
+  std::shared_ptr<const WasmGuestFileSource> FileSource;
+  std::uint64_t FileSize;
+};
+
+class FEX_DEFAULT_VISIBILITY WasmGuestBacking final {
+public:
+  // Shared anonymous mappings keep their real host MAP_SHARED backing. Linux
+  // NOMMU may still downgrade anonymous sharing to private because it has no
+  // fork; callers must not treat this as cross-process shared-memory support.
+  static std::shared_ptr<WasmGuestBacking> Allocate(std::uint64_t Length, bool Shared = false) noexcept;
+  // Pins a file descriptor and validates the access mode for a file mapping.
+  // The source retains the descriptor; FileSize is the fstat snapshot taken
+  // while that descriptor is stable.
+  static std::optional<WasmGuestFileSourceInfo> OpenFileSource(std::int32_t FD, bool Shared, bool GuestRequestsWrite) noexcept;
+  // Maps a stable duplicate of an aligned guest file range with MAP_PRIVATE
+  // or MAP_SHARED. For a shared mapping, GuestRequestsWrite prevents retrying
+  // a failed writable mapping as read-only when the guest requested writes.
+  // DataOffset locates the requested guest range inside the host-page-aligned mapping.
+  // The temporary descriptor can fail with EMFILE/ENFILE.
+  static std::optional<WasmGuestFileBacking>
+  MapFile(std::int32_t FD, std::uint64_t FileOffset, std::uint64_t GuestLength, bool Shared, bool WritableShared) noexcept;
+  // Creates an independent host mapping from an already retained source.
+  // This is used to reproduce file-backed guest mappings without depending on
+  // the lifetime of the descriptor originally passed to mmap.
+  static std::optional<WasmGuestFileBacking> MapFile(std::shared_ptr<const WasmGuestFileSource> FileSource, std::uint64_t FileOffset,
+                                                     std::uint64_t GuestLength, bool Shared, bool WritableShared) noexcept;
+
+  ~WasmGuestBacking() noexcept;
+
+  WasmGuestBacking(const WasmGuestBacking&) = delete;
+  WasmGuestBacking& operator=(const WasmGuestBacking&) = delete;
+
+  [[nodiscard]] std::uint64_t HostBase() const noexcept;
+  // Returns the host-page-rounded size of the owned mapping.
+  [[nodiscard]] std::uint64_t Length() const noexcept;
+
+private:
+  WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource = {}) noexcept;
+
+  void* Base;
+  std::size_t MappingLength;
+  std::shared_ptr<const WasmGuestFileSource> FileSource;
+};
+} // namespace FEXCore::CPU

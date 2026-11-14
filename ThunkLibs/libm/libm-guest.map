@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT */
+/* Version nodes follow glibc 2.39 x86-64 libm exports. */
+GLIBC_2.2.5 {
+  global:
+    acos; acosf; acosh; acoshf;
+    asin; asinf; asinh; asinhf;
+    atan; atan2; atan2f; atanf; atanh; atanhf;
+    cbrt; cbrtf;
+    ceil; ceilf;
+    copysign; copysignf;
+    cos; cosf; cosh; coshf;
+    erf; erfc; erfcf; erff;
+    exp; exp2; exp2f; expf;
+    expm1; expm1f;
+    fabs; fabsf;
+    fdim; fdimf;
+    fegetround; fesetround;
+    floor; floorf;
+    fma; fmaf;
+    fmax; fmaxf; fmin; fminf;
+    fmod; fmodf;
+    frexp; frexpf;
+    hypot; hypotf;
+    ilogb; ilogbf;
+    ldexp; ldexpf;
+    lgamma; lgamma_r; lgammaf; lgammaf_r;
+    llround; llroundf; lround; lroundf;
+    log; log1p; log1pf; log2; log2f; logb; logbf; logf;
+    modf; modff;
+    nextafter; nextafterf;
+    pow; powf;
+    remainder; remainderf; remquo; remquof;
+    round; roundf;
+    scalbln; scalblnf; scalbn; scalbnf;
+    signgam;
+    sin; sincos; sincosf; sinf; sinh; sinhf;
+    sqrt; sqrtf;
+    tan; tanf; tanh; tanhf;
+    trunc; truncf;
+  local: *;
+};
+
+GLIBC_2.23 {
+  global: __signgam; lgamma; lgammaf;
+} GLIBC_2.2.5;
+
+GLIBC_2.27 {
+  global: exp2f; expf; log2f; logf; powf;
+} GLIBC_2.2.5;
+
+GLIBC_2.29 {
+  global: exp; exp2; log; log2; pow;
+} GLIBC_2.2.5;
+
+GLIBC_2.35 {
+  global: hypot; hypotf;
+} GLIBC_2.2.5;
+
+GLIBC_2.38 {
+  global: fmod; fmodf;
+} GLIBC_2.2.5;

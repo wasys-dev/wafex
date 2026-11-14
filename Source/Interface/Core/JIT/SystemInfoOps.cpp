@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  uint32_t GPROutputLocal(const IR::IRListView& IR, IR::OrderedNodeWrapper Output, const char* RegisterName) {
+    Require(!Output.IsInvalid(), "Wasm64 system-info output {} is invalid", RegisterName);
+    const IR::PhysicalRegister Register = Output.IsImmediate() ? IR::PhysicalRegister(Output) : IR::PhysicalRegister(IR.GetNode(Output));
+    Require(Register.AsRegClass() == IR::RegClass::GPR || Register.AsRegClass() == IR::RegClass::GPRFixed,
+            "Wasm64 system-info output {} must be allocated to a GPR", RegisterName);
+    return LocalForRegister(Register);
+  }
+
+  uint32_t GPRNodeOutputLocal(IR::Ref Output, const char* RegisterName) {
+    const IR::PhysicalRegister Register {Output};
+    Require(Register.AsRegClass() == IR::RegClass::GPR || Register.AsRegClass() == IR::RegClass::GPRFixed,
+            "Wasm64 system-info output {} must be allocated to a GPR", RegisterName);
+    return LocalForRegister(Register);
+  }
+
+  void EmitU32Argument(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry) {
+    EmitValue(Function, IR, Value, GuestEntry);
+    Function.I64Const(0xffff'ffff);
+    Function.I64And();
+  }
+
+  void RequireSystemImport(const WasmSystemImports* SystemImports, const char* Name) {
+    Require(SystemImports != nullptr, "Wasm64 {} lowering has no system imports", Name);
+  }
+} // namespace
+
+void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_CPUID: {
+    RequireSystemImport(SystemImports, "CPUID");
+    Require(SystemImports->CPUID.has_value(), "Wasm64 CPUID lowering has no CPUID import");
+    const auto* CPUID = IR.GetOp<IR::IROp_CPUID>(CodeNode);
+
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+    EmitBeginForeignCall(Function);
+    Function.LocalGet(WasmStateParameter);
+    EmitU32Argument(Function, IR, CPUID->Function, GuestEntry);
+    EmitU32Argument(Function, IR, CPUID->Leaf, GuestEntry);
+    Function.Call(*SystemImports->CPUID);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitFinishForeignCall(Function);
+
+    const IR::OrderedNodeWrapper Outputs[] {CPUID->OutEAX, CPUID->OutEBX, CPUID->OutECX, CPUID->OutEDX};
+    constexpr const char* Names[] {"EAX", "EBX", "ECX", "EDX"};
+    for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.I32x4ExtractLane(Lane), "Wasm64 could not extract CPUID result lane {}", Lane);
+      Function.I64ExtendI32U();
+      Function.LocalSet(GPROutputLocal(IR, Outputs[Lane], Names[Lane]));
+    }
+    return;
+  }
+  case IR::IROps::OP_XGETBV: {
+    RequireSystemImport(SystemImports, "XGetBV");
+    Require(SystemImports->XGetBV.has_value(), "Wasm64 XGetBV lowering has no XGetBV import");
+    const auto* XGetBV = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+    EmitBeginForeignCall(Function);
+    Function.LocalGet(WasmStateParameter);
+    EmitU32Argument(Function, IR, XGetBV->Function, GuestEntry);
+    Function.Call(*SystemImports->XGetBV);
+    Function.LocalSet(WasmArithmeticResultLocal);
+    EmitFinishForeignCall(Function);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+    Function.LocalSet(GPROutputLocal(IR, XGetBV->OutEAX, "EAX"));
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+    Function.LocalSet(GPROutputLocal(IR, XGetBV->OutEDX, "EDX"));
+    return;
+  }
+  case IR::IROps::OP_CYCLECOUNTER: {
+    RequireSystemImport(SystemImports, "cycle counter");
+    Require(SystemImports->CycleCounter.has_value(), "Wasm64 cycle-counter lowering has no cycle-counter import");
+    Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 cycle-counter IR result must be i64");
+    const auto* CycleCounter = IR.GetOp<IR::IROp_CycleCounter>(CodeNode);
+
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+    if (CycleCounter->SelfSynchronizingLoads) {
+      // Shared-memory atomics are sequentially consistent, which is stronger
+      // than the requested completion of earlier guest loads.
+      Function.AtomicFence();
+    }
+    EmitBeginForeignCall(Function);
+    Function.LocalGet(WasmStateParameter);
+    Function.Call(*SystemImports->CycleCounter);
+    Function.LocalSet(WasmArithmeticResultLocal);
+    EmitFinishForeignCall(Function);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(GPRNodeOutputLocal(CodeNode, "cycle counter"));
+    return;
+  }
+  default: EmitUnsupported(IROp); return;
+  }
+}
+} // namespace FEXCore::CPU::Wasm64

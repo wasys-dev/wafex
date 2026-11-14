@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: MIT
+
+#include "IRCompiler.h"
+
+#include <optional>
+
+namespace FEXCore::CPU::Wasm64 {
+
+uint32_t ScalarSize(IR::OpSize Size) {
+  switch (Size) {
+  case IR::OpSize::i8Bit: return 1;
+  case IR::OpSize::i16Bit: return 2;
+  case IR::OpSize::i32Bit: return 4;
+  case IR::OpSize::i64Bit: return 8;
+  default: Require(false, "Wasm64 only supports scalar IR sizes i8/i16/i32/i64"); return 0;
+  }
+}
+
+void EmitContextLoad(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size) {
+  switch (Size) {
+  case IR::OpSize::i8Bit: Require(Function.I64Load8U(Offset), "Wasm64 could not encode an i8 context load"); break;
+  case IR::OpSize::i16Bit: Require(Function.I64Load16U(Offset), "Wasm64 could not encode an i16 context load"); break;
+  case IR::OpSize::i32Bit: Require(Function.I64Load32U(Offset), "Wasm64 could not encode an i32 context load"); break;
+  case IR::OpSize::i64Bit: Require(Function.I64Load(Offset), "Wasm64 could not encode an i64 context load"); break;
+  default: Require(false, "Wasm64 only supports scalar context loads");
+  }
+}
+
+void EmitContextStore(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size) {
+  switch (Size) {
+  case IR::OpSize::i8Bit: Require(Function.I64Store8(Offset), "Wasm64 could not encode an i8 context store"); break;
+  case IR::OpSize::i16Bit: Require(Function.I64Store16(Offset), "Wasm64 could not encode an i16 context store"); break;
+  case IR::OpSize::i32Bit: Require(Function.I64Store32(Offset), "Wasm64 could not encode an i32 context store"); break;
+  case IR::OpSize::i64Bit: Require(Function.I64Store(Offset), "Wasm64 could not encode an i64 context store"); break;
+  default: Require(false, "Wasm64 only supports scalar context stores");
+  }
+}
+
+void ValidateContextAccess(uint32_t Offset, IR::OpSize Size) {
+  const uint32_t Bytes = ScalarSize(Size);
+  Require(Offset <= sizeof(FEXCore::Core::CPUState) && Bytes <= sizeof(FEXCore::Core::CPUState) - Offset,
+          "Wasm64 context access is outside CPUState (offset={}, size={})", Offset, Bytes);
+  constexpr uint32_t GPRBegin = offsetof(FEXCore::Core::CPUState, gregs[0]);
+  constexpr uint32_t GPREnd = offsetof(FEXCore::Core::CPUState, gregs[16]);
+  constexpr uint32_t XMMBegin = offsetof(FEXCore::Core::CPUState, xmm.avx.data[0]);
+  constexpr uint32_t XMMEnd = offsetof(FEXCore::Core::CPUState, xmm.avx.data[16]);
+  const uint64_t AccessEnd = static_cast<uint64_t>(Offset) + Bytes;
+  Require(AccessEnd <= GPRBegin || Offset >= GPREnd,
+          "Wasm64 context access overlaps GPRs materialized in fixed locals (offset={}, size={})", Offset, Bytes);
+  Require(AccessEnd <= XMMBegin || Offset >= XMMEnd, "Wasm64 context access overlaps XMM state materialized in fixed locals (offset={}, size={})",
+          Offset, Bytes);
+}
+
+bool ContextAccessOverlapsRawFlags(uint32_t Offset, uint32_t Bytes) {
+  const uint64_t AccessEnd = static_cast<uint64_t>(Offset) + Bytes;
+  constexpr uint32_t PFBegin = offsetof(FEXCore::Core::CPUState, pf_raw);
+  constexpr uint32_t AFEnd = offsetof(FEXCore::Core::CPUState, af_raw) + sizeof(FEXCore::Core::CPUState::af_raw);
+  return Offset < AFEnd && AccessEnd > PFBegin;
+}
+
+void EmitFlushContextRawFlags(CodeEmitter::FunctionEmitter& Function) {
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  Require(Function.I64Store32(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not flush fixed PF state");
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+  Require(Function.I64Store32(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not flush fixed AF state");
+}
+
+void EmitReloadContextRawFlags(CodeEmitter::FunctionEmitter& Function) {
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not reload fixed PF state");
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not reload fixed AF state");
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+}
+
+uint32_t MemoryAlignmentLog2(IR::OpSize Align, IR::OpSize AccessSize) {
+  const uint32_t AccessBytes = ScalarSize(AccessSize);
+  if (Align == IR::OpSize::iUnsized || Align == IR::OpSize::iInvalid || Align == IR::OpSize::f80Bit) {
+    // x87 stores use iInvalid for unknown alignment. Split 80-bit operations
+    // also retain their original width here. Neither supplies an alignment
+    // guarantee for the actual scalar access.
+    return 0;
+  }
+
+  const uint32_t AlignmentBytes = static_cast<uint8_t>(Align);
+  Require(AlignmentBytes != 0 && std::has_single_bit(AlignmentBytes), "Wasm64 memory access has invalid alignment");
+  const uint32_t RequestedAlignLog2 = std::countr_zero(AlignmentBytes);
+  const uint32_t NaturalAlignLog2 = std::countr_zero(AccessBytes);
+  return RequestedAlignLog2 > NaturalAlignLog2 ? NaturalAlignLog2 : RequestedAlignLog2;
+}
+
+uint32_t MemoryVectorAccessBytes(IR::OpSize Size) {
+  switch (Size) {
+  case IR::OpSize::i8Bit: return 1;
+  case IR::OpSize::i16Bit: return 2;
+  case IR::OpSize::i32Bit: return 4;
+  case IR::OpSize::i64Bit: return 8;
+  case IR::OpSize::i128Bit: return 16;
+  default: Require(false, "Wasm64 FPR memory load has unsupported width {}", static_cast<uint8_t>(Size)); return 0;
+  }
+}
+
+std::optional<uint32_t> MemoryLoadDestinationLocal(IR::Ref CodeNode, IR::RegClass Class) {
+  const IR::PhysicalRegister Destination{CodeNode};
+  if (Destination.IsInvalid()) {
+    Require(CodeNode->GetUses() == 0, "Wasm64 guest load has an unallocated result with {} live uses", CodeNode->GetUses());
+    return std::nullopt;
+  }
+
+  if (Class == IR::RegClass::GPR) {
+    Require(Destination.AsRegClass() == IR::RegClass::GPR || Destination.AsRegClass() == IR::RegClass::GPRFixed,
+            "Wasm64 scalar guest load destination is not a GPR");
+  } else if (Class == IR::RegClass::FPR) {
+    Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed,
+            "Wasm64 vector guest load destination is not an FPR");
+  } else {
+    Require(false, "Wasm64 guest load has unsupported register class {}", static_cast<uint8_t>(Class));
+  }
+  return LocalForRegister(Destination);
+}
+
+void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Addr,
+                       IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint64_t GuestEntry) {
+  if (!Addr.IsImmediate()) {
+    const auto* AddressHeader = IR.GetOp<IR::IROp_Header>(Addr);
+    Require(AddressHeader->Size == IR::OpSize::i32Bit || AddressHeader->Size == IR::OpSize::i64Bit, "Wasm64 memory address base must be an "
+                                                                                                    "i32 or i64 GPR value");
+  }
+  EmitValue(Function, IR, Addr, GuestEntry);
+  if (Offset.IsInvalid()) {
+    return;
+  }
+
+  Function.LocalSet(WasmScratchLocal0);
+  if (!Offset.IsImmediate()) {
+    const auto* OffsetHeader = IR.GetOp<IR::IROp_Header>(Offset);
+    Require(OffsetHeader->Size == IR::OpSize::i32Bit || OffsetHeader->Size == IR::OpSize::i64Bit, "Wasm64 memory address offset must be an "
+                                                                                                  "i32 or i64 GPR value");
+  }
+  EmitValue(Function, IR, Offset, GuestEntry);
+  switch (OffsetType) {
+  case IR::MemOffsetType::SXTX: break;
+  case IR::MemOffsetType::UXTW:
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+    break;
+  case IR::MemOffsetType::SXTW:
+    Function.I64Const(32);
+    Function.I64Shl();
+    Function.I64Const(32);
+    Function.I64ShrS();
+    break;
+  default: ERROR_AND_DIE_FMT("Wasm64 memory address has an unknown offset extension");
+  }
+
+  Require(OffsetScale != 0, "Wasm64 memory address offset scale must be nonzero");
+  if (OffsetScale != 1) {
+    Function.I64Const(OffsetScale);
+    Function.I64Mul();
+  }
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Add();
+}
+
+
+void LoweringContext::Op_LoadContext(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Load = IR.GetOp<IR::IROp_LoadContext>(CodeNode);
+  Require(Load->Class == IR::RegClass::GPR, "Wasm64 only lowers GPR context loads");
+  ValidateContextAccess(Load->Offset, IROp->Size);
+  if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(IROp->Size))) {
+    EmitFlushContextRawFlags(Function);
+  }
+  Function.LocalGet(WasmStateParameter);
+  EmitContextLoad(Function, Load->Offset, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  return;
+}
+
+void LoweringContext::Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+  Require(Store->Class == IR::RegClass::GPR, "Wasm64 only lowers GPR context stores");
+  ValidateContextAccess(Store->Offset, IROp->Size);
+  const bool OverlapsRawFlags = ContextAccessOverlapsRawFlags(Store->Offset, ScalarSize(IROp->Size));
+  if (OverlapsRawFlags) {
+    EmitFlushContextRawFlags(Function);
+  }
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, IR, Store->Value, GuestEntry);
+  EmitContextStore(Function, Store->Offset, IROp->Size);
+  if (OverlapsRawFlags) {
+    EmitReloadContextRawFlags(Function);
+  }
+  return;
+}
+
+void LoweringContext::Op_FormContextAddress(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const auto* Op = IR.GetOp<IR::IROp_FormContextAddress>(CodeNode);
+  Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 FormContextAddress requires an i64 result");
+  Require(Op->Stride != 0 && std::has_single_bit(Op->Stride), "Wasm64 FormContextAddress stride must be a positive power of two");
+
+  Require(!Op->Index.IsInvalid(), "Wasm64 FormContextAddress received an invalid index");
+  if (!Op->Index.IsImmediate()) {
+    const auto* IndexHeader = IR.GetOp<IR::IROp_Header>(Op->Index);
+    Require(IndexHeader->Size == IR::OpSize::i32Bit || IndexHeader->Size == IR::OpSize::i64Bit,
+            "Wasm64 FormContextAddress index must be i32/i64 (got {})", static_cast<uint8_t>(IndexHeader->Size));
+  }
+
+  const bool IsInlineGPRValue = !Op->Index.IsImmediate() && (IR.GetOp<IR::IROp_Header>(Op->Index)->Op == IR::IROps::OP_INLINECONSTANT ||
+                                                             IR.GetOp<IR::IROp_Header>(Op->Index)->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET);
+  if (!IsInlineGPRValue) {
+    const IR::PhysicalRegister IndexRegister =
+      Op->Index.IsImmediate() ? IR::PhysicalRegister(Op->Index) : IR::PhysicalRegister(IR.GetNode(Op->Index));
+    Require(IndexRegister.AsRegClass() == IR::RegClass::GPR || IndexRegister.AsRegClass() == IR::RegClass::GPRFixed, "Wasm64 "
+                                                                                                                     "FormContextAddress "
+                                                                                                                     "index must be a GPR");
+  }
+
+  const IR::PhysicalRegister Destination(CodeNode);
+  Require(Destination.AsRegClass() == IR::RegClass::GPR || Destination.AsRegClass() == IR::RegClass::GPRFixed, "Wasm64 FormContextAddress "
+                                                                                                               "result must be a GPR");
+
+  // The Wasm state parameter is a CpuStateFrame pointer, and State is at
+  // offset zero just like the native backend's STATE base register.
+  static_assert(offsetof(FEXCore::Core::CpuStateFrame, State) == 0);
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, IR, Op->Index, GuestEntry);
+  if (!Op->Index.IsImmediate() && IR.GetOp<IR::IROp_Header>(Op->Index)->Size == IR::OpSize::i32Bit) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+  }
+
+  if (Op->Stride != 1) {
+    Function.I64Const(std::countr_zero(Op->Stride));
+    Function.I64Shl();
+  }
+  Function.I64Add();
+  Function.LocalSet(LocalForRegister(Destination));
+}
+
+void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const bool IsTSO = IROp->Op == IR::IROps::OP_LOADMEMTSO || IROp->Op == IR::IROps::OP_WASMLOADMEMTSO;
+  IR::RegClass Class = IR::RegClass::GPR;
+  IR::OrderedNodeWrapper Addr;
+  IR::OrderedNodeWrapper Offset;
+  IR::MemOffsetType OffsetType = IR::MemOffsetType::SXTX;
+  uint8_t OffsetScale = 1;
+  switch (IROp->Op) {
+  case IR::IROps::OP_LOADMEM: {
+    const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
+    Class = Load->Class;
+    Addr = Load->Addr;
+    Offset = Load->Offset;
+    OffsetType = Load->OffsetType;
+    OffsetScale = Load->OffsetScale;
+    break;
+  }
+  case IR::IROps::OP_LOADMEMTSO: {
+    const auto* Load = IR.GetOp<IR::IROp_LoadMemTSO>(CodeNode);
+    Class = Load->Class;
+    Addr = Load->Addr;
+    Offset = Load->Offset;
+    OffsetType = Load->OffsetType;
+    OffsetScale = Load->OffsetScale;
+    break;
+  }
+  case IR::IROps::OP_WASMLOADMEM: {
+    const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
+    Class = Load->Class;
+    Addr = Load->Addr;
+    Offset = Load->Offset;
+    OffsetType = Load->OffsetType;
+    OffsetScale = Load->OffsetScale;
+    break;
+  }
+  case IR::IROps::OP_WASMLOADMEMTSO: {
+    const auto* Load = IR.GetOp<IR::IROp_WasmLoadMemTSO>(CodeNode);
+    Class = Load->Class;
+    Addr = Load->Addr;
+    Offset = Load->Offset;
+    OffsetType = Load->OffsetType;
+    OffsetScale = Load->OffsetScale;
+    break;
+  }
+  default: Require(false, "Wasm64 Op_LoadMem received unexpected opcode {}", IR::GetName(IROp->Op));
+  }
+  Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
+  const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
+  EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+  if (Class == IR::RegClass::GPR) {
+    EmitGuestMemoryLoad(*this, IROp->Size);
+    if (Destination) {
+      Function.LocalSet(*Destination);
+    } else {
+      Function.Drop();
+    }
+  } else {
+    const uint32_t AccessBytes = MemoryVectorAccessBytes(IROp->Size);
+    Require(!IsTSO || AccessBytes <= sizeof(uint64_t), "Wasm64 FPR TSO loads support only scalar i8/i16/i32/i64");
+    EmitGuestMemoryVectorLoad(*this, IROp->Size);
+    if (Destination) {
+      Function.LocalSet(*Destination);
+    } else {
+      Function.Drop();
+    }
+  }
+  return;
+}
+
+void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const bool IsTSO = IROp->Op == IR::IROps::OP_STOREMEMTSO;
+  IR::RegClass Class;
+  IR::OrderedNodeWrapper Value;
+  IR::OrderedNodeWrapper Addr;
+  IR::OrderedNodeWrapper Offset;
+  IR::MemOffsetType OffsetType;
+  uint8_t OffsetScale;
+  if (IsTSO) {
+    const auto* Store = IR.GetOp<IR::IROp_StoreMemTSO>(CodeNode);
+    Class = Store->Class;
+    Value = Store->Value;
+    Addr = Store->Addr;
+    Offset = Store->Offset;
+    OffsetType = Store->OffsetType;
+    OffsetScale = Store->OffsetScale;
+  } else {
+    const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
+    Class = Store->Class;
+    Value = Store->Value;
+    Addr = Store->Addr;
+    Offset = Store->Offset;
+    OffsetType = Store->OffsetType;
+    OffsetScale = Store->OffsetScale;
+  }
+  Require(Class == IR::RegClass::GPR, "Wasm64 only lowers scalar GPR memory stores");
+  EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+  EmitValue(Function, IR, Value, GuestEntry);
+  EmitGuestMemoryStore(*this, IROp->Size);
+  return;
+}
+
+namespace {
+  uint32_t StackOutputLocal(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description) {
+    Require(!Value.IsInvalid(), "Wasm64 stack operation has an invalid {} output", Description);
+    const IR::PhysicalRegister Register = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+    Require(Register.AsRegClass() == IR::RegClass::GPR || Register.AsRegClass() == IR::RegClass::GPRFixed,
+            "Wasm64 stack operation {} output is not a GPR", Description);
+    return LocalForRegister(Register);
+  }
+
+  void EmitStackPointerAdd(CodeEmitter::FunctionEmitter& Function, uint32_t Increment) {
+    Function.I64Const(Increment);
+    Function.I64Add();
+  }
+} // namespace
+
+void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_PUSH: {
+    const auto* Push = IR.GetOp<IR::IROp_Push>(CodeNode);
+    const uint32_t ValueBytes = ScalarSize(Push->ValueSize);
+    (void)RequireIntegerBitWidth(IROp->Size); // Push HeaderSize carries the address mode width.
+
+    // Value may alias Addr (for example PUSH RSP), and the result aliases Addr.
+    // Save both before adjusting the pointer or writing the result register.
+    EmitValue(Function, IR, Push->Value, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Push->Addr, GuestEntry);
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(ValueBytes);
+    Function.I64Sub();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(WasmScratchLocal2);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmScratchLocal0);
+    EmitGuestMemoryStore(*this, Push->ValueSize);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+  case IR::IROps::OP_PUSHTWO: {
+    const auto* Push = IR.GetOp<IR::IROp_PushTwo>(CodeNode);
+    const uint32_t ValueBytes = ScalarSize(Push->ValueSize);
+    (void)RequireIntegerBitWidth(IROp->Size);
+
+    // Post-RA fusion keeps the newer push in Value1 and the earlier push in
+    // Value2. Preserve both values before updating their shared stack pointer.
+    EmitValue(Function, IR, Push->Value1, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Push->Value2, GuestEntry);
+    Function.LocalSet(WasmScratchLocal1);
+    EmitValue(Function, IR, Push->Addr, GuestEntry);
+    Function.LocalSet(WasmScratchLocal2);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(2 * ValueBytes);
+    Function.I64Sub();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(WasmArithmeticResultLocal);
+
+    // The earlier push writes first at the higher address; the later push is
+    // then stored at the final stack pointer.
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(ValueBytes);
+    Function.I64Add();
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalGet(WasmScratchLocal1);
+    EmitGuestMemoryStore(*this, Push->ValueSize);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalGet(WasmScratchLocal0);
+    EmitGuestMemoryStore(*this, Push->ValueSize);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(StackOutputLocal(IR, Push->Addr, "push-two address"));
+    return;
+  }
+  case IR::IROps::OP_POP: {
+    const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
+    const uint32_t ValueBytes = ScalarSize(Pop->Size);
+    const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop address");
+    const uint32_t ValueLocal = StackOutputLocal(IR, Pop->OutValue, "pop value");
+    Require(AddressLocal != ValueLocal, "Wasm64 pop address and value outputs alias");
+
+    EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitGuestMemoryLoad(*this, Pop->Size);
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitStackPointerAdd(Function, ValueBytes);
+    Function.LocalSet(WasmArithmeticResultLocal);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(AddressLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalSet(ValueLocal);
+    return;
+  }
+  case IR::IROps::OP_POPTWO: {
+    const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
+    const uint32_t ValueBytes = ScalarSize(Pop->Size);
+    const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop-two address");
+    const uint32_t Value1Local = StackOutputLocal(IR, Pop->OutValue1, "pop-two first value");
+    const uint32_t Value2Local = StackOutputLocal(IR, Pop->OutValue2, "pop-two second value");
+    Require(AddressLocal != Value1Local && AddressLocal != Value2Local, "Wasm64 pop-two address aliases a value output");
+
+    EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitGuestMemoryLoad(*this, Pop->Size);
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitStackPointerAdd(Function, ValueBytes);
+    EmitGuestMemoryLoad(*this, Pop->Size);
+    Function.LocalSet(WasmScratchLocal2);
+
+    Function.LocalGet(WasmScratchLocal0);
+    EmitStackPointerAdd(Function, 2 * ValueBytes);
+    Function.LocalSet(WasmArithmeticResultLocal);
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.LocalSet(AddressLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalSet(Value1Local);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalSet(Value2Local);
+    return;
+  }
+  default: EmitUnsupported(IROp); return;
+  }
+}
+
+} // namespace FEXCore::CPU::Wasm64

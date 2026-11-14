@@ -1,0 +1,607 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.16)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  project(fex-wasm-jit C CXX ASM)
+  set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(_fex_wasm_default_standalone ON)
+  set(_fex_wasm_default_tests ON)
+else()
+  set(_fex_wasm_default_standalone OFF)
+  set(_fex_wasm_default_tests OFF)
+endif()
+option(BUILD_TESTS "Build standalone host tests" ${_fex_wasm_default_tests})
+option(FEX_WASM_STANDALONE "Use the prototype FEXCore header subset" ${_fex_wasm_default_standalone})
+option(FEX_WASM_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF)
+option(FEX_WASM_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
+option(FEX_WASM_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
+
+if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+  file(GENERATE
+    OUTPUT "${FEX_BINARY_DIR}/fex-wasm-runtime-artifacts.json"
+    CONTENT "{\"schemaVersion\":1,\"coreType\":\"$<TARGET_PROPERTY:FEXCore,TYPE>\",\"coreArtifact\":\"$<TARGET_FILE:FEXCore>\"}\n")
+endif()
+set(FEX_WASM64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
+set(FEX_WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
+if(NOT DEFINED FEX_WASM_FEXCORE_INCLUDE_DIRS)
+  set(FEX_WASM_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
+endif()
+
+# The private Wasm emitter has a unique include entry because FEX already owns
+# the public CodeEmitter/Emitter.h path for its AArch64 emitter.
+add_library(FEXWasmCodeEmitter INTERFACE)
+target_include_directories(FEXWasmCodeEmitter INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
+)
+
+# Generated JIT modules resolve these helpers from the final Wasm execution
+# module. Keep their exports opt-in so tools that only compile or serve guest
+# modules do not inherit execution-backend linker requirements.
+add_library(FEXWasmRuntimeExports INTERFACE)
+target_compile_definitions(FEXWasmRuntimeExports INTERFACE
+  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+if(TARGET softfloat_3e)
+  # Preserve inexact information before rounding an SSE result to its format.
+  target_compile_definitions(softfloat_3e PRIVATE SOFTFLOAT_ROUND_ODD=1)
+endif()
+if(ARCHITECTURE_wasm64)
+  target_link_options(FEXWasmRuntimeExports INTERFACE
+    "-Wl,--max-memory=17179803648"
+    "-Wl,--undefined=FEXWasmThunk"
+    "-Wl,--export=FEXWasmThunk"
+    "-Wl,--undefined=FEXWasmReadThunkArguments"
+    "-Wl,--export=FEXWasmReadThunkArguments"
+    "-Wl,--undefined=FEXWasmWriteThunkResult"
+    "-Wl,--export=FEXWasmWriteThunkResult"
+    "-Wl,--undefined=FEXWasmValidateThunkResultRange"
+    "-Wl,--export=FEXWasmValidateThunkResultRange"
+    "-Wl,--undefined=FEXWasmCPUID"
+    "-Wl,--export=FEXWasmCPUID"
+    "-Wl,--undefined=FEXWasmXGetBV"
+    "-Wl,--export=FEXWasmXGetBV"
+    "-Wl,--undefined=FEXWasmCycleCounter"
+    "-Wl,--export=FEXWasmCycleCounter"
+    "-Wl,--undefined=FEXWasmProcessorID"
+    "-Wl,--export=FEXWasmProcessorID"
+    "-Wl,--undefined=FEXWasmLoadSegmentDescriptor"
+    "-Wl,--export=FEXWasmLoadSegmentDescriptor"
+    "-Wl,--undefined=FEXWasmTelemetrySetValue"
+    "-Wl,--export=FEXWasmTelemetrySetValue"
+    "-Wl,--undefined=FEXWasmRandom"
+    "-Wl,--export=FEXWasmRandom"
+    "-Wl,--undefined=FEXWasmInvalidateCode"
+    "-Wl,--export=FEXWasmInvalidateCode"
+    "-Wl,--undefined=FEXWasmSoftFloatBinary"
+    "-Wl,--export=FEXWasmSoftFloatBinary"
+    "-Wl,--undefined=FEXWasmSoftFloatConvert"
+    "-Wl,--export=FEXWasmSoftFloatConvert"
+    "-Wl,--undefined=FEXWasmSoftFloatFromInteger"
+    "-Wl,--export=FEXWasmSoftFloatFromInteger"
+    "-Wl,--undefined=FEXWasmSoftFloatToInteger"
+    "-Wl,--export=FEXWasmSoftFloatToInteger"
+    "-Wl,--undefined=FEXWasmSoftFloatUnary"
+    "-Wl,--export=FEXWasmSoftFloatUnary"
+    "-Wl,--undefined=FEXWasmSoftFloatCompare"
+    "-Wl,--export=FEXWasmSoftFloatCompare"
+    "-Wl,--undefined=FEXWasmSSEFloat32"
+    "-Wl,--export=FEXWasmSSEFloat32"
+    "-Wl,--undefined=FEXWasmSSEFloat64"
+    "-Wl,--export=FEXWasmSSEFloat64"
+    "-Wl,--undefined=FEXWasmSSEFMA32"
+    "-Wl,--export=FEXWasmSSEFMA32"
+    "-Wl,--undefined=FEXWasmSSEFMA64"
+    "-Wl,--export=FEXWasmSSEFMA64"
+    "-Wl,--undefined=FEXWasmSSEHalfConvert"
+    "-Wl,--export=FEXWasmSSEHalfConvert"
+    "-Wl,--undefined=FEXWasmMemoryLoad"
+    "-Wl,--export=FEXWasmMemoryLoad"
+    "-Wl,--undefined=FEXWasmValidateCodeBytes"
+    "-Wl,--export=FEXWasmValidateCodeBytes"
+    "-Wl,--undefined=FEXWasmMemoryStore"
+    "-Wl,--export=FEXWasmMemoryStore"
+    "-Wl,--undefined=FEXWasmMemoryLoadVector"
+    "-Wl,--export=FEXWasmMemoryLoadVector"
+    "-Wl,--undefined=FEXWasmMemoryStoreVector"
+    "-Wl,--export=FEXWasmMemoryStoreVector"
+    "-Wl,--undefined=FEXWasmMemoryAtomic"
+    "-Wl,--export=FEXWasmMemoryAtomic"
+    "-Wl,--undefined=FEXWasmMemoryCAS128"
+    "-Wl,--export=FEXWasmMemoryCAS128"
+  )
+endif()
+
+if(FEX_WASM_STANDALONE)
+  target_include_directories(FEXWasmCodeEmitter INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  # Keep source compatibility for the private HostApp and emitter unit test.
+  # Embedded builds already define FEX's real CodeEmitter target.
+  if(NOT TARGET CodeEmitter)
+    add_library(CodeEmitter ALIAS FEXWasmCodeEmitter)
+  endif()
+elseif(FEX_WASM_FEXCORE_INCLUDE_DIRS)
+  # Real FEXCore headers must win over the prototype-only include/FEXCore
+  # subset when this directory is added as a subproject.
+  target_include_directories(FEXWasmCodeEmitter BEFORE INTERFACE
+    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+  )
+endif()
+
+add_library(FEXWasmCodeRuntime STATIC
+  Source/Interface/Core/CodeManager.cpp
+  Source/Interface/Utils/LinuxModuleTransport.cpp
+  Source/Interface/Thunk/CallbackTrampoline.cpp
+  Source/Interface/Thunk/CallbackRegistry.cpp
+)
+target_compile_features(FEXWasmCodeRuntime PUBLIC cxx_std_20)
+target_include_directories(FEXWasmCodeRuntime
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
+)
+target_link_libraries(FEXWasmCodeRuntime PUBLIC FEXWasmCodeEmitter)
+if(NOT FEX_WASM_STANDALONE)
+  target_link_libraries(FEXWasmCodeRuntime PUBLIC fmt::fmt)
+endif()
+target_link_libraries(FEXWasmCodeRuntime PRIVATE ${CMAKE_DL_LIBS})
+
+if(ARCHITECTURE_wasm64 OR FEX_WASM_BUILD_LINUX_RUNTIME)
+  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/HLE/UserPoll.cpp)
+  target_link_options(FEXWasmCodeRuntime INTERFACE
+    "-Wl,--undefined=__wasm_user_poll_abi"
+    "-Wl,--export=__tls_base"
+    "-Wl,--export=__wasm_user_poll_abi"
+  )
+endif()
+
+if(FEX_WASM_STANDALONE)
+  target_include_directories(FEXWasmCodeRuntime BEFORE PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/Utils/LogSink.cpp)
+elseif(FEX_WASM_FEXCORE_INCLUDE_DIRS)
+  target_include_directories(FEXWasmCodeRuntime BEFORE PUBLIC
+    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+  )
+endif()
+
+# Compile the Wasm lowering sources as part of their consuming FEX or probe
+# target. Keeping them in an interface target shares one source list without
+# creating a separate library that could hide compile definitions from FEX.
+add_library(FEXWasmIRCompiler INTERFACE)
+target_sources(FEXWasmIRCompiler INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/IRCompiler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ALUOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/AtomicOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/AtomicPairOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/BitOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/BitManipulationOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/FlagOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ShiftFlagOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ContextPairOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/MemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/GuestMemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/CacheMemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/UnalignedLoadOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/UnalignedStoreOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ConditionalFlagOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorConditionalOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorPairwiseLongOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/CodeValidationOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/CodeInvalidationOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/CallbackOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/DispatchBudgetOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/MemoryPairOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/MoveOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMoveOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorCompareOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorShuffleOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/IndexedVectorConstantOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMinMaxOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMultiplyOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorDotOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorReductionOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorUnaryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorSaturatingOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorScalarShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarFloatCompareOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatCompareOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/IntegerFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarIntegerFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/X87FloatIntegerOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/IntegerFloatConversion.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/FloatIntegerOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorIntegerFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatConvertOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorHalfNarrowOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/FusedFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/DivisionOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/GuestFaultOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SingleStepOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SSEExceptionOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ForeignCallOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorNarrowOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorBitMaskOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatSignOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatReciprocalOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarFloatReciprocalOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/FloatConditionOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SoftFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SoftFloatIntegerOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SoftFloatUnaryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ReducedFloatOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorGatherOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SoftFloatCompareOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ChecksumOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ChecksumCarrylessOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/AESCryptoOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SHA1Ops.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SHA256Ops.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarLogicalShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorUnsignedCompareOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ContextIndexedOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ContextClearOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMemoryElementOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMemoryTransferOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/NonTemporalMemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorBroadcastOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/AlignedMemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMaskedMemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatReductionOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatRoundOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/RoundingStateOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/XStateValidationOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorWidenMultiplyOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorAverageOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorMultiplyHighOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorAbsoluteDifferenceOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorPairwiseOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorVariableShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorNarrowShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorRoundedNarrowOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarFloatMinMaxOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatMinMaxOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorNonTemporalOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorIntegerInsertOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFromGPROps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarFloatRoundOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatIntegerOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorWidenOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorSignedWidenShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorSaturatingShiftOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/VectorFloatWidenHighOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SystemInfoOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/RngOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ProcessorInfoOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SegmentDescriptorOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/TelemetryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarCompoundOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SpillOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/StringOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/BranchOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/BranchFolding.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/VectorNormalization.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/MemoryEffectsNormalization.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/X87ControlNormalization.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/Configuration.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/ContextAccessNormalization.cpp"
+)
+target_compile_features(FEXWasmIRCompiler INTERFACE cxx_std_20)
+target_include_directories(FEXWasmIRCompiler INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/CodeEmitter/include>
+)
+if(FEX_WASM_FEXCORE_INCLUDE_DIRS)
+  target_include_directories(FEXWasmIRCompiler BEFORE INTERFACE
+    ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
+  )
+endif()
+target_link_libraries(FEXWasmIRCompiler INTERFACE FEXWasmCodeEmitter)
+
+add_library(FEXWasmBackendSources INTERFACE)
+function(fex_wasm_configure_runtime_sources Target)
+  set_source_files_properties(
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestProcMaps.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestMappings.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/ELFImage.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedFileBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedFileCodeInvalidation.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SharedAnonymousBacking.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/FixedELFImage.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/FixedELFLoader.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapAnonymous.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestStackGrowth.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapRemap.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/SoftwareMapFile.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestExec.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestExecFilename.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFileAttributes.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestNodeCreation.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestLegacyMount.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestStack.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Context/ContextRuntime.cpp"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/WasmThunks.cpp"
+    TARGET_DIRECTORY ${Target}
+    PROPERTIES COMPILE_OPTIONS "-fexceptions"
+  )
+  set_property(SOURCE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Common/HostFeatures.cpp"
+    TARGET_DIRECTORY ${Target}
+    APPEND PROPERTY COMPILE_DEFINITIONS "FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>")
+  if(ARCHITECTURE_wasm64 AND EXISTS "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
+    set_property(SOURCE
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIO.cpp"
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
+      TARGET_DIRECTORY ${Target}
+      APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
+  endif()
+endfunction()
+if(ARCHITECTURE_wasm64)
+  target_sources(FEXWasmBackendSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/OpcodeDispatcher/WasmGather.cpp"
+  )
+endif()
+target_sources(FEXWasmBackendSources INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Context/ContextRuntime.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/JIT.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64Stack.s"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/Dispatcher/Wasm64ThreadExit.s"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/WasmThunks.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CPUFeatures.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ProcessorInfo.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/Random.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/RuntimeImports.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyMmap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedAnonymousBacking.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/InstructionFetch.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeValidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketCall.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPath.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPathOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWorkingDirectory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTime.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSleep.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFD.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestEpoll.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ThunkArguments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRandom.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFloat32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFloat64.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEFMA.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SSEHalf.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatInteger.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatUnary.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftFloatCompare.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/UserMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/UserMemoryPartial.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExecutionScope.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ClassicBPF.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeInvalidation.cpp"
+)
+target_link_libraries(FEXWasmBackendSources INTERFACE
+  FEXWasmIRCompiler
+  FEXWasmCodeRuntime
+)
+target_compile_definitions(FEXWasmBackendSources INTERFACE
+  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+
+add_library(FEXWasmLinuxRuntimeSources INTERFACE)
+target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
+  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>
+  FEX_WASM_HOST_FAULT_ADDRESS=17179803648ULL)
+target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProtection.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAdvice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessAdvice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalTLS.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalDelivery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalQueue.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFault.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMappings.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/ELFImage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStack.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestVDSO.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalHost.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalStack.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFrame64.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalXStateReturn.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SignalFrame32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestReadlink.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStatx.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestOpenAt2.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcMaps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStatFS.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDirectory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAccess.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSelect.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPoll.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPselect.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketTimestampIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLSM.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBlockIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileExtents.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestResidency.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMappingSync.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileCodeInvalidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileReadSync.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileFlags.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileClone.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTimerFD.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIntervalTimer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPosixTimer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestResource.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSystemInfo.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyUname.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyMount.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestUtimens.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestScheduler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAffinity.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalAction32.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSignalSend.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestGroups.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSetgroups.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCPUQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIdentity.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCapabilities.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSemaphore.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileTransfer.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFilePosition.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestVMSplice.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRecvMMsg.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSysVMessage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestQuota.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSemaphoreControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSharedMemoryControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFutex.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadTID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadArea.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLDT.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSegmentDescriptor.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestThreadSegments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTelemetry.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestRobustList.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessMemory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueue.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueueNotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessageQueueAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFilesystemContext.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSchedulerAttributes.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileHandle.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountOperations.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKeys.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestBpf.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCacheStat.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPidfdSignal.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestWaitID.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNetworkIoctl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInterfaceList.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestTerminalControl.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessName.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProcessQuery.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAuxv.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXattrAt.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestClockSetting.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestClockAdjustment.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSyslog.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemfd.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNodeCreation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLegacyFileTime.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestEpollWait.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExec.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExecFilename.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestForkSyscall.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCloneArguments.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/FixedELFImage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/AnonymousMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapAnonymous.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestStackGrowth.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapLifecycle.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapRemap.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/PrivateFileMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapFile.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/FixedELFLoader.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketOptions.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMessage.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXAttr.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestXAttrWrite.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPathAt.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileMutation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAltStack.cpp"
+)
+
+if(FEX_WASM_BUILD_LINUX_RUNTIME)
+  if(NOT FEX_WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "FEX_WASM64_MAX_MEMORY_PAGES must be supplied from the selected profile")
+  endif()
+  if(NOT FEX_WASM64_SDK_ROOT)
+    message(FATAL_ERROR "FEX_WASM64_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
+  endif()
+
+  add_executable(FEXWasmLinuxRuntime
+    Source/Tools/RuntimeChain/RuntimeChain.cpp
+    Source/Interface/Core/Dispatcher/Wasm64Dispatch.s
+  )
+  target_compile_features(FEXWasmLinuxRuntime PRIVATE cxx_std_20)
+  set_target_properties(FEXWasmLinuxRuntime PROPERTIES
+    OUTPUT_NAME fexwasm64_runtime
+    SUFFIX .wasm
+  )
+  target_compile_definitions(FEXWasmLinuxRuntime PRIVATE
+    FEX_WASM_LINUX_RUNTIME_MAIN=1
+    FEX_WASM64_MAX_MEMORY_PAGES=${FEX_WASM64_MAX_MEMORY_PAGES}
+  )
+  target_compile_options(FEXWasmLinuxRuntime PRIVATE -mtail-call -mreference-types)
+  target_link_options(FEXWasmLinuxRuntime PRIVATE
+    -Wl,--export=Wasm64Dispatch
+    -Wl,--export=RuntimeChainCreate
+    -Wl,--export=RuntimeChainRun
+    -Wl,--export=RuntimeChainDestroy
+    -Wl,--export-table
+    -Wl,--export=__stack_pointer
+  )
+  target_link_libraries(FEXWasmLinuxRuntime PRIVATE FEXWasmCodeRuntime)
+endif()
+
+if(BUILD_TESTS AND FEX_WASM_STANDALONE)
+  add_executable(HostApp Source/Tools/HostApp/main.cpp)
+  target_link_libraries(HostApp PRIVATE FEXWasmCodeEmitter)
+
+  enable_testing()
+  add_executable(TestEmitter unittests/TestEmitter.cpp)
+  target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
+  add_test(NAME Emitter COMMAND TestEmitter)
+
+  add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
+  target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
+  target_link_libraries(FEXWasmNodeModuleDump PRIVATE FEXWasmCodeRuntime)
+
+  if(FEX_WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+    find_program(FEX_WASM_NODE_EXECUTABLE node REQUIRED)
+    set(FEX_WASM_NODE_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/node-runtime-modules")
+    add_custom_target(FEXWasmRuntimeNodeTest
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${FEX_WASM_NODE_MODULE_DIR}"
+      COMMAND $<TARGET_FILE:FEXWasmNodeModuleDump>
+        "${FEX_WASM_NODE_MODULE_DIR}" "${FEX_WASM64_MAX_MEMORY_PAGES}"
+      COMMAND ${FEX_WASM_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/harness_runtime.mjs"
+        "${FEX_WASM_NODE_MODULE_DIR}" "${FEX_WASM64_MAX_MEMORY_PAGES}"
+      DEPENDS FEXWasmNodeModuleDump
+      USES_TERMINAL
+      VERBATIM
+    )
+  endif()
+endif()

@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestTerminalControl.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <cerrno>
+#include <bit>
+#include <cstdint>
+#include <asm/ioctls.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace {
+static_assert(sizeof(int) == 4, "x86-64 tty ioctl words are 32-bit ints");
+static_assert(sizeof(void*) == sizeof(std::uint64_t));
+static_assert(std::endian::native == std::endian::little);
+static_assert(TIOCGPGRP == 0x540F);
+static_assert(TIOCSPGRP == 0x5410);
+static_assert(TIOCGSID == 0x5429);
+static_assert(TIOCGETD == 0x5424);
+static_assert(TIOCSETD == 0x5423);
+static_assert(TIOCSCTTY == 0x540E);
+static_assert(TIOCNOTTY == 0x5422);
+static_assert(TIOCEXCL == 0x540C);
+static_assert(TIOCNXCL == 0x540D);
+static_assert(TIOCPKT == 0x5420);
+static_assert(TIOCGEXCL == 0x80045440);
+
+std::uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<std::uint64_t>(-Error);
+}
+
+std::uint64_t SyscallResult(long Result) noexcept {
+  if (Result == -1) {
+    const int Error = errno;
+    return ErrorResult(Error != 0 ? Error : EIO);
+  }
+  return static_cast<std::uint64_t>(Result);
+}
+
+long HostIoctl(std::int32_t FD, std::uint32_t Command, unsigned long Argument) noexcept {
+  errno = 0;
+  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command), Argument);
+}
+
+std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+                                   std::uint64_t GuestArgument) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  switch (Command) {
+  case TIOCGPGRP:
+  case TIOCGSID:
+  case TIOCGETD:
+  case TIOCGEXCL: {
+    std::int32_t Value {};
+    const long Result = HostIoctl(FD, Command, static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value)));
+    if (Result == -1) {
+      return SyscallResult(Result);
+    }
+    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+      return ErrorResult(EFAULT);
+    }
+    return static_cast<std::uint64_t>(Result);
+  }
+  case TIOCSPGRP:
+  case TIOCSETD:
+  case TIOCPKT: {
+    std::int32_t Value {};
+    unsigned long HostArgument = static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value));
+    if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
+      // The kernel performs tty state checks before reading these words. Keep
+      // that error precedence by letting its original get_user report EFAULT.
+      HostArgument = static_cast<unsigned long>(UINTPTR_MAX);
+    }
+    return SyscallResult(HostIoctl(FD, Command, HostArgument));
+  }
+  case TIOCSCTTY:
+  case TIOCNOTTY:
+  case TIOCEXCL:
+  case TIOCNXCL:
+    // TIOCSCTTY consumes a scalar (narrowed to int by the kernel); TIOCNOTTY
+    // ignores its argument. Neither command interprets it as a guest pointer.
+    return SyscallResult(HostIoctl(FD, Command, static_cast<unsigned long>(GuestArgument)));
+  default: return ErrorResult(ENOTTY);
+  }
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTerminalControl64(FEXCore::Core::CpuStateFrame* Frame,
+                                                                                std::int32_t FD,
+                                                                                std::uint32_t Command,
+                                                                                std::uint64_t Argument) {
+  return GuestTerminalControl(Frame, FD, Command, Argument);
+}

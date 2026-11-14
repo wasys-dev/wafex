@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestIO.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestFileReadSync.h"
+#include "FEXWasm/GuestFileMutation.h"
+#include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/SharedFileCodeInvalidation.h"
+#include "FEXWasm/SharedFileBacking.h"
+#include "FEXWasm/UserMemory.h"
+
+#include "LinuxSyscalls/Syscalls.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Utils/SignalScopeGuards.h>
+
+#include <algorithm>
+#include <bit>
+#include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdlib>
+#include <cstdint>
+#include <fcntl.h>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <type_traits>
+#include <unistd.h>
+#include <vector>
+
+namespace FEX::HLE {
+std::uint64_t FEXWasmUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+                                                std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
+                                                void* Opaque);
+} // namespace FEX::HLE
+
+namespace {
+// The x86 guest uses 4 KiB pages. read/write first reject counts which
+// overflow ssize_t, then clamp to MAX_RW_COUNT = INT_MAX & PAGE_MASK.
+constexpr uint64_t GuestPageSize = 4096;
+constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
+constexpr uint64_t GuestMaxSSIZE = static_cast<uint64_t>(std::numeric_limits<ssize_t>::max());
+static_assert(sizeof(off_t) == sizeof(int64_t));
+
+struct FreeBuffer {
+  void operator()(std::byte* Buffer) const noexcept {
+    std::free(Buffer);
+  }
+};
+using BounceBuffer = std::unique_ptr<std::byte, FreeBuffer>;
+
+struct ScopedHostFD {
+  explicit ScopedHostFD(int FD) noexcept
+    : FD {FD} {}
+
+  ~ScopedHostFD() noexcept {
+    const int SavedErrno = errno;
+    if (FD >= 0) {
+      (void)::close(FD);
+    }
+    errno = SavedErrno;
+  }
+
+  ScopedHostFD(const ScopedHostFD&) = delete;
+  ScopedHostFD& operator=(const ScopedHostFD&) = delete;
+
+  int Get() const noexcept {
+    return FD;
+  }
+
+private:
+  int FD;
+};
+
+uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<uint64_t>(-Error);
+}
+
+int HostFD(uint64_t FD) noexcept {
+  return static_cast<int>(std::bit_cast<int32_t>(static_cast<uint32_t>(FD)));
+}
+
+int DuplicateHostFD(int FD) noexcept {
+  int DuplicatedFD;
+  do {
+    errno = 0;
+    DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+  } while (DuplicatedFD < 0 && errno == EINTR);
+  return DuplicatedFD;
+}
+
+int DuplicateWritableRegularFileFD(int FD) noexcept {
+  struct stat OriginalStatus {};
+  if (::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
+    return -1;
+  }
+
+  errno = 0;
+  const int OriginalFlags = ::fcntl(FD, F_GETFL);
+  if (OriginalFlags < 0) {
+    return -1;
+  }
+#ifdef O_PATH
+  if ((OriginalFlags & O_PATH) != 0) {
+    return -1;
+  }
+#endif
+  if ((OriginalFlags & O_ACCMODE) == O_RDONLY) {
+    return -1;
+  }
+
+  const int DuplicatedFD = DuplicateHostFD(FD);
+  if (DuplicatedFD < 0) {
+    return -1;
+  }
+
+  struct stat StableStatus {};
+  errno = 0;
+  const int StableFlags = ::fcntl(DuplicatedFD, F_GETFL);
+  const bool StableFile = ::fstat(DuplicatedFD, &StableStatus) == 0 && S_ISREG(StableStatus.st_mode) &&
+                          StableStatus.st_dev == OriginalStatus.st_dev && StableStatus.st_ino == OriginalStatus.st_ino;
+  const bool StableWritable = StableFlags >= 0
+#ifdef O_PATH
+                              && (StableFlags & O_PATH) == 0
+#endif
+                              && (StableFlags & O_ACCMODE) != O_RDONLY;
+  if (!StableFile || !StableWritable) {
+    const int SavedErrno = errno;
+    (void)::close(DuplicatedFD);
+    errno = SavedErrno;
+    return -1;
+  }
+  return DuplicatedFD;
+}
+
+bool GetGuestIOAmount(uint64_t Count, std::size_t& Amount) noexcept {
+  if (Count > GuestMaxSSIZE) {
+    return false;
+  }
+
+  Amount = static_cast<std::size_t>(Count > GuestMaxRWCount ? GuestMaxRWCount : Count);
+  return true;
+}
+
+bool IsIdentityGuestMemory(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  // A non-null address-space owner may be activated concurrently. Keep using
+  // the bounce path for it even before permissions have been published.
+  return Frame->WasmAddressSpace == nullptr;
+}
+
+bool IsValidIdentityRange(uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  return Address <= UINTPTR_MAX && FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Size) == 0;
+}
+
+bool IsUnmappedGrowDownGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size,
+                                 uint32_t Protection) noexcept {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
+    return false;
+  }
+
+  auto* AddressSpace = Frame->WasmAddressSpace;
+  uint64_t FaultAddress {};
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    if (!AddressSpace->PermissionsEnabledLocked(Guard)) {
+      return false;
+    }
+
+    const auto Check = AddressSpace->CheckLocked(Address, static_cast<uint64_t>(Size), Protection, Guard);
+    if (Check.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped) {
+      return false;
+    }
+    FaultAddress = Check.Address;
+  }
+
+  // Distinguish an eligible grow-down VMA from an arbitrary unmapped hole
+  // before doing the FD checks. This avoids changing the old EFAULT ordering
+  // for pointers which cannot be grown at all.
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  bool PermissionsEnabled = false;
+  if (AddressSpace->CaptureMappings(Mappings, &PermissionsEnabled) != 0 || !PermissionsEnabled) {
+    return false;
+  }
+  const auto Stack = std::upper_bound(Mappings.begin(), Mappings.end(), FaultAddress,
+                                      [](uint64_t Value, const auto& Mapping) { return Value < Mapping.Base; });
+  if (Stack == Mappings.end()) {
+    return false;
+  }
+
+  return Stack->Base > FaultAddress && Stack->GrowDown && !Stack->Shared && !Stack->BusError && !Stack->FileSource &&
+         FEXCore::CPU::WasmGuestAddressSpace::HasEffectiveProtection(Stack->Protection, Protection);
+#else
+  static_cast<void>(Frame);
+  static_cast<void>(Address);
+  static_cast<void>(Size);
+  static_cast<void>(Protection);
+  return false;
+#endif
+}
+
+int ValidateFDForGrowDownIO(uint64_t GuestFD, bool IsWrite) noexcept {
+  const int Descriptor = HostFD(GuestFD);
+  errno = 0;
+  const int FileFlags = ::fcntl(Descriptor, F_GETFL);
+  if (FileFlags < 0) {
+    return errno != 0 ? errno : EIO;
+  }
+
+#ifdef O_PATH
+  if ((FileFlags & O_PATH) != 0) {
+    return EBADF;
+  }
+#endif
+
+  const int AccessMode = FileFlags & O_ACCMODE;
+  if ((!IsWrite && AccessMode == O_WRONLY) || (IsWrite && AccessMode == O_RDONLY)) {
+    return EBADF;
+  }
+
+  struct stat FileInfo {};
+  if (::fstat(Descriptor, &FileInfo) == 0 && S_ISDIR(FileInfo.st_mode)) {
+    return EISDIR;
+  }
+  return 0;
+}
+
+std::byte* AllocateBounceBuffer(std::size_t Amount, std::byte* Dummy, BounceBuffer& Allocation) noexcept {
+  if (Amount == 0) {
+    return Dummy;
+  }
+
+  Allocation.reset(static_cast<std::byte*>(std::malloc(Amount)));
+  return Allocation.get();
+}
+
+template<typename HostRead>
+uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, HostRead&& HostReadOperation,
+                   bool SynchronizeRegularFileSource = true) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (Count > GuestMaxSSIZE) {
+    return ErrorResult(EINVAL);
+  }
+
+  if (IsIdentityGuestMemory(Frame)) {
+    if (!IsValidIdentityRange(Address, static_cast<std::size_t>(Count))) {
+      return ErrorResult(EFAULT);
+    }
+    const ssize_t Result =
+      HostReadOperation(HostFD(FD), reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), static_cast<std::size_t>(Count));
+    return Result < 0 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+  }
+
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Count, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+  if (Amount != 0 && (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write) != 0)) {
+    if (Address > UINTPTR_MAX ||
+        !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+      return ErrorResult(EFAULT);
+    }
+    const int DescriptorError = ValidateFDForGrowDownIO(FD, false);
+    if (DescriptorError != 0) {
+      return ErrorResult(DescriptorError);
+    }
+    if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write) != 0) {
+      return ErrorResult(EFAULT);
+    }
+  }
+
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
+  }
+
+  int StableFD = -1;
+  if (SynchronizeRegularFileSource) {
+    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
+      Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD);
+    if (SyncResult != 0) {
+      return SyncResult;
+    }
+  }
+  ScopedHostFD StableSource {StableFD};
+
+  // No memory-map guard is held while read can block. A concurrent remap can
+  // invalidate this preflight before the later copy, in which case read bytes
+  // may already have been consumed when FEXWasmCopyToUser reports EFAULT.
+  const ssize_t Result = HostReadOperation(StableFD >= 0 ? StableFD : HostFD(FD), Buffer, Amount);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+  if (static_cast<uint64_t>(Result) > Amount) {
+    return ErrorResult(EIO);
+  }
+  if (Result != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, static_cast<std::size_t>(Result)) != 0) {
+    return ErrorResult(EFAULT);
+  }
+  return static_cast<uint64_t>(Result);
+}
+
+template<typename HostRead>
+uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, int64_t Offset,
+                    HostRead&& HostReadOperation) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (Count > GuestMaxSSIZE) {
+    return ErrorResult(EINVAL);
+  }
+
+  if (IsIdentityGuestMemory(Frame)) {
+    return GuestRead(Frame, FD, Address, Count, HostReadOperation, false);
+  }
+
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Count, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+
+  struct stat FileInfo {};
+  const int Descriptor = HostFD(FD);
+  if (::fstat(Descriptor, &FileInfo) != 0 || !S_ISREG(FileInfo.st_mode)) {
+    // Keep existing preflight and copyout behavior for non-regular files and
+    // descriptors that cannot be classified by fstat.
+    return GuestRead(Frame, FD, Address, Count, HostReadOperation, false);
+  }
+
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
+  }
+
+  int StableFD = -1;
+  const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
+    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD);
+  if (SyncResult != 0) {
+    return SyncResult;
+  }
+  ScopedHostFD StableSource {StableFD};
+
+  // pread does not change the open file description offset. Let it determine
+  // EOF, short reads, and FD/offset errors before checking a possibly partial
+  // guest output range.
+  const ssize_t Result = HostReadOperation(StableFD >= 0 ? StableFD : Descriptor, Buffer, Amount);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+  if (static_cast<uint64_t>(Result) > Amount) {
+    return ErrorResult(EIO);
+  }
+
+  std::size_t Copied = 0;
+  const std::size_t ResultSize = static_cast<std::size_t>(Result);
+  while (Copied < ResultSize) {
+    if (Address > UINT64_MAX - Copied) {
+      return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
+    }
+    const uint64_t GuestAddress = Address + Copied;
+    if (GuestAddress > UINTPTR_MAX) {
+      return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
+    }
+
+    const std::size_t BytesToPageEnd = GuestPageSize - (GuestAddress & (GuestPageSize - 1));
+    const std::size_t Chunk = std::min(ResultSize - Copied, BytesToPageEnd);
+    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Buffer + Copied, Chunk) != 0) {
+      return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);
+    }
+    Copied += Chunk;
+  }
+
+  return static_cast<uint64_t>(Copied);
+}
+
+template<typename HostWrite>
+uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, HostWrite&& HostWriteOperation) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (Count > GuestMaxSSIZE) {
+    return ErrorResult(EINVAL);
+  }
+
+  if (IsIdentityGuestMemory(Frame)) {
+    if (!IsValidIdentityRange(Address, static_cast<std::size_t>(Count))) {
+      return ErrorResult(EFAULT);
+    }
+    const ssize_t Result =
+      HostWriteOperation(HostFD(FD), reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), static_cast<std::size_t>(Count));
+    return Result < 0 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+  }
+
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Count, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+  if (Amount != 0 && (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0)) {
+    if (Address > UINTPTR_MAX ||
+        !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+      return ErrorResult(EFAULT);
+    }
+    const int DescriptorError = ValidateFDForGrowDownIO(FD, true);
+    if (DescriptorError != 0) {
+      return ErrorResult(DescriptorError);
+    }
+    if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
+      return ErrorResult(EFAULT);
+    }
+  }
+
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
+  }
+  if (Amount != 0 && FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+    return ErrorResult(EFAULT);
+  }
+
+  const int Descriptor = HostFD(FD);
+  if (Amount != 0 && Frame->WasmAddressSpace != nullptr) {
+    const int DuplicatedFD = DuplicateWritableRegularFileFD(Descriptor);
+    if (DuplicatedFD >= 0) {
+      ScopedHostFD StableFD {DuplicatedFD};
+      auto* Handler = FEX::HLE::_SyscallHandler;
+      if (Handler != nullptr && Frame->Thread != nullptr) {
+        struct WriteContext {
+          std::remove_reference_t<HostWrite>* HostOperation;
+          const std::byte* Buffer;
+          std::size_t Amount;
+        } Context {&HostWriteOperation, Buffer, Amount};
+        const auto InvokeWrite = [](int StableDescriptor, void* Opaque) noexcept -> ssize_t {
+          auto* Context = static_cast<WriteContext*>(Opaque);
+          return (*Context->HostOperation)(StableDescriptor, Context->Buffer, Context->Amount);
+        };
+        return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), Amount, InvokeWrite, &Context);
+      }
+
+      errno = 0;
+      const ssize_t StableResult = HostWriteOperation(StableFD.Get(), Buffer, Amount);
+      if (StableResult < 0) {
+        return ErrorResult(errno != 0 ? errno : EIO);
+      }
+      if (static_cast<uint64_t>(StableResult) > Amount) {
+        return ErrorResult(EIO);
+      }
+      return static_cast<uint64_t>(StableResult);
+    }
+  }
+
+  errno = 0;
+  const ssize_t Result = HostWriteOperation(Descriptor, Buffer, Amount);
+  if (Result < 0) {
+    return ErrorResult(errno != 0 ? errno : EIO);
+  }
+  if (static_cast<uint64_t>(Result) > Amount) {
+    return ErrorResult(EIO);
+  }
+  return static_cast<uint64_t>(Result);
+}
+
+template<typename HostWrite>
+uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, int64_t Offset,
+                     HostWrite&& HostWriteOperation) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (Count > GuestMaxSSIZE) {
+    return ErrorResult(EINVAL);
+  }
+
+  if (IsIdentityGuestMemory(Frame)) {
+    return GuestWrite(Frame, FD, Address, Count, HostWriteOperation);
+  }
+
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Count, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+  if (Amount == 0) {
+    std::byte DummyBuffer {};
+    const ssize_t Result = HostWriteOperation(HostFD(FD), &DummyBuffer, 0);
+    if (Result < 0) {
+      return ErrorResult(errno);
+    }
+    return Result == 0 ? 0 : ErrorResult(EIO);
+  }
+
+  const int GuestDescriptor = HostFD(FD);
+  const int DuplicatedFD = DuplicateHostFD(GuestDescriptor);
+  if (DuplicatedFD < 0) {
+    return ErrorResult(errno != 0 ? errno : EIO);
+  }
+  ScopedHostFD StableFD {DuplicatedFD};
+
+  struct stat FileInfo {};
+  errno = 0;
+  if (::fstat(StableFD.Get(), &FileInfo) != 0) {
+    return ErrorResult(errno != 0 ? errno : EIO);
+  }
+  if (!S_ISREG(FileInfo.st_mode)) {
+    // Do not hold the VMA mutex over a potentially long non-regular write.
+    return GuestWrite(Frame, static_cast<uint64_t>(StableFD.Get()), Address, Count, HostWriteOperation);
+  }
+
+  if (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
+    return ErrorResult(EFAULT);
+  }
+
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
+  }
+  if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+    return ErrorResult(EFAULT);
+  }
+
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Handler == nullptr) {
+    return ErrorResult(EIO);
+  }
+
+  struct WriteContext {
+    std::remove_reference_t<HostWrite>* HostOperation;
+    const std::byte* Buffer;
+    std::size_t Amount;
+  } Context {&HostWriteOperation, Buffer, Amount};
+  const auto InvokeWrite = [](int HostFDValue, void* Opaque) noexcept -> ssize_t {
+    auto* Context = static_cast<WriteContext*>(Opaque);
+    return (*Context->HostOperation)(HostFDValue, Context->Buffer, Context->Amount);
+  };
+  const FEX::HLE::GuestFilePositionedWrite Write {
+    Offset >= 0 ? static_cast<std::uint64_t>(Offset) : 0, Amount, std::span<const std::byte> {Buffer, Amount}, Offset >= 0,
+    false, false,
+  };
+  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableFD.Get(), Write, InvokeWrite, &Context);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+  return GuestRead(Frame, FD, Buffer, Count,
+                   [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); });
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+  return GuestWrite(Frame, FD, Buffer, Count,
+                    [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); });
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
+                                                             uint64_t Count, int64_t Offset) {
+  return GuestPread(Frame, FD, Buffer, Count, Offset, [Offset](int HostFDValue, void* HostBuffer, std::size_t Amount) {
+    return ::pread64(HostFDValue, HostBuffer, Amount, static_cast<off64_t>(Offset));
+  });
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
+                                                              uint64_t Count, int64_t Offset) {
+  return GuestPwrite(Frame, FD, Buffer, Count, Offset, [Offset](int HostFDValue, const void* HostBuffer, std::size_t Amount) {
+    return ::pwrite64(HostFDValue, HostBuffer, Amount, static_cast<off64_t>(Offset));
+  });
+}

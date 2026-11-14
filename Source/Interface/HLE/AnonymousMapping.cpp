@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/AnonymousMapping.h"
+#include "FEXWasm/SharedAnonymousBacking.h"
+
+#include <cerrno>
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <new>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace FEX::HLE {
+namespace {
+  constexpr std::uint64_t GuestPageSize = 4096;
+  constexpr std::uint32_t ValidProtectionMask =
+    FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write | FEXCore::CPU::WasmGuestAddressSpace::Execute;
+
+  std::optional<WasmAnonymousMapping> Fail(int Error) noexcept {
+    errno = Error;
+    return std::nullopt;
+  }
+
+  std::optional<std::uint64_t> FindGuestRange(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std::uint64_t RequestedAddress,
+                                              std::uint64_t Length, std::uint64_t Limit,
+                                              std::span<const std::pair<std::uint64_t, std::uint64_t>> AdditionalOccupiedRanges) noexcept {
+    if (Limit <= GuestPageSize || Length > Limit - GuestPageSize) {
+      errno = ENOMEM;
+      return std::nullopt;
+    }
+
+    struct Range {
+      std::uint64_t Base;
+      std::uint64_t End;
+    };
+
+    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    if (const int Result = AddressSpace.CaptureMappings(Mappings); Result != 0) {
+      errno = Result < 0 ? -Result : EIO;
+      return std::nullopt;
+    }
+
+    std::vector<Range> Occupied;
+    try {
+      if (Mappings.size() > std::numeric_limits<std::size_t>::max() - AdditionalOccupiedRanges.size()) {
+        errno = ENOMEM;
+        return std::nullopt;
+      }
+      Occupied.reserve(Mappings.size() + AdditionalOccupiedRanges.size());
+
+      auto AddRange = [&](std::uint64_t Base, std::uint64_t RangeLength) {
+        if (Base >= Limit || RangeLength == 0) {
+          return;
+        }
+        const std::uint64_t End =
+          RangeLength > std::numeric_limits<std::uint64_t>::max() - Base ? std::numeric_limits<std::uint64_t>::max() : Base + RangeLength;
+        const std::uint64_t ClippedEnd = std::min(End, Limit);
+        if (Base < ClippedEnd) {
+          Occupied.push_back({Base, ClippedEnd});
+        }
+      };
+
+      for (const auto& Mapping : Mappings) {
+        AddRange(Mapping.Base, Mapping.Length);
+      }
+      for (const auto& [Base, RangeLength] : AdditionalOccupiedRanges) {
+        AddRange(Base, RangeLength);
+      }
+    } catch (const std::bad_alloc&) {
+      errno = ENOMEM;
+      return std::nullopt;
+    } catch (const std::length_error&) {
+      errno = ENOMEM;
+      return std::nullopt;
+    }
+
+    std::sort(Occupied.begin(), Occupied.end(), [](const Range& Left, const Range& Right) {
+      return Left.Base < Right.Base || (Left.Base == Right.Base && Left.End < Right.End);
+    });
+
+    std::size_t MergedCount = 0;
+    for (const Range& Existing : Occupied) {
+      if (MergedCount != 0 && Occupied[MergedCount - 1].End >= Existing.Base) {
+        Occupied[MergedCount - 1].End = std::max(Occupied[MergedCount - 1].End, Existing.End);
+      } else {
+        Occupied[MergedCount++] = Existing;
+      }
+    }
+    Occupied.resize(MergedCount);
+
+    const auto IsFree = [&](std::uint64_t Candidate) {
+      if (Candidate < GuestPageSize || Candidate > Limit || Length > Limit - Candidate) {
+        return false;
+      }
+      const std::uint64_t End = Candidate + Length;
+      const auto It = std::lower_bound(Occupied.begin(), Occupied.end(), Candidate,
+                                       [](const Range& Existing, std::uint64_t Address) { return Existing.End <= Address; });
+      return It == Occupied.end() || It->Base >= End;
+    };
+
+    // Linux treats a non-fixed address as a hint. Honor it when it points into a
+    // free range, but never truncate an out-of-range hint into the 32-bit space.
+    if (RequestedAddress != 0 && RequestedAddress < Limit) {
+      const std::uint64_t Hint = RequestedAddress & ~(GuestPageSize - 1);
+      if (IsFree(Hint)) {
+        return Hint;
+      }
+    }
+
+    std::uint64_t Candidate = (Limit - Length) & ~(GuestPageSize - 1);
+    for (auto It = Occupied.rbegin(); It != Occupied.rend(); ++It) {
+      if (It->Base >= Candidate + Length) {
+        continue;
+      }
+      if (It->End <= Candidate) {
+        break;
+      }
+      if (It->Base < Length + GuestPageSize) {
+        errno = ENOMEM;
+        return std::nullopt;
+      }
+      Candidate = (It->Base - Length) & ~(GuestPageSize - 1);
+    }
+
+    if (!IsFree(Candidate)) {
+      errno = ENOMEM;
+      return std::nullopt;
+    }
+    return Candidate;
+  }
+} // namespace
+
+std::optional<std::uint64_t>
+FindFreeWasmGuestRange(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std::uint64_t RequestedAddress, std::uint64_t Length,
+                       std::uint64_t Limit, std::span<const std::pair<std::uint64_t, std::uint64_t>> AdditionalOccupiedRanges) noexcept {
+  return FindGuestRange(AddressSpace, RequestedAddress, Length, Limit, AdditionalOccupiedRanges);
+}
+
+std::optional<WasmAnonymousMapping>
+PrepareWasmAnonymousMapping(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std::uint64_t RequestedAddress, std::uint64_t Length,
+                            std::uint32_t Protection, bool Fixed, bool NoReplace, bool Shared, std::uint64_t GuestAddressLimit,
+                            std::span<const std::pair<std::uint64_t, std::uint64_t>> AdditionalOccupiedRanges,
+                            std::uint32_t MaximumProtection, bool GrowDown) noexcept {
+  if (Length == 0 || (Protection & ~ValidProtectionMask) != 0 || (MaximumProtection & ~ValidProtectionMask) != 0) {
+    return Fail(EINVAL);
+  }
+  if ((Protection & ~MaximumProtection) != 0) {
+    return Fail(EACCES);
+  }
+  if (Length > std::numeric_limits<std::uint64_t>::max() - (GuestPageSize - 1)) {
+    return Fail(ENOMEM);
+  }
+
+  const std::uint64_t GuestLength = (Length + GuestPageSize - 1) & ~(GuestPageSize - 1);
+  const bool NeedsGuestPlacement = GuestAddressLimit != 0 && !Fixed && !NoReplace;
+  const bool ExactAddress = Fixed || NoReplace || NeedsGuestPlacement;
+  if (ExactAddress && ((!NeedsGuestPlacement && (RequestedAddress & (GuestPageSize - 1)) != 0) ||
+                       (!NeedsGuestPlacement && GuestLength > std::numeric_limits<std::uint64_t>::max() - RequestedAddress))) {
+    return Fail(EINVAL);
+  }
+
+  if (GuestAddressLimit != 0 && !NeedsGuestPlacement &&
+      (RequestedAddress >= GuestAddressLimit || GuestLength > GuestAddressLimit - RequestedAddress)) {
+    return Fail(ENOMEM);
+  }
+
+  // Guest mappings in this software address space retain the same backing
+  // owner for shared aliases. Allocate that owner in the hosting process;
+  // guest sharing is recorded separately in PrepareMapBacking below.
+  std::shared_ptr<FEXCore::CPU::WasmGuestBacking> Backing = FEXCore::CPU::WasmGuestBacking::Allocate(GuestLength);
+  if (!Backing) {
+    return std::nullopt;
+  }
+
+  std::uint64_t HostBase = Backing->HostBase();
+  std::uint64_t GuestBase = ExactAddress ? RequestedAddress : HostBase;
+
+  if (NeedsGuestPlacement) {
+    const auto SelectedAddress = FindFreeWasmGuestRange(AddressSpace, RequestedAddress, GuestLength, GuestAddressLimit, AdditionalOccupiedRanges);
+    if (!SelectedAddress) {
+      return std::nullopt;
+    }
+    GuestBase = *SelectedAddress;
+  }
+
+  // Host pages are normally at least 4 KiB. If a host uses smaller pages, an
+  // anonymous mmap base may not meet the guest's 4 KiB direct-map alignment;
+  // reserve enough extra backing to choose an aligned subrange safely.
+  if (!ExactAddress && (HostBase & (GuestPageSize - 1)) != 0) {
+    if (GuestLength > std::numeric_limits<std::uint64_t>::max() - (GuestPageSize - 1)) {
+      return Fail(ENOMEM);
+    }
+    Backing.reset();
+    Backing = FEXCore::CPU::WasmGuestBacking::Allocate(GuestLength + GuestPageSize - 1);
+    if (!Backing) {
+      return std::nullopt;
+    }
+
+    const std::uint64_t UnalignedBase = Backing->HostBase();
+    const std::uint64_t Offset = (GuestPageSize - (UnalignedBase & (GuestPageSize - 1))) & (GuestPageSize - 1);
+    if (UnalignedBase > std::numeric_limits<std::uint64_t>::max() - Offset || Offset > Backing->Length() || GuestLength > Backing->Length() - Offset) {
+      return Fail(ENOMEM);
+    }
+    HostBase = UnalignedBase + Offset;
+    GuestBase = GuestAddressLimit != 0 ? GuestBase : HostBase;
+  }
+
+  std::shared_ptr<const FEXCore::CPU::WasmGuestSharedAnonymousSource> SharedAnonymousSource;
+  if (Shared) {
+    SharedAnonymousSource = FEXCore::CPU::WasmGuestSharedAnonymousSource::Create(Backing, HostBase, GuestLength);
+    if (!SharedAnonymousSource) {
+      return Fail(errno > 0 ? errno : ENOMEM);
+    }
+  }
+
+  FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+  const bool Replace = Fixed && !NoReplace;
+  const std::shared_ptr<void> BackingOwner {Backing};
+  const int PrepareResult = AddressSpace.PrepareMapBacking(GuestBase, HostBase, GuestLength, Protection, Replace, Prepared, BackingOwner,
+                                                           MaximumProtection, Shared, GrowDown, SharedAnonymousSource, 0);
+  if (PrepareResult != 0) {
+    // The legacy unconstrained path uses the backing address as its guest
+    // address. If that identity choice collides, fail instead of replacing a VMA.
+    if (!ExactAddress && PrepareResult == -EEXIST) {
+      return Fail(ENOMEM);
+    }
+    return Fail(PrepareResult < 0 ? -PrepareResult : EIO);
+  }
+
+  WasmAnonymousMapping Result;
+  Result.GuestBase = GuestBase;
+  Result.Length = GuestLength;
+  Result.Backing = std::move(Backing);
+  Result.SharedAnonymousSource = std::move(SharedAnonymousSource);
+  Result.Prepared = std::move(Prepared);
+  Result.MaximumProtection = MaximumProtection;
+  return Result;
+}
+} // namespace FEX::HLE

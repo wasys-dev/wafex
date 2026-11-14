@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "FloatRoundOps.h"
+#include "SSEExceptionOps.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  uint32_t ScalarRoundDestinationLocal(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 VFToIScalarInsert "
+                                                                                                                 "result must use an "
+                                                                                                                 "allocated or fixed FPR "
+                                                                                                                 "local");
+    return LocalForRegister(Destination);
+  }
+
+  void EmitRoundScalar(LoweringContext& Context, IR::OpSize ElementSize, IR::RoundMode Round, bool SuppressPrecision) {
+    auto& Function = Context.Function;
+    FloatRoundOps::EmitLoadControls(Function);
+    FloatRoundOps::EmitClearFlags(Function);
+    FloatRoundOps::EmitLane(Function, ElementSize, Round, SuppressPrecision);
+
+    // Publish sticky status before delivering #XM. The destination remains
+    // untouched until the exception check completes.
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(FloatRoundOps::MXCSROffset, 2), "Wasm64 could not reload MXCSR after scalar ROUND");
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Or();
+    Require(Function.I64Store32(FloatRoundOps::MXCSROffset, 2), "Wasm64 could not update MXCSR after scalar ROUND");
+    EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
+  }
+
+  void EmitVFToIScalarInsert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    const auto* Op = Context.IR.GetOp<IR::IROp_VFToIScalarInsert>(CodeNode);
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VFToIScalarInsert supports only 128-bit vectors");
+    Require(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit,
+            "Wasm64 VFToIScalarInsert supports only f32/f64 scalar elements (got {})", static_cast<uint8_t>(IROp->ElementSize));
+
+    if (!Op->Vector2.IsImmediate()) {
+      const IR::OpSize SourceSize = Context.IR.GetOp<IR::IROp_Header>(Op->Vector2)->Size;
+      Require((SourceSize == IR::OpSize::i32Bit || SourceSize == IR::OpSize::i64Bit || SourceSize == IR::OpSize::i128Bit) &&
+                static_cast<uint8_t>(SourceSize) >= static_cast<uint8_t>(IROp->ElementSize),
+              "Wasm64 VFToIScalarInsert scalar source is too narrow or unsupported (source={}, element={})",
+              static_cast<uint8_t>(SourceSize), static_cast<uint8_t>(IROp->ElementSize));
+    }
+
+    auto& Function = Context.Function;
+    const uint32_t DestinationLocal = ScalarRoundDestinationLocal(CodeNode);
+
+    // Snapshot both inputs before writing the destination, which may alias either one.
+    EmitFPRValue(Function, Context.IR, Op->Vector2);
+    if (IROp->ElementSize == IR::OpSize::i32Bit) {
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract the low f32 scalar round source");
+      Function.I64ExtendI32U();
+    } else {
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract the low f64 scalar round source");
+    }
+    Function.LocalSet(WasmScratchLocal0);
+
+    EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
+    Function.LocalSet(WasmSystemVectorLocal);
+
+    EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
+
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmScratchLocal2);
+    if (IROp->ElementSize == IR::OpSize::i32Bit) {
+      Function.I32WrapI64();
+      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert rounded f32 scalar into the result");
+    } else {
+      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert rounded f64 scalar into the result");
+    }
+    Function.LocalSet(DestinationLocal);
+
+    // ZeroUpperBits concerns the non-returned upper half of a 256-bit AVX value.
+    // This lowering accepts only the 128-bit SSE/AVX form, whose remaining lanes
+    // are copied from Vector1 regardless of that flag.
+    (void)Op->ZeroUpperBits;
+  }
+} // namespace
+
+void EmitScalarFloatRound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VFTOISCALARINSERT: EmitVFToIScalarInsert(Context, CodeNode, IROp); return;
+  default: EmitUnsupported(IROp); return;
+  }
+}
+
+} // namespace FEXCore::CPU::Wasm64

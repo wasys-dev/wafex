@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <FEXCore/Utils/CompilerDefs.h>
+
+#include <cstdint>
+#include <vector>
+
+#include "FEXWasm/GuestAddressSpace.h"
+
+namespace FEXCore::Core {
+struct CpuStateFrame;
+}
+
+// Implements x86-64 msync over the guest software-mapping snapshot.
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint32_t Flags);
+
+namespace FEX::HLE {
+// Flush guest-dirty bytes in mappings matching one regular-file range. The
+// caller serializes VMA/file mutation; this routine never holds the guest
+// memory guard while doing host I/O. Durable controls the final fsync and is
+// false for buffered file-copy synchronization.
+std::uint64_t FEXWasmWriteBackSharedFileRange(
+  const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, std::uint64_t Device, std::uint64_t Inode,
+  std::uint64_t FileOffset, std::uint64_t Length, bool Durable) noexcept;
+} // namespace FEX::HLE

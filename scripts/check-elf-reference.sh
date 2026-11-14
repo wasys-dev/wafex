@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+prototype_dir="$(cd -- "$script_dir/.." && pwd)"
+probe="${1:?pass the native WasmIRProbe executable}"
+compiler="${FEX_NATIVE_CLANG:-clang}"
+node_binary="${FEX_NODE:-node}"
+temporary="$(mktemp -d /tmp/fex-elf-reference.XXXXXX)"
+trap 'rm -rf -- "$temporary"' EXIT
+
+for name in call multiply division division64 atomic atomicpair bitops strings shiftflags vector sign pack float-arithmetic scalar-sqrt packed-sqrt scalar-convert scalarfp simd-compare shuffle pie cpuid stack counter; do
+  link_mode=-static
+  if [[ $name == pie ]]; then
+    link_mode=-static-pie
+  fi
+  "$compiler" --target=x86_64-unknown-linux-gnu -nostdlib "$link_mode" -Wl,--build-id=none \
+    "$prototype_dir/test/fixtures/elf-$name.S" -o "$temporary/$name"
+  "$temporary/$name" >"$temporary/$name.native.stdout"
+  if ! "$node_binary" "$prototype_dir/test/run-elf.mjs" "$probe" "$temporary/$name" \
+    >"$temporary/$name.wasm.stdout" 2>"$temporary/$name.wasm.stderr"; then
+    cat "$temporary/$name.wasm.stderr" >&2
+    exit 1
+  fi
+  cmp "$temporary/$name.native.stdout" "$temporary/$name.wasm.stdout"
+  cat "$temporary/$name.wasm.stderr"
+  printf 'ELF %s native and Wasm-block execution agree\n' "$name"
+done

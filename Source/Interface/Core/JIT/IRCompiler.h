@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "Interface/Core/Dispatcher/ExitReason.h"
+#include "Interface/IR/IntrusiveIRList.h"
+#include "Interface/IR/RegisterAllocationData.h"
+#include "FEXWasm/GuestMemory.h"
+
+#include <CodeEmitter/Wasm/Emitter.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Utils/LogManager.h>
+#include <FEXCore/fextl/unordered_map.h>
+#include <FEXCore/fextl/vector.h>
+
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <utility>
+
+namespace FEXCore::CPU {
+inline constexpr uint32_t Wasm64AllocatedGPRCount = 31;
+inline constexpr uint32_t Wasm64FixedGPRCount = 18;
+inline constexpr uint32_t Wasm64AllocatedFPRCount = 31;
+inline constexpr uint32_t Wasm64FixedFPRCount = 16;
+
+struct Wasm64IRCompileResult {
+  fextl::vector<uint8_t> FunctionBody;
+  uint64_t GuestEntry {};
+};
+
+struct WasmSystemImports {
+  std::optional<uint32_t> MemoryLoad;
+  std::optional<uint32_t> MemoryStore;
+  std::optional<uint32_t> MemoryLoadVector;
+  std::optional<uint32_t> MemoryStoreVector;
+  std::optional<uint32_t> MemoryAtomic;
+  std::optional<uint32_t> MemoryCAS128;
+  std::optional<uint32_t> ValidateCodeBytes;
+  std::optional<uint32_t> CPUID;
+  std::optional<uint32_t> XGetBV;
+  std::optional<uint32_t> CycleCounter;
+  std::optional<uint32_t> ProcessorID;
+  std::optional<uint32_t> SegmentDescriptor;
+  std::optional<uint32_t> TelemetrySetValue;
+  std::optional<uint32_t> Random;
+  std::optional<uint32_t> InvalidateCode;
+  std::optional<uint32_t> SoftFloatBinary;
+  std::optional<uint32_t> SoftFloatConvert;
+  std::optional<uint32_t> SoftFloatFromInteger;
+  std::optional<uint32_t> SoftFloatToInteger;
+  std::optional<uint32_t> SoftFloatUnary;
+  std::optional<uint32_t> SoftFloatCompare;
+  std::optional<uint32_t> SSEFloat32;
+  std::optional<uint32_t> SSEFloat64;
+  std::optional<uint32_t> SSEFMA32;
+  std::optional<uint32_t> SSEFMA64;
+  std::optional<uint32_t> SSEHalfConvert;
+};
+
+[[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,
+                                                    std::optional<uint32_t> ThunkImport = std::nullopt,
+                                                    const WasmSystemImports& SystemImports = {});
+
+namespace Wasm64 {
+  // These checks guard unsupported IR and ABI boundaries in release builds too.
+  template<typename... Args>
+  void Require(bool Condition, const char* Format, const Args&... Values) {
+    if (!Condition) {
+      ERROR_AND_DIE_FMT(Format, Values...);
+    }
+  }
+
+  constexpr uint32_t WasmStateParameter = 0;
+  constexpr uint32_t WasmGPRLocalBase = 1;
+  constexpr uint32_t WasmGPRLocalCount = Wasm64AllocatedGPRCount;
+  constexpr uint32_t GuestGPRCount = 16;
+  constexpr uint32_t GuestFixedRegisterCount = Wasm64FixedGPRCount; // GPRs followed by fixed PF/AF slots.
+  constexpr uint32_t GuestPFRegister = FEXCore::Core::CPUState::PF_AS_GREG;
+  constexpr uint32_t GuestAFRegister = FEXCore::Core::CPUState::AF_AS_GREG;
+  static_assert(GuestPFRegister == GuestGPRCount && GuestAFRegister == GuestPFRegister + 1 && GuestAFRegister < GuestFixedRegisterCount);
+  constexpr uint32_t WasmFixedRegisterLocalBase = WasmGPRLocalBase + WasmGPRLocalCount;
+  constexpr uint32_t WasmScratchLocalBase = WasmFixedRegisterLocalBase + GuestFixedRegisterCount;
+  constexpr uint32_t WasmScratchLocal0 = WasmScratchLocalBase;
+  constexpr uint32_t WasmScratchLocal1 = WasmScratchLocalBase + 1;
+  constexpr uint32_t WasmBlockIndexLocal = WasmScratchLocalBase + 2;
+  constexpr uint32_t WasmArithmeticResultLocal = WasmScratchLocalBase + 3;
+  constexpr uint32_t WasmScratchLocal2 = WasmScratchLocalBase + 4;
+  constexpr uint32_t WasmForeignGenerationLocal = WasmScratchLocalBase + 5;
+  constexpr uint32_t WasmActiveGuestRIPLocal = WasmScratchLocalBase + 6;
+  constexpr uint32_t WasmMemoryResultLocal = WasmScratchLocalBase + 7;
+  constexpr uint32_t WasmScratchLocalCount = 8;
+  constexpr uint32_t WasmFPRLocalBase = WasmScratchLocalBase + WasmScratchLocalCount;
+  constexpr uint32_t WasmFPRLocalCount = Wasm64AllocatedFPRCount;
+  constexpr uint32_t WasmFixedFPRLocalBase = WasmFPRLocalBase + WasmFPRLocalCount;
+  constexpr uint32_t WasmMemoryVectorLocal = WasmFixedFPRLocalBase + Wasm64FixedFPRCount;
+  constexpr uint32_t WasmSystemVectorLocal = WasmMemoryVectorLocal + 1;
+  constexpr uint32_t WasmSecondaryVectorLocal = WasmSystemVectorLocal + 1;
+  // i256 IR values have an explicit low/high v128 pair for the few lowering
+  // paths that support them. Keep these locals after all existing temporaries
+  // so the established register and helper local indices remain unchanged.
+  constexpr uint32_t WasmFPRHighLocalBase = WasmSecondaryVectorLocal + 1;
+  constexpr uint32_t WasmFixedFPRHighLocalBase = WasmFPRHighLocalBase + WasmFPRLocalCount;
+  constexpr uint32_t WasmFPRHighLocalCount = WasmFPRLocalCount + Wasm64FixedFPRCount;
+
+
+  uint32_t LocalForRegister(IR::PhysicalRegister Register);
+  uint32_t HighLocalForRegister(IR::PhysicalRegister Register);
+  uint32_t ScalarSize(IR::OpSize Size);
+  void EmitContextLoad(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
+  void EmitContextStore(CodeEmitter::FunctionEmitter& Function, uint32_t Offset, IR::OpSize Size);
+  void ValidateContextAccess(uint32_t Offset, IR::OpSize Size);
+  void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
+  void EmitVectorValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry);
+  void EmitFPRValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
+  uint32_t MemoryAlignmentLog2(IR::OpSize Align, IR::OpSize AccessSize);
+  void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Addr,
+                         IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint64_t GuestEntry);
+  uint32_t RequireIntegerBitWidth(IR::OpSize Size);
+  void NormalizeIntegerTop(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size);
+  uint64_t LowBitsMask(uint32_t Width);
+  void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
+                      uint64_t GuestEntry);
+  void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition);
+  uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description);
+  void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
+                          bool Signed, uint64_t GuestEntry);
+  void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
+                                    uint32_t Width, bool SignedOverflow, uint64_t GuestEntry);
+  void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
+                             uint64_t GuestEntry);
+  void EmitUnsupported(const IR::IROp_Header* IROp);
+  void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function);
+  void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function);
+  void EmitBeginForeignCall(CodeEmitter::FunctionEmitter& Function);
+  void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function);
+  void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
+
+  using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
+  using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
+  uint64_t SpillLocalKey(uint32_t Slot, IR::RegClass Class);
+
+  // One lowering session retains locals and CPU state across its IR blocks.
+  struct LoweringContext {
+    CodeEmitter::FunctionEmitter& Function;
+    const IR::IRListView& IR;
+    uint64_t GuestEntry;
+    std::optional<uint32_t> ThunkImport;
+    const BlockIndexMap& BlockIndexByNode;
+    bool SawTerminator = false;
+    const SpillLocalMap* SpillLocals = nullptr;
+    const WasmSystemImports* SystemImports = nullptr;
+    uint64_t CurrentGuestRIP = 0;
+
+    uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
+    void Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadRegister(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StoreFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadContext(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_FormContextAddress(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StoreConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_LoadDirectionFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Parity(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Fence(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_Spill(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  };
+
+  void EmitAtomicPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitConditionalFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitTSOScalarLoad(LoweringContext& Context, IR::OpSize Size);
+  void EmitTSOScalarStore(LoweringContext& Context, IR::OpSize Size);
+  void EmitVectorConditionalSelect(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorPairwiseLong(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCmpPairZ(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorIntegerInsert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarIntegerToFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitX87FloatToInteger(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize,
+                             IR::OpSize DestinationSize, bool Truncate);
+  void EmitVectorFromGPR(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorRoundedNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloatRound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatInteger(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorWiden(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorSignedWidenShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorSaturatingShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSSEConvertF32ToF64Lane(CodeEmitter::FunctionEmitter& Function, uint8_t Lane);
+  void EmitVectorFloatWidenHigh(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitContextPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitIndexedVectorConstant(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  bool ContextAccessOverlapsRawFlags(uint32_t Offset, uint32_t Bytes);
+  void EmitFlushContextRawFlags(CodeEmitter::FunctionEmitter& Function);
+  void EmitReloadContextRawFlags(CodeEmitter::FunctionEmitter& Function);
+  void EmitVectorMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorDot(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorReduction(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorShiftImmediate(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorScalarShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitFusedFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCacheMaintenance(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloatWidthConversion(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp,
+                                      const IR::IROp_VFToFScalarInsert* Op);
+  void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP);
+  // Address/value operands are already on the stack. These preserve all scratch locals.
+  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true);
+  void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  // Atomic operands are address, value, expected. CAS128 operands are address, expected, desired.
+  void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestAtomicOperation Operation);
+  void EmitGuestMemoryCAS128(LoweringContext& Context);
+  void EmitVectorFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorHalfNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitValidateCodeBytes(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, uint32_t Import);
+  void EmitDivision(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorNarrow(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorBitMask(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatSign(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatReciprocal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloatReciprocal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitFloatCondition(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSoftFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP);
+  void EmitSoftFloatInteger(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitReducedFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitRMWHandle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSoftFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitChecksum(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitContextIndexed(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCheckedContextIndexedAddress(LoweringContext& Context, IR::OrderedNodeWrapper Index, uint32_t BaseOffset, uint32_t Stride,
+                                        uint32_t AccessBytes);
+  void EmitContextClear(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCarrylessMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitAESCrypto(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSHA1(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitSHA256(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarLogicalShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorUnsignedCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMemoryTransfer(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorBroadcast(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMaskedMemory(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatReduction(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatRound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitRoundingState(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitXStateValidation(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorWidenMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorAverage(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorMultiplyHigh(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorAbsoluteDifference(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorPairwise(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorVariableShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorNarrowShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitVectorFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+} // namespace Wasm64
+} // namespace FEXCore::CPU

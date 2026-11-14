@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "SingleStepOps.h"
+#include "VectorState.h"
+
+namespace FEXCore::CPU::Wasm64 {
+uint64_t SpillLocalKey(uint32_t Slot, IR::RegClass Class) {
+  return (static_cast<uint64_t>(Class) << 32) | Slot;
+}
+
+uint32_t LocalForRegister(IR::PhysicalRegister Register) {
+  if (Register.AsRegClass() == IR::RegClass::GPR) {
+    Require(Register.Reg < WasmGPRLocalCount, "Wasm64 GPR register is out of range: {}", Register.Reg);
+    return WasmGPRLocalBase + Register.Reg;
+  }
+  if (Register.AsRegClass() == IR::RegClass::GPRFixed) {
+    Require(Register.Reg < GuestFixedRegisterCount, "Wasm64 fixed GPR register is out of range: {}", Register.Reg);
+    return WasmFixedRegisterLocalBase + Register.Reg;
+  }
+  if (Register.AsRegClass() == IR::RegClass::FPR) {
+    Require(Register.Reg < WasmFPRLocalCount, "Wasm64 vector register is out of range: {}", Register.Reg);
+    return WasmFPRLocalBase + Register.Reg;
+  }
+  if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+    Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 fixed vector register is out of range: {}", Register.Reg);
+    return WasmFixedFPRLocalBase + Register.Reg;
+  }
+  Require(false, "Wasm64 register class has no local mapping");
+  return 0;
+}
+
+uint32_t HighLocalForRegister(IR::PhysicalRegister Register) {
+  if (Register.AsRegClass() == IR::RegClass::FPR) {
+    Require(Register.Reg < WasmFPRLocalCount, "Wasm64 high vector register is out of range: {}", Register.Reg);
+    return WasmFPRHighLocalBase + Register.Reg;
+  }
+  if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+    Require(Register.Reg < Wasm64FixedFPRCount, "Wasm64 high fixed vector register is out of range: {}", Register.Reg);
+    return WasmFixedFPRHighLocalBase + Register.Reg;
+  }
+  Require(false, "Wasm64 high local mapping only supports FPR registers");
+  return 0;
+}
+
+void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry) {
+  Require(!Value.IsInvalid(), "Wasm64 JIT received an invalid SSA operand");
+
+  if (!Value.IsImmediate()) {
+    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+      const auto* Constant = IR.GetOp<IR::IROp_InlineConstant>(Value);
+      Function.I64Const(Constant->Constant);
+      if (Header->Size == IR::OpSize::i32Bit) {
+        NormalizeIntegerTop(Function, Header->Size);
+      }
+      return;
+    }
+    if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+      const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Value);
+      uint64_t Target = GuestEntry + static_cast<uint64_t>(Offset->Offset);
+      if (Header->Size == IR::OpSize::i32Bit) {
+        Target &= 0xffff'ffffULL;
+      } else {
+        Require(Header->Size == IR::OpSize::i64Bit, "Wasm64 only lowers 64-bit entrypoint offsets");
+      }
+      Function.I64Const(std::bit_cast<int64_t>(Target));
+      if (Header->Size == IR::OpSize::i32Bit) {
+        NormalizeIntegerTop(Function, Header->Size);
+      }
+      return;
+    }
+  }
+
+  const IR::PhysicalRegister Register = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+  Function.LocalGet(LocalForRegister(Register));
+}
+
+void EmitUnsupported(const IR::IROp_Header* IROp) {
+  Require(false, "Wasm64 JIT does not implement IR opcode {}", IR::GetName(IROp->Op));
+}
+
+void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
+  constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+  for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmFixedRegisterLocalBase + Register);
+    const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
+    Require(Function.I64Store(Offset), "Wasm64 could not store guest GPR {}", Register);
+  }
+
+  constexpr uint32_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
+  constexpr uint32_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  Require(Function.I64Store32(PFOffset), "Wasm64 could not store guest PF state");
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+  Require(Function.I64Store32(AFOffset), "Wasm64 could not store guest AF state");
+  EmitMaterializeVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase);
+}
+
+void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
+  constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+  for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+    Function.LocalGet(WasmStateParameter);
+    const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
+    Require(Function.I64Load(Offset), "Wasm64 could not load guest GPR {}", Register);
+    Function.LocalSet(WasmFixedRegisterLocalBase + Register);
+  }
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not load guest PF state");
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not load guest AF state");
+  Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+  EmitRestoreVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase);
+}
+
+uint32_t LoweringContext::GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const {
+  Require(Target.IsPointer(), "Wasm64 {} target is not a block node", BranchKind);
+  const auto It = BlockIndexByNode.find(Target.ID().Value);
+  Require(It != BlockIndexByNode.end(), "Wasm64 {} target node {} is outside the compiled IR", BranchKind, Target.ID().Value);
+  return It->second;
+}
+} // namespace FEXCore::CPU::Wasm64
+
+namespace FEXCore::CPU {
+Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF, std::optional<uint32_t> ThunkImport,
+                                      const WasmSystemImports& SystemImports) {
+  using namespace Wasm64;
+  Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
+  const uint32_t ExpectedBlockCount = IR.GetHeader()->BlockCount;
+  Require(ExpectedBlockCount != 0, "Wasm64 JIT received no IR blocks");
+
+  struct CompileBlock {
+    IR::Ref Node;
+    IR::NodeID NodeID;
+    const IR::IROp_CodeBlock* Header;
+  };
+  fextl::vector<CompileBlock> Blocks;
+  fextl::unordered_map<uint32_t, uint32_t> BlockIndexByNode;
+  uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
+  for (auto [Node, Header] : IR.GetBlocks()) {
+    (void)Header;
+    const auto* Block = IR.GetOp<IR::IROp_CodeBlock>(Node);
+    Require(Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry,
+            "Wasm64 guest block entrypoint overflows for offset {}", Block->GuestEntryOffset);
+
+    const uint32_t Index = static_cast<uint32_t>(Blocks.size());
+    const IR::NodeID NodeID = IR.WrapNode(Node).ID();
+    const auto [It, Inserted] = BlockIndexByNode.emplace(NodeID.Value, Index);
+    (void)It;
+    Require(Inserted, "Wasm64 IR contains duplicate block node ID {}", NodeID.Value);
+    Blocks.push_back({Node, NodeID, Block});
+
+    // Entry blocks can also be branch targets; GuestEntryOffset identifies
+    // the single block corresponding to the original Compile Entry.
+    if (Block->EntryPoint && Block->GuestEntryOffset == 0) {
+      Require(EntryBlockIndex == std::numeric_limits<uint32_t>::max(), "Wasm64 IR contains multiple blocks at the original Compile Entry");
+      EntryBlockIndex = Index;
+    }
+  }
+  Require(Blocks.size() == ExpectedBlockCount, "Wasm64 IR block count mismatch: header={}, iterated={}", ExpectedBlockCount, Blocks.size());
+  Require(EntryBlockIndex != std::numeric_limits<uint32_t>::max(), "Wasm64 IR has no block at the original Compile Entry");
+
+  const uint64_t GuestEntry = Entry;
+
+  fextl::vector<CodeEmitter::ValType> Locals;
+  for (uint32_t Index = 0; Index < WasmGPRLocalCount + GuestFixedRegisterCount + WasmScratchLocalCount; ++Index) {
+    Locals.push_back(CodeEmitter::ValType::I64);
+  }
+  for (uint32_t Index = 0; Index < WasmFPRLocalCount + Wasm64FixedFPRCount; ++Index) {
+    Locals.push_back(CodeEmitter::ValType::V128);
+  }
+  Locals.push_back(CodeEmitter::ValType::V128); // Guest-memory helper result.
+  // Lowering helpers share two dedicated vector temporaries. Keep their local
+  // indices valid for every opcode, including newly added lowering paths.
+  Locals.push_back(CodeEmitter::ValType::V128);
+  Locals.push_back(CodeEmitter::ValType::V128);
+  for (uint32_t Index = 0; Index < WasmFPRHighLocalCount; ++Index) {
+    Locals.push_back(CodeEmitter::ValType::V128);
+  }
+  SpillLocalMap SpillLocals;
+  for (const auto& Block : Blocks) {
+    for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      uint32_t Slot;
+      IR::RegClass Class;
+      if (IROp->Op == IR::IROps::OP_SPILLREGISTER) {
+        const auto* Spill = IR.GetOp<IR::IROp_SpillRegister>(CodeNode);
+        Slot = Spill->Slot;
+        Class = Spill->Class;
+      } else if (IROp->Op == IR::IROps::OP_FILLREGISTER) {
+        const auto* Fill = IR.GetOp<IR::IROp_FillRegister>(CodeNode);
+        Slot = Fill->Slot;
+        Class = Fill->Class;
+      } else {
+        continue;
+      }
+      Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 spill slot has an unsupported register class");
+      const bool Vector = Class == IR::RegClass::FPR;
+      if (Vector) {
+        Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 vector spills require 128-bit values");
+      } else {
+        (void)ScalarSize(IROp->Size);
+      }
+      Require(Locals.size() < std::numeric_limits<uint32_t>::max(), "Wasm64 spill local index overflows");
+      const uint32_t Local = static_cast<uint32_t>(Locals.size()) + 1;
+      if (SpillLocals.emplace(SpillLocalKey(Slot, Class), Local).second) {
+        Locals.push_back(Vector ? CodeEmitter::ValType::V128 : CodeEmitter::ValType::I64);
+      }
+    }
+  }
+  CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
+
+  EmitRestoreGuestRegisters(Function);
+
+  Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+  Function.LocalSet(WasmActiveGuestRIPLocal);
+
+  Function.I64Const(EntryBlockIndex);
+  Function.LocalSet(WasmBlockIndexLocal);
+  Function.Loop();
+
+  for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+    const auto& Block = Blocks[BlockIndex];
+    Function.LocalGet(WasmBlockIndexLocal);
+    Function.I64Const(BlockIndex);
+    Function.I64Eq();
+    Function.If();
+
+    LoweringContext Context {Function, IR, GuestEntry, ThunkImport, BlockIndexByNode};
+    Context.SpillLocals = &SpillLocals;
+    Context.SystemImports = &SystemImports;
+    Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
+    if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
+      Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+      Function.LocalSet(WasmActiveGuestRIPLocal);
+      EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
+      if (CheckTF && Block.Header->EntryPoint) {
+        EmitSingleStepEntryCheck(Context);
+      }
+    }
+    for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      if (Context.SawTerminator) {
+        // FEX may append unreachable fallback operations after a terminator.
+        // Ignore only the tail of this block; later blocks still compile.
+        break;
+      }
+
+      switch (IROp->Op) {
+      case IR::IROps::OP_BEGINBLOCK:
+      case IR::IROps::OP_ENDBLOCK:
+      // InvalidateFlags is a pass-liveness marker with JITDispatchOverride=NoOp
+      // in the shared IR contract. It marks selected flag values as undefined.
+      case IR::IROps::OP_INVALIDATEFLAGS: break;
+      case IR::IROps::OP_GUESTOPCODE: {
+        const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
+        Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry, "Wasm64 instruction RIP overflows");
+        Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
+        Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+        break;
+      }
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_INLINEENTRYPOINTOFFSET: break;
+      case IR::IROps::OP_CONSTANT: Context.Op_Constant(CodeNode, IROp); break;
+      case IR::IROps::OP_ENTRYPOINTOFFSET: Context.Op_EntrypointOffset(CodeNode, IROp); break;
+      case IR::IROps::OP_NZCVSELECT:
+      case IR::IROps::OP_NZCVSELECTINCREMENT:
+      case IR::IROps::OP_SELECT: Context.Op_ConditionalSelect(CodeNode, IROp); break;
+      case IR::IROps::OP_NZCVSELECTV: EmitVectorConditionalSelect(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CONDADDNZCV:
+      case IR::IROps::OP_CONDSUBNZCV: EmitConditionalFlags(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_LOADREGISTER:
+        if (IR.GetOp<IR::IROp_LoadRegister>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_LoadRegister(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_LOADAF: Context.Op_LoadFlag(CodeNode, IROp); break;
+      case IR::IROps::OP_STOREREGISTER:
+        if (IR::PhysicalRegister(CodeNode).AsRegClass() == IR::RegClass::FPRFixed) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_StoreRegister(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_STOREPF:
+      case IR::IROps::OP_STOREAF: Context.Op_StoreFlag(CodeNode, IROp); break;
+      case IR::IROps::OP_LOADCONTEXTPAIR:
+      case IR::IROps::OP_STORECONTEXTPAIR: EmitContextPair(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_LOADCONTEXT:
+        if (IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_LoadContext(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_STORECONTEXT:
+        if (IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_StoreContext(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_LOADMEM:
+        if (IR.GetOp<IR::IROp_LoadMem>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_LoadMem(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_LOADMEMTSO:
+        if (IR.GetOp<IR::IROp_LoadMemTSO>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_LoadMem(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_WASMLOADMEM:
+      case IR::IROps::OP_WASMLOADMEMTSO: Context.Op_LoadMem(CodeNode, IROp); break;
+      case IR::IROps::OP_LOADMEMPAIR:
+      case IR::IROps::OP_STOREMEMPAIR: EmitMemoryPair(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_STOREMEM:
+        if (IR.GetOp<IR::IROp_StoreMem>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_StoreMem(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_STOREMEMTSO:
+        if (IR.GetOp<IR::IROp_StoreMemTSO>(CodeNode)->Class == IR::RegClass::FPR) {
+          Context.Op_Vector(CodeNode, IROp);
+        } else {
+          Context.Op_StoreMem(CodeNode, IROp);
+        }
+        break;
+      case IR::IROps::OP_PREFETCH:
+        // Wasm has no cache-hint equivalent. x86 PREFETCH is a nonfaulting hint
+        // with no architectural result, so deliberately do not access Addr.
+        break;
+      case IR::IROps::OP_LOADNAMEDVECTORINDEXEDCONSTANT: EmitIndexedVectorConstant(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VMOV:
+      case IR::IROps::OP_VECTORIMM:
+      case IR::IROps::OP_VXOR:
+      case IR::IROps::OP_VADD:
+      case IR::IROps::OP_VSUB:
+      case IR::IROps::OP_VAND:
+      case IR::IROps::OP_VANDN:
+      case IR::IROps::OP_VOR:
+      case IR::IROps::OP_VORN:
+      case IR::IROps::OP_VNOT:
+      case IR::IROps::OP_VBSL:
+      case IR::IROps::OP_LOADNAMEDVECTORCONSTANT: Context.Op_Vector(CodeNode, IROp); break;
+      case IR::IROps::OP_VEXTRACTTOGPR:
+      case IR::IROps::OP_VCASTFROMGPR:
+      case IR::IROps::OP_VDUPFROMGPR:
+      case IR::IROps::OP_VINSGPR:
+      case IR::IROps::OP_VINSELEMENT:
+      case IR::IROps::OP_VDUPELEMENT:
+      case IR::IROps::OP_WASMVEXTRACTTOGPR: Context.Op_VectorTransfer(CodeNode, IROp); break;
+      case IR::IROps::OP_VSIGNBITMASK: EmitVectorBitMask(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSTOFVECTORINSERT: EmitVectorIntegerInsert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_FLOAT_FROMGPR_S: EmitScalarIntegerToFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VLOADTWOGPRS: EmitVectorFromGPR(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VRSHRN:
+      case IR::IROps::OP_VRSHRNPAIR: EmitVectorRoundedNarrow(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFTOISCALARINSERT: EmitScalarFloatRound(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VECTOR_FTOS:
+      case IR::IROps::OP_VECTOR_FTOZS:
+      case IR::IROps::OP_VECTOR_F64TOI32: EmitVectorFloatInteger(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSXTL:
+      case IR::IROps::OP_VSXTL2:
+      case IR::IROps::OP_VUXTL:
+      case IR::IROps::OP_VUXTL2: EmitVectorWiden(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSTORENONTEMPORAL:
+      case IR::IROps::OP_VSTORENONTEMPORALPAIR: EmitVectorNonTemporal(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VCMPEQ:
+      case IR::IROps::OP_VCMPEQZ:
+      case IR::IROps::OP_VCMPGTZ:
+      case IR::IROps::OP_VCMPLTZ:
+      case IR::IROps::OP_VCMPGT: EmitVectorCompare(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUMIN:
+      case IR::IROps::OP_VUMAX:
+      case IR::IROps::OP_VSMIN:
+      case IR::IROps::OP_VSMAX: EmitVectorMinMax(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VMUL: EmitVectorMultiply(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VADDP: EmitVectorPairwise(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUABDL:
+      case IR::IROps::OP_VUABDL2: EmitVectorAbsoluteDifference(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUSHL:
+      case IR::IROps::OP_VUSHR:
+      case IR::IROps::OP_VSSHR: EmitVectorVariableShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUSHRNI:
+      case IR::IROps::OP_VUSHRNI2: EmitVectorNarrowShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUMULL:
+      case IR::IROps::OP_VSMULL:
+      case IR::IROps::OP_VUMULL2:
+      case IR::IROps::OP_VSMULL2: EmitVectorWidenMultiply(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VURAVG: EmitVectorAverage(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSMULH:
+      case IR::IROps::OP_VUMULH: EmitVectorMultiplyHigh(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VNEG:
+      case IR::IROps::OP_VABS: EmitVectorUnary(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUQADD:
+      case IR::IROps::OP_VUQSUB:
+      case IR::IROps::OP_VSQADD:
+      case IR::IROps::OP_VSQSUB: EmitVectorSaturating(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSQXTN:
+      case IR::IROps::OP_VSQXTNPAIR:
+      case IR::IROps::OP_VSQXTUNPAIR: EmitVectorNarrow(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSADDLP:
+      case IR::IROps::OP_VSADALP: EmitVectorPairwiseLong(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUSHRSWIDE:
+      case IR::IROps::OP_VUSHLSWIDE:
+      case IR::IROps::OP_VSSHRSWIDE: EmitVectorScalarShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VALIDATECODEBYTES: EmitValidateCodeBytes(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_THREADREMOVECODEENTRY:
+        Require(SystemImports.InvalidateCode.has_value(), "Wasm64 code invalidation requires its runtime import");
+        EmitThreadRemoveCodeEntry(Context, CodeNode, IROp, *SystemImports.InvalidateCode);
+        break;
+      case IR::IROps::OP_VFADDSCALARINSERT:
+      case IR::IROps::OP_VFSUBSCALARINSERT:
+      case IR::IROps::OP_VFMULSCALARINSERT:
+      case IR::IROps::OP_VFSQRTSCALARINSERT:
+      case IR::IROps::OP_VFTOFSCALARINSERT:
+      case IR::IROps::OP_VFDIVSCALARINSERT: EmitScalarFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFADD:
+      case IR::IROps::OP_VFSUB:
+      case IR::IROps::OP_VFMUL:
+      case IR::IROps::OP_VFSQRT:
+      case IR::IROps::OP_VFDIV: EmitVectorFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFABS:
+      case IR::IROps::OP_VFNEG:
+      case IR::IROps::OP_VFCOPYSIGN: EmitVectorFloatSign(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFRECP:
+      case IR::IROps::OP_VFRSQRT:
+      case IR::IROps::OP_VFRECPPRECISION:
+      case IR::IROps::OP_VFRSQRTPRECISION: EmitVectorFloatReciprocal(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFRECPSCALARINSERT:
+      case IR::IROps::OP_VFRSQRTSCALARINSERT: EmitScalarFloatReciprocal(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_FCMP:
+      case IR::IROps::OP_AXFLAG: EmitFloatCondition(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_FORMCONTEXTADDRESS: Context.Op_FormContextAddress(CodeNode, IROp); break;
+      case IR::IROps::OP_LOADCONTEXTINDEXED:
+      case IR::IROps::OP_STORECONTEXTINDEXED: EmitContextIndexed(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CONTEXTCLEAR: EmitContextClear(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F80ADD:
+      case IR::IROps::OP_F80SUB:
+      case IR::IROps::OP_F80MUL:
+      case IR::IROps::OP_F80DIV:
+      case IR::IROps::OP_F80SCALE:
+      case IR::IROps::OP_F80FYL2X:
+      case IR::IROps::OP_F80FYL2XP1:
+      case IR::IROps::OP_F80ATAN:
+      case IR::IROps::OP_F80FPREM:
+      case IR::IROps::OP_F80FPREM1:
+      case IR::IROps::OP_F80CVT:
+      case IR::IROps::OP_F80CVTTO: EmitSoftFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F80CVTTOINT:
+      case IR::IROps::OP_F80CVTINT: EmitSoftFloatInteger(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F80SQRT:
+      case IR::IROps::OP_F80XTRACT_EXP:
+      case IR::IROps::OP_F80XTRACT_SIG:
+      case IR::IROps::OP_F80F2XM1:
+      case IR::IROps::OP_F80SIN:
+      case IR::IROps::OP_F80COS:
+      case IR::IROps::OP_F80TAN:
+      case IR::IROps::OP_F80BCDLOAD:
+      case IR::IROps::OP_F80BCDSTORE:
+      case IR::IROps::OP_F80ROUND: EmitSoftFloatUnary(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F80CMP: EmitSoftFloatCompare(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F64SIN:
+      case IR::IROps::OP_F64COS:
+      case IR::IROps::OP_F64TAN:
+      case IR::IROps::OP_F64F2XM1:
+      case IR::IROps::OP_F64ATAN:
+      case IR::IROps::OP_F64FPREM:
+      case IR::IROps::OP_F64FPREM1:
+      case IR::IROps::OP_F64SCALE:
+      case IR::IROps::OP_F64FYL2X:
+      case IR::IROps::OP_F64FYL2XP1:
+      case IR::IROps::OP_F64SINCOS: EmitReducedFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_BREAK:
+        EmitGuestFaultExit(Context, IR.GetOp<IR::IROp_Break>(CodeNode)->Reason, false);
+        Context.SawTerminator = true;
+        break;
+      case IR::IROps::OP_VLOADVECTORELEMENT:
+      case IR::IROps::OP_WASMVLOADVECTORELEMENT:
+      case IR::IROps::OP_WASMVLOADCONTEXTELEMENT:
+      case IR::IROps::OP_VSTOREVECTORELEMENT: EmitVectorMemoryElement(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VBROADCASTFROMMEM:
+      case IR::IROps::OP_WASMVBROADCASTFROMMEM: EmitVectorBroadcast(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VLOADNONTEMPORAL: EmitVectorMemoryTransfer(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMVLOADNONTEMPORAL: EmitWasmVLoadNonTemporal(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMCHECKALIGNMENT: EmitWasmAlignmentCheck(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VLOADVECTORMASKED:
+      case IR::IROps::OP_WASMLOADVECTORMASKED:
+      case IR::IROps::OP_VSTOREVECTORMASKED: EmitVectorMaskedMemory(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VLOADVECTORGATHERMASKED:
+      case IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS:
+      case IR::IROps::OP_WASMGATHERBEGIN:
+      case IR::IROps::OP_WASMGATHEREND:
+      case IR::IROps::OP_WASMVLOADVECTORGATHERMASKED:
+      case IR::IROps::OP_WASMVLOADVECTORGATHERMASKEDQPS: EmitVectorGather(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFADDP:
+      case IR::IROps::OP_VFADDV: EmitVectorFloatReduction(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VECTOR_FTOI: EmitVectorFloatRound(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMCHECKXSTATE: EmitXStateValidation(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_GETROUNDINGMODE:
+      case IR::IROps::OP_PUSHROUNDINGMODE:
+      case IR::IROps::OP_POPROUNDINGMODE:
+      case IR::IROps::OP_WASMCHECKMXCSR:
+      case IR::IROps::OP_SETROUNDINGMODE: EmitRoundingState(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFMIN:
+      case IR::IROps::OP_VFMAX: EmitVectorFloatMinMax(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFMINSCALARINSERT:
+      case IR::IROps::OP_VFMAXSCALARINSERT: EmitScalarFloatMinMax(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFCMPSCALARINSERT: EmitScalarFloatCompare(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFCMPEQ:
+      case IR::IROps::OP_VFCMPNEQ:
+      case IR::IROps::OP_VFCMPLT:
+      case IR::IROps::OP_VFCMPGT:
+      case IR::IROps::OP_VFCMPLE:
+      case IR::IROps::OP_VFCMPORD:
+      case IR::IROps::OP_VFCMPUNO: EmitVectorFloatCompare(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSTOFGPRINSERT: EmitIntegerFloatConvert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_FLOAT_TOGPR_S:
+      case IR::IROps::OP_FLOAT_TOGPR_ZS: EmitFloatIntegerConvert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VECTOR_STOF: EmitVectorIntegerFloatConvert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VECTOR_FTOF: EmitVectorFloatConvert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMFTOHALF: EmitVectorHalfNarrow(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_FLOAT_FTOF: EmitScalarFloatConvert(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFMLA:
+      case IR::IROps::OP_VFMLS:
+      case IR::IROps::OP_VFNMLA:
+      case IR::IROps::OP_VFNMLS:
+      case IR::IROps::OP_VFMLASCALARINSERT:
+      case IR::IROps::OP_VFMLSSCALARINSERT:
+      case IR::IROps::OP_VFNMLASCALARINSERT:
+      case IR::IROps::OP_VFNMLSSCALARINSERT: EmitFusedFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSHLI:
+      case IR::IROps::OP_VUSHRI:
+      case IR::IROps::OP_VSSHRI: EmitVectorShiftImmediate(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VPOPCOUNT:
+      case IR::IROps::OP_VADDV:
+      case IR::IROps::OP_VUMINV:
+      case IR::IROps::OP_VUMAXV: EmitVectorReduction(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VZIP:
+      case IR::IROps::OP_VZIP2:
+      case IR::IROps::OP_VUNZIP:
+      case IR::IROps::OP_VUNZIP2:
+      case IR::IROps::OP_VTRN:
+      case IR::IROps::OP_VTRN2:
+      case IR::IROps::OP_VREV32:
+      case IR::IROps::OP_VREV64:
+      case IR::IROps::OP_VEXTR:
+      case IR::IROps::OP_VTBL1:
+      case IR::IROps::OP_VTBL2:
+      case IR::IROps::OP_VTBX1: EmitVectorShuffle(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CPUID:
+      case IR::IROps::OP_CYCLECOUNTER:
+      case IR::IROps::OP_XGETBV: Context.Op_SystemInfo(CodeNode, IROp); break;
+      case IR::IROps::OP_PROCESSORID: EmitProcessorInfo(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR: EmitSegmentDescriptor(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_TELEMETRYSETVALUE: EmitTelemetrySetValue(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_RDRAND: EmitRandom(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_LOADNZCV: Context.Op_LoadConditionFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_STORENZCV: Context.Op_StoreConditionFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_LOADDF: Context.Op_LoadDirectionFlag(CodeNode, IROp); break;
+      case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
+      case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
+      case IR::IROps::OP_CONDJUMP: Context.Op_CondJump(CodeNode, IROp); break;
+      case IR::IROps::OP_SYSCALL: Context.Op_Syscall(CodeNode, IROp); break;
+      case IR::IROps::OP_CALLBACKRETURN: EmitCallbackReturn(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
+      case IR::IROps::OP_RMWHANDLE: EmitRMWHandle(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_ADD: Context.Op_Add(CodeNode, IROp); break;
+      case IR::IROps::OP_SUB: Context.Op_Sub(CodeNode, IROp); break;
+      case IR::IROps::OP_NEG: Context.Op_Neg(CodeNode, IROp); break;
+      case IR::IROps::OP_POPCOUNT:
+      case IR::IROps::OP_FINDLSB:
+      case IR::IROps::OP_FINDMSB:
+      case IR::IROps::OP_FINDTRAILINGZEROES:
+      case IR::IROps::OP_COUNTLEADINGZEROES: Context.Op_BitCount(CodeNode, IROp); break;
+      case IR::IROps::OP_REV:
+      case IR::IROps::OP_RBIT: Context.Op_ByteSwap(CodeNode, IROp); break;
+      case IR::IROps::OP_SPILLREGISTER:
+      case IR::IROps::OP_FILLREGISTER: Context.Op_Spill(CodeNode, IROp); break;
+      case IR::IROps::OP_CACHELINEZERO: EmitCacheLineZero(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CACHELINECLEAR:
+      case IR::IROps::OP_CACHELINECLEAN: EmitCacheMaintenance(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_MEMSET:
+      case IR::IROps::OP_MEMCPY: Context.Op_StringMemory(CodeNode, IROp); break;
+      case IR::IROps::OP_PUSH:
+      case IR::IROps::OP_POP:
+      case IR::IROps::OP_PUSHTWO:
+      case IR::IROps::OP_POPTWO: Context.Op_Stack(CodeNode, IROp); break;
+      case IR::IROps::OP_MUL:
+      case IR::IROps::OP_UMUL:
+      case IR::IROps::OP_UMULL:
+      case IR::IROps::OP_SMULL:
+      case IR::IROps::OP_MULH:
+      case IR::IROps::OP_UMULH: Context.Op_Multiply(CodeNode, IROp); break;
+      case IR::IROps::OP_DIV:
+      case IR::IROps::OP_UDIV: EmitDivision(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CRC32: EmitChecksum(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_PCLMUL: EmitCarrylessMultiply(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VAESIMC:
+      case IR::IROps::OP_VAESENC:
+      case IR::IROps::OP_VAESENCLAST:
+      case IR::IROps::OP_VAESDEC:
+      case IR::IROps::OP_VAESDECLAST:
+      case IR::IROps::OP_VAESKEYGENASSIST: EmitAESCrypto(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSHA1H:
+      case IR::IROps::OP_VSHA1C:
+      case IR::IROps::OP_VSHA1P:
+      case IR::IROps::OP_VSHA1M:
+      case IR::IROps::OP_VSHA1SU1: EmitSHA1(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSHA256U0:
+      case IR::IROps::OP_VSHA256U1:
+      case IR::IROps::OP_VSHA256H:
+      case IR::IROps::OP_VSHA256H2: EmitSHA256(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_ANDSHIFT:
+      case IR::IROps::OP_XORSHIFT:
+      case IR::IROps::OP_XORNSHIFT: EmitScalarLogicalShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUCMPGT: EmitVectorUnsignedCompare(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CASPAIR: EmitAtomicPair(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_CAS:
+      case IR::IROps::OP_ATOMICSWAP:
+      case IR::IROps::OP_ATOMICFETCHADD:
+      case IR::IROps::OP_ATOMICFETCHSUB:
+      case IR::IROps::OP_ATOMICFETCHAND:
+      case IR::IROps::OP_ATOMICFETCHCLR:
+      case IR::IROps::OP_ATOMICFETCHOR:
+      case IR::IROps::OP_ATOMICFETCHNEG:
+      case IR::IROps::OP_ATOMICFETCHXOR: Context.Op_Atomic(CodeNode, IROp); break;
+      case IR::IROps::OP_FENCE: Context.Op_Fence(CodeNode, IROp); break;
+      case IR::IROps::OP_YIELD:
+        // x86 PAUSE is a spin hint; use a conservative shared-memory fence. Scheduling remains at block boundaries.
+        Function.AtomicFence();
+        break;
+      case IR::IROps::OP_ADC:
+      case IR::IROps::OP_SBB:
+      case IR::IROps::OP_ADCZERO:
+      case IR::IROps::OP_ADCWITHFLAGS:
+      case IR::IROps::OP_SBBWITHFLAGS:
+      case IR::IROps::OP_ADCZEROWITHFLAGS:
+      case IR::IROps::OP_ADCNZCV:
+      case IR::IROps::OP_SBBNZCV:
+      case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(CodeNode, IROp); break;
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_ANDWITHFLAGS: Context.Op_AndWithFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_SUBWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(CodeNode, IROp); break;
+      case IR::IROps::OP_NOT: Context.Op_Not(CodeNode, IROp); break;
+      case IR::IROps::OP_ANDN:
+      case IR::IROps::OP_ADDSHIFT:
+      case IR::IROps::OP_SUBSHIFT: EmitScalarCompound(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_AND:
+      case IR::IROps::OP_OR:
+      case IR::IROps::OP_XOR: Context.Op_Bitwise(CodeNode, IROp); break;
+      case IR::IROps::OP_ORLSHL:
+      case IR::IROps::OP_ORLSHR:
+      case IR::IROps::OP_ORNROR: Context.Op_OrShift(CodeNode, IROp); break;
+      case IR::IROps::OP_LSHL:
+      case IR::IROps::OP_LSHR:
+      case IR::IROps::OP_ASHR: Context.Op_Shift(CodeNode, IROp); break;
+      case IR::IROps::OP_ROR: Context.Op_Rotate(CodeNode, IROp); break;
+      case IR::IROps::OP_SHIFTFLAGS:
+      case IR::IROps::OP_ROTATEFLAGS: EmitShiftFlags(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_BFXIL:
+      case IR::IROps::OP_BFI: Context.Op_InsertBits(CodeNode, IROp); break;
+      case IR::IROps::OP_BFE:
+      case IR::IROps::OP_SBFE: Context.Op_ExtractBits(CodeNode, IROp); break;
+      case IR::IROps::OP_EXTR:
+      case IR::IROps::OP_PDEP:
+      case IR::IROps::OP_PEXT:
+      case IR::IROps::OP_MASKGENERATEFROMBITWIDTH: EmitBitManipulation(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_PARITY: Context.Op_Parity(CodeNode, IROp); break;
+      case IR::IROps::OP_EXITFUNCTION: Context.Op_ExitFunction(CodeNode, IROp); break;
+      case IR::IROps::OP_VSSHLL:
+      case IR::IROps::OP_VSSHLL2: EmitVectorSignedWidenShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VSRSHR:
+      case IR::IROps::OP_VSQSHL: EmitVectorSaturatingShift(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VUSDOT:
+      case IR::IROps::OP_VSDOT: EmitVectorDot(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_VFCVTL2: EmitVectorFloatWidenHigh(Context, CodeNode, IROp); break;
+      default: EmitUnsupported(IROp);
+      }
+    }
+
+    Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
+    Function.End();
+  }
+
+  // Every initial/branch index has been resolved from a real block node. If no
+  // emitted block matches, the IR or dispatch state is invalid; trap instead
+  // of falling through with an uninitialized exit reason.
+  Function.Unreachable();
+  Function.End();
+  // Wasm validation does not infer that this loop cannot exit. Keep the
+  // non-void block ABI well-typed if the loop structure itself falls through.
+  Function.Unreachable();
+  const CodeEmitter::WasmFunctionBody Body = Function.Finish();
+  return Wasm64IRCompileResult {
+    .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),
+    .GuestEntry = GuestEntry,
+  };
+}
+
+} // namespace FEXCore::CPU

@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+#include <array>
+#include <cstdint>
+#include <limits>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+  enum class SaturatingKind {
+    AddUnsigned,
+    SubUnsigned,
+    AddSigned,
+    SubSigned,
+  };
+
+  void RequireSupportedVectorWidth(IR::OpSize Size, const char* Operation) {
+    Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit vectors", Operation);
+  }
+
+  void EmitSaturatingOperand(LoweringContext& Context, IR::OrderedNodeWrapper Value, IR::OpSize ConsumerSize, const char* Operation) {
+    if (ConsumerSize == IR::OpSize::i128Bit) {
+      EmitVectorValue(Context.Function, Context.IR, Value, Context.GuestEntry);
+      return;
+    }
+
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid vector SSA operand", Operation);
+    if (!Value.IsImmediate()) {
+      const auto SourceSize = Context.IR.GetOp<IR::IROp_Header>(Value)->Size;
+      Require(SourceSize == IR::OpSize::i64Bit || SourceSize == IR::OpSize::i128Bit,
+              "Wasm64 {} 64-bit vector source must be 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
+    }
+
+    // MMX occupies v128 locals but only the low qword is defined.
+    EmitFPRValue(Context.Function, Context.IR, Value);
+    Context.Function.V128Const(Low64Mask);
+    Context.Function.V128And();
+  }
+
+  void ClearSaturatingUpper64(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
+    if (Size == IR::OpSize::i64Bit) {
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    }
+  }
+
+  uint32_t VectorDestinationLocal(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 vector saturating "
+                                                                                                                 "result must use an "
+                                                                                                                 "allocated or fixed FPR "
+                                                                                                                 "local");
+    return LocalForRegister(Destination);
+  }
+
+  void EmitSaturatingInstruction(CodeEmitter::FunctionEmitter& Function, uint32_t ElementBytes, SaturatingKind Kind, const char* Operation) {
+    switch (ElementBytes) {
+    case 1:
+      switch (Kind) {
+      case SaturatingKind::AddUnsigned: Function.I8x16AddSatU(); return;
+      case SaturatingKind::SubUnsigned: Function.I8x16SubSatU(); return;
+      case SaturatingKind::AddSigned: Function.I8x16AddSatS(); return;
+      case SaturatingKind::SubSigned: Function.I8x16SubSatS(); return;
+      }
+      break;
+    case 2:
+      switch (Kind) {
+      case SaturatingKind::AddUnsigned: Function.I16x8AddSatU(); return;
+      case SaturatingKind::SubUnsigned: Function.I16x8SubSatU(); return;
+      case SaturatingKind::AddSigned: Function.I16x8AddSatS(); return;
+      case SaturatingKind::SubSigned: Function.I16x8SubSatS(); return;
+      }
+      break;
+    }
+
+    Require(false, "Wasm64 {} supports only 8-bit and 16-bit lanes (got {} bytes)", Operation, ElementBytes);
+  }
+
+  void EmitSaturatingDwordSourceLane(LoweringContext& Context, IR::OrderedNodeWrapper Value, IR::OpSize Size, uint8_t Lane, bool Signed,
+                                     const char* Operation) {
+    EmitSaturatingOperand(Context, Value, Size, Operation);
+    Require(Context.Function.I32x4ExtractLane(Lane), "Wasm64 {} could not extract 32-bit lane {}", Operation, Lane);
+    if (Signed) {
+      Context.Function.I64ExtendI32S();
+    } else {
+      Context.Function.I64ExtendI32U();
+    }
+  }
+
+  void EmitSaturatingDwordLane(LoweringContext& Context, IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2, IR::OpSize Size,
+                               uint8_t Lane, SaturatingKind Kind, const char* Operation) {
+    auto& Function = Context.Function;
+    const bool Signed = Kind == SaturatingKind::AddSigned || Kind == SaturatingKind::SubSigned;
+
+    EmitSaturatingDwordSourceLane(Context, Vector1, Size, Lane, Signed, Operation);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitSaturatingDwordSourceLane(Context, Vector2, Size, Lane, Signed, Operation);
+    Function.LocalSet(WasmScratchLocal1);
+
+    switch (Kind) {
+    case SaturatingKind::AddSigned:
+    case SaturatingKind::SubSigned:
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Kind == SaturatingKind::AddSigned) {
+        Function.I64Add();
+      } else {
+        Function.I64Sub();
+      }
+      Function.LocalSet(WasmScratchLocal0);
+
+      // The exact intermediate is within signed i64. Clamp below INT32_MIN,
+      // then above INT32_MAX, without relying on overflowing i32 arithmetic.
+      Function.I64Const(std::numeric_limits<int32_t>::min());
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(std::numeric_limits<int32_t>::min());
+      Function.I64LtS();
+      Function.Select();
+      Function.LocalSet(WasmScratchLocal1);
+
+      Function.I64Const(std::numeric_limits<int32_t>::max());
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(std::numeric_limits<int32_t>::max());
+      Function.I64GtS();
+      Function.Select();
+      break;
+    case SaturatingKind::AddUnsigned:
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Add();
+      Function.LocalSet(WasmScratchLocal0);
+
+      Function.I64Const(std::numeric_limits<uint32_t>::max());
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(std::numeric_limits<uint32_t>::max());
+      Function.I64GtU();
+      Function.Select();
+      break;
+    case SaturatingKind::SubUnsigned:
+      // Save the borrow predicate before computing the wrapping i64 difference.
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64LtU();
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal2);
+
+      Function.I64Const(0);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Sub();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I32WrapI64();
+      Function.Select();
+      break;
+    }
+
+    Function.I32WrapI64();
+    Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not replace 32-bit lane {}", Operation, Lane);
+  }
+
+  void EmitSaturatingDwordVector(LoweringContext& Context, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
+                                 IR::OrderedNodeWrapper Vector2, SaturatingKind Kind, const char* Operation) {
+    const uint32_t LaneCount = IR::OpSizeAsBits(IROp->Size) / 32;
+
+    // Zero all lanes first. For a 64-bit MMX result the upper qword therefore
+    // remains zero, while all source lanes are consumed before the final write.
+    Context.Function.V128Const(std::array<uint8_t, 16> {});
+    for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitSaturatingDwordLane(Context, Vector1, Vector2, IROp->Size, Lane, Kind, Operation);
+    }
+  }
+
+  void EmitSaturatingQwordLane(LoweringContext& Context, IR::OrderedNodeWrapper Vector1, IR::OrderedNodeWrapper Vector2, IR::OpSize Size,
+                               uint8_t Lane, SaturatingKind Kind, const char* Operation) {
+    auto& Function = Context.Function;
+
+    EmitSaturatingOperand(Context, Vector1, Size, Operation);
+    Require(Function.I64x2ExtractLane(Lane), "Wasm64 {} could not extract 64-bit lane {}", Operation, Lane);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitSaturatingOperand(Context, Vector2, Size, Operation);
+    Require(Function.I64x2ExtractLane(Lane), "Wasm64 {} could not extract 64-bit lane {}", Operation, Lane);
+    Function.LocalSet(WasmScratchLocal1);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    if (Kind == SaturatingKind::AddUnsigned || Kind == SaturatingKind::AddSigned) {
+      Function.I64Add();
+    } else {
+      Function.I64Sub();
+    }
+    Function.LocalSet(WasmScratchLocal2);
+
+    switch (Kind) {
+    case SaturatingKind::AddSigned:
+    case SaturatingKind::SubSigned:
+      // Select the signed endpoint from the minuend/addend sign, then use the
+      // two's-complement overflow predicate to choose that endpoint or result.
+      Function.I64Const(std::numeric_limits<int64_t>::min());
+      Function.I64Const(std::numeric_limits<int64_t>::max());
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(0);
+      Function.I64LtS();
+      Function.Select();
+
+      Function.LocalGet(WasmScratchLocal2);
+      if (Kind == SaturatingKind::AddSigned) {
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Xor(); // a ^ result
+        Function.LocalGet(WasmScratchLocal1);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Xor(); // b ^ result
+      } else {
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I64Xor(); // a ^ b
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Xor(); // a ^ result
+      }
+      Function.I64And();
+      Function.I64Const(std::numeric_limits<int64_t>::min());
+      Function.I64And();
+      Function.I64Eqz();
+      Function.I32Eqz(); // The expression's sign bit is the overflow predicate.
+      Function.Select();
+      break;
+    case SaturatingKind::AddUnsigned:
+      Function.I64Const(-1);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64LtU();
+      Function.Select();
+      break;
+    case SaturatingKind::SubUnsigned:
+      Function.I64Const(0);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64LtU();
+      Function.Select();
+      break;
+    }
+
+    Require(Function.I64x2ReplaceLane(Lane), "Wasm64 {} could not replace 64-bit lane {}", Operation, Lane);
+  }
+
+  void EmitSaturatingQwordVector(LoweringContext& Context, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
+                                 IR::OrderedNodeWrapper Vector2, SaturatingKind Kind, const char* Operation) {
+    const uint32_t LaneCount = IR::OpSizeAsBits(IROp->Size) / 64;
+
+    // Seed unused result bits with zero. The inputs remain untouched until all
+    // lanes have been consumed, so destination/source aliases are safe.
+    Context.Function.V128Const(std::array<uint8_t, 16> {});
+    for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitSaturatingQwordLane(Context, Vector1, Vector2, IROp->Size, Lane, Kind, Operation);
+    }
+  }
+
+  template<typename OpType>
+  void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, SaturatingKind Kind, const char* Operation) {
+    RequireSupportedVectorWidth(IROp->Size, Operation);
+    const uint32_t ElementBytes = static_cast<uint8_t>(IROp->ElementSize);
+    Require(ElementBytes == 1 || ElementBytes == 2 || ElementBytes == 4 || ElementBytes == 8,
+            "Wasm64 {} supports only 8-bit, 16-bit, 32-bit and 64-bit lanes (got {} bytes)", Operation, ElementBytes);
+
+    const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
+
+    // Read both operands before writing the destination, since post-RA FPRs may alias either source.
+    if (ElementBytes == 4) {
+      EmitSaturatingDwordVector(Context, IROp, Op->Vector1, Op->Vector2, Kind, Operation);
+    } else if (ElementBytes == 8) {
+      EmitSaturatingQwordVector(Context, IROp, Op->Vector1, Op->Vector2, Kind, Operation);
+    } else {
+      EmitSaturatingOperand(Context, Op->Vector1, IROp->Size, Operation);
+      EmitSaturatingOperand(Context, Op->Vector2, IROp->Size, Operation);
+      EmitSaturatingInstruction(Context.Function, ElementBytes, Kind, Operation);
+    }
+    ClearSaturatingUpper64(Context.Function, IROp->Size);
+    Context.Function.LocalSet(VectorDestinationLocal(CodeNode));
+  }
+} // namespace
+
+void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VUQADD: EmitVectorSaturating<IR::IROp_VUQAdd>(Context, CodeNode, IROp, SaturatingKind::AddUnsigned, "VUQAdd"); return;
+  case IR::IROps::OP_VUQSUB: EmitVectorSaturating<IR::IROp_VUQSub>(Context, CodeNode, IROp, SaturatingKind::SubUnsigned, "VUQSub"); return;
+  case IR::IROps::OP_VSQADD: EmitVectorSaturating<IR::IROp_VSQAdd>(Context, CodeNode, IROp, SaturatingKind::AddSigned, "VSQAdd"); return;
+  case IR::IROps::OP_VSQSUB: EmitVectorSaturating<IR::IROp_VSQSub>(Context, CodeNode, IROp, SaturatingKind::SubSigned, "VSQSub"); return;
+  default: EmitUnsupported(IROp); return;
+  }
+}
+} // namespace FEXCore::CPU::Wasm64

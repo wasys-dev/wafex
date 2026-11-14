@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: MIT
+/*
+$info$
+tags: backend|wasm64
+desc: BatchModuleCodeManager implementation. A generation remains pending
+until the host transactionally publishes its module and returns real table
+slots. Destruction invalidates handles immediately; host retirement is
+reported separately and may be retried while the caller is quiescent.
+$end_info$
+*/
+
+#include "Interface/Core/CodeManager.h"
+
+#include <FEXCore/Utils/LogManager.h>
+
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
+namespace FEXCore::CPU {
+
+namespace {
+constexpr uint64_t InvalidTableSlot = ~uint64_t{0};
+
+// Decimal export-name builder; no heap, no libc formatting.
+CodeEmitter::WasmName BlockName(uint32_t FuncIndex) {
+  CodeEmitter::WasmName Name{"b"};
+  char Tmp[10];
+  uint32_t N = 0;
+  do {
+    Tmp[N++] = static_cast<char>('0' + FuncIndex % 10);
+    FuncIndex /= 10;
+  } while (FuncIndex != 0);
+  while (N != 0 && Name.Len < sizeof(Name.Buf) - 1) {
+    Name.Buf[Name.Len++] = Tmp[--N];
+  }
+  return Name;
+}
+
+bool CopyName(CodeEmitter::WasmName const &Name, char *Output, size_t Capacity) {
+  const size_t Length = Name.Size();
+  if (!Name.IsValid() || Length > CodeEmitter::WasmName::Capacity ||
+      Length >= Capacity) {
+    return false;
+  }
+  std::memcpy(Output, Name.Buf, Length);
+  Output[Length] = '\0';
+  return true;
+}
+
+bool NameEquals(CodeEmitter::WasmName const &Name, const char *Value) {
+  if (!Name.IsValid() || Value == nullptr) {
+    return false;
+  }
+  const size_t Length = std::strlen(Value);
+  return Length == Name.Size() &&
+         std::memcmp(Name.Buf, Value, Length) == 0;
+}
+} // namespace
+
+BatchModuleCodeManager::BatchModuleCodeManager(Config Config_) : Cfg{Config_} {
+  LOGMAN_THROW_A_FMT(Cfg.Commit != nullptr,
+                     "BatchModuleCodeManager requires a commit bridge");
+  LOGMAN_THROW_A_FMT(
+      Cfg.MaximumMemoryPages != 0,
+      "BatchModuleCodeManager requires a non-zero maximum shared-memory size");
+  if (Cfg.BlocksPerGeneration == 0) {
+    Cfg.BlocksPerGeneration = 1;
+  }
+  StartGeneration();
+}
+
+void BatchModuleCodeManager::StartGeneration() {
+  CodeEmitter::ModuleConfig ModuleConfig{CodeEmitter::TableIndexWidth::I64};
+  Builder = CodeEmitter::ModuleBuilder{ModuleConfig};
+  // Generated modules share the host memory and LinkTable. No element segment
+  // owns table slots; the host assigns them and returns their real indices.
+  LOGMAN_THROW_A_FMT(
+      Builder.ImportSharedMemory64("env", "memory", 0, Cfg.MaximumMemoryPages),
+      "invalid shared memory64 import configuration");
+  LOGMAN_THROW_A_FMT(
+      Builder.TryImportTable("env", "__indirect_function_table", 0),
+      "invalid shared table64 import configuration");
+  if (Cfg.FunctionImports.size() > UINT32_MAX) {
+    LOGMAN_MSG_A_FMT("CodeManager has too many function imports");
+    GenerationExhausted = true;
+    return;
+  }
+  uint32_t ExpectedImportIndex = 0;
+  for (FunctionImport const &Import : Cfg.FunctionImports) {
+    char ModuleName[sizeof(Import.Module.Buf) + 1];
+    char FieldName[sizeof(Import.Field.Buf) + 1];
+    if (!CopyName(Import.Module, ModuleName, sizeof(ModuleName)) ||
+        !CopyName(Import.Field, FieldName, sizeof(FieldName))) {
+      LOGMAN_MSG_A_FMT("CodeManager has an invalid function import name");
+      GenerationExhausted = true;
+      return;
+    }
+    const uint32_t ImportTypeIndex = Builder.GetOrAddType(Import.Type);
+    const auto ImportIndex =
+        Builder.TryImportFunction(ModuleName, FieldName, ImportTypeIndex);
+    if (!ImportIndex || *ImportIndex != ExpectedImportIndex) {
+      LOGMAN_MSG_A_FMT("CodeManager failed to register a function import");
+      GenerationExhausted = true;
+      return;
+    }
+    ++ExpectedImportIndex;
+  }
+  LOGMAN_THROW_A_FMT(Builder.SetDylinkInfo(CodeEmitter::DylinkInfo{0, 0, 0, 0}),
+                     "invalid dylink.0 metadata");
+  Builder.SetTailDispatchV1();
+  BlockTypeIndex = Builder.GetOrAddType(BlockType);
+  CurrentHandles.clear();
+  BlocksInGeneration = 0;
+}
+
+CodeHandle
+BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
+                                       CodeEmitter::FunctionType Type,
+                                       JITEnvironment *Env) {
+  // Captured environments are not encoded in this module format yet.
+  if (Env != nullptr) {
+    LOGMAN_MSG_A_FMT(
+        "BatchModuleCodeManager does not support captured environments");
+    return {};
+  }
+  if (Body.Data == nullptr || Body.Size == 0) {
+    LOGMAN_MSG_A_FMT(
+        "BatchModuleCodeManager requires a non-empty function body");
+    return {};
+  }
+  if (GenerationExhausted || NextHandleId == InvalidTableSlot) {
+    LOGMAN_MSG_A_FMT(
+        "BatchModuleCodeManager exhausted its handle or generation ID space");
+    return {};
+  }
+
+  // An automatic flush may have failed after the previous function was
+  // accepted. Retry that exact batch before admitting more functions.
+  if (BlocksInGeneration >= Cfg.BlocksPerGeneration && !Flush()) {
+    return {};
+  }
+
+  uint32_t TypeIndex = Builder.GetOrAddType(Type);
+  const uint32_t DefinedOrdinal = BlocksInGeneration;
+  uint32_t FuncIndex = Builder.AddFunction(TypeIndex);
+  if (!Builder.SetCodeBody(FuncIndex, Body) ||
+      !Builder.ExportFunction(FuncIndex, BlockName(DefinedOrdinal))) {
+    LOGMAN_MSG_A_FMT("CodeManager failed to emit a function definition");
+    GenerationExhausted = true;
+    return {};
+  }
+
+  CodeHandle Handle = CodeHandle::FromId(NextHandleId++);
+  CurrentHandles.push_back(Handle.Id());
+  auto [Iter, Inserted] =
+      Handles.emplace(Handle.Id(), HandleRecord{Generation, InvalidTableSlot,
+                                                FunctionState::Pending});
+  (void)Iter;
+  LOGMAN_THROW_A_FMT(Inserted, "CodeManager generated a duplicate handle ID");
+  ++BlocksInGeneration;
+
+  // If this commit fails, Handle remains valid but pending. ResolveFunction
+  // reports no slot, and the next CreateFunction/Flush retries this batch.
+  if (BlocksInGeneration >= Cfg.BlocksPerGeneration) {
+    (void)Flush();
+  }
+  return Handle;
+}
+
+bool BatchModuleCodeManager::CommitCurrentGeneration() {
+  if (BlocksInGeneration == 0) {
+    return true;
+  }
+
+  fextl::vector<uint8_t> Module = Builder.Finalize();
+  fextl::vector<uint64_t> TableSlots(CurrentHandles.size(), InvalidTableSlot);
+  // Reserve every generation-record slot before the host can publish this
+  // module. If allocation fails, Builder and CurrentHandles still describe the
+  // pending generation and the host has not observed it.
+  CommittedGenerations.reserve(CommittedGenerations.size() + 1);
+  if (!Cfg.Commit(Cfg.UserData, Generation, Module.data(), Module.size(),
+                  TableSlots.data(), TableSlots.size())) {
+    // The callback contract says a false result leaves every host slot
+    // unpublished. Keep Builder and CurrentHandles intact for retry.
+    return false;
+  }
+
+  // A successful callback is required to return one real, distinct table
+  // slot for every exported function. Invalid output is a broken bridge
+  // contract; never expose an uninitialized or aliased slot as callable.
+  for (size_t I = 0; I < TableSlots.size(); ++I) {
+    LOGMAN_THROW_A_FMT(TableSlots[I] != InvalidTableSlot,
+                       "commit bridge omitted an output table slot");
+    for (size_t J = 0; J < I; ++J) {
+      LOGMAN_THROW_A_FMT(TableSlots[I] != TableSlots[J],
+                         "commit bridge aliased two output table slots");
+    }
+    for (GenerationRecord const &Existing : CommittedGenerations) {
+      if (Existing.RetirementStatus == CodeRetirementStatus::Released) {
+        continue;
+      }
+      for (uint64_t ExistingSlot : Existing.TableSlots) {
+        LOGMAN_THROW_A_FMT(
+            TableSlots[I] != ExistingSlot,
+            "commit bridge reused a slot owned by an unretired generation");
+      }
+    }
+  }
+
+  GenerationRecord Record;
+  Record.Number = Generation;
+  Record.HandleIds = std::move(CurrentHandles);
+  Record.TableSlots = std::move(TableSlots);
+  for (size_t I = 0; I < Record.HandleIds.size(); ++I) {
+    auto Iter = Handles.find(Record.HandleIds[I]);
+    LOGMAN_THROW_A_FMT(Iter != Handles.end(),
+                       "committed function handle is missing");
+    HandleRecord &Handle = Iter->second;
+    Handle.TableSlot = Record.TableSlots[I];
+    if (Handle.State != FunctionState::Destroyed) {
+      Handle.State = FunctionState::Ready;
+    }
+  }
+  CommittedGenerations.push_back(std::move(Record));
+
+  GenerationRecord &Committed = CommittedGenerations.back();
+  if (!TryRetireGeneration(Committed)) {
+    LOGMAN_MSG_A_FMT(
+        "CodeManager could not reserve released-handle retirement metadata");
+  }
+  // TryRetireGeneration may update this record and its handles, but never
+  // erases it while callers can hold a reference or iterate the vector.
+  PruneReleasedGenerations();
+
+  if (Generation == UINT32_MAX) {
+    GenerationExhausted = true;
+    BlocksInGeneration = 0;
+    return true;
+  }
+  ++Generation;
+  StartGeneration();
+  return true;
+}
+
+bool BatchModuleCodeManager::Flush() {
+  if (!RetryRetirements()) {
+    return false;
+  }
+  return CommitCurrentGeneration();
+}
+
+bool BatchModuleCodeManager::RetryRetirements() {
+  bool MetadataAvailable = true;
+  for (GenerationRecord &Record : CommittedGenerations) {
+    MetadataAvailable &= TryRetireGeneration(Record);
+  }
+  PruneReleasedGenerations();
+  return MetadataAvailable;
+}
+
+bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
+  if (Record.RetirementStatus == CodeRetirementStatus::Released) {
+    return true;
+  }
+  for (uint64_t HandleId : Record.HandleIds) {
+    auto Iter = Handles.find(HandleId);
+    if (Iter == Handles.end() ||
+        Iter->second.State != FunctionState::Destroyed) {
+      return true;
+    }
+  }
+
+  if (Cfg.Release == nullptr) {
+    Record.RetirementStatus = CodeRetirementStatus::Unsupported;
+    return true;
+  }
+  // A Release callback may re-enter DestroyFunction. Do not recursively
+  // release this generation (or another one) from that callback; the outer
+  // safe point or a later Flush will retry it.
+  if (ReleaseCallbackDepth != 0) {
+    return true;
+  }
+
+  // Reserve the worst-case number of new intervals before Release can detach
+  // the host generation. If allocation fails, keep it intact and retry later.
+  const size_t RangeCount = ReleasedHandleRanges.size();
+  const size_t MaxRangeCount = ReleasedHandleRanges.max_size();
+  if (RangeCount > MaxRangeCount ||
+      ReservedTombstoneSlots > MaxRangeCount - RangeCount ||
+      Record.HandleIds.size() >
+          MaxRangeCount - RangeCount - ReservedTombstoneSlots) {
+    LOGMAN_MSG_A_FMT(
+        "CodeManager cannot represent released handle IDs without overflow");
+    return false;
+  }
+  try {
+    ReleasedHandleRanges.reserve(RangeCount + ReservedTombstoneSlots +
+                                  Record.HandleIds.size());
+  } catch (...) {
+    LOGMAN_MSG_A_FMT(
+        "CodeManager could not allocate released-handle retirement metadata");
+    return false;
+  }
+
+  struct ReleaseCallbackScope {
+    uint32_t &Depth;
+    size_t &ReservedSlots;
+    size_t SlotCount;
+    ReleaseCallbackScope(uint32_t &Depth_, size_t &ReservedSlots_,
+                         size_t SlotCount_)
+        : Depth{Depth_}, ReservedSlots{ReservedSlots_},
+          SlotCount{SlotCount_} {
+      ++Depth;
+      ReservedSlots += SlotCount;
+    }
+    ~ReleaseCallbackScope() {
+      ReservedSlots -= SlotCount;
+      --Depth;
+    }
+  };
+  CodeReleaseResult ReleaseResult;
+  {
+    ReleaseCallbackScope Scope{ReleaseCallbackDepth, ReservedTombstoneSlots,
+                               Record.HandleIds.size()};
+    ReleaseResult = Cfg.Release(Cfg.UserData, Record.Number,
+                                Record.TableSlots.data(),
+                                Record.TableSlots.size());
+  }
+
+  switch (ReleaseResult) {
+  case CodeReleaseResult::Released:
+    Record.RetirementStatus = CodeRetirementStatus::Released;
+    for (uint64_t HandleId : Record.HandleIds) {
+      RememberReleasedHandle(HandleId);
+      Handles.erase(HandleId);
+    }
+    // Release the potentially large per-generation slot and handle buffers.
+    fextl::vector<uint64_t>{}.swap(Record.HandleIds);
+    fextl::vector<uint64_t>{}.swap(Record.TableSlots);
+    break;
+  case CodeReleaseResult::Deferred:
+    Record.RetirementStatus = CodeRetirementStatus::Deferred;
+    break;
+  case CodeReleaseResult::Unsupported:
+  default:
+    Record.RetirementStatus = CodeRetirementStatus::Unsupported;
+    break;
+  }
+  return true;
+}
+
+void BatchModuleCodeManager::PruneReleasedGenerations() {
+  // Release callbacks may re-enter DestroyFunction. Keep records stable until
+  // the outer callback and its caller have returned to a safe point.
+  if (ReleaseCallbackDepth != 0) {
+    return;
+  }
+  for (size_t I = 0; I < CommittedGenerations.size();) {
+    if (CommittedGenerations[I].RetirementStatus ==
+        CodeRetirementStatus::Released) {
+      CommittedGenerations.erase(CommittedGenerations.begin() + I);
+    } else {
+      ++I;
+    }
+  }
+}
+
+void BatchModuleCodeManager::RememberReleasedHandle(uint64_t HandleId) {
+  auto Next = std::lower_bound(
+      ReleasedHandleRanges.begin(), ReleasedHandleRanges.end(), HandleId,
+      [](ReleasedHandleRange const &Range, uint64_t Id) {
+        return Range.First < Id;
+      });
+  auto Previous = Next == ReleasedHandleRanges.begin()
+                      ? ReleasedHandleRanges.end()
+                      : Next - 1;
+
+  if (Next != ReleasedHandleRanges.end() && Next->First == HandleId) {
+    return;
+  }
+  if (Previous != ReleasedHandleRanges.end() && Previous->Last >= HandleId) {
+    return;
+  }
+
+  const bool JoinsPrevious =
+      Previous != ReleasedHandleRanges.end() &&
+      Previous->Last != UINT64_MAX && Previous->Last + 1 == HandleId;
+  const bool JoinsNext =
+      Next != ReleasedHandleRanges.end() && HandleId != UINT64_MAX &&
+      HandleId + 1 == Next->First;
+
+  if (JoinsPrevious && JoinsNext) {
+    Previous->Last = Next->Last;
+    ReleasedHandleRanges.erase(Next);
+  } else if (JoinsPrevious) {
+    Previous->Last = HandleId;
+  } else if (JoinsNext) {
+    Next->First = HandleId;
+  } else {
+    ReleasedHandleRanges.insert(Next, ReleasedHandleRange{HandleId, HandleId});
+  }
+}
+
+bool BatchModuleCodeManager::IsReleasedHandle(uint64_t HandleId) const {
+  auto Iter = std::lower_bound(
+      ReleasedHandleRanges.begin(), ReleasedHandleRanges.end(), HandleId,
+      [](ReleasedHandleRange const &Range, uint64_t Id) {
+        return Range.Last < Id;
+      });
+  return Iter != ReleasedHandleRanges.end() && Iter->First <= HandleId;
+}
+
+void BatchModuleCodeManager::DestroyFunction(CodeHandle Handle) {
+  HandleRecord *Function = FindHandle(Handle);
+  if (Function == nullptr || Function->State == FunctionState::Destroyed) {
+    return;
+  }
+
+  // This is a logical invalidation. The caller must be quiescent; table/module
+  // retirement is attempted only after every handle in the generation dies.
+  Function->State = FunctionState::Destroyed;
+  if (GenerationRecord *Record = FindGeneration(Function->Generation)) {
+    if (!TryRetireGeneration(*Record)) {
+      LOGMAN_MSG_A_FMT(
+          "CodeManager could not reserve released-handle retirement metadata");
+    }
+    // Function and Record may be invalidated below; neither is used again.
+    PruneReleasedGenerations();
+  }
+}
+
+std::optional<uint64_t>
+BatchModuleCodeManager::ResolveFunction(CodeHandle Handle) const {
+  HandleRecord const *Function = FindHandle(Handle);
+  if (Function == nullptr || Function->State != FunctionState::Ready) {
+    return std::nullopt;
+  }
+  return Function->TableSlot;
+}
+
+std::optional<uint32_t>
+BatchModuleCodeManager::FindFunctionImport(const char *Module,
+                                           const char *Field) const {
+  uint32_t ImportIndex = 0;
+  for (FunctionImport const &Import : Cfg.FunctionImports) {
+    if (NameEquals(Import.Module, Module) && NameEquals(Import.Field, Field)) {
+      return ImportIndex;
+    }
+    if (ImportIndex == UINT32_MAX) {
+      return std::nullopt;
+    }
+    ++ImportIndex;
+  }
+  return std::nullopt;
+}
+
+CodeRetirementStatus
+BatchModuleCodeManager::GetRetirementStatus(CodeHandle Handle) const {
+  HandleRecord const *Function = FindHandle(Handle);
+  if (Function == nullptr) {
+    return Handle.Valid() && IsReleasedHandle(Handle.Id())
+               ? CodeRetirementStatus::Released
+               : CodeRetirementStatus::Unknown;
+  }
+  if (GenerationRecord const *Record = FindGeneration(Function->Generation)) {
+    return Record->RetirementStatus;
+  }
+  return CodeRetirementStatus::NotRetired;
+}
+
+BatchModuleCodeManager::HandleRecord *
+BatchModuleCodeManager::FindHandle(CodeHandle Handle) {
+  if (!Handle.Valid()) {
+    return nullptr;
+  }
+  auto Iter = Handles.find(Handle.Id());
+  return Iter == Handles.end() ? nullptr : &Iter->second;
+}
+
+BatchModuleCodeManager::HandleRecord const *
+BatchModuleCodeManager::FindHandle(CodeHandle Handle) const {
+  if (!Handle.Valid()) {
+    return nullptr;
+  }
+  auto Iter = Handles.find(Handle.Id());
+  return Iter == Handles.end() ? nullptr : &Iter->second;
+}
+
+BatchModuleCodeManager::GenerationRecord *
+BatchModuleCodeManager::FindGeneration(uint32_t Number) {
+  for (GenerationRecord &Record : CommittedGenerations) {
+    if (Record.Number == Number) {
+      return &Record;
+    }
+  }
+  return nullptr;
+}
+
+BatchModuleCodeManager::GenerationRecord const *
+BatchModuleCodeManager::FindGeneration(uint32_t Number) const {
+  for (GenerationRecord const &Record : CommittedGenerations) {
+    if (Record.Number == Number) {
+      return &Record;
+    }
+  }
+  return nullptr;
+}
+
+} // namespace FEXCore::CPU

@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestBacking.h"
+#include "FEXWasm/GuestAddressSpace.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <utility>
+
+namespace FEXCore::CPU {
+namespace {
+  constexpr std::uint64_t GuestPageSize = 4096;
+
+  class ScopedFileDescriptor final {
+  public:
+    explicit ScopedFileDescriptor(int FD) noexcept
+      : FD {FD} {}
+
+    ~ScopedFileDescriptor() noexcept {
+      const int SavedErrno = errno;
+      if (FD >= 0) {
+        (void)::close(FD);
+      }
+      errno = SavedErrno;
+    }
+
+    ScopedFileDescriptor(const ScopedFileDescriptor&) = delete;
+    ScopedFileDescriptor& operator=(const ScopedFileDescriptor&) = delete;
+
+    [[nodiscard]] int Get() const noexcept {
+      return FD;
+    }
+
+    [[nodiscard]] int Release() noexcept {
+      return std::exchange(FD, -1);
+    }
+
+  private:
+    int FD;
+  };
+
+  std::optional<WasmGuestFileBacking> FileMappingFailure(int Error) noexcept {
+    errno = Error;
+    return std::nullopt;
+  }
+
+  int TryOpenBufferedRegularFileDescriptor(int FD, int FileFlags, const struct stat& OriginalStatus) noexcept {
+#ifdef O_DIRECT
+    if ((FileFlags & O_DIRECT) == 0) {
+      return -1;
+    }
+
+    const int SavedErrno = errno;
+    char ProcFDPath[64] {};
+    const int PathLength = std::snprintf(ProcFDPath, sizeof(ProcFDPath), "/proc/self/fd/%d", FD);
+    if (PathLength <= 0 || static_cast<std::size_t>(PathLength) >= sizeof(ProcFDPath)) {
+      errno = SavedErrno;
+      return -1;
+    }
+
+    const int OpenFlags = (FileFlags & O_ACCMODE) | O_CLOEXEC;
+    const int ReopenedFD = ::open(ProcFDPath, OpenFlags);
+    if (ReopenedFD < 0) {
+      errno = SavedErrno;
+      return -1;
+    }
+
+    struct stat ReopenedStatus {};
+    const int ReopenedFlags = ::fcntl(ReopenedFD, F_GETFL);
+    const bool SameRegularFile = ::fstat(ReopenedFD, &ReopenedStatus) == 0 && S_ISREG(ReopenedStatus.st_mode) &&
+                                 ReopenedStatus.st_dev == OriginalStatus.st_dev && ReopenedStatus.st_ino == OriginalStatus.st_ino;
+    const bool BufferedWithSameAccess = ReopenedFlags >= 0 && (ReopenedFlags & O_DIRECT) == 0 &&
+                                        (ReopenedFlags & O_ACCMODE) == (FileFlags & O_ACCMODE);
+    if (SameRegularFile && BufferedWithSameAccess) {
+      errno = SavedErrno;
+      return ReopenedFD;
+    }
+
+    (void)::close(ReopenedFD);
+    errno = SavedErrno;
+#else
+    (void)FD;
+    (void)FileFlags;
+    (void)OriginalStatus;
+#endif
+    return -1;
+  }
+} // namespace
+
+WasmGuestFileSource::WasmGuestFileSource(int FD, std::uint64_t Device, std::uint64_t Inode, bool RegularFile, bool ZeroDevice,
+                                         bool Writable) noexcept
+  : FD {FD}
+  , Device {Device}
+  , Inode {Inode}
+  , RegularFile {RegularFile}
+  , ZeroDevice {ZeroDevice}
+  , Writable {Writable} {}
+
+WasmGuestFileSource::~WasmGuestFileSource() noexcept {
+  const int SavedErrno = errno;
+  if (FD >= 0) {
+    (void)::close(FD);
+  }
+  errno = SavedErrno;
+}
+
+WasmGuestPrivateFileState::WasmGuestPrivateFileState(std::uint64_t ImageLength, std::uint64_t ObservedFileSize)
+  : ImageLength {ImageLength}
+  , FileSizeAtLastSync {ObservedFileSize}
+  , CowPages(static_cast<std::size_t>((ImageLength / GuestPageSize) / 64 + ((ImageLength / GuestPageSize) % 64 != 0))) {}
+
+std::shared_ptr<WasmGuestPrivateFileState> WasmGuestPrivateFileState::Create(std::uint64_t ImageLength, std::uint64_t ObservedFileSize) noexcept {
+  if (ImageLength == 0 || (ImageLength & (GuestPageSize - 1)) != 0) {
+    errno = EINVAL;
+    return {};
+  }
+
+  const std::uint64_t PageCount = ImageLength / GuestPageSize;
+  const std::uint64_t WordCount = PageCount / 64 + (PageCount % 64 != 0);
+  if (WordCount > std::numeric_limits<std::size_t>::max()) {
+    errno = ENOMEM;
+    return {};
+  }
+
+  try {
+    return std::shared_ptr<WasmGuestPrivateFileState> {new WasmGuestPrivateFileState {ImageLength, ObservedFileSize}};
+  } catch (const std::bad_alloc&) {
+    errno = ENOMEM;
+    return {};
+  } catch (const std::length_error&) {
+    errno = ENOMEM;
+    return {};
+  }
+}
+
+void WasmGuestPrivateFileState::MarkCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept {
+  if (Length == 0 || ImageOffset > ImageLength || Length > ImageLength - ImageOffset) {
+    return;
+  }
+
+  const std::uint64_t FirstPage = ImageOffset / GuestPageSize;
+  const std::uint64_t LastPage = (ImageOffset + Length - 1) / GuestPageSize;
+  for (std::uint64_t Page = FirstPage; Page <= LastPage; ++Page) {
+    CowPages[static_cast<std::size_t>(Page / 64)] |= std::uint64_t {1} << (Page % 64);
+  }
+}
+
+bool WasmGuestPrivateFileState::IsCowPage(std::uint64_t ImagePageOffset) const noexcept {
+  if (ImagePageOffset >= ImageLength) {
+    return false;
+  }
+  const std::uint64_t Page = ImagePageOffset / GuestPageSize;
+  return (CowPages[static_cast<std::size_t>(Page / 64)] & (std::uint64_t {1} << (Page % 64))) != 0;
+}
+
+void WasmGuestPrivateFileState::ClearCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept {
+  if (Length == 0 || ImageOffset > ImageLength || Length > ImageLength - ImageOffset) {
+    return;
+  }
+
+  const std::uint64_t FirstPage = ImageOffset / GuestPageSize;
+  const std::uint64_t LastPage = (ImageOffset + Length - 1) / GuestPageSize;
+  for (std::uint64_t Page = FirstPage; Page <= LastPage; ++Page) {
+    CowPages[static_cast<std::size_t>(Page / 64)] &= ~(std::uint64_t {1} << (Page % 64));
+  }
+}
+
+WasmGuestBacking::WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource) noexcept
+  : Base {Base}
+  , MappingLength {Length}
+  , FileSource {std::move(FileSource)} {}
+
+WasmGuestBacking::~WasmGuestBacking() noexcept {
+  const int SavedErrno = errno;
+  if (MappingLength != 0) {
+    (void)::munmap(Base, MappingLength);
+  }
+  errno = SavedErrno;
+}
+
+std::shared_ptr<WasmGuestBacking> WasmGuestBacking::Allocate(std::uint64_t Length, bool Shared) noexcept {
+  if (Length == 0) {
+    errno = EINVAL;
+    return {};
+  }
+
+  static_assert(sizeof(std::size_t) <= sizeof(std::uint64_t));
+  if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
+    if (Length > std::numeric_limits<std::size_t>::max()) {
+      errno = ENOMEM;
+      return {};
+    }
+  }
+
+  errno = 0;
+  const long RawPageSize = ::sysconf(_SC_PAGESIZE);
+  if (RawPageSize <= 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EINVAL;
+    return {};
+  }
+
+  const std::uint64_t PageSize = static_cast<std::uint64_t>(RawPageSize);
+  const std::uint64_t Remainder = Length % PageSize;
+  std::uint64_t RoundedLength = Length;
+  if (Remainder != 0) {
+    const std::uint64_t Padding = PageSize - Remainder;
+    if (RoundedLength > std::numeric_limits<std::uint64_t>::max() - Padding) {
+      errno = ENOMEM;
+      return {};
+    }
+    RoundedLength += Padding;
+  }
+
+  if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
+    if (RoundedLength > std::numeric_limits<std::size_t>::max()) {
+      errno = ENOMEM;
+      return {};
+    }
+  }
+
+  const std::size_t MappingLength = static_cast<std::size_t>(RoundedLength);
+  // Keep the requested host mapping type. In particular, do not emulate
+  // MAP_SHARED with a copied/private buffer. NOMMU kernels may themselves
+  // downgrade anonymous sharing because they do not support fork; this
+  // backing only promises the host kernel's behavior and same-AS aliases.
+  const int MappingFlags = MAP_ANONYMOUS | (Shared ? MAP_SHARED : MAP_PRIVATE);
+  void* Mapping = ::mmap(nullptr, MappingLength, PROT_READ | PROT_WRITE, MappingFlags, -1, 0);
+  if (Mapping == MAP_FAILED) {
+    return {};
+  }
+
+  WasmGuestBacking* Object = new (std::nothrow) WasmGuestBacking {Mapping, MappingLength};
+  if (Object == nullptr) {
+    (void)::munmap(Mapping, MappingLength);
+    errno = ENOMEM;
+    return {};
+  }
+
+  try {
+    return std::shared_ptr<WasmGuestBacking> {Object};
+  } catch (const std::bad_alloc&) {
+    // The shared_ptr raw-pointer constructor deletes Object when allocating
+    // its control block fails; Object's destructor releases the mapping.
+    errno = ENOMEM;
+    return {};
+  }
+}
+
+std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::int32_t FD, std::uint64_t FileOffset, std::uint64_t GuestLength,
+                                                              bool Shared, bool GuestRequestsWrite) noexcept {
+  if (GuestLength == 0 || (GuestLength & (GuestPageSize - 1)) != 0 || (FileOffset & (GuestPageSize - 1)) != 0) {
+    return FileMappingFailure(EINVAL);
+  }
+  const std::uint64_t MaximumOffset = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+  if (FileOffset > MaximumOffset || GuestLength > MaximumOffset - FileOffset) {
+    return FileMappingFailure(EOVERFLOW);
+  }
+
+  auto FileInfo = OpenFileSource(FD, Shared, GuestRequestsWrite);
+  if (!FileInfo) {
+    return std::nullopt;
+  }
+  return MapFile(std::move(FileInfo->FileSource), FileOffset, GuestLength, Shared, GuestRequestsWrite);
+}
+
+std::optional<WasmGuestFileSourceInfo> WasmGuestBacking::OpenFileSource(std::int32_t FD, bool Shared, bool GuestRequestsWrite) noexcept {
+  errno = 0;
+  const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+  if (DuplicatedFD < 0) {
+    return std::nullopt;
+  }
+  ScopedFileDescriptor StableFD {DuplicatedFD};
+
+  struct stat FileStatus {};
+  if (::fstat(StableFD.Get(), &FileStatus) != 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EIO;
+    return std::nullopt;
+  }
+  static_assert(sizeof(FileStatus.st_dev) <= sizeof(std::uint64_t));
+  static_assert(sizeof(FileStatus.st_ino) <= sizeof(std::uint64_t));
+  const bool RegularFile = S_ISREG(FileStatus.st_mode);
+  const bool ZeroDevice = S_ISCHR(FileStatus.st_mode) && FileStatus.st_rdev == makedev(1, 5);
+  if (!RegularFile && !Shared) {
+    errno = EOPNOTSUPP;
+    return std::nullopt;
+  }
+
+  errno = 0;
+  const int FileFlags = ::fcntl(StableFD.Get(), F_GETFL);
+  if (FileFlags < 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EIO;
+    return std::nullopt;
+  }
+  bool PathOnly {};
+#ifdef O_PATH
+  PathOnly = (FileFlags & O_PATH) != 0;
+#endif
+  if (Shared && PathOnly) {
+    errno = EBADF;
+    return std::nullopt;
+  }
+  if (!PathOnly && (FileFlags & O_ACCMODE) == O_WRONLY) {
+    errno = EACCES;
+    return std::nullopt;
+  }
+  const bool Writable = !PathOnly && (FileFlags & O_ACCMODE) == O_RDWR;
+  if (Shared && GuestRequestsWrite && !Writable && !PathOnly) {
+    errno = EACCES;
+    return std::nullopt;
+  }
+  if (RegularFile && FileStatus.st_size < 0) {
+    errno = EIO;
+    return std::nullopt;
+  }
+
+  // Direct I/O alignment rules do not apply to native mmap accesses. The
+  // software-backed guest mapping reads and writes arbitrary byte ranges, so
+  // retain a separate buffered descriptor when procfs can safely reopen the
+  // same regular file. If that optional reopen is unavailable, keep the
+  // original duplicate and its existing behavior.
+  int BufferedMappingFD = -1;
+  if (RegularFile && !PathOnly) {
+    BufferedMappingFD = TryOpenBufferedRegularFileDescriptor(StableFD.Get(), FileFlags, FileStatus);
+  }
+  ScopedFileDescriptor BufferedFD {BufferedMappingFD};
+  const int SourceFD = BufferedFD.Get() >= 0 ? BufferedFD.Get() : StableFD.Get();
+
+  auto* RawFileSource = new (std::nothrow) WasmGuestFileSource {SourceFD, static_cast<std::uint64_t>(FileStatus.st_dev),
+                                                                static_cast<std::uint64_t>(FileStatus.st_ino), RegularFile, ZeroDevice,
+                                                                Writable};
+  if (RawFileSource == nullptr) {
+    errno = ENOMEM;
+    return std::nullopt;
+  }
+  if (SourceFD == StableFD.Get()) {
+    (void)StableFD.Release();
+  } else {
+    (void)BufferedFD.Release();
+  }
+
+  try {
+    std::shared_ptr<const WasmGuestFileSource> FileSource {RawFileSource};
+    return WasmGuestFileSourceInfo {std::move(FileSource), RegularFile ? static_cast<std::uint64_t>(FileStatus.st_size) : 0};
+  } catch (const std::bad_alloc&) {
+    errno = ENOMEM;
+    return std::nullopt;
+  }
+}
+
+std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<const WasmGuestFileSource> FileSource, std::uint64_t FileOffset,
+                                                              std::uint64_t GuestLength, bool Shared, bool GuestRequestsWrite) noexcept {
+  static_assert(sizeof(off_t) == sizeof(std::int64_t));
+  static_assert(sizeof(std::size_t) == sizeof(std::uint64_t));
+
+  if (!FileSource || FileSource->GetFileDescriptor() < 0 || GuestLength == 0 || (GuestLength & (GuestPageSize - 1)) != 0 ||
+      (FileOffset & (GuestPageSize - 1)) != 0) {
+    return FileMappingFailure(EINVAL);
+  }
+  const std::uint64_t MaximumOffset = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+  if (FileOffset > MaximumOffset || GuestLength > MaximumOffset - FileOffset) {
+    return FileMappingFailure(EOVERFLOW);
+  }
+
+  struct stat FileStatus {};
+  if (::fstat(FileSource->GetFileDescriptor(), &FileStatus) != 0) {
+    const int Error = errno;
+    return FileMappingFailure(Error != 0 ? Error : EIO);
+  }
+  const bool RegularFile = S_ISREG(FileStatus.st_mode);
+  if (!RegularFile && !Shared) {
+    return FileMappingFailure(EOPNOTSUPP);
+  }
+  errno = 0;
+  const int FileFlags = ::fcntl(FileSource->GetFileDescriptor(), F_GETFL);
+  if (FileFlags < 0) {
+    const int Error = errno;
+    return FileMappingFailure(Error != 0 ? Error : EIO);
+  }
+  bool PathOnly {};
+#ifdef O_PATH
+  PathOnly = (FileFlags & O_PATH) != 0;
+#endif
+  if (!PathOnly && (FileFlags & O_ACCMODE) == O_WRONLY) {
+    return FileMappingFailure(EACCES);
+  }
+  const bool WritableFD = !PathOnly && (FileFlags & O_ACCMODE) == O_RDWR;
+  if (Shared && GuestRequestsWrite && !WritableFD && !PathOnly) {
+    return FileMappingFailure(EACCES);
+  }
+
+  std::uint64_t FileAccessibleLength = GuestLength;
+  std::uint64_t ObservedFileSize {};
+  if (RegularFile) {
+    if (FileStatus.st_size < 0) {
+      return FileMappingFailure(EIO);
+    }
+    const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
+    ObservedFileSize = FileSize;
+    if (FileSize > std::numeric_limits<std::uint64_t>::max() - (GuestPageSize - 1)) {
+      return FileMappingFailure(EOVERFLOW);
+    }
+    const std::uint64_t RoundedEOF = (FileSize + GuestPageSize - 1) & ~(GuestPageSize - 1);
+    FileAccessibleLength = FileOffset < RoundedEOF ? std::min(GuestLength, RoundedEOF - FileOffset) : 0;
+  }
+
+  errno = 0;
+  const long RawHostPageSize = ::sysconf(_SC_PAGESIZE);
+  if (RawHostPageSize <= 0) {
+    const int Error = errno;
+    return FileMappingFailure(Error != 0 ? Error : EINVAL);
+  }
+  const std::uint64_t HostPageSize = static_cast<std::uint64_t>(RawHostPageSize);
+  if (HostPageSize < GuestPageSize || (HostPageSize % GuestPageSize) != 0) {
+    return FileMappingFailure(EOPNOTSUPP);
+  }
+  const std::uint64_t DataOffset = FileOffset % HostPageSize;
+  const std::uint64_t AlignedFileOffset = FileOffset - DataOffset;
+  const std::uint64_t Maximum = std::numeric_limits<std::uint64_t>::max();
+  // On NOMMU, direct MAP_SHARED file mappings cannot extend past the file's
+  // last resident page. Map only the real file-backed prefix; the guest
+  // address-space layer represents the remaining guest pages as BusError.
+  // An all-bus-error range still asks the host to map the requested span so a
+  // host rejection (for example NOMMU's beyond-EOF ENODEV) remains visible.
+  const std::uint64_t HostGuestLength = Shared && RegularFile && FileAccessibleLength != 0 ? FileAccessibleLength : GuestLength;
+  if (HostGuestLength > Maximum - DataOffset) {
+    return FileMappingFailure(EOVERFLOW);
+  }
+  const std::uint64_t WindowLength = DataOffset + HostGuestLength;
+  const std::uint64_t Remainder = WindowLength % HostPageSize;
+  std::uint64_t RoundedMappingLength = WindowLength;
+  if (Remainder != 0) {
+    const std::uint64_t Padding = HostPageSize - Remainder;
+    if (RoundedMappingLength > Maximum - Padding) {
+      return FileMappingFailure(EOVERFLOW);
+    }
+    RoundedMappingLength += Padding;
+  }
+  if (AlignedFileOffset > MaximumOffset || RoundedMappingLength > MaximumOffset - AlignedFileOffset) {
+    return FileMappingFailure(EOVERFLOW);
+  }
+  if (RoundedMappingLength > std::numeric_limits<std::size_t>::max()) {
+    return FileMappingFailure(ENOMEM);
+  }
+
+  const int MappingFlags = Shared ? MAP_SHARED : MAP_PRIVATE;
+  bool HostWritable = !Shared || WritableFD;
+  int HostProtection = Shared ? (PROT_READ | (HostWritable ? PROT_WRITE : 0)) : (PROT_READ | PROT_WRITE);
+  void* Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MappingFlags,
+                         FileSource->GetFileDescriptor(), static_cast<off_t>(AlignedFileOffset));
+  if (Mapping == MAP_FAILED && Shared && HostWritable && !GuestRequestsWrite) {
+    // Some shared files (notably sealed memfds) permit a read-only mapping but
+    // reject an additional writable view. Retrying read-only preserves the
+    // requested mapping while correctly disallowing later guest mprotect to
+    // write on this backing. Never downgrade a guest request that includes W.
+    HostWritable = false;
+    HostProtection = PROT_READ;
+    Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MappingFlags, FileSource->GetFileDescriptor(),
+                     static_cast<off_t>(AlignedFileOffset));
+  }
+  if (Mapping == MAP_FAILED) {
+    return std::nullopt;
+  }
+
+  std::shared_ptr<WasmGuestPrivateFileState> PrivateFileState;
+  if (!Shared && RegularFile) {
+    PrivateFileState = WasmGuestPrivateFileState::Create(GuestLength, ObservedFileSize);
+    if (!PrivateFileState) {
+      const int Error = errno != 0 ? errno : ENOMEM;
+      (void)::munmap(Mapping, static_cast<std::size_t>(RoundedMappingLength));
+      return FileMappingFailure(Error);
+    }
+  }
+
+  const std::uint32_t MaximumProtection = FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Execute |
+                                          (HostWritable ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0);
+
+  const std::size_t MappingLength = static_cast<std::size_t>(RoundedMappingLength);
+  WasmGuestBacking* Object = new (std::nothrow) WasmGuestBacking {Mapping, MappingLength, FileSource};
+  if (Object == nullptr) {
+    const int Error = ENOMEM;
+    (void)::munmap(Mapping, MappingLength);
+    return FileMappingFailure(Error);
+  }
+
+  try {
+    std::shared_ptr<WasmGuestBacking> Backing {Object};
+    return WasmGuestFileBacking {std::move(Backing),    DataOffset, FileAccessibleLength,       MaximumProtection,
+                                 std::move(FileSource), FileOffset, std::move(PrivateFileState)};
+  } catch (const std::bad_alloc&) {
+    // shared_ptr deletes Object on control-block allocation failure; its
+    // destructor unmaps the full host-page-aligned file mapping.
+    return FileMappingFailure(ENOMEM);
+  }
+}
+
+std::uint64_t WasmGuestBacking::HostBase() const noexcept {
+  return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Base));
+}
+
+std::uint64_t WasmGuestBacking::Length() const noexcept {
+  return static_cast<std::uint64_t>(MappingLength);
+}
+} // namespace FEXCore::CPU

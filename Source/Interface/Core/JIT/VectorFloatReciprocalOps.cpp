@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+#include "FloatReciprocal.h"
+
+#include <array>
+#include <bit>
+#include <bit>
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  constexpr uint64_t F32SignMask = 0x80000000;
+  constexpr uint64_t F32ExponentMask = 0x7f800000;
+  constexpr uint64_t F32FractionMask = 0x007fffff;
+  constexpr uint64_t F32MagnitudeMask = 0x7fffffff;
+  constexpr uint64_t F32QuietNaNBit = 0x00400000;
+  constexpr uint64_t F32Infinity = 0x7f800000;
+  constexpr uint64_t F32IndefiniteNaN = 0xffc00000;
+
+  void EmitExponentIsAllOnes(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32ExponentMask);
+    Function.I64And();
+    Function.I64Const(F32ExponentMask);
+    Function.I64Eq();
+  }
+
+  void EmitFractionIsNonZero(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32FractionMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+  }
+
+  void EmitSignIsNegative(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32SignMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+  }
+
+  void EmitSubnormalInputCondition(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32ExponentMask);
+    Function.I64And();
+    Function.I64Eqz();
+    EmitFractionIsNonZero(Function);
+    Function.I32And();
+  }
+
+  void EmitNaNCondition(CodeEmitter::FunctionEmitter& Function) {
+    EmitExponentIsAllOnes(Function);
+    EmitFractionIsNonZero(Function);
+    Function.I32And();
+  }
+
+  void EmitInfinityCondition(CodeEmitter::FunctionEmitter& Function) {
+    EmitExponentIsAllOnes(Function);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32FractionMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32And();
+  }
+
+  void EmitZeroCondition(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32MagnitudeMask);
+    Function.I64And();
+    Function.I64Eqz();
+  }
+
+  void EmitStoreQuietNaN(CodeEmitter::FunctionEmitter& Function) {
+    // Preserve sign/payload where possible, while quieting signaling NaNs.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32QuietNaNBit);
+    Function.I64Or();
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitStoreSignedZero(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32SignMask);
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitStoreSignedInfinity(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32SignMask);
+    Function.I64And();
+    Function.I64Const(F32Infinity);
+    Function.I64Or();
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitStoreIndefiniteNaN(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(F32IndefiniteNaN);
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitFiniteReciprocal(CodeEmitter::FunctionEmitter& Function, bool ReciprocalSquareRoot) {
+    // Wasm's correctly rounded f32 operations comfortably satisfy both the
+    // SSE approximation bound and the tighter 3DNow! precision contract.
+    Function.I32Const(std::bit_cast<int32_t>(uint32_t {0x3f800000}));
+    Function.F32ReinterpretI32();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    if (ReciprocalSquareRoot) {
+      Function.F32Sqrt();
+    }
+    Function.F32Div();
+    Function.I32ReinterpretF32();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitFlushSubnormalResult(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32ExponentMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32FractionMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.I32And();
+    Function.If();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32SignMask);
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
+    Function.End();
+  }
+
+  uint32_t VectorFloatReciprocalDestinationLocal(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (Destination.AsRegClass() == IR::RegClass::FPR) {
+      Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 vector reciprocal FPR {} is out of range", Destination.Reg);
+    } else if (Destination.AsRegClass() == IR::RegClass::FPRFixed) {
+      Require(Destination.Reg < Wasm64FixedFPRCount, "Wasm64 vector reciprocal fixed FPR {} is out of range", Destination.Reg);
+    } else {
+      Require(false, "Wasm64 vector reciprocal result must use an allocated or fixed FPR local");
+    }
+    return LocalForRegister(Destination);
+  }
+
+  uint32_t ValidateAndGetVectorWidth(LoweringContext& Context, IR::OrderedNodeWrapper Value, IR::OpSize Width,
+                                     const char* Operation) {
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid FPR operand", Operation);
+    const uint32_t RequiredBytes = static_cast<uint8_t>(Width);
+    if (!Value.IsImmediate()) {
+      const auto SourceSize = Context.IR.GetOp<IR::IROp_Header>(Value)->Size;
+      Require(SourceSize == IR::OpSize::i32Bit || SourceSize == IR::OpSize::i64Bit || SourceSize == IR::OpSize::i128Bit,
+              "Wasm64 {} source must be i32/i64/i128 (got {} bits)", Operation, static_cast<uint8_t>(SourceSize) * 8);
+      Require(static_cast<uint8_t>(SourceSize) >= RequiredBytes,
+              "Wasm64 {} source is narrower than its {}-byte result", Operation, RequiredBytes);
+    }
+    return RequiredBytes;
+  }
+
+  template<typename OpType>
+  void EmitVectorFloatReciprocal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, bool ReciprocalSquareRoot,
+                                 bool IsSSEApproximation, const char* Operation) {
+    Require(IROp->ElementSize == IR::OpSize::i32Bit, "Wasm64 {} supports only f32 lanes", Operation);
+
+    if (IsSSEApproximation) {
+      Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 128-bit vectors", Operation);
+    } else {
+      Require(IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit,
+              "Wasm64 {} supports only 32/64-bit 3DNow! values", Operation);
+    }
+
+    const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
+    const uint32_t SourceBytes = ValidateAndGetVectorWidth(Context, Op->Vector, IROp->Size, Operation);
+    const uint32_t ResultBytes = static_cast<uint8_t>(IROp->Size);
+    const uint32_t LaneCount = IsSSEApproximation ? 4 : ResultBytes / sizeof(uint32_t);
+    const uint32_t DestinationLocal = VectorFloatReciprocalDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    // Seed the destination with the source so lane replacement remains valid
+    // for non-aliased operands. If source and destination alias, this preserves
+    // each yet-unmodified input lane while the output is built in place.
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(DestinationLocal);
+
+    for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitFPRValue(Function, Context.IR, Op->Vector);
+      Require(Function.I32x4ExtractLane(Lane), "Wasm64 {} could not extract f32 lane {}", Operation, Lane);
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal0);
+
+      EmitF32ReciprocalLane(Function, WasmScratchLocal0, ReciprocalSquareRoot, IsSSEApproximation);
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal2);
+
+      Function.LocalGet(DestinationLocal);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I32WrapI64();
+      Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not replace f32 lane {}", Operation, Lane);
+      Function.LocalSet(DestinationLocal);
+    }
+
+    if (SourceBytes < 16) {
+      std::array<uint8_t, 16> LowBitsMask {};
+      for (uint32_t Byte = 0; Byte < ResultBytes; ++Byte) {
+        LowBitsMask[Byte] = 0xff;
+      }
+      Function.LocalGet(DestinationLocal);
+      Function.V128Const(LowBitsMask);
+      Function.V128And();
+      Function.LocalSet(DestinationLocal);
+    }
+  }
+} // namespace
+
+void EmitF32ReciprocalLane(CodeEmitter::FunctionEmitter& Function, uint32_t InputBitsLocal, bool ReciprocalSquareRoot,
+                           bool FlushSubnormalInputAndOutput) {
+  Require(InputBitsLocal != WasmScratchLocal1, "Wasm64 reciprocal helper input cannot use its scratch local");
+
+  // Keep a zero-extended copy of the original input in the documented helper
+  // scratch. The caller's source local remains unchanged for alias-safe use.
+  Function.LocalGet(InputBitsLocal);
+  Function.I64Const(0xffffffff);
+  Function.I64And();
+  Function.LocalSet(WasmScratchLocal1);
+
+  if (FlushSubnormalInputAndOutput) {
+    EmitSubnormalInputCondition(Function);
+    Function.If();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(F32SignMask);
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
+    Function.End();
+  }
+
+  // Handle NaNs explicitly so arithmetic does not canonicalize the payload.
+  EmitNaNCondition(Function);
+  Function.If();
+  EmitStoreQuietNaN(Function);
+  Function.Else();
+  EmitInfinityCondition(Function);
+  Function.If();
+  if (ReciprocalSquareRoot) {
+    EmitSignIsNegative(Function);
+    Function.If();
+    EmitStoreIndefiniteNaN(Function);
+    Function.Else();
+    EmitStoreSignedZero(Function);
+    Function.End();
+  } else {
+    EmitStoreSignedZero(Function);
+  }
+  Function.Else();
+  EmitZeroCondition(Function);
+  Function.If();
+  EmitStoreSignedInfinity(Function);
+  Function.Else();
+  if (ReciprocalSquareRoot) {
+    EmitSignIsNegative(Function);
+    Function.If();
+    EmitStoreIndefiniteNaN(Function);
+    Function.Else();
+    EmitFiniteReciprocal(Function, true);
+    Function.End();
+  } else {
+    EmitFiniteReciprocal(Function, false);
+  }
+  Function.End();
+  Function.End();
+  Function.End();
+
+  if (FlushSubnormalInputAndOutput) {
+    EmitFlushSubnormalResult(Function);
+  }
+
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I32WrapI64();
+}
+
+void EmitVectorFloatReciprocal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VFRECP:
+    EmitVectorFloatReciprocal<IR::IROp_VFRecp>(Context, CodeNode, IROp, false, true, "VFRecp");
+    return;
+  case IR::IROps::OP_VFRSQRT:
+    EmitVectorFloatReciprocal<IR::IROp_VFRSqrt>(Context, CodeNode, IROp, true, true, "VFRSqrt");
+    return;
+  case IR::IROps::OP_VFRECPPRECISION:
+    EmitVectorFloatReciprocal<IR::IROp_VFRecpPrecision>(Context, CodeNode, IROp, false, false, "VFRecpPrecision");
+    return;
+  case IR::IROps::OP_VFRSQRTPRECISION:
+    EmitVectorFloatReciprocal<IR::IROp_VFRSqrtPrecision>(Context, CodeNode, IROp, true, false, "VFRSqrtPrecision");
+    return;
+  default: EmitUnsupported(IROp); return;
+  }
+}
+} // namespace FEXCore::CPU::Wasm64

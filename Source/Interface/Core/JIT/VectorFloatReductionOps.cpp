@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "FEXWasm/SSEFloat.h"
+#include "SSEExceptionOps.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  constexpr std::array<uint8_t, 16> ZeroVector {};
+  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+
+  uint32_t VectorFloatReductionDestinationLocal(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 vector float "
+                                                                                                                 "reduction result must "
+                                                                                                                 "use an allocated or "
+                                                                                                                 "fixed FPR local");
+    return LocalForRegister(Destination);
+  }
+
+  void EmitFloatReductionOperand(LoweringContext& Context, IR::OrderedNodeWrapper Value, IR::OpSize ConsumerSize, const char* Operation) {
+    if (ConsumerSize == IR::OpSize::i128Bit) {
+      EmitVectorValue(Context.Function, Context.IR, Value, Context.GuestEntry);
+      return;
+    }
+
+    Require(ConsumerSize == IR::OpSize::i64Bit, "Wasm64 {} has an unsupported vector consumer size", Operation);
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid vector SSA operand", Operation);
+    if (!Value.IsImmediate()) {
+      const IR::OpSize SourceSize = Context.IR.GetOp<IR::IROp_Header>(Value)->Size;
+      Require(SourceSize == IR::OpSize::i64Bit || SourceSize == IR::OpSize::i128Bit,
+              "Wasm64 {} 64-bit vector source must be typed 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize) * 8);
+    }
+
+    // MMX sources use only the low qword, even when register allocation keeps
+    // their storage in a full v128 local.
+    EmitFPRValue(Context.Function, Context.IR, Value);
+    Context.Function.V128Const(Low64Mask);
+    Context.Function.V128And();
+  }
+
+  void EmitF32LaneAdd(LoweringContext& Context, IR::OrderedNodeWrapper LHS, uint32_t LHSLane, IR::OrderedNodeWrapper RHS, uint32_t RHSLane,
+                      IR::OpSize ConsumerSize, const char* Operation) {
+    auto& Function = Context.Function;
+    EmitFloatReductionOperand(Context, LHS, ConsumerSize, Operation);
+    Require(Function.I32x4ExtractLane(LHSLane), "Wasm64 {} could not extract f32 lane {}", Operation, LHSLane);
+    Function.F32ReinterpretI32();
+    EmitFloatReductionOperand(Context, RHS, ConsumerSize, Operation);
+    Require(Function.I32x4ExtractLane(RHSLane), "Wasm64 {} could not extract f32 lane {}", Operation, RHSLane);
+    Function.F32ReinterpretI32();
+    Function.F32Add();
+  }
+
+  void EmitF64LaneAdd(LoweringContext& Context, IR::OrderedNodeWrapper LHS, uint32_t LHSLane, IR::OrderedNodeWrapper RHS, uint32_t RHSLane,
+                      IR::OpSize ConsumerSize, const char* Operation) {
+    auto& Function = Context.Function;
+    EmitFloatReductionOperand(Context, LHS, ConsumerSize, Operation);
+    Require(Function.I64x2ExtractLane(LHSLane), "Wasm64 {} could not extract f64 lane {}", Operation, LHSLane);
+    Function.F64ReinterpretI64();
+    EmitFloatReductionOperand(Context, RHS, ConsumerSize, Operation);
+    Require(Function.I64x2ExtractLane(RHSLane), "Wasm64 {} could not extract f64 lane {}", Operation, RHSLane);
+    Function.F64ReinterpretI64();
+    Function.F64Add();
+  }
+
+  void ReplaceF32ResultLane(CodeEmitter::FunctionEmitter& Function, uint32_t Lane, const char* Operation) {
+    Function.I32ReinterpretF32();
+    Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not insert f32 result lane {}", Operation, Lane);
+  }
+
+  void ReplaceF64ResultLane(CodeEmitter::FunctionEmitter& Function, uint32_t Lane, const char* Operation) {
+    Function.I64ReinterpretF64();
+    Require(Function.I64x2ReplaceLane(Lane), "Wasm64 {} could not insert f64 result lane {}", Operation, Lane);
+  }
+
+  uint32_t RequireSSEFloatImport(LoweringContext& Context, bool IsF32, const char* Operation) {
+    Require(Context.SystemImports != nullptr, "Wasm64 {} has no system import table", Operation);
+    const auto& Import = IsF32 ? Context.SystemImports->SSEFloat32 : Context.SystemImports->SSEFloat64;
+    Require(Import.has_value(), "Wasm64 {} has no SSE {} runtime import", Operation, IsF32 ? "f32" : "f64");
+    return *Import;
+  }
+
+  void EmitReductionLaneBits(LoweringContext& Context, IR::OrderedNodeWrapper Vector, uint32_t Lane, bool IsF32, const char* Operation) {
+    EmitFloatReductionOperand(Context, Vector, IR::OpSize::i128Bit, Operation);
+    if (IsF32) {
+      Require(Context.Function.I32x4ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not extract f32 lane {}", Operation, Lane);
+      Context.Function.I64ExtendI32U();
+    } else {
+      Require(Context.Function.I64x2ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not extract f64 lane {}", Operation, Lane);
+    }
+  }
+
+  void EmitCandidateLaneBits(CodeEmitter::FunctionEmitter& Function, uint32_t Lane, bool IsF32, const char* Operation) {
+    Function.LocalGet(WasmSystemVectorLocal);
+    if (IsF32) {
+      Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not extract intermediate f32 lane {}", Operation, Lane);
+      Function.I64ExtendI32U();
+    } else {
+      Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not extract intermediate f64 lane {}", Operation, Lane);
+    }
+  }
+
+  void EmitUpdateReductionResultLane(CodeEmitter::FunctionEmitter& Function, uint32_t Lane, bool IsF32, const char* Operation) {
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    if (IsF32) {
+      Function.I32WrapI64();
+      Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not update f32 result lane {}", Operation, Lane);
+    } else {
+      Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not update f64 result lane {}", Operation, Lane);
+    }
+    Function.LocalSet(WasmSystemVectorLocal);
+  }
+
+  void EmitBeginSSEFloatReduction(LoweringContext& Context, const char* Operation) {
+    auto& Function = Context.Function;
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 {} could not snapshot MXCSR", Operation);
+    Function.LocalSet(WasmScratchLocal2);
+
+    // Scalar helpers update MXCSR as they run. Keep one instruction-local flag
+    // union on the Wasm stack and restore the original control/status word
+    // after each helper; the union is committed once after all sub-adds.
+    Function.I64Const(0);
+  }
+
+  template<typename EmitLeft, typename EmitRight>
+  void EmitSSEFloatReductionAdd(LoweringContext& Context, uint32_t Import, const char* Operation, EmitLeft&& EmitLeftOperand,
+                                EmitRight&& EmitRightOperand) {
+    auto& Function = Context.Function;
+    EmitLeftOperand();
+    Function.LocalSet(WasmScratchLocal0);
+    EmitRightOperand();
+    Function.LocalSet(WasmScratchLocal1);
+
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+    EmitBeginForeignCall(Function);
+    Function.LocalGet(WasmStateParameter);
+    Function.I32Const(static_cast<int32_t>(WasmSSEOperation::Add));
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.Call(Import);
+    Function.LocalSet(WasmSecondaryVectorLocal);
+    EmitFinishForeignCall(Function);
+
+    // The helper has already ORed this sub-operation's flags into MXCSR. The
+    // generation check above returns early if a signal restored the context;
+    // otherwise reset the word so the next constituent add sees the same
+    // instruction-entry control bits and only its own new exceptions.
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal2);
+    Require(Function.I64Store32(MXCSROffset, 2), "Wasm64 {} could not restore MXCSR between reduction adds", Operation);
+
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Require(Function.I64x2ExtractLane(0), "Wasm64 {} could not extract an SSE reduction result", Operation);
+    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Require(Function.I64x2ExtractLane(1), "Wasm64 {} could not extract SSE reduction flags", Operation);
+    Function.I64Or();
+  }
+
+  void EmitFilterSSEFloatReductionFlags(CodeEmitter::FunctionEmitter& Function) {
+    // Unmasked operand exceptions (IE/DE) suppress result exceptions across
+    // the instruction.
+    // Each scalar helper already resolves its own result-exception priority;
+    // do not compare result flags from different lanes against each other.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Const(3 << 7);
+    Function.I64And();
+    Function.I64Const(7);
+    Function.I64ShrU();
+    Function.I64Const(3);
+    Function.I64Xor();
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(static_cast<int64_t>(~uint64_t {0x38}));
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
+    Function.End();
+  }
+
+  void EmitCommitSSEFloatReduction(LoweringContext& Context, const char* Operation) {
+    auto& Function = Context.Function;
+    Function.LocalSet(WasmScratchLocal1);
+    EmitFilterSSEFloatReductionFlags(Function);
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Or();
+    Require(Function.I64Store32(MXCSROffset, 2), "Wasm64 {} could not commit reduction MXCSR flags", Operation);
+    EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal1);
+  }
+
+  void EmitVectorFloatAddPSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddP* Op) {
+    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddP");
+    auto& Function = Context.Function;
+    Function.V128Const(ZeroVector);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitBeginSSEFloatReduction(Context, "VFAddP");
+
+    if (IsF32) {
+      for (uint32_t Pair = 0; Pair < 4; Pair += 2) {
+        EmitSSEFloatReductionAdd(
+          Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorLower, Pair, true, "VFAddP"); },
+          [&]() { EmitReductionLaneBits(Context, Op->VectorLower, Pair + 1, true, "VFAddP"); });
+        EmitUpdateReductionResultLane(Function, Pair / 2, true, "VFAddP");
+      }
+      for (uint32_t Pair = 0; Pair < 4; Pair += 2) {
+        EmitSSEFloatReductionAdd(
+          Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, Pair, true, "VFAddP"); },
+          [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, Pair + 1, true, "VFAddP"); });
+        EmitUpdateReductionResultLane(Function, 2 + Pair / 2, true, "VFAddP");
+      }
+    } else {
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorLower, 0, false, "VFAddP"); },
+        [&]() { EmitReductionLaneBits(Context, Op->VectorLower, 1, false, "VFAddP"); });
+      EmitUpdateReductionResultLane(Function, 0, false, "VFAddP");
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, 0, false, "VFAddP"); },
+        [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, 1, false, "VFAddP"); });
+      EmitUpdateReductionResultLane(Function, 1, false, "VFAddP");
+    }
+
+    EmitCommitSSEFloatReduction(Context, "VFAddP");
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+  }
+
+  void EmitVectorFloatAddVSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddV* Op) {
+    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
+    const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddV");
+    auto& Function = Context.Function;
+    Function.V128Const(ZeroVector);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitBeginSSEFloatReduction(Context, "VFAddV");
+
+    if (IsF32) {
+      // Preserve the producer's exact tree: (lane0 + lane1) + (lane2 + lane3).
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 0, true, "VFAddV"); },
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, true, "VFAddV"); });
+      EmitUpdateReductionResultLane(Function, 0, true, "VFAddV");
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 2, true, "VFAddV"); },
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 3, true, "VFAddV"); });
+      EmitUpdateReductionResultLane(Function, 1, true, "VFAddV");
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddV", [&]() { EmitCandidateLaneBits(Function, 0, true, "VFAddV"); },
+        [&]() { EmitCandidateLaneBits(Function, 1, true, "VFAddV"); });
+      Function.V128Const(ZeroVector);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitUpdateReductionResultLane(Function, 0, true, "VFAddV");
+    } else {
+      EmitSSEFloatReductionAdd(
+        Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 0, false, "VFAddV"); },
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, false, "VFAddV"); });
+      EmitUpdateReductionResultLane(Function, 0, false, "VFAddV");
+    }
+
+    EmitCommitSSEFloatReduction(Context, "VFAddV");
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+  }
+
+  void EmitVectorFloatAddP(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    Require(IROp->Size == IR::OpSize::i64Bit || IROp->Size == IR::OpSize::i128Bit,
+            "Wasm64 VFAddP supports only 64/128-bit vectors (got {} bits)", static_cast<uint8_t>(IROp->Size) * 8);
+    Require(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit,
+            "Wasm64 VFAddP supports only f32/f64 elements (got {} bits)", static_cast<uint8_t>(IROp->ElementSize) * 8);
+
+    const auto* Op = Context.IR.GetOp<IR::IROp_VFAddP>(CodeNode);
+    auto& Function = Context.Function;
+    const IR::OpSize ConsumerSize = IROp->Size;
+
+    // SSE HADDPS/HADDPD is rounded and flags each scalar result according to
+    // MXCSR. The 64-bit consumer is 3DNow PFNACC/PFPNACC and keeps its existing
+    // numeric compatibility path without applying SSE exception state.
+    if (ConsumerSize == IR::OpSize::i128Bit) {
+      EmitVectorFloatAddPSSE(Context, CodeNode, IROp, Op);
+      return;
+    }
+
+    // The 64-bit 3DNow pairwise operation retains its existing Wasm numeric
+    // behavior and does not use SSE MXCSR state.
+    Function.V128Const(ZeroVector);
+    if (IROp->ElementSize == IR::OpSize::i32Bit) {
+      const uint32_t LanesPerSource = ConsumerSize == IR::OpSize::i64Bit ? 2 : 4;
+      for (uint32_t Pair = 0; Pair < LanesPerSource; Pair += 2) {
+        const uint32_t ResultLane = Pair / 2;
+        EmitF32LaneAdd(Context, Op->VectorLower, Pair, Op->VectorLower, Pair + 1, ConsumerSize, "VFAddP");
+        ReplaceF32ResultLane(Function, ResultLane, "VFAddP");
+      }
+      const uint32_t UpperLaneBase = LanesPerSource / 2;
+      for (uint32_t Pair = 0; Pair < LanesPerSource; Pair += 2) {
+        const uint32_t ResultLane = UpperLaneBase + Pair / 2;
+        EmitF32LaneAdd(Context, Op->VectorUpper, Pair, Op->VectorUpper, Pair + 1, ConsumerSize, "VFAddP");
+        ReplaceF32ResultLane(Function, ResultLane, "VFAddP");
+      }
+    } else if (ConsumerSize == IR::OpSize::i64Bit) {
+      // A 64-bit f64 VFAddP is the scalar pair across the two sources.
+      EmitF64LaneAdd(Context, Op->VectorLower, 0, Op->VectorUpper, 0, ConsumerSize, "VFAddP");
+      ReplaceF64ResultLane(Function, 0, "VFAddP");
+    } else {
+      EmitF64LaneAdd(Context, Op->VectorLower, 0, Op->VectorLower, 1, ConsumerSize, "VFAddP");
+      ReplaceF64ResultLane(Function, 0, "VFAddP");
+      EmitF64LaneAdd(Context, Op->VectorUpper, 0, Op->VectorUpper, 1, ConsumerSize, "VFAddP");
+      ReplaceF64ResultLane(Function, 1, "VFAddP");
+    }
+
+    Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+  }
+
+  void EmitVectorFloatAddV(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VFAddV supports only 128-bit vectors (got {} bits)", static_cast<uint8_t>(IROp->Size) * 8);
+    Require(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit,
+            "Wasm64 VFAddV supports only f32/f64 elements (got {} bits)", static_cast<uint8_t>(IROp->ElementSize) * 8);
+
+    const auto* Op = Context.IR.GetOp<IR::IROp_VFAddV>(CodeNode);
+    EmitVectorFloatAddVSSE(Context, CodeNode, IROp, Op);
+  }
+} // namespace
+
+void EmitVectorFloatReduction(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VFADDP: EmitVectorFloatAddP(Context, CodeNode, IROp); return;
+  case IR::IROps::OP_VFADDV: EmitVectorFloatAddV(Context, CodeNode, IROp); return;
+  default: EmitUnsupported(IROp); return;
+  }
+}
+} // namespace FEXCore::CPU::Wasm64

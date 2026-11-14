@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/ThunkArguments.h"
+
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+
+#include <cstdint>
+#include <csignal>
+#include <limits>
+
+#if !defined(ARCHITECTURE_wasm64)
+#error "ThunkArguments is only used by the wasm64 runtime"
+#endif
+
+namespace {
+using FEXCore::CPU::WasmGuestAddressSpace;
+using FEXCore::Core::CpuStateFrame;
+
+constexpr unsigned int WasmPageShift = 16;
+
+struct GuestRangeFault {
+  uint64_t Address {};
+  bool Protection {};
+  bool BusError {};
+};
+
+[[noreturn]] void InvalidRuntimeContext() noexcept {
+  __builtin_trap();
+}
+
+CpuStateFrame* GetFrame() noexcept {
+  CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
+  if (Frame == nullptr || Frame->Thread == nullptr) {
+    InvalidRuntimeContext();
+  }
+  return Frame;
+}
+
+void RecordGuestPageFault(CpuStateFrame* Frame, const GuestRangeFault& Fault, bool IsWrite) noexcept {
+  Frame->SynchronousFaultData = {};
+  auto& Data = Frame->SynchronousFaultData;
+  Data.FaultToTopAndGeneratedException = true;
+  Data.Signal = Fault.BusError ? SIGBUS : SIGSEGV;
+  Data.TrapNo = FEXCore::X86State::X86_TRAPNO_PF;
+  Data.si_code = Fault.BusError ? BUS_ADRERR : Fault.Protection ? SEGV_ACCERR : SEGV_MAPERR;
+  Data.err_code = static_cast<uint16_t>(FEXCore::X86State::X86_PF_USER |
+                                        (IsWrite ? FEXCore::X86State::X86_PF_WRITE : 0) |
+                                        (Fault.Protection ? FEXCore::X86State::X86_PF_PROT : 0));
+  Frame->WasmMemoryFaultAddress = Fault.Address;
+}
+
+bool ValidateGuestRange(CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t RequiredProtection,
+                        GuestRangeFault& Fault) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+
+  const uint64_t Size64 = static_cast<uint64_t>(Size);
+  if (Size64 > std::numeric_limits<uint64_t>::max() - Address) {
+    Fault = {std::numeric_limits<uint64_t>::max(), false};
+    return false;
+  }
+  const uint64_t End = Address + Size64;
+
+  if (WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr) {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    if (AddressSpace->PermissionsEnabledLocked(Guard)) {
+      const auto Check = AddressSpace->CheckLocked(Address, Size64, RequiredProtection, Guard);
+      if (Check.Kind != WasmGuestAddressSpace::CheckKind::None) {
+        Fault = {Check.Address, Check.Kind == WasmGuestAddressSpace::CheckKind::Protection,
+                 Check.Kind == WasmGuestAddressSpace::CheckKind::BusError};
+        return false;
+      }
+
+      uint64_t Cursor = Address;
+      while (Cursor < End) {
+        const uint64_t Remaining = End - Cursor;
+        const auto Translation = AddressSpace->TranslateLocked(Cursor, Remaining, RequiredProtection, Guard);
+        if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+            Translation.Length > Remaining || Translation.HostAddress > UINTPTR_MAX || Translation.Length > SIZE_MAX) {
+          Fault = {Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? Cursor : Translation.Address,
+                   Translation.Kind == WasmGuestAddressSpace::CheckKind::Protection,
+                   Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError};
+          return false;
+        }
+
+        const auto* Backing = reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress));
+        if (FEXWasmValidateUserRange(Backing, static_cast<std::size_t>(Translation.Length)) != 0) {
+          uint64_t InvalidOffset = 0;
+          const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+          if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
+              PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+            InvalidOffset = (PageCount << WasmPageShift) - Translation.HostAddress;
+          }
+          Fault = {Cursor + InvalidOffset, false};
+          return false;
+        }
+        Cursor += Translation.Length;
+      }
+      return true;
+    }
+  }
+
+  if (Address == 0) {
+    Fault = {Address, false};
+    return false;
+  }
+  const uint64_t LastByte = End - 1;
+  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+  if ((LastByte >> WasmPageShift) < PageCount) {
+    return true;
+  }
+
+  uint64_t FaultAddress = Address;
+  if ((Address >> WasmPageShift) < PageCount && PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+    FaultAddress = PageCount << WasmPageShift;
+  }
+  Fault = {FaultAddress, false};
+  return false;
+}
+
+bool IsValidLocalRange(const void* Local, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (Local == nullptr || FEXWasmValidateUserRange(Local, Size) != 0) {
+    InvalidRuntimeContext();
+  }
+  return true;
+}
+
+bool CopyFromGuest(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
+  CpuStateFrame* Frame = GetFrame();
+  IsValidLocalRange(Local, Size);
+
+  GuestRangeFault Fault {};
+  if (!ValidateGuestRange(Frame, GuestAddress, Size, WasmGuestAddressSpace::Read, Fault)) {
+    RecordGuestPageFault(Frame, Fault, false);
+    return false;
+  }
+  if (FEXWasmCopyFromUser(Local, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0) {
+    return true;
+  }
+
+  // The copy helper repeats validation while holding the shared memory guard.
+  // If the map changed after preflight, classify the now-failing access here.
+  if (ValidateGuestRange(Frame, GuestAddress, Size, WasmGuestAddressSpace::Read, Fault)) {
+    Fault = {GuestAddress, false};
+  }
+  RecordGuestPageFault(Frame, Fault, false);
+  return false;
+}
+
+bool CopyToGuest(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
+  CpuStateFrame* Frame = GetFrame();
+  IsValidLocalRange(Local, Size);
+
+  GuestRangeFault Fault {};
+  if (!ValidateGuestRange(Frame, GuestAddress, Size, WasmGuestAddressSpace::Write, Fault)) {
+    RecordGuestPageFault(Frame, Fault, true);
+    return false;
+  }
+  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Local, Size) == 0) {
+    return true;
+  }
+
+  if (ValidateGuestRange(Frame, GuestAddress, Size, WasmGuestAddressSpace::Write, Fault)) {
+    Fault = {GuestAddress, false};
+  }
+  RecordGuestPageFault(Frame, Fault, true);
+  return false;
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY bool
+FEXWasmReadThunkArguments(void* Local, uint64_t GuestAddress, std::size_t Size) noexcept {
+  return CopyFromGuest(Local, GuestAddress, Size);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY bool
+FEXWasmReadThunkPointer(uint64_t GuestAddress, uint32_t GuestPointerSize, uint64_t* Pointer) noexcept {
+  if (Pointer == nullptr || FEXWasmValidateUserRange(Pointer, sizeof(*Pointer)) != 0) {
+    InvalidRuntimeContext();
+  }
+
+  if (GuestPointerSize == sizeof(uint32_t)) {
+    uint32_t GuestPointer {};
+    if (!CopyFromGuest(&GuestPointer, GuestAddress, sizeof(GuestPointer))) {
+      return false;
+    }
+    *Pointer = GuestPointer;
+    return true;
+  }
+  if (GuestPointerSize == sizeof(uint64_t)) {
+    return CopyFromGuest(Pointer, GuestAddress, sizeof(*Pointer));
+  }
+
+  InvalidRuntimeContext();
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY FEXWasmThunkStringReadResult
+FEXWasmReadThunkString(char* Local, uint64_t GuestAddress, std::size_t Capacity,
+                       std::size_t* StringLength) noexcept {
+  if (StringLength == nullptr || FEXWasmValidateUserRange(StringLength, sizeof(*StringLength)) != 0 ||
+      Local == nullptr || Capacity == 0) {
+    InvalidRuntimeContext();
+  }
+  IsValidLocalRange(Local, Capacity);
+
+  for (std::size_t Offset = 0; Offset < Capacity; ++Offset) {
+    if (Offset > std::numeric_limits<uint64_t>::max() - GuestAddress) {
+      // Route address wrap through the normal guest fault recorder.
+      char Byte {};
+      (void)CopyFromGuest(&Byte, std::numeric_limits<uint64_t>::max(), sizeof(Byte));
+      return FEXWasmThunkStringReadResult::GuestFault;
+    }
+
+    if (!CopyFromGuest(&Local[Offset], GuestAddress + Offset, sizeof(Local[Offset]))) {
+      return FEXWasmThunkStringReadResult::GuestFault;
+    }
+    if (Local[Offset] == '\0') {
+      *StringLength = Offset;
+      return FEXWasmThunkStringReadResult::Success;
+    }
+  }
+
+  return FEXWasmThunkStringReadResult::TooLong;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmWriteThunkResult(uint64_t GuestAddress, const void* Local, std::size_t Size) noexcept {
+  return CopyToGuest(GuestAddress, Local, Size);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmRecordThunkWriteFault(uint64_t GuestAddress) noexcept {
+  CpuStateFrame* Frame = GetFrame();
+  RecordGuestPageFault(Frame, {GuestAddress, false}, true);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY bool
+FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, std::size_t Size, uint64_t* ResultAddress) noexcept {
+  if (ResultAddress == nullptr || FEXWasmValidateUserRange(ResultAddress, sizeof(*ResultAddress)) != 0) {
+    InvalidRuntimeContext();
+  }
+
+  CpuStateFrame* Frame = GetFrame();
+  const uint64_t Offset64 = static_cast<uint64_t>(ResultOffset);
+  if (Offset64 > std::numeric_limits<uint64_t>::max() - GuestBase) {
+    const GuestRangeFault Fault {std::numeric_limits<uint64_t>::max(), false};
+    RecordGuestPageFault(Frame, Fault, true);
+    return false;
+  }
+
+  const uint64_t Address = GuestBase + Offset64;
+  GuestRangeFault Fault {};
+  if (!ValidateGuestRange(Frame, Address, Size, WasmGuestAddressSpace::Write, Fault)) {
+    RecordGuestPageFault(Frame, Fault, true);
+    return false;
+  }
+
+  *ResultAddress = Address;
+  return true;
+}

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/Passes.h"
+
+#include "FEXWasm/X87ControlWord.h"
+#include "Interface/IR/IREmitter.h"
+
+#include <cstddef>
+
+namespace FEXCore::CPU::Wasm64 {
+void NormalizeWasmX87ControlWords(IR::IREmitter* IREmit) {
+  if (IREmit == nullptr) {
+    return;
+  }
+
+  IR::IRListView CurrentIR = IREmit->ViewIR();
+  if (CurrentIR.PostRA()) {
+    return;
+  }
+
+  // Collect stable refs before inserting IR. Inserting operations can grow
+  // the arena and invalidate typed pointers into existing nodes.
+  fextl::vector<IR::Ref> FCWStores;
+  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+    (void)BlockHeader;
+    for (auto [CodeNode, Op] : CurrentIR.GetCode(BlockNode)) {
+      if (Op->Op != IR::OP_STORECONTEXT) {
+        continue;
+      }
+
+      const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(CodeNode);
+      const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(CodeNode);
+      if (Header->Size == IR::OpSize::i16Bit && Store->Class == IR::RegClass::GPR &&
+          Store->Offset == offsetof(FEXCore::Core::CPUState, FCW)) {
+        FCWStores.push_back(CodeNode);
+      }
+    }
+  }
+
+  const IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
+  for (const IR::Ref Node : FCWStores) {
+    // Preserve the low 16 guest bits, clear reserved bits, and set the x87
+    // control word's architecturally fixed bit 6 before the context write.
+    const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
+    const IR::Ref Value = CurrentIR.GetNode(Store->Value);
+
+    IREmit->SetWriteCursorBefore(Node);
+    const IR::Ref Low16 = IREmit->_Bfe(IR::OpSize::i32Bit, 16, 0, Value).Node;
+    const IR::Ref Masked = IREmit->_And(IR::OpSize::i32Bit, Low16,
+                                        IREmit->Constant(X87ControlWord::WritableMask)).Node;
+    const IR::Ref Normalized = IREmit->_Or(IR::OpSize::i32Bit, Masked,
+                                           IREmit->Constant(X87ControlWord::RequiredOneBits)).Node;
+    IREmit->ReplaceNodeArgument(Node, IR::IROp_StoreContext::Value_Index, Normalized);
+  }
+  IREmit->SetWriteCursor(RestoredWriteCursor);
+}
+} // namespace FEXCore::CPU::Wasm64

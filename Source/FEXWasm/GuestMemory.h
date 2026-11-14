@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <FEXCore/Utils/CompilerDefs.h>
+
+#include <cstdint>
+
+namespace FEXCore::Core {
+struct CpuStateFrame;
+}
+
+namespace FEXCore::CPU {
+using WasmGuestMemoryVector = uint32_t __attribute__((vector_size(16)));
+
+enum class WasmGuestAtomicOperation : uint32_t {
+  CompareExchange,
+  Swap,
+  Add,
+  Subtract,
+  And,
+  Clear,
+  Or,
+  Xor,
+  Negate,
+};
+
+// A process-wide, non-suspending critical section shared by guest memory operations.
+class WasmGuestMemoryGuard final {
+public:
+  WasmGuestMemoryGuard() noexcept;
+  ~WasmGuestMemoryGuard();
+  WasmGuestMemoryGuard(const WasmGuestMemoryGuard&) = delete;
+  WasmGuestMemoryGuard& operator=(const WasmGuestMemoryGuard&) = delete;
+};
+} // namespace FEXCore::CPU
+
+// These leaf helpers perform no allocation, syscall, polling, or user callback.
+// A failed access records SynchronousFaultData and WasmMemoryFaultAddress in Frame.
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width);
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width);
+extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmGuestMemoryVector
+FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width);
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmMemoryStoreVector(uint64_t Address, FEXCore::CPU::WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Operation);
+extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmGuestMemoryVector
+FEXWasmMemoryCAS128(uint64_t Address, FEXCore::CPU::WasmGuestMemoryVector Expected, FEXCore::CPU::WasmGuestMemoryVector Desired,
+                    FEXCore::Core::CpuStateFrame* Frame);

@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestMessage.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserMemory.h"
+#include "GuestMessageInternal.h"
+
+#include <cerrno>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace FEXWasm::GuestMessageInternal {
+namespace {
+  struct X86KernelTimespec64 {
+    std::int64_t Seconds;
+    std::int64_t Nanoseconds;
+  };
+  struct X86GuestTimespec32 {
+    std::int32_t Seconds;
+    std::int32_t Nanoseconds;
+  };
+
+  static_assert(sizeof(X86KernelTimespec64) == 16);
+  static_assert(offsetof(X86KernelTimespec64, Seconds) == 0);
+  static_assert(offsetof(X86KernelTimespec64, Nanoseconds) == 8);
+  static_assert(sizeof(X86GuestTimespec32) == 8);
+  static_assert(sizeof(void*) == sizeof(std::uint64_t));
+  static_assert(sizeof(std::size_t) == sizeof(std::uint64_t));
+
+#if !defined(SYS_recvmmsg)
+#error "Wasm64 recvmmsg compatibility requires the Linux recvmmsg syscall"
+#endif
+
+  std::uint64_t ErrorResult(int Error) noexcept {
+    return static_cast<std::uint64_t>(-Error);
+  }
+
+  long HostAddress(const void* Pointer) noexcept {
+    return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
+  }
+
+  class PreparedMessagesBuffer final {
+  public:
+    bool Allocate(std::uint32_t Capacity) noexcept {
+      if (Capacity == 0) {
+        return true;
+      }
+      if (static_cast<std::size_t>(Capacity) > std::numeric_limits<std::size_t>::max() / sizeof(PreparedReceiveMessage)) {
+        return false;
+      }
+      Storage = std::malloc(static_cast<std::size_t>(Capacity) * sizeof(PreparedReceiveMessage));
+      Data = static_cast<PreparedReceiveMessage*>(Storage);
+      return Data != nullptr;
+    }
+
+    PreparedReceiveMessage& ConstructNext() noexcept {
+      auto* Result = new (Data + ConstructedCount) PreparedReceiveMessage;
+      ++ConstructedCount;
+      return *Result;
+    }
+
+    PreparedReceiveMessage* Get() noexcept {
+      return Data;
+    }
+
+    ~PreparedMessagesBuffer() {
+      for (std::uint32_t Index = 0; Index < ConstructedCount; ++Index) {
+        Data[Index].~PreparedReceiveMessage();
+      }
+      std::free(Storage);
+    }
+
+    PreparedMessagesBuffer() = default;
+    PreparedMessagesBuffer(const PreparedMessagesBuffer&) = delete;
+    PreparedMessagesBuffer& operator=(const PreparedMessagesBuffer&) = delete;
+
+  private:
+    void* Storage {};
+    PreparedReceiveMessage* Data {};
+    std::uint32_t ConstructedCount {};
+  };
+
+  void SetReceiveErrorSentinel(GuestMMsgHdr64& Message, int Error) noexcept {
+    Message = {};
+    if (Error == EINVAL || Error == EMSGSIZE) {
+      // import_iovec rejects this count before reading the iovec pointer.
+      Message.Header.IOVLength = static_cast<std::uint64_t>(GuestIovMax) + 1;
+      return;
+    }
+
+    // A high, inaccessible host address makes the raw kernel recvmmsg entry
+    // fail with EFAULT when it reaches this message. This is only ever passed
+    // to SYS_recvmmsg; user-space code never dereferences the sentinel.
+    Message.Header.IOV = std::numeric_limits<std::uintptr_t>::max();
+    Message.Header.IOVLength = 1;
+  }
+} // namespace
+
+std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestMessages, std::uint32_t VLen,
+                              std::int32_t Flags, std::uint64_t GuestTimeout, GuestMessageABI ABI, bool TimeoutIs64) {
+
+  if (Frame == nullptr) {
+    return static_cast<std::uint64_t>(-EFAULT);
+  }
+  if (ABI == GuestMessageABI::X86_64 && (static_cast<std::uint32_t>(Flags) & 0x80000000U) != 0) {
+    // x86-64 recvmmsg rejects MSG_CMSG_COMPAT before copying timeout or looking
+    // up the descriptor.
+    return static_cast<std::uint64_t>(-EINVAL);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  X86KernelTimespec64 Timeout {};
+  const X86KernelTimespec64* HostTimeout = nullptr;
+  if (GuestTimeout != 0) {
+    if (ABI == GuestMessageABI::X86_32 && !TimeoutIs64) {
+      X86GuestTimespec32 GuestTimeout32 {};
+      if (!CopyFromGuest32(&GuestTimeout32, static_cast<std::uint32_t>(GuestTimeout), sizeof(GuestTimeout32))) {
+        return ErrorResult(EFAULT);
+      }
+      Timeout = {GuestTimeout32.Seconds, GuestTimeout32.Nanoseconds};
+    } else if (!CopyFromGuestABI(&Timeout, GuestTimeout, sizeof(Timeout), ABI)) {
+      return ErrorResult(EFAULT);
+    }
+    if (Timeout.Seconds < 0 || Timeout.Nanoseconds < 0 || Timeout.Nanoseconds >= 1'000'000'000) {
+      return static_cast<std::uint64_t>(-EINVAL);
+    }
+    HostTimeout = &Timeout;
+  }
+
+  // Match do_recvmmsg's descriptor lookup order, after timeout import and
+  // validation but before touching the message vector.
+  const int SocketError = ValidateSocketFD(FD);
+  if (SocketError != 0) {
+    return ErrorResult(SocketError);
+  }
+
+  const auto CopyTimeoutBack = [&]() noexcept {
+    if (GuestTimeout == 0) {
+      return true;
+    }
+    if (ABI == GuestMessageABI::X86_32 && !TimeoutIs64) {
+      const X86GuestTimespec32 GuestTimeout32 {static_cast<std::int32_t>(Timeout.Seconds), static_cast<std::int32_t>(Timeout.Nanoseconds)};
+      return CopyToGuest32(static_cast<std::uint32_t>(GuestTimeout), &GuestTimeout32, sizeof(GuestTimeout32));
+    }
+    return CopyToGuestABI(GuestTimeout, &Timeout, sizeof(Timeout), ABI);
+  };
+
+  using MessageAllocation = std::unique_ptr<GuestMMsgHdr64, FreeAllocation<GuestMMsgHdr64>>;
+  MessageAllocation HostMessages {nullptr};
+  PreparedMessagesBuffer PreparedMessages;
+  if (VLen != 0) {
+    if (static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(GuestMMsgHdr64) ||
+        static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(PreparedReceiveMessage)) {
+      return ErrorResult(ENOMEM);
+    }
+    const std::size_t HostMessageBytes = static_cast<std::size_t>(VLen) * sizeof(GuestMMsgHdr64);
+    HostMessages.reset(static_cast<GuestMMsgHdr64*>(std::malloc(HostMessageBytes)));
+    if (!HostMessages || !PreparedMessages.Allocate(VLen)) {
+      return ErrorResult(ENOMEM);
+    }
+  }
+
+  std::uint32_t PreparedCount = 0;
+  std::uint32_t HostVLen = VLen;
+  int PreparationError = 0;
+  std::uint32_t ErrorIndex = VLen;
+  const std::uint64_t GuestMessageStride = ABI == GuestMessageABI::X86_32 ? sizeof(GuestMMsgHdr32) : sizeof(GuestMMsgHdr64);
+  const std::uint64_t GuestMessageLengthOffset =
+    ABI == GuestMessageABI::X86_32 ? offsetof(GuestMMsgHdr32, MessageLength) : offsetof(GuestMMsgHdr64, MessageLength);
+  for (std::uint32_t Index = 0; Index < VLen; ++Index) {
+    const std::uint64_t Offset = static_cast<std::uint64_t>(Index) * GuestMessageStride;
+    if (!IsNumericallyValidGuestRange(GuestMessages, Offset + GuestMessageStride, ABI)) {
+      PreparationError = EFAULT;
+      ErrorIndex = Index;
+      break;
+    }
+    const std::uint64_t MessageAddress = GuestMessages + Offset;
+
+    auto& Prepared = PreparedMessages.ConstructNext();
+    PreparationError = PrepareReceiveMessage(Frame, MessageAddress, Prepared, ABI);
+    if (PreparationError != 0) {
+      ErrorIndex = Index;
+      break;
+    }
+
+    HostMessages.get()[Index] = {};
+    HostMessages.get()[Index].Header = Prepared.HostMessage;
+    HostMessages.get()[Index].MessageLength = 0;
+    Prepared.GuestMessageLengthAddress = MessageAddress + GuestMessageLengthOffset;
+    Prepared.GuestMessageLengthWritable = ValidateGuestWriteRangeABI(Frame, Prepared.GuestMessageLengthAddress, sizeof(std::uint32_t), ABI);
+    ++PreparedCount;
+
+    // Header fields and msg_len are written after the datagram is consumed.
+    // Stop at a known failing copyout, preserving later queued datagrams.
+    // A concurrent protection change can still invalidate a later copyout.
+    if (!Prepared.HeaderOutputWritable || !Prepared.GuestMessageLengthWritable) {
+      HostVLen = Index + 1;
+      break;
+    }
+  }
+
+  if (PreparationError == ENOMEM) {
+    // The adapter needs one stable host buffer set for the single raw syscall.
+    // Under allocation pressure it cannot safely fall back to per-message calls.
+    return ErrorResult(ENOMEM);
+  }
+  if (PreparationError != 0) {
+    if (ErrorIndex >= VLen) {
+      // The address calculation itself overflowed; append an EFAULT sentinel
+      // at the first representable slot if there is one.
+      if (PreparedCount >= VLen) {
+        return ErrorResult(EFAULT);
+      }
+      SetReceiveErrorSentinel(HostMessages.get()[PreparedCount], EFAULT);
+    } else {
+      SetReceiveErrorSentinel(HostMessages.get()[static_cast<std::size_t>(ErrorIndex)], PreparationError);
+    }
+  }
+
+  errno = 0;
+  const std::uint32_t HostFlags =
+    ABI == GuestMessageABI::X86_32 ? static_cast<std::uint32_t>(Flags) & ~0x80000000U : static_cast<std::uint32_t>(Flags);
+  const long RawResult =
+    ::syscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD), HostAddress(HostVLen == 0 ? nullptr : HostMessages.get()),
+              static_cast<unsigned long>(HostVLen), static_cast<unsigned long>(HostFlags), HostAddress(HostTimeout));
+  if (RawResult < 0) {
+    const int HostError = errno;
+    return ErrorResult(HostError == 0 ? EIO : HostError);
+  }
+  if (static_cast<std::uint64_t>(RawResult) > HostVLen || static_cast<std::uint64_t>(RawResult) > PreparedCount) {
+    return ErrorResult(EIO);
+  }
+
+  const std::uint32_t ReceivedCount = static_cast<std::uint32_t>(RawResult);
+  for (std::uint32_t Index = 0; Index < ReceivedCount; ++Index) {
+    PreparedReceiveMessage& Prepared = PreparedMessages.Get()[Index];
+    Prepared.HostMessage = HostMessages.get()[Index].Header;
+    Prepared.Received = true;
+  }
+
+  for (std::uint32_t Index = 0; Index < ReceivedCount; ++Index) {
+    auto& Prepared = PreparedMessages.Get()[Index];
+    int FinishError = 0;
+    if (!FinishReceiveMessage(Frame, Prepared, HostMessages.get()[Index].MessageLength, Flags, FinishError)) {
+      if (Index == 0) {
+        return ErrorResult(FinishError);
+      }
+      if (!CopyTimeoutBack()) {
+        return ErrorResult(EFAULT);
+      }
+      return Index;
+    }
+
+    if (!Prepared.GuestMessageLengthWritable ||
+        !CopyToGuestABI(Prepared.GuestMessageLengthAddress, &HostMessages.get()[Index].MessageLength, sizeof(std::uint32_t), ABI)) {
+      if (Index == 0) {
+        return ErrorResult(EFAULT);
+      }
+      if (!CopyTimeoutBack()) {
+        return ErrorResult(EFAULT);
+      }
+      return Index;
+    }
+  }
+
+  // Linux __sys_recvmmsg copies timeout back only when at least one datagram
+  // was delivered; unlike ppoll, a timeout copyout failure changes the return
+  // to EFAULT after the completed message prefix has already been published.
+  if (ReceivedCount != 0 && !CopyTimeoutBack()) {
+    return ErrorResult(EFAULT);
+  }
+  return ReceivedCount;
+}
+} // namespace FEXWasm::GuestMessageInternal
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+                                                                       std::uint64_t GuestMessages, std::uint32_t VLen, std::int32_t Flags,
+                                                                       std::uint64_t GuestTimeout) {
+  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_64, true);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+                                                                             std::uint32_t GuestMessages, std::uint32_t VLen,
+                                                                             std::int32_t Flags, std::uint32_t GuestTimeout) {
+  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32, false);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestRecvMMsg32Time64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+                                                                             std::uint32_t GuestMessages, std::uint32_t VLen,
+                                                                             std::int32_t Flags, std::uint32_t GuestTimeout) {
+  return FEXWasm::GuestMessageInternal::ReceiveMessages(Frame, FD, GuestMessages, VLen, Flags, GuestTimeout,
+                                                        FEXWasm::GuestMessageInternal::GuestMessageABI::X86_32, true);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestSocketCallRecvMMsg32Time32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestArguments) {
+  using namespace FEXWasm::GuestMessageInternal;
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  std::array<std::uint32_t, 5> Arguments {};
+  if (!CopyFromGuest32(Arguments.data(), GuestArguments, sizeof(Arguments))) {
+    return ErrorResult(EFAULT);
+  }
+  return ReceiveMessages(Frame, std::bit_cast<std::int32_t>(Arguments[0]), Arguments[1], Arguments[2],
+                         std::bit_cast<std::int32_t>(Arguments[3]), Arguments[4], GuestMessageABI::X86_32, false);
+}

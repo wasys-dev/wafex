@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/CodeInvalidation.h"
+
+#include "Interface/Context/Context.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/LogManager.h>
+
+static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm code invalidation ABI requires 64-bit pointers");
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Entry) {
+  if (Frame == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm code-invalidation bridge called without a CPU state frame");
+  }
+
+  FEXCore::Core::InternalThreadState* Thread = Frame->Thread;
+  if (Thread == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm code-invalidation bridge called without an internal thread state");
+  }
+  if (Thread->CTX == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm code-invalidation bridge called without a context");
+  }
+
+  // Reuse the standard HLE invalidation path so lookup-cache entries and JIT
+  // code generations are retired with the same lifetime rules as native FEX.
+  FEXCore::Context::ContextImpl::ThreadRemoveCodeEntryFromJit(Frame, Entry);
+}

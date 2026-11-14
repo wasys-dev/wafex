@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestFileMappings.h"
+#include "FEXWasm/PrivateFileMapping.h"
+#include "FEXWasm/SoftwareMappings.h"
+
+#include "Interface/Context/Context.h"
+#include "LinuxSyscalls/Syscalls.h"
+
+#include <FEXCore/Utils/SignalScopeGuards.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <cerrno>
+#include <cstdint>
+#include <fcntl.h>
+#include <limits>
+#include <new>
+#include <optional>
+#include <stdexcept>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace FEX::HLE {
+namespace {
+  constexpr std::uint32_t LinuxMapTypeMask = 0x0f;
+  constexpr std::uint32_t LinuxMapSharedValidate = 0x03;
+  constexpr std::uint32_t LinuxMapFixedNoReplace = 0x100000;
+  constexpr std::uint32_t LinuxMapNoReserve = 0x4000;
+  constexpr std::uint32_t LinuxMapPopulate = 0x8000;
+  constexpr std::uint32_t LinuxMapNonBlock = 0x10000;
+  constexpr std::uint32_t LinuxMapStack = 0x20000;
+  constexpr std::uint32_t LinuxMapDenyWrite = 0x800;
+  constexpr std::uint32_t LinuxMapExecutable = 0x1000;
+  constexpr std::uint32_t LinuxMapLocked = 0x2000;
+  constexpr std::uint32_t LinuxMapGrowDown = 0x100;
+  constexpr std::uint32_t LinuxMapHugeTLB = 0x40000;
+  constexpr std::uint32_t LinuxMapSync = 0x80000;
+  constexpr std::uint64_t GuestPageSize = 4096;
+
+  static_assert(sizeof(off_t) == sizeof(std::int64_t));
+
+  std::uint64_t ErrorResult(int Error) noexcept {
+    return static_cast<std::uint64_t>(-Error);
+  }
+
+  class ScopedFileDescriptor final {
+  public:
+    explicit ScopedFileDescriptor(int FD) noexcept
+      : FD {FD} {}
+
+    ~ScopedFileDescriptor() noexcept {
+      const int SavedErrno = errno;
+      if (FD >= 0) {
+        (void)::close(FD);
+      }
+      errno = SavedErrno;
+    }
+
+    ScopedFileDescriptor(const ScopedFileDescriptor&) = delete;
+    ScopedFileDescriptor& operator=(const ScopedFileDescriptor&) = delete;
+
+    [[nodiscard]] int Get() const noexcept {
+      return FD;
+    }
+
+  private:
+    int FD;
+  };
+} // namespace
+
+std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, SyscallHandler* Handler,
+                                      FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address, std::uint64_t Length,
+                                      int Protection, int Flags, std::int32_t FD, std::int64_t Offset, std::uint64_t GuestAddressLimit) {
+  if (Context == nullptr || Handler == nullptr) {
+    return ErrorResult(EINVAL);
+  }
+  if (Length == 0) {
+    return ErrorResult(EINVAL);
+  }
+
+  const std::uint32_t MapFlags = static_cast<std::uint32_t>(Flags);
+  const std::uint32_t MapType = MapFlags & LinuxMapTypeMask;
+  const bool Shared = MapType == static_cast<std::uint32_t>(MAP_SHARED) || MapType == LinuxMapSharedValidate;
+  if ((MapType != static_cast<std::uint32_t>(MAP_PRIVATE) && !Shared) || (MapFlags & MAP_ANONYMOUS) != 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+
+  if ((MapFlags & LinuxMapLocked) != 0 || (MapFlags & LinuxMapHugeTLB) != 0 || (MapFlags & LinuxMapGrowDown) != 0 ||
+      (MapFlags & LinuxMapSync) != 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+
+  constexpr std::uint32_t IgnoredHintFlags =
+    LinuxMapNoReserve | LinuxMapPopulate | LinuxMapNonBlock | LinuxMapStack | LinuxMapDenyWrite | LinuxMapExecutable;
+  constexpr std::uint32_t SupportedFlags = LinuxMapTypeMask | MAP_FIXED | LinuxMapFixedNoReplace | X86_64_MAP_32BIT | IgnoredHintFlags;
+  const std::uint32_t UnknownFlags = MapFlags & ~SupportedFlags;
+  // Preserve Linux's legacy MAP_SHARED treatment of unknown flag bits;
+  // MAP_SHARED_VALIDATE rejects them with EOPNOTSUPP.
+  if (UnknownFlags != 0 && MapType != static_cast<std::uint32_t>(MAP_SHARED)) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+
+  const bool Fixed = (MapFlags & MAP_FIXED) != 0;
+  const bool NoReplace = (MapFlags & LinuxMapFixedNoReplace) != 0;
+  const bool NeedsGuestPlacement = !Fixed && !NoReplace;
+  const std::uint64_t PlacementAddressLimit =
+    NeedsGuestPlacement && GuestAddressLimit == 0 ? SyscallHandler::TASK_MAX_64BIT : GuestAddressLimit;
+
+  if (Length > std::numeric_limits<std::uint64_t>::max() - (GuestPageSize - 1)) {
+    return ErrorResult(ENOMEM);
+  }
+  const std::uint64_t RoundedLength = (Length + GuestPageSize - 1) & ~(GuestPageSize - 1);
+  if (Fixed || NoReplace) {
+    if (Address >= SyscallHandler::TASK_MAX_64BIT || RoundedLength > SyscallHandler::TASK_MAX_64BIT - Address) {
+      return ErrorResult(ENOMEM);
+    }
+    if (GuestAddressLimit != 0 && (Address >= GuestAddressLimit || RoundedLength > GuestAddressLimit - Address)) {
+      return ErrorResult(ENOMEM);
+    }
+  }
+
+  if ((Protection & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0) {
+    return ErrorResult(EINVAL);
+  }
+  std::uint32_t AddressSpaceProtection {};
+  if ((Protection & PROT_READ) != 0) {
+    AddressSpaceProtection |= FEXCore::CPU::WasmGuestAddressSpace::Read;
+  }
+  if ((Protection & PROT_WRITE) != 0) {
+    AddressSpaceProtection |= FEXCore::CPU::WasmGuestAddressSpace::Write;
+  }
+  if ((Protection & PROT_EXEC) != 0) {
+    AddressSpaceProtection |= FEXCore::CPU::WasmGuestAddressSpace::Execute;
+  }
+
+  auto* ContextImpl = static_cast<FEXCore::Context::ContextImpl*>(Context);
+  FEXCore::CPU::WasmGuestAddressSpace* AddressSpace {};
+  try {
+    AddressSpace = &ContextImpl->GetWasmAddressSpace();
+  } catch (const std::bad_alloc&) {
+    return ErrorResult(ENOMEM);
+  }
+
+  errno = 0;
+  const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+  if (DuplicatedFD < 0) {
+    return ErrorResult(errno != 0 ? errno : EBADF);
+  }
+  ScopedFileDescriptor StableFD {DuplicatedFD};
+
+  std::optional<WasmAnonymousMapping> Mapping;
+  std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> LateMetadata;
+  std::optional<FEXCore::ExecutableFileSectionInfo> CachedSection;
+  bool PendingResourceDeletion {};
+  {
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
+
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ExistingVMARanges;
+    if (NeedsGuestPlacement) {
+      try {
+        ExistingVMARanges.reserve(Handler->VMATracking.VMAs.size());
+        for (const auto& [Base, VMA] : Handler->VMATracking.VMAs) {
+          ExistingVMARanges.emplace_back(Base, VMA.Length);
+        }
+      } catch (const std::bad_alloc&) {
+        return ErrorResult(ENOMEM);
+      } catch (const std::length_error&) {
+        return ErrorResult(ENOMEM);
+      }
+    }
+
+    errno = 0;
+    Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace, StableFD.Get(),
+                                            Offset, Shared, PlacementAddressLimit, ExistingVMARanges);
+    if (!Mapping) {
+      return ErrorResult(errno != 0 ? errno : ENOMEM);
+    }
+
+    if (Mapping->GuestBase >= SyscallHandler::TASK_MAX_64BIT || Mapping->Length > SyscallHandler::TASK_MAX_64BIT - Mapping->GuestBase) {
+      return ErrorResult(ENOMEM);
+    }
+    if (GuestAddressLimit != 0 && (Mapping->GuestBase >= GuestAddressLimit || Mapping->Length > GuestAddressLimit - Mapping->GuestBase)) {
+      return ErrorResult(ENOMEM);
+    }
+
+    LateMetadata =
+      Handler->TrackMmap(Thread, Mapping->GuestBase, Length, Protection, Flags, StableFD.Get(), static_cast<off_t>(Offset), CachedSection);
+    PendingResourceDeletion = Handler->VMATracking.HasPendingResourceDeletions();
+    const int PublishResult = AddressSpace->PublishMappings(std::move(Mapping->Prepared));
+    if (PublishResult != 0) {
+      ERROR_AND_DIE_FMT("Wasm file mapping lost its prepared address-space owner");
+    }
+  }
+
+  Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
+  if (LateMetadata) {
+    auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);
+    ContextImpl->AddForceTSOInformation(LateMetadata->VolatileValidRanges, std::move(LateMetadata->VolatileInstructions));
+  }
+  return Mapping->GuestBase;
+}
+} // namespace FEX::HLE

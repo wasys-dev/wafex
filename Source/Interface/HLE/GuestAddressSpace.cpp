@@ -1,0 +1,1260 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestBacking.h"
+#include "FEXWasm/SharedAnonymousBacking.h"
+#include "FEXWasm/SharedFileBacking.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+
+namespace FEXCore::CPU {
+namespace {
+  constexpr uint64_t GuestPageSize = 4096;
+  constexpr uint32_t ValidProtectionMask = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute;
+  std::atomic<uint64_t> NextAddressSpaceIdentity {1};
+
+  bool IsValidProtection(uint32_t Protection) noexcept {
+    return (Protection & ~ValidProtectionMask) == 0;
+  }
+
+  bool IsWithinMaximumProtection(uint32_t Protection, uint32_t MaximumProtection) noexcept {
+    return (Protection & ~MaximumProtection) == 0;
+  }
+
+  bool IsValidPageRange(uint64_t Base, uint64_t Length, uint64_t& End) noexcept {
+    if (Length == 0 || (Base & (GuestPageSize - 1)) != 0 || (Length & (GuestPageSize - 1)) != 0 ||
+        Length > std::numeric_limits<uint64_t>::max() - Base) {
+      return false;
+    }
+
+    End = Base + Length;
+    return true;
+  }
+
+  bool IsValidBackingRange(uint64_t Base, uint64_t Length) noexcept {
+    return Length <= std::numeric_limits<uint64_t>::max() - Base;
+  }
+
+  bool SameOwner(const std::shared_ptr<void>& Left, const std::shared_ptr<void>& Right) noexcept {
+    return !Left.owner_before(Right) && !Right.owner_before(Left);
+  }
+
+  bool SameSharedFileChunk(const std::shared_ptr<WasmGuestSharedFileChunk>& Left, const std::shared_ptr<WasmGuestSharedFileChunk>& Right) noexcept {
+    return !Left.owner_before(Right) && !Right.owner_before(Left);
+  }
+
+  bool SameSharedAnonymousSource(const std::shared_ptr<const WasmGuestSharedAnonymousSource>& Left,
+                                 const std::shared_ptr<const WasmGuestSharedAnonymousSource>& Right) noexcept {
+    return !Left.owner_before(Right) && !Right.owner_before(Left);
+  }
+
+  bool IsValidSharedAnonymousRange(const std::shared_ptr<const WasmGuestSharedAnonymousSource>& Source,
+                                  const std::shared_ptr<void>& BackingOwner, uint64_t HostBase, uint64_t Length, bool Shared,
+                                  bool BusError, bool GrowDown, const std::shared_ptr<const WasmGuestFileSource>& FileSource,
+                                  const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState,
+                                  const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk, uint64_t SharedAnonymousOffset) noexcept {
+    if (!Source) {
+      return SharedAnonymousOffset == 0;
+    }
+    if (!Shared || (BusError ? HostBase != 0 : HostBase == 0) || (SharedAnonymousOffset & (GuestPageSize - 1)) != 0 || GrowDown ||
+        FileSource || PrivateFileState || SharedFileChunk ||
+        !Source->OwnsBackingOwner(BackingOwner) || Length > std::numeric_limits<uint64_t>::max() - SharedAnonymousOffset) {
+      return false;
+    }
+    if (BusError) {
+      return SharedAnonymousOffset >= Source->Size();
+    }
+    if (SharedAnonymousOffset > Source->Size() || Length > Source->Size() - SharedAnonymousOffset ||
+        SharedAnonymousOffset > std::numeric_limits<uint64_t>::max() - Source->HostBase()) {
+      return false;
+    }
+    return HostBase == Source->HostBase() + SharedAnonymousOffset;
+  }
+
+  template<typename LeftType, typename RightType>
+  bool CanMergeSharedAnonymousRanges(const LeftType& Left, uint64_t LeftBase, const RightType& Right) noexcept {
+    if (!SameSharedAnonymousSource(Left.SharedAnonymousSource, Right.SharedAnonymousSource)) {
+      return false;
+    }
+    if (!Left.SharedAnonymousSource) {
+      return Left.SharedAnonymousOffset == 0 && Right.SharedAnonymousOffset == 0;
+    }
+    const uint64_t LeftLength = Left.End - LeftBase;
+    return Left.SharedAnonymousOffset <= std::numeric_limits<uint64_t>::max() - LeftLength &&
+           Left.SharedAnonymousOffset + LeftLength == Right.SharedAnonymousOffset;
+  }
+
+  bool IsValidSharedFileChunk(const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk, const std::shared_ptr<void>& BackingOwner,
+                              bool Shared, bool BusError, const std::shared_ptr<const WasmGuestFileSource>& FileSource) noexcept {
+    if (!SharedFileChunk) {
+      return true;
+    }
+    const std::shared_ptr<void> TypedOwner {SharedFileChunk};
+    return Shared && !BusError && FileSource && BackingOwner && SameOwner(TypedOwner, BackingOwner);
+  }
+
+  bool SameFileSource(const std::shared_ptr<const WasmGuestFileSource>& Left, const std::shared_ptr<const WasmGuestFileSource>& Right) noexcept {
+    return !Left.owner_before(Right) && !Right.owner_before(Left);
+  }
+
+  bool SamePrivateFileState(const std::shared_ptr<WasmGuestPrivateFileState>& Left, const std::shared_ptr<WasmGuestPrivateFileState>& Right) noexcept {
+    return !Left.owner_before(Right) && !Right.owner_before(Left);
+  }
+
+  bool IsValidPrivateFileImage(const std::shared_ptr<const WasmGuestFileSource>& FileSource, bool Shared,
+                               const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState, uint64_t ImageOffset, uint64_t Length) noexcept {
+    if (!PrivateFileState) {
+      return ImageOffset == 0 && !(FileSource && FileSource->IsRegularFile() && !Shared);
+    }
+    return !Shared && FileSource && FileSource->IsRegularFile() && (ImageOffset & (GuestPageSize - 1)) == 0 &&
+           ImageOffset <= PrivateFileState->Length() && Length <= PrivateFileState->Length() - ImageOffset;
+  }
+
+  template<typename LeftType, typename RightType>
+  bool CanMergeFileRanges(const LeftType& Left, uint64_t LeftBase, const RightType& Right) noexcept {
+    if (!SameFileSource(Left.FileSource, Right.FileSource)) {
+      return false;
+    }
+    if (!Left.FileSource) {
+      return true;
+    }
+    const uint64_t LeftLength = Left.End - LeftBase;
+    return Left.FileOffset <= std::numeric_limits<uint64_t>::max() - LeftLength && Left.FileOffset + LeftLength == Right.FileOffset;
+  }
+
+  bool IsValidFileRange(const std::shared_ptr<const WasmGuestFileSource>& FileSource, uint64_t FileOffset, uint64_t Length) noexcept {
+    if (!FileSource) {
+      return FileOffset == 0;
+    }
+    return (FileOffset & (GuestPageSize - 1)) == 0 && Length <= std::numeric_limits<uint64_t>::max() - FileOffset;
+  }
+
+  template<typename LeftType, typename RightType>
+  bool CanMergePrivateFileState(const LeftType& Left, uint64_t LeftLength, const RightType& Right) noexcept {
+    if (!SamePrivateFileState(Left.PrivateFileState, Right.PrivateFileState)) {
+      return false;
+    }
+    if (!Left.PrivateFileState) {
+      return Left.PrivateFileImageOffset == 0 && Right.PrivateFileImageOffset == 0;
+    }
+    return Left.PrivateFileImageOffset <= std::numeric_limits<uint64_t>::max() - LeftLength &&
+           Left.PrivateFileImageOffset + LeftLength == Right.PrivateFileImageOffset;
+  }
+
+  template<typename RegionType>
+  bool Overlaps(uint64_t RegionStart, const RegionType& Region, uint64_t Base, uint64_t End) noexcept {
+    return RegionStart < End && Region.End > Base;
+  }
+} // namespace
+
+struct WasmGuestAddressSpace::PreparedGrowthStorage final {
+  using RegionMap = std::map<uint64_t, Region>;
+
+  std::shared_ptr<const Snapshot> OriginalState;
+  std::vector<RegionMap::node_type> SpareNodes;
+  std::vector<std::shared_ptr<void>> RetiredOwners;
+  uint64_t Device {};
+  uint64_t Inode {};
+  uint64_t OldRoundedEOF {};
+  uint64_t MaximumRoundedEOF {};
+};
+
+WasmGuestAddressSpace::WasmGuestAddressSpace()
+  : Identity {NextAddressSpaceIdentity.fetch_add(1, std::memory_order_relaxed)}
+  , SharedFileBacking {std::make_shared<WasmGuestSharedFileBacking>()}
+  , State {std::make_shared<Snapshot>()} {}
+
+WasmGuestSharedFileBacking& WasmGuestAddressSpace::GetSharedFileBacking() noexcept {
+  return *SharedFileBacking;
+}
+
+void WasmGuestAddressSpace::MergeAdjacent(Snapshot& State) noexcept {
+  auto Previous = State.Regions.begin();
+  if (Previous == State.Regions.end()) {
+    return;
+  }
+
+  auto Current = std::next(Previous);
+  while (Current != State.Regions.end()) {
+    const uint64_t PreviousHostEnd = Previous->second.HostBase + (Previous->second.End - Previous->first);
+    if (Previous->second.End == Current->first && Previous->second.Protection == Current->second.Protection &&
+        Previous->second.MaximumProtection == Current->second.MaximumProtection && Previous->second.BusError == Current->second.BusError &&
+        Previous->second.Shared == Current->second.Shared && Previous->second.GrowDown == Current->second.GrowDown &&
+        CanMergeSharedAnonymousRanges(Previous->second, Previous->first, Current->second) &&
+        CanMergeFileRanges(Previous->second, Previous->first, Current->second) &&
+        CanMergePrivateFileState(Previous->second, Previous->second.End - Previous->first, Current->second) &&
+        SameSharedFileChunk(Previous->second.SharedFileChunk, Current->second.SharedFileChunk) &&
+        PreviousHostEnd == Current->second.HostBase && SameOwner(Previous->second.BackingOwner, Current->second.BackingOwner)) {
+      Previous->second.End = Current->second.End;
+      Current = State.Regions.erase(Current);
+    } else {
+      Previous = Current;
+      ++Current;
+    }
+  }
+}
+
+int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint64_t HostBase, uint32_t Protection,
+                                       uint32_t MaximumProtection, bool Replace, const std::shared_ptr<void>& BackingOwner, bool BusError,
+                                       bool Shared, const std::shared_ptr<const WasmGuestFileSource>& FileSource, uint64_t FileOffset,
+                                       const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState, uint64_t PrivateFileImageOffset,
+                                       const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk, bool GrowDown,
+                                       const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource,
+                                       uint64_t SharedAnonymousOffset) {
+  if (!IsValidProtection(Protection) || !IsValidProtection(MaximumProtection)) {
+    return -EINVAL;
+  }
+  if (!IsValidFileRange(FileSource, FileOffset, End - Base)) {
+    return -EINVAL;
+  }
+  if (!IsValidPrivateFileImage(FileSource, Shared, PrivateFileState, PrivateFileImageOffset, End - Base)) {
+    return -EINVAL;
+  }
+  if (!IsValidSharedFileChunk(SharedFileChunk, BackingOwner, Shared, BusError, FileSource)) {
+    return -EINVAL;
+  }
+  if (!IsValidSharedAnonymousRange(SharedAnonymousSource, BackingOwner, HostBase, End - Base, Shared, BusError, GrowDown, FileSource,
+                                   PrivateFileState, SharedFileChunk, SharedAnonymousOffset)) {
+    return -EINVAL;
+  }
+  if (GrowDown && (Shared || BusError || FileSource || !BackingOwner)) {
+    return -EINVAL;
+  }
+  if (!IsWithinMaximumProtection(Protection, MaximumProtection)) {
+    return -EACCES;
+  }
+
+  if (!Replace) {
+    for (const auto& [RegionStart, Region] : State.Regions) {
+      if (Overlaps(RegionStart, Region, Base, End)) {
+        return -EEXIST;
+      }
+    }
+  }
+
+  std::map<uint64_t, Region> Updated;
+  for (const auto& [RegionStart, Existing] : State.Regions) {
+    if (!Overlaps(RegionStart, Existing, Base, End)) {
+      Updated.emplace(RegionStart, Existing);
+      continue;
+    }
+
+    if (RegionStart < Base) {
+      Region Left = Existing;
+      Left.End = Base;
+      Updated.emplace(RegionStart, Left);
+    }
+    if (Existing.End > End) {
+      Region Right = Existing;
+      if (!Right.BusError) {
+        Right.HostBase += End - RegionStart;
+      }
+      if (Right.FileSource) {
+        Right.FileOffset += End - RegionStart;
+      }
+      if (Right.PrivateFileState) {
+        Right.PrivateFileImageOffset += End - RegionStart;
+      }
+      if (Right.SharedAnonymousSource) {
+        Right.SharedAnonymousOffset += End - RegionStart;
+      }
+      Updated.emplace(End, Right);
+    }
+  }
+
+  Updated.emplace(Base, Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
+                                FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
+                                SharedAnonymousSource, SharedAnonymousOffset});
+  State.Regions.swap(Updated);
+  MergeAdjacent(State);
+  return 0;
+}
+
+int WasmGuestAddressSpace::UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_t End) {
+  std::map<uint64_t, Region> Updated;
+  for (const auto& [RegionStart, Existing] : State.Regions) {
+    if (!Overlaps(RegionStart, Existing, Base, End)) {
+      Updated.emplace(RegionStart, Existing);
+      continue;
+    }
+
+    if (RegionStart < Base) {
+      Region Left = Existing;
+      Left.End = Base;
+      Updated.emplace(RegionStart, Left);
+    }
+    if (Existing.End > End) {
+      Region Right = Existing;
+      if (!Right.BusError) {
+        Right.HostBase += End - RegionStart;
+      }
+      if (Right.FileSource) {
+        Right.FileOffset += End - RegionStart;
+      }
+      if (Right.PrivateFileState) {
+        Right.PrivateFileImageOffset += End - RegionStart;
+      }
+      if (Right.SharedAnonymousSource) {
+        Right.SharedAnonymousOffset += End - RegionStart;
+      }
+      Updated.emplace(End, Right);
+    }
+  }
+
+  State.Regions.swap(Updated);
+  MergeAdjacent(State);
+  return 0;
+}
+
+bool WasmGuestAddressSpace::IsFullyMapped(const Snapshot& State, uint64_t Base, uint64_t End) noexcept {
+  auto RegionIt = State.Regions.upper_bound(Base);
+  if (RegionIt != State.Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > Base) {
+      RegionIt = Previous;
+    }
+  }
+
+  uint64_t Cursor = Base;
+  while (Cursor < End) {
+    if (RegionIt == State.Regions.end() || RegionIt->first > Cursor || RegionIt->second.End <= Cursor) {
+      return false;
+    }
+
+    Cursor = std::min(End, RegionIt->second.End);
+    ++RegionIt;
+  }
+  return true;
+}
+
+int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection) {
+  if (!IsFullyMapped(State, Base, End)) {
+    return -ENOMEM;
+  }
+
+  for (const auto& [RegionStart, Existing] : State.Regions) {
+    if (Overlaps(RegionStart, Existing, Base, End) && !IsWithinMaximumProtection(Protection, Existing.MaximumProtection)) {
+      return -EACCES;
+    }
+  }
+
+  std::map<uint64_t, Region> Updated;
+  for (const auto& [RegionStart, Existing] : State.Regions) {
+    if (!Overlaps(RegionStart, Existing, Base, End)) {
+      Updated.emplace(RegionStart, Existing);
+      continue;
+    }
+
+    if (RegionStart < Base) {
+      Region Left = Existing;
+      Left.End = Base;
+      Updated.emplace(RegionStart, Left);
+    }
+
+    const uint64_t ProtectedStart = std::max(RegionStart, Base);
+    const uint64_t ProtectedEnd = std::min(Existing.End, End);
+    const uint64_t ProtectedHostBase = Existing.BusError ? 0 : Existing.HostBase + (ProtectedStart - RegionStart);
+    const uint64_t ProtectedFileOffset = Existing.FileSource ? Existing.FileOffset + (ProtectedStart - RegionStart) : 0;
+    const uint64_t ProtectedImageOffset = Existing.PrivateFileState ? Existing.PrivateFileImageOffset + (ProtectedStart - RegionStart) : 0;
+    const uint64_t ProtectedSharedAnonymousOffset =
+      Existing.SharedAnonymousSource ? Existing.SharedAnonymousOffset + (ProtectedStart - RegionStart) : 0;
+    Updated.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), Existing.BackingOwner,
+                                            Existing.BusError, Existing.MaximumProtection, Existing.Shared, Existing.FileSource,
+                                            ProtectedFileOffset, Existing.PrivateFileState, ProtectedImageOffset, Existing.SharedFileChunk,
+                                            Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset});
+
+    if (Existing.End > End) {
+      Region Right = Existing;
+      if (!Right.BusError) {
+        Right.HostBase += End - RegionStart;
+      }
+      if (Right.FileSource) {
+        Right.FileOffset += End - RegionStart;
+      }
+      if (Right.PrivateFileState) {
+        Right.PrivateFileImageOffset += End - RegionStart;
+      }
+      if (Right.SharedAnonymousSource) {
+        Right.SharedAnonymousOffset += End - RegionStart;
+      }
+      Updated.emplace(End, Right);
+    }
+  }
+
+  State.Regions.swap(Updated);
+  MergeAdjacent(State);
+  return 0;
+}
+
+template<typename Mutator>
+int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
+  try {
+    for (;;) {
+      std::shared_ptr<const Snapshot> Previous;
+      {
+        WasmGuestMemoryGuard Guard;
+        Previous = State;
+      }
+
+      auto Updated = std::make_shared<Snapshot>(*Previous);
+      const int Result = Mutation(*Updated);
+      if (Result != 0) {
+        return Result;
+      }
+
+      std::shared_ptr<const Snapshot> Published = std::move(Updated);
+      std::shared_ptr<const Snapshot> Retired;
+      {
+        WasmGuestMemoryGuard Guard;
+        if (State != Previous) {
+          continue;
+        }
+        Retired = std::move(State);
+        State = std::move(Published);
+      }
+      // Retired and Previous release their map snapshots only after the guard
+      // has left scope. No allocator or map destructor runs under the guard.
+      return 0;
+    }
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::Map(uint64_t Base, uint64_t Length, uint32_t Protection, bool Replace) noexcept {
+  return MapBacking(Base, Base, Length, Protection, Replace);
+}
+
+int WasmGuestAddressSpace::MapBacking(uint64_t GuestBase, uint64_t HostBase, uint64_t Length, uint32_t Protection, bool Replace,
+                                      std::shared_ptr<void> BackingOwner, uint32_t MaximumProtection, bool Shared,
+                                      std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource,
+                                      uint64_t SharedAnonymousOffset) noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(GuestBase, Length, End) || !IsValidBackingRange(HostBase, Length) || !IsValidProtection(Protection) ||
+      !IsValidProtection(MaximumProtection)) {
+    return -EINVAL;
+  }
+  if (!IsWithinMaximumProtection(Protection, MaximumProtection)) {
+    return -EACCES;
+  }
+
+  return Mutate([=](Snapshot& Updated) {
+    return MapSnapshot(Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0,
+                       {}, false, SharedAnonymousSource, SharedAnonymousOffset);
+  });
+}
+
+int WasmGuestAddressSpace::Unmap(uint64_t Base, uint64_t Length) noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End)) {
+    return -EINVAL;
+  }
+
+  return Mutate([=](Snapshot& Updated) { return UnmapSnapshot(Updated, Base, End); });
+}
+
+int WasmGuestAddressSpace::Protect(uint64_t Base, uint64_t Length, uint32_t Protection) noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End) || !IsValidProtection(Protection)) {
+    return -EINVAL;
+  }
+
+  return Mutate([=](Snapshot& Updated) { return ProtectSnapshot(Updated, Base, End, Protection); });
+}
+
+int WasmGuestAddressSpace::PrepareMappings(std::span<const Mapping> Mappings, PreparedMappings& Prepared) const noexcept {
+  return PrepareOverlayMappings(Mappings, std::span<const Mapping> {}, Prepared);
+}
+
+int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseMappings, std::span<const Mapping> Overlays,
+                                                  PreparedMappings& Prepared) const noexcept {
+  try {
+    uint64_t PreviousEnd {};
+    bool HasPrevious = false;
+
+    for (const Mapping& Mapping : BaseMappings) {
+      uint64_t End {};
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
+          !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
+          !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
+          !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||
+          !IsValidSharedFileChunk(Mapping.SharedFileChunk, Mapping.BackingOwner, Mapping.Shared, Mapping.BusError, Mapping.FileSource) ||
+          !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
+                                       Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
+                                       Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset)) {
+        return -EINVAL;
+      }
+      if (!IsWithinMaximumProtection(Mapping.Protection, Mapping.MaximumProtection)) {
+        return -EACCES;
+      }
+      if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || !Mapping.BackingOwner)) {
+        return -EINVAL;
+      }
+      if (HasPrevious && Mapping.Base < PreviousEnd) {
+        return -EINVAL;
+      }
+      PreviousEnd = End;
+      HasPrevious = true;
+    }
+
+    // Overlays may replace one another, but every range is validated before
+    // constructing the candidate snapshot or touching the caller's Prepared.
+    for (const Mapping& Mapping : Overlays) {
+      uint64_t End {};
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
+          !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
+          !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
+          !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||
+          !IsValidSharedFileChunk(Mapping.SharedFileChunk, Mapping.BackingOwner, Mapping.Shared, Mapping.BusError, Mapping.FileSource) ||
+          !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
+                                       Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
+                                       Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset)) {
+        return -EINVAL;
+      }
+      if (!IsWithinMaximumProtection(Mapping.Protection, Mapping.MaximumProtection)) {
+        return -EACCES;
+      }
+      if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || !Mapping.BackingOwner)) {
+        return -EINVAL;
+      }
+    }
+
+    auto Updated = std::make_shared<Snapshot>();
+    Updated->PermissionsEnabled = true;
+    for (const Mapping& Mapping : BaseMappings) {
+      const uint64_t End = Mapping.Base + Mapping.Length;
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const auto Previous = Updated->Regions.rbegin();
+      const uint64_t PreviousHostEnd =
+        Previous == Updated->Regions.rend() ? 0 : Previous->second.HostBase + (Previous->second.End - Previous->first);
+      if (Previous != Updated->Regions.rend() && Previous->second.End == Mapping.Base && Previous->second.Protection == Mapping.Protection &&
+          Previous->second.MaximumProtection == Mapping.MaximumProtection && Previous->second.BusError == Mapping.BusError &&
+          Previous->second.Shared == Mapping.Shared && Previous->second.GrowDown == Mapping.GrowDown &&
+          CanMergeSharedAnonymousRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
+          CanMergeFileRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
+          CanMergePrivateFileState(Previous->second, Previous->second.End - Updated->Regions.rbegin()->first, Mapping) &&
+          SameSharedFileChunk(Previous->second.SharedFileChunk, Mapping.SharedFileChunk) && PreviousHostEnd == HostBase &&
+          SameOwner(Previous->second.BackingOwner, Mapping.BackingOwner)) {
+        Updated->Regions.rbegin()->second.End = End;
+      } else {
+        Updated->Regions.emplace(Mapping.Base,
+                                 Region {End, HostBase, static_cast<uint8_t>(Mapping.Protection), Mapping.BackingOwner, Mapping.BusError,
+                                         Mapping.MaximumProtection, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
+                                         Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
+                                         Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset});
+      }
+    }
+
+    for (const Mapping& Mapping : Overlays) {
+      const uint64_t End = Mapping.Base + Mapping.Length;
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
+                                            Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
+                                            Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
+                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset);
+      if (OverlayResult != 0) {
+        return OverlayResult;
+      }
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PrepareCurrentOverlays(std::span<const Mapping> Overlays, bool EnablePermissions,
+                                                 PreparedMappings& Prepared) const noexcept {
+  return PrepareCurrentOverlaysInternal(Overlays, EnablePermissions, Prepared, false, 0, 0, 0, 0);
+}
+
+int WasmGuestAddressSpace::PrepareCurrentFileGrowthOverlays(std::span<const Mapping> Overlays, uint64_t Device, uint64_t Inode,
+                                                            uint64_t OldRoundedEOF, uint64_t MaximumRoundedEOF,
+                                                            PreparedMappings& Prepared) const noexcept {
+  if (OldRoundedEOF > MaximumRoundedEOF || (OldRoundedEOF & (GuestPageSize - 1)) != 0 ||
+      (MaximumRoundedEOF & (GuestPageSize - 1)) != 0) {
+    return -EINVAL;
+  }
+  return PrepareCurrentOverlaysInternal(Overlays, false, Prepared, true, Device, Inode, OldRoundedEOF, MaximumRoundedEOF);
+}
+
+int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mapping> Overlays, bool EnablePermissions,
+                                                          PreparedMappings& Prepared, bool FileGrowth, uint64_t Device,
+                                                          uint64_t Inode, uint64_t OldRoundedEOF,
+                                                          uint64_t MaximumRoundedEOF) const noexcept {
+  std::shared_ptr<const Snapshot> Previous;
+  {
+    WasmGuestMemoryGuard Guard;
+    Previous = State;
+  }
+
+  try {
+    for (const Mapping& Mapping : Overlays) {
+      uint64_t End {};
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      if (!IsValidPageRange(Mapping.Base, Mapping.Length, End) || !IsValidBackingRange(HostBase, Mapping.Length) ||
+          !IsValidProtection(Mapping.Protection) || !IsValidProtection(Mapping.MaximumProtection) ||
+          !IsValidFileRange(Mapping.FileSource, Mapping.FileOffset, Mapping.Length) ||
+          !IsValidPrivateFileImage(Mapping.FileSource, Mapping.Shared, Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.Length) ||
+          !IsValidSharedFileChunk(Mapping.SharedFileChunk, Mapping.BackingOwner, Mapping.Shared, Mapping.BusError, Mapping.FileSource) ||
+          !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
+                                       Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
+                                       Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset)) {
+        return -EINVAL;
+      }
+      if (!IsWithinMaximumProtection(Mapping.Protection, Mapping.MaximumProtection)) {
+        return -EACCES;
+      }
+      if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || !Mapping.BackingOwner)) {
+        return -EINVAL;
+      }
+    }
+
+    auto Updated = std::make_shared<Snapshot>(*Previous);
+    Updated->PermissionsEnabled = Previous->PermissionsEnabled || EnablePermissions;
+    for (const Mapping& Mapping : Overlays) {
+      const uint64_t End = Mapping.Base + Mapping.Length;
+      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
+                                            Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
+                                            Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
+                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset);
+      if (OverlayResult != 0) {
+        return OverlayResult;
+      }
+    }
+
+    std::shared_ptr<PreparedGrowthStorage> GrowthStorage;
+    if (FileGrowth) {
+      GrowthStorage = std::make_shared<PreparedGrowthStorage>();
+      GrowthStorage->OriginalState = Previous;
+      GrowthStorage->Device = Device;
+      GrowthStorage->Inode = Inode;
+      GrowthStorage->OldRoundedEOF = OldRoundedEOF;
+      GrowthStorage->MaximumRoundedEOF = MaximumRoundedEOF;
+
+      std::size_t CandidateRegions {};
+      for (const auto& [RegionBase, Region] : Previous->Regions) {
+        const uint64_t RegionLength = Region.End - RegionBase;
+        if (!Region.BusError || !Region.FileSource || !Region.FileSource->IsRegularFile() ||
+            Region.FileSource->GetDevice() != Device || Region.FileSource->GetInode() != Inode ||
+            RegionLength > std::numeric_limits<uint64_t>::max() - Region.FileOffset) {
+          continue;
+        }
+        const uint64_t FileEnd = Region.FileOffset + RegionLength;
+        if (Region.FileOffset >= MaximumRoundedEOF || FileEnd <= OldRoundedEOF) {
+          continue;
+        }
+        if (CandidateRegions == std::numeric_limits<std::size_t>::max()) {
+          return -ENOMEM;
+        }
+        ++CandidateRegions;
+      }
+      if (CandidateRegions > std::numeric_limits<std::size_t>::max() / 2) {
+        return -ENOMEM;
+      }
+
+      // At most one variable actual-EOF split and one defensive overlay-end
+      // split can be needed per original BusError region, regardless of how
+      // many guest pages the requested write spans.
+      const std::size_t SpareCount = CandidateRegions * 2;
+      GrowthStorage->SpareNodes.reserve(SpareCount);
+      if (Updated->Regions.size() > std::numeric_limits<std::size_t>::max() - SpareCount) {
+        return -ENOMEM;
+      }
+      GrowthStorage->RetiredOwners.reserve(Updated->Regions.size() + SpareCount);
+
+      std::map<uint64_t, Region> SpareMap;
+      for (std::size_t Index = 0; Index < SpareCount; ++Index) {
+        auto NodeIt = SpareMap.emplace(static_cast<uint64_t>(Index), Region {}).first;
+        GrowthStorage->SpareNodes.push_back(SpareMap.extract(NodeIt));
+      }
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    NewPrepared.GrowthStorage = std::move(GrowthStorage);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+void WasmGuestAddressSpace::FinalizePreparedFileGrowth(PreparedMappings& Prepared, uint64_t ActualRoundedEOF,
+                                                       const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  auto Growth = Prepared.GrowthStorage;
+  if (Prepared.Owner != this || Prepared.OwnerIdentity != Identity || !Prepared.State || !Growth || !Growth->OriginalState ||
+      ActualRoundedEOF < Growth->OldRoundedEOF || ActualRoundedEOF > Growth->MaximumRoundedEOF) {
+    std::abort();
+  }
+
+  auto& Regions = Prepared.State->Regions;
+  auto SplitAt = [&](uint64_t Address) noexcept {
+    auto RightIt = Regions.lower_bound(Address);
+    if (RightIt != Regions.end() && RightIt->first == Address) {
+      return;
+    }
+    if (RightIt == Regions.begin()) {
+      std::abort();
+    }
+    auto LeftIt = std::prev(RightIt);
+    if (Address == LeftIt->second.End) {
+      return;
+    }
+    if (Address <= LeftIt->first || Address >= LeftIt->second.End) {
+      std::abort();
+    }
+    if (Growth->SpareNodes.empty()) {
+      std::abort();
+    }
+
+    auto Node = std::move(Growth->SpareNodes.back());
+    Growth->SpareNodes.pop_back();
+    Region Right = LeftIt->second;
+    const uint64_t Delta = Address - LeftIt->first;
+    if (!Right.BusError) {
+      Right.HostBase += Delta;
+    }
+    if (Right.FileSource) {
+      Right.FileOffset += Delta;
+    }
+    if (Right.PrivateFileState) {
+      Right.PrivateFileImageOffset += Delta;
+    }
+    if (Right.SharedAnonymousSource) {
+      Right.SharedAnonymousOffset += Delta;
+    }
+    LeftIt->second.End = Address;
+    Node.key() = Address;
+    Node.mapped() = std::move(Right);
+    const auto InsertResult = Regions.insert(std::move(Node));
+    if (!InsertResult.inserted) {
+      std::abort();
+    }
+  };
+
+  for (const auto& [OriginalBase, Original] : Growth->OriginalState->Regions) {
+    if (!Original.BusError || !Original.FileSource || !Original.FileSource->IsRegularFile() ||
+        Original.FileSource->GetDevice() != Growth->Device || Original.FileSource->GetInode() != Growth->Inode) {
+      continue;
+    }
+    const uint64_t OriginalLength = Original.End - OriginalBase;
+    if (OriginalLength > std::numeric_limits<uint64_t>::max() - Original.FileOffset) {
+      std::abort();
+    }
+    const uint64_t FileEnd = Original.FileOffset + OriginalLength;
+    const uint64_t OverlayFileBegin = std::max(Original.FileOffset, Growth->OldRoundedEOF);
+    const uint64_t OverlayFileEnd = std::min(FileEnd, Growth->MaximumRoundedEOF);
+    const uint64_t RestoreFileBegin = std::max(OverlayFileBegin, ActualRoundedEOF);
+    if (RestoreFileBegin >= OverlayFileEnd) {
+      continue;
+    }
+
+    const uint64_t GuestBegin = OriginalBase + (RestoreFileBegin - Original.FileOffset);
+    const uint64_t GuestEnd = OriginalBase + (OverlayFileEnd - Original.FileOffset);
+    SplitAt(GuestBegin);
+    SplitAt(GuestEnd);
+
+    auto It = Regions.lower_bound(GuestBegin);
+    uint64_t Cursor = GuestBegin;
+    while (It != Regions.end() && It->first < GuestEnd) {
+      if (It->first != Cursor || It->second.End > GuestEnd) {
+        std::abort();
+      }
+      if (It->second.BackingOwner) {
+        if (Growth->RetiredOwners.size() == Growth->RetiredOwners.capacity()) {
+          std::abort();
+        }
+        Growth->RetiredOwners.push_back(It->second.BackingOwner);
+      }
+
+      Region Restored = Original;
+      const uint64_t Delta = It->first - OriginalBase;
+      Restored.End = It->second.End;
+      if (!Restored.BusError) {
+        Restored.HostBase += Delta;
+      }
+      if (Restored.FileSource) {
+        Restored.FileOffset += Delta;
+      }
+      if (Restored.PrivateFileState) {
+        Restored.PrivateFileImageOffset += Delta;
+      }
+      if (Restored.SharedAnonymousSource) {
+        Restored.SharedAnonymousOffset += Delta;
+      }
+      It->second = std::move(Restored);
+      Cursor = It->second.End;
+      ++It;
+    }
+    if (Cursor != GuestEnd) {
+      std::abort();
+    }
+  }
+}
+
+int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled) const noexcept {
+  std::shared_ptr<const Snapshot> Current;
+  bool CapturedPermissionsEnabled {};
+  {
+    WasmGuestMemoryGuard Guard;
+    Current = State;
+    CapturedPermissionsEnabled = Current->PermissionsEnabled;
+  }
+
+  try {
+    std::vector<Mapping> Captured;
+    Captured.reserve(Current->Regions.size());
+    for (const auto& [Base, Region] : Current->Regions) {
+      const uint64_t Length = Region.End - Base;
+      Captured.push_back(
+        {Base, Length, Region.Protection, Region.HostBase, Region.BackingOwner, Region.BusError, Region.MaximumProtection, Region.Shared,
+         Region.FileSource, Region.FileOffset, Region.PrivateFileState, Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown,
+         Region.SharedAnonymousSource, Region.SharedAnonymousOffset});
+    }
+    Output.swap(Captured);
+    if (PermissionsEnabled != nullptr) {
+      *PermissionsEnabled = CapturedPermissionsEnabled;
+    }
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32_t Protection, PreparedMappings& Prepared) const noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End) || !IsValidProtection(Protection)) {
+    return -EINVAL;
+  }
+
+  try {
+    std::shared_ptr<const Snapshot> Previous;
+    {
+      WasmGuestMemoryGuard Guard;
+      Previous = State;
+    }
+    if (!Previous->PermissionsEnabled) {
+      return -EOPNOTSUPP;
+    }
+
+    auto Updated = std::make_shared<Snapshot>(*Previous);
+    const int ProtectResult = ProtectSnapshot(*Updated, Base, End, Protection);
+    if (ProtectResult != 0) {
+      return ProtectResult;
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PrepareBootstrapProtect(uint64_t Base, uint64_t Length, uint32_t Protection,
+                                                   PreparedMappings& Prepared) const noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End) || !IsValidProtection(Protection)) {
+    return -EINVAL;
+  }
+
+  try {
+    std::shared_ptr<const Snapshot> Previous;
+    {
+      WasmGuestMemoryGuard Guard;
+      Previous = State;
+    }
+    if (Previous->PermissionsEnabled) {
+      return -EOPNOTSUPP;
+    }
+
+    auto Updated = std::make_shared<Snapshot>(*Previous);
+    const int ProtectResult = ProtectSnapshot(*Updated, Base, End, Protection);
+    if (ProtectResult != 0) {
+      return ProtectResult;
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBase, uint64_t Length, uint32_t Protection, bool Replace,
+                                             PreparedMappings& Prepared, std::shared_ptr<void> BackingOwner, uint32_t MaximumProtection,
+                                             bool Shared, bool GrowDown,
+                                             std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource,
+                                             uint64_t SharedAnonymousOffset) const noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(GuestBase, Length, End) || !IsValidBackingRange(HostBase, Length) || !IsValidProtection(Protection) ||
+      !IsValidProtection(MaximumProtection)) {
+    return -EINVAL;
+  }
+  if (!IsWithinMaximumProtection(Protection, MaximumProtection)) {
+    return -EACCES;
+  }
+
+  try {
+    std::shared_ptr<const Snapshot> Previous;
+    {
+      WasmGuestMemoryGuard Guard;
+      Previous = State;
+    }
+
+    auto Updated = std::make_shared<Snapshot>(*Previous);
+    const int MapResult =
+      MapSnapshot(*Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0, {},
+                  GrowDown, SharedAnonymousSource, SharedAnonymousOffset);
+    if (MapResult != 0) {
+      return MapResult;
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, PreparedMappings& Prepared) const noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End)) {
+    return -EINVAL;
+  }
+
+  try {
+    std::shared_ptr<const Snapshot> Previous;
+    {
+      WasmGuestMemoryGuard Guard;
+      Previous = State;
+    }
+
+    auto Updated = std::make_shared<Snapshot>(*Previous);
+    const int UnmapResult = UnmapSnapshot(*Updated, Base, End);
+    if (UnmapResult != 0) {
+      return UnmapResult;
+    }
+
+    PreparedMappings NewPrepared;
+    NewPrepared.Owner = this;
+    NewPrepared.OwnerIdentity = Identity;
+    NewPrepared.State = std::move(Updated);
+    Prepared = std::move(NewPrepared);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::PublishMappings(PreparedMappings&& Prepared) noexcept {
+  std::shared_ptr<const void> RetiredSnapshot;
+  int Result {};
+  {
+    WasmGuestMemoryGuard Guard;
+    Result = PublishMappingsLocked(std::move(Prepared), RetiredSnapshot, Guard);
+  }
+  return Result;
+}
+
+int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, std::shared_ptr<const void>& RetiredSnapshot,
+                                                 const WasmGuestMemoryGuard& Guard) noexcept {
+  (void)Guard;
+  if (Prepared.Owner != this || Prepared.OwnerIdentity != Identity || !Prepared.State) {
+    return -EINVAL;
+  }
+  if (RetiredSnapshot) {
+    return -EINVAL;
+  }
+
+  std::shared_ptr<const Snapshot> Published = std::move(Prepared.State);
+  Prepared.Owner = nullptr;
+  Prepared.OwnerIdentity = 0;
+  RetiredSnapshot = std::move(State);
+  State = std::move(Published);
+  return 0;
+}
+
+int WasmGuestAddressSpace::ReplaceMappings(std::span<const Mapping> Mappings) noexcept {
+  PreparedMappings Prepared;
+  const int PrepareResult = PrepareMappings(Mappings, Prepared);
+  if (PrepareResult != 0) {
+    return PrepareResult;
+  }
+
+  return PublishMappings(std::move(Prepared));
+}
+
+bool WasmGuestAddressSpace::PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  return State->PermissionsEnabled;
+}
+
+WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t Address, uint64_t Length, uint32_t RequiredProtection,
+                                                                      const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  if (Length == 0) {
+    return {CheckKind::None, Address};
+  }
+
+  const bool Overflows = Length > std::numeric_limits<uint64_t>::max() - Address;
+  const uint64_t End = Overflows ? std::numeric_limits<uint64_t>::max() : Address + Length;
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(Address);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > Address) {
+      RegionIt = Previous;
+    }
+  }
+
+  uint64_t Cursor = Address;
+  while (Cursor < End) {
+    if (RegionIt == Regions.end() || RegionIt->first > Cursor || RegionIt->second.End <= Cursor) {
+      return {CheckKind::Unmapped, Cursor};
+    }
+    if (!HasEffectiveProtection(RegionIt->second.Protection, RequiredProtection)) {
+      return {CheckKind::Protection, Cursor, RegionIt->second.Protection};
+    }
+    if (RegionIt->second.BusError) {
+      return {CheckKind::BusError, Cursor};
+    }
+
+    Cursor = std::min(End, RegionIt->second.End);
+    ++RegionIt;
+  }
+
+  if (Overflows) {
+    return {CheckKind::Unmapped, std::numeric_limits<uint64_t>::max()};
+  }
+  return {CheckKind::None, Address};
+}
+
+void WasmGuestAddressSpace::MarkPrivateFileCowLocked(uint64_t Address, uint64_t Length, const WasmGuestMemoryGuard& Guard) noexcept {
+  (void)Guard;
+  if (Length == 0 || Length > std::numeric_limits<uint64_t>::max() - Address || !State->PermissionsEnabled) {
+    return;
+  }
+
+  const uint64_t End = Address + Length;
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(Address);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > Address) {
+      RegionIt = Previous;
+    }
+  }
+
+  uint64_t Cursor = Address;
+  while (Cursor < End) {
+    if (RegionIt == Regions.end() || RegionIt->first > Cursor || RegionIt->second.End <= Cursor) {
+      return;
+    }
+
+    const Region& Region = RegionIt->second;
+    const uint64_t RegionOffset = Cursor - RegionIt->first;
+    const uint64_t SpanLength = std::min(End, Region.End) - Cursor;
+    if (Region.PrivateFileState && RegionOffset <= std::numeric_limits<uint64_t>::max() - Region.PrivateFileImageOffset) {
+      Region.PrivateFileState->MarkCowRange(Region.PrivateFileImageOffset + RegionOffset, SpanLength);
+    }
+
+    Cursor += SpanLength;
+    ++RegionIt;
+  }
+}
+
+void WasmGuestAddressSpace::MarkSharedFileWriteLocked(uint64_t Address, uint64_t Length,
+                                                       const WasmGuestMemoryGuard& Guard) noexcept {
+  (void)Guard;
+  if (Length == 0 || Length > std::numeric_limits<uint64_t>::max() - Address || !State->PermissionsEnabled) {
+    return;
+  }
+
+  const uint64_t End = Address + Length;
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(Address);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > Address) {
+      RegionIt = Previous;
+    }
+  }
+
+  uint64_t Cursor = Address;
+  while (Cursor < End) {
+    if (RegionIt == Regions.end() || RegionIt->first > Cursor || RegionIt->second.End <= Cursor) {
+      return;
+    }
+
+    const Region& Region = RegionIt->second;
+    const uint64_t RegionOffset = Cursor - RegionIt->first;
+    const uint64_t SpanLength = std::min(End, Region.End) - Cursor;
+    if (Region.Shared && !Region.BusError && Region.SharedFileChunk &&
+        RegionOffset <= std::numeric_limits<uint64_t>::max() - Region.FileOffset) {
+      Region.SharedFileChunk->MarkDirtyRange(Region.FileOffset + RegionOffset, SpanLength);
+    }
+
+    Cursor += SpanLength;
+    ++RegionIt;
+  }
+}
+
+WasmGuestAddressSpace::FutexMappingResult
+WasmGuestAddressSpace::CheckFutexMappingLocked(uint64_t Address, const WasmGuestMemoryGuard& Guard) const noexcept {
+  constexpr uint64_t FutexWordSize = sizeof(uint32_t);
+  const CheckResult Check = CheckLocked(Address, FutexWordSize, Read, Guard);
+  if (Check.Kind != CheckKind::None) {
+    return {Check.Kind, Check.Address, false};
+  }
+
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(Address);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > Address) {
+      RegionIt = Previous;
+    }
+  }
+  if (RegionIt == Regions.end() || RegionIt->first > Address || RegionIt->second.End <= Address) {
+    return {CheckKind::Unmapped, Address, false};
+  }
+
+  // Guest mappings are page-granular and futex words are naturally aligned,
+  // so a valid four-byte word cannot straddle regions with different modes.
+  const uint64_t RegionDelta = Address - RegionIt->first;
+  uint64_t FileOffset = RegionIt->second.FileOffset;
+  if (RegionIt->second.FileSource) {
+    if (RegionDelta > std::numeric_limits<uint64_t>::max() - FileOffset) {
+      return {CheckKind::Unmapped, Address, false};
+    }
+    FileOffset += RegionDelta;
+  }
+  if (RegionIt->second.HostBase > std::numeric_limits<uint64_t>::max() - RegionDelta) {
+    return {CheckKind::Unmapped, Address, false};
+  }
+  const uint64_t BackingAddress = RegionIt->second.HostBase + RegionDelta;
+  return {CheckKind::None, Address, RegionIt->second.Shared, RegionIt->second.FileSource, RegionIt->second.BackingOwner, FileOffset,
+          BackingAddress};
+}
+
+bool WasmGuestAddressSpace::HasOtherFutexAliasLocked(uint64_t GuestAddress, uint64_t HostAddress, uint64_t Length,
+                                                      const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  if (Length == 0) {
+    return false;
+  }
+  if (Length > std::numeric_limits<uint64_t>::max() - GuestAddress ||
+      Length > std::numeric_limits<uint64_t>::max() - HostAddress) {
+    // Malformed ranges cannot be proven free of aliases.
+    return true;
+  }
+
+  const uint64_t GuestEnd = GuestAddress + Length;
+  const uint64_t HostEnd = HostAddress + Length;
+  for (const auto& [RegionGuestBase, Region] : State->Regions) {
+    if (Region.BusError) {
+      continue;
+    }
+    if (Region.End < RegionGuestBase) {
+      return true;
+    }
+    const uint64_t RegionLength = Region.End - RegionGuestBase;
+    if (RegionLength > std::numeric_limits<uint64_t>::max() - Region.HostBase) {
+      return true;
+    }
+    const uint64_t RegionHostEnd = Region.HostBase + RegionLength;
+    const uint64_t OverlapHostBegin = std::max(HostAddress, Region.HostBase);
+    const uint64_t OverlapHostEnd = std::min(HostEnd, RegionHostEnd);
+    if (OverlapHostBegin >= OverlapHostEnd) {
+      continue;
+    }
+
+    const uint64_t OverlapLength = OverlapHostEnd - OverlapHostBegin;
+    const uint64_t TargetGuestBegin = GuestAddress + (OverlapHostBegin - HostAddress);
+    const uint64_t OtherGuestBegin = RegionGuestBase + (OverlapHostBegin - Region.HostBase);
+    if (TargetGuestBegin != OtherGuestBegin || OverlapLength > GuestEnd - TargetGuestBegin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLocked(
+  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  if (RequestedLength == 0) {
+    return {CheckKind::None, GuestAddress, GuestAddress, 0};
+  }
+
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(GuestAddress);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > GuestAddress) {
+      RegionIt = Previous;
+    }
+  }
+
+  if (RegionIt == Regions.end() || RegionIt->first > GuestAddress || RegionIt->second.End <= GuestAddress) {
+    return {CheckKind::Unmapped, GuestAddress, 0, 0};
+  }
+  if (!HasEffectiveProtection(RegionIt->second.Protection, RequiredProtection)) {
+    return {CheckKind::Protection, GuestAddress, 0, 0, RegionIt->second.Protection};
+  }
+  if (RegionIt->second.BusError) {
+    return {CheckKind::BusError, GuestAddress, 0, 0};
+  }
+
+  const uint64_t HostAddress = RegionIt->second.HostBase + (GuestAddress - RegionIt->first);
+  const uint64_t Available = RegionIt->second.End - GuestAddress;
+  return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available)};
+}
+} // namespace FEXCore::CPU

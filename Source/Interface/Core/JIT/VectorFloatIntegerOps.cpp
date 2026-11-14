@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "SSEExceptionOps.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+namespace {
+  constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+  constexpr uint32_t MXCSRInvalidFlag = 1u << 0;
+  constexpr uint32_t MXCSRPrecisionFlag = 1u << 5;
+  constexpr uint64_t PackedDAZBit = 1u << 2;
+
+  uint32_t VectorFloatIntegerDestinationLocal(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (Destination.AsRegClass() == IR::RegClass::FPR) {
+      Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 vector float-to-integer result FPR {} is out of range", Destination.Reg);
+    } else if (Destination.AsRegClass() == IR::RegClass::FPRFixed) {
+      Require(Destination.Reg < Wasm64FixedFPRCount, "Wasm64 vector float-to-integer fixed FPR {} is out of range", Destination.Reg);
+    } else {
+      Require(false, "Wasm64 vector float-to-integer result must use an allocated or fixed FPR local");
+    }
+    return LocalForRegister(Destination);
+  }
+
+  uint32_t VectorFloatInputSizeBytes(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Operation) {
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid FPR source", Operation);
+    if (Value.IsImmediate()) {
+      return 16;
+    }
+
+    const auto SourceSize = IR.GetOp<IR::IROp_Header>(Value)->Size;
+    Require(SourceSize == IR::OpSize::i64Bit || SourceSize == IR::OpSize::i128Bit,
+            "Wasm64 {} supports only 64/128-bit FPR sources (got {})", Operation, static_cast<uint8_t>(SourceSize));
+    return static_cast<uint8_t>(SourceSize);
+  }
+
+  uint32_t VectorFloatOutputSizeBytes(IR::OpSize Size, const char* Operation) {
+    Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit results (got {})", Operation,
+            static_cast<uint8_t>(Size));
+    return static_cast<uint8_t>(Size);
+  }
+
+  void EmitLoadMXCSRDAZ(CodeEmitter::FunctionEmitter& Function, uint32_t DestinationLocal) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR DAZ control");
+    Function.I64Const(6);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitLoadMXCSRRoundAndDAZ(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR rounding/DAZ controls");
+    Function.LocalSet(WasmScratchLocal1);
+
+    // Pack RC in bits 0..1 and DAZ in bit 2, leaving one scratch local for
+    // both controls without disturbing the source snapshot or lane values.
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(13);
+    Function.I64ShrU();
+    Function.I64Const(3);
+    Function.I64And();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(6);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Const(2);
+    Function.I64Shl();
+    Function.I64Or();
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitApplyDAZ(CodeEmitter::FunctionEmitter& Function, uint32_t InputBitsLocal, uint32_t DAZLocal, uint64_t DAZMask,
+                    uint64_t ExponentMask, uint64_t MantissaMask, uint64_t SignMask) {
+    // When DAZ is enabled, replace only true subnormal inputs with a signed
+    // zero. Normal values, infinities, NaNs, and signed zero are unchanged.
+    Function.LocalGet(DAZLocal);
+    Function.I64Const(DAZMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+
+    Function.LocalGet(InputBitsLocal);
+    Function.I64Const(ExponentMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32And();
+
+    Function.LocalGet(InputBitsLocal);
+    Function.I64Const(MantissaMask);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.I32And();
+
+    Function.If();
+    Function.LocalGet(InputBitsLocal);
+    Function.I64Const(SignMask);
+    Function.I64And();
+    Function.LocalSet(InputBitsLocal);
+    Function.End();
+  }
+
+  void EmitApplyF32DAZ(CodeEmitter::FunctionEmitter& Function, uint32_t InputBitsLocal, uint32_t DAZLocal, uint64_t DAZMask) {
+    EmitApplyDAZ(Function, InputBitsLocal, DAZLocal, DAZMask, UINT64_C(0x7f800000), UINT64_C(0x007fffff), UINT64_C(0x80000000));
+  }
+
+  void EmitApplyF64DAZ(CodeEmitter::FunctionEmitter& Function, uint32_t InputBitsLocal) {
+    EmitApplyDAZ(Function, InputBitsLocal, WasmScratchLocal1, PackedDAZBit, UINT64_C(0x7ff0000000000000),
+                 UINT64_C(0x000fffffffffffff), UINT64_C(0x8000000000000000));
+  }
+
+  void EmitF32SourceLane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Lane) {
+    Function.LocalGet(SourceLocal);
+    Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 could not extract f32 conversion lane {}", Lane);
+    Function.F32ReinterpretI32();
+  }
+
+  void EmitF64SourceLaneBits(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Lane) {
+    Function.LocalGet(SourceLocal);
+    Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 could not extract f64 conversion lane {}", Lane);
+    Function.LocalSet(WasmScratchLocal0);
+  }
+
+  void EmitRecordMXCSRStatusFlag(CodeEmitter::FunctionEmitter& Function, uint32_t Flag) {
+    // Accumulate only this conversion's newly-raised flags. Sticky MXCSR status
+    // is written after all lanes are processed, before checking for #XM.
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I64Const(Flag);
+    Function.I64Or();
+    Function.LocalSet(WasmForeignGenerationLocal);
+  }
+
+  void EmitRecordMXCSRStatusFlagIf(CodeEmitter::FunctionEmitter& Function, uint32_t Flag) {
+    Function.If();
+    EmitRecordMXCSRStatusFlag(Function, Flag);
+    Function.End();
+  }
+
+  void EmitApplyUnmaskedExceptionPriority(CodeEmitter::FunctionEmitter& Function) {
+    // These packed conversions currently produce only IE and PE. If this
+    // instruction raises an unmasked IE, x86 suppresses its lower-priority PE
+    // from the fault MXCSR. Do this to the new-flags local before ORing it into
+    // MXCSR so an older sticky PE remains untouched.
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I64Const(MXCSRInvalidFlag);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR invalid mask for packed conversion");
+    Function.I64Const(1u << 7);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32And();
+
+    Function.If();
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I64Const(-33); // All bits set except MXCSR.PE.
+    Function.I64And();
+    Function.LocalSet(WasmForeignGenerationLocal);
+    Function.End();
+  }
+
+  void EmitF32TruncatedRangeCheck(CodeEmitter::FunctionEmitter& Function) {
+    // CVTT accepts inputs whose truncation is representable. Comparing the
+    // original float would incorrectly reject values just below INT32_MIN.
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Const(static_cast<float>(-0x1p31));
+    Function.F32Ge();
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Const(static_cast<float>(0x1p31));
+    Function.F32Lt();
+    Function.I32And();
+  }
+
+  void EmitF32RoundedBits(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Lane) {
+    EmitF32SourceLane(Function, SourceLocal, Lane);
+    Function.I32ReinterpretF32();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmScratchLocal2);
+    EmitApplyF32DAZ(Function, WasmScratchLocal2, WasmScratchLocal1, PackedDAZBit);
+
+    // MXCSR.RC=3 (truncate) is the default; RC 0..2 overwrite it.
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Trunc();
+    Function.I32ReinterpretF32();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmScratchLocal0); // rounded f32 bits
+
+    for (uint32_t Mode = 0; Mode < 3; ++Mode) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(3);
+      Function.I64And();
+      Function.I64Const(Mode);
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I32WrapI64();
+      Function.F32ReinterpretI32();
+      switch (Mode) {
+      case 0: Function.F32Nearest(); break;
+      case 1: Function.F32Floor(); break;
+      case 2: Function.F32Ceil(); break;
+      default: Require(false, "Wasm64 f32 rounding mode index {} is invalid", Mode); break;
+      }
+      Function.I32ReinterpretF32();
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal0);
+      Function.End();
+    }
+  }
+
+  void EmitF32RoundedRangeCheck(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Const(static_cast<float>(-0x1p31));
+    Function.F32Ge();
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Const(static_cast<float>(0x1p31));
+    Function.F32Lt();
+    Function.I32And();
+  }
+
+  void EmitF64Round(CodeEmitter::FunctionEmitter& Function, IR::RoundMode Round) {
+    switch (Round) {
+    case IR::RoundMode::Nearest: Function.F64Nearest(); return;
+    case IR::RoundMode::NegInfinity: Function.F64Floor(); return;
+    case IR::RoundMode::PosInfinity: Function.F64Ceil(); return;
+    case IR::RoundMode::TowardsZero: Function.F64Trunc(); return;
+    case IR::RoundMode::Host: break;
+    }
+    Require(false, "Wasm64 vector f64 conversion has unsupported static rounding mode {}", static_cast<uint32_t>(Round));
+  }
+
+  void EmitF64HostRound(CodeEmitter::FunctionEmitter& Function) {
+    // MXCSR.RC encoding: 0 nearest, 1 down, 2 up, 3 toward zero. Start with
+    // RC=3's result; the other three modes overwrite it conditionally.
+    Function.LocalGet(WasmScratchLocal0);
+    Function.F64ReinterpretI64();
+    Function.F64Trunc();
+    Function.I64ReinterpretF64();
+    Function.LocalSet(WasmScratchLocal2);
+
+    for (uint32_t Mode = 0; Mode < 3; ++Mode) {
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(3);
+      Function.I64And();
+      Function.I64Const(Mode);
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.F64ReinterpretI64();
+      EmitF64Round(Function, static_cast<IR::RoundMode>(Mode));
+      Function.I64ReinterpretF64();
+      Function.LocalSet(WasmScratchLocal2);
+      Function.End();
+    }
+  }
+
+  void EmitF64RoundedBits(CodeEmitter::FunctionEmitter& Function, IR::RoundMode Round) {
+    if (Round == IR::RoundMode::Host) {
+      EmitF64HostRound(Function);
+      return;
+    }
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.F64ReinterpretI64();
+    EmitF64Round(Function, Round);
+    Function.I64ReinterpretF64();
+    Function.LocalSet(WasmScratchLocal2);
+  }
+
+  void EmitF64I32RangeCheck(CodeEmitter::FunctionEmitter& Function) {
+    // The comparison is against the rounded value. NaNs fail both ordered
+    // comparisons and therefore select x86's integer-indefinite result.
+    Function.LocalGet(WasmScratchLocal2);
+    Function.F64ReinterpretI64();
+    Function.F64Const(-0x1p31);
+    Function.F64Ge();
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.F64ReinterpretI64();
+    Function.F64Const(0x1p31);
+    Function.F64Lt();
+    Function.I32And();
+  }
+
+  void EmitI32Indefinite(CodeEmitter::FunctionEmitter& Function) {
+    // FPR lane writes are zero-extended i32 bit patterns.
+    Function.I64Const(INT64_C(0x80000000));
+    Function.LocalSet(WasmArithmeticResultLocal);
+  }
+
+  void EmitF32I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t DestinationLocal, uint32_t Lane) {
+    // Keep the original op input separate from the truncated value so valid
+    // fractional conversions set PE while invalid conversions set IE only.
+    EmitF32SourceLane(Function, SourceLocal, Lane);
+    Function.I32ReinterpretF32();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmScratchLocal1);
+    EmitApplyF32DAZ(Function, WasmScratchLocal1, WasmScratchLocal2, 1);
+
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Trunc();
+    Function.I32ReinterpretF32();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmScratchLocal0);
+    EmitF32TruncatedRangeCheck(Function);
+
+    Function.If();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Ne();
+    EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.I32TruncF32S();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.Else();
+    EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
+    EmitI32Indefinite(Function);
+    Function.End();
+
+    Function.LocalGet(DestinationLocal);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace i32 conversion lane {}", Lane);
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitF32S32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t DestinationLocal, uint32_t Lane) {
+    EmitF32RoundedBits(Function, SourceLocal, Lane);
+    EmitF32RoundedRangeCheck(Function);
+
+    Function.If();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.F32Ne();
+    EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I32WrapI64();
+    Function.F32ReinterpretI32();
+    Function.I32TruncF32S();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.Else();
+    EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
+    EmitI32Indefinite(Function);
+    Function.End();
+
+    Function.LocalGet(DestinationLocal);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace host-rounded i32 lane {}", Lane);
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitF64I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t DestinationLocal, uint32_t Lane, IR::RoundMode Round) {
+    EmitApplyF64DAZ(Function, WasmScratchLocal0);
+    EmitF64RoundedBits(Function, Round);
+    EmitF64I32RangeCheck(Function);
+
+    Function.If();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.F64ReinterpretI64();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.F64ReinterpretI64();
+    Function.F64Ne();
+    EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
+
+    Function.LocalGet(WasmScratchLocal2);
+    Function.F64ReinterpretI64();
+    Function.I32TruncF64S();
+    Function.I64ExtendI32U();
+    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.Else();
+    EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
+    EmitI32Indefinite(Function);
+    Function.End();
+
+    Function.LocalGet(DestinationLocal);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace i32 conversion lane {}", Lane);
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitZeroVector(CodeEmitter::FunctionEmitter& Function, uint32_t DestinationLocal) {
+    Function.V128Const(std::array<uint8_t, 16> {});
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitFinishVectorFloatInteger(LoweringContext& Context, uint32_t DestinationLocal) {
+    auto& Function = Context.Function;
+    EmitApplyUnmaskedExceptionPriority(Function);
+    // Publish sticky flags before fault delivery so the signal frame has the
+    // instruction's status. The destination remains untouched until after the
+    // guard, preserving its original value on an unmasked exception.
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR while storing packed conversion status");
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I64Or();
+    Require(Function.I64Store32(MXCSROffset, 2), "Wasm64 could not store packed conversion status");
+
+    EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.LocalSet(DestinationLocal);
+  }
+
+  void EmitVectorFToZS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "Vector_FToZS";
+    const auto* Op = Context.IR.GetOp<IR::IROp_Vector_FToZS>(CodeNode);
+    const uint32_t ResultBytes = VectorFloatOutputSizeBytes(IROp->Size, Operation);
+    Require(IROp->ElementSize == IR::OpSize::i32Bit, "Wasm64 Vector_FToZS currently supports only f32-to-i32 lanes");
+
+    const uint32_t SourceBytes = VectorFloatInputSizeBytes(Context.IR, Op->Vector, Operation);
+    Require(SourceBytes >= ResultBytes, "Wasm64 Vector_FToZS source is narrower than its result");
+    const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
+    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    Function.I64Const(0);
+    Function.LocalSet(WasmForeignGenerationLocal);
+    EmitLoadMXCSRDAZ(Function, WasmScratchLocal2);
+
+    // Snapshot before clearing the destination so post-RA source/destination
+    // aliasing cannot destroy unconverted lanes.
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+
+    for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitF32I32Lane(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, Lane);
+    }
+    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+  }
+
+  void EmitVectorFToS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "Vector_FToS";
+    const auto* Op = Context.IR.GetOp<IR::IROp_Vector_FToS>(CodeNode);
+    const uint32_t ResultBytes = VectorFloatOutputSizeBytes(IROp->Size, Operation);
+    Require(IROp->ElementSize == IR::OpSize::i32Bit, "Wasm64 Vector_FToS currently supports only f32-to-i32 lanes");
+
+    const uint32_t SourceBytes = VectorFloatInputSizeBytes(Context.IR, Op->Vector, Operation);
+    Require(SourceBytes >= ResultBytes, "Wasm64 Vector_FToS source is narrower than its result");
+    const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
+    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    Function.I64Const(0);
+    Function.LocalSet(WasmForeignGenerationLocal);
+    // Keep RC and DAZ packed together in Scratch1, separate from the source
+    // snapshot and per-lane input/rounded values.
+    EmitLoadMXCSRRoundAndDAZ(Function);
+
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(WasmSystemVectorLocal);
+    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+
+    for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitF32S32Lane(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, Lane);
+    }
+    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+  }
+
+  void EmitVectorF64ToI32(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "Vector_F64ToI32";
+    const auto* Op = Context.IR.GetOp<IR::IROp_Vector_F64ToI32>(CodeNode);
+    const uint32_t ResultBytes = VectorFloatOutputSizeBytes(IROp->Size, Operation);
+    const uint32_t SourceBytes = VectorFloatInputSizeBytes(Context.IR, Op->Vector, Operation);
+    const uint32_t LaneCount = SourceBytes / sizeof(uint64_t);
+    Require(LaneCount <= 2 && LaneCount <= ResultBytes / sizeof(uint32_t),
+            "Wasm64 Vector_F64ToI32 source/result widths do not match supported 64/128-bit packed lanes");
+    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    auto& Function = Context.Function;
+
+    Function.I64Const(0);
+    Function.LocalSet(WasmForeignGenerationLocal);
+    // Host rounding is selected from the guest MXCSR at runtime. The rest of
+    // the conversion uses locals so every lane's input is preserved even if
+    // register allocation aliases source and destination.
+    EmitLoadMXCSRRoundAndDAZ(Function);
+    if (Op->Round != IR::RoundMode::Host) {
+      Require(Op->Round == IR::RoundMode::Nearest || Op->Round == IR::RoundMode::NegInfinity ||
+                Op->Round == IR::RoundMode::PosInfinity || Op->Round == IR::RoundMode::TowardsZero,
+              "Wasm64 Vector_F64ToI32 has unsupported rounding mode {}", static_cast<uint32_t>(Op->Round));
+    }
+
+    EmitFPRValue(Function, Context.IR, Op->Vector);
+    Function.LocalSet(WasmSystemVectorLocal);
+    // EnsureZeroUpperHalf guarantees a zero high half when set. When clear,
+    // the split AVX producer still consumes only the low 64 bits from each
+    // result before zipping lanes, so zero-initializing the unobserved high
+    // half is deterministic and preserves the consumer's contract.
+    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+
+    for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
+      EmitF64SourceLaneBits(Function, WasmSystemVectorLocal, Lane);
+      EmitF64I32Lane(Function, WasmSecondaryVectorLocal, Lane, Op->Round);
+    }
+    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+  }
+} // namespace
+
+void EmitVectorFloatInteger(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case IR::IROps::OP_VECTOR_FTOS: EmitVectorFToS(Context, CodeNode, IROp); return;
+  case IR::IROps::OP_VECTOR_FTOZS: EmitVectorFToZS(Context, CodeNode, IROp); return;
+  case IR::IROps::OP_VECTOR_F64TOI32: EmitVectorF64ToI32(Context, CodeNode, IROp); return;
+  default: EmitUnsupported(IROp); return;
+  }
+}
+
+} // namespace FEXCore::CPU::Wasm64

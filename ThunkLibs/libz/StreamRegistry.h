@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "InflateStream.h"
+
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <utility>
+#include <zlib.h>
+
+namespace FEXWasm::LibZInternal {
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FEXWASM_LIBZ_REGISTRY_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define FEXWASM_LIBZ_REGISTRY_HIDDEN
+#endif
+
+enum class StreamFamily : uint8_t {
+  Inflate,
+  Deflate,
+};
+
+struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
+  explicit StreamSession(uint64_t Address, StreamFamily Kind) noexcept
+    : GuestAddress {Address}
+    , Family {Kind} {}
+
+  ~StreamSession() {
+    if (Initialized && !EndCalled) {
+      EndCalled = true;
+      if (Family == StreamFamily::Deflate) {
+        (void)::deflateEnd(&Stream);
+      } else {
+        (void)::inflateEnd(&Stream);
+      }
+    }
+  }
+
+  uint64_t GuestAddress {};
+  uint64_t GuestDefaultAllocate {};
+  uint64_t GuestDefaultFree {};
+  uint64_t Token {};
+  StreamSession* Next {};
+  std::atomic<uint32_t> References {1};
+  z_stream Stream {};
+  std::mutex Mutex;
+  InflateMessageSnapshot Message {};
+  StreamFamily Family {StreamFamily::Inflate};
+  bool InRegistry {};
+  bool Initializing {};
+  bool Active {};
+  bool Initialized {};
+  bool EndCalled {};
+  bool Ended {};
+  bool Poisoned {};
+  bool ResetAdler {};
+};
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline std::mutex RegistryMutex;
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* RegistryHead {};
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline uint64_t NextToken {1};
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline void ReleaseSession(StreamSession* Session) noexcept {
+  if (Session->References.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    Session->~StreamSession();
+    std::free(Session);
+  }
+}
+
+class FEXWASM_LIBZ_REGISTRY_HIDDEN SessionReference final {
+public:
+  SessionReference() noexcept = default;
+  explicit SessionReference(StreamSession* Value) noexcept
+    : Value {Value} {}
+  ~SessionReference() {
+    if (Value) {
+      ReleaseSession(Value);
+    }
+  }
+  SessionReference(const SessionReference&) = delete;
+  SessionReference& operator=(const SessionReference&) = delete;
+  SessionReference(SessionReference&& Other) noexcept
+    : Value {std::exchange(Other.Value, nullptr)} {}
+  SessionReference& operator=(SessionReference&&) = delete;
+
+  StreamSession* get() const noexcept { return Value; }
+  StreamSession* operator->() const noexcept { return Value; }
+  StreamSession& operator*() const noexcept { return *Value; }
+  explicit operator bool() const noexcept { return Value != nullptr; }
+
+private:
+  StreamSession* Value {};
+};
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* AllocateSession(
+  uint64_t GuestAddress, StreamFamily Family) noexcept {
+  void* Memory = std::malloc(sizeof(StreamSession));
+  if (!Memory) {
+    return nullptr;
+  }
+  return new (Memory) StreamSession {GuestAddress, Family};
+}
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
+  uint64_t GuestAddress, uint64_t Token, StreamFamily Family) noexcept {
+  std::lock_guard Lock {RegistryMutex};
+  for (StreamSession* Session = RegistryHead; Session; Session = Session->Next) {
+    if (!Session->Initializing && Session->Family == Family && Session->Token == Token &&
+        Session->GuestAddress == GuestAddress) {
+      Session->References.fetch_add(1, std::memory_order_relaxed);
+      return SessionReference {Session};
+    }
+  }
+  return {};
+}
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession* Session) noexcept {
+  std::lock_guard Lock {RegistryMutex};
+  for (StreamSession* Existing = RegistryHead; Existing; Existing = Existing->Next) {
+    if (Existing->GuestAddress == Session->GuestAddress) {
+      return false;
+    }
+  }
+  Session->Initializing = true;
+  Session->InRegistry = true;
+  Session->References.fetch_add(1, std::memory_order_relaxed); // Registry reference.
+  Session->Next = RegistryHead;
+  RegistryHead = Session;
+  return true;
+}
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Session) noexcept {
+  bool Removed {};
+  {
+    std::lock_guard Lock {RegistryMutex};
+    StreamSession** Link = &RegistryHead;
+    while (*Link) {
+      if (*Link == Session) {
+        *Link = Session->Next;
+        Session->Next = nullptr;
+        Session->InRegistry = false;
+        Session->Initializing = false;
+        Removed = true;
+        break;
+      }
+      Link = &(*Link)->Next;
+    }
+  }
+  if (Removed) {
+    ReleaseSession(Session); // Drop the registry reference outside the lock.
+  }
+}
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Session) noexcept {
+  std::lock_guard Lock {RegistryMutex};
+  if (!Session->InRegistry || !Session->Initializing || NextToken == 0) {
+    return false;
+  }
+  Session->Token = NextToken;
+  NextToken = NextToken == std::numeric_limits<uint64_t>::max() ? 0 : NextToken + 1;
+  return true;
+}
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ActivateSession(StreamSession* Session) noexcept {
+  std::lock_guard Lock {RegistryMutex};
+  if (!Session->InRegistry || !Session->Initializing || Session->Token == 0) {
+    return false;
+  }
+  Session->Initializing = false;
+  Session->Active = true;
+  return true;
+}
+
+#undef FEXWASM_LIBZ_REGISTRY_HIDDEN
+} // namespace FEXWasm::LibZInternal

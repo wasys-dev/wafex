@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/UserMemory.h"
+
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestStackGrowth.h"
+#include "FEXWasm/GuestMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+namespace {
+constexpr uint32_t WasmPageShift = 16;
+constexpr uint64_t GuestTaskAddressLimit = uint64_t {1} << 48;
+
+static_assert(sizeof(std::uintptr_t) == sizeof(std::uint64_t));
+static_assert(sizeof(std::size_t) == sizeof(std::uint64_t));
+
+std::size_t LinearMemoryBytesAvailable(uint64_t Address) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()) {
+    return 0;
+  }
+
+  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+  const uint64_t PageIndex = Address >> WasmPageShift;
+  if (PageIndex >= PageCount) {
+    return 0;
+  }
+
+  const uint64_t PageOffset = Address & ((uint64_t {1} << WasmPageShift) - 1);
+  const uint64_t FirstPageBytes = (uint64_t {1} << WasmPageShift) - PageOffset;
+  const uint64_t RemainingPages = PageCount - PageIndex - 1;
+  if (RemainingPages > ((std::numeric_limits<uint64_t>::max() - FirstPageBytes) >> WasmPageShift)) {
+    return std::numeric_limits<std::size_t>::max();
+  }
+
+  const uint64_t Available = FirstPageBytes + (RemainingPages << WasmPageShift);
+  return Available > std::numeric_limits<std::size_t>::max() ? std::numeric_limits<std::size_t>::max() : static_cast<std::size_t>(Available);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Dest, const void* Src, std::size_t Size) {
+  if (Size == 0) {
+    return 0;
+  }
+
+  // Never read beyond the owned result buffer, even if the guest destination
+  // faults partway through its mapping.
+  if (FEXWasmValidateUserRange(Src, Size) != 0) {
+    return Size;
+  }
+
+  const uint64_t GuestAddress = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(Dest));
+  if (GuestAddress >= GuestTaskAddressLimit || static_cast<uint64_t>(Size) > GuestTaskAddressLimit - GuestAddress) {
+    return Size;
+  }
+
+  const auto* HostSource = static_cast<const uint8_t*>(Src);
+#if defined(ARCHITECTURE_wasm64)
+  FEXCore::Core::CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
+  std::size_t Copied = 0;
+  for (;;) {
+    bool NeedsGrowth = false;
+    uint64_t FaultAddress {};
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard Guard;
+      if (Frame && Frame->WasmAddressSpace && Frame->WasmAddressSpace->PermissionsEnabledLocked(Guard)) {
+        auto* AddressSpace = Frame->WasmAddressSpace;
+        while (Copied < Size) {
+          const uint64_t Remaining = static_cast<uint64_t>(Size - Copied);
+          const auto Translation = AddressSpace->TranslateLocked(GuestAddress + Copied, Remaining,
+                                                                  FEXCore::CPU::WasmGuestAddressSpace::Write, Guard);
+          if (Translation.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped) {
+            NeedsGrowth = true;
+            FaultAddress = Translation.Address;
+            break;
+          }
+          if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+              Translation.Length > Remaining || Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
+              Translation.Length > std::numeric_limits<std::size_t>::max()) {
+            return Size - Copied;
+          }
+
+          const std::size_t SpanSize = static_cast<std::size_t>(Translation.Length);
+          const std::size_t CopySize = std::min(SpanSize, LinearMemoryBytesAvailable(Translation.HostAddress));
+          if (CopySize == 0) {
+            return Size - Copied;
+          }
+
+          auto* Backing = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Translation.HostAddress));
+          AddressSpace->MarkPrivateFileCowLocked(GuestAddress + Copied, static_cast<uint64_t>(CopySize), Guard);
+          std::memcpy(Backing, HostSource + Copied, CopySize);
+          AddressSpace->MarkSharedFileWriteLocked(GuestAddress + Copied, static_cast<uint64_t>(CopySize), Guard);
+          Copied += CopySize;
+          if (CopySize != SpanSize) {
+            return Size - Copied;
+          }
+        }
+        if (!NeedsGrowth) {
+          return Size - Copied;
+        }
+      } else {
+        // Without an enabled software map, guest addresses remain identity
+        // linear-memory offsets; this path has no grow-down VMA metadata.
+        const std::size_t CopySize = std::min(Size, LinearMemoryBytesAvailable(GuestAddress));
+        if (CopySize != 0) {
+          std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, CopySize);
+        }
+        return Size - CopySize;
+      }
+    }
+
+#if FEX_WASM_SOFTWARE_MAPPINGS
+    if (!NeedsGrowth || !FEX::HLE::WasmTryGrowGuestStackForCopy(Frame, FaultAddress, true)) {
+      return Size - Copied;
+    }
+#else
+    return Size - Copied;
+#endif
+  }
+#else
+  // Non-wasm64 guest addresses use identity linear-memory offsets.
+  const std::size_t CopySize = std::min(Size, LinearMemoryBytesAvailable(GuestAddress));
+  if (CopySize != 0) {
+    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, CopySize);
+  }
+  return Size - CopySize;
+#endif
+}

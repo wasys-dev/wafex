@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/Dispatcher.h"
+#include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserPoll.h"
+#include "Interface/Context/Context.h"
+#include "Interface/Core/CodeManager.h"
+#include "Interface/Core/Dispatcher/ExitReason.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <limits>
+
+namespace FEXCore::CPU {
+namespace {
+  enum class DispatchMode : uint8_t {
+    Normal,
+    Callback,
+    SignalHandler,
+  };
+
+  uint64_t RunDispatchLoop(Context::ContextImpl* CTX, Core::CpuStateFrame* Frame, DispatchMode Mode) {
+    if (!CTX || !Frame || !Frame->Thread) {
+      ERROR_AND_DIE_FMT("Wasm dispatcher requires a valid context, frame, and thread");
+    }
+
+    auto* Thread = Frame->Thread;
+    if (Thread->CTX != CTX || Thread->CurrentFrame != Frame) {
+      ERROR_AND_DIE_FMT("Wasm dispatcher frame does not belong to the active thread");
+    }
+
+    WasmGuestExecutionScope GuestExecution {Frame};
+
+    const uint32_t SignalHandlerDepth = Frame->WasmSignalHandlerDepth;
+    const uint32_t SyscallDepth = Frame->WasmSyscallDepth;
+    if (Mode == DispatchMode::SignalHandler && SignalHandlerDepth == 0) {
+      ERROR_AND_DIE_FMT("Wasm signal-handler dispatch requires an active handler");
+    }
+
+    using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
+    auto& Manager = CTX->GetWasmCodeManager(Thread);
+    for (;;) {
+      // Every poll happens with guest state materialized and before compilation
+      // or execution of another guest block. A stop returns through the owning
+      // C++ controller rather than resuming the old guest RIP.
+      if (CTX->SignalDelegation && !CTX->SignalDelegation->CheckWasmPendingSignals(Thread)) {
+        return static_cast<uint64_t>(WasmExitReason::Stop);
+      }
+
+      auto Handle = CTX->CompileWasmBlock(Frame, Frame->State.rip);
+      if (!Handle.has_value()) {
+        ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);
+      }
+      auto Slot = Manager.ResolveFunction(*Handle);
+      if (!Slot.has_value() || *Slot == 0) {
+        ERROR_AND_DIE_FMT("Wasm block has no callable table entry");
+      }
+
+      // A Wasm C++ function pointer is a canonical table index. Only the
+      // transport's resolved slot crosses this boundary, never a CodeHandle ID.
+      auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(*Slot));
+      const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
+      Frame->CooperativeDispatchBudget = WasmDispatchBudget;
+      const uint64_t Reason = Entry(Frame);
+
+      if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {
+        if (!CTX->SignalDelegation || !CTX->SignalDelegation->HandleWasmGuestFault(Thread)) {
+          ERROR_AND_DIE_FMT("Wasm synchronous guest fault has no signal delivery controller");
+        }
+        continue;
+      }
+
+      // This is the materialized guest-state boundary: the Wasm block has
+      // returned, so Linux may inspect/poll the user execution context now.
+      const int32_t PollResult = FEXWasmUserPoll();
+      if (PollResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm user execution poll failed with status {}", PollResult);
+      }
+      if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+        // The poll delivered a signal and its controller restored the frame.
+        // The block's exit reason belongs to the interrupted state; dispatch
+        // again from the restored guest RIP instead of consuming it.
+        continue;
+      }
+
+      if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
+        if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
+            Frame->WasmSyscallDepth == SyscallDepth) {
+          const uint64_t SyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+          if (CTX->Config.Is64BitMode) {
+            if (SyscallNumber == 15) {
+              return static_cast<uint64_t>(WasmExitReason::SignalReturn);
+            }
+          } else {
+            const uint32_t SyscallNumber32 = static_cast<uint32_t>(SyscallNumber);
+            if (SyscallNumber32 == 173) {
+              return static_cast<uint64_t>(WasmExitReason::SignalReturn);
+            }
+            if (SyscallNumber32 == 119) {
+              return static_cast<uint64_t>(WasmExitReason::LegacySignalReturn);
+            }
+          }
+        }
+
+        CTX->SyscallHandler->HandleSyscall(Frame);
+      } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
+        continue;
+      } else if (Reason == static_cast<uint64_t>(WasmExitReason::CallbackReturn) && Mode == DispatchMode::Callback) {
+        return Reason;
+      } else {
+        ERROR_AND_DIE_FMT("Unsupported Wasm block exit reason {}", Reason);
+      }
+    }
+  }
+
+  class CallbackStateRestore final {
+  public:
+    CallbackStateRestore(Core::CpuStateFrame* Frame, uint64_t OriginalRIP, uint64_t OriginalRSP)
+      : Frame {Frame}
+      , OriginalRIP {OriginalRIP}
+      , OriginalRSP {OriginalRSP} {
+      if (Frame->SignalHandlerRefCounter == std::numeric_limits<uint32_t>::max()) {
+        ERROR_AND_DIE_FMT("Wasm callback nesting counter overflow");
+      }
+      ++Frame->SignalHandlerRefCounter;
+    }
+
+    CallbackStateRestore(const CallbackStateRestore&) = delete;
+    CallbackStateRestore& operator=(const CallbackStateRestore&) = delete;
+
+    ~CallbackStateRestore() {
+      Frame->State.rip = OriginalRIP;
+      Frame->State.gregs[FEXCore::X86State::REG_RSP] = OriginalRSP;
+      --Frame->SignalHandlerRefCounter;
+    }
+
+  private:
+    Core::CpuStateFrame* Frame;
+    uint64_t OriginalRIP;
+    uint64_t OriginalRSP;
+  };
+} // namespace
+
+Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {}
+Dispatcher::~Dispatcher() = default;
+
+fextl::unique_ptr<Dispatcher> Dispatcher::Create(Context::ContextImpl* Context) {
+  return fextl::make_unique<Dispatcher>(Context);
+}
+
+void Dispatcher::InitThreadPointers(Core::InternalThreadState*) {
+  // This backend uses materialized frame state. ARM dispatcher pointers and
+  // register fallback stubs are not part of its generated-code contract.
+}
+
+void Dispatcher::ExecuteDispatch(Core::CpuStateFrame* Frame) {
+  (void)RunDispatchLoop(CTX, Frame, DispatchMode::Normal);
+}
+
+void Dispatcher::ExecuteJITCallback(Core::CpuStateFrame* Frame, uint64_t RIP) {
+  if (!CTX || !Frame || !Frame->Thread) {
+    ERROR_AND_DIE_FMT("Wasm JIT callback requires a valid context, frame, and thread");
+  }
+
+  auto* Thread = Frame->Thread;
+  if (Thread->CTX != CTX || Thread->CurrentFrame != Frame) {
+    ERROR_AND_DIE_FMT("Wasm callback frame does not belong to the active thread");
+  }
+
+  const bool Is64BitMode = CTX->Config.Is64BitMode;
+  const uint64_t CallbackReturnAddress = Frame->Pointers.ThunkCallbackRet;
+  const uint64_t OriginalRIP = Frame->State.rip;
+  const uint64_t OriginalRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
+  if (CallbackReturnAddress == 0) {
+    ERROR_AND_DIE_FMT("Wasm callback return trampoline is not initialized");
+  }
+
+  if (!Is64BitMode && (RIP > std::numeric_limits<uint32_t>::max() ||
+                       OriginalRIP > std::numeric_limits<uint32_t>::max() ||
+                       OriginalRSP > std::numeric_limits<uint32_t>::max() ||
+                       CallbackReturnAddress > std::numeric_limits<uint32_t>::max())) {
+    ERROR_AND_DIE_FMT("Wasm 32-bit callback address cannot be represented in guest state");
+  }
+
+  const uint64_t StackAdjustment = Is64BitMode ? 16 : 12;
+  const uint64_t ReturnAddressSize = Is64BitMode ? sizeof(uint64_t) : sizeof(uint32_t);
+  if (OriginalRSP < StackAdjustment) {
+    ERROR_AND_DIE_FMT("Wasm callback stack pointer underflows while pushing return address");
+  }
+  const uint64_t CallbackRSP = OriginalRSP - StackAdjustment;
+  if (ReturnAddressSize > StackAdjustment) {
+    ERROR_AND_DIE_FMT("Wasm callback return address exceeds its stack adjustment");
+  }
+
+  CallbackStateRestore Restore {Frame, OriginalRIP, OriginalRSP};
+  WasmGuestExecutionScope GuestExecution {Frame};
+  if (Is64BitMode) {
+    FEXWasmMemoryStore(CallbackRSP, CallbackReturnAddress, Frame, sizeof(CallbackReturnAddress));
+  } else {
+    const uint32_t CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);
+    FEXWasmMemoryStore(CallbackRSP, CallbackReturnAddress32, Frame, sizeof(CallbackReturnAddress32));
+  }
+  if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+    // Op_Thunk observes the pending guest fault after this import returns and
+    // exits the outer dispatch loop through its normal GuestFault path.
+    return;
+  }
+
+  Frame->State.gregs[FEXCore::X86State::REG_RSP] = CallbackRSP;
+  Frame->State.rip = RIP;
+
+  const uint64_t Reason = RunDispatchLoop(CTX, Frame, DispatchMode::Callback);
+  if (Reason == static_cast<uint64_t>(WasmExitReason::Stop)) {
+    // This callback API is void and can't unwind its host caller. Let its
+    // state-restoring guard run; the enclosing dispatcher sees sticky Stop
+    // before it compiles or executes another guest block.
+    return;
+  }
+  if (Reason != static_cast<uint64_t>(WasmExitReason::CallbackReturn)) {
+    ERROR_AND_DIE_FMT("Wasm callback returned with unexpected exit reason {}", Reason);
+  }
+}
+
+uint64_t Dispatcher::ExecuteSignalHandler(Core::CpuStateFrame* Frame) {
+  if (!CTX || !Frame || !Frame->Thread) {
+    ERROR_AND_DIE_FMT("Wasm signal-handler dispatch requires a valid context, frame, and thread");
+  }
+
+  auto* Thread = Frame->Thread;
+  if (Thread->CTX != CTX || Thread->CurrentFrame != Frame) {
+    ERROR_AND_DIE_FMT("Wasm signal-handler frame does not belong to the active thread");
+  }
+  if (Frame->WasmSignalHandlerDepth == 0) {
+    ERROR_AND_DIE_FMT("Wasm signal-handler dispatch requires an active handler");
+  }
+
+  // The signal controller owns RIP/RSP and signal-frame reconstruction. This
+  // path only executes the already-installed guest handler until it returns.
+  return RunDispatchLoop(CTX, Frame, DispatchMode::SignalHandler);
+}
+
+SignalDelegatorConfig Dispatcher::MakeSignalDelegatorConfig() const {
+  // No native code ranges, SRA registers or host-PC restart stubs exist.
+  return {};
+}
+} // namespace FEXCore::CPU

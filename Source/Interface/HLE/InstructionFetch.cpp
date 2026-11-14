@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/InstructionFetch.h"
+
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+namespace FEXCore::CPU {
+namespace {
+  constexpr uint32_t WasmPageShift = 16;
+
+  bool IsInLinearMemory(uint64_t Address, uint64_t Length, uint64_t PageCount, uint64_t& FirstInvalidOffset) noexcept {
+    FirstInvalidOffset = 0;
+    if (Length == 0) {
+      return true;
+    }
+
+    if (Length - 1 > std::numeric_limits<uint64_t>::max() - Address) {
+      return false;
+    }
+
+    const uint64_t LastByte = Address + Length - 1;
+    if ((LastByte >> WasmPageShift) < PageCount) {
+      return true;
+    }
+
+    if ((Address >> WasmPageShift) < PageCount && PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+      const uint64_t LinearMemoryEnd = PageCount << WasmPageShift;
+      FirstInvalidOffset = LinearMemoryEnd - Address;
+    }
+    return false;
+  }
+
+  void SetFaultAddress(uint64_t GuestAddress, uint64_t Offset, uint64_t* FaultAddress) noexcept {
+    if (Offset <= std::numeric_limits<uint64_t>::max() - GuestAddress) {
+      *FaultAddress = GuestAddress + Offset;
+    } else {
+      *FaultAddress = GuestAddress;
+    }
+  }
+} // namespace
+
+bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+                                      size_t Length, uint64_t* FaultAddress) noexcept {
+  if (FaultAddress != nullptr) {
+    *FaultAddress = GuestAddress;
+  }
+  if (Length == 0) {
+    return true;
+  }
+  if (Thread == nullptr || Thread->CurrentFrame == nullptr || HostDestination == nullptr || FaultAddress == nullptr) {
+    return false;
+  }
+
+  const uint64_t RequestedLength = static_cast<uint64_t>(Length);
+  FEXCore::CPU::WasmGuestMemoryGuard Guard;
+  auto* Frame = Thread->CurrentFrame;
+
+  if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+    const auto Access = AddressSpace->CheckLocked(GuestAddress, RequestedLength, WasmGuestAddressSpace::Execute, Guard);
+    if (Access.Kind != WasmGuestAddressSpace::CheckKind::None) {
+      *FaultAddress = Access.Address;
+      return false;
+    }
+
+    const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+    uint64_t CurrentGuestAddress = GuestAddress;
+    uint64_t Remaining = RequestedLength;
+
+    // Validate every translated host span before modifying the caller's buffer.
+    while (Remaining != 0) {
+      const auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+      if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0) {
+        *FaultAddress = Translation.Address;
+        return false;
+      }
+
+      uint64_t InvalidOffset {};
+      if (!IsInLinearMemory(Translation.HostAddress, Translation.Length, PageCount, InvalidOffset)) {
+        SetFaultAddress(CurrentGuestAddress, InvalidOffset, FaultAddress);
+        return false;
+      }
+
+      CurrentGuestAddress += Translation.Length;
+      Remaining -= Translation.Length;
+    }
+
+    auto* Destination = static_cast<uint8_t*>(HostDestination);
+    CurrentGuestAddress = GuestAddress;
+    Remaining = RequestedLength;
+    size_t Copied = 0;
+    while (Remaining != 0) {
+      const auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+      std::memcpy(Destination + Copied, reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress)),
+                  static_cast<size_t>(Translation.Length));
+      CurrentGuestAddress += Translation.Length;
+      Remaining -= Translation.Length;
+      Copied += static_cast<size_t>(Translation.Length);
+    }
+    return true;
+  }
+
+  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+  uint64_t InvalidOffset {};
+  if (!IsInLinearMemory(GuestAddress, RequestedLength, PageCount, InvalidOffset)) {
+    SetFaultAddress(GuestAddress, InvalidOffset, FaultAddress);
+    return false;
+  }
+
+  std::memcpy(HostDestination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Length);
+  return true;
+}
+} // namespace FEXCore::CPU

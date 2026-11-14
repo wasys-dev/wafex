@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "Interface/Core/CPUBackend.h"
+#include "Interface/Core/JIT/Relocations.h"
+
+#include <FEXCore/fextl/memory.h>
+#include <FEXCore/fextl/vector.h>
+
+namespace FEXCore::Context {
+class ContextImpl;
+}
+
+namespace FEXCore::CPU {
+class CodeManager;
+
+class Wasm64JITCore final : public CPUBackend {
+public:
+  Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager);
+  ~Wasm64JITCore() override;
+
+  [[nodiscard]]
+  CompiledCode CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+                           FEXCore::Core::DebugData* DebugData, bool CheckTF) override;
+
+  [[nodiscard]]
+  fextl::vector<FEXCore::CPU::Relocation> TakeRelocations(uint64_t GuestBaseAddress) override;
+
+  void ClearCache() override;
+
+private:
+  CodeManager& Manager;
+  fextl::vector<CodeHandle> OwnedHandles;
+};
+
+} // namespace FEXCore::CPU

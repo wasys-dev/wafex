@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MIT
+#include "LinuxSyscalls/SignalDelegator.h"
+#include "LinuxSyscalls/Syscalls.h"
+#include "LinuxSyscalls/ThreadManager.h"
+
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Utils/LogManager.h>
+#include <FEXHeaderUtils/Syscalls.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace FEX::HLE {
+namespace {
+  class ScopedErrno final {
+  public:
+    ScopedErrno()
+      : EntryErrno {errno} {}
+
+    ScopedErrno(const ScopedErrno&) = delete;
+    ScopedErrno& operator=(const ScopedErrno&) = delete;
+
+    ~ScopedErrno() {
+      errno = EntryErrno;
+    }
+
+  private:
+    int EntryErrno;
+  };
+
+  constexpr uint64_t SignalBit(int Signal) {
+    return uint64_t {1} << (Signal - 1);
+  }
+
+  uint64_t GetContextSignalMask(const ucontext_t* Context) {
+    uint64_t Mask {};
+    std::memcpy(&Mask, &Context->uc_sigmask, sizeof(Mask));
+    return Mask;
+  }
+
+  void SetContextSignalMask(ucontext_t* Context, uint64_t Mask) {
+    std::memcpy(&Context->uc_sigmask, &Mask, sizeof(Mask));
+  }
+
+  void ApplyHostSignalMask(uint64_t Mask) {
+    const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
+                                  static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L, 8L, 0L, 0L);
+    if (Result == -1) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to apply Wasm host signal mask: errno={} ({})", Error, std::strerror(Error));
+    }
+  }
+
+  class ScopedKernelSignalFrame final {
+  public:
+    ScopedKernelSignalFrame(ThreadStateObject* Thread, bool Available)
+      : Thread {Thread}
+      , Previous {Thread->SignalInfo.WasmKernelSignalFrameAvailable} {
+      Thread->SignalInfo.WasmKernelSignalFrameAvailable = Available;
+    }
+
+    ScopedKernelSignalFrame(const ScopedKernelSignalFrame&) = delete;
+    ScopedKernelSignalFrame& operator=(const ScopedKernelSignalFrame&) = delete;
+
+    ~ScopedKernelSignalFrame() {
+      Thread->SignalInfo.WasmKernelSignalFrameAvailable = Previous;
+    }
+
+  private:
+    ThreadStateObject* Thread;
+    bool Previous;
+  };
+} // namespace
+
+bool SignalDelegator::IsWasmAsyncSignal(const siginfo_t* Info, int Signal) {
+  if (Info->si_code <= SI_USER) {
+    // Signals explicitly sent by userspace are asynchronous even when sent
+    // with tgkill or sigqueue.
+    return true;
+  }
+
+  switch (Signal) {
+  case SIGBUS:
+  case SIGFPE:
+  case SIGILL:
+  case SIGSEGV:
+  case SIGTRAP: return false;
+  default: return true;
+  }
+}
+
+uint64_t SignalDelegator::GetWasmHostSignalMask(uint64_t GuestMask) const {
+  uint64_t HostMask = GuestMask;
+  HostMask &= ~SignalBit(SIGKILL);
+  HostMask &= ~SignalBit(SIGSTOP);
+  for (size_t Index = 0; Index < MAX_SIGNALS; ++Index) {
+    if (HostHandlers[Index + 1].Required.load(std::memory_order_relaxed)) {
+      HostMask &= ~(uint64_t {1} << Index);
+    }
+  }
+  return HostMask;
+}
+
+void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {
+  if (Thread == nullptr || Info == nullptr || UContext == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm guest signal callback received an incomplete signal frame");
+  }
+  DispatchWasmGuestSignal(Thread, Signal, static_cast<siginfo_t*>(Info), static_cast<ucontext_t*>(UContext), true);
+}
+
+void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Signal, siginfo_t* Info, ucontext_t* Context, bool HasKernelFrame) {
+  if (Thread == nullptr || Thread->Thread == nullptr || Info == nullptr || Context == nullptr || Signal <= 0 ||
+      Signal > static_cast<int>(MAX_SIGNALS)) {
+    ERROR_AND_DIE_FMT("Wasm guest signal dispatch received invalid state (signal={})", Signal);
+  }
+
+  ScopedErrno ErrnoScope;
+  ScopedKernelSignalFrame KernelFrameScope {Thread, HasKernelFrame};
+  const uint64_t Bit = SignalBit(Signal);
+  const uint64_t OriginalHostMask = GetContextSignalMask(Context);
+  const bool GeneratedSynchronousFault = Thread->Thread->CurrentFrame->SynchronousFaultData.FaultToTopAndGeneratedException;
+  // Generated guest faults are synchronous even when their stored si_code is
+  // zero (for example FEX's invalid-opcode path). Do not infer asynchrony from
+  // that guest siginfo value.
+  const bool Async = GeneratedSynchronousFault ? false : IsWasmAsyncSignal(Info, Signal);
+  const bool GuestMasked = (Thread->SignalInfo.CurrentSignalMask.Val & Bit) != 0;
+  const bool MustDefer = Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0;
+
+  if (Async && (MustDefer || GuestMasked)) {
+    auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
+    if (Deferred.size() >= Deferred.capacity()) {
+      ERROR_AND_DIE_FMT("Wasm deferred signal queue exhausted its pre-reserved capacity {} while retaining signal {}; "
+                        "this build cannot safely retain more queued signals",
+                        Deferred.capacity(), Signal);
+    }
+
+    Deferred.emplace_back(ThreadStateObject::DeferredSignalState {
+      .Info = *Info,
+      .Signal = Signal,
+      .SigMask = OriginalHostMask,
+    });
+
+    if (GuestMasked) {
+      Thread->SignalInfo.PendingSignals |= Bit;
+    }
+
+    const uint64_t ResumeGuestMask =
+      MustDefer ? (Thread->SignalInfo.CurrentSignalMask.Val | GetNewSigMask(Signal)) : Thread->SignalInfo.CurrentSignalMask.Val;
+    SetContextSignalMask(Context, GetWasmHostSignalMask(ResumeGuestMask));
+    return;
+  }
+
+  if (Async) {
+    Thread->SignalInfo.PendingSignals &= ~Bit;
+  }
+
+  SignalHandler& Handler = HostHandlers[Signal];
+  const auto GuestDisposition = Handler.GuestAction.sigaction_handler.handler;
+  const bool ForceDefaultForSynchronousFault =
+    !Async && (GuestMasked || GuestDisposition == SIG_IGN || GuestDisposition == SIG_DFL);
+  if (GuestDisposition == SIG_IGN && !ForceDefaultForSynchronousFault) {
+    // A real kernel context will restore its saved mask automatically. A
+    // synthesized deferred context has no sigreturn, so keep the actual host
+    // mask aligned with the current guest mask here.
+    if (!HasKernelFrame) {
+      SetContextSignalMask(Context, GetWasmHostSignalMask(Thread->SignalInfo.CurrentSignalMask.Val));
+    }
+    return;
+  }
+
+  if (GuestDisposition != SIG_DFL && !ForceDefaultForSynchronousFault) {
+    if (Handler.GuestHandler &&
+        Handler.GuestHandler(Thread->Thread, Signal, Info, Context, &Handler.GuestAction, &Thread->SignalInfo.GuestAltStack)) {
+      // The Wasm delivery callback updates the ucontext mask itself. Do not
+      // overwrite it here with a mask derived from the pre-handler state.
+      return;
+    }
+    ERROR_AND_DIE_FMT("Unhandled Wasm guest exception for signal {}", Signal);
+  }
+
+  auto TerminateWithDefaultDisposition = [&] {
+    CTX->FlushAndCloseCodeMap();
+    SaveTelemetry();
+    FEX::HLE::_SyscallHandler->TM.CleanupForExit();
+
+    kernel_sigaction DefaultAction {};
+    DefaultAction.handler = SIG_DFL;
+    const long Result =
+      ::syscall(static_cast<long>(SYS_rt_sigaction), static_cast<long>(Signal),
+                static_cast<long>(reinterpret_cast<uintptr_t>(&DefaultAction)), 0L, static_cast<long>(sizeof(uint64_t)), 0L, 0L);
+    if (Result < 0) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to restore default host disposition for Wasm signal {}: errno={} ({})", Signal, Error, std::strerror(Error));
+    }
+
+    if (ForceDefaultForSynchronousFault) {
+      // Generated faults have no kernel signal frame to restore the old mask.
+      // Unblock the signal explicitly so the default action runs before this
+      // path can return to code that may have destroyed the thread object.
+      const uint64_t SignalMask = Bit;
+      const long UnblockResult =
+        ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_UNBLOCK),
+                  static_cast<long>(reinterpret_cast<uintptr_t>(&SignalMask)), 0L, 8L, 0L, 0L);
+      if (UnblockResult < 0) {
+        const int Error = errno;
+        ERROR_AND_DIE_FMT("Failed to unblock Wasm synchronous fault {} before default delivery: errno={} ({})", Signal, Error,
+                          std::strerror(Error));
+      }
+    }
+
+    // Wasm has no native faulting PC to resume and fault again. Always raise
+    // once more after installing DFL so the process observes the real default
+    // signal disposition, including when the original si_code is SI_KERNEL.
+    const int RedeliveryResult = FHU::Syscalls::tgkill(::getpid(), FHU::Syscalls::gettid(), Signal);
+    if (RedeliveryResult < 0) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to re-deliver Wasm default signal {}: errno={} ({})", Signal, Error, std::strerror(Error));
+    }
+    if (ForceDefaultForSynchronousFault) {
+      ERROR_AND_DIE_FMT("Wasm synchronous fault {} default disposition unexpectedly returned", Signal);
+    }
+  };
+
+  // The guest has SIG_DFL for this signal. Let the previous host action see
+  // it where one exists, but never invoke a null SIG_DFL function pointer.
+  const auto OldDisposition = Handler.OldAction.handler;
+  if (!ForceDefaultForSynchronousFault &&
+      (OldDisposition == SIG_IGN || (OldDisposition == SIG_DFL && Handler.DefaultBehaviour == DEFAULT_IGNORE))) {
+    if (!HasKernelFrame) {
+      SetContextSignalMask(Context, GetWasmHostSignalMask(Thread->SignalInfo.CurrentSignalMask.Val));
+    }
+    return;
+  }
+
+  if (ForceDefaultForSynchronousFault || OldDisposition == SIG_DFL) {
+    TerminateWithDefaultDisposition();
+  } else if (Handler.OldAction.sa_flags & SA_SIGINFO) {
+    Handler.OldAction.sigaction(Signal, Info, Context);
+  } else {
+    Handler.OldAction.handler(Signal);
+  }
+}
+
+void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
+  if (Thread == nullptr || Thread->Thread == nullptr) {
+    ERROR_AND_DIE_FMT("Cannot drain Wasm deferred signals without a live thread");
+  }
+
+  ScopedErrno ErrnoScope;
+
+  if (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
+    return;
+  }
+
+  auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
+  // Rebuild only the blocked mask bits represented by this retained queue.
+  // Other pending signals may have been queued by the host independently.
+  for (const auto& Entry : Deferred) {
+    if (Thread->SignalInfo.CurrentSignalMask.Val & SignalBit(Entry.Signal)) {
+      Thread->SignalInfo.PendingSignals |= SignalBit(Entry.Signal);
+    }
+  }
+
+  while (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() == 0) {
+    size_t Selected = Deferred.size();
+    for (size_t Index = Deferred.size(); Index != 0; --Index) {
+      const auto& Candidate = Deferred[Index - 1];
+      const uint64_t CandidateBit = SignalBit(Candidate.Signal);
+      if ((Thread->SignalInfo.CurrentSignalMask.Val & CandidateBit) == 0) {
+        Selected = Index - 1;
+        break;
+      }
+    }
+
+    if (Selected == Deferred.size()) {
+      break;
+    }
+
+    ThreadStateObject::DeferredSignalState Entry = Deferred[Selected];
+    Deferred.erase(Deferred.begin() + Selected);
+
+    const uint64_t Bit = SignalBit(Entry.Signal);
+    if ((Thread->SignalInfo.CurrentSignalMask.Val & Bit) == 0) {
+      Thread->SignalInfo.PendingSignals &= ~Bit;
+    }
+
+    // This ucontext intentionally carries only the mask and stack fields. The
+    // Wasm delivery path has no interrupted native PC to restore or invent.
+    ucontext_t SyntheticContext {};
+    SetContextSignalMask(&SyntheticContext, Entry.SigMask);
+    if (::sigaltstack(nullptr, &SyntheticContext.uc_stack) == -1) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to query host altstack while draining Wasm signal {}: errno={} ({})", Entry.Signal, Error, std::strerror(Error));
+    }
+
+    DispatchWasmGuestSignal(Thread, Entry.Signal, &Entry.Info, &SyntheticContext, false);
+
+    // The Wasm delivery callback has written any new guest handler mask into
+    // the synthetic context. Apply its host-filtered form because no kernel
+    // sigreturn exists for this deferred delivery.
+    ApplyHostSignalMask(GetWasmHostSignalMask(GetContextSignalMask(&SyntheticContext)));
+  }
+}
+} // namespace FEX::HLE

@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "FEXWasm/SoftFloat.h"
+#include "FEXWasm/SoftFloatInteger.h"
+#include "FEXWasm/SoftFloatUnary.h"
+#include "Interface/Context/Context.h"
+#include "Interface/Core/Frontend.h"
+#include "Interface/Core/LookupCache.h"
+#include "Interface/Core/OpcodeDispatcher.h"
+#include "Interface/Core/JIT/IRCompiler.h"
+#include "Interface/IR/PassManager.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+
+#include <array>
+#include <bit>
+#include <charconv>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string_view>
+#include <system_error>
+
+namespace FEXCore::CPU::Wasm64::Probe {
+struct SoftFloatProbeImports {
+  bool Binary {};
+  bool Convert {};
+  bool Unary {};
+  std::optional<uint32_t> BinaryLow;
+  std::optional<uint32_t> BinaryHigh;
+  std::optional<uint32_t> ConvertLow;
+  std::optional<uint32_t> ConvertHigh;
+  std::optional<uint32_t> UnaryLow;
+  std::optional<uint32_t> UnaryHigh;
+};
+
+namespace Detail {
+  inline bool ParseUnsigned(std::string_view Text, uint64_t& Value) {
+    int Base = 10;
+    if (Text.starts_with("0x") || Text.starts_with("0X")) {
+      Text.remove_prefix(2);
+      Base = 16;
+    }
+    if (Text.empty()) {
+      return false;
+    }
+    const auto [End, Error] = std::from_chars(Text.data(), Text.data() + Text.size(), Value, Base);
+    return Error == std::errc {} && End == Text.data() + Text.size();
+  }
+
+  inline bool ParseU32(std::string_view Text, uint32_t& Value) {
+    uint64_t Parsed {};
+    if (!ParseUnsigned(Text, Parsed) || Parsed > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    Value = static_cast<uint32_t>(Parsed);
+    return true;
+  }
+
+  inline void PrintSoftFloatQueryUsage(const char* Program) {
+    std::fprintf(stderr,
+                 "usage: %s --softfloat-query binary <op-u32> <fcw-u16> <left-lo-u64> <left-hi-u64> <right-lo-u64> <right-hi-u64>\n"
+                 "       %s --softfloat-query convert <op-u32> <fcw-u16> <value-lo-u64> <value-hi-u64>\n"
+                 "       %s --softfloat-query unary <op-u32> <fcw-u16> <value-lo-u64> <value-hi-u64>\n"
+                 "       %s --softfloat-query integer <width-u32> <fcw-u16> <value-lo-u64> <value-hi-u64> <truncate-0-or-1>\n",
+                 Program, Program, Program, Program);
+  }
+
+  inline void PrintSoftFloatResult(const FEXCore::Core::CpuStateFrame& Frame, FEXCore::CPU::WasmSoftFloatVector Result) {
+    const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Result);
+    const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
+    std::printf("{\"lo\":\"0x%016" PRIx64 "\",\"hi\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Words[0], Words[1], Invalid);
+  }
+
+  inline void PrintSoftFloatIntegerResult(const FEXCore::Core::CpuStateFrame& Frame, uint64_t Result) {
+    const uint32_t Invalid = Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] != 0;
+    std::printf("{\"value\":\"0x%016" PRIx64 "\",\"invalid\":%u}\n", Result, Invalid);
+  }
+} // namespace Detail
+
+inline int RunSoftFloatQuery(int argc, char** argv) {
+  if (argc < 3 || std::string_view {argv[1]} != "--softfloat-query") {
+    Detail::PrintSoftFloatQueryUsage(argv[0]);
+    return 2;
+  }
+
+  const std::string_view Kind {argv[2]};
+  const bool Binary = Kind == "binary";
+  const bool Convert = Kind == "convert";
+  const bool Unary = Kind == "unary";
+  const bool Integer = Kind == "integer";
+  const int ExpectedArgc = Binary ? 9 : Integer ? 8 : 7;
+  uint32_t Operation {};
+  uint32_t Truncate {};
+  uint64_t FCW {};
+  uint64_t LeftLow {};
+  uint64_t LeftHigh {};
+  uint64_t RightLow {};
+  uint64_t RightHigh {};
+  if ((!Binary && !Convert && !Unary && !Integer) || argc != ExpectedArgc || !Detail::ParseU32(argv[3], Operation) ||
+      !Detail::ParseUnsigned(argv[4], FCW) || FCW > std::numeric_limits<uint16_t>::max() || !Detail::ParseUnsigned(argv[5], LeftLow) ||
+      !Detail::ParseUnsigned(argv[6], LeftHigh) ||
+      (Binary && (!Detail::ParseUnsigned(argv[7], RightLow) || !Detail::ParseUnsigned(argv[8], RightHigh))) ||
+      (Integer && (!Detail::ParseU32(argv[7], Truncate) || Truncate > 1))) {
+    Detail::PrintSoftFloatQueryUsage(argv[0]);
+    return 2;
+  }
+
+  if ((Binary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatBinary::ReducedFyl2xp1)) ||
+      (Convert && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatConversion::ToFloat64)) ||
+      (Unary && Operation > static_cast<uint32_t>(FEXCore::CPU::WasmSoftFloatUnaryOperation::ReducedSinCos)) ||
+      (Integer && Operation != 16 && Operation != 32 && Operation != 64)) {
+    Detail::PrintSoftFloatQueryUsage(argv[0]);
+    return 2;
+  }
+
+  FEXCore::Core::InternalThreadState Thread {};
+  FEXCore::Core::CpuStateFrame Frame {};
+  Frame.Thread = &Thread;
+  Frame.State.FCW = static_cast<uint16_t>(FCW);
+
+  static_assert(sizeof(FEXCore::CPU::WasmSoftFloatVector) == sizeof(std::array<uint64_t, 2>));
+  const std::array<uint64_t, 2> LeftWords {LeftLow, LeftHigh};
+  const auto Left = std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(LeftWords);
+
+  FEXCore::CPU::WasmSoftFloatVector Result {};
+  if (Binary) {
+    const std::array<uint64_t, 2> RightWords {RightLow, RightHigh};
+    const auto Right = std::bit_cast<FEXCore::CPU::WasmSoftFloatVector>(RightWords);
+    Result = FEXWasmSoftFloatBinary(&Frame, Operation, Left, Right);
+  } else if (Convert) {
+    Result = FEXWasmSoftFloatConvert(&Frame, Operation, Left);
+  } else if (Unary) {
+    Result = FEXWasmSoftFloatUnary(&Frame, Operation, Left);
+  } else {
+    const uint64_t IntegerResult =
+      FEXWasmSoftFloatToInteger(&Frame, Operation, Truncate, std::bit_cast<FEXWasmSoftFloatIntegerVector>(LeftWords));
+    Detail::PrintSoftFloatIntegerResult(Frame, IntegerResult);
+    return 0;
+  }
+
+  Detail::PrintSoftFloatResult(Frame, Result);
+  return 0;
+}
+
+inline std::optional<SoftFloatProbeImports>
+ImportSoftFloatProbeScalars(CodeEmitter::ModuleBuilder& Builder, bool Binary, bool Convert, bool Unary = false) {
+  using CodeEmitter::FunctionType;
+  using CodeEmitter::ValType;
+
+  SoftFloatProbeImports Imports {};
+  Imports.Binary = Binary;
+  Imports.Convert = Convert;
+  Imports.Unary = Unary;
+  if (!Binary && !Convert && !Unary) {
+    return Imports;
+  }
+  if (Builder.NumFunctions() != Builder.FunctionImportCount()) {
+    std::fprintf(stderr, "soft-float scalar imports must be added before Wasm adapters\n");
+    return std::nullopt;
+  }
+
+  if (Binary) {
+    const FunctionType ScalarBinaryType {
+      {ValType::I64, ValType::I32, ValType::I64, ValType::I64, ValType::I64, ValType::I64},
+      {ValType::I64},
+    };
+    const uint32_t TypeIndex = Builder.GetOrAddType(ScalarBinaryType);
+    Imports.BinaryLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatBinaryLow", TypeIndex);
+    Imports.BinaryHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatBinaryHigh", TypeIndex);
+    if (!Imports.BinaryLow || !Imports.BinaryHigh) {
+      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatBinary low/high helpers\n");
+      return std::nullopt;
+    }
+  }
+
+  if (Convert) {
+    const FunctionType ScalarConvertType {
+      {ValType::I64, ValType::I32, ValType::I64, ValType::I64},
+      {ValType::I64},
+    };
+    const uint32_t TypeIndex = Builder.GetOrAddType(ScalarConvertType);
+    Imports.ConvertLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatConvertLow", TypeIndex);
+    Imports.ConvertHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatConvertHigh", TypeIndex);
+    if (!Imports.ConvertLow || !Imports.ConvertHigh) {
+      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatConvert low/high helpers\n");
+      return std::nullopt;
+    }
+  }
+
+  if (Unary) {
+    const FunctionType ScalarUnaryType {
+      {ValType::I64, ValType::I32, ValType::I64, ValType::I64},
+      {ValType::I64},
+    };
+    const uint32_t TypeIndex = Builder.GetOrAddType(ScalarUnaryType);
+    Imports.UnaryLow = Builder.TryImportFunction("env", "FEXWasmSoftFloatUnaryLow", TypeIndex);
+    Imports.UnaryHigh = Builder.TryImportFunction("env", "FEXWasmSoftFloatUnaryHigh", TypeIndex);
+    if (!Imports.UnaryLow || !Imports.UnaryHigh) {
+      std::fprintf(stderr, "failed to import scalar FEXWasmSoftFloatUnary low/high helpers\n");
+      return std::nullopt;
+    }
+  }
+
+  return Imports;
+}
+
+inline bool DefineSoftFloatProbeAdapters(CodeEmitter::ModuleBuilder& Builder, const SoftFloatProbeImports& ScalarImports,
+                                         FEXCore::CPU::WasmSystemImports& Imports) {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::FunctionType;
+  using CodeEmitter::ValType;
+
+  if ((ScalarImports.Binary && (!ScalarImports.BinaryLow || !ScalarImports.BinaryHigh)) ||
+      (ScalarImports.Convert && (!ScalarImports.ConvertLow || !ScalarImports.ConvertHigh)) ||
+      (ScalarImports.Unary && (!ScalarImports.UnaryLow || !ScalarImports.UnaryHigh))) {
+    std::fprintf(stderr, "soft-float scalar import set is incomplete\n");
+    return false;
+  }
+
+  if (ScalarImports.Binary) {
+    const FunctionType AdapterType {
+      {ValType::I64, ValType::I32, ValType::V128, ValType::V128},
+      {ValType::V128},
+    };
+    const uint32_t AdapterTypeIndex = Builder.GetOrAddType(AdapterType);
+    const uint32_t Adapter = Builder.AddFunction(AdapterTypeIndex);
+    FunctionEmitter Emitter {{ValType::I64, ValType::I32, ValType::V128, ValType::V128}};
+    Emitter.V128Const(std::array<uint8_t, 16> {});
+
+    auto EmitBinaryResultLane = [&](uint32_t ScalarImport, uint8_t ResultLane) {
+      Emitter.LocalGet(0);
+      Emitter.LocalGet(1);
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(0)) {
+        return false;
+      }
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(1)) {
+        return false;
+      }
+      Emitter.LocalGet(3);
+      if (!Emitter.I64x2ExtractLane(0)) {
+        return false;
+      }
+      Emitter.LocalGet(3);
+      if (!Emitter.I64x2ExtractLane(1)) {
+        return false;
+      }
+      Emitter.Call(ScalarImport);
+      return Emitter.I64x2ReplaceLane(ResultLane);
+    };
+
+    if (!EmitBinaryResultLane(*ScalarImports.BinaryLow, 0) || !EmitBinaryResultLane(*ScalarImports.BinaryHigh, 1)) {
+      std::fprintf(stderr, "failed to emit soft-float binary v128 lane adapter\n");
+      return false;
+    }
+    Emitter.Return();
+    if (!Builder.SetCodeBody(Adapter, Emitter.Finish())) {
+      std::fprintf(stderr, "failed to install soft-float binary adapter body\n");
+      return false;
+    }
+    Imports.SoftFloatBinary = Adapter;
+  }
+
+  if (ScalarImports.Convert) {
+    const FunctionType AdapterType {
+      {ValType::I64, ValType::I32, ValType::V128},
+      {ValType::V128},
+    };
+    const uint32_t AdapterTypeIndex = Builder.GetOrAddType(AdapterType);
+    const uint32_t Adapter = Builder.AddFunction(AdapterTypeIndex);
+    FunctionEmitter Emitter {{ValType::I64, ValType::I32, ValType::V128}};
+    Emitter.V128Const(std::array<uint8_t, 16> {});
+
+    auto EmitConvertResultLane = [&](uint32_t ScalarImport, uint8_t ResultLane) {
+      Emitter.LocalGet(0);
+      Emitter.LocalGet(1);
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(0)) {
+        return false;
+      }
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(1)) {
+        return false;
+      }
+      Emitter.Call(ScalarImport);
+      return Emitter.I64x2ReplaceLane(ResultLane);
+    };
+
+    if (!EmitConvertResultLane(*ScalarImports.ConvertLow, 0) || !EmitConvertResultLane(*ScalarImports.ConvertHigh, 1)) {
+      std::fprintf(stderr, "failed to emit soft-float conversion v128 lane adapter\n");
+      return false;
+    }
+    Emitter.Return();
+    if (!Builder.SetCodeBody(Adapter, Emitter.Finish())) {
+      std::fprintf(stderr, "failed to install soft-float conversion adapter body\n");
+      return false;
+    }
+    Imports.SoftFloatConvert = Adapter;
+  }
+
+  if (ScalarImports.Unary) {
+    const FunctionType AdapterType {
+      {ValType::I64, ValType::I32, ValType::V128},
+      {ValType::V128},
+    };
+    const uint32_t AdapterTypeIndex = Builder.GetOrAddType(AdapterType);
+    const uint32_t Adapter = Builder.AddFunction(AdapterTypeIndex);
+    FunctionEmitter Emitter {{ValType::I64, ValType::I32, ValType::V128}};
+    Emitter.V128Const(std::array<uint8_t, 16> {});
+
+    auto EmitUnaryResultLane = [&](uint32_t ScalarImport, uint8_t ResultLane) {
+      Emitter.LocalGet(0);
+      Emitter.LocalGet(1);
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(0)) {
+        return false;
+      }
+      Emitter.LocalGet(2);
+      if (!Emitter.I64x2ExtractLane(1)) {
+        return false;
+      }
+      Emitter.Call(ScalarImport);
+      return Emitter.I64x2ReplaceLane(ResultLane);
+    };
+
+    if (!EmitUnaryResultLane(*ScalarImports.UnaryLow, 0) || !EmitUnaryResultLane(*ScalarImports.UnaryHigh, 1)) {
+      std::fprintf(stderr, "failed to emit soft-float unary v128 lane adapter\n");
+      return false;
+    }
+    Emitter.Return();
+    if (!Builder.SetCodeBody(Adapter, Emitter.Finish())) {
+      std::fprintf(stderr, "failed to install soft-float unary adapter body\n");
+      return false;
+    }
+    Imports.SoftFloatUnary = Adapter;
+  }
+
+  return true;
+}
+} // namespace FEXCore::CPU::Wasm64::Probe

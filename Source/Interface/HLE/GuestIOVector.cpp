@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "FEXWasm/GuestIOVector.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestFileReadSync.h"
+#include "FEXWasm/GuestFileMutation.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include "LinuxSyscalls/Syscalls.h"
+
+#include <bit>
+#include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <sys/syscall.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace FEX::HLE {
+std::uint64_t FEXWasmUnpositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+                                                std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
+                                                void* Opaque);
+} // namespace FEX::HLE
+
+namespace {
+constexpr uint32_t GuestIovMax = IOV_MAX;
+static_assert(GuestIovMax == 1024, "guest vector I/O follows Linux UIO_MAXIOV");
+constexpr uint64_t GuestPageSize = 4096;
+constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
+constexpr uint32_t RWFAppendFlag = 1U << 4;
+constexpr uint32_t RWFNoAppendFlag = 1U << 5;
+static_assert(sizeof(off_t) == sizeof(int64_t), "positioned guest vector I/O requires 64-bit host off_t");
+
+struct GuestIOVectorEntry {
+  uint64_t Base;
+  std::size_t SelectedLength;
+};
+
+template<typename T>
+struct FreeAllocation {
+  void operator()(T* Allocation) const noexcept {
+    std::free(Allocation);
+  }
+};
+
+template<typename T>
+using MallocAllocation = std::unique_ptr<T, FreeAllocation<T>>;
+
+using RawGuestDescriptors = MallocAllocation<std::byte>;
+using GuestEntries = MallocAllocation<GuestIOVectorEntry>;
+using HostIOVectors = MallocAllocation<iovec>;
+using PayloadBuffer = MallocAllocation<std::byte>;
+
+struct ScopedHostFD {
+  explicit ScopedHostFD(int FD) noexcept
+    : FD {FD} {}
+
+  ~ScopedHostFD() noexcept {
+    const int SavedErrno = errno;
+    if (FD >= 0) {
+      (void)::close(FD);
+    }
+    errno = SavedErrno;
+  }
+
+  ScopedHostFD(const ScopedHostFD&) = delete;
+  ScopedHostFD& operator=(const ScopedHostFD&) = delete;
+
+  [[nodiscard]] int Get() const noexcept {
+    return FD;
+  }
+
+private:
+  int FD;
+};
+
+uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<uint64_t>(-Error);
+}
+
+int HostFD(uint64_t FD) noexcept {
+  return static_cast<int>(std::bit_cast<int32_t>(static_cast<uint32_t>(FD)));
+}
+
+int DuplicateHostFD(int FD) noexcept {
+  int DuplicatedFD;
+  do {
+    errno = 0;
+    DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+  } while (DuplicatedFD < 0 && errno == EINTR);
+  return DuplicatedFD;
+}
+
+int DuplicateWritableRegularFileFD(int FD) noexcept {
+  struct stat OriginalStatus {};
+  if (::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
+    return -1;
+  }
+
+  errno = 0;
+  const int OriginalFlags = ::fcntl(FD, F_GETFL);
+  if (OriginalFlags < 0) {
+    return -1;
+  }
+#ifdef O_PATH
+  if ((OriginalFlags & O_PATH) != 0) {
+    return -1;
+  }
+#endif
+  if ((OriginalFlags & O_ACCMODE) == O_RDONLY) {
+    return -1;
+  }
+
+  const int DuplicatedFD = DuplicateHostFD(FD);
+  if (DuplicatedFD < 0) {
+    return -1;
+  }
+
+  struct stat StableStatus {};
+  errno = 0;
+  const int StableFlags = ::fcntl(DuplicatedFD, F_GETFL);
+  const bool StableFile = ::fstat(DuplicatedFD, &StableStatus) == 0 && S_ISREG(StableStatus.st_mode) &&
+                          StableStatus.st_dev == OriginalStatus.st_dev && StableStatus.st_ino == OriginalStatus.st_ino;
+  const bool StableWritable = StableFlags >= 0
+#ifdef O_PATH
+                              && (StableFlags & O_PATH) == 0
+#endif
+                              && (StableFlags & O_ACCMODE) != O_RDONLY;
+  if (!StableFile || !StableWritable) {
+    const int SavedErrno = errno;
+    (void)::close(DuplicatedFD);
+    errno = SavedErrno;
+    return -1;
+  }
+  return DuplicatedFD;
+}
+
+ssize_t HostVectorIO(int FD, iovec* Vectors, int Count, bool IsRead, bool IsPositioned, int64_t Offset,
+                     bool IsV2, uint32_t Flags) {
+  if (IsV2) {
+    const long SyscallNumber = IsRead ? SYS_preadv2 : SYS_pwritev2;
+    const unsigned long PositionLow = static_cast<unsigned long>(std::bit_cast<uint64_t>(Offset));
+    // The Linux 64-bit syscall ABI forms the signed 64-bit position from
+    // pos_l/pos_h. Keep pos_h zero and pass -1 in pos_l unchanged so the
+    // kernel selects the current file position for preadv2/pwritev2.
+    return static_cast<ssize_t>(::syscall(SyscallNumber, static_cast<long>(FD),
+                                          static_cast<long>(reinterpret_cast<uintptr_t>(Vectors)),
+                                          static_cast<unsigned long>(Count), PositionLow, 0UL,
+                                          static_cast<unsigned long>(Flags)));
+  }
+  if (!IsPositioned) {
+    return IsRead ? ::readv(FD, Vectors, Count) : ::writev(FD, Vectors, Count);
+  }
+  const off_t HostOffset = static_cast<off_t>(Offset);
+  return IsRead ? ::preadv(FD, Vectors, Count, HostOffset) : ::pwritev(FD, Vectors, Count, HostOffset);
+}
+
+uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescriptor, iovec* HostVectors,
+                           uint32_t VectorCount, uint64_t SelectedTotal, std::byte* Payload, bool IsPositioned,
+                           int64_t Offset, bool IsV2, uint32_t Flags) {
+  const bool HasKnownUnpositionedFlags = !IsV2 || Flags == 0 || Flags == RWFAppendFlag || Flags == RWFNoAppendFlag;
+  const bool IsCurrentPositionWrite = !IsPositioned || (IsV2 && Offset == -1);
+  const bool IsAppendWrite = IsV2 && Flags == RWFAppendFlag;
+  const bool CanSynchronizeUnpositionedWrite = SelectedTotal != 0 && Frame->WasmAddressSpace != nullptr &&
+                                               HasKnownUnpositionedFlags && (IsCurrentPositionWrite || IsAppendWrite);
+  if (CanSynchronizeUnpositionedWrite) {
+    const int DuplicatedFD = DuplicateWritableRegularFileFD(HostDescriptor);
+    if (DuplicatedFD >= 0) {
+      ScopedHostFD StableFD {DuplicatedFD};
+      auto* Handler = FEX::HLE::_SyscallHandler;
+      if (Handler != nullptr && Frame->Thread != nullptr) {
+        struct VectorWriteContext {
+          iovec* Vectors;
+          int Count;
+          bool IsPositioned;
+          int64_t Offset;
+          bool IsV2;
+          uint32_t Flags;
+        } Context {HostVectors, static_cast<int>(VectorCount), IsPositioned, Offset, IsV2, Flags};
+        const auto InvokeWrite = [](int StableDescriptor, void* Opaque) noexcept -> ssize_t {
+          auto* Context = static_cast<VectorWriteContext*>(Opaque);
+          return HostVectorIO(StableDescriptor, Context->Vectors, Context->Count, false, Context->IsPositioned,
+                              Context->Offset, Context->IsV2, Context->Flags);
+        };
+        return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), SelectedTotal, InvokeWrite,
+                                                            &Context);
+      }
+
+      errno = 0;
+      const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+                                          Offset, IsV2, Flags);
+      if (Result < 0) {
+        const int HostError = errno;
+        return ErrorResult(HostError == 0 ? EIO : HostError);
+      }
+      return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
+    }
+  }
+
+  // Unknown-position writes without a safe staging/flag profile and
+  // zero-byte transfers retain the original single host operation.
+  if (!IsPositioned || Offset < 0 || SelectedTotal == 0 || (IsV2 && (Flags & RWFAppendFlag) != 0) ||
+      Frame->WasmAddressSpace == nullptr) {
+    errno = 0;
+    const ssize_t Result = HostVectorIO(HostDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+                                        Offset, IsV2, Flags);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError == 0 ? EIO : HostError);
+    }
+    return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
+  }
+
+  const int DuplicatedFD = DuplicateHostFD(HostDescriptor);
+  if (DuplicatedFD < 0) {
+    const int HostError = errno;
+    return ErrorResult(HostError == 0 ? EIO : HostError);
+  }
+  ScopedHostFD StableFD {DuplicatedFD};
+
+  struct stat FileInfo {};
+  errno = 0;
+  if (::fstat(StableFD.Get(), &FileInfo) != 0) {
+    const int HostError = errno;
+    return ErrorResult(HostError == 0 ? EIO : HostError);
+  }
+  if (!S_ISREG(FileInfo.st_mode)) {
+    // Non-regular writes retain the original single host call and never hold
+    // the VMA lock across a potentially blocking operation.
+    errno = 0;
+    const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+                                        Offset, IsV2, Flags);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError == 0 ? EIO : HostError);
+    }
+    return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
+  }
+
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Handler == nullptr) {
+    errno = 0;
+    const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+                                        Offset, IsV2, Flags);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError == 0 ? EIO : HostError);
+    }
+    return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
+  }
+
+  struct VectorWriteContext {
+    iovec* Vectors;
+    int Count;
+    int64_t Offset;
+    bool IsV2;
+    uint32_t Flags;
+  } Context {HostVectors, static_cast<int>(VectorCount), Offset, IsV2, Flags};
+  const auto Invoke = [](int FD, void* Opaque) noexcept -> ssize_t {
+    auto* Context = static_cast<VectorWriteContext*>(Opaque);
+    return HostVectorIO(FD, Context->Vectors, Context->Count, false, true, Context->Offset, Context->IsV2,
+                        Context->Flags);
+  };
+  const FEX::HLE::GuestFilePositionedWrite Write {
+    static_cast<std::uint64_t>(Offset), SelectedTotal,
+    std::span<const std::byte> {Payload, static_cast<std::size_t>(SelectedTotal)}, true,
+    IsV2 && (Flags & RWFAppendFlag) != 0, IsV2 && (Flags & RWFNoAppendFlag) != 0,
+  };
+  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableFD.Get(), Write, Invoke, &Context);
+}
+
+bool DecodeGuestIovec(const std::byte* Descriptor, uint32_t GuestWordBits, uint64_t& Base, uint64_t& Length) noexcept {
+  if (GuestWordBits == 32) {
+    uint32_t Words[2] {};
+    std::memcpy(Words, Descriptor, sizeof(Words));
+    const int32_t SignedLength = std::bit_cast<int32_t>(Words[1]);
+    if (SignedLength < 0) {
+      return false;
+    }
+    Base = Words[0];
+    Length = Words[1];
+    return true;
+  }
+
+  uint64_t Words[2] {};
+  std::memcpy(Words, Descriptor, sizeof(Words));
+  const int64_t SignedLength = std::bit_cast<int64_t>(Words[1]);
+  if (SignedLength < 0) {
+    return false;
+  }
+  Base = Words[0];
+  Length = Words[1];
+  return true;
+}
+
+bool IsNumericallyValidGuestRange(uint64_t Base, uint64_t Length, uint32_t GuestWordBits) noexcept {
+  if (GuestWordBits == 32) {
+    constexpr uint64_t GuestAddressSpaceSize = uint64_t {1} << 32;
+    return Base < GuestAddressSpaceSize && Length <= GuestAddressSpaceSize - Base;
+  }
+  return Length <= std::numeric_limits<uint64_t>::max() - Base;
+}
+
+uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+                       uint32_t GuestWordBits, bool IsRead, bool IsPositioned, int64_t Offset, bool IsV2,
+                       uint32_t Flags) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  if (GuestWordBits != 32 && GuestWordBits != 64) {
+    return ErrorResult(EINVAL);
+  }
+  if (Count > GuestIovMax) {
+    return ErrorResult(EINVAL);
+  }
+  if (IsPositioned && Offset < 0 && !(IsV2 && Offset == -1)) {
+    return ErrorResult(EINVAL);
+  }
+
+  const uint32_t VectorCount = Count;
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  const int HostDescriptor = HostFD(FD);
+
+  // A zero-vector call still reaches the host syscall so EBADF and other fd
+  // validation remains observable. The guest IOV pointer is not accessed.
+  if (VectorCount == 0) {
+    const ssize_t Result = HostVectorIO(HostDescriptor, nullptr, 0, IsRead, IsPositioned, Offset, IsV2, Flags);
+    if (Result < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError == 0 ? EIO : HostError);
+    }
+    return static_cast<uint64_t>(Result);
+  }
+
+  const std::size_t DescriptorSize = GuestWordBits == 32 ? 8 : 16;
+  const std::size_t DescriptorBytes = static_cast<std::size_t>(VectorCount) * DescriptorSize;
+  RawGuestDescriptors RawDescriptors {static_cast<std::byte*>(std::malloc(DescriptorBytes))};
+  GuestEntries Entries {static_cast<GuestIOVectorEntry*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(GuestIOVectorEntry)))};
+  HostIOVectors HostVectors {static_cast<iovec*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(iovec)))};
+  if (!RawDescriptors || !Entries || !HostVectors) {
+    return ErrorResult(ENOMEM);
+  }
+
+  uint64_t DescriptorAddress = GuestIov;
+  if (GuestWordBits == 32) {
+    DescriptorAddress = static_cast<uint32_t>(DescriptorAddress);
+  }
+  if (!IsNumericallyValidGuestRange(DescriptorAddress, DescriptorBytes, GuestWordBits) || DescriptorAddress > UINTPTR_MAX ||
+      FEXWasmCopyFromUser(RawDescriptors.get(), reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
+                          DescriptorBytes) != 0) {
+    return ErrorResult(EFAULT);
+  }
+
+  // Linux treats each guest iov_len as signed at its guest ABI width, checks
+  // the original pointer+length numeric range, and then truncates the running
+  // transfer total to MAX_RW_COUNT. Only the selected bytes need mapping
+  // permissions and backing storage.
+  uint64_t SelectedTotal = 0;
+  for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+    uint64_t Base {};
+    uint64_t Length {};
+    if (!DecodeGuestIovec(RawDescriptors.get() + static_cast<std::size_t>(Index) * DescriptorSize,
+                         GuestWordBits, Base, Length)) {
+      return ErrorResult(EINVAL);
+    }
+    if (!IsNumericallyValidGuestRange(Base, Length, GuestWordBits)) {
+      return ErrorResult(EFAULT);
+    }
+
+    const uint64_t Remaining = GuestMaxRWCount - SelectedTotal;
+    const uint64_t SelectedLength = Length < Remaining ? Length : Remaining;
+    Entries.get()[Index] = {Base, static_cast<std::size_t>(SelectedLength)};
+    SelectedTotal += SelectedLength;
+  }
+
+  const std::size_t PayloadSize = static_cast<std::size_t>(SelectedTotal);
+  std::byte DummyPayload {};
+  PayloadBuffer Payload {nullptr};
+  if (PayloadSize != 0) {
+    Payload.reset(static_cast<std::byte*>(std::malloc(PayloadSize)));
+    if (!Payload) {
+      return ErrorResult(ENOMEM);
+    }
+  }
+  std::byte* PayloadBase = PayloadSize == 0 ? &DummyPayload : Payload.get();
+
+  std::size_t PayloadOffset = 0;
+  for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+    const auto& Entry = Entries.get()[Index];
+    HostVectors.get()[Index].iov_base = PayloadBase + PayloadOffset;
+    HostVectors.get()[Index].iov_len = Entry.SelectedLength;
+    PayloadOffset += Entry.SelectedLength;
+  }
+
+  const uint32_t RequiredProtection = IsRead ? FEXCore::CPU::WasmGuestAddressSpace::Write : FEXCore::CPU::WasmGuestAddressSpace::Read;
+  if (IsRead) {
+    // Do not hold the mapping guard over a potentially blocking host syscall.
+    // Preflight every selected guest destination before reading host data.
+    for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+      const auto& Entry = Entries.get()[Index];
+      if (Entry.SelectedLength != 0 &&
+          FEXWasmValidateGuestRange(Frame, Entry.Base, Entry.SelectedLength, RequiredProtection) != 0) {
+        return ErrorResult(EFAULT);
+      }
+    }
+  } else {
+    // Snapshot every selected guest source before the single host writev call.
+    PayloadOffset = 0;
+    for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+      const auto& Entry = Entries.get()[Index];
+      if (Entry.SelectedLength != 0) {
+        if (FEXWasmCopyFromUser(Payload.get() + PayloadOffset,
+                                reinterpret_cast<const void*>(static_cast<uintptr_t>(Entry.Base)),
+                                Entry.SelectedLength) != 0) {
+          return ErrorResult(EFAULT);
+        }
+        PayloadOffset += Entry.SelectedLength;
+      }
+    }
+  }
+
+  if (!IsRead) {
+    return GuestVectorPwrite(Frame, HostDescriptor, HostVectors.get(), VectorCount, SelectedTotal, PayloadBase,
+                             IsPositioned, Offset, IsV2, Flags);
+  }
+
+  int StableFD = -1;
+  if (SelectedTotal != 0 && (!IsPositioned || (IsV2 && Offset == -1 && Flags == 0))) {
+    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
+      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD);
+    if (SyncResult != 0) {
+      return SyncResult;
+    }
+  } else if (SelectedTotal != 0 && IsPositioned && Offset >= 0 && (!IsV2 || Flags == 0)) {
+    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
+      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, Offset, SelectedTotal, StableFD);
+    if (SyncResult != 0) {
+      return SyncResult;
+    }
+  }
+  ScopedHostFD StableSource {StableFD};
+
+  const ssize_t HostResult = HostVectorIO(StableFD >= 0 ? StableFD : HostDescriptor, HostVectors.get(),
+                                          static_cast<int>(VectorCount), true, IsPositioned, Offset, IsV2, Flags);
+  if (HostResult < 0) {
+    const int HostError = errno;
+    return ErrorResult(HostError == 0 ? EIO : HostError);
+  }
+  if (static_cast<uint64_t>(HostResult) > SelectedTotal) {
+    return ErrorResult(EIO);
+  }
+
+  if (IsRead && HostResult != 0) {
+    uint64_t BytesRemaining = static_cast<uint64_t>(HostResult);
+    PayloadOffset = 0;
+    for (uint32_t Index = 0; Index < VectorCount && BytesRemaining != 0; ++Index) {
+      const auto& Entry = Entries.get()[Index];
+      const std::size_t CopyLength = static_cast<std::size_t>(
+          BytesRemaining < Entry.SelectedLength ? BytesRemaining : Entry.SelectedLength);
+      if (CopyLength != 0) {
+        if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), Payload.get() + PayloadOffset,
+                              CopyLength) != 0) {
+          return ErrorResult(EFAULT);
+        }
+        BytesRemaining -= CopyLength;
+      }
+      PayloadOffset += Entry.SelectedLength;
+    }
+  }
+
+  return static_cast<uint64_t>(HostResult);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestReadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
+                                                              uint64_t GuestIov, uint32_t Count,
+                                                              uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, false, 0, false, 0);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD,
+                                                               uint64_t GuestIov, uint32_t Count,
+                                                               uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, false, 0, false, 0);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmGuestPreadv(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+                   int64_t Offset, uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, true, Offset, false, 0);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmGuestPwritev(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+                    int64_t Offset, uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, true, Offset, false, 0);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmGuestPreadv2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+                    int64_t Offset, uint32_t Flags, uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, true, true, Offset, true, Flags);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmGuestPwritev2(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
+                     int64_t Offset, uint32_t Flags, uint32_t GuestWordBits) {
+  return GuestVectorIO(Frame, FD, GuestIov, Count, GuestWordBits, false, true, Offset, true, Flags);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY int
+FEXWasmGuestVectorOffsetFromRaw(uint64_t PosLow, uint64_t PosHigh, uint32_t GuestWordBits, int64_t* Offset) {
+  if (Offset == nullptr) {
+    return -EINVAL;
+  }
+
+  if (GuestWordBits == 64) {
+    // The x86-64 syscall ABI passes the complete offset in pos_l. The kernel's
+    // 64-bit pos_from_hilo shifts pos_h beyond the 64-bit result, so it is not
+    // part of the x86-64 offset.
+    *Offset = std::bit_cast<int64_t>(PosLow);
+    return 0;
+  }
+  if (GuestWordBits == 32) {
+    const uint64_t Bits = (static_cast<uint64_t>(static_cast<uint32_t>(PosHigh)) << 32) | static_cast<uint32_t>(PosLow);
+    *Offset = std::bit_cast<int64_t>(Bits);
+    return 0;
+  }
+  return -EINVAL;
+}

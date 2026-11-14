@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+namespace FEXCore::CPU::Wasm64 {
+void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header*) {
+  Require(Context.SystemImports != nullptr, "Wasm64 telemetry lowering has no system imports");
+  Require(Context.SystemImports->TelemetrySetValue.has_value(), "Wasm64 telemetry lowering has no runtime import");
+
+  const auto* Op = Context.IR.GetOp<IR::IROp_TelemetrySetValue>(CodeNode);
+  auto& Function = Context.Function;
+
+  EmitMaterializeGuestRegisters(Function);
+  EmitPublishGuestRIP(Function);
+
+  EmitBeginForeignCall(Function);
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, Context.IR, Op->Value, Context.GuestEntry);
+  Function.I32Const(static_cast<std::int32_t>(Op->TelemetryValueIndex));
+  Function.Call(*Context.SystemImports->TelemetrySetValue);
+  EmitFinishForeignCall(Function);
+
+  EmitGuestMemoryFaultCheck(Context);
+}
+} // namespace FEXCore::CPU::Wasm64

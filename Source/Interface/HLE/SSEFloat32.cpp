@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/SSEFloat.h"
+
+#include "Interface/HLE/SSEFloatCommon.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Utils/LogManager.h>
+
+#include <cstdint>
+
+namespace FEXCore::CPU {
+namespace {
+  constexpr uint32_t MXCSRDE = 1U << 1;
+  constexpr uint32_t MXCSRDAZ = 1U << 6;
+  constexpr uint32_t MXCSRUnderflowMask = 1U << 11;
+  constexpr uint32_t MXCSRFTZ = 1U << 15;
+  constexpr uint32_t MXCSRUE = 1U << 4;
+  constexpr uint32_t MXCSRPE = 1U << 5;
+  constexpr uint32_t F32Sign = 0x80000000U;
+  constexpr uint32_t F32Exponent = 0x7f800000U;
+  constexpr uint32_t F32Fraction = 0x007fffffU;
+  constexpr uint32_t F32QuietNaN = 0x00400000U;
+
+  bool IsSubnormal(uint32_t Bits) {
+    return (Bits & F32Exponent) == 0 && (Bits & F32Fraction) != 0;
+  }
+
+  bool IsNaN(uint32_t Bits) {
+    return (Bits & F32Exponent) == F32Exponent && (Bits & F32Fraction) != 0;
+  }
+
+  bool IsSignalingNaN(uint32_t Bits) {
+    return IsNaN(Bits) && (Bits & F32QuietNaN) == 0;
+  }
+
+  uint32_t ApplyUnmaskedExceptionPriority(uint32_t MXCSR, uint32_t Flags) {
+    constexpr uint32_t StatusFlags[] = {1U << 0, 1U << 1, 1U << 2, 1U << 3, 1U << 4, 1U << 5};
+    for (uint32_t Index = 0; Index < 6; ++Index) {
+      if ((Flags & StatusFlags[Index]) != 0 && (MXCSR & (1U << (Index + 7))) == 0) {
+        const uint32_t LowerPriorityFlags = 0x3fU & ~((1U << (Index + 1)) - 1);
+        return Flags & ~LowerPriorityFlags;
+      }
+    }
+    return Flags;
+  }
+
+  uint32_t ApplyDAZ(uint32_t Bits, bool DAZ) {
+    return DAZ && IsSubnormal(Bits) ? Bits & F32Sign : Bits;
+  }
+
+  float128_t ToF128(softfloat_state& State, uint32_t Bits) {
+    return f32_to_f128(&State, float32_t {Bits});
+  }
+
+  bool IsZero(float128_t Value) {
+    return (Value.v[1] & ~(uint64_t {1} << 63)) == 0 && Value.v[0] == 0;
+  }
+
+  void FixExactZeroSign(float128_t& Value, uint32_t Operation, uint32_t LeftBits, uint32_t RightBits, uint8_t RoundingMode) {
+    if (Operation != static_cast<uint32_t>(WasmSSEOperation::Add) && Operation != static_cast<uint32_t>(WasmSSEOperation::Subtract)) {
+      return;
+    }
+    if (!IsZero(Value)) {
+      return;
+    }
+
+    const bool LeftZero = (LeftBits & ~F32Sign) == 0;
+    const bool RightZero = (RightBits & ~F32Sign) == 0;
+    const bool LeftNegative = (LeftBits & F32Sign) != 0;
+    const bool EffectiveRightNegative = ((RightBits & F32Sign) != 0) ^ (Operation == static_cast<uint32_t>(WasmSSEOperation::Subtract));
+
+    // Same-sign zero inputs preserve that sign. Every other exact cancellation
+    // is -0 only under round-toward-negative-infinity.
+    const bool Negative = LeftZero && RightZero && LeftNegative == EffectiveRightNegative ? LeftNegative : RoundingMode == softfloat_round_min;
+    Value.v[1] = Negative ? (uint64_t {1} << 63) : 0;
+  }
+
+  [[noreturn]] void UnknownOperation(uint32_t Operation) {
+    ERROR_AND_DIE_FMT("Invalid Wasm SSE f32 operation {}", Operation);
+  }
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFloat32(FEXCore::Core::CpuStateFrame* Frame, uint32_t Operation,
+                                                                  uint64_t LeftBits, uint64_t RightBits) {
+  if (Frame == nullptr || Frame->Thread == nullptr) {
+    ERROR_AND_DIE_FMT("FEXWasmSSEFloat32 called without an active FEX thread");
+  }
+
+  const uint32_t MXCSR = Frame->State.mxcsr;
+  const bool DAZ = (MXCSR & MXCSRDAZ) != 0;
+  const uint32_t OriginalLeft = static_cast<uint32_t>(LeftBits);
+  const uint32_t OriginalRight = static_cast<uint32_t>(RightBits);
+  const bool Unary = Operation == static_cast<uint32_t>(WasmSSEOperation::SquareRoot);
+  if (Operation > static_cast<uint32_t>(WasmSSEOperation::SquareRoot)) {
+    UnknownOperation(Operation);
+  }
+
+  const uint32_t Left = ApplyDAZ(OriginalLeft, DAZ);
+  const uint32_t Right = Unary ? OriginalRight : ApplyDAZ(OriginalRight, DAZ);
+  uint32_t NewFlags = 0;
+
+  // SSE scalar arithmetic selects the first NaN operand, quiets an sNaN in
+  // place, and raises IE if either operand is signaling.
+  const bool LeftNaN = IsNaN(Left);
+  const bool RightNaN = !Unary && IsNaN(Right);
+  if (LeftNaN || RightNaN) {
+    const uint32_t SelectedNaN = LeftNaN ? Left : Right;
+    if (IsSignalingNaN(Left) || (!Unary && IsSignalingNaN(Right))) {
+      NewFlags |= 1;
+    }
+    WasmSSEResult Result {};
+    Result[0] = static_cast<uint64_t>(SelectedNaN | F32QuietNaN);
+    Result[1] = NewFlags;
+    Frame->State.mxcsr |= NewFlags;
+    return Result;
+  }
+
+  // Unlike conversions, SSE arithmetic reports a denormal-operand exception
+  // when DAZ is clear. A NaN operand suppresses this check above, as hardware
+  // does for scalar arithmetic.
+  if (!DAZ && (IsSubnormal(OriginalLeft) || (!Unary && IsSubnormal(OriginalRight)))) {
+    NewFlags |= MXCSRDE;
+  }
+
+  softfloat_state State {};
+  State.detectTininess = softfloat_tininess_beforeRounding;
+  State.roundingMode = softfloat_round_odd;
+  State.roundingPrecision = 80;
+
+  float128_t Left128 = ToF128(State, Left);
+  float128_t Right128 {};
+  if (!Unary) {
+    Right128 = ToF128(State, Right);
+  }
+
+  float128_t Intermediate = SSEFloatDetail::Intermediate(State, static_cast<WasmSSEOperation>(Operation), Left128, Right128);
+  const softfloat_state FinalState = SSEFloatDetail::FinalRoundingState(MXCSR);
+  FixExactZeroSign(Intermediate, Operation, Left, Right, FinalState.roundingMode);
+  State.roundingMode = FinalState.roundingMode;
+  const uint32_t ResultBits = static_cast<uint32_t>(f128_to_f32(&State, Intermediate).v);
+  NewFlags |= SSEFloatDetail::MXCSRFlags(State.exceptionFlags);
+
+  uint32_t FinalBits = ResultBits;
+  const bool UnderflowDetected = (NewFlags & MXCSRUE) != 0 || IsSubnormal(ResultBits);
+  if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
+    // With UE unmasked, x86 raises the underflow fault before committing the
+    // result. Its fault state records UE without PE, even for an exact tiny
+    // result. Leave the candidate unflushed; the caller checks these flags
+    // before committing it to guest state.
+    NewFlags |= MXCSRUE;
+  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
+    // FTZ applies when underflow is masked. It flushes even exact subnormals
+    // and reports UE|PE.
+    FinalBits &= F32Sign;
+    NewFlags |= MXCSRUE | MXCSRPE;
+  }
+
+  NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);
+  Frame->State.mxcsr |= NewFlags;
+  WasmSSEResult Result {};
+  Result[0] = FinalBits;
+  Result[1] = NewFlags;
+  return Result;
+}
+} // namespace FEXCore::CPU

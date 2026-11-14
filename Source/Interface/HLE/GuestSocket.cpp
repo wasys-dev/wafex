@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestSocket.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <bit>
+#include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace {
+constexpr uint64_t GuestPageSize = 4096;
+constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
+constexpr uint64_t GuestMaxSSIZE = static_cast<uint64_t>(std::numeric_limits<ssize_t>::max());
+constexpr std::size_t LinuxSockaddrStorageSize = 128;
+
+static_assert(sizeof(sockaddr_storage) == LinuxSockaddrStorageSize);
+static_assert(sizeof(socklen_t) == sizeof(uint32_t));
+static_assert(sizeof(int) == sizeof(int32_t));
+
+struct FreeBuffer {
+  void operator()(std::byte* Buffer) const noexcept {
+    std::free(Buffer);
+  }
+};
+using MallocBuffer = std::unique_ptr<std::byte, FreeBuffer>;
+
+struct HostPayloadBuffer {
+  std::byte Dummy {};
+  MallocBuffer Allocated {nullptr};
+
+  std::byte* Allocate(std::size_t Size) noexcept {
+    if (Size == 0) {
+      return &Dummy;
+    }
+    Allocated.reset(static_cast<std::byte*>(std::malloc(Size)));
+    return Allocated.get();
+  }
+};
+
+uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<uint64_t>(-Error);
+}
+
+bool GetGuestIOAmount(uint64_t Length, std::size_t& Amount) noexcept {
+  if (Length > GuestMaxSSIZE) {
+    return false;
+  }
+
+  // Linux import_ubuf clamps socket I/O to MAX_RW_COUNT before access checks.
+  Amount = static_cast<std::size_t>(Length > GuestMaxRWCount ? GuestMaxRWCount : Length);
+  return true;
+}
+
+bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t Protection) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  return Address <= UINTPTR_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+}
+
+bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, void* HostBuffer, uint64_t GuestAddress, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (!ValidateGuestRange(Frame, GuestAddress, Size, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+}
+
+bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (!ValidateGuestRange(Frame, GuestAddress, Size, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+    return false;
+  }
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+}
+
+bool ReadGuestSocklen(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, int32_t& Length) noexcept {
+  uint32_t RawLength {};
+  if (!CopyFromGuest(Frame, &RawLength, GuestAddress, sizeof(RawLength))) {
+    return false;
+  }
+  Length = std::bit_cast<int32_t>(RawLength);
+  return true;
+}
+
+int CopySockaddrToGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint64_t GuestLengthPointer, int32_t GuestCapacity,
+                        const sockaddr_storage& HostAddress, socklen_t HostLength) noexcept {
+  if (HostLength > sizeof(HostAddress)) {
+    return EOVERFLOW;
+  }
+  if (GuestCapacity < 0) {
+    return EINVAL;
+  }
+
+  const uint32_t ActualLength = HostLength;
+  if (!CopyToGuest(Frame, GuestLengthPointer, &ActualLength, sizeof(ActualLength))) {
+    return EFAULT;
+  }
+
+  const std::size_t CopyLength = HostLength < static_cast<uint32_t>(GuestCapacity) ? HostLength : static_cast<std::size_t>(GuestCapacity);
+  if (!CopyToGuest(Frame, GuestAddress, &HostAddress, CopyLength)) {
+    return EFAULT;
+  }
+  return 0;
+}
+
+int CopySockaddrFromGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, uint32_t RawLength, sockaddr_storage& HostAddress,
+                          socklen_t& HostLength) noexcept {
+  const int32_t SignedLength = std::bit_cast<int32_t>(RawLength);
+  if (SignedLength < 0 || static_cast<uint32_t>(SignedLength) > LinuxSockaddrStorageSize) {
+    return EINVAL;
+  }
+
+  HostLength = static_cast<socklen_t>(SignedLength);
+  if (HostLength != 0 && !CopyFromGuest(Frame, &HostAddress, GuestAddress, HostLength)) {
+    return EFAULT;
+  }
+  return 0;
+}
+
+uint64_t GuestGetName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint64_t AddrlenPointer, bool Peer) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  sockaddr_storage HostAddress {};
+  socklen_t HostLength = sizeof(HostAddress);
+  const int Result = Peer ? ::getpeername(FD, reinterpret_cast<sockaddr*>(&HostAddress), &HostLength) :
+                            ::getsockname(FD, reinterpret_cast<sockaddr*>(&HostAddress), &HostLength);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+
+  int32_t GuestCapacity {};
+  if (!ReadGuestSocklen(Frame, AddrlenPointer, GuestCapacity)) {
+    return ErrorResult(EFAULT);
+  }
+  const int CopyError = CopySockaddrToGuest(Frame, Sockaddr, AddrlenPointer, GuestCapacity, HostAddress, HostLength);
+  return CopyError == 0 ? 0 : ErrorResult(CopyError);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
+                                                              uint64_t Length, int32_t Flags, uint64_t Sockaddr, uint32_t Addrlen) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Length, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+
+  sockaddr_storage HostAddress {};
+  const sockaddr* HostAddressPointer = nullptr;
+  socklen_t HostAddressLength = 0;
+  if (Sockaddr != 0) {
+    const int32_t SignedAddressLength = std::bit_cast<int32_t>(Addrlen);
+    if (SignedAddressLength < 0 || static_cast<uint32_t>(SignedAddressLength) > LinuxSockaddrStorageSize) {
+      return ErrorResult(EINVAL);
+    }
+    HostAddressPointer = reinterpret_cast<const sockaddr*>(&HostAddress);
+    HostAddressLength = static_cast<socklen_t>(SignedAddressLength);
+    if (!CopyFromGuest(Frame, &HostAddress, Sockaddr, static_cast<std::size_t>(SignedAddressLength))) {
+      return ErrorResult(EFAULT);
+    }
+  }
+
+  if (Amount != 0 && !ValidateGuestRange(Frame, Buffer, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+    return ErrorResult(EFAULT);
+  }
+  HostPayloadBuffer Payload;
+  std::byte* HostBuffer = Payload.Allocate(Amount);
+  if (!HostBuffer) {
+    return ErrorResult(ENOMEM);
+  }
+  if (!CopyFromGuest(Frame, HostBuffer, Buffer, Amount)) {
+    return ErrorResult(EFAULT);
+  }
+
+  const ssize_t Result = ::sendto(FD, HostBuffer, Amount, Flags, HostAddressPointer, HostAddressLength);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+  if (static_cast<uint64_t>(Result) > Amount) {
+    return ErrorResult(EIO);
+  }
+  return static_cast<uint64_t>(Result);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
+                                                                uint64_t Length, int32_t Flags, uint64_t Sockaddr, uint64_t AddrlenPointer) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  std::size_t Amount {};
+  if (!GetGuestIOAmount(Length, Amount)) {
+    return ErrorResult(EINVAL);
+  }
+
+  bool HasNegativeAddressCapacity = false;
+  std::size_t GuestAddressCapacity = 0;
+  if (Sockaddr != 0) {
+    uint32_t RawAddressCapacity {};
+    if (AddrlenPointer == 0 || !CopyFromGuest(Frame, &RawAddressCapacity, AddrlenPointer, sizeof(RawAddressCapacity))) {
+      return ErrorResult(EFAULT);
+    }
+    const int32_t SignedAddressCapacity = std::bit_cast<int32_t>(RawAddressCapacity);
+    HasNegativeAddressCapacity = SignedAddressCapacity < 0;
+    if (!HasNegativeAddressCapacity) {
+      GuestAddressCapacity = static_cast<std::size_t>(SignedAddressCapacity);
+      if (!ValidateGuestRange(Frame, AddrlenPointer, sizeof(uint32_t), FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+        return ErrorResult(EFAULT);
+      }
+    }
+  }
+
+  if (Amount != 0 && !ValidateGuestRange(Frame, Buffer, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+    return ErrorResult(EFAULT);
+  }
+  HostPayloadBuffer Payload;
+  std::byte* HostBuffer = Payload.Allocate(Amount);
+  if (!HostBuffer) {
+    return ErrorResult(ENOMEM);
+  }
+
+  sockaddr_storage HostAddress {};
+  socklen_t HostAddressLength = Sockaddr != 0 ? sizeof(HostAddress) : 0;
+  sockaddr* HostAddressPointer = Sockaddr != 0 ? reinterpret_cast<sockaddr*>(&HostAddress) : nullptr;
+
+  // No guest-memory guard spans this potentially blocking call. If the guest
+  // mapping changes after preflight, the packet may be consumed before a copy
+  // back reports EFAULT.
+  const ssize_t Result = ::recvfrom(FD, HostBuffer, Amount, Flags, HostAddressPointer, Sockaddr != 0 ? &HostAddressLength : nullptr);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+  if (Sockaddr != 0 && HostAddressLength > sizeof(HostAddress)) {
+    return ErrorResult(EOVERFLOW);
+  }
+
+  const std::size_t PayloadBytes = static_cast<uint64_t>(Result) > Amount ? Amount : static_cast<std::size_t>(Result);
+  if (!CopyToGuest(Frame, Buffer, HostBuffer, PayloadBytes)) {
+    return ErrorResult(EFAULT);
+  }
+  if (HasNegativeAddressCapacity) {
+    // Linux consumes the received message and copies its payload before
+    // move_addr_to_user rejects a negative socklen_t capacity with EINVAL.
+    return ErrorResult(EINVAL);
+  }
+
+  if (Sockaddr != 0) {
+    const uint32_t ActualAddressLength = static_cast<uint32_t>(HostAddressLength);
+    if (!CopyToGuest(Frame, AddrlenPointer, &ActualAddressLength, sizeof(ActualAddressLength))) {
+      return ErrorResult(EFAULT);
+    }
+    const std::size_t AddressBytes = HostAddressLength < GuestAddressCapacity ? HostAddressLength : GuestAddressCapacity;
+    if (!CopyToGuest(Frame, Sockaddr, &HostAddress, AddressBytes)) {
+      return ErrorResult(EFAULT);
+    }
+  }
+
+  return static_cast<uint64_t>(Result);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSocketPair(FEXCore::Core::CpuStateFrame* Frame, int32_t Domain, int32_t Type,
+                                                                  int32_t Protocol, uint64_t GuestFDs) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  int HostFDs[2] {-1, -1};
+  if (::socketpair(Domain, Type, Protocol, HostFDs) < 0) {
+    return ErrorResult(errno);
+  }
+  // The host validates domain/type/protocol first. If the guest result array
+  // is bad or remapped after this call, dispose of both newly created FDs.
+  if (!CopyToGuest(Frame, GuestFDs, HostFDs, sizeof(HostFDs))) {
+    (void)::close(HostFDs[0]);
+    (void)::close(HostFDs[1]);
+    return ErrorResult(EFAULT);
+  }
+  return 0;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetSockName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+                                                                   uint64_t AddrlenPointer) {
+  return GuestGetName(Frame, FD, Sockaddr, AddrlenPointer, false);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetPeerName(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+                                                                   uint64_t AddrlenPointer) {
+  return GuestGetName(Frame, FD, Sockaddr, AddrlenPointer, true);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestAccept4(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr,
+                                                               uint64_t AddrlenPointer, int32_t Flags) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  sockaddr_storage HostAddress {};
+  socklen_t HostLength = sizeof(HostAddress);
+  const int AcceptedFD =
+    ::accept4(FD, Sockaddr != 0 ? reinterpret_cast<sockaddr*>(&HostAddress) : nullptr, Sockaddr != 0 ? &HostLength : nullptr, Flags);
+  if (AcceptedFD < 0) {
+    return ErrorResult(errno);
+  }
+  if (Sockaddr == 0) {
+    return static_cast<uint64_t>(AcceptedFD);
+  }
+
+  int32_t GuestCapacity {};
+  if (!ReadGuestSocklen(Frame, AddrlenPointer, GuestCapacity)) {
+    (void)::close(AcceptedFD);
+    return ErrorResult(EFAULT);
+  }
+  const int CopyError = CopySockaddrToGuest(Frame, Sockaddr, AddrlenPointer, GuestCapacity, HostAddress, HostLength);
+  if (CopyError != 0) {
+    (void)::close(AcceptedFD);
+    return ErrorResult(CopyError);
+  }
+  return static_cast<uint64_t>(AcceptedFD);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestBind(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  sockaddr_storage HostAddress {};
+  socklen_t HostLength {};
+  const int AddressError = CopySockaddrFromGuest(Frame, Sockaddr, Addrlen, HostAddress, HostLength);
+  if (AddressError != 0) {
+    return ErrorResult(AddressError);
+  }
+
+  if (::bind(FD, reinterpret_cast<const sockaddr*>(&HostAddress), HostLength) < 0) {
+    return ErrorResult(errno);
+  }
+  return 0;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestConnect(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
+  if (!Frame) {
+    return ErrorResult(EFAULT);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  sockaddr_storage HostAddress {};
+  socklen_t HostLength {};
+  const int AddressError = CopySockaddrFromGuest(Frame, Sockaddr, Addrlen, HostAddress, HostLength);
+  if (AddressError != 0) {
+    return ErrorResult(AddressError);
+  }
+
+  if (::connect(FD, reinterpret_cast<const sockaddr*>(&HostAddress), HostLength) < 0) {
+    return ErrorResult(errno);
+  }
+  return 0;
+}

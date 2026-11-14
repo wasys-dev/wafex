@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU::Wasm64 {
+
+void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition) {
+  // Match the existing native backend's condition aliases. The flag packing
+  // path also uses FU/FNU when reading the x86 overflow flag.
+  switch (Condition) {
+  case IR::CondClass::FLU: Condition = IR::CondClass::SLT; break;
+  case IR::CondClass::FGE: Condition = IR::CondClass::SGE; break;
+  case IR::CondClass::FLEU: Condition = IR::CondClass::SLE; break;
+  case IR::CondClass::FGT: Condition = IR::CondClass::SGT; break;
+  case IR::CondClass::FU: Condition = IR::CondClass::VS; break;
+  case IR::CondClass::FNU: Condition = IR::CondClass::VC; break;
+  default: break;
+  }
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+  Function.LocalSet(WasmScratchLocal0);
+  const auto Bit = [&](uint32_t Shift, bool Invert = false) {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(Shift);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    if (Invert) {
+      Function.I64Const(1);
+      Function.I64Xor();
+    }
+  };
+  switch (Condition) {
+  case IR::CondClass::EQ: Bit(30); break;
+  case IR::CondClass::NEQ: Bit(30, true); break;
+  case IR::CondClass::UGE: Bit(29); break;
+  case IR::CondClass::ULT: Bit(29, true); break;
+  case IR::CondClass::MI: Bit(31); break;
+  case IR::CondClass::PL: Bit(31, true); break;
+  case IR::CondClass::VS: Bit(28); break;
+  case IR::CondClass::VC: Bit(28, true); break;
+  case IR::CondClass::UGT:
+  case IR::CondClass::ULE:
+    Bit(29, Condition == IR::CondClass::ULE);
+    Bit(30, Condition == IR::CondClass::UGT);
+    if (Condition == IR::CondClass::UGT) {
+      Function.I64And();
+    } else {
+      Function.I64Or();
+    }
+    break;
+  case IR::CondClass::SGE:
+  case IR::CondClass::SLT:
+  case IR::CondClass::SGT:
+  case IR::CondClass::SLE:
+    Bit(31);
+    Bit(28);
+    Function.I64Xor();
+    if (Condition == IR::CondClass::SGE || Condition == IR::CondClass::SGT) {
+      Function.I64Const(1);
+      Function.I64Xor();
+    }
+    if (Condition == IR::CondClass::SGT) {
+      Bit(30, true);
+      Function.I64And();
+    } else if (Condition == IR::CondClass::SLE) {
+      Bit(30);
+      Function.I64Or();
+    }
+    break;
+  case IR::CondClass::AL: Function.I64Const(1); break;
+  default: ERROR_AND_DIE_FMT("Wasm64 does not implement NZCV condition {}", static_cast<uint32_t>(Condition));
+  }
+  Function.I32WrapI64();
+}
+
+uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description) {
+  Require(!Value.IsInvalid() && !Value.IsImmediate(), "Wasm64 {} requires an inline integer constant", Description);
+  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+    return IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+  }
+  if (Header->Op == IR::IROps::OP_CONSTANT) {
+    return IR.GetOp<IR::IROp_Constant>(Value)->Constant;
+  }
+  Require(false, "Wasm64 {} requires an inline integer constant, got {}", Description, IR::GetName(Header->Op));
+  return 0;
+}
+
+void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
+                        bool Signed, uint64_t GuestEntry) {
+  EmitValue(Function, IR, Value, GuestEntry);
+  if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+    if (Signed) {
+      Function.I64Const(32);
+      Function.I64Shl();
+      Function.I64Const(32);
+      Function.I64ShrS();
+    }
+  }
+}
+
+void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
+                                  uint32_t Width, bool SignedOverflow, uint64_t GuestEntry) {
+  EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, false, GuestEntry);
+  Function.LocalSet(WasmScratchLocal0);
+  EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, false, GuestEntry);
+  Function.LocalSet(WasmScratchLocal1);
+
+  if (SignedOverflow) {
+    // ((a ^ b) & (a ^ (a - b)))[Width - 1] is subtraction overflow.
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Sub();
+    if (Width == 32) {
+      Function.I32WrapI64();
+      Function.I64ExtendI32U();
+    }
+    Function.LocalSet(WasmArithmeticResultLocal);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Xor();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Xor();
+    Function.I64And();
+    Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << (Width - 1)));
+    Function.I64And();
+    Function.I64Eqz();
+    // Eqz is true for no overflow. VS wants overflow; VC wants no overflow.
+    if (CondJump->Cond == IR::CondClass::VS || CondJump->Cond == IR::CondClass::FU) {
+      Function.I32Eqz();
+    }
+    return;
+  }
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Sub();
+  if (Width == 32) {
+    Function.I32WrapI64();
+    Function.I64ExtendI32U();
+    Function.I64Const(32);
+    Function.I64Shl();
+    Function.I64Const(32);
+    Function.I64ShrS();
+  }
+  Function.I64Const(0);
+  if (CondJump->Cond == IR::CondClass::MI) {
+    Function.I64LtS();
+  } else {
+    Function.I64GeS();
+  }
+}
+
+void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump, uint64_t GuestEntry) {
+  if (CondJump->FromNZCV) {
+    EmitNZCVCondition(Function, CondJump->Cond);
+    return;
+  }
+
+  IR::CondClass Condition = CondJump->Cond;
+  switch (Condition) {
+  case IR::CondClass::FLU: Condition = IR::CondClass::SLT; break;
+  case IR::CondClass::FGE: Condition = IR::CondClass::SGE; break;
+  case IR::CondClass::FLEU: Condition = IR::CondClass::SLE; break;
+  case IR::CondClass::FGT: Condition = IR::CondClass::SGT; break;
+  case IR::CondClass::FU: Condition = IR::CondClass::VS; break;
+  case IR::CondClass::FNU: Condition = IR::CondClass::VC; break;
+  default: break;
+  }
+
+  if (Condition == IR::CondClass::AL) {
+    Function.I32Const(1);
+    return;
+  }
+  if (Condition == IR::CondClass::TSTZ || Condition == IR::CondClass::TSTNZ) {
+    // Native TSTZ/TSTNZ lowering uses TBZ/TBNZ and does not need an explicit
+    // comparison width. Those IR nodes leave CompareSize invalid; test the
+    // normalized 64-bit GPR value in that case. Keep an explicitly supplied
+    // 32/64-bit width meaningful for callers that do provide one.
+    const uint32_t Width = CondJump->CompareSize == IR::OpSize::iInvalid ? 64 : RequireIntegerBitWidth(CondJump->CompareSize);
+    const uint64_t Bit = RequireInlineConstant(IR, CondJump->Cmp2, "bit-test condition");
+    Require(Bit < Width, "Wasm64 bit-test condition index {} is outside its {}-bit operand", Bit, Width);
+    EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, false, GuestEntry);
+    Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << Bit));
+    Function.I64And();
+    Function.I64Eqz();
+    if (Condition == IR::CondClass::TSTNZ) {
+      Function.I32Eqz();
+    }
+    return;
+  }
+  // Several native frontend conditionals have no explicit comparison size.
+  // The native backend interprets every non-i32 value as a 64-bit GPR test;
+  // keep that contract for iInvalid while still rejecting unsupported explicit
+  // widths in Wasm lowering.
+  const uint32_t Width = CondJump->CompareSize == IR::OpSize::iInvalid ? 64 : RequireIntegerBitWidth(CondJump->CompareSize);
+  if (Condition == IR::CondClass::MI || Condition == IR::CondClass::PL) {
+    EmitSubtractionSignCondition(Function, IR, CondJump, Width, false, GuestEntry);
+    return;
+  }
+  if (Condition == IR::CondClass::VS || Condition == IR::CondClass::VC) {
+    EmitSubtractionSignCondition(Function, IR, CondJump, Width, true, GuestEntry);
+    return;
+  }
+
+  const bool Signed =
+    Condition == IR::CondClass::SGE || Condition == IR::CondClass::SLT || Condition == IR::CondClass::SGT || Condition == IR::CondClass::SLE;
+  EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, Signed, GuestEntry);
+  EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, Signed, GuestEntry);
+  switch (Condition) {
+  case IR::CondClass::EQ: Function.I64Eq(); break;
+  case IR::CondClass::NEQ: Function.I64Ne(); break;
+  case IR::CondClass::UGE: Function.I64GeU(); break;
+  case IR::CondClass::ULT: Function.I64LtU(); break;
+  case IR::CondClass::UGT: Function.I64GtU(); break;
+  case IR::CondClass::ULE: Function.I64LeU(); break;
+  case IR::CondClass::SGE: Function.I64GeS(); break;
+  case IR::CondClass::SLT: Function.I64LtS(); break;
+  case IR::CondClass::SGT: Function.I64GtS(); break;
+  case IR::CondClass::SLE: Function.I64LeS(); break;
+  default: ERROR_AND_DIE_FMT("Wasm64 does not implement non-NZCV branch condition {}", static_cast<uint32_t>(Condition));
+  }
+}
+
+void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)IROp;
+  Require(ThunkImport.has_value(), "Wasm thunk helper is unavailable");
+  const auto* Thunk = IR.GetOp<IR::IROp_Thunk>(CodeNode);
+  EmitMaterializeGuestRegisters(Function);
+  EmitPublishGuestRIP(Function);
+  constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load(SignalRestoreGenerationOffset), "Wasm64 could not snapshot the signal-restore generation before a thunk");
+  Function.LocalSet(WasmScratchLocal2);
+
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, IR, Thunk->ArgPtr, GuestEntry);
+  static_assert(sizeof(Thunk->ThunkNameHash.data) == 32);
+  for (uint32_t Word = 0; Word < 4; ++Word) {
+    uint64_t Value = 0;
+    for (uint32_t Byte = 0; Byte < 8; ++Byte) {
+      Value |= uint64_t {Thunk->ThunkNameHash.data[Word * 8 + Byte]} << (Byte * 8);
+    }
+    Function.I64Const(std::bit_cast<int64_t>(Value));
+  }
+  Function.Call(*ThunkImport);
+
+  // The host thunk's guest-memory helpers have already updated the materialized
+  // frame on failure. Check that record before a signal-generation change can
+  // take the Continue path, and do not restore stale post-RA locals over it.
+  EmitGuestMemoryFaultCheck(*this, false);
+
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load(SignalRestoreGenerationOffset), "Wasm64 could not reload the signal-restore generation after a thunk");
+  Function.LocalGet(WasmScratchLocal2);
+  Function.I64Ne();
+  Function.If();
+  Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+  Function.Return();
+  Function.End();
+
+  EmitRestoreGuestRegisters(Function);
+  return;
+}
+
+void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)IROp;
+  const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+  const uint32_t TargetIndex = GetBlockIndex(Jump->TargetBlock, "jump");
+  Function.I64Const(TargetIndex);
+  Function.LocalSet(WasmBlockIndexLocal);
+  Require(Function.Br(1), "Wasm64 could not branch from an IR block back to its dispatch loop");
+  SawTerminator = true;
+  return;
+}
+
+void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)IROp;
+  const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+  const uint32_t TrueTargetIndex = GetBlockIndex(Jump->TrueBlock, "conditional true branch");
+  const uint32_t FalseTargetIndex = GetBlockIndex(Jump->FalseBlock, "conditional false branch");
+  EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+  Function.If();
+  Function.I64Const(TrueTargetIndex);
+  Function.LocalSet(WasmBlockIndexLocal);
+  Function.Else();
+  Function.I64Const(FalseTargetIndex);
+  Function.LocalSet(WasmBlockIndexLocal);
+  Function.End();
+  Require(Function.Br(1), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
+  SawTerminator = true;
+  return;
+}
+
+void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)CodeNode;
+  (void)IROp;
+  // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
+  // register stores before this terminator. Keep that RIP for the HLE
+  // dispatcher; it advances it after handling the syscall.
+  EmitMaterializeGuestRegisters(Function);
+  Function.I64Const(static_cast<int64_t>(WasmExitReason::Syscall));
+  Function.Return();
+  SawTerminator = true;
+  return;
+}
+
+void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  (void)IROp;
+  const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+  const bool HasCallReturnAddress = !Exit->CallReturnAddress.IsInvalid();
+  const bool HasCallReturnBlock = !Exit->CallReturnBlock.IsInvalid();
+  Require(Exit->Hint == IR::BranchHint::Call || (!HasCallReturnAddress && !HasCallReturnBlock), "Wasm64 JIT only accepts call-return "
+                                                                                                "metadata on call exits");
+  Require(!HasCallReturnBlock || HasCallReturnAddress, "Wasm64 JIT requires a call return address when a call-return block is provided");
+  Require(Exit->PatchSiteAddress == 0 && Exit->PatchSiteSize == 0, "Wasm64 JIT does not implement patchable guest exits");
+
+  // The x86 frontend has already pushed the guest return address for CALL (and popped it for RET)
+  // before emitting ExitFunction. CallReturnAddress and CallReturnBlock only seed native shadow-call
+  // stack optimizations; the Wasm dispatcher follows NewRIP from the materialized guest frame.
+  EmitMaterializeGuestRegisters(Function);
+  Function.LocalGet(WasmStateParameter);
+  EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
+  Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
+  Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+  Function.Return();
+  SawTerminator = true;
+  return;
+}
+} // namespace FEXCore::CPU::Wasm64

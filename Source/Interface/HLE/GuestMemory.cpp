@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestMemory.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestAddressSpace.h"
+#endif
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cstdint>
+#include <csignal>
+#include <limits>
+
+namespace FEXCore::CPU {
+namespace {
+  // Every guest memory helper, including aligned accesses, shares this lock.
+  alignas(64) std::atomic_flag GuestMemoryLock = ATOMIC_FLAG_INIT;
+
+#if defined(ARCHITECTURE_wasm64)
+  constexpr uint32_t WasmPageShift = 16;
+#endif
+
+  void RequireFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+    if (Frame == nullptr || Frame->Thread == nullptr) {
+      __builtin_trap();
+    }
+  }
+
+  void ClearFault(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+    Frame->SynchronousFaultData = {};
+    Frame->WasmMemoryFaultAddress = 0;
+  }
+
+  bool IsValidWidth(uint32_t Width, bool Vector) noexcept {
+    if (Vector) {
+      return Width == 1 || Width == 2 || Width == 4 || Width == 8 || Width == 16;
+    }
+    return Width == 1 || Width == 2 || Width == 4 || Width == 8;
+  }
+
+  bool IsValidRange(uint64_t Address, uint32_t Width, uint64_t& FaultAddress) noexcept {
+    FaultAddress = Address;
+    if (Address == 0 || Width == 0 || static_cast<uint64_t>(Width - 1) > std::numeric_limits<uint64_t>::max() - Address) {
+      return false;
+    }
+    const uint64_t LastByte = Address + Width - 1;
+
+#if defined(ARCHITECTURE_wasm64)
+    const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+    if ((LastByte >> WasmPageShift) < PageCount) {
+      return true;
+    }
+
+    // Report the first byte beyond the current linear-memory extent when the
+    // access starts inside memory and crosses its end.
+    if ((Address >> WasmPageShift) < PageCount && PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+      FaultAddress = PageCount << WasmPageShift;
+    }
+    return false;
+#else
+    if (Address > std::numeric_limits<uintptr_t>::max() || LastByte > std::numeric_limits<uintptr_t>::max()) {
+      if (Address <= std::numeric_limits<uintptr_t>::max() && std::numeric_limits<uintptr_t>::max() < std::numeric_limits<uint64_t>::max()) {
+        FaultAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max()) + 1;
+      }
+      return false;
+    }
+    return true;
+#endif
+  }
+
+  uint8_t* GuestBytes(uint64_t Address) noexcept {
+    return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(Address));
+  }
+
+  void RecordPageFault(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, bool IsWrite, bool IsProtectionFault = false,
+                       uint32_t RegionProtection = 0) noexcept {
+    Frame->SynchronousFaultData = {};
+    auto& Fault = Frame->SynchronousFaultData;
+    Fault.FaultToTopAndGeneratedException = true;
+    Fault.Signal = SIGSEGV;
+    Fault.TrapNo = 14; // x86 #PF
+    Fault.si_code = IsProtectionFault ? SEGV_ACCERR : SEGV_MAPERR;
+    // x86 #PF error-code U/S=1 for guest user access, W/R=1 for writes.
+    // x86 reports the P bit for a protection violation only when the guest
+    // mapping has some present permission. PROT_NONE is mapped for SIGSEGV
+    // classification but faults with P=0, as it does on a native x86 host.
+    Fault.err_code = static_cast<uint16_t>(0x4 | (IsWrite ? 0x2 : 0) | (IsProtectionFault && RegionProtection != 0 ? 0x1 : 0));
+    Frame->WasmMemoryFaultAddress = Address;
+  }
+
+  void RecordBusError(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, bool IsWrite) noexcept {
+    Frame->SynchronousFaultData = {};
+    auto& Fault = Frame->SynchronousFaultData;
+    Fault.FaultToTopAndGeneratedException = true;
+    Fault.Signal = SIGBUS;
+    Fault.TrapNo = 14; // x86 #PF: the file mapping exists but has no backing page.
+    Fault.si_code = BUS_ADRERR;
+    // Keep the x86 page-fault user and write bits accurate. Bus errors are
+    // reported only after the address-space permission check succeeds.
+    Fault.err_code = static_cast<uint16_t>(0x4 | (IsWrite ? 0x2 : 0));
+    Frame->WasmMemoryFaultAddress = Address;
+  }
+
+  bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryGuard& Guard, uint64_t Address, uint32_t Width,
+                              bool IsWrite, std::array<uint8_t*, 16>& BytePointers) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+    if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+      const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
+      const auto Result = AddressSpace->CheckLocked(Address, Width, RequiredProtection, Guard);
+      if (Result.Kind != WasmGuestAddressSpace::CheckKind::None) {
+        if (Result.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
+          RecordBusError(Frame, Result.Address, IsWrite);
+          return false;
+        }
+        const bool IsProtectionFault = Result.Kind == WasmGuestAddressSpace::CheckKind::Protection;
+        RecordPageFault(Frame, Result.Address, IsWrite, IsProtectionFault, Result.Protection);
+        return false;
+      }
+
+      // A mapped guest address is not necessarily its Wasm linear-memory
+      // offset. Preflight every backing span and retain byte pointers so a
+      // cross-region store/RMW cannot partially modify guest memory.
+      uint64_t GuestCursor = Address;
+      uint32_t TranslatedBytes = 0;
+      while (TranslatedBytes < Width) {
+        const uint32_t Remaining = Width - TranslatedBytes;
+        const auto Translation = AddressSpace->TranslateLocked(GuestCursor, Remaining, RequiredProtection, Guard);
+        if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 || Translation.Length > Remaining) {
+          if (Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
+            RecordBusError(Frame, Translation.Address, IsWrite);
+            return false;
+          }
+          const bool IsProtectionFault = Translation.Kind == WasmGuestAddressSpace::CheckKind::Protection;
+          const uint64_t FaultAddress = Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? GuestCursor : Translation.Address;
+          RecordPageFault(Frame, FaultAddress, IsWrite, IsProtectionFault, Translation.Protection);
+          return false;
+        }
+
+        uint64_t HostFaultAddress {};
+        if (!IsValidRange(Translation.HostAddress, static_cast<uint32_t>(Translation.Length), HostFaultAddress)) {
+          const uint64_t HostOffset = HostFaultAddress >= Translation.HostAddress ? HostFaultAddress - Translation.HostAddress : 0;
+          const uint64_t GuestOffset = HostOffset < Translation.Length ? HostOffset : Translation.Length - 1;
+          RecordPageFault(Frame, GuestCursor + GuestOffset, IsWrite);
+          return false;
+        }
+
+        auto* HostBytes = GuestBytes(Translation.HostAddress);
+        for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
+          BytePointers[TranslatedBytes + Index] = HostBytes + Index;
+        }
+        TranslatedBytes += static_cast<uint32_t>(Translation.Length);
+        GuestCursor += Translation.Length;
+      }
+      if (IsWrite) {
+        AddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+      }
+      return true;
+    }
+#else
+    (void)Guard;
+#endif
+
+    uint64_t FaultAddress {};
+    if (!IsValidRange(Address, Width, FaultAddress)) {
+      RecordPageFault(Frame, FaultAddress, IsWrite);
+      return false;
+    }
+    auto* HostBytes = GuestBytes(Address);
+    for (uint32_t Index = 0; Index < Width; ++Index) {
+      BytePointers[Index] = HostBytes + Index;
+    }
+    return true;
+  }
+
+  void RecordGeneralProtectionFault(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+    Frame->SynchronousFaultData = {};
+    auto& Fault = Frame->SynchronousFaultData;
+    Fault.FaultToTopAndGeneratedException = true;
+    Fault.Signal = SIGSEGV;
+    Fault.TrapNo = 13; // x86 #GP
+    Fault.si_code = SI_KERNEL;
+    Fault.err_code = 0;
+    Frame->WasmMemoryFaultAddress = 0;
+  }
+
+  uint64_t ReadLittleEndian(const std::array<uint8_t*, 16>& Bytes, uint32_t Width) noexcept {
+    uint64_t Value {};
+    for (uint32_t Index = 0; Index < Width; ++Index) {
+      Value |= static_cast<uint64_t>(*Bytes[Index]) << (Index * 8);
+    }
+    return Value;
+  }
+
+  void WriteLittleEndian(const std::array<uint8_t*, 16>& Bytes, uint64_t Value, uint32_t Width) noexcept {
+    for (uint32_t Index = 0; Index < Width; ++Index) {
+      *Bytes[Index] = static_cast<uint8_t>(Value >> (Index * 8));
+    }
+  }
+
+  uint64_t WidthMask(uint32_t Width) noexcept {
+    return Width == 8 ? std::numeric_limits<uint64_t>::max() : ((uint64_t {1} << (Width * 8)) - 1);
+  }
+
+  bool IsValidAtomicOperation(uint32_t Operation) noexcept {
+    return Operation <= static_cast<uint32_t>(WasmGuestAtomicOperation::Negate);
+  }
+
+  uint64_t ApplyAtomicOperation(uint64_t Old, uint64_t Value, uint64_t Expected, uint32_t Width, uint32_t Operation) noexcept {
+    const uint64_t Mask = WidthMask(Width);
+    Value &= Mask;
+
+    switch (static_cast<WasmGuestAtomicOperation>(Operation)) {
+    case WasmGuestAtomicOperation::CompareExchange: return Old == (Expected & Mask) ? Value : Old;
+    case WasmGuestAtomicOperation::Swap: return Value;
+    case WasmGuestAtomicOperation::Add: return (Old + Value) & Mask;
+    case WasmGuestAtomicOperation::Subtract: return (Old - Value) & Mask;
+    case WasmGuestAtomicOperation::And: return Old & Value;
+    case WasmGuestAtomicOperation::Clear: return Old & ~Value & Mask;
+    case WasmGuestAtomicOperation::Or: return Old | Value;
+    case WasmGuestAtomicOperation::Xor: return Old ^ Value;
+    case WasmGuestAtomicOperation::Negate: return (uint64_t {0} - Old) & Mask;
+    }
+    __builtin_unreachable();
+  }
+
+  bool ShouldWriteAtomic(uint64_t Old, uint64_t Expected, uint32_t Width, uint32_t Operation) noexcept {
+    return Operation != static_cast<uint32_t>(WasmGuestAtomicOperation::CompareExchange) || Old == (Expected & WidthMask(Width));
+  }
+
+  bool EqualBytes(const uint8_t* Left, const uint8_t* Right, uint32_t Width) noexcept {
+    for (uint32_t Index = 0; Index < Width; ++Index) {
+      if (Left[Index] != Right[Index]) {
+        return false;
+      }
+    }
+    return true;
+  }
+} // namespace
+
+WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept {
+  while (GuestMemoryLock.test_and_set(std::memory_order_acquire)) {}
+}
+
+WasmGuestMemoryGuard::~WasmGuestMemoryGuard() {
+  GuestMemoryLock.clear(std::memory_order_release);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (!IsValidWidth(Width, false)) {
+    __builtin_trap();
+  }
+
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers)) {
+    return 0;
+  }
+  return ReadLittleEndian(BytePointers, Width);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (!IsValidWidth(Width, false)) {
+    __builtin_trap();
+  }
+
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+    return;
+  }
+  WriteLittleEndian(BytePointers, Value, Width);
+  if (Frame->WasmAddressSpace != nullptr) {
+    Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+  }
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
+                                                                                uint32_t Width) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (!IsValidWidth(Width, true)) {
+    __builtin_trap();
+  }
+
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers)) {
+    return WasmGuestMemoryVector {};
+  }
+  std::array<uint8_t, 16> Bytes {};
+  for (uint32_t Index = 0; Index < Width; ++Index) {
+    Bytes[Index] = *BytePointers[Index];
+  }
+  return std::bit_cast<WasmGuestMemoryVector>(Bytes);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (!IsValidWidth(Width, true)) {
+    __builtin_trap();
+  }
+
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+    return;
+  }
+  const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+  for (uint32_t Index = 0; Index < Width; ++Index) {
+    *BytePointers[Index] = Bytes[Index];
+  }
+  if (Frame->WasmAddressSpace != nullptr) {
+    Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+  }
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
+                                                               FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Operation) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (!IsValidWidth(Width, false) || !IsValidAtomicOperation(Operation)) {
+    __builtin_trap();
+  }
+
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+    return 0;
+  }
+  const uint64_t Old = ReadLittleEndian(BytePointers, Width);
+  if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
+    const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
+    WriteLittleEndian(BytePointers, NewValue, Width);
+    if (Frame->WasmAddressSpace != nullptr) {
+      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+    }
+  }
+  return Old;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
+  uint64_t Address, WasmGuestMemoryVector Expected, WasmGuestMemoryVector Desired, FEXCore::Core::CpuStateFrame* Frame) {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if ((Address & 0xf) != 0) {
+    RecordGeneralProtectionFault(Frame);
+    return WasmGuestMemoryVector {};
+  }
+  WasmGuestMemoryGuard Guard;
+  std::array<uint8_t*, 16> BytePointers {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, 16, true, BytePointers)) {
+    return WasmGuestMemoryVector {};
+  }
+  std::array<uint8_t, 16> Old {};
+  std::array<uint8_t, 16> ExpectedBytes = std::bit_cast<std::array<uint8_t, 16>>(Expected);
+  const auto DesiredBytes = std::bit_cast<std::array<uint8_t, 16>>(Desired);
+  for (uint32_t Index = 0; Index < 16; ++Index) {
+    Old[Index] = *BytePointers[Index];
+  }
+  if (EqualBytes(Old.data(), ExpectedBytes.data(), 16)) {
+    for (uint32_t Index = 0; Index < 16; ++Index) {
+      *BytePointers[Index] = DesiredBytes[Index];
+    }
+    if (Frame->WasmAddressSpace != nullptr) {
+      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, 16, Guard);
+    }
+  }
+  return std::bit_cast<WasmGuestMemoryVector>(Old);
+}
+
+} // namespace FEXCore::CPU
