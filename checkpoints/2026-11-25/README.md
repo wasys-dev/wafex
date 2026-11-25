@@ -956,3 +956,42 @@ signed zero, ties, infinities, and quiet and signaling NaNs against
 native Linux. Node 24.18.0 and two Chrome 153.0.8010.36 boots matched
 `LIBM_NEARBYINT_THUNK_OK` and exit 7. Both browser boots closed the
 machine and devices, and the browser closed normally.
+
+## Full-span reads in the software address space
+
+JIT `3b830b8` uses one map lookup for reads fully contained in a
+single region. The existing memory guard covers translation and access.
+Reads crossing a region boundary still check the entire guest range
+before validating native backing. The focused Wasm comparison covers
+the guest fault address and the priority of a later guest protection
+fault over an earlier inaccessible backing span.
+
+A native-built x86-64 program called glibc `memcmp` 12,000 times over
+384-byte slices. Both fixed Node builds matched native output and exit 0.
+One control run took 15.98 s and one run with the change took 15.57 s.
+The candidate passed two Chrome boots with normal shutdown.
+The 140,000-record parallel GNU sort run is tracked separately.
+
+## Callback-driven raw decompression through libz
+
+JIT `76e1289` exports `inflateBackInit_`, `inflateBack` and
+`inflateBackEnd` at `ZLIB_1.2.0`. The Wasm libz calls the original
+x86 input and output functions synchronously. Output callbacks receive
+the caller's guest window and input positions are mapped back to the
+guest callback's buffer. A separate stream token and owned native
+buffers keep zlib scratch pointers out of guest state.
+
+The x86-64 consumer verified multiple output windows, custom
+allocation and release, input exhaustion, output refusal, and raw
+format error reporting. The pinned native reference, Node and two
+Chrome boots matched `LIBZ_INFLATE_BACK_OK` and exit 7. Browser
+rounds completed machine, device and browser shutdown.
+
+## CPython ZIP workflow observation
+
+The unmodified Ubuntu x86-64 CPython 3.12 image staged the original
+stdlib files used by a ZIP create, Deflate, extract and compare
+workflow. The same program completed on native Linux. The fixed Node
+target reached the Python startup marker and hit the 300-second
+watchdog before the `zipfile` import marker. ZIP operations and
+browser execution for this workload remain unverified.
