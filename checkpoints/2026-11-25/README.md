@@ -534,3 +534,22 @@ the exact output and exit 0 and closed normally. Chrome 153.0.8010.36
 verified the same initramfs in two boots and closed the machine and
 both devices each time. Logs, input modules and the boot image are in
 `2026-11-25-production-sdk-45527376414/scalar-thunk-proof`.
+
+## x86 pthread synchronization in Node
+
+The larger analysis cache and sorted placement checks in distro
+`495fcf1` let the original x86-64 glibc workload reach thread teardown.
+The first full run after those changes trapped in musl's detach path.
+The Wasm stack resolved to `pthread_timedjoin_np` and
+`ThreadManager::HandleThreadDeletion`. The Wasm thread adaptation in
+FEX `c5a4e7660` skips a self-join and gives the thread manager ownership
+of the single detach after a long-jump exit.
+
+The fixed Linux64 SDK linked the frozen FEX `09ca16c7f` plus that
+one-file overlay. With distro `495fcf1` as the runtime layer, the
+original static PIE verified distinct thread TLS and TIDs, mutex and
+condition handoff, the thread return value and join. Node 24.18.0
+matched `PTHREAD_SYNC_OK` and exit 7 with two configured CPUs and
+returned after cleanup. The browser is running its two rounds from
+the same initramfs. Exact source overlay, hashes and the accepted Node
+image are in `2026-11-25-production-sdk-45527376414/pthread-proof`.
