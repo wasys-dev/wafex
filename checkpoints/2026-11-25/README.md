@@ -813,3 +813,42 @@ shared callback path replays modules that were already loaded and bars
 loader mutation during the borrowed execution. A translated child also
 needs a way to execute previously untranslated code while keeping its
 emulator state and code publication separate from the suspended parent.
+
+## Native Wasm i32 branch lowering
+
+JIT `4257890` emits Wasm i32 instructions for direct dword conditions.
+Signed and unsigned comparisons use the corresponding width-native
+operators. Explicit dword bit tests, subtraction sign and overflow also
+use i32. The general NZCV path remains available where FEX IR consumes
+materialized flags. The x86-64 fixture covers boundary values and
+distinct upper dwords. It matched native output and exit 0 in the fixed
+Node runtime and two complete Chrome boots. A direct lowering reference
+also exercised the signed, unsigned, overflow and sign variants.
+
+## Relative shebang execution under binfmt_misc
+
+JIT launcher `9f1cf21` installs `/dev/fd` after mounting devtmpfs in
+the opt-in binfmt boot. The alias must follow each process's descriptor
+directory. An x86-64 caller used `execveat` with a relative executable
+script and the original x86 Dash interpreter. The kernel returned ENOENT
+with a close-on-exec directory descriptor. After clearing the flag,
+Dash opened the script through `/dev/fd` and printed the requested payload.
+The previous boot reached Dash and failed to open the synthetic pathname.
+Node 24.18.0 and two Chrome 153.0.8010.36 rounds matched native output and
+exit 0 and closed the machine and devices.
+
+## Reading gzip metadata through the libz thunk
+
+JIT `4ee10c5` exposes `inflateGetHeader@ZLIB_1.2.2` to x86-64 consumers.
+The pinned native zlib parses the stream. The bridge writes scalar fields
+and exact bounded payload spans into the guest's registered buffers.
+Registration follows the documented init or reset, register, inflate
+sequence. Writeback occurs before each inflate call returns. Copies retain
+the guest header destination and their own parser progress.
+
+The x86-64 test ELF linked against the versioned guest shim and used the
+real host zlib DSO. Native reference and actual Node and Chrome runs
+verified metadata, bounded output, optional fields, CRC failure, wrapper
+detection, reset and stream copies. Node matched stdout and exit 7.
+Chrome matched them in two rounds and closed the machine, devices and
+browser.
