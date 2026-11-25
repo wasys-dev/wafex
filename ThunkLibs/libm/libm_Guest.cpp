@@ -9,6 +9,7 @@ $end_info$
 #include <bit>
 #include <errno.h>
 #include <float.h>
+#include <limits>
 #include <stdint.h>
 #include <math.h>
 
@@ -141,6 +142,70 @@ Float StepToAdjacentValue(Float Value, bool Down) noexcept {
   return std::bit_cast<Float>((DirectedBits + UInt{1}) ^ Reflection);
 }
 
+enum class FloatingOrder { Less, Equal, Greater, Unordered };
+
+FloatingOrder DecodeFloatingOrder(bool Above, bool Below, bool Unordered) noexcept {
+  if (Unordered) {
+    return FloatingOrder::Unordered;
+  }
+  if (Above) {
+    return FloatingOrder::Greater;
+  }
+  return Below ? FloatingOrder::Less : FloatingOrder::Equal;
+}
+
+FloatingOrder CompareQuietly(double Left, double Right) noexcept {
+  bool Above, Below, Unordered;
+  __asm__ volatile("ucomisd %4, %3\n\tseta %0\n\tsetb %1\n\tsetp %2"
+                   : "=q"(Above), "=q"(Below), "=q"(Unordered) : "x"(Left), "x"(Right) : "cc");
+  return DecodeFloatingOrder(Above, Below, Unordered);
+}
+
+FloatingOrder CompareQuietly(float Left, float Right) noexcept {
+  bool Above, Below, Unordered;
+  __asm__ volatile("ucomiss %4, %3\n\tseta %0\n\tsetb %1\n\tsetp %2"
+                   : "=q"(Above), "=q"(Below), "=q"(Unordered) : "x"(Left), "x"(Right) : "cc");
+  return DecodeFloatingOrder(Above, Below, Unordered);
+}
+
+template<typename UInt, typename Float>
+Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferNumber) noexcept {
+  constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
+  constexpr UInt Infinity = std::bit_cast<UInt>(static_cast<Float>(__builtin_inf()));
+  constexpr UInt QuietBit = UInt{1} << (std::numeric_limits<Float>::digits - 2);
+  const UInt LeftBits = std::bit_cast<UInt>(Left);
+  const UInt RightBits = std::bit_cast<UInt>(Right);
+  switch (CompareQuietly(Left, Right)) {
+  case FloatingOrder::Less:
+    return Maximum ? Right : Left;
+  case FloatingOrder::Greater:
+    return Maximum ? Left : Right;
+  case FloatingOrder::Equal:
+    // The guest comparison can also see subnormals as signed zero under
+    // DAZ. Pick the original operand so its payload remains intact.
+    if (((LeftBits ^ RightBits) & SignBit) == 0) {
+      return Left;
+    }
+    return ((LeftBits & SignBit) == 0) == Maximum ? Left : Right;
+  case FloatingOrder::Unordered:
+    if (PreferNumber) {
+      // A quiet self-comparison of the numeric operand also observes its
+      // denormal-operand exception independently of the other operand.
+      if (CompareQuietly(Right, Right) != FloatingOrder::Unordered) {
+        return Right;
+      }
+      if (CompareQuietly(Left, Left) != FloatingOrder::Unordered) {
+        return Left;
+      }
+    }
+    // The initial UCOMI has already handled invalid for either signaling
+    // operand. Preserve glibc's preference for the left NaN when both qualify.
+    const UInt NaNBits = (LeftBits & ~SignBit) > Infinity ? LeftBits : RightBits;
+    return std::bit_cast<Float>(NaNBits | QuietBit);
+  }
+  __builtin_unreachable();
+}
+
 int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noexcept {
   // Both comparisons report below on unordered operands. A trapping COMI
   // exits before this point, so errno is written only after a masked invalid.
@@ -270,6 +335,38 @@ double nextdown(double Value) noexcept {
 
 float nextdownf(float Value) noexcept {
   return StepToAdjacentValue<uint32_t>(Value, true);
+}
+
+double fmaximum(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
+}
+
+float fmaximumf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
+}
+
+double fminimum(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
+}
+
+float fminimumf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
+}
+
+double fmaximum_num(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true);
+}
+
+float fmaximum_numf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true);
+}
+
+double fminimum_num(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true);
+}
+
+float fminimum_numf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true);
 }
 
 int __issignaling(double Value) noexcept {

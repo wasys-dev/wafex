@@ -76,7 +76,8 @@ GLIBC_2.32 {
 } GLIBC_2.2.5;
 
 GLIBC_2.35 {
-  global: hypot; hypotf;
+  global: fmaximum; fmaximumf; fmaximum_num; fmaximum_numf;
+          fminimum; fminimumf; fminimum_num; fminimum_numf; hypot; hypotf;
 } GLIBC_2.2.5;
 
 GLIBC_2.38 {
