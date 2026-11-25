@@ -96,7 +96,7 @@ if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-for command_name in cmake ninja realpath file readelf uname pkg-config; do
+for command_name in cmake ninja realpath file readelf awk uname pkg-config; do
   command -v "$command_name" >/dev/null || {
     printf 'required command is missing: %s\n' "$command_name" >&2
     exit 2
@@ -177,14 +177,39 @@ native_ar="$(absolute_lexical_path "$native_ar")"
 native_ranlib="$(absolute_lexical_path "$native_ranlib")"
 for material in \
   "$llvm_dir/LLVMConfig.cmake" \
-  "$clang_dir/ClangConfig.cmake" \
-  "$native_lib/libclang-cpp.so" \
-  "$native_lib/libLLVM.so"; do
+  "$clang_dir/ClangConfig.cmake"; do
   if [[ ! -f $material ]]; then
     printf 'native-tooling development material is missing: %s\n' "$material" >&2
     exit 2
   fi
 done
+
+parser_dependencies="$(readelf -dW -- "$parser_clang")"
+resolve_parser_library() {
+  local name="$1"
+  local needed
+  # Some development packages export the versioned DSO through CMake and do
+  # not install an unversioned linker name. Prefer the parser's exact SONAME
+  # in the selected tooling prefix, keeping the unversioned spelling for
+  # packages whose parser does not directly depend on the shared library.
+  needed="$(awk -F '[][]' -v name="$name" '
+    /\(NEEDED\)/ && ($2 == name ||
+      (index($2, name ".") == 1 && substr($2, length(name) + 1) ~ /^\.[0-9.]+$/)) {
+      print $2
+      exit
+    }' <<<"$parser_dependencies")"
+  if [[ -n $needed && -f "$native_lib/$needed" ]]; then
+    printf '%s\n' "$native_lib/$needed"
+  elif [[ -f "$native_lib/$name" ]]; then
+    printf '%s\n' "$native_lib/$name"
+  else
+    printf 'native-tooling development library is missing under %s: %s\n' \
+      "$native_lib" "${needed:-$name}" >&2
+    return 2
+  fi
+}
+parser_clang_library="$(resolve_parser_library libclang-cpp.so)"
+parser_llvm_library="$(resolve_parser_library libLLVM.so)"
 
 read_elf_interpreter() {
   local elf="$1"
@@ -247,7 +272,7 @@ add_elf_runtime_paths() {
   done
 }
 
-for parser_elf in "$parser_clang" "$native_lib/libclang-cpp.so" "$native_lib/libLLVM.so"; do
+for parser_elf in "$parser_clang" "$parser_clang_library" "$parser_llvm_library"; do
   add_elf_runtime_paths "$parser_elf" || exit 2
 done
 if ((${#parser_runtime_paths[@]} == 0)); then
