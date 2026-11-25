@@ -42,9 +42,9 @@ namespace {
     TransposeOdd,
   };
 
-  ByteShuffle MakeLaneShuffle(uint32_t LaneBytes, LaneShuffleKind Kind) {
+  ByteShuffle MakeLaneShuffle(uint32_t RegisterBytes, uint32_t LaneBytes, LaneShuffleKind Kind) {
     ByteShuffle Result {};
-    const uint32_t LaneCount = 16 / LaneBytes;
+    const uint32_t LaneCount = RegisterBytes / LaneBytes;
 
     for (uint32_t OutputLane = 0; OutputLane < LaneCount; ++OutputLane) {
       uint32_t SourceLane;
@@ -75,6 +75,8 @@ namespace {
       }
       }
 
+      // The second Wasm source starts at selector 16 even when the guest
+      // registers occupy only the low eight bytes of their v128 locals.
       const uint32_t SourceByte = SourceLane * LaneBytes + (FromUpper ? 16 : 0);
       const uint32_t OutputByte = OutputLane * LaneBytes;
       for (uint32_t Byte = 0; Byte < LaneBytes; ++Byte) {
@@ -102,19 +104,34 @@ namespace {
   }
 
   void EmitShuffle(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper First, IR::OrderedNodeWrapper Second,
-                   const ByteShuffle& Lanes) {
-    EmitVectorValue(Context.Function, Context.IR, First, Context.GuestEntry);
-    EmitVectorValue(Context.Function, Context.IR, Second, Context.GuestEntry);
-    Require(Context.Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid i8x16.shuffle selector");
-    Context.Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
+                   const ByteShuffle& Lanes, IR::OpSize Size) {
+    auto& Function = Context.Function;
+    const bool IsMMX = Size == IR::OpSize::i64Bit;
+    if (IsMMX) {
+      EmitFPRValue(Function, Context.IR, First);
+      EmitFPRValue(Function, Context.IR, Second);
+    } else {
+      EmitVectorValue(Function, Context.IR, First, Context.GuestEntry);
+      EmitVectorValue(Function, Context.IR, Second, Context.GuestEntry);
+    }
+    Require(Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid i8x16.shuffle selector");
+    if (IsMMX) {
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    }
+    Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }
 
   template<typename OpType>
   void EmitBinaryLaneShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, LaneShuffleKind Kind, const char* Operation) {
-    Require128BitVector(IROp->Size, Operation);
+    const auto Size = IROp->Size;
+    Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit vectors", Operation);
+    const uint32_t RegisterBytes = static_cast<uint8_t>(Size);
     const uint32_t LaneBytes = ElementBytes(IROp->ElementSize, Operation);
+    Require(LaneBytes < RegisterBytes, "Wasm64 {} requires at least two lanes (vector={} bytes, lane={} bytes)", Operation,
+            RegisterBytes, LaneBytes);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
-    EmitShuffle(Context, CodeNode, Op->VectorLower, Op->VectorUpper, MakeLaneShuffle(LaneBytes, Kind));
+    EmitShuffle(Context, CodeNode, Op->VectorLower, Op->VectorUpper, MakeLaneShuffle(RegisterBytes, LaneBytes, Kind), Size);
   }
 
   template<typename OpType>
@@ -124,7 +141,7 @@ namespace {
     Require(LaneBytes < GroupBytes && GroupBytes % LaneBytes == 0, "Wasm64 {} does not support {}-byte lanes", Operation, LaneBytes);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
     const auto Lanes = MakeReverseShuffle(LaneBytes, GroupBytes);
-    EmitShuffle(Context, CodeNode, Op->Vector, Op->Vector, Lanes);
+    EmitShuffle(Context, CodeNode, Op->Vector, Op->Vector, Lanes, IROp->Size);
   }
 
   void EmitVectorExtractLow64(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
