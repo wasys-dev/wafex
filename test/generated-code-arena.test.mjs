@@ -106,6 +106,43 @@ test('released slots trap immediately and an old lease cannot address a reused s
   arena.close();
 });
 
+test('geometric growth keeps spare slots null and caps capacity at a non-power-of-two limit', () => {
+  const memory = testMemory();
+  const arena = makeArena(memory, { maxSlots: 10 });
+  const observer = arena.publish(generatedModule([
+    tailTo(0),
+    [0xfc, 16, 0], // table.size 0
+    [...local0, 0x25, 0, 0xd1, 0xad], // table.get 0, ref.is_null, i64.extend_i32_u
+  ]), 3);
+  const initialCapacity = arena.invoke(observer, 1, 0n);
+  const leaf = generatedModule([add(1)]);
+  const first = arena.publish(leaf, 1);
+  assert.ok(arena.invoke(observer, 1, 0n) > BigInt(first.firstSlot + 1));
+  const spare = first.firstSlot + 1;
+  assert.equal(arena.invoke(observer, 2, BigInt(spare)), 1n);
+  assert.throws(() => arena.invoke({ firstSlot: spare, functionCount: 1 }, 0, 0n));
+
+  let last = first;
+  for (let slot = first.firstSlot + 1; slot <= 10; ++slot) {
+    last = arena.publish(leaf, 1);
+    assert.equal(last.firstSlot, slot);
+  }
+  assert.ok(BigInt(last.firstSlot) >= initialCapacity);
+  assert.equal(arena.invoke(observer, 1, 0n), 11n);
+  assert.throws(() => arena.publish(leaf, 1), RangeError);
+
+  new DataView(memory.buffer).setBigUint64(0, BigInt(last.firstSlot), true);
+  assert.equal(arena.invoke(observer, 0, 10n), 11n);
+  assert.equal(arena.release(last), true);
+  assert.throws(() => arena.invoke(observer, 0, 10n), WebAssembly.RuntimeError);
+  assert.throws(() => arena.publish(generatedModule([[0xff]]), 1), WebAssembly.CompileError);
+  assert.equal(arena.invoke(observer, 2, BigInt(last.firstSlot)), 1n);
+  const replacement = arena.publish(generatedModule([add(2)]), 1);
+  assert.equal(replacement.firstSlot, last.firstSlot);
+  assert.equal(arena.invoke(observer, 0, 10n), 12n);
+  arena.close();
+});
+
 test('rejects wrong ABI, compilation and linking without consuming a slot or bytes', () => {
   const memory = testMemory();
   const leaf = generatedModule([add(4)]);

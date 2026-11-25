@@ -78,7 +78,15 @@ export class GeneratedCodeArena {
     try {
       this.#leases.set(lease, { firstSlot, functionCount, bytes: ownedBytes.byteLength });
       const currentLength = BigInt(this.#table.length);
-      if (BigInt(end) > currentLength) this.#table.grow(BigInt(end) - currentLength);
+      const requiredLength = BigInt(end);
+      if (requiredLength > currentLength) {
+        const maximumLength = BigInt(this.#maxSlots) + 1n;
+        let capacity = currentLength * 2n;
+        if (capacity < requiredLength) capacity = requiredLength;
+        if (capacity > maximumLength) capacity = maximumLength;
+        // Spare entries stay null. Only the slots installed below are leased.
+        this.#table.grow(capacity - currentLength, null);
+      }
       for (; installed < functionCount; installed++) {
         this.#table.set(BigInt(firstSlot + installed), instance.exports[`b${installed}`]);
       }
