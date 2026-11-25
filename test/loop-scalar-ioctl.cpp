@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+/* Run from the private JIT root on a Linux x86-64 host.
+   c++ -std=c++20 -DARCHITECTURE_wasm64=1 -ISource \
+     -isystem ../FEX-wasm/FEXCore/include -isystem ../FEX-wasm/External/fmt/include \
+     test/loop-scalar-ioctl.cpp Source/Interface/HLE/GuestBlockIoctl.cpp \
+     -Wl,--wrap=syscall -o /tmp/loop-scalar-ioctl && /tmp/loop-scalar-ioctl
+*/
+#include "FEXWasm/GuestBlockIoctl.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <linux/loop.h>
+#include <sys/syscall.h>
+
+namespace {
+using FEXCore::Core::CpuStateFrame;
+CpuStateFrame Frame {};
+CpuStateFrame* CurrentFrame {};
+std::int32_t ExpectedFD {};
+std::uint32_t ExpectedCommand {};
+unsigned long ExpectedArgument {};
+unsigned Calls {};
+
+void Check(bool Condition, const char* Step) {
+  if (!Condition) {
+    std::fprintf(stderr, "loop scalar ioctl: %s\n", Step);
+    std::abort();
+  }
+}
+
+template<typename GuestWord>
+void CheckIoctl(std::uint64_t (*Adapter)(CpuStateFrame*, std::int32_t, std::uint32_t, GuestWord),
+                std::uint32_t Command, GuestWord Argument, unsigned long HostArgument) {
+  ExpectedCommand = Command;
+  ExpectedArgument = HostArgument;
+  constexpr std::int32_t FileDescriptors[] {42, -1};
+  for (std::int32_t FD : FileDescriptors) {
+    ExpectedFD = FD;
+    Calls = 0;
+    const std::uint64_t Result = Adapter(&Frame, FD, Command, Argument);
+    const std::uint64_t ExpectedResult = FD == -1 ? static_cast<std::uint64_t>(-EBADF) : 0;
+    Check(Result == ExpectedResult, "success result or native EBADF");
+    Check(Calls == 1 && CurrentFrame == nullptr, "single syscall and restored guest scope");
+  }
+}
+} // namespace
+
+FEXCore::CPU::WasmGuestExecutionScope::WasmGuestExecutionScope(CpuStateFrame* Frame) noexcept
+  : PreviousFrame {CurrentFrame} {
+  CurrentFrame = Frame;
+}
+
+FEXCore::CPU::WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept {
+  CurrentFrame = PreviousFrame;
+}
+
+extern "C" int FEXWasmCopyFromUser(void*, const void*, std::size_t) { std::abort(); }
+extern "C" int FEXWasmCopyToUser(void*, const void*, std::size_t) { std::abort(); }
+extern "C" std::size_t FEXWasmCopyToUserPartial(void*, const void*, std::size_t) { std::abort(); }
+
+extern "C" long __real_syscall(long Number, ...);
+extern "C" long __wrap_syscall(long Number, ...) {
+  ++Calls;
+  Check(CurrentFrame == &Frame && Number == SYS_ioctl, "Linux ioctl in guest scope");
+  va_list Arguments;
+  va_start(Arguments, Number);
+  const long FD = va_arg(Arguments, long);
+  const long Command = va_arg(Arguments, long);
+  const long Argument = va_arg(Arguments, long);
+  Check(FD == ExpectedFD && Command == ExpectedCommand, "fd and ioctl command word");
+  Check(static_cast<unsigned long>(Argument) == ExpectedArgument, "full scalar argument word");
+  for (int Index = 0; Index < 3; ++Index) {
+    Check(va_arg(Arguments, long) == 0, "remaining Linux syscall arguments");
+  }
+  va_end(Arguments);
+  return FD == -1 ? __real_syscall(Number, FD, Command, Argument, 0L, 0L, 0L) : 0;
+}
+
+int main() {
+  constexpr std::uint64_t Word64 = 0xF123'4567'7654'1000ULL;
+  constexpr std::uint32_t Word32 = 0x8765'1000U;
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_CAPACITY, Word64, 0);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_CAPACITY, Word32, 0);
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_BLOCK_SIZE, Word64, Word64);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_BLOCK_SIZE, Word32, Word32);
+  std::puts("LOOP_SCALAR_IOCTL_ABI_OK");
+}

@@ -42,6 +42,8 @@ static_assert(LOOP_SET_FD == 0x4C00);
 static_assert(LOOP_CLR_FD == 0x4C01);
 static_assert(LOOP_SET_STATUS64 == 0x4C04);
 static_assert(LOOP_GET_STATUS64 == 0x4C05);
+static_assert(LOOP_SET_CAPACITY == 0x4C07);
+static_assert(LOOP_SET_BLOCK_SIZE == 0x4C09);
 static_assert(LOOP_CONFIGURE == 0x4C0A);
 static_assert(LOOP_CTL_GET_FREE == 0x4C82);
 // Both x86 ABIs use the same fixed-width, pointer-free layouts for these
@@ -93,10 +95,15 @@ std::uint64_t RunLoopInput(std::int32_t FD, std::uint32_t Command, std::uintptr_
 std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
   switch (Command) {
   case LOOP_CTL_GET_FREE:
+  case LOOP_SET_CAPACITY:
   case LOOP_CLR_FD: return LoopIoctlResult(RunIoctlWord(FD, Command, 0L));
   case LOOP_SET_FD:
     // The loop driver stores arg in loop_config.fd, which is a u32.
     return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::uint32_t>(GuestArgument)));
+  case LOOP_SET_BLOCK_SIZE:
+    // The driver compares the full unsigned long before lowering it into the
+    // queue limits. The i386 entrypoint has already zero-extended the word.
+    return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<long>(GuestArgument)));
   case LOOP_CONFIGURE: return RunLoopInput<struct loop_config>(FD, Command, GuestArgument);
   case LOOP_SET_STATUS64: return RunLoopInput<struct loop_info64>(FD, Command, GuestArgument);
   case LOOP_GET_STATUS64: {
@@ -186,6 +193,8 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   case LOOP_SET_FD:
   case LOOP_CONFIGURE:
   case LOOP_GET_STATUS64:
+  case LOOP_SET_CAPACITY:
+  case LOOP_SET_BLOCK_SIZE:
   case LOOP_SET_STATUS64: return RunLoopIoctl(FD, Command, GuestArgument);
   case BLKROSET: return RunScalarMutation(Frame, FD, Command, GuestArgument);
   case BLKDISCARD:
@@ -233,6 +242,8 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case LOOP_SET_FD:
   case LOOP_CONFIGURE:
   case LOOP_GET_STATUS64:
+  case LOOP_SET_CAPACITY:
+  case LOOP_SET_BLOCK_SIZE:
   case LOOP_SET_STATUS64: return RunLoopIoctl(FD, Command, GuestArgument);
   case BLKROSET: return RunScalarMutation(Frame, FD, Command, GuestArgument);
   case BLKDISCARD:
