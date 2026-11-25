@@ -1633,3 +1633,13 @@ process in procfs because the outer launcher reports its own RSS.
 The image, command and evidence are identified in
 `2026-11-26-threaded-xz-baseline`. Completion and the memory effect
 of removing that copy remain open.
+
+## Socket peek cursor
+
+`d368c47` forwards x86 `SO_PEEK_OFF` to Linux. An x86-64 Unix
+stream fixture checks that peeks advance the cursor, ordinary reads
+move it back relative to the queue, and setting it to -1 restores
+non-advancing peeks. The control build returned EOPNOTSUPP. Node
+and two Chrome rounds matched native stdout and exit 0. Each round
+closed the machine and both devices, then Chrome closed after round
+two. See `2026-11-26-socket-peek-off`.
