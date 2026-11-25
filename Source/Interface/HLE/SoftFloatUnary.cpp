@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloatUnary.h"
+#include "X87ExtractState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -9,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <signal.h>
 #include <type_traits>
 
 namespace FEXCore::CPU {
@@ -98,6 +100,29 @@ namespace {
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
 
+  uint8_t PendingX87SignalCode(const FEXCore::Core::CPUState& State) {
+    using namespace FEXCore::X86State;
+    if (!State.flags[X87FLAG_ES_LOC]) {
+      return 0;
+    }
+    unsigned Unmasked = 0;
+    for (unsigned Bit = 0; Bit < 6; ++Bit) {
+      if (State.flags[X87FLAG_IE_LOC + Bit]) {
+        Unmasked |= 1u << Bit;
+      }
+    }
+    Unmasked &= ~static_cast<unsigned>(State.FCW);
+    // Linux/x86 reports denormal and underflow through the same signal code.
+    constexpr std::array<unsigned, 5> Priority {0x01, 0x04, 0x08, 0x12, 0x20};
+    constexpr std::array<uint8_t, 5> Codes {FPE_FLTINV, FPE_FLTDIV, FPE_FLTOVF, FPE_FLTUND, FPE_FLTRES};
+    for (unsigned Index = 0; Index < Codes.size(); ++Index) {
+      if (Unmasked & Priority[Index]) {
+        return Codes[Index];
+      }
+    }
+    return 0;
+  }
+
   double ToDouble(WasmSoftFloatVector Value) {
     const auto Words = ToWords(Value);
     const uint64_t Bits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
@@ -168,6 +193,20 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
     const std::array<uint64_t, 2> Words {std::bit_cast<uint64_t>(Pair.val[0]), std::bit_cast<uint64_t>(Pair.val[1])};
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
+  case WasmSoftFloatUnaryOperation::XtractStack:
+    if (const uint8_t Code = PendingX87SignalCode(Frame->State)) {
+      Frame->SynchronousFaultData = {
+        .FaultToTopAndGeneratedException = true,
+        .Signal = SIGFPE,
+        .TrapNo = FEXCore::X86State::X86_TRAPNO_MF,
+        .si_code = Code,
+        .err_code = 0,
+      };
+      // Lane zero is the dispatcher's request to deliver the recorded fault.
+      return FromWords({1, 0, 0, 0});
+    }
+    CommitX87Extract(Frame->State);
+    return {};
   default: UnknownOperation(Operation);
   }
 

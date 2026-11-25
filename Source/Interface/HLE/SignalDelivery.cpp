@@ -398,6 +398,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   std::memset(Frame->State.mm, 0, sizeof(Frame->State.mm));
   Frame->State.FCW = 0x37F;
   Frame->State.AbridgedFTW = 0;
+  for (unsigned Flag = FEXCore::X86State::X87FLAG_BASE; Flag <= FEXCore::X86State::X87FLAG_B_LOC; ++Flag) {
+    Frame->State.flags[Flag] = 0;
+  }
 
   if (OriginalGuestAltStack.ss_flags & SS_AUTODISARM) {
     ThreadObject->SignalInfo.GuestAltStack = stack_t {

@@ -22,6 +22,7 @@ enum class WasmSoftFloatUnaryOperation : uint32_t {
   ReducedTan,
   ReducedF2XM1,
   ReducedSinCos,
+  XtractStack,
 };
 } // namespace FEXCore::CPU
 
