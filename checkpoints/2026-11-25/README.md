@@ -316,3 +316,34 @@ The SDK download and queued build use a frozen source snapshot containing
 FEX `09ca16c7f` and JIT `db2402f`. Source revisions and the matching
 kernel export manifest are in `2026-11-25-production-sdk-45527376414`.
 Subsequent source changes require their own target build record.
+
+## Addr32 REP and exact Node bundle replay
+
+FEX `418a00d5b` and JIT `e9b23e0` select ECX-width REP counters for
+long-mode addr32 SCAS, CMPS and LODS in the Wasm backend. Native checks
+showed that zero-count SCAS/CMPS clear the upper count bits while
+preserving flags and indices. Zero-count LODS preserves the count and
+index. A successful iteration uses the address-size-selected count
+and zero-extends the updated indices. The original ELF diverged before
+the fix and now exits 0 in both native x86 and the FEX IR/Node Wasm
+probe. The new six-case fixture and all 23 core comparisons also pass.
+These runs use the probe syscall boundary. Logs are in
+`2026-11-25-addr32-rep`.
+
+JIT `30e07d9` adds a Node entry that consumes the same manifest as the
+browser launcher. It checks that the recorded Wasm and bytes files
+belong to the selected kernel package. Writable ext4 gets its own
+temporary copy per boot. Actual Node 25.9.0 runs with archived Linux
+`10e7181` and runner `8bd2298` completed one read-only and two writable
+ext4 rounds. Each emitted the exact stage and one pass marker and
+exited after cleanup. The source image digest stayed fixed. An older
+direct proc-openat2 run reached `/init` and timed out on the same machine.
+The ext4 success is independent of that archived FEX binary's result.
+Logs are in `2026-11-25-node-bundle-replay`.
+
+JIT `93bc434` adds pinned zlib `inflateValidate` with the
+`ZLIB_1.2.9` binding. Native and nonidentity bridge tests exercised zlib
+and gzip validation before and after toggling. JIT `764aa1c` and FEX
+`51bfd8908` route `TUNSETQUEUE`, with real dual-queue native TAP
+detach and attach checks for both x86 ABIs. Current Wasm runtime
+validation remains pending for these library and device additions.
