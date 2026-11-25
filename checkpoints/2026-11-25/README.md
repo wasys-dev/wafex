@@ -550,6 +550,54 @@ one-file overlay. With distro `495fcf1` as the runtime layer, the
 original static PIE verified distinct thread TLS and TIDs, mutex and
 condition handoff, the thread return value and join. Node 24.18.0
 matched `PTHREAD_SYNC_OK` and exit 7 with two configured CPUs and
-returned after cleanup. The browser is running its two rounds from
-the same initramfs. Exact source overlay, hashes and the accepted Node
-image are in `2026-11-25-production-sdk-45527376414/pthread-proof`.
+returned after cleanup. Both Chrome 153.0.8010.36 rounds used the same
+initramfs, matched output and status, and closed the machine, both devices, and
+the browser session. Exact source overlay, hashes and the accepted
+boot image are in `2026-11-25-production-sdk-45527376414/pthread-proof`.
+
+## Unmodified mawk through the Wasm libm thunk
+
+The normal private libm build generated the x86-64 `libm.so.6` shim
+and the Wasm host module with the SDK-matched native thunkgen. The
+elementary libm consumer matched native output and exit 7 in Node and
+two Chrome rounds. The unmodified Ubuntu `mawk` executable then ran a
+script calling trigonometric, exponential, logarithm, square-root and
+power functions over three input records. Its output matched native
+`mawk` byte for byte and exited 0. Node and each Chrome round closed
+normally. Images and logs are under `libm-proof` and `mawk-libm-proof`
+in the production SDK recovery directory.
+
+## Software mapping and restart checks on the full target
+
+Node verified the original x86-64 programs for private COW after a
+same-value store and partial `ftruncate`, mapped aliases across
+`copy_file_range` with an implicit destination offset, and
+`sendfile` into a file with populated aliases. Two further x86 tests
+verified fault and restart of REP MOVS and REP STOS with real Linux
+signal delivery. Each REP image also completed two Chrome rounds and
+shutdowns. The completed images and logs are in
+`2026-11-25-production-sdk-45527376414/guest-file-and-fault-proof`.
+
+## Pathname exec and the current fork boundary
+
+FEX `9e37185f3` restricts the Wasm interpreter's FD handoff to true
+FD exec. Pathname re-entry had appended `FEX_EXECVEFD=-100` after
+copying the environment, causing the interpreter to attempt an FD
+load with `AT_FDCWD`. The Wasm path also reserves its internal markers
+for the corresponding transport. Rebuilding the frozen production
+FEX with that overlay allowed unmodified x86 `dash` to run
+`exec /bin/echo replaced-image`. The x86 memfd `execveat` fixture
+also passed and checked the child argument and environment. Both
+images matched native stdout and exit status in Node and Chrome,
+each with two browser boots and shutdowns.
+
+The dash command substitution and pipeline case still fails at
+process creation. Its Wasm syscall trace selected flags-v2 clone
+with SIGCHLD and had no C-stack continuation or callback entry. A
+separate real Wasm process using standard callback clone completed
+dynamic module replay, nested private copies, TLS and data isolation,
+and cleanup on the same SDK and updated runtime. This supplies an
+existing host building block for an x86 fork implementation, which
+will need to save the guest state and resume it from a fresh callback
+stack within the supported host thread boundary. Proof and the
+reproduction inputs are under `guest-exec-proof`.
