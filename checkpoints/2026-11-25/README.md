@@ -2136,7 +2136,12 @@ ordinary transport keeps the existing arbitrary-slot contract.
 With the fixed SDK, both Node and two Chrome rounds again completed
 the 18,000-block fixture and the nested fork fixture, including machine
 and device shutdown. Chrome also reported final browser closure. The
-same GCC `-O2` image with the selective policy is running separately.
+same GCC `-O2` image with the selective policy reached the 950-second
+watchdog with status 124 and peak RSS of 4,764,096 KiB. The runner did
+not report the expected assembly or normal shutdown. A separate
+85-second diagnostic counted 1,447 publications and 774 releases at
+the first sample, with 65,868,417 bytes of live input. The byte
+watermark is relevant well before the arena runs out of slots.
 
 JIT `be25a03` retires the discarded instance's arena after a successful
 exec. A superseded instance stops admitting new calls. Its tables stay
@@ -2150,3 +2155,52 @@ rounds. All completed shutdown. A separate trace of the same Node
 image confirmed one populated old arena was cleared on replacement.
 The nested-call engine regression verifies that the retiring owner
 still provides an already-active call's Wasm tail target until unwind.
+
+## Worker-local arena ownership and threaded XZ
+
+JIT `2b7777d` batches structural compaction during code retirement.
+Per-handle invalidation remains immediate and transport callbacks keep
+their previous order. Node ran the 18,000-block eviction workload
+through this path with exact output and clean shutdown.
+
+JIT `50a7e1e` creates the arena on the first publication by the
+executing Worker. FEX constructs a pthread's compiler on the parent
+Worker, so the new thread can reach that point with no host arena
+attached. Release and destruction check thread ownership before using
+an arena ID. The parent and child can have the same numeric host ID
+independently. Private fork still detaches the inherited ID and binds
+the child copy afresh.
+
+The old transport reached a dispatcher assertion on the two-CPU
+x86-64 pthread fixture. The fixed build verified pthread TLS, mutex,
+condition variable, join and return value in Node and two Chrome
+rounds. Node also repeated the nested private fork test. The archived
+unmodified threaded XZ workload was repacked with only the FEX binary
+changed, preserving the 66,000-byte input and reference compressed
+output. Two-CPU Node passed the byte comparison in 18.53 seconds.
+Chrome passed the same comparison twice and closed both machines,
+their devices and the browser. This workload previously hit a
+420-second deadline. The images and logs are archived under
+`2026-11-26-private-code-arena`.
+
+## Shared cold exits
+
+JIT `4ac6839` emits one register spill and RIP publication epilogue
+per translation for budget exhaustion and ordinary guest-memory
+faults. A typed Wasm block carries the exit reason while the guest
+register values stay in locals. Fault callbacks that need to publish
+partial instruction progress keep their existing order.
+
+The first 128 generated modules for the same GCC `-O2` workload
+totalled 24,585,537 bytes before the change and 15,792,773 bytes after
+it, a 35.8% reduction. Neither sample had started eviction. That
+comparison measures generated input size. The full compile and
+assembly comparison are running separately.
+
+Node and two Chrome rounds passed precise memory faults, partial
+REP MOVS restart, and the 18,000-block cache test with exact output
+and shutdown. The first Chrome attempt for the fault fixture reported
+a stage-count error despite showing the expected output in its
+transcript. The marker diagnostic and the unmodified harness repeat
+each passed two rounds. The initial failure, repeats and size samples
+are archived with the exact inputs.
