@@ -1994,3 +1994,21 @@ and errno. Its ELF consumer passed the same environments.
 All browser runs verified machine, device and browser shutdown.
 The source identities and images are in
 `2026-11-26-retirement-disk-iseqsig`.
+
+## Full GCC optimization and engine code space
+
+The same accepted `-O0` initramfs matched native assembly again on
+Node 24.18.0 with the public runtime at `83cdbae`. The timed run
+took 226 seconds and the runner exited after machine shutdown.
+
+GCC 12 `cc1 -O2` on ordinary C source reached the Wasm committed
+code space limit on the same runtime. Node aborted at 406 seconds
+with peak process RSS 20,900,332 KiB and status 134. The pinned V8
+default limit was 4,095 MiB of committed Wasm code. The run produced
+no assembly comparison or shutdown success. The current Linux module
+transport calls musl `dlclose` and reports deferred retirement because
+the loader retains admitted modules. Logical slot retirement therefore
+does not establish engine code reclamation. The exact image, native
+reference, runtime output, and failure log are in
+`2026-11-26-gcc-o2-candidate`. A diagnostic repeat with Wasm tier-up
+disabled has started. Default Node and browser acceptance remain open.
