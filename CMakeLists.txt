@@ -553,6 +553,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExec.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestExecFilename.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestForkSyscall.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFork.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestCloneArguments.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/FixedELFImage.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/AnonymousMapping.cpp"

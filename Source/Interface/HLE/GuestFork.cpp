@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestFork.h"
+
+#include "FEXWasm/GuestForkSyscall.h"
+#include "FEXWasm/GuestThreadTID.h"
+#include "LinuxSyscalls/Syscalls.h"
+
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdlib>
+#include <fcntl.h>
+#include <linux/sched.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace FEX::HLE {
+namespace {
+
+struct ChildLaunch {
+  FEXCore::Core::CpuStateFrame* Frame;
+  std::uint64_t Flags;
+  std::uint64_t ChildTID;
+  WasmForkStack Stack {};
+  std::uint64_t SignalMask {};
+  int VForkPipe[2] {-1, -1};
+};
+
+constinit thread_local WasmForkStack ActiveForkStack {};
+
+std::uint64_t ErrorResult(int Error) {
+  return static_cast<std::uint64_t>(-Error);
+}
+
+long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = nullptr) {
+  return ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
+                   static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
+                   static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
+                   static_cast<long>(sizeof(Mask)), 0L, 0L);
+}
+
+int RunForkChild(void* Opaque) {
+  // The callback already runs on its new C stack. Complete the loads from
+  // the copied caller stack before reclaiming an earlier callback's stack.
+  const auto Launch = *static_cast<const ChildLaunch*>(Opaque);
+  std::atomic_signal_fence(std::memory_order_acq_rel);
+  auto PreviousStack = ActiveForkStack;
+  ActiveForkStack = Launch.Stack;
+
+  auto* Frame = Launch.Frame;
+  auto* Handler = _SyscallHandler;
+  auto* ThreadObject = ThreadManager::GetStateObjectFromCPUState(Frame);
+  Handler->UnlockAfterFork(Frame->Thread, true);
+  ReleaseWasmForkStack(PreviousStack);
+  if (Launch.VForkPipe[0] >= 0) {
+    // Its write end stays open until this process execs or exits.
+    close(Launch.VForkPipe[0]);
+  }
+
+  auto& Info = ThreadObject->ThreadInfo;
+  // The cloned musl pthread record still contains the parent's cached TID.
+  const auto TID = static_cast<std::int32_t>(::syscall(static_cast<long>(SYS_gettid), 0L, 0L, 0L, 0L, 0L, 0L));
+  Info.TID = TID;
+  Info.PID = ::getpid();
+  Handler->FM.UpdatePID(Info.PID);
+
+  Info.set_child_tid = nullptr;
+  Info.clear_child_tid = nullptr;
+  Info.robust_list_head = 0;
+  Info.WasmRobustListWordSize = 8;
+  ThreadObject->SignalInfo.PendingSignals = 0;
+  ThreadObject->SignalInfo.DeferredSignalFrames.clear();
+
+  auto* ChildTID = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(Launch.ChildTID));
+  if (Launch.Flags & CLONE_CHILD_SETTID) {
+    Info.set_child_tid = ChildTID;
+    (void)CopyGuestTID(Frame, Launch.ChildTID, TID);
+  }
+  if (Launch.Flags & CLONE_CHILD_CLEARTID) {
+    Info.clear_child_tid = ChildTID;
+  }
+
+  Frame->WasmSyscallDepth = 0;
+  Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
+  Frame->State.rip += 2;
+
+  if (SetSignalMask(Launch.SignalMask) != 0) {
+    std::_Exit(EXIT_FAILURE);
+  }
+  Frame->Thread->CTX->ExecuteThread(Frame->Thread);
+
+  // Terminate the process even if the guest created other threads since
+  // the fork. Its active callback stack is still in use here.
+  std::_Exit(ThreadObject->StatusCode);
+}
+
+} // namespace
+
+std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Frame, const clone3_args& Clone) {
+  const auto& Args = Clone.args;
+  const auto Flags = Args.flags;
+  const bool IsVFork = (Flags & CLONE_VFORK) != 0;
+  constexpr std::uint64_t AllowedFlags = CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM;
+
+  auto* Handler = _SyscallHandler;
+  if (!Handler->Is64BitMode() || Args.exit_signal != SIGCHLD || Args.stack || Args.stack_size ||
+      Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || ((Flags & CLONE_VM) && !IsVFork)) {
+    return std::nullopt;
+  }
+  if (!Frame || !Frame->Thread) {
+    return ErrorResult(EFAULT);
+  }
+  if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth != 0 ||
+      ThreadManager::GetStateObjectFromCPUState(Frame)->ExecutionThread) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+
+  ChildLaunch Launch {.Frame = Frame, .Flags = Flags, .ChildTID = Args.child_tid};
+  if (PrepareWasmForkStack(Launch.Stack) != 0) {
+    return ErrorResult(errno);
+  }
+  auto FailSetup = [&](int Error) {
+    if (Launch.VForkPipe[0] >= 0) {
+      close(Launch.VForkPipe[0]);
+      close(Launch.VForkPipe[1]);
+    }
+    ReleaseWasmForkStack(Launch.Stack);
+    errno = Error;
+    return ErrorResult(Error);
+  };
+  if (IsVFork && pipe2(Launch.VForkPipe, O_CLOEXEC) != 0) {
+    return FailSetup(errno);
+  }
+
+  const std::uint64_t BlockedSignals = ~std::uint64_t {0};
+  if (SetSignalMask(BlockedSignals, &Launch.SignalMask) != 0) {
+    return FailSetup(errno);
+  }
+
+  Handler->LockBeforeFork(Frame->Thread);
+  // This always requests a private process copy with SIGCHLD. The kernel
+  // rejects an address space that still has multiple host users.
+  const int PID = CloneWasmFork(Launch.Stack, RunForkChild, &Launch);
+  const int CloneError = errno;
+  Handler->UnlockAfterFork(Frame->Thread, false);
+  ReleaseWasmForkStack(Launch.Stack);
+
+  if (PID > 0 && (Flags & CLONE_PARENT_SETTID)) {
+    (void)CopyGuestTID(Frame, Args.parent_tid, PID);
+  }
+  if (IsVFork) {
+    close(Launch.VForkPipe[1]);
+    if (PID > 0) {
+      // The pipe is only a lifetime notification. Do not reap the child.
+      pollfd Wait {Launch.VForkPipe[0], 0, 0};
+      while (ppoll(&Wait, 1, nullptr, nullptr) == -1 && errno == EINTR) {
+      }
+    }
+    close(Launch.VForkPipe[0]);
+  }
+  (void)SetSignalMask(Launch.SignalMask);
+  if (PID < 0) {
+    errno = CloneError;
+    return ErrorResult(CloneError);
+  }
+  return static_cast<std::uint64_t>(PID);
+}
+} // namespace FEX::HLE

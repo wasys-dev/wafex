@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "FEXWasm/GuestForkSyscall.h"
 
 #include <cerrno>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 
 static_assert(sizeof(long) == sizeof(std::int64_t), "Wasm64 raw syscall ABI requires 64-bit machine words");
@@ -37,3 +44,50 @@ extern "C" FEX_DEFAULT_VISIBILITY std::int32_t FEXWasmCloneFork(std::uint64_t Fl
   }
   return static_cast<std::int32_t>(Result);
 }
+
+namespace FEX::HLE {
+
+namespace {
+constexpr std::size_t WasmForkStackSize = 1024 * 1024;
+} // namespace
+
+int PrepareWasmForkStack(WasmForkStack& Stack) noexcept {
+  const int SavedErrno = errno;
+  if (Stack.Base) {
+    errno = EINVAL;
+    return -1;
+  }
+  void* const Base = ::mmap(nullptr, WasmForkStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (Base == MAP_FAILED) {
+    return -1;
+  }
+  if (!Base) {
+    ::munmap(Base, WasmForkStackSize);
+    errno = ENOMEM;
+    return -1;
+  }
+  Stack.Base = Base;
+  errno = SavedErrno;
+  return 0;
+}
+
+int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg) noexcept {
+  if (!Stack.Base || !Entry) {
+    errno = EINVAL;
+    return -1;
+  }
+  auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
+  return ::clone(Entry, StackTop, SIGCHLD, Arg);
+}
+
+void ReleaseWasmForkStack(WasmForkStack& Stack) noexcept {
+  if (!Stack.Base) {
+    return;
+  }
+  const int SavedErrno = errno;
+  ::munmap(Stack.Base, WasmForkStackSize);
+  Stack.Base = nullptr;
+  errno = SavedErrno;
+}
+
+} // namespace FEX::HLE
