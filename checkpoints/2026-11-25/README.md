@@ -1362,3 +1362,19 @@ the same capture-and-replacement search on a UTF-8 input. Node and
 two Chrome rounds matched the three native output lines and exit 0.
 Both Chrome rounds closed the machine and devices. The fixed image,
 reference output and logs are in `2026-11-25-original-ripgrep`.
+
+## Mapped pages after implicit file growth
+
+On `cf59529`, a regular `write` advanced the offset and grew a memfd
+but the old aliases still raised SIGBUS on the new file page.
+`bdbe809` reuses the post-splice backing refresh for implicit-offset
+regular-file writes. The host resolves the write offset and returns
+its byte count. The refresh uses the observed EOF and keeps unrelated
+shared dirty data, private COW and the trailing SIGBUS boundary.
+
+The seek-and-write fixture matched native on Node and two Chrome
+rounds with complete browser shutdown. The append `writev` case and
+the existing short pipe splice case matched native in Node. Browser
+coverage applies to the seek-and-write case. External inode shrink
+still has the existing concurrent readback limit. Sources, fixed
+images and logs are in `2026-11-25-unpositioned-write-growth`.
