@@ -2297,11 +2297,17 @@ Chromium verified each program twice, including the exact output,
 machine and device shutdown, and browser closure.
 
 The larger original CPython ZIP workflow reached startup and the
-import of `importlib._abc` with this production build. It reached
-the 360-second limit before the ZIP output marker. A control with
-the pre-cap FEX executable and the same input and runtime is
-running. The capped build is also running the original GCC
-`-O2` assembly comparison.
+import of `importlib._abc` with this production build. The pre-cap
+control used the same image and runtime, with only the FEX module
+replaced. It reached the initial `io` import. Both runs reached
+the 360-second limit before the ZIP output marker.
+
+The capped build ran the original GCC `-O2` assembly comparison
+in 191.95 seconds on Node, with a peak of 4,360,816 KiB.
+Chromium verified the same assembly in two boots and closed both
+machines, devices and the browser. The prior accepted build also
+differs in other JIT changes, so the 543.02-second observation
+describes that earlier build.
 
 JIT `9898470` adds 12 float and double Bessel symbols at
 `GLIBC_2.2.5`. The first target run exposed the sign of zero for
@@ -2320,3 +2326,32 @@ Node using only the updated arena source. Chromium verified the
 continuation image twice and closed the machines, devices and
 browser. The images, logs and diagnostic patches are in
 `2026-11-26-interpreter-bessel-capacity`.
+
+## GNU binutils, x86 long double, and SMC branch indexing
+
+The original x86-64 GNU assembler assembled the prior `-O2`
+assembly reference. The original GNU linker linked it with a
+small entry point, and the resulting x86 ELF executed under FEX
+and verified its computation. Node and two Chromium rounds
+compared the object and linked executable byte for byte against
+native GNU binutils and checked the program's exit and shutdown.
+An additional image integrating the original compiler front end
+into this same shell pipeline is running.
+
+JIT `41cfd49` adds seven versioned x86-64 libm symbols for
+80-bit `long double`. The sign functions return through x87 ST(0).
+Classification reads the significand, exponent and sign directly
+and preserves hosted C exception flags. The consumer exercised
+signed zeros, signaling and quiet NaNs, payloads and unusual
+x87 encodings. Node and two Chromium rounds verified the
+dynamic ELF, its expected status and shutdown. Incidental x87
+`FXAM` condition code side effects are outside the C API
+coverage of this implementation.
+
+JIT `ad38273` indexes explicit predecessors once for candidate
+SMC flag branches. The original branch can compare its predecessor
+SSA result only along a unique validated edge. Callable entry
+blocks and duplicate edges are excluded. Two flag consumers and
+a self-modifying x86 program passed in Node and two Chromium
+rounds each, including shutdown. Evidence is archived under
+`2026-11-26-binutils-long-double-smc`.
