@@ -957,6 +957,20 @@ native Linux. Node 24.18.0 and two Chrome 153.0.8010.36 boots matched
 `LIBM_NEARBYINT_THUNK_OK` and exit 7. Both browser boots closed the
 machine and devices, and the browser closed normally.
 
+## Rounding with the x86 precision flag
+
+JIT `6d45665` exports `rint@GLIBC_2.2.5` and
+`rintf@GLIBC_2.2.5`. The x86-64 library uses the active MXCSR
+rounding mode and reports inexact rounding through the guest precision
+flag. The versioned ELF consumer checked the four rounding modes,
+ties, signed zero, infinities, NaN handling, existing exception flags
+and errno. It also checked that `nearbyint` suppresses the precision
+flag on the same fractional inputs.
+
+Native glibc, the direct shim reference, Node and two Chrome rounds
+matched `LIBM_RINT_THUNK_OK` and exit 7. Node completed the machine
+shutdown and both Chrome rounds closed the machine, devices and browser.
+
 ## Full-span reads in the software address space
 
 JIT `3b830b8` uses one map lookup for reads fully contained in a
@@ -977,6 +991,13 @@ reported a channel generation timeout while observing another
 transaction in Prepare with two participants. The launcher observed
 signal 11 and no expected stdout. The log identifies the outstanding
 barrier. It does not identify which operation delayed its receiver.
+
+The diagnostic run added Node-side phase timestamps to the same sort
+image and runtime. All 36 observed transactions reached the Prepare
+barrier before the 360-second watchdog, including transaction 43.
+Receivers entered in 0–3 ms, with Prepare taking 1.15–2.07 s.
+The earlier publication error did not recur in this run. The sorted
+output and expected exit remain unverified.
 
 A separate experiment replaced byte-pointer assembly with exact-width
 scalar and vector reads for contiguous backing spans. The fixed SDK
