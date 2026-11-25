@@ -157,7 +157,8 @@ class RootedGuestPathsTest(unittest.TestCase):
 
             write_file(
                 os.path.join(sdk_root, "bin", "wasm-linux-dlopen-cc"),
-                b'#!/bin/sh\nset -eu\nout=\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = -o ]; then out=$2; shift 2; else shift; fi\ndone\n[ -n "$out" ]\nprintf \'%s\\n\' \'mock launcher\' >"$out"\nchmod 755 "$out"\n',
+                b'#!/bin/sh\nset -eu\nout=\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = -o ]; then out=$2; shift 2; else shift; fi\ndone\n[ -n "$out" ]\nprintf \'%s\\n\' \'mock launcher\' >"$out"\nchmod 755 "$out"\n'
+                b'if [ "${MOCK_FEX_COMPILER_NOISE:-0}" = 1 ]; then echo mock compiler diagnostic; fi\n',
                 executable=True,
             )
             write_file(
@@ -167,7 +168,7 @@ class RootedGuestPathsTest(unittest.TestCase):
             )
             write_file(
                 os.path.join(runtime_assets, "cpio"),
-                b"#!/bin/sh\ncat >/dev/null\nprintf mock-cpio\n",
+                b'#!/bin/sh\ncat >/dev/null\nif [ "${MOCK_FEX_EMPTY_CPIO:-0}" = 0 ]; then printf mock-cpio; fi\n',
                 executable=True,
             )
             for name in ("run-test.js", "protocol.js", "shutdown.js"):
@@ -253,7 +254,12 @@ class RootedGuestPathsTest(unittest.TestCase):
                 ]
 
             run_script = os.path.join(os.path.dirname(__file__), "run-linux-fex.sh")
-            env = {**os.environ, "MOCK_FEX_RUNNER_STATUS": "0"}
+            env = {
+                **os.environ,
+                "MOCK_FEX_RUNNER_STATUS": "0",
+                "MOCK_FEX_COMPILER_NOISE": "0",
+                "MOCK_FEX_EMPTY_CPIO": "0",
+            }
             runner_args = [
                 run_script,
                 "--sdk-root",
@@ -434,6 +440,73 @@ class RootedGuestPathsTest(unittest.TestCase):
                 self.assertEqual(disk.read(), disk_bytes)
             with open(disk_image, "rb") as disk:
                 self.assertEqual(disk.read(), disk_bytes)
+
+            prepare_args = [
+                *static_args,
+                "--prepare-only",
+                "--expected-exit",
+                "007",
+                "--guest-arg",
+                "prepared argument",
+            ]
+            for mode in (None, "--disk-image", "--data-ext4"):
+                with self.subTest(prepare_disk=mode):
+                    prepared_work = os.path.join(temp, f"prepared {mode or 'no disk'}")
+                    prepare_args[work_dir_arg] = prepared_work
+                    prepared = subprocess.run(
+                        [*prepare_args, *([mode, disk_image] if mode else [])],
+                        text=True,
+                        capture_output=True,
+                        env={
+                            **env,
+                            "MOCK_FEX_RUNNER_STATUS": "37",
+                            "MOCK_FEX_COMPILER_NOISE": "1",
+                        },
+                    )
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    self.assertIn("mock compiler diagnostic", prepared.stderr)
+                    self.assertNotIn("mock-runner:", prepared.stderr)
+                    archive = os.path.join(prepared_work, "initramfs.cpio")
+                    output_paths = [archive]
+                    if mode == "--data-ext4":
+                        prepared_disk = os.path.join(prepared_work, "data-ext4.img")
+                        self.assertFalse(os.path.samefile(prepared_disk, disk_image))
+                        with open(prepared_disk, "rb") as disk:
+                            self.assertEqual(disk.read(), disk_bytes)
+                        output_paths.append(prepared_disk)
+                    elif mode == "--disk-image":
+                        output_paths.append(disk_image)
+                    self.assertEqual(prepared.stdout.splitlines(), output_paths)
+                    with open(archive, "rb") as cpio:
+                        self.assertEqual(cpio.read(), b"mock-cpio")
+                    prepared_root = os.path.join(prepared_work, "rootfs")
+                    self.assertTrue(os.path.isfile(os.path.join(prepared_root, "FEX")))
+                    self.assertEqual(
+                        os.path.exists(
+                            os.path.join(prepared_root, ".fex-test-data-ext4")
+                        ),
+                        mode == "--data-ext4",
+                    )
+                    with open(
+                        os.path.join(prepared_root, ".fex-test-expected-exit")
+                    ) as marker:
+                        self.assertEqual(marker.read(), "7\n")
+                    with open(
+                        os.path.join(prepared_root, ".fex-test-arguments"), "rb"
+                    ) as marker:
+                        self.assertEqual(marker.read(), b"prepared argument\0")
+
+            prepare_args[work_dir_arg] = os.path.join(temp, "prepared empty archive")
+            empty = subprocess.run(
+                prepare_args,
+                text=True,
+                capture_output=True,
+                env={**env, "MOCK_FEX_EMPTY_CPIO": "1"},
+            )
+            self.assertEqual(empty.returncode, 2)
+            self.assertIn("assembled initramfs is empty", empty.stderr)
+            self.assertEqual(empty.stdout, "")
+            self.assertNotIn("mock-runner:", empty.stderr)
 
             bad_work = os.path.join(temp, "invalid-cpus-work")
             invalid_args = list(static_args)

@@ -9,6 +9,7 @@ fex_build=""
 work_dir=""
 timeout_seconds=300
 cpus=1
+prepare_only=0
 guest_elf=""
 guest_rootfs=""
 binfmt_misc=0
@@ -25,7 +26,7 @@ usage() {
   cat <<'EOF'
 Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         --fex-build PATH --work-dir PATH [--timeout-seconds COUNT] \
-                        [--cpus COUNT] \
+                        [--cpus COUNT] [--prepare-only] \
                         [--guest-elf PATH] [--guest-rootfs PATH] \
                         [--binfmt-misc] \
                         [--disk-image PATH | --data-ext4 PATH] \
@@ -47,6 +48,9 @@ through 4294967295, the runtime's CPU-count field range. The watchdog defaults
 to 300 seconds; an explicit timeout must be a positive base-10 integer.
 Repeat --guest-arg to pass arguments verbatim to the guest program; an empty
 value is a valid argument.
+--prepare-only assembles the same bundle without starting Linux. Standard
+output gives the absolute initramfs path on the first line and, if supplied,
+the effective disk path on the second line.
 At most one disk image may be supplied. --data-ext4 also adds an empty launcher
 marker that mounts an ext4 disk at /mnt/data. --disk-image uses the runtime's
 read-only first-disk snapshot mode. --data-ext4 instead creates a private,
@@ -64,6 +68,10 @@ while (($#)); do
   case "$1" in
   --binfmt-misc)
     binfmt_misc=1
+    shift
+    ;;
+  --prepare-only)
+    prepare_only=1
     shift
     ;;
   --sdk-root | --runtime-assets | --kernel-js | --fex-build | --work-dir | --timeout-seconds | --cpus | \
@@ -116,6 +124,11 @@ while (($#)); do
     ;;
   esac
 done
+
+if ((prepare_only)); then
+  # Reserve stdout for the artifact paths, even if a build tool prints there.
+  exec 3>&1 1>&2
+fi
 
 for name in sdk_root runtime_assets kernel_js fex_build work_dir; do
   if [[ -z ${!name} ]]; then
@@ -443,6 +456,15 @@ install_rootfs_file "$install_prefix/share/fex-emu/AppConfig/steamwebhelper.json
   cd -- "$rootfs"
   find . -print0 | "$runtime_assets/cpio" --null --create --format=newc --owner=0:0
 ) >"$initramfs"
+[[ -s $initramfs ]] || fail 'assembled initramfs is empty'
+
+if ((prepare_only)); then
+  printf '%s\n' "$initramfs" >&3
+  if [[ -n $runner_disk_image ]]; then
+    printf '%s\n' "$runner_disk_image" >&3
+  fi
+  exit 0
+fi
 
 printf 'Running FEX Linux/Wasm initramfs with %s CPU(s) and a %s second watchdog.\n' "$cpu_digits" "$timeout_seconds"
 runner_command=("$runtime_assets/node" "$runtime_assets/runner/run-test.js" --cpus "$cpus")
