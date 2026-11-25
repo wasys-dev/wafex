@@ -2434,3 +2434,39 @@ workload also passed in Node and both Chromium rounds. All browser
 rounds verified machine and device closure before closing Chromium.
 The exact images, script, expected output and logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/original-git`.
+
+The original Git also repacked the committed repository, verified the
+pack, checked object connectivity and read the tracked content back.
+With one packing thread selected, Node and two Chromium rounds matched
+the native result, including all ten packed objects and a clean working
+tree. Both browser rounds waited for machine and device closure.
+Images and logs are in
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/original-git-repack`.
+
+## Transactional FXTRACT and x86-64 signal return
+
+FEX `c61d6c07e` and JIT `9c557d6` execute full-precision FXTRACT with
+one Wasm-specific stack operation. It updates the two result slots,
+TOP, tags and x87 status together. Masked stack faults store indefinite
+results. An unmasked exception leaves the operands and TOP untouched.
+When another FXTRACT encounters an already pending exception, its
+dispatcher delivers the matching Linux x86 fault.
+
+The original Wasm build failed the same x86 ELF state probe. The fixed
+build passed the state and signal-return probes in Node and two Chromium
+rounds each. The signal-return probe verified the divide-by-zero signal,
+the second instruction's fault address and saved RIP, the original
+negative-zero operand, a clean handler x87 state, and the resumed
+status after changing the saved control word and RIP. Both browser
+workloads checked machine, device and browser closure. The signal
+frame change covers the x86-64 path. Other x87 waiting instructions
+still need the common pending-exception path.
+
+An additional Node workload executed the original glibc `libm.so.6`.
+All `logbl` values, errno and exception flags matched the native
+reference. `ilogbl` matched for normal, subnormal and NaN inputs,
+but diverged on signed zeros and infinities. Disassembly and the
+observed results identify FXAM classification as the next gap.
+The unmodified library uses it to bypass FXTRACT for those inputs.
+The exact images and logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-extract`.
