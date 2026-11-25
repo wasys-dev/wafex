@@ -11,6 +11,7 @@ $end_info$
 #include <stdarg.h>
 #include <stdio.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -143,6 +144,20 @@ static_assert(sizeof(uLong) == sizeof(uint64_t));
 static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(sizeof(z_off64_t) == sizeof(int64_t));
+static_assert(sizeof(z_crc_t) == sizeof(uint32_t));
+
+constexpr auto GuestCrcTable = [] {
+  constexpr z_crc_t ReflectedPolynomial = 0xedb88320U;
+  std::array<z_crc_t, 256> Table {};
+  for (std::size_t Value = 0; Value < Table.size(); ++Value) {
+    z_crc_t Entry = static_cast<z_crc_t>(Value);
+    for (unsigned Bit = 0; Bit < 8; ++Bit) {
+      Entry = (Entry & 1) ? (Entry >> 1) ^ ReflectedPolynomial : Entry >> 1;
+    }
+    Table[Value] = Entry;
+  }
+  return Table;
+}();
 
 constexpr std::size_t ZlibVersionCapacity = 128;
 constinit std::atomic<char*> CachedZlibVersion {nullptr};
@@ -337,6 +352,10 @@ extern "C" const char* ZEXPORT zError(int Error) {
 
 extern "C" int ZEXPORT compress(Bytef* Output, uLongf* OutputSize, const Bytef* Input, uLong InputSize) {
   return ::compress2(Output, OutputSize, Input, InputSize, Z_DEFAULT_COMPRESSION);
+}
+
+extern "C" const z_crc_t* ZEXPORT get_crc_table() {
+  return GuestCrcTable.data();
 }
 
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
