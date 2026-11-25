@@ -207,10 +207,17 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
 
   fextl::vector<uint8_t> Module = Builder.Finalize();
   fextl::vector<uint64_t> TableSlots(CurrentHandles.size(), InvalidTableSlot);
-  // Reserve every generation-record slot before the host can publish this
-  // module. If allocation fails, Builder and CurrentHandles still describe the
-  // pending generation and the host has not observed it.
-  CommittedGenerations.reserve(CommittedGenerations.size() + 1);
+  // Ensure push_back cannot allocate after host publication. Grow only when
+  // full so successive commits do not repeatedly move the existing records.
+  const size_t Capacity = CommittedGenerations.capacity();
+  if (CommittedGenerations.size() == Capacity) {
+    const size_t Limit = CommittedGenerations.max_size();
+    if (Capacity == Limit) {
+      return false;
+    }
+    const size_t Growth = std::min(std::max(Capacity, size_t{1}), Limit - Capacity);
+    CommittedGenerations.reserve(Capacity + Growth);
+  }
   if (!Cfg.Commit(Cfg.UserData, Generation, Module.data(), Module.size(),
                   TableSlots.data(), TableSlots.size())) {
     // The callback contract says a false result leaves every host slot
