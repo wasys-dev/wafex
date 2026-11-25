@@ -63,6 +63,7 @@ GLIBC_2.25 {
           fesetexcept; fetestexceptflag;
           getpayload; getpayloadf; setpayload; setpayloadf; setpayloadsig; setpayloadsigf;
           roundeven; roundevenf;
+          totalorderl; totalordermagl;
 } GLIBC_2.2.5;
 
 GLIBC_2.27 {
@@ -74,7 +75,7 @@ GLIBC_2.29 {
 } GLIBC_2.2.5;
 
 GLIBC_2.31 {
-  global: totalorder; totalorderf; totalordermag; totalordermagf;
+  global: totalorder; totalorderf; totalorderl; totalordermag; totalordermagf; totalordermagl;
 } GLIBC_2.2.5;
 
 GLIBC_2.32 {

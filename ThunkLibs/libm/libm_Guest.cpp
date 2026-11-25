@@ -47,6 +47,23 @@ long double WithX87Sign(X87Encoding Raw, uint16_t Sign) noexcept {
   return Result;
 }
 
+bool X87MagnitudeBeforeOrEqual(X87Encoding Left, X87Encoding Right) noexcept {
+  const uint16_t LeftExponent = Left.SignExponent & X87Exponent;
+  const uint16_t RightExponent = Right.SignExponent & X87Exponent;
+  // glibc orders raw exponent and significand together, including the
+  // explicit integer bit. Pseudo-denormals retain distinct positions.
+  return LeftExponent == RightExponent ? Left.Significand <= Right.Significand : LeftExponent < RightExponent;
+}
+
+bool X87BeforeOrEqual(X87Encoding Left, X87Encoding Right) noexcept {
+  const bool LeftNegative = (Left.SignExponent & X87Sign) != 0;
+  const bool RightNegative = (Right.SignExponent & X87Sign) != 0;
+  if (LeftNegative != RightNegative) {
+    return LeftNegative;
+  }
+  return LeftNegative ? X87MagnitudeBeforeOrEqual(Right, Left) : X87MagnitudeBeforeOrEqual(Left, Right);
+}
+
 template<typename UInt>
 UInt TotalOrderKey(UInt Bits) noexcept {
   // Reverse the encoding order for negatives and put positives after them.
@@ -701,12 +718,20 @@ int FEXLibMTotalOrderfByPointer(const float* Left, const float* Right) noexcept 
   return TotalOrderKey(std::bit_cast<uint32_t>(*Left)) <= TotalOrderKey(std::bit_cast<uint32_t>(*Right));
 }
 
+int FEXLibMTotalOrderlByPointer(const long double* Left, const long double* Right) noexcept {
+  return X87BeforeOrEqual(ReadX87Encoding(*Left), ReadX87Encoding(*Right));
+}
+
 int FEXLibMTotalOrderByValue(double Left, double Right) noexcept {
   return TotalOrderKey(std::bit_cast<uint64_t>(Left)) <= TotalOrderKey(std::bit_cast<uint64_t>(Right));
 }
 
 int FEXLibMTotalOrderfByValue(float Left, float Right) noexcept {
   return TotalOrderKey(std::bit_cast<uint32_t>(Left)) <= TotalOrderKey(std::bit_cast<uint32_t>(Right));
+}
+
+int FEXLibMTotalOrderlByValue(long double Left, long double Right) noexcept {
+  return X87BeforeOrEqual(ReadX87Encoding(Left), ReadX87Encoding(Right));
 }
 
 int FEXLibMTotalOrderMagByPointer(const double* Left, const double* Right) noexcept {
@@ -717,6 +742,10 @@ int FEXLibMTotalOrderMagfByPointer(const float* Left, const float* Right) noexce
   return MagnitudeOrderKey(std::bit_cast<uint32_t>(*Left)) <= MagnitudeOrderKey(std::bit_cast<uint32_t>(*Right));
 }
 
+int FEXLibMTotalOrderMaglByPointer(const long double* Left, const long double* Right) noexcept {
+  return X87MagnitudeBeforeOrEqual(ReadX87Encoding(*Left), ReadX87Encoding(*Right));
+}
+
 int FEXLibMTotalOrderMagByValue(double Left, double Right) noexcept {
   return MagnitudeOrderKey(std::bit_cast<uint64_t>(Left)) <= MagnitudeOrderKey(std::bit_cast<uint64_t>(Right));
 }
@@ -724,18 +753,26 @@ int FEXLibMTotalOrderMagByValue(double Left, double Right) noexcept {
 int FEXLibMTotalOrderMagfByValue(float Left, float Right) noexcept {
   return MagnitudeOrderKey(std::bit_cast<uint32_t>(Left)) <= MagnitudeOrderKey(std::bit_cast<uint32_t>(Right));
 }
+
+int FEXLibMTotalOrderMaglByValue(long double Left, long double Right) noexcept {
+  return X87MagnitudeBeforeOrEqual(ReadX87Encoding(Left), ReadX87Encoding(Right));
+}
 }
 
 // glibc 2.31 changed these interfaces from values to pointers. The old
 // symbol versions must continue to accept the original ABI.
 __asm__(".symver FEXLibMTotalOrderByValue,totalorder@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderfByValue,totalorderf@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderlByValue,totalorderl@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderByPointer,totalorder@@GLIBC_2.31");
 __asm__(".symver FEXLibMTotalOrderfByPointer,totalorderf@@GLIBC_2.31");
+__asm__(".symver FEXLibMTotalOrderlByPointer,totalorderl@@GLIBC_2.31");
 __asm__(".symver FEXLibMTotalOrderMagByValue,totalordermag@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderMagfByValue,totalordermagf@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderMaglByValue,totalordermagl@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderMagByPointer,totalordermag@@GLIBC_2.31");
 __asm__(".symver FEXLibMTotalOrderMagfByPointer,totalordermagf@@GLIBC_2.31");
+__asm__(".symver FEXLibMTotalOrderMaglByPointer,totalordermagl@@GLIBC_2.31");
 
 // glibc keeps compatibility versions for symbols whose default ABI was
 // updated after GLIBC_2.2.5. The guest wrappers currently share the same
