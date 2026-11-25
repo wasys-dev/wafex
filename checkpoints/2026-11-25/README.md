@@ -102,3 +102,33 @@ and the production bridge with nonidentity test addresses verified recovery
 after a corrupt block, preservation of the completed output, and correct
 input progress through a split full-flush marker. Wasm host and target
 execution remain pending.
+
+## Rootless SDK import and additional application paths
+
+Private build entry `dad67bf` imports the public SDK export into a caller-owned
+temporary Nix store using rootless bubblewrap. Pass the extracted official
+Nix distribution, a private state directory, the export manifest and its
+full distro revision to `scripts/run-with-sdk-closure.py`. The explicit command
+after `--` sees the fixed SDK and runtime paths through
+`FEX_WASM64_SDK_ROOT` and `FEX_WASM64_RUNTIME_ASSETS`. The normal
+`build-fex-sdk-wasm64.sh` already reads the SDK variable. Pass the runtime
+path explicitly to `run-linux-fex.sh`. The isolated store also holds the
+writable compiler cache.
+
+Nix 2.34.9 was unpacked from the official
+`nix-2.34.9-x86_64-linux.tar.xz`. The archive SHA256 is
+`e8912e087582b3799e0e5a6b06f9d63386c54821f77ad4de3b9b748736ad364e`.
+A real two-output test closure was imported twice with the final bootstrap
+entry. It executed the fixture compiler, read the runtime output, and
+retained access to CMake and the native thunkgen. The host `/nix` remained
+absent. The production SDK export `45527376414` was still building.
+
+Private JIT `456e54d` and FEX `86be6d8e9` carry the loop resize and
+sector-size commands through the normal Wasm64 ioctl path. GCC and Clang
+validated the complete scalar width and native invalid-fd result. The local
+user lacks access to `/dev/loop-control` for a native positive test.
+
+Private zlib now supports `inflatePrime` and `inflateMark` at
+`b870068`, with versioned link coverage at `83d1bfb`. The production
+bridge and pinned zlib references validated bit-level restart and signed
+marks, including negative sentinels. Target Wasm execution remains pending.
