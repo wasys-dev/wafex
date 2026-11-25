@@ -731,7 +731,7 @@ int DeflateStreamSetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept 
 
     // Snapshot the caller's bytes once. The guest must keep the supplied
     // header and its payload unchanged while zlib can consume it. Native
-    // deflateReset retains gzhead, as does a successfully copied stream.
+    // Both deflate resets retain gzhead, as does a successfully copied stream.
     DeflateHeaderReference Header;
     if (GuestHeader != 0) {
       Header.reset(OwnedDeflateHeader::Create());
@@ -1011,7 +1011,7 @@ FEXWASM_LIBZ_INTERNAL int DeflateStreamEnd(uint64_t GuestStream) noexcept {
   return InflateResultStatus(DeflateStreamEndResult(GuestStream));
 }
 
-uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept {
+static uint64_t ResetDeflateStreamResult(uint64_t GuestStream, bool KeepHistory) noexcept {
   if (GuestStream == 0) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
@@ -1036,7 +1036,7 @@ uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
 
-  const int Result = ::deflateReset(&Session->Stream);
+  const int Result = KeepHistory ? ::deflateResetKeep(&Session->Stream) : ::deflateReset(&Session->Stream);
   if (Result != Z_OK) {
     return DeflateResult(Result, InflateMessagePreserve);
   }
@@ -1055,6 +1055,14 @@ uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept {
   }
   Session->Poisoned = false;
   return DeflateResult(Z_OK, InflateMessageNull);
+}
+
+uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept {
+  return ResetDeflateStreamResult(GuestStream, false);
+}
+
+uint64_t DeflateStreamResetKeepResult(uint64_t GuestStream) noexcept {
+  return ResetDeflateStreamResult(GuestStream, true);
 }
 
 FEXWASM_LIBZ_INTERNAL int DeflateStreamReset(uint64_t GuestStream) noexcept {

@@ -158,6 +158,7 @@ FEXWASM_LIBZ_INTERNAL int DeflateStreamPending(uint64_t GuestStream,
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamEndResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamResetResult(uint64_t GuestStream) noexcept;
+FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamSetDictionaryResult(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamGetDictionaryResult(

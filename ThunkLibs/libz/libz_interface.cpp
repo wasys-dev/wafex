@@ -49,6 +49,7 @@ using DeflateSetHeaderBridge = int (*)(uint64_t, uint64_t);
 using DeflateRunBridge = uint64_t (*)(uint64_t, int);
 using DeflateEndBridge = uint64_t (*)(uint64_t);
 using DeflateResetBridge = uint64_t (*)(uint64_t);
+using DeflateResetKeepBridge = uint64_t (*)(uint64_t);
 using DeflateSetDictionaryBridge = uint64_t (*)(uint64_t, uint64_t, uint32_t);
 using DeflateGetDictionaryBridge = uint64_t (*)(uint64_t, uint64_t, uint64_t);
 using DeflateCopyBridge = uint64_t (*)(uint64_t, uint64_t);
@@ -121,6 +122,7 @@ extern "C" int FEXWasmDeflateSetHeaderBridge(uint64_t GuestStream, uint64_t Gues
 extern "C" uint64_t FEXWasmDeflateRunBridge(uint64_t GuestStream, int Flush);
 extern "C" uint64_t FEXWasmDeflateEndBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmDeflateResetBridge(uint64_t GuestStream);
+extern "C" uint64_t FEXWasmDeflateResetKeepBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmDeflateSetDictionaryBridge(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
                                                        uint32_t DictionaryLength);
@@ -360,6 +362,10 @@ struct fex_gen_config<static_cast<DeflateEndBridge>(&::FEXWasmDeflateEndBridge)>
 
 template<>
 struct fex_gen_config<static_cast<DeflateResetBridge>(&::FEXWasmDeflateResetBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<DeflateResetKeepBridge>(&::FEXWasmDeflateResetKeepBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

@@ -61,6 +61,7 @@ ZLIB_1.2.5.1 {
 } ZLIB_1.2.3.5;
 ZLIB_1.2.5.2 {
   global:
+    deflateResetKeep;
     inflateResetKeep;
 } ZLIB_1.2.5.1;
 ZLIB_1.2.7.1 {

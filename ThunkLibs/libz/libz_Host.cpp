@@ -548,6 +548,10 @@ static uint64_t fexfn_impl_libz_FEXWasmDeflateResetBridge(uint64_t GuestStream) 
   return FEXWasm::LibZInternal::DeflateStreamResetResult(GuestStream);
 }
 
+static uint64_t fexfn_impl_libz_FEXWasmDeflateResetKeepBridge(uint64_t GuestStream) {
+  return FEXWasm::LibZInternal::DeflateStreamResetKeepResult(GuestStream);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmDeflateSetDictionaryBridge(
   uint64_t GuestStream, uint64_t GuestDictionary, uint32_t DictionaryLength) {
   return FEXWasm::LibZInternal::DeflateStreamSetDictionaryResult(
