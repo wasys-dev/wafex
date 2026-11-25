@@ -205,7 +205,11 @@ confirmed the shared position, shared and clean private views, preservation
 of a private COW page, and re-execution of the updated code. The Wasm-gated
 source passed Clang syntax with generated FEX headers. The existing
 unpositioned path still leaves some EOF growth cases to the host operation.
-Full target validation awaits the SDK.
+An instrumented native run linked the production mapping and copy
+adapters and used the real Linux syscall. It verified one six-word call
+with a null output offset, destination alias refresh and executable range
+invalidation after unlocking. The probe and output are in
+`2026-11-25-copy-range-production`. Full target validation awaits the SDK.
 
 Private zlib `1a3ac53` adds CRC32 and Adler-32 checksum combination and
 their 64-bit forms. The x86-64 thunk and consumer built with native
