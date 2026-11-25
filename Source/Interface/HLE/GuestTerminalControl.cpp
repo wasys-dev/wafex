@@ -26,6 +26,7 @@ static_assert(TIOCNOTTY == 0x5422);
 static_assert(TIOCEXCL == 0x540C);
 static_assert(TIOCNXCL == 0x540D);
 static_assert(TIOCPKT == 0x5420);
+static_assert(TIOCGPKT == 0x80045438);
 static_assert(TIOCGEXCL == 0x80045440);
 
 std::uint64_t ErrorResult(int Error) noexcept {
@@ -56,6 +57,7 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
   case TIOCGPGRP:
   case TIOCGSID:
   case TIOCGETD:
+  case TIOCGPKT:
   case TIOCGEXCL: {
     std::int32_t Value {};
     const long Result = HostIoctl(FD, Command, static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value)));
