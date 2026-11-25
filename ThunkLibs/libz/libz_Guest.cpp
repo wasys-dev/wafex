@@ -22,6 +22,7 @@ $end_info$
 
 #include "ChecksumCombine.h"
 #include "GuestAllocatorPackets.h"
+#include "InflateBackPackets.h"
 #include "InflateStream.h"
 #include "GzipStream.h"
 
@@ -34,6 +35,11 @@ __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmZlibVersionBridge(ui
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
   uint64_t, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackInitBridge(
+  uint64_t, int, uint64_t, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackRunBridge(
+  uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateBackEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateGetHeaderBridge(uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
@@ -200,6 +206,19 @@ __attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackFree(uintptr_
   Free(reinterpret_cast<voidpf>(Packet.Opaque), reinterpret_cast<voidpf>(Packet.Address));
 }
 
+__attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackBackInput(uintptr_t Target, void* Argument) {
+  auto& Packet = *static_cast<FEXWasm::LibZInternal::BackInputPacket*>(Argument);
+  z_const unsigned char* Data {};
+  Packet.Length = reinterpret_cast<in_func>(Target)(reinterpret_cast<void*>(Packet.Opaque), &Data);
+  Packet.Address = GuestAddress(Data);
+}
+
+__attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackBackOutput(uintptr_t Target, void* Argument) {
+  auto& Packet = *static_cast<FEXWasm::LibZInternal::BackOutputPacket*>(Argument);
+  Packet.Result = reinterpret_cast<out_func>(Target)(reinterpret_cast<void*>(Packet.Opaque),
+                                                    reinterpret_cast<Bytef*>(Packet.Address), Packet.Length);
+}
+
 const char MessageIncorrectHeaderCheck[] = "incorrect header check";
 const char MessageUnknownCompressionMethod[] = "unknown compression method";
 const char MessageInvalidWindowSize[] = "invalid window size";
@@ -329,6 +348,28 @@ extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
 
 extern "C" int ZEXPORT inflateInit_(z_streamp Stream, const char* Version, int StreamSize) {
   return inflateInit2_(Stream, MAX_WBITS, Version, StreamSize);
+}
+
+extern "C" int ZEXPORT inflateBackInit_(z_streamp Stream, int WindowBits, unsigned char* Window,
+                                       const char* Version, int StreamSize) {
+  const auto Result = fexfn_pack_FEXWasmInflateBackInitBridge(
+    GuestAddress(Stream), WindowBits, GuestAddress(Window), GuestAddress(Version), StreamSize,
+    reinterpret_cast<uintptr_t>(&GuestDefaultAllocate), reinterpret_cast<uintptr_t>(&GuestDefaultFree),
+    reinterpret_cast<uintptr_t>(&GuestUnpackAllocate), reinterpret_cast<uintptr_t>(&GuestUnpackFree));
+  return ApplyResult(Stream, Result);
+}
+
+extern "C" int ZEXPORT inflateBack(z_streamp Stream, in_func In, void* InputDescriptor,
+                                  out_func Out, void* OutputDescriptor) {
+  auto Result = fexfn_pack_FEXWasmInflateBackRunBridge(
+    GuestAddress(Stream), reinterpret_cast<uintptr_t>(In), GuestAddress(InputDescriptor),
+    reinterpret_cast<uintptr_t>(Out), GuestAddress(OutputDescriptor), reinterpret_cast<uintptr_t>(&GuestUnpackBackInput),
+    reinterpret_cast<uintptr_t>(&GuestUnpackBackOutput));
+  return ApplyResult(Stream, Result);
+}
+
+extern "C" int ZEXPORT inflateBackEnd(z_streamp Stream) {
+  return ApplyResult(Stream, fexfn_pack_FEXWasmInflateBackEndBridge(GuestAddress(Stream)));
 }
 
 extern "C" int ZEXPORT inflate(z_streamp Stream, int Flush) {

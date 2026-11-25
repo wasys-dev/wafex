@@ -451,6 +451,11 @@ uLong InflateDictionaryAdler(const Bytef* Dictionary, uint32_t Length) noexcept 
 
 } // namespace
 
+uint32_t CaptureInflateStreamMessage(StreamSession& Session) noexcept {
+  CaptureMessage(Session);
+  return Session.Message.ID;
+}
+
 #if defined(FEXWASM_LIBZ_LOCAL_STREAM_ENGINE)
 #define FEXWASM_LIBZ_INTERNAL static
 #elif defined(__GNUC__) || defined(__clang__)

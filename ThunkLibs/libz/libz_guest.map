@@ -6,6 +6,9 @@ ZLIB_1.2.0 {
   global:
     compressBound;
     deflateBound;
+    inflateBack;
+    inflateBackEnd;
+    inflateBackInit_;
     inflateCopy;
   local: FEXWasmGzip*Bridge;
 };

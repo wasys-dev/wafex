@@ -25,6 +25,7 @@ namespace FEXWasm::LibZInternal {
 enum class StreamFamily : uint8_t {
   Inflate,
   Deflate,
+  InflateBack,
 };
 
 struct InflateHeaderState {
@@ -44,6 +45,8 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
       EndCalled = true;
       if (Family == StreamFamily::Deflate) {
         (void)::deflateEnd(&Stream);
+      } else if (Family == StreamFamily::InflateBack) {
+        (void)::inflateBackEnd(&Stream);
       } else {
         (void)::inflateEnd(&Stream);
       }
@@ -53,6 +56,7 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
       Allocator->Release();
     }
 #endif
+    std::free(BackWindow);
   }
 
   uint64_t GuestAddress {};
@@ -64,6 +68,10 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   z_stream Stream {};
   DeflateHeaderReference DeflateHeader;
   InflateHeaderState InflateHeader;
+  Bytef* BackWindow {};
+  uint64_t GuestBackWindow {};
+  uint32_t BackWindowSize {};
+  std::atomic_flag BackBusy {};
   GuestZlibAllocator* Allocator {};
   std::mutex Mutex;
   InflateMessageSnapshot Message {};
@@ -80,6 +88,7 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN void CopyInflateHeader(StreamSession& Destination,
                                                   const StreamSession& Source) noexcept;
+FEXWASM_LIBZ_REGISTRY_HIDDEN uint32_t CaptureInflateStreamMessage(StreamSession& Session) noexcept;
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
   StreamSession& Session, uint64_t ActualAllocate, uint64_t ActualFree,

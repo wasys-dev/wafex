@@ -21,6 +21,7 @@ $end_info$
 
 #define FEXWASM_LIBZ_LOCAL_STREAM_ENGINE
 #include "InflateStream.cpp"
+#include "InflateBackStream.cpp"
 #include "DeflateStream.cpp"
 #include "CopyStream.cpp"
 #undef FEXWASM_LIBZ_LOCAL_STREAM_ENGINE
@@ -442,6 +443,23 @@ static uint64_t fexfn_impl_libz_FEXWasmInflateInit2WithAllocatorBridge(uint64_t 
 
 static uint64_t fexfn_impl_libz_FEXWasmInflateRunBridge(uint64_t GuestStream, int Flush) {
   return FEXWasm::LibZInternal::InflateStreamRunResult(GuestStream, Flush);
+}
+
+static uint64_t fexfn_impl_libz_FEXWasmInflateBackInitBridge(
+  uint64_t Stream, int WindowBits, uint64_t Window, uint64_t Version, int StreamSize,
+  uint64_t Allocate, uint64_t Free, uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
+  return FEXWasm::LibZInternal::InflateBackInitResult(
+    Stream, WindowBits, Window, Version, StreamSize, Allocate, Free, AllocateUnpacker, FreeUnpacker);
+}
+
+static uint64_t fexfn_impl_libz_FEXWasmInflateBackRunBridge(
+  uint64_t Stream, uint64_t In, uint64_t InDesc, uint64_t Out, uint64_t OutDesc,
+  uint64_t InputUnpacker, uint64_t OutputUnpacker) {
+  return FEXWasm::LibZInternal::InflateBackRunResult(Stream, In, InDesc, Out, OutDesc, InputUnpacker, OutputUnpacker);
+}
+
+static uint64_t fexfn_impl_libz_FEXWasmInflateBackEndBridge(uint64_t Stream) {
+  return FEXWasm::LibZInternal::InflateBackEndResult(Stream);
 }
 
 static int fexfn_impl_libz_FEXWasmInflateGetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {

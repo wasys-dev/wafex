@@ -19,6 +19,8 @@ foreach(_required_path IN ITEMS
     "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/DeflateStream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/CopyStream.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/InflateBackPackets.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/InflateBackStream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/GzipStream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/GzipStream.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/StreamRegistry.h"
