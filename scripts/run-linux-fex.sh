@@ -8,6 +8,7 @@ kernel_js=""
 fex_build=""
 work_dir=""
 timeout_seconds=300
+cpus=1
 guest_elf=""
 guest_rootfs=""
 binfmt_misc=0
@@ -24,6 +25,7 @@ usage() {
   cat <<'EOF'
 Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         --fex-build PATH --work-dir PATH [--timeout-seconds COUNT] \
+                        [--cpus COUNT] \
                         [--guest-elf PATH] [--guest-rootfs PATH] \
                         [--binfmt-misc] \
                         [--disk-image PATH | --data-ext4 PATH] \
@@ -40,9 +42,11 @@ is copied as supplied; the host root directory is not accepted. Run this script
 inside the private SDK command environment. Work files are kept in the requested
 directory. --binfmt-misc selects the private launcher which registers ELF64 and
 ELF32 x86 binfmt_misc rules; without it, the ordinary launcher is unchanged.
-The runtime watchdog defaults to 300 seconds; an explicit timeout
-must be a positive base-10 integer number of seconds. Repeat --guest-arg to pass
-arguments verbatim to the guest program; an empty value is a valid argument.
+The runtime defaults to one CPU. --cpus accepts decimal integers from 1
+through 4294967295, the runtime's CPU-count field range. The watchdog defaults
+to 300 seconds; an explicit timeout must be a positive base-10 integer.
+Repeat --guest-arg to pass arguments verbatim to the guest program; an empty
+value is a valid argument.
 At most one disk image may be supplied. --data-ext4 also adds an empty launcher
 marker that mounts an ext4 disk at /mnt/data. --disk-image uses the runtime's
 read-only first-disk snapshot mode. --data-ext4 instead creates a private,
@@ -62,7 +66,7 @@ while (($#)); do
     binfmt_misc=1
     shift
     ;;
-  --sdk-root | --runtime-assets | --kernel-js | --fex-build | --work-dir | --timeout-seconds | \
+  --sdk-root | --runtime-assets | --kernel-js | --fex-build | --work-dir | --timeout-seconds | --cpus | \
   --guest-elf | --guest-rootfs | --disk-image | --data-ext4 | --guest-arg | --expected-stdout | --expected-exit)
     (($# >= 2)) || {
       usage >&2
@@ -78,6 +82,7 @@ while (($#)); do
     --fex-build) fex_build="$value" ;;
     --work-dir) work_dir="$value" ;;
     --timeout-seconds) timeout_seconds="$value" ;;
+    --cpus) cpus="$value" ;;
     --guest-elf) guest_elf="$value" ;;
     --guest-rootfs) guest_rootfs="$value" ;;
     --disk-image)
@@ -123,6 +128,13 @@ done
 [[ $timeout_seconds =~ ^[0-9]+$ ]] || fail '--timeout-seconds must be a positive base-10 integer'
 timeout_seconds="${timeout_seconds#"${timeout_seconds%%[!0]*}"}"
 [[ -n $timeout_seconds ]] || fail '--timeout-seconds must be greater than zero'
+
+cpu_digits="${cpus#"${cpus%%[!0]*}"}"
+# Bound the significant digits before doing arithmetic on the input.
+if [[ ! $cpus =~ ^[0-9]+$ || -z $cpu_digits || ${#cpu_digits} -gt 10 ]] ||
+  ((10#$cpu_digits > 4294967295)); then
+  fail '--cpus must be a decimal integer from 1 through 4294967295'
+fi
 
 if [[ -n $expected_exit ]]; then
   [[ $expected_exit =~ ^[0-9]+$ ]] || fail '--expected-exit must be a decimal integer from 0 through 255'
@@ -432,8 +444,8 @@ install_rootfs_file "$install_prefix/share/fex-emu/AppConfig/steamwebhelper.json
   find . -print0 | "$runtime_assets/cpio" --null --create --format=newc --owner=0:0
 ) >"$initramfs"
 
-printf 'Running FEX Linux/Wasm initramfs with a %s second watchdog.\n' "$timeout_seconds"
-runner_command=("$runtime_assets/node" "$runtime_assets/runner/run-test.js" --cpus 1)
+printf 'Running FEX Linux/Wasm initramfs with %s CPU(s) and a %s second watchdog.\n' "$cpu_digits" "$timeout_seconds"
+runner_command=("$runtime_assets/node" "$runtime_assets/runner/run-test.js" --cpus "$cpus")
 if [[ -n $disk_image && $data_ext4 == 0 ]]; then
   runner_command+=(--snapshot-first-disk)
 fi

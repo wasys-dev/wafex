@@ -162,7 +162,7 @@ class RootedGuestPathsTest(unittest.TestCase):
             )
             write_file(
                 os.path.join(runtime_assets, "node"),
-                b"#!/bin/sh\nexit 0\n",
+                b'#!/bin/sh\nprintf "mock-runner: %s\\n" "$@"\nexit "${MOCK_FEX_RUNNER_STATUS:-0}"\n',
                 executable=True,
             )
             write_file(
@@ -239,7 +239,21 @@ class RootedGuestPathsTest(unittest.TestCase):
                 host_arguments, os.path.join(guest_rootfs, ".fex-test-arguments")
             )
 
+            disk_image = os.path.join(temp, "input disk.img")
+            disk_bytes = b"disk fixture".ljust(512, b"\0")
+            write_file(disk_image, disk_bytes)
+            runner_path = os.path.join(runtime_assets, "runner", "run-test.js")
+
+            def mock_runner_args(result):
+                prefix = "mock-runner: "
+                return [
+                    line[len(prefix) :]
+                    for line in result.stdout.splitlines()
+                    if line.startswith(prefix)
+                ]
+
             run_script = os.path.join(os.path.dirname(__file__), "run-linux-fex.sh")
+            env = {**os.environ, "MOCK_FEX_RUNNER_STATUS": "0"}
             runner_args = [
                 run_script,
                 "--sdk-root",
@@ -267,11 +281,24 @@ class RootedGuestPathsTest(unittest.TestCase):
             ]
             work_dir_arg = runner_args.index("--work-dir") + 1
             result = subprocess.run(
-                runner_args,
+                [*runner_args, "--cpus", "0002", "--disk-image", disk_image],
                 text=True,
                 capture_output=True,
+                env=env,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                mock_runner_args(result),
+                [
+                    runner_path,
+                    "--cpus",
+                    "0002",
+                    "--snapshot-first-disk",
+                    kernel_js,
+                    os.path.realpath(os.path.join(work_dir, "initramfs.cpio")),
+                    disk_image,
+                ],
+            )
 
             staged_root = os.path.join(work_dir, "rootfs")
             self.assertEqual(os.readlink(os.path.join(staged_root, "lib")), "/usr/lib")
@@ -358,30 +385,92 @@ class RootedGuestPathsTest(unittest.TestCase):
                 static_args,
                 text=True,
                 capture_output=True,
+                env=env,
             )
             self.assertEqual(
                 static_result.returncode, 0, static_result.stdout + static_result.stderr
             )
             static_work = os.path.join(temp, "static-work")
+            self.assertEqual(
+                mock_runner_args(static_result),
+                [
+                    runner_path,
+                    "--cpus",
+                    "1",
+                    kernel_js,
+                    os.path.join(static_work, "initramfs.cpio"),
+                ],
+            )
             static_root = os.path.join(static_work, "rootfs")
             self.assertTrue(os.path.isfile(os.path.join(static_root, "init")))
             self.assertTrue(
                 os.path.isfile(os.path.join(static_root, "x86-write-exit.elf"))
             )
 
-            external_work_arg = runner_args.index("--work-dir") + 1
+            writable_work = os.path.join(temp, "writable-work")
+            writable_args = list(static_args)
+            writable_args[work_dir_arg] = writable_work
+            writable_result = subprocess.run(
+                [*writable_args, "--cpus", "4294967295", "--data-ext4", disk_image],
+                text=True,
+                capture_output=True,
+                env={**env, "MOCK_FEX_RUNNER_STATUS": "37"},
+            )
+            writable_disk = os.path.join(writable_work, "data-ext4.img")
+            self.assertEqual(writable_result.returncode, 37, writable_result.stderr)
+            self.assertEqual(
+                mock_runner_args(writable_result),
+                [
+                    runner_path,
+                    "--cpus",
+                    "4294967295",
+                    kernel_js,
+                    os.path.join(writable_work, "initramfs.cpio"),
+                    writable_disk,
+                ],
+            )
+            self.assertFalse(os.path.samefile(writable_disk, disk_image))
+            with open(writable_disk, "rb") as disk:
+                self.assertEqual(disk.read(), disk_bytes)
+            with open(disk_image, "rb") as disk:
+                self.assertEqual(disk.read(), disk_bytes)
+
+            bad_work = os.path.join(temp, "invalid-cpus-work")
+            invalid_args = list(static_args)
+            invalid_args[work_dir_arg] = bad_work
+            for invalid in (
+                "",
+                "0",
+                "-2",
+                "1.5",
+                "0x2",
+                "4294967296",
+                "18446744073709551618",
+            ):
+                with self.subTest(cpus=invalid):
+                    invalid_result = subprocess.run(
+                        [*invalid_args, "--cpus", invalid],
+                        text=True,
+                        capture_output=True,
+                        env=env,
+                    )
+                    self.assertEqual(invalid_result.returncode, 2)
+                    self.assertIn(
+                        "--cpus must be a decimal integer", invalid_result.stderr
+                    )
+                    self.assertEqual(mock_runner_args(invalid_result), [])
+                    self.assertFalse(os.path.exists(bad_work))
+
             alias_to_nonempty = os.path.join(temp, "nonempty-work-alias")
             os.symlink(work_dir, alias_to_nonempty)
             alias_args = list(runner_args)
-            alias_args[external_work_arg] = alias_to_nonempty
-            alias_result = subprocess.run(
-                alias_args, text=True, capture_output=True
-            )
+            alias_args[work_dir_arg] = alias_to_nonempty
+            alias_result = subprocess.run(alias_args, text=True, capture_output=True)
             self.assertEqual(alias_result.returncode, 2)
             self.assertIn("work directory must be empty", alias_result.stderr)
 
             relative_args = list(runner_args)
-            relative_args[external_work_arg] = "relative-work"
+            relative_args[work_dir_arg] = "relative-work"
             relative_result = subprocess.run(
                 relative_args, text=True, capture_output=True
             )
@@ -389,7 +478,7 @@ class RootedGuestPathsTest(unittest.TestCase):
             self.assertIn("work-dir must be an absolute path", relative_result.stderr)
 
             root_args = list(runner_args)
-            root_args[external_work_arg] = "/"
+            root_args[work_dir_arg] = "/"
             root_result = subprocess.run(root_args, text=True, capture_output=True)
             self.assertEqual(root_result.returncode, 2)
             self.assertIn("work-dir must not be /", root_result.stderr)
