@@ -31,6 +31,7 @@ namespace {
 constexpr std::uint64_t GuestPageSize = 4096;
 constexpr std::uint64_t GuestPageMask = GuestPageSize - 1;
 constexpr std::uint32_t ValidFlags = MS_ASYNC | MS_INVALIDATE | MS_SYNC;
+constexpr std::uint32_t ValidSyncRangeFlags = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
 #ifndef RWF_NOAPPEND
 constexpr int RWF_NOAPPEND = 0x00000020;
 #endif
@@ -60,11 +61,19 @@ private:
   int FD;
 };
 
-std::uint64_t CallHostSyncFile(int FD, bool DataOnly) noexcept {
-  errno = 0;
-  const long Result = FEXWasm::HostSyscall(DataOnly ? SYS_fdatasync : SYS_fsync, static_cast<long>(FD));
-  return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
-}
+struct FileSyncRequest {
+  long Number;
+  std::int64_t Offset {};
+  std::int64_t Length {};
+  std::uint32_t Flags {};
+
+  std::uint64_t Call(int FD) const noexcept {
+    errno = 0;
+    const long Result = FEXWasm::HostSyscall(Number, static_cast<long>(FD), static_cast<long>(Offset),
+                                            static_cast<long>(Length), static_cast<long>(Flags));
+    return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
+  }
+};
 
 std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSpace::Mapping& Mapping, std::uint64_t GuestStart,
                                           std::uint64_t FileOffset, std::uint64_t Length, bool Durable) noexcept {
@@ -216,10 +225,11 @@ std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
   return 0;
 }
 
-std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly) {
+namespace {
+std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, const FileSyncRequest& Request) {
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
-    return CallHostSyncFile(FD, DataOnly);
+    return Request.Call(FD);
   }
 
   auto& AddressSpace = *Frame->WasmAddressSpace;
@@ -229,7 +239,7 @@ std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int
     PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
   }
   if (!PermissionsEnabled) {
-    return CallHostSyncFile(FD, DataOnly);
+    return Request.Call(FD);
   }
 
   errno = 0;
@@ -243,7 +253,7 @@ std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int
       // writes when the descriptor could not be pinned for writeback.
       return PinError;
     }
-    return CallHostSyncFile(FD, DataOnly);
+    return Request.Call(FD);
   }
   const ScopedSyncFD Pin {StableFD};
 
@@ -253,7 +263,7 @@ std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int
     return HostErrorResult();
   }
   if ((Flags & O_PATH) != 0) {
-    return CallHostSyncFile(StableFD, DataOnly);
+    return Request.Call(StableFD);
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
@@ -263,20 +273,58 @@ std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int
   if (::fstat(StableFD, &Status) != 0) {
     return HostErrorResult();
   }
-  if (S_ISREG(Status.st_mode) && Status.st_size > 0) {
-    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-    const int CaptureResult = AddressSpace.CaptureMappings(Mappings);
-    if (CaptureResult != 0) {
-      return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
-    }
-    const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
-      Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), 0,
-      static_cast<std::uint64_t>(Status.st_size), false);
-    if (WritebackResult != 0) {
-      return WritebackResult;
+  if (!S_ISREG(Status.st_mode) || Status.st_size <= 0) {
+    return Request.Call(StableFD);
+  }
+
+  const auto FileSize = static_cast<std::uint64_t>(Status.st_size);
+  const auto Offset = static_cast<std::uint64_t>(Request.Offset);
+  const auto Length = static_cast<std::uint64_t>(Request.Length);
+  const std::uint64_t Begin = Offset & ~GuestPageMask;
+  // sync_file_range uses the pages intersecting its byte range. Clip the
+  // staging to EOF even when the last intersecting page extends past it.
+  const std::uint64_t End = Length == 0 ? FileSize : std::min(FileSize, (Offset + Length + GuestPageMask) & ~GuestPageMask);
+  if (Begin >= End) {
+    return Request.Call(StableFD);
+  }
+
+  if ((Request.Flags & SYNC_FILE_RANGE_WAIT_BEFORE) != 0) {
+    // Let a prior writeback error stop the request before we stage new data.
+    // The final kernel call still receives the original flag combination.
+    auto Wait = Request;
+    Wait.Flags = SYNC_FILE_RANGE_WAIT_BEFORE;
+    if (const auto WaitResult = Wait.Call(StableFD); WaitResult != 0) {
+      return WaitResult;
     }
   }
-  return CallHostSyncFile(StableFD, DataOnly);
+
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  const int CaptureResult = AddressSpace.CaptureMappings(Mappings);
+  if (CaptureResult != 0) {
+    return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
+  }
+  const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
+    Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false);
+  if (WritebackResult != 0) {
+    return WritebackResult;
+  }
+  return Request.Call(StableFD);
+}
+} // namespace
+
+std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly) {
+  return SyncMappedFile(Frame, FD, {DataOnly ? SYS_fdatasync : SYS_fsync});
+}
+
+std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int64_t Offset,
+                                        std::int64_t Length, std::uint32_t Flags) {
+  const FileSyncRequest Request {SYS_sync_file_range, Offset, Length, Flags};
+  if ((Flags & SYNC_FILE_RANGE_WRITE) == 0 || (Flags & ~ValidSyncRangeFlags) != 0 || Offset < 0 || Length < 0 ||
+      Length > std::numeric_limits<std::int64_t>::max() - Offset) {
+    // The raw path preserves the kernel's FD-before-argument error ordering.
+    return Request.Call(FD);
+  }
+  return SyncMappedFile(Frame, FD, Request);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
