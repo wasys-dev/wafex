@@ -943,3 +943,16 @@ machine, device and browser shutdown. At fd 4 the strict test still
 fails. The original executable inode is gone, and startup opens
 `/proc` into that slot where the x86 application can observe it.
 Internal descriptor isolation is a separate remaining requirement.
+
+## Nearby-integer rounding in the x86 floating-point environment
+
+JIT `789c533` supplies `nearbyint@GLIBC_2.2.5` and
+`nearbyintf@GLIBC_2.2.5`. The guest library uses SSE4.1 scalar rounding
+with the current MXCSR rounding mode and suppresses precision exceptions
+from this instruction. Existing sticky bits and errno stay intact.
+
+The versioned x86-64 consumer verified all four rounding modes,
+signed zero, ties, infinities, and quiet and signaling NaNs against
+native Linux. Node 24.18.0 and two Chrome 153.0.8010.36 boots matched
+`LIBM_NEARBYINT_THUNK_OK` and exit 7. Both browser boots closed the
+machine and devices, and the browser closed normally.
