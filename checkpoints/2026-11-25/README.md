@@ -245,3 +245,40 @@ words with interposition and checked actual bad-file-descriptor errors.
 The host denied opening loop-control, so device creation and removal
 still require execution in the target. The updated JIT and FEX sources
 still await a full Linux64 SDK build and target tests.
+
+## x87 control state and mapped sendfile
+
+Before JIT `9e1c5e0`, the BCD ELF reached a real FEX IR block where
+`FBSTP` read FCW `0x0040` after `FLDCW` had loaded `0x0b7f`.
+The normalization pass shared a pooled constant across blocks whose
+physical locals had independent lifetimes. Per-use inline operands fixed
+the directed rounding mismatch. The rebuilt native IR probe executed 23
+core ELF checks in Node. The BCD, control-word readback, stack load,
+arithmetic and integer-load fixtures matched native stdout and exit
+codes. The probe still uses a syscall reference boundary. Inputs and
+logs are in `2026-11-25-x87-control-mask`.
+
+JIT `137a982` synchronizes dirty input mappings and refreshes existing
+destination file aliases around regular-file `sendfile`. The kernel
+advances the shared file position. A native production probe exercised
+the host syscall, shared and clean-private aliases, COW preservation,
+executable code invalidation and writeback failure propagation. Pipe
+transfers retain source synchronization with the data call outside the
+VMA lock. EOF cases follow the existing unpositioned fallback. The probe
+and hash-checked logs are in `2026-11-25-sendfile-production`.
+
+JIT `a2f1236` bridges `deflateTune` through the live deflate session.
+Native-generation ELF bindings matched `ZLIB_1.2.2.3`, and native
+reference and nonidentity-address probes verified changed compressed
+bytes with successful decompression. JIT `301d152`, `e30e4c3` and
+`36f329c` support TAP virtio header sizing, terminal flush/flow/break
+and loop direct I/O, with Wasm-gated FEX routing in `09ca16c7f`. Native
+PTY and TAP operations passed, and the loop argument was checked
+through syscall interposition. The latest target builds remain separate.
+
+JIT `589f1a5` resolves the browser manifest's Nix paths against the
+caller-selected private store. The archived x86 static PIE replay from a
+staged store layout on Chrome completed twice with exact output and exit
+7, with machine/device shutdown in both runs. Evidence is in
+`2026-11-25-browser-private-store`. Public SDK run `45527376414` published
+both the closure and the matching kernel bundle for distro `dabbc19`.
