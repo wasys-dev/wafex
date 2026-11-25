@@ -1500,3 +1500,23 @@ a Deflate member and a Bzip2 member. Node and two Chrome runs
 produced the same 28,672 stdout bytes as native and returned exit 0.
 Both browser runs closed the machine and devices. See
 `2026-11-25-original-unzip`.
+
+## TCP connection tuning
+
+`2204fa8` forwards the standard x86 TCP_SYNCNT, TCP_LINGER2 and
+TCP_WINDOW_CLAMP options through setsockopt and getsockopt. The
+previous build returned EOPNOTSUPP on the first option. The fixed
+fixture matched native Linux on the three round trips, EINVAL for
+zero TCP_SYNCNT and signed TCP_LINGER2=-1. Node and both Chrome
+rounds returned the expected output and exit 0. The machine and
+both devices closed in each round, and Chrome closed at the end.
+See `2026-11-25-tcp-tuning`.
+
+## Original GNU diff
+
+The unmodified x86-64 GNU diff executable compared two UTF-8 files
+using unified output and explicit labels. Node and both Chrome
+rounds matched native stdout byte for byte and returned exit 1,
+indicating differences were found. The machine and both devices
+closed in each round, and Chrome closed at the end. This used the
+earlier GNU M4 runtime image. See `2026-11-25-original-diff`.
