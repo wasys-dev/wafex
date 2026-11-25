@@ -94,6 +94,7 @@ enum : int {
   GuestIPv6DontFrag = 62,
   GuestIPv6TClass = 67,
   GuestIPv6AutoFlowLabel = 70,
+  GuestIPv6MinHopCount = 73,
   GuestIPv6Freebind = 78,
   // SO_BINDTOIFINDEX is a newer Linux UAPI option and may be absent from the
   // SDK headers used to build this adapter.
@@ -152,6 +153,9 @@ static_assert(IPV6_PATHMTU == GuestIPv6PathMTU);
 #endif
 #ifdef IPV6_DONTFRAG
 static_assert(IPV6_DONTFRAG == GuestIPv6DontFrag);
+#endif
+#ifdef IPV6_MINHOPCOUNT
+static_assert(IPV6_MINHOPCOUNT == GuestIPv6MinHopCount);
 #endif
 
 // x86-64 old time payloads and the NEW time64 payloads both use 64-bit
@@ -645,6 +649,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestIPv6TClass:
     case GuestIPv6AutoFlowLabel:
     case GuestIPv6DontFrag:
+    case GuestIPv6MinHopCount:
     case GuestIPv6MTU:
     case GuestIPv6ReceivePathMTU:
     case IPV6_MULTICAST_IF:
@@ -799,6 +804,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestIPv6TClass:
     case GuestIPv6AutoFlowLabel:
     case GuestIPv6DontFrag:
+    case GuestIPv6MinHopCount:
     case GuestIPv6MTU:
     case GuestIPv6ReceivePathMTU: return ValueKind::Integer;
     case GuestIPv6PathMTU: return ValueKind::IPv6PathMTU;
@@ -820,7 +826,8 @@ bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
            Option == GuestIPv6MTU || Option == GuestIPv6ReceivePathMTU || Option == GuestIPv6Freebind ||
-           Option == GuestIPv6TClass || Option == GuestIPv6AutoFlowLabel || Option == GuestIPv6DontFrag;
+           Option == GuestIPv6TClass || Option == GuestIPv6AutoFlowLabel || Option == GuestIPv6DontFrag ||
+           Option == GuestIPv6MinHopCount;
   }
   return false;
 }
