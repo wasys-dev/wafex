@@ -1712,3 +1712,19 @@ output. Sampling observed a resident high-water mark of at least
 archived. The paired control was prepared without executing it for
 this measurement. The allocator change has not been adopted.
 See `2026-11-26-xz-rpmalloc-span`.
+
+## Direct sign branches after TEST
+
+`c5444f9` lowers `TEST` followed by `JS/JNS` to a bit test
+when the existing liveness pass proves NZCV dead on both edges.
+The original 8-, 16-, 32- or 64-bit width determines the sign bit.
+The fold can remove the common frontend's one-use carry inversion
+chain. Flag reads before the branch or on a successor retain NZCV.
+
+With SMC checks disabled in the isolated IR probe, real x86 decode
+exercised all four bit indices and retained NZCV in the two LAHF
+cases. The ordinary fixed SDK, with its default SMC configuration,
+matched native output and exit 0 in Node and two Chrome rounds.
+Those default runs verify semantics. The isolated probe demonstrates
+the fold. Both browser rounds closed the machine and devices, then
+Chrome closed. See `2026-11-26-test-sign-fold`.
