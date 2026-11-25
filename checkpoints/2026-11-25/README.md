@@ -900,3 +900,17 @@ inputs. The versioned consumer verified positive finite values,
 subnormals, both signs of zero, infinities, NaN and preserved errno.
 It matched native output `LIBM_LOG10_THUNK_OK` and exit 7 in Node and
 two Chrome rounds, with machine, device and browser shutdown.
+
+## x86 floating-point exception status through the libm thunk
+
+JIT `bf9a245` supplies `fetestexcept@GLIBC_2.2.5` and
+`feclearexcept@GLIBC_2.2.5`. They read and clear the translated x86 x87
+and MXCSR state using x86 instructions in the guest library. Selective
+clearing preserves rounding controls, other sticky bits and the x87 stack
+and condition state. The versioned x86-64 consumer passed native shim
+validation, Node and two Chrome boots, with normal shutdown.
+
+The target fixture covers MXCSR flags and x87 invalid-operation status.
+Native x86 also exposes x87 divide-by-zero and underflow independently
+of MXCSR. FEX's current status-word representation preserves only the x87
+invalid-operation sticky bit, so the latter two paths remain open.
