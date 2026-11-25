@@ -89,9 +89,9 @@ int64_t RoundToInteger(float value) noexcept {
 extern "C" {
 
 __attribute__((visibility("default"))) int fegetround(void) noexcept {
-  uint32_t mxcsr;
-  __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
-  return static_cast<int>((mxcsr >> 3) & 0x0c00);
+  uint16_t control;
+  __asm__ volatile("fnstcw %0" : "=m"(control));
+  return control & 0x0c00;
 }
 
 __attribute__((visibility("default"))) int fesetround(int round) noexcept {
