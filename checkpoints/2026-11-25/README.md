@@ -1728,3 +1728,26 @@ matched native output and exit 0 in Node and two Chrome rounds.
 Those default runs verify semantics. The isolated probe demonstrates
 the fold. Both browser rounds closed the machine and devices, then
 Chrome closed. See `2026-11-26-test-sign-fold`.
+
+## i386 fallocate and file sync on ext4
+
+FEX `ebf60f971` routes i386 `fallocate` through managed mappings
+and preserves the full signed 64-bit offset and length. The i386
+fixture punches a hole above 4 GiB and checks that shared and clean
+private mappings see zeros, the low-offset sentinel survives, and EOF
+stays fixed. The previous FEX executable failed that fixture in Node.
+
+JIT `39813cf` and FEX `c1e3d48f5` write back dirty shared mappings
+before `fsync` or `fdatasync` on the matching file. The fixture
+observes the extent via `SEEK_DATA` before reading or unmapping,
+including `fdatasync` on a read-only descriptor. The previous FEX
+executable returned success without exposing that extent. Writeback
+covers mappings in the current process. The managed path needs a
+temporary descriptor to pin the open file description.
+
+The ext4 fixtures passed under native Linux and the fixed wasm64
+SDK in Node. Chromium completed two rounds each for i386 fallocate,
+i386 file sync, and x86-64 file sync. Each round verified exact
+output and exit status, then closed the machine and three devices.
+Chromium closed at the end. The fixtures, initramfs archives, ext4
+seed and logs are in `2026-11-26-mapped-file-sync-and-i386`.
