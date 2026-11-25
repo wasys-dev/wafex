@@ -10,7 +10,7 @@ GLIBC_2.2.5 {
     copysign; copysignf;
     cos; cosf; cosh; coshf;
     erf; erfc; erfcf; erff;
-    exp; exp2; exp2f; expf;
+    exp; exp10; exp10f; exp2; exp2f; expf;
     expm1; expm1f;
     fabs; fabsf;
     fdim; fdimf;
@@ -53,10 +53,18 @@ GLIBC_2.29 {
   global: exp; exp2; log; log2; pow;
 } GLIBC_2.2.5;
 
+GLIBC_2.32 {
+  global: exp10f;
+} GLIBC_2.2.5;
+
 GLIBC_2.35 {
   global: hypot; hypotf;
 } GLIBC_2.2.5;
 
 GLIBC_2.38 {
   global: fmod; fmodf;
+} GLIBC_2.2.5;
+
+GLIBC_2.39 {
+  global: exp10;
 } GLIBC_2.2.5;

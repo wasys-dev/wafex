@@ -97,6 +97,8 @@ float cargf(__complex__ float Value) noexcept {
   __asm__(".symver " #name "," #name "@@" #default_version)
 FEX_LIBM_COMPAT_VERSION(exp, GLIBC_2.29);
 FEX_LIBM_COMPAT_VERSION(expf, GLIBC_2.27);
+FEX_LIBM_COMPAT_VERSION(exp10, GLIBC_2.39);
+FEX_LIBM_COMPAT_VERSION(exp10f, GLIBC_2.32);
 FEX_LIBM_COMPAT_VERSION(exp2, GLIBC_2.29);
 FEX_LIBM_COMPAT_VERSION(exp2f, GLIBC_2.27);
 FEX_LIBM_COMPAT_VERSION(fmod, GLIBC_2.38);

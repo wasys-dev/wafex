@@ -5,6 +5,9 @@ tags: thunklibs|libm
 $end_info$
 */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <bit>
@@ -679,6 +682,27 @@ static float fexfn_impl_libm_expf(float value) {
   const int incoming_errno = errno;
   const float result = ::expf(value);
   fexfn_set_range_errno(value, result, incoming_errno);
+  return result;
+}
+
+static double fexfn_impl_libm_exp10(double value) {
+  const int incoming_errno = errno;
+  const double result = ::exp10(value);
+  fexfn_set_range_errno(value, result, incoming_errno);
+  return result;
+}
+
+static float fexfn_impl_libm_exp10f(float value) {
+  const int incoming_errno = errno;
+  const float result = ::exp10f(value);
+  // In glibc's x86-64 ABI, the single-precision underflow range includes
+  // finite inputs whose exact result is below the least positive float.
+  // -0x1.66d3e8p5f is the greatest binary32 input below log10(2^-149).
+  if (std::isfinite(value) && value <= -0x1.66d3e8p5f) {
+    errno = ERANGE;
+  } else {
+    fexfn_set_range_errno(value, result, incoming_errno);
+  }
   return result;
 }
 

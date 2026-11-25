@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include <math.h>
 
 #include <common/GeneratorInterface.h>
@@ -260,6 +263,12 @@ struct fex_gen_config<static_cast<ExpDouble>(&::exp)> : fexgen::custom_host_impl
 
 template<>
 struct fex_gen_config<&::expf> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<static_cast<ExpDouble>(&::exp10)> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<&::exp10f> : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
 struct fex_gen_config<static_cast<ExpDouble>(&::exp2)> : fexgen::custom_host_impl,
