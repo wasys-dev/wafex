@@ -2110,5 +2110,15 @@ shutdown. These checks used the private runtime staged from distro
 
 The original GCC `-O2` image has been repacked with only the FEX module
 replaced and is running against the private arena. Its assembly and
-shutdown results are pending. The arena profile's fork and Worker replay
-lifecycle still needs separate verification.
+shutdown results are pending.
+
+JIT `6f3df6b` reattaches the arena after an existing private process
+copy. The child detaches the copied numeric arena ID without calling
+the parent's Worker registry, removes copied lookup and single-step
+entries, and retires the copied code handles locally. It then allocates
+a new arena on the child Worker before entering x86 code. The parent
+keeps its own code. The existing single-thread copy admission remains.
+Node and two Chrome rounds passed nested fork, wait, PID, TLS and data
+isolation checks, including shutdown. Node also passed the private
+`CLONE_VFORK` parent-suspension fixture. Shared-memory thread replay
+and additional callback combinations remain outside these results.
