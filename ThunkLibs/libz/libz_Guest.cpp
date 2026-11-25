@@ -11,6 +11,7 @@ $end_info$
 #include <stdarg.h>
 #include <stdio.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -28,6 +29,7 @@ $end_info$
 // stream bridge calls out of the guest library's dynamic symbol table while
 // still letting this translation unit call them below.
 extern "C" {
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmZlibVersionBridge(uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2Bridge(
   uint64_t, int, uint64_t, int, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
@@ -129,6 +131,19 @@ static_assert(sizeof(long) == sizeof(int64_t));
 static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(sizeof(z_off64_t) == sizeof(int64_t));
+
+constexpr std::size_t ZlibVersionCapacity = 128;
+constinit std::atomic<char*> CachedZlibVersion {nullptr};
+static_assert(decltype(CachedZlibVersion)::is_always_lock_free);
+
+// Match the lifetime of the upstream DSO's static version string.
+__attribute__((destructor)) void ReleaseZlibVersion() noexcept {
+  if (char* Version = CachedZlibVersion.exchange(nullptr, std::memory_order_acq_rel)) {
+    const int SavedErrno = errno;
+    std::free(Version);
+    errno = SavedErrno;
+  }
+}
 
 struct GuestGzFileStorage {
   FEXWasm::LibZInternal::GuestGzFile64 Prefix;
@@ -240,6 +255,29 @@ int ApplyResult(z_streamp Stream, uint64_t Result) {
   return DecodeStatus(Result);
 }
 } // namespace
+
+extern "C" const char* ZEXPORT zlibVersion() {
+  if (const char* Version = CachedZlibVersion.load(std::memory_order_acquire)) {
+    return Version;
+  }
+
+  const int SavedErrno = errno;
+  auto* Buffer = static_cast<char*>(std::malloc(ZlibVersionCapacity));
+  char* Published = nullptr;
+  if (Buffer && fexfn_pack_FEXWasmZlibVersionBridge(GuestAddress(Buffer), ZlibVersionCapacity) == Z_OK &&
+      CachedZlibVersion.compare_exchange_strong(Published, Buffer, std::memory_order_acq_rel)) {
+    // Match zlib's stable version pointer without exposing a host address.
+    Published = Buffer;
+  } else {
+    // A failed allocation or copy never publishes partial data. If another
+    // caller has not published a valid version, report failure as null and
+    // allow the next call to retry.
+    std::free(Buffer);
+    Published = CachedZlibVersion.load(std::memory_order_acquire);
+  }
+  errno = SavedErrno;
+  return Published;
+}
 
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
                                        const char* Version, int StreamSize) {

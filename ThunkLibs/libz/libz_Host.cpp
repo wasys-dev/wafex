@@ -8,6 +8,7 @@ $end_info$
 #include <algorithm>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 #include <array>
 #include <limits>
 #include <memory>
@@ -124,6 +125,15 @@ uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, z
   return Result;
 }
 } // namespace
+
+static int fexfn_impl_libz_FEXWasmZlibVersionBridge(uint64_t GuestOutput, uint64_t Capacity) {
+  const char* Version = ::zlibVersion();
+  const std::size_t Length = std::strlen(Version);
+  if (Length >= Capacity) {
+    return Z_BUF_ERROR;
+  }
+  return FEXWasmWriteThunkResult(GuestOutput, Version, Length + 1) ? Z_OK : Z_STREAM_ERROR;
+}
 
 static uLong fexfn_impl_libz_compressBound(uLong SourceSize) {
   return ::compressBound(SourceSize);

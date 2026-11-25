@@ -21,6 +21,7 @@ using Uncompress2 = int (*)(Bytef*, uLongf*, const Bytef*, uLong*);
 using Crc32 = uLong (*)(uLong, const Bytef*, uInt);
 using Adler32 = uLong (*)(uLong, const Bytef*, uInt);
 using ChecksumSize = uLong (*)(uLong, const Bytef*, z_size_t);
+using ZlibVersionBridge = int (*)(uint64_t, uint64_t);
 using InflateInit2Bridge = uint64_t (*)(uint64_t, int, uint64_t, int, uint64_t, uint64_t);
 using InflateRunBridge = uint64_t (*)(uint64_t, int);
 using InflateSyncBridge = uint64_t (*)(uint64_t);
@@ -76,6 +77,7 @@ using GzipCloseBridge = uint64_t (*)(uint64_t);
 using GzipCloseReadBridge = uint64_t (*)(uint64_t);
 using GzipCloseWriteBridge = uint64_t (*)(uint64_t);
 
+extern "C" int FEXWasmZlibVersionBridge(uint64_t GuestOutput, uint64_t Capacity);
 extern "C" uint64_t FEXWasmInflateInit2Bridge(uint64_t GuestStream, int WindowBits,
                                                 uint64_t GuestVersion, int StreamSize,
                                                 uint64_t GuestDefaultAllocate,
@@ -248,6 +250,10 @@ struct fex_gen_config<&::adler32_combine64> : fexgen::custom_host_impl {};
 // These private bridges keep the generated guest pack ABI while letting the
 // public zlib entrypoints be ordinary guest wrappers. custom_guest_entrypoint
 // suppresses an application-facing generated alias for the bridge names.
+template<>
+struct fex_gen_config<static_cast<ZlibVersionBridge>(&::FEXWasmZlibVersionBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
 template<>
 struct fex_gen_config<static_cast<InflateInit2Bridge>(&::FEXWasmInflateInit2Bridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
