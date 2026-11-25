@@ -1520,3 +1520,15 @@ rounds matched native stdout byte for byte and returned exit 1,
 indicating differences were found. The machine and both devices
 closed in each round, and Chrome closed at the end. This used the
 earlier GNU M4 runtime image. See `2026-11-25-original-diff`.
+
+## Original GNU sed
+
+Unmodified Debian GNU sed 4.9 processed a script with extended
+regular expressions, capture groups, hold-space transfers and
+UTF-8 input. It matched native stdout byte for byte and returned
+exit 0 in Node and two Chrome rounds. Both browser rounds closed
+the machine and devices, and Chrome closed at the end. The same
+runtime image also passed an independent plain line-copy workload
+in Node and two Chrome rounds. Early runs hit outer timeouts. A
+standalone rerun completed the full script in about 54 seconds
+in Node. See `2026-11-25-original-sed`.
