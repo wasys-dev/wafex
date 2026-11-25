@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /*
- * Guest x86-64 floating-point rounding entry points.
+ * Guest x86-64 floating-point environment entry points.
  *
  * The accepted modes and x87/MXCSR update sequence follow the pinned musl
  * implementation at HighCWu/musl d485dfd92bc6c6f94b7d1a8a10103f67e25209e8:
@@ -9,7 +9,24 @@
  */
 
 #include <fenv.h>
+#include <stddef.h>
 #include <stdint.h>
+
+namespace {
+// The glibc x86-64 ABI omits the architecture's denormal-operand flag.
+constexpr uint32_t PublicExceptions = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
+static_assert(PublicExceptions == 0x3d);
+
+// FNSTENV/FLDENV use the 28-byte environment in x86-64 mode. The low
+// 16 bits at byte offset 4 are FSW; restore all other words unchanged.
+struct X87Environment {
+  uint32_t Control;
+  uint16_t Status;
+  uint16_t Reserved;
+  uint32_t Remaining[5];
+};
+static_assert(sizeof(X87Environment) == 28 && offsetof(X87Environment, Status) == 4);
+}
 
 extern "C" {
 
@@ -33,6 +50,32 @@ __attribute__((visibility("default"))) int fesetround(int round) noexcept {
   uint32_t mxcsr;
   __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
   mxcsr = (mxcsr & ~0x6000u) | (static_cast<uint32_t>(round) << 3);
+  __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+  return 0;
+}
+
+__attribute__((visibility("default"))) int fetestexcept(int excepts) noexcept {
+  uint16_t x87_status;
+  uint32_t mxcsr;
+  __asm__ volatile("fnstsw %0" : "=m"(x87_status));
+  __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+  return static_cast<int>((x87_status | mxcsr) & PublicExceptions & static_cast<uint32_t>(excepts));
+}
+
+__attribute__((visibility("default"))) int feclearexcept(int excepts) noexcept {
+  const uint32_t mask = PublicExceptions & static_cast<uint32_t>(excepts);
+  if (mask == 0) {
+    return 0;
+  }
+
+  X87Environment environment;
+  __asm__ volatile("fnstenv %0" : "=m"(environment) : : "memory");
+  environment.Status = static_cast<uint16_t>(environment.Status & ~mask);
+  __asm__ volatile("fldenv %0" : : "m"(environment) : "memory");
+
+  uint32_t mxcsr;
+  __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+  mxcsr &= ~mask;
   __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
   return 0;
 }
