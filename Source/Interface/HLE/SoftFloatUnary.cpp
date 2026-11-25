@@ -53,6 +53,43 @@ namespace {
     return Words[0] == 0 && Words[1] == 0 && (Words[2] & 0x7fff) == 0;
   }
 
+  GuestVector F2XM1(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
+    const X80SoftFloat Input {Source};
+    constexpr uint16_t SmallExponentLimit = 0x3fff - 24;
+    const bool HasIntegerBit = (Input.Significand >> 63) != 0;
+    if (Input.Top.Exponent >= SmallExponentLimit || HasIntegerBit != (Input.Top.Exponent != 0)) {
+      return OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame);
+    }
+
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Input.Significand == 0) {
+      return Source; // Preserve the sign of an exact zero.
+    }
+
+    ScopedSoftFloatState Output {FCW, Frame, true};
+    softfloat_state Working = Output.State;
+    Working.roundingMode = softfloat_round_near_even;
+
+    // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
+    // the degree-five expm1 series has relative truncation error below 2^-128.
+    // Evaluate at binary128 precision before applying the x87 rounding mode.
+    constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
+    constexpr std::array<float128_t, 4> Coefficients {{
+      {{0x5555555555555555ULL, 0x3ffa555555555555ULL}}, // 1/24
+      {{0x5555555555555555ULL, 0x3ffc555555555555ULL}}, // 1/6
+      {{0, 0x3ffe000000000000ULL}}, // 1/2
+      {{0, 0x3fff000000000000ULL}}, // 1
+    }};
+    const float128_t T = f128_mul(&Working, extF80_to_f128(&Working, Input), Ln2);
+    float128_t Polynomial {{0x1111111111111111ULL, 0x3ff8111111111111ULL}}; // 1/120
+    for (const auto& Coefficient : Coefficients) {
+      Polynomial = f128_add(&Working, f128_mul(&Working, T, Polynomial), Coefficient);
+    }
+    const float128_t Result = f128_mul(&Working, T, Polynomial);
+    Output.State.exceptionFlags |= Working.exceptionFlags;
+    return X80SoftFloat(f128_to_extF80(&Output.State, Result));
+  }
+
   WasmSoftFloatVector FromWords(const std::array<uint32_t, 4>& Words) {
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
@@ -84,7 +121,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::Round: Result = OpHandlers<IR::OP_F80ROUND>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::F2XM1: Result = OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::F2XM1: Result = F2XM1(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Sin:
     // The generic sine fallback can lose the sign of an exact zero.
     if (IsX87Zero(Value)) {
