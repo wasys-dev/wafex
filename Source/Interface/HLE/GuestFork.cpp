@@ -72,7 +72,8 @@ int RunForkChild(void* Opaque) {
   Info.set_child_tid = nullptr;
   Info.clear_child_tid = nullptr;
   Info.robust_list_head = 0;
-  Info.WasmRobustListWordSize = 8;
+  const auto Is64Bit = Handler->Is64BitMode();
+  Info.WasmRobustListWordSize = Is64Bit ? sizeof(std::uint64_t) : sizeof(std::uint32_t);
   ThreadObject->SignalInfo.PendingSignals = 0;
   ThreadObject->SignalInfo.DeferredSignalFrames.clear();
 
@@ -87,7 +88,9 @@ int RunForkChild(void* Opaque) {
 
   Frame->WasmSyscallDepth = 0;
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  Frame->State.rip += 2;
+  // Both syscall and int 0x80 are two bytes. Compat EIP wraps at 32 bits.
+  auto& RIP = Frame->State.rip;
+  RIP = Is64Bit ? RIP + 2 : static_cast<std::uint32_t>(RIP + 2);
 
   if (SetSignalMask(Launch.SignalMask) != 0) {
     std::_Exit(EXIT_FAILURE);
@@ -108,7 +111,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   constexpr std::uint64_t AllowedFlags = CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM;
 
   auto* Handler = _SyscallHandler;
-  if (!Handler->Is64BitMode() || Args.exit_signal != SIGCHLD || Args.stack || Args.stack_size ||
+  if ((!Handler->Is64BitMode() && IsVFork) || Args.exit_signal != SIGCHLD || Args.stack || Args.stack_size ||
       Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || ((Flags & CLONE_VM) && !IsVFork)) {
     return std::nullopt;
   }
