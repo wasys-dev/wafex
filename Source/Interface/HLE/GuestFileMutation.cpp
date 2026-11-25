@@ -206,6 +206,72 @@ namespace {
     return !UntypedOwner.owner_before(Owner) && !Owner.owner_before(UntypedOwner);
   }
 
+  int PrepareFileGrowthOverlay(const FEXCore::CPU::WasmGuestAddressSpace::Mapping& Existing,
+                               std::uint64_t Begin, std::uint64_t End,
+                               FEXCore::CPU::WasmGuestSharedFileBacking& SharedFileBacking,
+                               std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Overlays,
+                               std::vector<CowPageRange>& CowRangesToClear) {
+    if (!Existing.BusError || Begin >= End || Begin < Existing.FileOffset ||
+        ((Begin | End) & GuestPageMask) != 0 || End - Existing.FileOffset > Existing.Length ||
+        Existing.Length > std::numeric_limits<std::uint64_t>::max() - Existing.Base) {
+      return -EOPNOTSUPP;
+    }
+    auto Overlay = Existing;
+    Overlay.Base += Begin - Existing.FileOffset;
+    Overlay.FileOffset = Begin;
+    Overlay.BusError = false;
+
+    if (!Existing.Shared) {
+      if (!Existing.PrivateFileState || Existing.PrivateFileImageOffset > Existing.PrivateFileState->Length() ||
+          Existing.Length > Existing.PrivateFileState->Length() - Existing.PrivateFileImageOffset) {
+        return -EOPNOTSUPP;
+      }
+      Overlay.Length = End - Begin;
+      Overlay.PrivateFileImageOffset += Begin - Existing.FileOffset;
+      errno = 0;
+      auto Backing = FEXCore::CPU::WasmGuestBacking::Allocate(Overlay.Length);
+      if (!Backing) {
+        return -(errno != 0 ? errno : ENOMEM);
+      }
+      Overlay.BackingBase = Backing->HostBase();
+      Overlay.BackingOwner = std::move(Backing);
+      CowRangesToClear.push_back({Overlay.PrivateFileState, Overlay.PrivateFileImageOffset, Overlay.Length, Begin});
+      Overlays.push_back(std::move(Overlay));
+      return 0;
+    }
+
+    Overlay.PrivateFileState.reset();
+    Overlay.PrivateFileImageOffset = 0;
+    Overlay.Length = 0;
+    for (auto Offset = Begin; Offset < End; Offset += GuestPageSize) {
+      auto Page = SharedFileBacking.AcquirePage(Existing.FileSource, Offset, 0);
+      if (!Page) {
+        return -(errno != 0 ? errno : ENOMEM);
+      }
+      if (!Page->Owner || Page->HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
+          FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Page->HostAddress)),
+                                   static_cast<std::size_t>(GuestPageSize)) != 0) {
+        return -EFAULT;
+      }
+      if (Overlay.Length != 0 && HasSameOwner(Overlay.SharedFileChunk, Page->Owner) &&
+          *Overlay.BackingBase + Overlay.Length == Page->HostAddress) {
+        Overlay.Length += GuestPageSize;
+        continue;
+      }
+      if (Overlay.Length != 0) {
+        Overlays.push_back(Overlay);
+      }
+      Overlay.Base = Existing.Base + (Offset - Existing.FileOffset);
+      Overlay.Length = GuestPageSize;
+      Overlay.BackingBase = Page->HostAddress;
+      Overlay.BackingOwner = Page->Owner;
+      Overlay.FileOffset = Offset;
+      Overlay.SharedFileChunk = Page->Owner;
+    }
+    Overlays.push_back(std::move(Overlay));
+    return 0;
+  }
+
   int PrepareFileSizeMappings(
     const struct stat& FileStatus, std::uint64_t NewSize, const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& CurrentMappings,
     std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Overlays, std::vector<GuestInvalidationRange>& Invalidations,
@@ -281,55 +347,10 @@ namespace {
           if (OverlayFileBegin >= OverlayFileEnd) {
             continue;
           }
-          Mapping PageOverlay {};
-          bool HavePageOverlay {};
-          for (std::uint64_t PageFileOffset = OverlayFileBegin; PageFileOffset < OverlayFileEnd; PageFileOffset += GuestPageSize) {
-            if (PageFileOffset > std::numeric_limits<std::uint64_t>::max() - GuestPageSize) {
-              return -EOVERFLOW;
-            }
-            const std::uint64_t MappingOffset = PageFileOffset - Existing.FileOffset;
-            if (MappingOffset > Existing.Length || GuestPageSize > Existing.Length - MappingOffset ||
-                Existing.Base > std::numeric_limits<std::uint64_t>::max() - MappingOffset) {
-              return -EOPNOTSUPP;
-            }
-
-            auto Page = SharedFileBacking.AcquirePage(Existing.FileSource, PageFileOffset, 0);
-            if (!Page) {
-              const int Error = errno;
-              return -(Error != 0 ? Error : ENOMEM);
-            }
-            if (!Page->Owner || Page->HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
-                FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Page->HostAddress)),
-                                         static_cast<std::size_t>(GuestPageSize)) != 0) {
-              return -EFAULT;
-            }
-
-            const std::uint64_t GuestPageAddress = Existing.Base + MappingOffset;
-            const bool CanExtend = HavePageOverlay && PageOverlay.FileOffset + PageOverlay.Length == PageFileOffset &&
-                                   PageOverlay.Base + PageOverlay.Length == GuestPageAddress && PageOverlay.BackingBase &&
-                                   *PageOverlay.BackingBase + PageOverlay.Length == Page->HostAddress &&
-                                   HasSameOwner(PageOverlay.SharedFileChunk, Page->Owner);
-            if (CanExtend) {
-              PageOverlay.Length += GuestPageSize;
-            } else {
-              if (HavePageOverlay) {
-                Overlays.push_back(std::move(PageOverlay));
-              }
-              PageOverlay = Existing;
-              PageOverlay.Base = GuestPageAddress;
-              PageOverlay.Length = GuestPageSize;
-              PageOverlay.BackingBase = Page->HostAddress;
-              PageOverlay.BackingOwner = Page->Owner;
-              PageOverlay.FileOffset = PageFileOffset;
-              PageOverlay.BusError = false;
-              PageOverlay.SharedFileChunk = Page->Owner;
-              PageOverlay.PrivateFileState.reset();
-              PageOverlay.PrivateFileImageOffset = 0;
-              HavePageOverlay = true;
-            }
-          }
-          if (HavePageOverlay) {
-            Overlays.push_back(std::move(PageOverlay));
+          const int Result = PrepareFileGrowthOverlay(Existing, OverlayFileBegin, OverlayFileEnd, SharedFileBacking,
+                                                      Overlays, CowRangesToClear);
+          if (Result != 0) {
+            return Result;
           }
           Invalidations.push_back({Existing.Base + (OverlayFileBegin - Existing.FileOffset), OverlayFileEnd - OverlayFileBegin});
           continue;
@@ -503,34 +524,13 @@ namespace {
       if (OverlayFileBegin >= OverlayFileEnd) {
         continue;
       }
-      if (!Existing.BusError) {
-        return -EOPNOTSUPP;
-      }
       const std::uint64_t OffsetInMapping = OverlayFileBegin - Existing.FileOffset;
       const std::uint64_t OverlayLength = OverlayFileEnd - OverlayFileBegin;
-      if (Existing.Base > std::numeric_limits<std::uint64_t>::max() - OffsetInMapping ||
-          Existing.PrivateFileImageOffset > std::numeric_limits<std::uint64_t>::max() - OffsetInMapping) {
-        return -EOPNOTSUPP;
+      const int Result = PrepareFileGrowthOverlay(Existing, OverlayFileBegin, OverlayFileEnd, SharedFileBacking,
+                                                  Overlays, CowRangesToClear);
+      if (Result != 0) {
+        return Result;
       }
-
-      errno = 0;
-      auto Backing = FEXCore::CPU::WasmGuestBacking::Allocate(OverlayLength);
-      if (!Backing) {
-        const int Error = errno;
-        return -(Error != 0 ? Error : ENOMEM);
-      }
-
-      Mapping Overlay = Existing;
-      Overlay.Base += OffsetInMapping;
-      Overlay.Length = OverlayLength;
-      Overlay.BackingBase = Backing->HostBase();
-      Overlay.BackingOwner = Backing;
-      Overlay.FileOffset = OverlayFileBegin;
-      Overlay.BusError = false;
-      Overlay.PrivateFileImageOffset = Existing.PrivateFileImageOffset + OffsetInMapping;
-      Overlays.push_back(std::move(Overlay));
-      CowRangesToClear.push_back({Existing.PrivateFileState, Existing.PrivateFileImageOffset + OffsetInMapping, OverlayLength,
-                                  OverlayFileBegin});
       Invalidations.push_back({Existing.Base + OffsetInMapping, OverlayLength});
     }
     return 0;
@@ -1238,6 +1238,22 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
 using UnpositionedWritePreparation = int (*)(
     const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> &, void *) noexcept;
 
+static void ReadBackFileBytes(int FD, std::uint64_t Offset, std::span<std::byte> Bytes, const char* Operation) {
+  while (!Bytes.empty()) {
+    const ssize_t Result = ::pread(FD, Bytes.data(), Bytes.size(), static_cast<off_t>(Offset));
+    if (Result < 0 && errno == EINTR) {
+      continue;
+    }
+    if (Result <= 0) {
+      ERROR_AND_DIE_FMT("Wasm {} committed bytes but mapped-file readback failed: errno={}", Operation,
+                        Result == 0 ? EIO : errno);
+    }
+    const auto Read = static_cast<std::size_t>(Result);
+    Bytes = Bytes.subspan(Read);
+    Offset += Read;
+  }
+}
+
 static void ReadBackMappedFileBytes(
   FEXCore::CPU::WasmGuestAddressSpace* AddressSpace, int ReadableFD, std::span<const FileTransferRange> Ranges,
   std::uint64_t FileSize, std::span<const std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> SharedChunks,
@@ -1248,20 +1264,7 @@ static void ReadBackMappedFileBytes(
     const std::uint64_t End = std::min(Range.End, FileSize);
     while (Offset < End) {
       const auto Amount = static_cast<std::size_t>(std::min(End - Offset, GuestPageSize - (Offset & GuestPageMask)));
-      std::size_t ReadBytes {};
-      while (ReadBytes < Amount) {
-        const ssize_t Result = ::pread(ReadableFD, Buffer.data() + ReadBytes, Amount - ReadBytes,
-                                       static_cast<off_t>(Offset + ReadBytes));
-        if (Result < 0 && errno == EINTR) {
-          continue;
-        }
-        if (Result <= 0) {
-          ERROR_AND_DIE_FMT("Wasm {} committed bytes but mapped-file readback failed: errno={}", Operation,
-                            Result == 0 ? EIO : errno);
-        }
-        ReadBytes += static_cast<std::size_t>(Result);
-      }
-
+      ReadBackFileBytes(ReadableFD, Offset, std::span<std::byte> {Buffer.data(), Amount}, Operation);
       const std::span<const std::byte> Bytes {Buffer.data(), Amount};
       {
         FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
@@ -1643,8 +1646,15 @@ static bool IsRegularSendfileEndpoint(int FD, bool IsOutput) noexcept {
 }
 
 static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int DestinationFD,
-                                     std::uint64_t Begin, std::uint64_t End) {
+                                     std::uint64_t Begin, std::uint64_t End, std::uint64_t PreSpliceSize) {
+  using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
   auto* AddressSpace = Frame->WasmAddressSpace;
+  std::vector<Mapping> Mappings;
+  std::vector<Mapping> Overlays;
+  std::vector<CowPageRange> CowRangesToClear;
+  std::vector<FileTransferRange> ReadbackRanges;
+  std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> Chunks;
+  std::shared_ptr<const void> RetiredSnapshot;
   GuestFileByteMutationPlan Plan;
   std::uint64_t CoveredLength {};
   {
@@ -1655,57 +1665,94 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
     }
     const auto FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
     End = std::min(End, FileSize);
+    std::uint64_t RoundedFileSize {};
+    if (!RoundGuestFileSize(FileSize, RoundedFileSize)) {
+      ERROR_AND_DIE_FMT("Wasm splice committed bytes but the destination size cannot be page-aligned");
+    }
 
     // The pipe read could have blocked across a mapping replacement. Build
     // the plan from the live VMAs, while serializing their current lifetime.
-    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
     const int CaptureResult = AddressSpace->CaptureMappings(Mappings);
     if (CaptureResult != 0) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination mappings could not be captured: errno={}", -CaptureResult);
     }
 
-    std::vector<FileTransferRange> ReadbackRanges;
+    const FEXCore::CPU::WasmGuestFileSource* ReadbackSource {};
+    bool HasSharedMappings {};
     try {
       ReadbackRanges.reserve(Mappings.size());
+      for (const auto& Mapping : Mappings) {
+        if (!IsSameRegularFile(Mapping, FileStatus) ||
+            Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
+          continue;
+        }
+        const auto MappingEnd = Mapping.FileOffset + Mapping.Length;
+        if (Mapping.BusError) {
+          // Use this VMA's present fault boundary. Other aliases may have
+          // observed different file sizes while the pipe operation slept.
+          const auto OverlayEnd = std::min(MappingEnd, RoundedFileSize);
+          if (Mapping.FileOffset >= OverlayEnd) {
+            continue;
+          }
+          const int Result = PrepareFileGrowthOverlay(Mapping, Mapping.FileOffset, OverlayEnd,
+            AddressSpace->GetSharedFileBacking(), Overlays, CowRangesToClear);
+          if (Result != 0) {
+            ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination backing failed: errno={}", -Result);
+          }
+          if (Mapping.Shared) {
+            // The new backing needs the whole visible file range, including
+            // any sparse gap between the former EOF and the splice payload.
+            ReadbackRanges.push_back({Mapping.FileOffset, std::min(OverlayEnd, FileSize)});
+            HasSharedMappings = true;
+          }
+        } else {
+          auto ObservedSize = PreSpliceSize;
+          if (Mapping.PrivateFileState) {
+            FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+            ObservedSize = Mapping.PrivateFileState->ObservedFileSize();
+          }
+          const bool ExposedTail = ObservedSize < FileSize;
+          const auto ReadBegin = ExposedTail ? std::min(Begin, ObservedSize) : Begin;
+          const auto ReadEnd = ExposedTail ? FileSize : End;
+          const auto OverlapBegin = std::max(ReadBegin, Mapping.FileOffset);
+          const auto OverlapEnd = std::min(ReadEnd, MappingEnd);
+          if (OverlapBegin >= OverlapEnd) {
+            continue;
+          }
+          ReadbackRanges.push_back({OverlapBegin, OverlapEnd});
+          HasSharedMappings |= Mapping.Shared;
+        }
+        if (!ReadbackSource && IsRegularSendfileEndpoint(Mapping.FileSource->GetFileDescriptor(), false)) {
+          ReadbackSource = Mapping.FileSource.get();
+        }
+      }
     } catch (const std::bad_alloc&) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination range allocation failed");
     } catch (const std::length_error&) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination range count overflowed");
     }
-    std::shared_ptr<const FEXCore::CPU::WasmGuestFileSource> ReadbackSource;
-    bool HasSharedMappings {};
-    for (const auto& Mapping : Mappings) {
-      // Extending the file does not install backing for a SIGBUS VMA here.
-      // Continue to refresh any neighboring spans which already have backing.
-      if (Mapping.BusError || !IsSameRegularFile(Mapping, FileStatus) ||
-          Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
-        continue;
-      }
-      const auto OverlapBegin = std::max(Begin, Mapping.FileOffset);
-      const auto OverlapEnd = std::min(End, Mapping.FileOffset + Mapping.Length);
-      if (OverlapBegin >= OverlapEnd) {
-        continue;
-      }
-      ReadbackRanges.push_back({OverlapBegin, OverlapEnd});
-      HasSharedMappings |= Mapping.Shared;
-      if (!ReadbackSource && IsRegularSendfileEndpoint(Mapping.FileSource->GetFileDescriptor(), false)) {
-        ReadbackSource = Mapping.FileSource;
-      }
-    }
-    if (ReadbackRanges.empty()) {
+    if (Overlays.empty() && ReadbackRanges.empty()) {
       return;
     }
     if (!ReadbackSource) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but mapped-file readback has no readable descriptor");
     }
-    MergeFileTransferRanges(ReadbackRanges);
-    const auto RangeBegin = ReadbackRanges.front().Begin;
-    CoveredLength = ReadbackRanges.back().End - RangeBegin;
-    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(Mappings, FileStatus, RangeBegin, CoveredLength, true, Plan);
-    if (PlanResult != 0) {
-      ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination alias preparation failed: errno={}", -PlanResult);
+    FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+    if (!Overlays.empty()) {
+      const int PrepareResult = AddressSpace->PrepareCurrentOverlays(Overlays, false, Prepared);
+      if (PrepareResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination mapping preparation failed: errno={}", -PrepareResult);
+      }
     }
-    std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> Chunks;
+    if (!ReadbackRanges.empty()) {
+      MergeFileTransferRanges(ReadbackRanges);
+      const auto RangeBegin = ReadbackRanges.front().Begin;
+      CoveredLength = ReadbackRanges.back().End - RangeBegin;
+      const int PlanResult = FEXWasmPrepareFileByteMutationPlan(Mappings, FileStatus, RangeBegin, CoveredLength, true, Plan);
+      if (PlanResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination alias preparation failed: errno={}", -PlanResult);
+      }
+    }
     if (HasSharedMappings) {
       const int CollectResult = AddressSpace->GetSharedFileBacking().CollectFileChunks(
         static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), Chunks);
@@ -1713,9 +1760,44 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
         ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination cache collection failed: errno={}", -CollectResult);
       }
     }
-    ReadBackMappedFileBytes(AddressSpace, ReadbackSource->GetFileDescriptor(), ReadbackRanges, FileSize, Chunks, Plan, "splice");
+    const int ReadbackFD = ReadbackSource->GetFileDescriptor();
+    for (const auto& Overlay : Overlays) {
+      if (!Overlay.Shared) {
+        // The newly allocated private backing is not yet visible to guest
+        // loads. Populate it regardless of the old image's COW bitmap.
+        auto* Bytes = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(*Overlay.BackingBase));
+        const auto Amount = static_cast<std::size_t>(std::min(Overlay.Length, FileSize - Overlay.FileOffset));
+        ReadBackFileBytes(ReadbackFD, Overlay.FileOffset, {Bytes, Amount}, "splice");
+      }
+    }
+    ReadBackMappedFileBytes(AddressSpace, ReadbackFD, ReadbackRanges, FileSize, Chunks, Plan, "splice");
+
+    if (!Overlays.empty()) {
+      // A raw truncate outside this process's VMA serialization could race
+      // the readback. Never publish pages known to have lost their backing.
+      struct stat LatestStatus {};
+      if (::fstat(DestinationFD, &LatestStatus) != 0 || LatestStatus.st_size < FileStatus.st_size) {
+        ERROR_AND_DIE_FMT("Wasm splice destination shrank while restoring mapped backing");
+      }
+    }
+    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+    for (const auto& Range : CowRangesToClear) {
+      Range.PrivateFileState->ClearCowRange(Range.ImageOffset, Range.Length);
+    }
+    for (const auto& Mapping : Mappings) {
+      if (Mapping.PrivateFileState && IsSameRegularFile(Mapping, FileStatus) &&
+          Mapping.PrivateFileState->ObservedFileSize() < FileSize) {
+        Mapping.PrivateFileState->SetObservedFileSize(FileSize);
+      }
+    }
+    if (!Overlays.empty() && AddressSpace->PublishMappingsLocked(std::move(Prepared), RetiredSnapshot, MemoryGuard) != 0) {
+      ERROR_AND_DIE_FMT("Wasm splice committed bytes but lost its prepared address-space owner");
+    }
   }
   InvalidateSharedFileCodeRanges(Handler, Frame->Thread, Plan.CodeInvalidations, CoveredLength);
+  for (const auto& Overlay : Overlays) {
+    Handler->InvalidateCodeRangeIfNecessary(Frame->Thread, Overlay.Base, Overlay.Length, false);
+  }
 }
 
 std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
@@ -1744,6 +1826,7 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
   }
 
   const auto Begin = OutputOffset ? static_cast<std::uint64_t>(*OutputOffset) : 0;
+  std::uint64_t PreSpliceSize {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
     struct stat FileStatus {};
@@ -1751,6 +1834,7 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
       return std::nullopt;
     }
     const auto FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
+    PreSpliceSize = FileSize;
     const auto FlushLength = OutputOffset ? (Begin < FileSize ? std::min(Length, FileSize - Begin) : 0) : FileSize;
     if (FlushLength != 0) {
       std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
@@ -1780,7 +1864,7 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
     if (OutputOffset && (End < Begin || End - Begin != static_cast<std::uint64_t>(Result))) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but returned an inconsistent destination offset");
     }
-    RefreshSpliceDestination(Frame, Handler, Destination.Get(), Begin, End);
+    RefreshSpliceDestination(Frame, Handler, Destination.Get(), Begin, End, PreSpliceSize);
   }
   errno = HostError;
   return Result;
