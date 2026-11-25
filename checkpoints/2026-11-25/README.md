@@ -2195,7 +2195,12 @@ The first 128 generated modules for the same GCC `-O2` workload
 totalled 24,585,537 bytes before the change and 15,792,773 bytes after
 it, a 35.8% reduction. Neither sample had started eviction. That
 comparison measures generated input size. The full compile and
-assembly comparison are running separately.
+assembly comparison subsequently passed in Node. It used the same
+x86 `cc1`, options, C input and embedded native assembler output.
+Only the FEX module was replaced in the image. The run took 543.02
+seconds, reached 4,682,380 KiB peak RSS and exited 0 after shutdown.
+The embedded expected assembly was verified against the archived
+native output. Chromium is running the same image for both rounds.
 
 Node and two Chrome rounds passed precise memory faults, partial
 REP MOVS restart, and the 18,000-block cache test with exact output
