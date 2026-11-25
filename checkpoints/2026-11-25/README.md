@@ -368,3 +368,15 @@ The fixed SDK build is followed by a Node static PIE smoke run and two
 Chrome boots gated on that Node result. Both engines use the same
 initramfs manifest. The native reference for the separate
 proc-maps/openat2 fixture emits `PROC_MAPS_OPENAT2_OK` and exits 7.
+
+FEX `77fba0607` and JIT `249904e` complete the addr32 REP MOVS/STOS
+path through typed Wasm IR. The loop advances 32-bit offsets after a
+completed store and adds segment bases at each access. The native x86
+and Node Wasm fixture agrees on zero-count output, both directions,
+FS source addressing and 32-bit wrap. The 2051-element copy and
+2053-element fill each yielded with 2048 then 1024 elements remaining,
+with exact next indices. Three initial-fault fixtures verified the
+faulting RIP and pending registers through the probe memory adapters.
+All 23 core ELF comparisons also passed. Logs and temporary probe
+sources are in `2026-11-25-addr32-rep-move`. The frozen SDK smoke
+snapshot predates this pair of commits.
