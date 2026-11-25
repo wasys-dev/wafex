@@ -53,7 +53,10 @@ static_assert(sizeof(socklen_t) == sizeof(uint32_t));
 static_assert(IP_OPTIONS == 4);
 static_assert(IP_MTU == 14);
 static_assert(IPPROTO_UDP == 17);
+static_assert(TCP_SYNCNT == 7);
+static_assert(TCP_LINGER2 == 8);
 static_assert(TCP_DEFER_ACCEPT == 9);
+static_assert(TCP_WINDOW_CLAMP == 10);
 static_assert(TCP_SAVE_SYN == 27);
 static_assert(TCP_SAVED_SYN == 28);
 
@@ -545,7 +548,10 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_KEEPIDLE:
     case TCP_KEEPINTVL:
     case TCP_KEEPCNT:
+    case TCP_SYNCNT:
+    case TCP_LINGER2:
     case TCP_DEFER_ACCEPT:
+    case TCP_WINDOW_CLAMP:
     case TCP_USER_TIMEOUT:
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
@@ -697,7 +703,10 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_KEEPIDLE:
     case TCP_KEEPINTVL:
     case TCP_KEEPCNT:
+    case TCP_SYNCNT:
+    case TCP_LINGER2:
     case TCP_DEFER_ACCEPT:
+    case TCP_WINDOW_CLAMP:
     case TCP_USER_TIMEOUT:
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
