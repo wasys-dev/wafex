@@ -58,3 +58,22 @@ delivery remains to be exercised. The SDK build uses one shared memory limit
 for the linker and vmsplice fault sentinel, and supports `--software-mappings ON`.
 The x86 zlib guest DSO and consumers built with the real thunkgen for
 `gzfread` and `gzfwrite`; Wasm-side validation remains pending.
+
+The private mapping path also accepts an ordinary in-place `mremap` shrink
+when the removed suffix spans VMA boundaries and holes. The native syscall
+reference and production mapping tests exercised suffix removal and rollback
+on allocation failure. The Linux launcher accepts an explicit CPU count and
+keeps one CPU by default. Guest zlib now opens `gzopen` and `gzopen64` paths
+through the x86 process's filesystem and passes the resulting descriptor to
+the existing host stream path. The native thunk build verified both symbol
+versions, open flags, errno and descriptor ownership. These paths still need
+target acceptance with the Wasm SDK.
+
+`REP MOVSB` materializes the remaining count and both offsets after a load
+or store fault. The native reference validates the signal frame and restart.
+The native FEX probe emitted the corresponding Wasm block. Node v25.9.0
+injected memory faults after two completed bytes and checked RIP, RCX, RSI,
+RDI and restart without replay for both directions and both fault sites.
+The input, generated module, manifest and runner are in
+`2026-11-25-rep-movs` in the recovery root. Signal delivery and compatibility
+mode still require target-side validation.
