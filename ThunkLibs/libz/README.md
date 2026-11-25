@@ -1,14 +1,14 @@
 # libz thunk
 
 This private thunk exposes `compressBound`, `compress2`, `uncompress`,
-`uncompress2`, `crc32`, `adler32`, `crc32_z`, `adler32_z`, default-allocator streaming inflate, and
-default-allocator streaming deflate. The streaming entrypoints include
+`uncompress2`, `crc32`, `adler32`, `crc32_z`, `adler32_z`, `zlibVersion`,
+and streaming inflate and deflate. The streaming entrypoints include
 `inflateInit_`, `inflateInit2_`, `inflate`, `inflateReset`, `inflateReset2`, `inflateResetKeep`,
 `inflateEnd`, `deflateInit_`, `deflateInit2_`, `deflate`, `deflateReset`, and
 `deflateEnd`, `inflateCopy`, and `deflateCopy`. It also exposes
 `inflateSetDictionary`, `inflateGetDictionary`,
-`deflateSetDictionary`, and `deflateGetDictionary` through the same default
-allocator stream session. The host module links a static build of upstream zlib 1.3.1. The
+`deflateSetDictionary`, and `deflateGetDictionary` through the same
+stream session. The host module links a static build of upstream zlib 1.3.1. The
 guest wrappers use the ordinary x86-64 zlib ABI and marshal pointed-to buffers
 through the active guest-memory helpers.
 
@@ -44,15 +44,16 @@ families, and each operation checks the family tag before using a session.
 Input and output are staged through guest-memory copies. The reset operations
 keep the existing host stream, allocator, and session token. `inflateResetKeep`
 also retains the decoded history window and is exported at `ZLIB_1.2.5.2`.
-The default allocator profile is supported: guest-visible `zalloc` and
-`zfree` fields contain valid guest callback addresses, while custom callbacks
-are rejected and never invoked by host zlib. zlib diagnostics are mapped to
-guest-side static strings, so host pointers do not escape into guest state.
+Default allocator fields receive callable guest addresses. Custom guest
+`zalloc` and `zfree` are invoked synchronously with the guest opaque value and
+the original allocation arguments. The host keeps its native zlib state in
+isolated storage and pairs each block with the address returned by the guest
+callback. Copies retain the allocator until the last stream using it ends.
+zlib diagnostics map to guest-side static strings.
 Dictionary input is read in bounded chunks while retaining only the
 window-sized suffix. Wrapped dictionary checksums cover the complete input.
 Get-dictionary copies bytes before the optional length output, preserving
-zlib's alias behavior. The streaming surface does not implement `deflateParams`,
-custom allocators, or floating-point environment behavior.
+zlib's alias behavior.
 
 The gzip I/O and control bridges carry zlib's errno through the generated
 host/guest packet and restore it after guest-buffer copies or session cleanup.

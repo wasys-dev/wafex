@@ -689,10 +689,10 @@ The original GNU Make binary ran a two-job makefile through the
 fixed Node target and reached its first shell launch. Native
 Make produced the expected result. The Wasm target reported
 `make: /bin/sh: Operation not supported` and exited 2. The
-current private-copy fork profile admits no caller-supplied stack,
-while glibc's spawn fallback uses a stack and a shared child-to-
-parent error result. Success requires preserving both parts of
-that contract. The makefile and failure logs are in
+fixed image used the zero-stack private-copy profile. Glibc's
+spawn fallback uses a stack and a shared child-to-parent error
+result. Success requires preserving both parts of that contract.
+The makefile and failure logs are in
 `gnu-make-spawn-gap` in the fixed SDK recovery directory.
 
 ## Shared Wasm translations for call continuations
@@ -730,8 +730,47 @@ computed CRC-32 and Adler-32 through the final Wasm thunk in Node
 and two Chrome rounds. Both rounds closed the machine and
 devices, and the browser closed successfully.
 
-The full compression script with the Wasm thunk reaches
-`zlib.compress` after successfully importing the module. It
-still fails at stream initialization. CPython supplies its own
-allocation and free callbacks, which the current stream bridge
-rejects. Inputs and both result paths are in `python-runtime-proof`.
+Before allocator callbacks were added, the full compression script
+reached `zlib.compress` with the Wasm thunk and failed at stream
+initialization. CPython supplies its own allocation and free
+callbacks. Inputs and the baseline failure are in
+`python-runtime-proof`.
+
+## Custom zlib allocator callbacks
+
+JIT `68881d4` calls the actual x86-64 allocator functions
+synchronously. Each host zlib block lives in isolated native
+storage and is paired with the guest address returned by its
+allocation callback. A matching release calls the guest free
+function with the original opaque value and guest address. A
+copied stream keeps the allocator context alive until its own
+state is released.
+
+The original Ubuntu CPython binary now completed the same
+16 KiB compression, decompression, CRC-32 and Adler-32 workload
+through the Wasm zlib thunk. The Node result matched native
+stdout and exit 0. Chrome completed two rounds and closed the
+machine, virtual devices and browser. A separate libz consumer
+verified default and custom inflate and deflate copies,
+independent lifetimes after ending the source, and cleanup
+when a later guest allocation returned null. That consumer
+also passed Node and two complete Chrome rounds.
+Inputs and logs are in `2026-11-25-libz-custom-allocator`.
+
+## Caller-supplied x86 clone stack
+
+JIT `8d53bfe` resumes ordinary private clones on their requested
+x86 stacks. The legacy syscall takes the stack pointer directly.
+`clone3` takes the stack base and size and derives the initial
+pointer from the checked upper limit. The supported profile
+continues to rely on the single-user host memory-copy path.
+
+One x86-64 fixture tested the libc `clone` callback and a raw
+`clone3` callback on the supplied stack. It checked child argument
+and PID, wait status 73, private state isolation, and parent
+execution on its original stack. A mismatched `clone3` stack
+base and size returned EINVAL before the successful call.
+The same fixture passed native Linux, fixed Node and two Chrome
+rounds including shutdown. Evidence is in
+`2026-11-25-clone-supplied-stack`. GNU Make still requires the
+shared-memory spawn contract above.
