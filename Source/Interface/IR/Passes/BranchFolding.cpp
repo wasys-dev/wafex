@@ -49,6 +49,48 @@ bool IsZeroTestBranchCondition(IR::CondClass Cond) {
   return Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ;
 }
 
+bool IsSignedIntegerCompareCondition(IR::CondClass Cond) {
+  return Cond == IR::CondClass::SLT || Cond == IR::CondClass::SLE || Cond == IR::CondClass::SGT || Cond == IR::CondClass::SGE;
+}
+
+bool IsNarrowCompareSize(IR::OpSize Size) {
+  return Size == IR::OpSize::i8Bit || Size == IR::OpSize::i16Bit;
+}
+
+bool IsSSAOperand(IR::OrderedNodeWrapper Operand) {
+  return !Operand.IsInvalid() && Operand.IsPointer();
+}
+
+void WidenNarrowCompareOperands(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::CondClass Condition,
+                                IR::OpSize& CompareSize, IR::Ref& CompareLeft, IR::Ref& CompareRight) {
+  const uint8_t Width = IR::OpSizeAsBits(CompareSize);
+  const bool Signed = IsSignedIntegerCompareCondition(Condition);
+  const auto Normalize = [&](IR::Ref Value) -> IR::Ref {
+    const auto* Header = CurrentIR.GetOp<IR::IROp_Header>(Value);
+    if (Header->Op == IR::OP_CONSTANT || Header->Op == IR::OP_INLINECONSTANT) {
+      const uint64_t Raw = Header->Op == IR::OP_CONSTANT
+        ? CurrentIR.GetOp<IR::IROp_Constant>(Value)->Constant
+        : CurrentIR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+      const uint32_t Modulus = uint32_t {1} << Width;
+      const uint32_t LowBits = Raw & (Modulus - 1);
+      const int64_t Extended = Signed && (LowBits & (Modulus >> 1)) != 0
+        ? static_cast<int64_t>(LowBits) - Modulus : LowBits;
+      return IREmit->_InlineConstant(Extended);
+    }
+    if (Signed) {
+      return IREmit->_Sbfe(IR::OpSize::i32Bit, Width, 0, Value);
+    }
+    return IREmit->_Bfe(IR::OpSize::i32Bit, Width, 0, Value);
+  };
+
+  // CMP sources may carry unrelated upper bits. The branch still compares
+  // the exact guest operands after normalizing their low bits to i32.
+  const bool SameOperand = CompareLeft == CompareRight;
+  CompareLeft = Normalize(CompareLeft);
+  CompareRight = SameOperand ? CompareLeft : Normalize(CompareRight);
+  CompareSize = IR::OpSize::i32Bit;
+}
+
 bool FoldTestBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
                     IR::Ref CodeNode, IR::Ref TestNode) {
   if (!IsZeroTestBranchCondition(Op->Cond)) {
@@ -272,7 +314,7 @@ bool GetBlockExit(IR::IRListView &CurrentIR, IR::Ref BlockNode,
 bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
                                     IR::IRListView &CurrentIR,
                                     IR::IROp_CondJump *Op, IR::Ref CodeNode) {
-  if (!Op->FromNZCV || !IsZeroTestBranchCondition(Op->Cond)) {
+  if (!Op->FromNZCV || !IsIntegerCompareCondition(Op->Cond)) {
     return false;
   }
 
@@ -313,7 +355,8 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   }
 
   if (TargetBlockNode == nullptr || TargetBlockNode == FirstBlockNode ||
-      TargetNodeCount != 1 || !TargetBlockShapeValid) {
+      TargetNodeCount != 1 || !TargetBlockShapeValid ||
+      CurrentIR.GetOp<IR::IROp_CodeBlock>(TargetBlockNode)->EntryPoint) {
     return false;
   }
 
@@ -323,7 +366,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
 
   // Count each explicit edge separately. In particular, a CondJump with both
   // targets equal contributes two predecessors and is rejected. The implicit
-  // entry edge is excluded by rejecting the first CodeBlock above.
+  // entry edges are excluded by rejecting entry blocks above.
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     IR::Ref ExitNode = nullptr;
@@ -391,6 +434,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   uint32_t XorCount = 0;
   uint32_t StoreNZCVCount = 0;
   uint32_t GuestOpcodeCount = 0;
+  bool FoundNarrowFlagSub = false;
 
   for (auto [Node, Header] : CurrentIR.GetCode(SourceBlockNode)) {
     if (Node == GuardNode) {
@@ -402,10 +446,10 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
           Header->Op == IR::OP_SUBWITHFLAGS || Header->Op == IR::OP_SUBNZCV) {
         ++ProducerCount;
         ProducerNode = Node;
-        if ((Header->Size != IR::OpSize::i32Bit &&
-             Header->Size != IR::OpSize::i64Bit) ||
-            (Header->Op == IR::OP_SUBNZCV ? Node->GetUses() != 0
-                                          : Node->GetUses() == 0)) {
+        const bool IsCompare = Header->Op == IR::OP_SUBNZCV;
+        const bool IsWide = Header->Size == IR::OpSize::i32Bit || Header->Size == IR::OpSize::i64Bit;
+        if (IsCompare ? (Node->GetUses() != 0 || (!IsWide && !IsNarrowCompareSize(Header->Size)))
+                      : (Node->GetUses() == 0 || !IsWide || !IsZeroTestBranchCondition(Op->Cond))) {
           return false;
         }
       }
@@ -422,6 +466,25 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
         return false;
       }
       break;
+    case IR::OP_SUB: {
+      // The frontend computes an additional i32 difference for PF when
+      // materializing a narrow CMP. Admit only that exact subtraction.
+      const auto* Producer = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
+      if (ValidateCount != 0 || FoundNarrowFlagSub || Header->Size != IR::OpSize::i32Bit ||
+          Producer->Op != IR::OP_SUBNZCV || !IsNarrowCompareSize(Producer->Size)) {
+        return false;
+      }
+      const auto* Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(ProducerNode);
+      const auto* Sub = CurrentIR.GetOp<IR::IROp_Sub>(Node);
+      if (!IsSSAOperand(Compare->Src1) || !IsSSAOperand(Compare->Src2) ||
+          !IsSSAOperand(Sub->Src1) || !IsSSAOperand(Sub->Src2) ||
+          CurrentIR.GetNode(Sub->Src1) != CurrentIR.GetNode(Compare->Src1) ||
+          CurrentIR.GetNode(Sub->Src2) != CurrentIR.GetNode(Compare->Src2)) {
+        return false;
+      }
+      FoundNarrowFlagSub = true;
+      break;
+    }
     case IR::OP_GUESTOPCODE:
       if (ValidateCount != 0) {
         return false;
@@ -494,7 +557,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
         IsZeroNode(CurrentIR, GuardOr->Src2)) ||
        (IsNode(CurrentIR, GuardOr->Src2, ValidateNode) &&
         IsZeroNode(CurrentIR, GuardOr->Src1)));
-  bool PreservesZeroFlag = HasNoNZCVMaterialization;
+  bool PreservesCondition = HasNoNZCVMaterialization;
   if (HasCompleteNZCVMaterialization) {
     const auto *LoadNZCVHeader = CurrentIR.GetOp<IR::IROp_Header>(LoadNZCVNode);
     const auto *XorHeader = CurrentIR.GetOp<IR::IROp_Header>(XorNode);
@@ -504,7 +567,10 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     const auto *StoreNZCV = CurrentIR.GetOp<IR::IROp_StoreNZCV>(StoreNZCVNode);
     const IR::Ref XorSrc1 = CurrentIR.GetNode(Xor->Src1);
     const IR::Ref XorSrc2 = CurrentIR.GetNode(Xor->Src2);
-    PreservesZeroFlag = LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
+    // This materialization flips only carry. Equality and signed order do
+    // not consume carry, but unsigned comparisons must keep their flag test.
+    PreservesCondition = (IsZeroTestBranchCondition(Op->Cond) || IsSignedIntegerCompareCondition(Op->Cond)) &&
+                        LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
                         LoadNZCVHeader->Size == IR::OpSize::i32Bit &&
                         XorHeader->Size == IR::OpSize::i32Bit &&
                         StoreNZCVHeader->Size == IR::OpSize::i32Bit &&
@@ -514,7 +580,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
                           IsConstantNode(CurrentIR, XorSrc1, 0x20000000))) &&
                         IsNode(CurrentIR, StoreNZCV->Value, XorNode);
   }
-  if (!PreservesZeroFlag || !OrIsValidateResult || Validate->CodeLength == 0 ||
+  if (!PreservesCondition || !OrIsValidateResult || Validate->CodeLength == 0 ||
       Guard->CompareSize != GuardOrHeader->Size ||
       !IsNode(CurrentIR, Guard->Cmp1, GuardOrNode)) {
     return false;
@@ -523,13 +589,21 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   const auto *ProducerHeader = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
   IR::Ref CompareLeft = ProducerNode;
   IR::Ref CompareRight = nullptr;
+  IR::OpSize CompareSize = ProducerHeader->Size;
   if (ProducerHeader->Op == IR::OP_SUBNZCV) {
-    // CMP is a subtraction whose result is not written. For its dead NZCV
-    // branch, compare the original operands at the same width and retain the
-    // SubNZCV producer for the deopt/guest flag state.
+    // Retain the subtraction flags for deopt and later flag consumers.
     const auto *Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(ProducerNode);
+    if (!IsSSAOperand(Compare->Src1) || !IsSSAOperand(Compare->Src2)) {
+      return false;
+    }
     CompareLeft = CurrentIR.GetNode(Compare->Src1);
     CompareRight = CurrentIR.GetNode(Compare->Src2);
+    if (IsNarrowCompareSize(CompareSize)) {
+      const auto SavedWriteCursor = IREmit->GetWriteCursor();
+      IREmit->SetWriteCursorBefore(CodeNode);
+      WidenNarrowCompareOperands(IREmit, CurrentIR, Op->Cond, CompareSize, CompareLeft, CompareRight);
+      IREmit->SetWriteCursor(SavedWriteCursor);
+    }
   } else {
     const auto SavedWriteCursor = IREmit->GetWriteCursor();
     IREmit->SetWriteCursorBefore(CodeNode);
@@ -540,7 +614,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   IREmit->ReplaceNodeArgument(CodeNode, 0, CompareLeft);
   IREmit->ReplaceNodeArgument(CodeNode, 1, CompareRight);
   Op->FromNZCV = false;
-  Op->CompareSize = ProducerHeader->Size;
+  Op->CompareSize = CompareSize;
   return true;
 }
 } // namespace
@@ -565,7 +639,7 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     }
 
     auto *Branch = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
-    if (!Branch->FromNZCV || !IsZeroTestBranchCondition(Branch->Cond)) {
+    if (!Branch->FromNZCV || !IsIntegerCompareCondition(Branch->Cond)) {
       continue;
     }
 
@@ -619,7 +693,7 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   }
 
   if (Prev->Op != IR::OP_SUBNZCV ||
-      (Prev->Size != IR::OpSize::i32Bit && Prev->Size != IR::OpSize::i64Bit)) {
+      (!IsNarrowCompareSize(Prev->Size) && Prev->Size != IR::OpSize::i32Bit && Prev->Size != IR::OpSize::i64Bit)) {
     return false;
   }
 
@@ -631,10 +705,23 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   }
 
   const auto* Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(CompareNode);
-  IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Compare->Src1));
-  IREmit->ReplaceNodeArgument(CodeNode, 1, CurrentIR.GetNode(Compare->Src2));
+  if (!IsSSAOperand(Compare->Src1) || !IsSSAOperand(Compare->Src2)) {
+    return false;
+  }
+  IR::Ref CompareLeft = CurrentIR.GetNode(Compare->Src1);
+  IR::Ref CompareRight = CurrentIR.GetNode(Compare->Src2);
+  IR::OpSize CompareSize = Compare->Header.Size;
+  if (IsNarrowCompareSize(CompareSize)) {
+    const auto SavedWriteCursor = IREmit->GetWriteCursor();
+    IREmit->SetWriteCursorBefore(CompareNode);
+    WidenNarrowCompareOperands(IREmit, CurrentIR, Op->Cond, CompareSize, CompareLeft, CompareRight);
+    IREmit->SetWriteCursor(SavedWriteCursor == CompareNode ? CompareRight : SavedWriteCursor);
+  }
+
+  IREmit->ReplaceNodeArgument(CodeNode, 0, CompareLeft);
+  IREmit->ReplaceNodeArgument(CodeNode, 1, CompareRight);
   Op->FromNZCV = false;
-  Op->CompareSize = Compare->Header.Size;
+  Op->CompareSize = CompareSize;
   IREmit->Remove(CompareNode);
   return true;
 }
