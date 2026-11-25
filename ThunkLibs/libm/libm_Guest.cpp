@@ -222,6 +222,14 @@ float nanf(const char* Tag) noexcept {
   return std::bit_cast<float>(0x7fc00000U | Payload);
 }
 
+int __issignaling(double Value) noexcept {
+  return IsSignalingNaN(Value);
+}
+
+int __issignalingf(float Value) noexcept {
+  return IsSignalingNaN(Value);
+}
+
 int FEXLibMTotalOrderByPointer(const double* Left, const double* Right) noexcept {
   return TotalOrderKey(std::bit_cast<uint64_t>(*Left)) <= TotalOrderKey(std::bit_cast<uint64_t>(*Right));
 }

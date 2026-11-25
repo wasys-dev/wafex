@@ -43,6 +43,10 @@ GLIBC_2.2.5 {
   local: *;
 };
 
+GLIBC_2.18 {
+  global: __issignaling; __issignalingf;
+} GLIBC_2.2.5;
+
 GLIBC_2.23 {
   global: __signgam; lgamma; lgammaf;
 } GLIBC_2.2.5;
