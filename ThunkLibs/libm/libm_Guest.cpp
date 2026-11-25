@@ -169,13 +169,17 @@ FloatingOrder CompareQuietly(float Left, float Right) noexcept {
 }
 
 template<typename UInt, typename Float>
-Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferNumber) noexcept {
+Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferNumber, bool Magnitude = false) noexcept {
   constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
   constexpr UInt Infinity = std::bit_cast<UInt>(static_cast<Float>(__builtin_inf()));
   constexpr UInt QuietBit = UInt{1} << (std::numeric_limits<Float>::digits - 2);
   const UInt LeftBits = std::bit_cast<UInt>(Left);
   const UInt RightBits = std::bit_cast<UInt>(Right);
-  switch (CompareQuietly(Left, Right)) {
+  // Compare sign-cleared values in the guest so DAZ and denormal exceptions
+  // still apply. Select from the original operands, including on a tie.
+  const Float CompareLeft = Magnitude ? std::bit_cast<Float>(LeftBits & ~SignBit) : Left;
+  const Float CompareRight = Magnitude ? std::bit_cast<Float>(RightBits & ~SignBit) : Right;
+  switch (CompareQuietly(CompareLeft, CompareRight)) {
   case FloatingOrder::Less:
     return Maximum ? Right : Left;
   case FloatingOrder::Greater:
@@ -367,6 +371,38 @@ double fminimum_num(double Left, double Right) noexcept {
 
 float fminimum_numf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true);
+}
+
+double fmaximum_mag(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false, /*Magnitude=*/true);
+}
+
+float fmaximum_magf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false, /*Magnitude=*/true);
+}
+
+double fminimum_mag(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false, /*Magnitude=*/true);
+}
+
+float fminimum_magf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false, /*Magnitude=*/true);
+}
+
+double fmaximum_mag_num(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true, /*Magnitude=*/true);
+}
+
+float fmaximum_mag_numf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true, /*Magnitude=*/true);
+}
+
+double fminimum_mag_num(double Left, double Right) noexcept {
+  return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true, /*Magnitude=*/true);
+}
+
+float fminimum_mag_numf(float Left, float Right) noexcept {
+  return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true, /*Magnitude=*/true);
 }
 
 int __issignaling(double Value) noexcept {
