@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 JS_TYPE = "text/javascript; charset=utf-8"
 DISK_ROUTE = "/disk.img"
 MAX_DISK_BYTES = 64 * 1024 * 1024
+MAX_CPUS = 0xFFFF_FFFF
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js")
 BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
@@ -21,6 +22,18 @@ BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/b
 
 def valid_disk_size(length):
     return 0 < length <= MAX_DISK_BYTES and length % 512 == 0
+
+
+def parse_cpu_count(value):
+    digits = value.lstrip("0")
+    # The Linux boot interface carries the request in one unsigned 32-bit cell.
+    if re.fullmatch(r"[0-9]+", value) and 0 < len(digits) <= 10:
+        count = int(digits)
+        if count <= MAX_CPUS:
+            return count
+    raise argparse.ArgumentTypeError(
+        f"CPU count must be a decimal integer from 1 through {MAX_CPUS}"
+    )
 
 
 def handler_for(assets, kernel_dist):
@@ -125,6 +138,7 @@ def main():
     disk_options.add_argument("--disk-image", type=Path, help="Read-only snapshot image, up to 64 MiB.")
     disk_options.add_argument("--data-ext4", type=Path, help="Ext4 source for fresh writable copies, up to 64 MiB.")
     parser.add_argument("--expected-stage", metavar="LINE", help="Exact user console line before each pass.")
+    parser.add_argument("--cpus", type=parse_cpu_count, default=1, help="Requested CPU count (default: 1).")
     parser.add_argument("--port", type=int, default=0, help="Local port (default: choose a free port).")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
@@ -135,6 +149,8 @@ def main():
     ):
         parser.error("--expected-stage must be a single nonempty line of at most 4096 characters")
     query = {}
+    if args.cpus != 1:
+        query["cpus"] = args.cpus
     if args.expected_stage:
         query["stage"] = args.expected_stage
     disk_input = args.disk_image if args.disk_image is not None else args.data_ext4

@@ -12,6 +12,8 @@ const progress = document.querySelector("#progress");
 const pass = "::vm-test::pass";
 const fail = "::vm-test::fail";
 const params = new URL(location.href).searchParams;
+const cpuArgument = params.get("cpus") ?? "1";
+const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
 const diskMode = params.get("disk");
 const bootTimeout = 60_000;
@@ -147,7 +149,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
     if (devices.some((device) => typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
-    startup = kernel.bootMachine({ cpus: 1, initcpio, plugins: devices });
+    startup = kernel.bootMachine({ cpus, initcpio, plugins: devices });
     machine = await bounded(startup, bootTimeout, `${phase} boot`);
     bootConsole = machine.bootConsole
       .pipeTo(consoleSink((line) => observe(line, false), recordError))
@@ -200,6 +202,9 @@ async function runRound(kernel, initcpio, round, createDisk) {
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");
+  if (!/^[0-9]+$/.test(cpuArgument) || !Number.isInteger(cpus) || cpus < 1 || cpus > 0xffff_ffff) {
+    throw new Error("CPU count must be a decimal integer from 1 through 4294967295");
+  }
   if (expectedStage !== null && (!expectedStage || expectedStage.length > 4096 || /[\r\n]/.test(expectedStage))) {
     throw new Error("stage must be one nonempty console line");
   }
