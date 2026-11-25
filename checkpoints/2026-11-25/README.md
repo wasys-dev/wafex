@@ -1017,3 +1017,11 @@ import time and reached the ZIP write marker. It then imported
 `encodings.cp437` before the 300-second watchdog. Archive integrity,
 extracted byte comparison, expected exit and clean shutdown remain
 unverified in that run.
+
+The same profiled image with a longer watchdog finished in 302.23 s
+on Node 24.18.0. The unmodified x86-64 CPython created a Deflate ZIP,
+checked the member names and CRCs, extracted each member and compared
+the resulting bytes. The launcher matched the native line
+`PYTHON_ZIPFILE_DEFLATE_OK 3 40984` and exit 0. The host returned
+success after awaiting machine shutdown. Browser execution of this
+workload remains separate.
