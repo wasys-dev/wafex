@@ -1943,3 +1943,29 @@ watchdog at either `-O2` or `-O0`. A slow or stuck path beyond
 syntax checking remains to be identified. The two executable
 revisions, stage arguments and exact images are checksummed in
 `2026-11-26-gcc-stage-probe`.
+
+## GCC assembly generation and cold-code publication
+
+A private sampling build recorded completed JIT compilations and
+guest dispatch progress through the original 150-second watchdog.
+With a 420-second budget, unmodified GCC 12 `cc1` compiled the
+preprocessed C input at `-O0` in Node. The output matched native
+assembly byte for byte and the runner exited after shutdown.
+More than 13,000 compilation misses were sampled. The isolated
+diagnostic patches, logs and images are in
+`2026-11-26-gcc-dispatch-trace`. The normal build is being checked
+separately.
+
+JIT `7328e77` reserves its generation records before host
+publication and grows that storage only when full. Existing
+CodeManager tests passed. Node and two Chromium rounds exercised
+real code publication through the socket fixture and shut down
+normally. Compiler throughput was not measured for this change.
+
+JIT `101d6c5` adds the Linux socket incoming CPU and NAPI queries,
+including the incoming CPU setter. JIT `bcc8ecb` supplies
+`canonicalize` and `canonicalizef` at `GLIBC_2.25`, keeping
+signaling-NaN handling and the invalid exception in guest FP state.
+Both ELF cases passed Node and two Chromium rounds with verified
+shutdown. The corresponding record is in
+`2026-11-26-socket-canonicalize-growth`.
