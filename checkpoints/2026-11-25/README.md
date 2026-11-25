@@ -774,3 +774,42 @@ The same fixture passed native Linux, fixed Node and two Chrome
 rounds including shutdown. Evidence is in
 `2026-11-25-clone-supplied-stack`. GNU Make still requires the
 shared-memory spawn contract above.
+
+## Gzip metadata through the libz thunk
+
+JIT `240d154` supplies the original x86-64 `deflateSetHeader@ZLIB_1.2.2`
+symbol. The host snapshots a stable header for zlib and retains it across
+`deflateCopy` and `deflateReset`. Name and comment each have a 64 KiB
+limit including the terminator. The guest keeps the header and its data
+unchanged during use.
+
+The pinned zlib 1.3.1 native reference and the nonidentity memory bridge
+tests passed. The same x86-64 ELF linked to the versioned guest library
+and ran through the real host zlib DSO. It checked byte-exact gzip metadata
+and header CRC, recovery of the original payload, replacement while a
+copy retains the old header, reset, and NULL clearing. Node and two Chrome
+rounds matched stdout and exit 7 and closed the machine and devices.
+Evidence is in `2026-11-25-zlib-gzip-header`.
+
+## Synchronous x86 clone with private memory
+
+JIT `b55be86` uses the host Linux callback clone with `CLONE_VFORK` when
+the x86 caller requests a private address space. It retains the supplied
+x86 stack and the existing child register and signal-mask restoration.
+Linux handles the parent wait. With public runtime `1420eba`, the x86-64
+fixture verified memory isolation and wait status 73 even after the child
+closed all inherited descriptors before publishing its final file marker.
+The previous FEX build returned `EOPNOTSUPP` for the same fixture with
+the updated host runtime.
+Native Linux, Node 24.18.0 and two Chrome rounds agreed on the output and
+exit status. Chrome observed machine, virtual device and browser shutdown.
+Evidence is in `2026-11-25-x86-private-vfork`. The target fixture uses
+x86-64 libc `clone`.
+
+GNU Make's glibc path requests `CLONE_VM | CLONE_VFORK` and a separate guest
+stack. The child must write its result into the parent's address space on
+exec failure. This remains a separate implementation gap. The public
+shared callback path replays modules that were already loaded and bars
+loader mutation during the borrowed execution. A translated child also
+needs a way to execute previously untranslated code while keeping its
+emulator state and code publication separate from the suspended parent.
