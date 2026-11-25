@@ -901,6 +901,17 @@ subnormals, both signs of zero, infinities, NaN and preserved errno.
 It matched native output `LIBM_LOG10_THUNK_OK` and exit 7 in Node and
 two Chrome rounds, with machine, device and browser shutdown.
 
+The unmodified Ubuntu x86-64 CPython 3.12 executable also ran
+`math.log10` through the revised libm guest and host libraries.
+It checked powers of ten, the smallest positive subnormal and
+exceptions for invalid inputs. The image based on the previously
+verified CPython root matched native output `PYTHON_MATH_LOG10_OK`
+and exit 0 in Node and Chrome. The two-boot Chrome run passed and
+closed its first machine, then the renderer crashed during the second
+boot. A separate fresh Chrome process completed the same image and
+closed its machine, devices and browser. The repeated-boot case in
+the same renderer remains unverified for this workload.
+
 ## x86 floating-point exception status through the libm thunk
 
 JIT `bf9a245` supplies `fetestexcept@GLIBC_2.2.5` and
