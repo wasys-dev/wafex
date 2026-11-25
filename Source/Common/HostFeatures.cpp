@@ -27,6 +27,7 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.SupportsCodeByteValidation = true;
   HostFeatures.SupportsX86FloatToGPR = true;
   HostFeatures.SupportsWasmSplitVEX = true;
+  HostFeatures.SupportsWasmAddr32Rep = true;
   HostFeatures.RequiresGuestInstructionMarkers = true;
   HostFeatures.HasVirtualMXCSR = true;
   HostFeatures.PreferVectorSignSelect = true;
