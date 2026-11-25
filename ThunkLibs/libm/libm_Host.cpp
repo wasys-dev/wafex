@@ -488,6 +488,29 @@ static float fexfn_impl_libm_logf(float value) {
   return result;
 }
 
+template<typename T>
+static int fexfn_log10_errno(T value, int incoming_errno) {
+  // Either sign of zero is a pole. NaN compares false and retains errno.
+  if (value == T{0}) {
+    return ERANGE;
+  }
+  return value < T{0} ? EDOM : incoming_errno;
+}
+
+static double fexfn_impl_libm_log10(double value) {
+  const int incoming_errno = errno;
+  const double result = ::log10(value);
+  errno = fexfn_log10_errno(value, incoming_errno);
+  return result;
+}
+
+static float fexfn_impl_libm_log10f(float value) {
+  const int incoming_errno = errno;
+  const float result = ::log10f(value);
+  errno = fexfn_log10_errno(value, incoming_errno);
+  return result;
+}
+
 static double fexfn_impl_libm_log2(double value) {
   const int incoming_errno = errno;
   const double result = ::log2(value);

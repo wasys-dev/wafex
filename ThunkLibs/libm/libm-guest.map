@@ -25,7 +25,7 @@ GLIBC_2.2.5 {
     ldexp; ldexpf;
     lgamma; lgamma_r; lgammaf; lgammaf_r;
     llround; llroundf; lround; lroundf;
-    log; log1p; log1pf; log2; log2f; logb; logbf; logf;
+    log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logf;
     modf; modff;
     nextafter; nextafterf;
     pow; powf;

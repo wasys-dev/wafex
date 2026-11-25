@@ -207,6 +207,12 @@ template<>
 struct fex_gen_config<&::logf> : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
+struct fex_gen_config<static_cast<LogDouble>(&::log10)> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<&::log10f> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
 struct fex_gen_config<static_cast<LogDouble>(&::log2)> : fexgen::custom_host_impl,
                                                           fexgen::propagate_errno {};
 
