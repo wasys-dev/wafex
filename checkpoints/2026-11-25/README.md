@@ -627,10 +627,13 @@ In Chrome, the interactive Playwright launch hit a renderer crash
 with both full and sparse copying. A direct headless Chrome diagnostic
 using the sparse runtime observed both rounds' correct output and
 machine/device shutdown. Its 180-second observation limit fired just
-before the second round reported completion. A direct run with a
-longer observation window is in progress. Exact images, source
-overlays and logs are in `guest-fork-proof` in the SDK recovery
-directory.
+before the second round reported completion. The follow-up direct run
+on Chrome 153.0.8010.36 completed both rounds with exact output and
+exit 0, observed machine and device shutdown twice, and closed the
+browser successfully. Both rounds used two configured CPUs and
+runtime `38b88a0`. Images, source overlays and logs are in
+`guest-fork-proof` in the SDK recovery directory. The passing run
+and its browser inputs are under `dash-fork-final/browser-acceptance`.
 
 ## Relative execveat and i386 mapping checks
 
