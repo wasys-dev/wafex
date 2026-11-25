@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <linux/sched.h>
+#include <limits>
 #include <poll.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -26,6 +27,7 @@ struct ChildLaunch {
   FEXCore::Core::CpuStateFrame* Frame;
   std::uint64_t Flags;
   std::uint64_t ChildTID;
+  std::uint64_t GuestStackPointer {};
   WasmForkStack Stack {};
   std::uint64_t SignalMask {};
   int VForkPipe[2] {-1, -1};
@@ -88,6 +90,10 @@ int RunForkChild(void* Opaque) {
 
   Frame->WasmSyscallDepth = 0;
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
+  if (Launch.GuestStackPointer != 0) {
+    Frame->State.gregs[FEXCore::X86State::REG_RSP] =
+      Is64Bit ? Launch.GuestStackPointer : static_cast<std::uint32_t>(Launch.GuestStackPointer);
+  }
   // Both syscall and int 0x80 are two bytes. Compat EIP wraps at 32 bits.
   auto& RIP = Frame->State.rip;
   RIP = Is64Bit ? RIP + 2 : static_cast<std::uint32_t>(RIP + 2);
@@ -111,9 +117,21 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   constexpr std::uint64_t AllowedFlags = CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM;
 
   auto* Handler = _SyscallHandler;
-  if ((!Handler->Is64BitMode() && IsVFork) || Args.exit_signal != SIGCHLD || Args.stack || Args.stack_size ||
+  const bool Is64Bit = Handler->Is64BitMode();
+  if ((IsVFork && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
       Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || ((Flags & CLONE_VM) && !IsVFork)) {
     return std::nullopt;
+  }
+  // Legacy clone receives the new SP directly. clone3 describes the stack
+  // mapping and starts at its high end on both x86 ABIs.
+  std::uint64_t GuestStackPointer = Args.stack;
+  if (Clone.Type == TYPE_CLONE3) {
+    const std::uint64_t Limit = Is64Bit ? SyscallHandler::TASK_MAX_64BIT : std::numeric_limits<std::uint32_t>::max();
+    if ((Args.stack == 0) != (Args.stack_size == 0) ||
+        Args.stack > Limit || Args.stack_size > Limit - Args.stack) {
+      return ErrorResult(EINVAL);
+    }
+    GuestStackPointer += Args.stack_size;
   }
   if (!Frame || !Frame->Thread) {
     return ErrorResult(EFAULT);
@@ -123,7 +141,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     return ErrorResult(EOPNOTSUPP);
   }
 
-  ChildLaunch Launch {.Frame = Frame, .Flags = Flags, .ChildTID = Args.child_tid};
+  ChildLaunch Launch {.Frame = Frame, .Flags = Flags, .ChildTID = Args.child_tid, .GuestStackPointer = GuestStackPointer};
   if (PrepareWasmForkStack(Launch.Stack) != 0) {
     return ErrorResult(errno);
   }
