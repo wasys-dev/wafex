@@ -94,6 +94,10 @@ extern "C" long __wrap_syscall(long Number, ...) {
 int main() {
   constexpr std::uint64_t Word64 = 0xF123'4567'7654'1000ULL;
   constexpr std::uint32_t Word32 = 0x8765'1000U;
+  // The backing fd is unsigned int in Linux. Ignore the high half of
+  // the x86-64 immediate and zero-extend bit 31 in both ABIs.
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CHANGE_FD, std::uint64_t {0xFEDC'3210'8000'0011ULL}, 0x8000'0011UL);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CHANGE_FD, std::uint32_t {0x8000'002AU}, 0x8000'002AUL, 0, EBADF);
   // A high-only x86-64 immediate catches truncation to a disabled request.
   // The i386 sign bit catches sign-extension and either case catches bool conversion.
   constexpr std::uint64_t DirectIO64 = 0xF123'4567'0000'0000ULL;

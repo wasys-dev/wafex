@@ -42,6 +42,7 @@ static_assert(LOOP_SET_FD == 0x4C00);
 static_assert(LOOP_CLR_FD == 0x4C01);
 static_assert(LOOP_SET_STATUS64 == 0x4C04);
 static_assert(LOOP_GET_STATUS64 == 0x4C05);
+static_assert(LOOP_CHANGE_FD == 0x4C06);
 static_assert(LOOP_SET_CAPACITY == 0x4C07);
 static_assert(LOOP_SET_DIRECT_IO == 0x4C08);
 static_assert(LOOP_SET_BLOCK_SIZE == 0x4C09);
@@ -104,7 +105,9 @@ std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_
     // loop_add and loop_control_remove take signed int indices on both ABIs.
     return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::int32_t>(GuestArgument)));
   case LOOP_SET_FD:
-    // The loop driver stores arg in loop_config.fd, which is a u32.
+  case LOOP_CHANGE_FD:
+    // SET_FD stores arg in u32 loop_config.fd. CHANGE_FD takes an
+    // unsigned int fd, which it passes to fget.
     return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::uint32_t>(GuestArgument)));
   case LOOP_SET_BLOCK_SIZE:
   case LOOP_SET_DIRECT_IO:
@@ -202,6 +205,7 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   case LOOP_SET_FD:
   case LOOP_CONFIGURE:
   case LOOP_GET_STATUS64:
+  case LOOP_CHANGE_FD:
   case LOOP_SET_CAPACITY:
   case LOOP_SET_DIRECT_IO:
   case LOOP_SET_BLOCK_SIZE:
@@ -254,6 +258,7 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case LOOP_SET_FD:
   case LOOP_CONFIGURE:
   case LOOP_GET_STATUS64:
+  case LOOP_CHANGE_FD:
   case LOOP_SET_CAPACITY:
   case LOOP_SET_DIRECT_IO:
   case LOOP_SET_BLOCK_SIZE:
