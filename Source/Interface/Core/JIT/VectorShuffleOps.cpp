@@ -164,6 +164,28 @@ namespace {
     Context.Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }
 
+  void EmitPShufB(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize Size) {
+    const bool IsMMX = Size == IR::OpSize::i64Bit;
+    Require(IsMMX || Size == IR::OpSize::i128Bit, "Wasm64 PSHUFB supports only 64/128-bit vectors");
+    const auto* Op = Context.IR.GetOp<IR::IROp_WasmVPShufB>(CodeNode);
+    auto& Function = Context.Function;
+    ByteShuffle IndexMask;
+    IndexMask.fill(IsMMX ? 0x87 : 0x8f);
+
+    // Bit 7 makes the swizzle index out of bounds, yielding zero. All
+    // other retained bits select within the original MMX or XMM operand.
+    EmitFPRValue(Function, Context.IR, Op->VectorTable);
+    EmitFPRValue(Function, Context.IR, Op->VectorIndices);
+    Function.V128Const(IndexMask);
+    Function.V128And();
+    Function.I8x16Swizzle();
+    if (IsMMX) {
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    }
+    Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
+  }
+
   void EmitVectorTableLookup1(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const bool Is64Bit = IROp->Size == IR::OpSize::i64Bit;
     Require(Is64Bit || IROp->Size == IR::OpSize::i128Bit, "Wasm64 VTBL1 supports only 64/128-bit vectors");
@@ -252,6 +274,7 @@ void EmitVectorShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   case IR::IROps::OP_VREV32: EmitVectorReverse<IR::IROp_VRev32>(Context, CodeNode, IROp, 4, "VRev32"); return;
   case IR::IROps::OP_VREV64: EmitVectorReverse<IR::IROp_VRev64>(Context, CodeNode, IROp, 8, "VRev64"); return;
   case IR::IROps::OP_VEXTR: EmitVectorExtract(Context, CodeNode, IROp); return;
+  case IR::IROps::OP_WASMVPSHUFB: EmitPShufB(Context, CodeNode, IROp->Size); return;
   case IR::IROps::OP_VTBL1: EmitVectorTableLookup1(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VTBL2: EmitVectorTableLookup2(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VTBX1: EmitVectorTableLookupExtend1(Context, CodeNode, IROp); return;

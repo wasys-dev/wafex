@@ -597,6 +597,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VREV32:
       case IR::IROps::OP_VREV64:
       case IR::IROps::OP_VEXTR:
+      case IR::IROps::OP_WASMVPSHUFB:
       case IR::IROps::OP_VTBL1:
       case IR::IROps::OP_VTBL2:
       case IR::IROps::OP_VTBX1: EmitVectorShuffle(Context, CodeNode, IROp); break;
