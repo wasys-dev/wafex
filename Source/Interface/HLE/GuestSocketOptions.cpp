@@ -57,6 +57,7 @@ static_assert(TCP_SYNCNT == 7);
 static_assert(TCP_LINGER2 == 8);
 static_assert(TCP_DEFER_ACCEPT == 9);
 static_assert(TCP_WINDOW_CLAMP == 10);
+static_assert(TCP_FASTOPEN == 23);
 static_assert(TCP_SAVE_SYN == 27);
 static_assert(TCP_SAVED_SYN == 28);
 
@@ -553,6 +554,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_DEFER_ACCEPT:
     case TCP_WINDOW_CLAMP:
     case TCP_USER_TIMEOUT:
+    case TCP_FASTOPEN:
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
@@ -708,6 +710,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_DEFER_ACCEPT:
     case TCP_WINDOW_CLAMP:
     case TCP_USER_TIMEOUT:
+    case TCP_FASTOPEN:
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
