@@ -115,6 +115,32 @@ bool HasInfiniteMagnitude(float Value) noexcept {
   return Infinite;
 }
 
+template<typename UInt, typename Float>
+Float StepToAdjacentValue(Float Value, bool Down) noexcept {
+  constexpr UInt Sign = UInt{1} << (sizeof(UInt) * 8 - 1);
+  constexpr UInt Infinity = std::bit_cast<UInt>(static_cast<Float>(__builtin_inf()));
+  // Reflected encodings let both directions share the upward cases.
+  const UInt Reflection = Down ? Sign : 0;
+  const UInt DirectedBits = std::bit_cast<UInt>(Value) ^ Reflection;
+  const UInt Magnitude = DirectedBits & ~Sign;
+  if (Magnitude > Infinity) {
+    return PropagateNaN(Value, Value);
+  }
+  if (Magnitude == 0) {
+    return std::bit_cast<Float>(Reflection | UInt{1});
+  }
+  if ((DirectedBits & Sign) != 0) {
+    return std::bit_cast<Float>((DirectedBits - UInt{1}) ^ Reflection);
+  }
+
+  // glibc's positive upward path performs a quiet guest comparison, making
+  // the denormal-operand flag observable before stepping the original bits.
+  if (HasInfiniteMagnitude(Value)) {
+    return Value;
+  }
+  return std::bit_cast<Float>((DirectedBits + UInt{1}) ^ Reflection);
+}
+
 int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noexcept {
   // Both comparisons report below on unordered operands. A trapping COMI
   // exits before this point, so errno is written only after a masked invalid.
@@ -228,6 +254,22 @@ double nan(const char* Tag) noexcept {
 float nanf(const char* Tag) noexcept {
   const uint32_t Payload = static_cast<uint32_t>(ParseNaNTag(Tag)) & 0x003fffffU;
   return std::bit_cast<float>(0x7fc00000U | Payload);
+}
+
+double nextup(double Value) noexcept {
+  return StepToAdjacentValue<uint64_t>(Value, false);
+}
+
+float nextupf(float Value) noexcept {
+  return StepToAdjacentValue<uint32_t>(Value, false);
+}
+
+double nextdown(double Value) noexcept {
+  return StepToAdjacentValue<uint64_t>(Value, true);
+}
+
+float nextdownf(float Value) noexcept {
+  return StepToAdjacentValue<uint32_t>(Value, true);
 }
 
 int __issignaling(double Value) noexcept {
