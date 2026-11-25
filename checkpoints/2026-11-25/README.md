@@ -77,3 +77,28 @@ RDI and restart without replay for both directions and both fault sites.
 The input, generated module, manifest and runner are in
 `2026-11-25-rep-movs` in the recovery root. Signal delivery and compatibility
 mode still require target-side validation.
+
+## Archived ELF browser replay and device routing
+
+Chrome 153.0.8010.36 replayed the same archived `proc-openat2` initramfs
+used for the Node check, with Linux `10e7181` and runtime `8bd2298`.
+The browser module copies resolve the bundled bytes library by relative
+URL. A first attempt had a renderer crash. The retry on the same page
+verified exact x86 program output, exit status 7, one pass marker per boot,
+and `machine.closed` for two successive boots. The browser session was
+closed. The replay page, digests and logs are in
+`2026-11-25-fex-proc-browser` in the recovery root.
+
+FEX `f8ab1b8b3` routes six loop block-device commands and three TUN
+commands to the existing private adapters at the normal ioctl entry points.
+The routing is gated for Wasm64 and covers x86-64 and i386 argument layouts.
+The UAPI encodings and native and Wasm-gated C++ syntax were checked.
+Actual execution with the current SDK remains pending.
+
+The private zlib Thunk at `636c00b` supports `inflateSync` and
+`inflateSyncPoint`. Native thunkgen built the x86-64 DSO and consumer and
+both APIs had the pinned zlib Base symbol version. The pinned zlib reference
+and the production bridge with nonidentity test addresses verified recovery
+after a corrupt block, preservation of the completed output, and correct
+input progress through a split full-flush marker. Wasm host and target
+execution remain pending.
