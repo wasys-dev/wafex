@@ -2108,9 +2108,12 @@ shutdown. These checks used the private runtime staged from distro
 `9d76343` for the arena variant. Inputs and logs are archived under
 `2026-11-26-private-code-arena`.
 
-The original GCC `-O2` image has been repacked with only the FEX module
-replaced and is running against the private arena. Its assembly and
-shutdown results are pending.
+The original GCC `-O2` image was replayed with only the FEX module
+replaced. The whole-cache eviction version reached the 950-second
+runner deadline with peak RSS of 4,641,788 KiB and status 124. It did
+not reach V8's native-code limit during that interval. Assembly and
+shutdown were unverified. The exact input and terminal logs are in
+`2026-11-26-private-code-arena`.
 
 JIT `6f3df6b` reattaches the arena after an existing private process
 copy. The child detaches the copied numeric arena ID without calling
@@ -2122,3 +2125,28 @@ Node and two Chrome rounds passed nested fork, wait, PID, TLS and data
 isolation checks, including shutdown. Node also passed the private
 `CLONE_VFORK` parent-suspension fixture. Shared-memory thread replay
 and additional callback combinations remain outside these results.
+
+JIT `b69a29a` gives recently used generations a second chance and
+retires only the selected batch. Both initial and tail dispatch mark
+usage. Retirement removes the selected live RIP aliases and their
+invalidation records before the transport reuses slots. Bounded
+transports index slot ownership directly during publication. The
+ordinary transport keeps the existing arbitrary-slot contract.
+
+With the fixed SDK, both Node and two Chrome rounds again completed
+the 18,000-block fixture and the nested fork fixture, including machine
+and device shutdown. Chrome also reported final browser closure. The
+same GCC `-O2` image with the selective policy is running separately.
+
+JIT `be25a03` retires the discarded instance's arena after a successful
+exec. A superseded instance stops admitting new calls. Its tables stay
+intact until the outermost in-flight generated call returns or throws,
+including nested calls across different arenas. An instance whose
+construction fails leaves the prior owner untouched.
+
+The x86 memfd exec fixture verified the replacement image's arguments,
+environment, exact output and exit status 7 in Node and two Chrome
+rounds. All completed shutdown. A separate trace of the same Node
+image confirmed one populated old arena was cleared on replacement.
+The nested-call engine regression verifies that the retiring owner
+still provides an already-active call's Wasm tail target until unwind.
