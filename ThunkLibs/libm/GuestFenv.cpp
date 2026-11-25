@@ -17,6 +17,7 @@ namespace {
 // The glibc x86-64 ABI omits the architecture's denormal-operand flag.
 constexpr uint32_t PublicExceptions = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
 static_assert(PublicExceptions == 0x3d);
+static_assert(sizeof(fexcept_t) == sizeof(uint16_t));
 constexpr uint32_t DenormalException = 0x02;
 constexpr uint32_t HardwareExceptions = PublicExceptions | DenormalException;
 constexpr uint32_t X87ExtendedPrecision = 0x0300;
@@ -58,6 +59,14 @@ int UpdateExceptionMasks(int Excepts, bool Enable) noexcept {
 
   // glibc reports the previous x87 trap mask even if MXCSR differed.
   return static_cast<int>(~static_cast<uint32_t>(Previous) & PublicExceptions);
+}
+
+uint32_t ReadExceptionFlags() noexcept {
+  uint16_t X87Status;
+  uint32_t MXCSR;
+  __asm__ volatile("fnstsw %0" : "=m"(X87Status));
+  __asm__ volatile("stmxcsr %0" : "=m"(MXCSR));
+  return X87Status | MXCSR;
 }
 
 // FNSTENV/FLDENV use the 28-byte environment in x86-64 mode. The low
@@ -113,11 +122,30 @@ __attribute__((visibility("default"))) int fesetround(int round) noexcept {
 }
 
 __attribute__((visibility("default"))) int fetestexcept(int excepts) noexcept {
-  uint16_t x87_status;
+  return static_cast<int>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
+}
+
+__attribute__((visibility("default"))) int fegetexceptflag(fexcept_t* flag, int excepts) noexcept {
+  *flag = static_cast<fexcept_t>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
+  return 0;
+}
+
+__attribute__((visibility("default"))) int fesetexceptflag(const fexcept_t* flag, int excepts) noexcept {
+  const uint32_t mask = PublicExceptions & static_cast<uint32_t>(excepts);
+  const uint32_t selected = static_cast<uint32_t>(*flag) & mask;
+  X87Environment environment;
+  __asm__ volatile("fnstenv %0" : "=m"(environment) : : "memory");
+  // Remove selected zero flags from x87, leaving every existing set bit
+  // that is still requested. Install new flags only in SSE, where writing
+  // status through LDMXCSR does not raise an exception.
+  environment.Status = static_cast<uint16_t>(environment.Status & ~(mask & ~selected));
+  __asm__ volatile("fldenv %0" : : "m"(environment) : "memory");
+
   uint32_t mxcsr;
-  __asm__ volatile("fnstsw %0" : "=m"(x87_status));
   __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
-  return static_cast<int>((x87_status | mxcsr) & PublicExceptions & static_cast<uint32_t>(excepts));
+  mxcsr = (mxcsr & ~mask) | selected;
+  __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+  return 0;
 }
 
 __attribute__((visibility("default"))) int feclearexcept(int excepts) noexcept {
