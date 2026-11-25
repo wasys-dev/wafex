@@ -1457,3 +1457,24 @@ factorial, 35-digit square root, large division and remainder. Node
 and two Chrome rounds matched native stdout and exit 0. Both Chrome
 rounds closed the machine, devices and browser. See
 `2026-11-25-original-bc`.
+
+## TCP deferred acceptance
+
+`db399a2` forwards the x86 `TCP_DEFER_ACCEPT` integer option to the
+existing Linux TCP stack. The fixed x86 ELF previously failed while
+setting the option with `EOPNOTSUPP`. With the new Wasm runtime it
+observes the kernel's rounded duration, an unreadable loopback
+listener after a bare handshake, and readiness and byte delivery
+once the client sends data. Setting zero restores the disabled
+option. Native, Node and two Chrome rounds agreed, and both Chrome
+rounds completed shutdown. A separate blocking-connect run with a
+six-second alarm also passed in Node after an earlier uninstrumented
+run hit its outer timeout. See `2026-11-25-tcp-defer-accept`.
+
+## Original GNU M4
+
+Unmodified x86-64 GNU M4 1.4.19 ran a file with nested includes,
+output diversions, macro evaluation, a regex substitution and UTF-8
+output. Node and two Chrome rounds matched native stdout and exit 0.
+Both browser rounds closed the machine and devices. See
+`2026-11-25-original-m4`.
