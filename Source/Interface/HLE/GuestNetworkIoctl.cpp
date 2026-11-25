@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestNetworkIoctl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -37,6 +38,9 @@ static_assert(offsetof(X64Ifreq, Name) == 0);
 static_assert(offsetof(X64Ifreq, Union) == 16);
 static_assert(IFNAMSIZ == 16);
 static_assert(TUNSETIFF == 0x400454caU);
+static_assert(TUNSETPERSIST == 0x400454cbU);
+static_assert(TUNSETOWNER == 0x400454ccU);
+static_assert(TUNSETGROUP == 0x400454ceU);
 static_assert(TUNGETIFF == 0x800454d2U);
 static_assert(TUNGETFEATURES == 0x800454cfU);
 
@@ -105,8 +109,12 @@ bool IsSupportedCommand(std::uint32_t Command) noexcept {
   return IsGetterCommand(Command) || IsSetterCommand(Command);
 }
 
+bool IsTunScalarCommand(std::uint32_t Command) noexcept {
+  return Command == TUNSETPERSIST || Command == TUNSETOWNER || Command == TUNSETGROUP;
+}
+
 bool IsTunCommand(std::uint32_t Command) noexcept {
-  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES;
+  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES || IsTunScalarCommand(Command);
 }
 
 bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std::size_t& Size) noexcept {
@@ -120,10 +128,13 @@ bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std
   return true;
 }
 
-long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
+long RawIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t Argument) noexcept {
   errno = 0;
-  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
-                   static_cast<long>(reinterpret_cast<std::uintptr_t>(Argument)), 0L, 0L, 0L);
+  return FEXWasm::HostSyscall(SYS_ioctl, FD, Command, static_cast<long>(Argument));
+}
+
+long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
+  return RawIoctl(FD, Command, reinterpret_cast<std::uintptr_t>(Argument));
 }
 
 std::uint64_t FinishSyscall(long Result) noexcept {
@@ -136,6 +147,12 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 
 template<typename GuestIfreq>
 std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
+  if (IsTunScalarCommand(Command)) {
+    // Linux consumes the third word directly for these _IOW requests.
+    // The i386 entry passes its unsigned 32-bit argument, zero-extended here.
+    return FinishSyscall(RawIoctl(FD, Command, GuestArgument));
+  }
+
   auto* GuestPointer = reinterpret_cast<void*>(GuestArgument);
   if (Command == TUNGETFEATURES) {
     unsigned int Features {};
