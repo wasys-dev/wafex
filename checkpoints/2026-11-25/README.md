@@ -1562,3 +1562,11 @@ and deletion of an obsolete file. The fixture sets the source mtime
 after loading the CPIO so its nanoseconds are present at runtime.
 Both browser rounds closed the machine and devices, and Chrome closed at the end.
 See `2026-11-25-original-rsync`.
+
+## Original OpenSSL
+
+Unmodified x86-64 OpenSSL 3.0.13 ran AES-128-CTR over a 4,099-byte
+fixture with a fixed test key and IV. Node and two Chrome rounds
+matched the native ciphertext byte for byte and returned exit 0.
+Both rounds closed the machine and devices, and Chrome closed at
+the end. See `2026-11-25-original-openssl`.
