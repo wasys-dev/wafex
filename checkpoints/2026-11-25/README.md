@@ -1162,3 +1162,55 @@ Native glibc, the direct shim reference, Node and two Chrome boots
 matched `LIBM_FENV_TRAPS_THUNK_OK` and exit 7. The browser boots
 recorded machine, device and browser shutdown. Pending x87 exception
 delivery through FWAIT remains outside this acceptance.
+
+## Original XZ executable in single-thread mode
+
+Ubuntu XZ 5.4.5 and its original x86-64 liblzma compressed a
+66,000-byte input with `xz -c -0 --threads=1 --check=crc64`.
+Node 24.18.0 and two Chrome 153 boots produced the same 1,560-byte
+stream and exit status as the native command. Native XZ decoded the
+stream back to the original input. The Chrome runs recorded machine,
+device and browser shutdown. The input image and evidence are in
+`2026-11-25-ordinary-xz` in the recovery archive.
+
+With two threads and 32 KiB blocks, the native command produced a
+2,164-byte stream with three blocks. The Wasm run exceeded a 270 s
+watchdog before producing matching output. A shorter trace observed
+alternating workers complete multiple publication transactions.
+Building a publication delta took 3.76–4.04 s across ten captured
+transactions. The receiver entered prepare within 1 ms of publication
+and took roughly 1.17–1.49 s to prepare. Replacing sorted property
+comparisons with own-key membership checks did not materially change
+the writer time across the six common transactions. Neither trace
+completed the workload. The exact image, trace scripts and logs are
+in `2026-11-25-threaded-xz`.
+
+## SSE4.2 packed string comparisons
+
+A real static x86-64 ELF exercised the index and mask variants of
+`PCMPISTRI`, `PCMPISTRM`, `PCMPESTRI` and `PCMPESTRM`. The 252 native
+reference lines covered byte and word operands, signed and unsigned
+formats, explicit lengths including negative values, polarity,
+result selection and x86 flags. Node and two Chrome boots matched
+the output and exit 0. The Chrome boots closed the machine and devices
+before the browser closed. See `2026-11-25-pcmp-string`.
+
+## Narrow CMP conditional branches
+
+JIT `de4356e` converts eligible 8- and 16-bit `CMP` branches to Wasm
+`i32` comparisons before register allocation. It masks or sign-extends
+the low operand bits, including when the upper register bits contain
+unrelated data. Under the default code-validation guard it matches an
+exact single-entry successor and retains the flag state for validation
+failure and later flag consumers. Unsigned branches continue to use
+flags when the guard path materializes an inverted carry.
+
+The fixed SDK Node run captured direct equality, signed and unsigned
+comparisons in authentic FEX IR with code validation enabled. Both Node
+and two Chrome boots matched native output and exit 0. The Chrome boots
+recorded full shutdown. The separate compiler probe confirmed the Wasm
+comparison opcodes and a carry-live control. An existing self-modifying
+ELF caused one invalidation and four memory recompilations in that
+probe. See `2026-11-25-narrow-cmp-branches` for the exact images and
+logs. These checks establish lowering and behavior without measuring
+application speedup.
