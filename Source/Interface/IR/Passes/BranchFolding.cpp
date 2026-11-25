@@ -4,6 +4,9 @@
 #include "Interface/IR/IREmitter.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
@@ -308,94 +311,86 @@ bool GetBlockExit(IR::IRListView &CurrentIR, IR::Ref BlockNode,
   return Header->Op == IR::OP_CONDJUMP || Header->Op == IR::OP_JUMP;
 }
 
+struct SMCIncomingIndex {
+  struct Incoming {
+    uint8_t Count = 0; // Saturated: zero, one, or multiple explicit edges.
+    IR::Ref FalseSource = nullptr;
+  };
+  IR::Ref FirstBlock = nullptr;
+  std::unordered_map<IR::Ref, Incoming> Edges;
+
+  explicit SMCIncomingIndex(IR::IRListView &CurrentIR) {
+    const auto Add = [&](IR::OrderedNodeWrapper Target, IR::Ref Source, bool FalseEdge) {
+      if (Target.IsInvalid()) return;
+      auto &Edge = Edges[CurrentIR.GetNode(Target)];
+      if (Edge.Count == 0) {
+        Edge.Count = 1;
+        Edge.FalseSource = FalseEdge ? Source : nullptr;
+      } else {
+        Edge.Count = 2;
+        Edge.FalseSource = nullptr;
+      }
+    };
+    for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
+      (void)BlockHeader;
+      if (!FirstBlock) FirstBlock = BlockNode;
+      IR::Ref ExitNode = nullptr;
+      IR::IROp_Header *ExitHeader = nullptr;
+      if (!GetBlockExit(CurrentIR, BlockNode, ExitNode, ExitHeader)) continue;
+      if (ExitHeader->Op == IR::OP_CONDJUMP) {
+        const auto *Exit = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
+        // Equal true/false targets still contribute two separate edges.
+        Add(Exit->TrueBlock, BlockNode, false);
+        Add(Exit->FalseBlock, BlockNode, true);
+      } else {
+        Add(ExitHeader->Args[0], BlockNode, false);
+      }
+    }
+  }
+
+  IR::Ref UniqueFalseSource(IR::Ref Target) const {
+    // The first block also has an implicit entry edge.
+    if (Target == FirstBlock) return nullptr;
+    const auto It = Edges.find(Target);
+    return It != Edges.end() && It->second.Count == 1 ? It->second.FalseSource : nullptr;
+  }
+};
+
+bool IsSMCFlagResultBlock(IR::IRListView &CurrentIR, IR::Ref TargetBlockNode, IR::Ref CodeNode) {
+  if (TargetBlockNode == nullptr ||
+      CurrentIR.GetOp<IR::IROp_Header>(TargetBlockNode)->Op != IR::OP_CODEBLOCK) {
+    return false;
+  }
+  // A separately callable entry has an implicit incoming edge even when it
+  // is not the first block; predecessor SSA values do not dominate that entry.
+  if (CurrentIR.GetOp<IR::IROp_CodeBlock>(TargetBlockNode)->EntryPoint) return false;
+  for (auto [FirstBlock, Header] : CurrentIR.GetBlocks()) {
+    (void)Header;
+    if (TargetBlockNode == FirstBlock) return false;
+    break;
+  }
+  uint32_t CodeIndex = 0;
+  for (auto [Node, Header] : CurrentIR.GetCode(TargetBlockNode)) {
+    ++CodeIndex;
+    if ((CodeIndex == 1 && Header->Op != IR::OP_BEGINBLOCK) ||
+        (CodeIndex == 2 && (Node != CodeNode || Header->Op != IR::OP_CONDJUMP)) ||
+        (CodeIndex == 3 && Header->Op != IR::OP_ENDBLOCK) || CodeIndex > 3) {
+      return false;
+    }
+  }
+  return CodeIndex == 3;
+}
+
 // This is deliberately limited to the full-SMC guard shape currently emitted
 // by the Wasm frontend. It preserves the producer and its materialized flags:
 // the failure edge can deopt, while the unique successful edge can compare the
 // arithmetic SSA result or the original operands of a SubNZCV producer.
 bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
                                     IR::IRListView &CurrentIR,
-                                    IR::IROp_CondJump *Op, IR::Ref CodeNode) {
-  if (!Op->FromNZCV || !IsZeroTestBranchCondition(Op->Cond)) {
-    return false;
-  }
-
-  IR::Ref TargetBlockNode = nullptr;
-  IR::Ref FirstBlockNode = nullptr;
-  uint32_t TargetNodeCount = 0;
-  bool TargetBlockShapeValid = true;
-
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    if (FirstBlockNode == nullptr) {
-      FirstBlockNode = BlockNode;
-    }
-
-    uint32_t CodeIndex = 0;
-    bool ContainsTarget = false;
-    bool BlockShapeValid = true;
-    for (auto [Node, Header] : CurrentIR.GetCode(BlockNode)) {
-      ++CodeIndex;
-      if ((CodeIndex == 1 && Header->Op != IR::OP_BEGINBLOCK) ||
-          (CodeIndex == 2 &&
-           (Node != CodeNode || Header->Op != IR::OP_CONDJUMP)) ||
-          (CodeIndex == 3 && Header->Op != IR::OP_ENDBLOCK) || CodeIndex > 3) {
-        BlockShapeValid = false;
-      }
-      if (Node == CodeNode) {
-        ContainsTarget = true;
-        ++TargetNodeCount;
-        if (CodeIndex != 2 || Header->Op != IR::OP_CONDJUMP) {
-          BlockShapeValid = false;
-        }
-      }
-    }
-    if (ContainsTarget) {
-      TargetBlockNode = BlockNode;
-      TargetBlockShapeValid = BlockShapeValid && CodeIndex == 3;
-    }
-  }
-
-  if (TargetBlockNode == nullptr || TargetBlockNode == FirstBlockNode ||
-      TargetNodeCount != 1 || !TargetBlockShapeValid) {
-    return false;
-  }
-
-  IR::Ref SourceBlockNode = nullptr;
-  uint32_t IncomingEdges = 0;
-  bool IncomingIsFalseEdge = false;
-
-  // Count each explicit edge separately. In particular, a CondJump with both
-  // targets equal contributes two predecessors and is rejected. The implicit
-  // entry edge is excluded by rejecting the first CodeBlock above.
-  for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
-    (void)BlockHeader;
-    IR::Ref ExitNode = nullptr;
-    IR::IROp_Header *ExitHeader = nullptr;
-    if (!GetBlockExit(CurrentIR, BlockNode, ExitNode, ExitHeader)) {
-      continue;
-    }
-
-    if (ExitHeader->Op == IR::OP_CONDJUMP) {
-      const auto *Exit = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
-      if (IsNode(CurrentIR, Exit->TrueBlock, TargetBlockNode)) {
-        ++IncomingEdges;
-        SourceBlockNode = BlockNode;
-        IncomingIsFalseEdge = false;
-      }
-      if (IsNode(CurrentIR, Exit->FalseBlock, TargetBlockNode)) {
-        ++IncomingEdges;
-        SourceBlockNode = BlockNode;
-        IncomingIsFalseEdge = true;
-      }
-    } else if (IsNode(CurrentIR, ExitHeader->Args[0], TargetBlockNode)) {
-      ++IncomingEdges;
-      SourceBlockNode = BlockNode;
-      IncomingIsFalseEdge = false;
-    }
-  }
-
-  if (IncomingEdges != 1 || SourceBlockNode == nullptr ||
-      !IncomingIsFalseEdge) {
+                                    IR::IROp_CondJump *Op, IR::Ref CodeNode,
+                                    IR::Ref TargetBlockNode, IR::Ref SourceBlockNode) {
+  if (!Op->FromNZCV || !IsZeroTestBranchCondition(Op->Cond) || SourceBlockNode == nullptr ||
+      !IsSMCFlagResultBlock(CurrentIR, TargetBlockNode, CodeNode)) {
     return false;
   }
 
@@ -598,6 +593,11 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     return;
   }
 
+  struct Candidate {
+    IR::Ref Block;
+    IR::Ref Exit;
+  };
+  std::vector<Candidate> Candidates;
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     (void)BlockHeader;
     IR::Ref ExitNode = nullptr;
@@ -608,11 +608,22 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     }
 
     auto *Branch = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
-    if (!Branch->FromNZCV || !IsZeroTestBranchCondition(Branch->Cond)) {
+    if (!Branch->FromNZCV || !IsZeroTestBranchCondition(Branch->Cond) ||
+        !IsSMCFlagResultBlock(CurrentIR, BlockNode, ExitNode)) {
       continue;
     }
 
-    FoldSMCGuardedFlagResultBranch(IREmit, CurrentIR, Branch, ExitNode);
+    Candidates.push_back({BlockNode, ExitNode});
+  }
+  if (Candidates.empty()) return;
+
+  // Folding changes operands/FromNZCV only, so one explicit-edge index stays
+  // valid for the complete normalization pass.
+  const SMCIncomingIndex Incoming{CurrentIR};
+  for (const auto &Candidate : Candidates) {
+    FoldSMCGuardedFlagResultBranch(IREmit, CurrentIR,
+                                  CurrentIR.GetOp<IR::IROp_CondJump>(Candidate.Exit), Candidate.Exit,
+                                  Candidate.Block, Incoming.UniqueFalseSource(Candidate.Block));
   }
 }
 
@@ -630,9 +641,17 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
     return false;
   }
 
-  if (CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op == IR::OP_BEGINBLOCK &&
-      FoldSMCGuardedFlagResultBranch(IREmit, CurrentIR, Op, CodeNode)) {
-    return true;
+  if (CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op == IR::OP_BEGINBLOCK && IsZeroTestBranchCondition(Op->Cond)) {
+    const auto *Begin = CurrentIR.GetOp<IR::IROp_BeginBlock>(PrevWrap);
+    if (!Begin->BlockHeader.IsInvalid()) {
+      const auto Target = CurrentIR.GetNode(Begin->BlockHeader);
+      if (IsSMCFlagResultBlock(CurrentIR, Target, CodeNode)) {
+        const SMCIncomingIndex Incoming{CurrentIR};
+        if (FoldSMCGuardedFlagResultBranch(IREmit, CurrentIR, Op, CodeNode, Target, Incoming.UniqueFalseSource(Target))) {
+          return true;
+        }
+      }
+    }
   }
 
   const auto SkipFlagNeutral = [&](IR::Ref Node) {
