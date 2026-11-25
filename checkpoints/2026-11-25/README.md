@@ -2209,3 +2209,27 @@ a stage-count error despite showing the expected output in its
 transcript. The marker diagnostic and the unmodified harness repeat
 each passed two rounds. The initial failure, repeats and size samples
 are archived with the exact inputs.
+
+## Indexed block dispatch and contiguous scalar memory
+
+JIT `275d3a2` uses a Wasm `br_table` for translations containing 2–512
+IR blocks. Each destination returns to the right IR body, and the
+default traps. Single-block and larger translations retain the original
+dispatch. Captured production modules with 205, 5 and 10 targets
+validated in the engine. The 60-continuation, 18,000-block eviction
+and unmodified threaded XZ workloads passed in Node. Chromium verified
+continuations and XZ twice, including exact output and shutdown.
+The indexed-dispatch and control builds each hit the 300-second limit
+on the original CPython zlib workload in paired Node runs. No CPython
+performance comparison or acceptance follows from those timeouts.
+
+JIT `d59fbc1` uses fixed-width unaligned loads and stores after the
+existing checks prove one contiguous scalar span. Fragmented accesses
+still preflight all spans before the first store. Private COW marking
+precedes writes and shared writeback marking follows them under the same
+guard. The pinned Wasm64 SDK produced direct loads and stores at all
+four widths. Node verified precise faults, partial REP MOVS restart,
+private file COW after a partial truncate, and pthread synchronization.
+Chromium repeated the precise fault and private COW fixtures twice
+each and closed both machines, devices and the browser. The exact
+images and logs are archived under `2026-11-26-private-code-arena`.
