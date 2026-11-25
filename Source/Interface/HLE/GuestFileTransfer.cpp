@@ -28,9 +28,8 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
 
-std::uint64_t SyscallResult(long Result) noexcept {
+std::uint64_t SyscallResult(long Result, int HostError = errno) noexcept {
   if (Result < 0) {
-    const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
   }
   return static_cast<std::uint64_t>(Result);
@@ -62,12 +61,6 @@ bool CopyOffset32ToGuest(std::uint32_t GuestAddress, const std::int32_t* Offset)
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
 }
 
-long RawSendfile64(std::int32_t OutFD, std::int32_t InFD, std::int64_t* Offset, std::uint64_t Count) noexcept {
-  errno = 0;
-  return ::syscall(static_cast<long>(SYS_sendfile64), static_cast<long>(OutFD), static_cast<long>(InFD),
-                   static_cast<long>(reinterpret_cast<std::uintptr_t>(Offset)), static_cast<long>(Count), 0L, 0L);
-}
-
 class ScopedStableDescriptor final {
 public:
   explicit ScopedStableDescriptor(int FD) noexcept
@@ -88,22 +81,6 @@ private:
   int FD;
 };
 
-long SendfileWithSharedSourceSync(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::SyscallHandler* Handler, std::int32_t OutFD,
-                                  std::int32_t InFD, std::int64_t* Offset, std::uint64_t Count) noexcept {
-  int StableInFD = -1;
-  const std::uint64_t PrepareResult = FEX::HLE::FEXWasmPrepareSendfileInputSync(Frame, Handler, OutFD, InFD, Offset, Count,
-                                                                                StableInFD);
-  if (PrepareResult != 0) {
-    errno = static_cast<int>(-static_cast<std::int64_t>(PrepareResult));
-    if (errno <= 0) {
-      errno = EIO;
-    }
-    return -1;
-  }
-
-  ScopedStableDescriptor StableSource {StableInFD};
-  return RawSendfile64(OutFD, StableInFD >= 0 ? StableInFD : InFD, Offset, Count);
-}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
@@ -122,7 +99,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::
     HostOffset = &Offset;
   }
 
-  const long Result = SendfileWithSharedSourceSync(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
+  const long Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
+  const int HostError = errno;
 
   // The Linux sendfile64 syscall writes the offset pointer back even when its
   // transfer returned an error. A bad guest output after a successful send
@@ -130,7 +108,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64(FEXCore::
   if (GuestOffset != 0 && !CopyOffsetToGuest(GuestOffset, &Offset)) {
     return ErrorResult(EFAULT);
   }
-  return SyscallResult(Result);
+  return SyscallResult(Result, HostError);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t OutFD,
@@ -160,17 +138,18 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::
     // transfer. Since it passes count=0, it cannot reproduce every
     // rw_verify_area check that uses the original requested count.
     if (Offset >= MaxNonLFS) {
-      Result = RawSendfile64(OutFD, InFD, HostOffset, 0);
+      Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, 0);
       if (Result >= 0) {
         ForcedError = EOVERFLOW;
       }
     } else {
       const auto Remaining = static_cast<std::uint64_t>(MaxNonLFS - Offset);
-      Result = SendfileWithSharedSourceSync(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Remaining);
+      Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Remaining);
     }
   } else {
-    Result = SendfileWithSharedSourceSync(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
+    Result = FEX::HLE::FEXWasmSendfileStable(Frame, FEX::HLE::_SyscallHandler, OutFD, InFD, HostOffset, Count);
   }
+  const int HostError = errno;
 
   // COMPAT_SYSCALL_DEFINE4(sendfile) attempts offset copyout even when
   // do_sendfile failed. Preserve that behavior, including EFAULT priority.
@@ -180,7 +159,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::
       return ErrorResult(EFAULT);
     }
   }
-  return ForcedError != 0 ? ErrorResult(ForcedError) : SyscallResult(Result);
+  return ForcedError != 0 ? ErrorResult(ForcedError) : SyscallResult(Result, HostError);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile64X32(

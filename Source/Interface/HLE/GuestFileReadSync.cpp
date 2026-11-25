@@ -203,6 +203,12 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
   }
   ScopedFileDescriptor StableSource {DuplicatedFD};
 
+  // A closed output number can be allocated by the source pin. Drop the pin
+  // and let sendfile check the actual descriptors and original byte count.
+  if (DuplicatedFD == OutFD) {
+    return 0;
+  }
+
   // The zero-byte call checks sendfile's basic input, offset, output, and
   // access-mode conditions before dirty bytes are written back. Keep a private
   // offset copy because the real syscall owns the caller's offset update.

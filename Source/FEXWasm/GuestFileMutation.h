@@ -109,6 +109,12 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
     std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
     void *Opaque);
 
+// sendfile to a regular file refreshes initialized destination aliases under
+// the same EOF/backing constraints as an unpositioned write. Pipe and socket
+// transfers retain source writeback and run outside the VMA lock.
+long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
+                           std::int32_t InFD, std::int64_t* InputOffset, std::uint64_t Count) noexcept;
+
 // Performs one copy_file_range while flushing dirty shared source bytes and
 // synchronizing destination mappings. A null OutputOffset preserves the host
 // open-file-description position and refreshes eligible initialized mappings
