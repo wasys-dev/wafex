@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,15 @@ inline constexpr char WasmGuestExecFilenameEnvironment[] = "__FEX_WASM_EXEC_FILE
 // belongs to the caller and is close-on-exec. If the file can execute but
 // cannot be read, FD remains -1 so the caller can defer to native execveat.
 [[nodiscard]] int OpenWasmRelativeExecutable(int DirFD, const char* Pathname, int Flags, int& FD) noexcept;
+
+// Open an independent readable, close-on-exec description of a held path FD.
+[[nodiscard]] int ReopenWasmExecutablePathFD(int PathFD) noexcept;
+
+// Encode an FD launch's logical name and its separate procfs executable link.
+[[nodiscard]] int BuildWasmFDExecFilenameEnvironment(std::string_view Name, std::string_view ProcPath,
+                                                    std::array<std::string, 2>& Result) noexcept;
+
+[[nodiscard]] std::string_view WasmGuestProcExePath() noexcept;
 
 // Consume the private handoff in a newly executed FEX process. It is accepted
 // only for an FEX FD/binfmt launch and removed from this process environment.

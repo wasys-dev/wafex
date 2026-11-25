@@ -8,11 +8,26 @@
 
 #include <FEXCore/Core/CoreState.h>
 
+#if defined(ARCHITECTURE_wasm64)
+#include "CodeLoader.h"
+#include "FEXWasm/GuestExecFilename.h"
+#include "FEXWasm/HostSyscall.h"
+#include "Linux/Utils/ELFContainer.h"
+#include <FEXCore/Core/Context.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -214,6 +229,166 @@ int GetHostArgMax(std::uint64_t& ArgMax) noexcept {
   ArgMax = static_cast<std::uint64_t>(Result);
   return ArgMax == 0 ? E2BIG : 0;
 }
+
+#if defined(ARCHITECTURE_wasm64)
+struct ScopedExecFD {
+  int FD;
+
+  ~ScopedExecFD() { Close(); }
+
+  void Close() noexcept {
+    if (FD >= 0) {
+      close(FD);
+      FD = -1;
+    }
+  }
+};
+
+std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame, int OriginalFD, int Flags,
+                                             char* const* Argv, char* const* Envp) {
+  using namespace FEX::HLE;
+  if (!(Flags & AT_EMPTY_PATH) || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))) {
+    return std::nullopt;
+  }
+  const int OriginalFlags = fcntl(OriginalFD, F_GETFL);
+  if (OriginalFlags < 0 || !(OriginalFlags & O_PATH)) {
+    return std::nullopt;
+  }
+  ScopedExecFD Path {fcntl(OriginalFD, F_DUPFD_CLOEXEC, 3)};
+  if (Path.FD < 0) {
+    return ErrorResult(errno);
+  }
+  const int PinnedFlags = fcntl(Path.FD, F_GETFL);
+  if (PinnedFlags < 0) {
+    return ErrorResult(errno);
+  }
+  if (!(PinnedFlags & O_PATH)) {
+    return std::nullopt;
+  }
+
+  struct stat Held {};
+  if (fstat(Path.FD, &Held) == -1) {
+    return ErrorResult(errno);
+  }
+  if (!S_ISREG(Held.st_mode)) {
+    return std::nullopt;
+  }
+  // Check execution against the pinned mount and effective credentials.
+  // Apply the result after identifying an x86 ELF, leaving other formats to
+  // their existing route.
+  const long Access = FEXWasm::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
+  const int AccessError = Access < 0 ? errno : 0;
+  ScopedExecFD Readable {ReopenWasmExecutablePathFD(Path.FD)};
+  if (Readable.FD < 0) {
+    if (errno == EACCES || errno == EPERM) {
+      return std::nullopt;
+    }
+    return ErrorResult(errno);
+  }
+  struct stat Reopened {};
+  if (fstat(Readable.FD, &Reopened) == -1) {
+    return ErrorResult(errno);
+  }
+  if (!S_ISREG(Reopened.st_mode) || Reopened.st_dev != Held.st_dev || Reopened.st_ino != Held.st_ino) {
+    return ErrorResult(EAGAIN);
+  }
+  Path.Close();
+
+  const auto Type = ELFLoader::ELFContainer::GetELFType(Readable.FD);
+  if (Type != ELFLoader::ELFContainer::TYPE_X86_32 && Type != ELFLoader::ELFContainer::TYPE_X86_64) {
+    return std::nullopt;
+  }
+  if (AccessError != 0) {
+    return ErrorResult(AccessError);
+  }
+  // Executing FEX itself cannot apply the target file's credential changes.
+  if ((Held.st_mode | Reopened.st_mode) & (S_ISUID | S_ISGID)) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  if (fgetxattr(Readable.FD, "security.capability", nullptr, 0) >= 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  if (errno != ENODATA && errno != EOPNOTSUPP) {
+    return ErrorResult(errno);
+  }
+
+  std::string GuestName;
+  if (const int Error = BuildWasmGuestExecFilename(OriginalFD, "", GuestName); Error != 0) {
+    return ErrorResult(Error);
+  }
+  auto* Handler = _SyscallHandler;
+  char ReadablePath[64];
+  std::snprintf(ReadablePath, sizeof(ReadablePath), "/proc/self/fd/%d", Readable.FD);
+  std::array<char, PATH_MAX> ProcLink;
+  const ssize_t LinkSize = readlink(ReadablePath, ProcLink.data(), ProcLink.size());
+  if (LinkSize < 0) {
+    return ErrorResult(errno);
+  }
+  if (static_cast<std::size_t>(LinkSize) == ProcLink.size()) {
+    return ErrorResult(ENAMETOOLONG);
+  }
+  fextl::string ProcessPath {ProcLink.data(), static_cast<std::size_t>(LinkSize)};
+  if (ProcessPath.starts_with("/memfd:") && ProcessPath.ends_with(" (deleted)")) {
+    // Keep the existing anonymous file path outside this named-file handoff.
+    return std::nullopt;
+  }
+  if (auto GuestPath = Handler->FM.GetHostPath(ProcessPath, false); !GuestPath.empty()) {
+    ProcessPath = std::move(GuestPath);
+  }
+  std::array<std::string, 2> NameEnvironment;
+  if (const int Error = BuildWasmFDExecFilenameEnvironment(GuestName, ProcessPath, NameEnvironment); Error != 0) {
+    return ErrorResult(Error);
+  }
+  auto Arguments = Handler->GetCodeLoader()->GetExecveArguments();
+  // The FD loader drops this placeholder before initializing guest argv.
+  Arguments.emplace_back("");
+  if (Argv && *Argv) {
+    for (auto Entry = Argv; *Entry; ++Entry) {
+      Arguments.emplace_back(*Entry);
+    }
+  } else {
+    Arguments.emplace_back("");
+  }
+  Arguments.emplace_back(nullptr);
+
+  Frame->Thread->CTX->FlushAndCloseCodeMap();
+  const auto Serialized = Handler->SeccompEmulator.SerializeFilters(Frame);
+  ScopedExecFD Seccomp {Serialized.value_or(-1)};
+  if (Serialized && Seccomp.FD < 0) {
+    return ErrorResult(EIO);
+  }
+  ScopedExecFD Inherited {fcntl(Readable.FD, F_DUPFD, 3)};
+  if (Inherited.FD < 0) {
+    return ErrorResult(errno);
+  }
+  Readable.Close();
+
+  const auto FDEnvironment = "FEX_EXECVEFD=" + std::to_string(Inherited.FD);
+  std::string SeccompEnvironment;
+  std::vector<const char*> Environment;
+  if (Envp) {
+    for (auto Entry = Envp; *Entry; ++Entry) {
+      const std::string_view Value {*Entry};
+      if (!Value.starts_with("FEX_EXECVEFD=") && !Value.starts_with("FEX_SECCOMPFD=") && !IsWasmGuestExecFilenameEnvironment(Value)) {
+        Environment.emplace_back(*Entry);
+      }
+    }
+  }
+  for (const auto& Entry : NameEnvironment) {
+    Environment.emplace_back(Entry.c_str());
+  }
+  Environment.emplace_back(FDEnvironment.c_str());
+  if (Seccomp.FD >= 0) {
+    SeccompEnvironment = "FEX_SECCOMPFD=" + std::to_string(Seccomp.FD);
+    Environment.emplace_back(SeccompEnvironment.c_str());
+  }
+  Environment.emplace_back(nullptr);
+
+  const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>("/proc/self/exe"),
+                                            reinterpret_cast<long>(Arguments.data()), reinterpret_cast<long>(Environment.data()), 0);
+  return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+}
+#endif
 } // namespace
 
 static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestArgv,
@@ -308,6 +483,13 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
     }
 
     auto* HostPath = StringStorage.data() + PathOffset;
+#if defined(ARCHITECTURE_wasm64)
+    if (HostPath[0] == '\0') {
+      if (const auto Result = TryExecOPathELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer)) {
+        return *Result;
+      }
+    }
+#endif
     if (GuestArgv == 0 && (Flags & AT_EMPTY_PATH) != 0 && HostPath[0] == '\0') {
       // Linux supplies an empty argv[0] when execveat is given a null argv.
       // Keep a real one-element host vector so the FD re-exec path can carry

@@ -1,25 +1,72 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestReadlink.h"
 
+#include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 
+#include <array>
 #include <bit>
 #include <cerrno>
+#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <linux/limits.h>
 #include <new>
 #include <stdexcept>
+#include <string_view>
+#include <unistd.h>
 #include <vector>
 
 namespace FEX::HLE {
 namespace {
 uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
+}
+
+bool IsProcExeAlias(std::string_view Path, bool IsAt, int DirFD) {
+  char PidExe[50];
+  std::snprintf(PidExe, sizeof(PidExe), "/proc/%d/exe", getpid());
+  const std::array<std::string_view, 3> Aliases {"/proc/self/exe", "/proc/thread-self/exe", PidExe};
+  if (!Path.starts_with('/') && !Path.empty() && IsAt && DirFD >= 0) {
+    // Match the same literal dirfd path join as FileManager::Readlinkat.
+    char FDName[64];
+    std::snprintf(FDName, sizeof(FDName), "/proc/self/fd/%d", DirFD);
+    char Directory[PATH_MAX];
+    const ssize_t Length = readlink(FDName, Directory, sizeof(Directory));
+    if (Length <= 0 || static_cast<std::size_t>(Length) == sizeof(Directory)) {
+      return false;
+    }
+    const std::string_view Base {Directory, static_cast<std::size_t>(Length)};
+    for (auto Alias : Aliases) {
+      if (Alias.size() > Base.size() && Alias.starts_with(Base) && Alias[Base.size()] == '/' &&
+          Alias.substr(Base.size() + 1) == Path) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (auto Alias : Aliases) {
+    if (Path == Alias) {
+      return true;
+    }
+  }
+  return false;
+}
+
+uint64_t CopyReadlinkResult(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestBuffer, std::string_view Result) {
+  if (Result.empty()) {
+    return 0;
+  }
+  if (GuestBuffer > std::numeric_limits<uintptr_t>::max()) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
+  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestBuffer)), Result.data(), Result.size());
+  return CopyError == 0 ? Result.size() : ErrorResult(EFAULT);
 }
 } // namespace
 
@@ -41,6 +88,10 @@ uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
   }
 
   const auto Amount = static_cast<std::size_t>(BufferSize);
+  const auto ProcExe = WasmGuestProcExePath();
+  if (!ProcExe.empty() && IsProcExeAlias(HostPath, IsAt, DirFD)) {
+    return CopyReadlinkResult(Frame, GuestBuffer, ProcExe.substr(0, Amount));
+  }
   // Start with a bounded buffer even when the guest supplies a huge bufsiz.
   // Some proc magic links and emulated links need not obey ordinary symlink
   // storage limits, so retry only when the result filled the current buffer.
@@ -84,19 +135,6 @@ uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
     HostCapacity = NextCapacity;
   }
 
-  if (HostResult == 0) {
-    return 0;
-  }
-  if (GuestBuffer > std::numeric_limits<uintptr_t>::max()) {
-    return ErrorResult(EFAULT);
-  }
-
-  FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestBuffer)), Buffer.data(),
-                                          static_cast<std::size_t>(HostResult));
-  if (CopyError != 0) {
-    return ErrorResult(EFAULT);
-  }
-  return HostResult;
+  return CopyReadlinkResult(Frame, GuestBuffer, {Buffer.data(), static_cast<std::size_t>(HostResult)});
 }
 } // namespace FEX::HLE
