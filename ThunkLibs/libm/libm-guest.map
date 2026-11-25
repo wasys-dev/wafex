@@ -47,12 +47,20 @@ GLIBC_2.23 {
   global: __signgam; lgamma; lgammaf;
 } GLIBC_2.2.5;
 
+GLIBC_2.25 {
+  global: totalorder; totalorderf;
+} GLIBC_2.2.5;
+
 GLIBC_2.27 {
   global: exp2f; expf; log2f; logf; powf;
 } GLIBC_2.2.5;
 
 GLIBC_2.29 {
   global: exp; exp2; log; log2; pow;
+} GLIBC_2.2.5;
+
+GLIBC_2.31 {
+  global: totalorder; totalorderf;
 } GLIBC_2.2.5;
 
 GLIBC_2.32 {

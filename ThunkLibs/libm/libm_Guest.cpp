@@ -17,6 +17,14 @@ $end_info$
 #include "thunkgen_guest_libm.inl"
 
 namespace {
+template<typename UInt>
+UInt TotalOrderKey(UInt Bits) noexcept {
+  // Reverse the encoding order for negatives and put positives after them.
+  // The encoding already orders signaling, quiet and payload for positives.
+  constexpr UInt Sign = UInt{1} << (sizeof(UInt) * 8 - 1);
+  return (Bits & Sign) != 0 ? ~Bits : Bits ^ Sign;
+}
+
 unsigned NaNTagDigit(unsigned char Character) noexcept {
   if (Character >= '0' && Character <= '9') {
     return Character - '0';
@@ -205,7 +213,30 @@ float nanf(const char* Tag) noexcept {
   const uint32_t Payload = static_cast<uint32_t>(ParseNaNTag(Tag)) & 0x003fffffU;
   return std::bit_cast<float>(0x7fc00000U | Payload);
 }
+
+int FEXLibMTotalOrderByPointer(const double* Left, const double* Right) noexcept {
+  return TotalOrderKey(std::bit_cast<uint64_t>(*Left)) <= TotalOrderKey(std::bit_cast<uint64_t>(*Right));
 }
+
+int FEXLibMTotalOrderfByPointer(const float* Left, const float* Right) noexcept {
+  return TotalOrderKey(std::bit_cast<uint32_t>(*Left)) <= TotalOrderKey(std::bit_cast<uint32_t>(*Right));
+}
+
+int FEXLibMTotalOrderByValue(double Left, double Right) noexcept {
+  return TotalOrderKey(std::bit_cast<uint64_t>(Left)) <= TotalOrderKey(std::bit_cast<uint64_t>(Right));
+}
+
+int FEXLibMTotalOrderfByValue(float Left, float Right) noexcept {
+  return TotalOrderKey(std::bit_cast<uint32_t>(Left)) <= TotalOrderKey(std::bit_cast<uint32_t>(Right));
+}
+}
+
+// glibc 2.31 changed these interfaces from values to pointers. The old
+// symbol versions must continue to accept the original ABI.
+__asm__(".symver FEXLibMTotalOrderByValue,totalorder@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderfByValue,totalorderf@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderByPointer,totalorder@@GLIBC_2.31");
+__asm__(".symver FEXLibMTotalOrderfByPointer,totalorderf@@GLIBC_2.31");
 
 // glibc keeps compatibility versions for symbols whose default ABI was
 // updated after GLIBC_2.2.5. The guest wrappers currently share the same
