@@ -1620,3 +1620,16 @@ The control build returned EOPNOTSUPP. The fixed SDK built FEX and
 the Node and two Chrome rounds matched native stdout and exit 0.
 Each browser round closed the machine and both devices. Chrome
 closed after round two. See `2026-11-26-tcp-inq`.
+
+## Threaded XZ with cache admission enabled
+
+The unchanged three-block x86-64 XZ image again reached its external
+watchdog, this time at 420 seconds, with no exact output or pass
+marker. This run used the bounded cache admission code from
+`b7d3975` and the older publication advance that still copies the
+full graph for its unused return value. The Node process reached
+13,558,212 KiB resident at 6:27. The observation is from the Node
+process in procfs because the outer launcher reports its own RSS.
+The image, command and evidence are identified in
+`2026-11-26-threaded-xz-baseline`. Completion and the memory effect
+of removing that copy remain open.
