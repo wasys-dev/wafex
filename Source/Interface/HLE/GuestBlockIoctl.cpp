@@ -6,6 +6,7 @@
 #include "FEXWasm/GuestBlockIoctl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -16,7 +17,6 @@
 #include <linux/fs.h>
 #include <linux/loop.h>
 #include <sys/syscall.h>
-#include <unistd.h>
 
 namespace {
 static_assert(sizeof(long) == 8);
@@ -45,6 +45,8 @@ static_assert(LOOP_GET_STATUS64 == 0x4C05);
 static_assert(LOOP_SET_CAPACITY == 0x4C07);
 static_assert(LOOP_SET_BLOCK_SIZE == 0x4C09);
 static_assert(LOOP_CONFIGURE == 0x4C0A);
+static_assert(LOOP_CTL_ADD == 0x4C80);
+static_assert(LOOP_CTL_REMOVE == 0x4C81);
 static_assert(LOOP_CTL_GET_FREE == 0x4C82);
 // Both x86 ABIs use the same fixed-width, pointer-free layouts for these
 // requests. The legacy loop_info structure has a different layout.
@@ -69,8 +71,7 @@ long HostPointerWord(const void* Pointer) noexcept {
 
 long RunIoctlWord(std::int32_t FD, std::uint32_t Command, long Argument) noexcept {
   errno = 0;
-  // The variadic syscall reads six machine-word arguments.
-  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), Argument, 0L, 0L, 0L);
+  return FEXWasm::HostSyscall(SYS_ioctl, FD, Command, Argument);
 }
 
 long RunBlockIoctl(std::int32_t FD, std::uint32_t Command, void* HostOutput) noexcept {
@@ -97,6 +98,10 @@ std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_
   case LOOP_CTL_GET_FREE:
   case LOOP_SET_CAPACITY:
   case LOOP_CLR_FD: return LoopIoctlResult(RunIoctlWord(FD, Command, 0L));
+  case LOOP_CTL_ADD:
+  case LOOP_CTL_REMOVE:
+    // loop_add and loop_control_remove take signed int indices on both ABIs.
+    return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::int32_t>(GuestArgument)));
   case LOOP_SET_FD:
     // The loop driver stores arg in loop_config.fd, which is a u32.
     return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::uint32_t>(GuestArgument)));
@@ -188,6 +193,8 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   switch (Command) {
+  case LOOP_CTL_ADD:
+  case LOOP_CTL_REMOVE:
   case LOOP_CTL_GET_FREE:
   case LOOP_CLR_FD:
   case LOOP_SET_FD:
@@ -237,6 +244,8 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   switch (Command) {
+  case LOOP_CTL_ADD:
+  case LOOP_CTL_REMOVE:
   case LOOP_CTL_GET_FREE:
   case LOOP_CLR_FD:
   case LOOP_SET_FD:

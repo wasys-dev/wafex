@@ -25,6 +25,8 @@ CpuStateFrame* CurrentFrame {};
 std::int32_t ExpectedFD {};
 std::uint32_t ExpectedCommand {};
 unsigned long ExpectedArgument {};
+long SyntheticResult {};
+int SyntheticError {};
 unsigned Calls {};
 
 void Check(bool Condition, const char* Step) {
@@ -36,16 +38,19 @@ void Check(bool Condition, const char* Step) {
 
 template<typename GuestWord>
 void CheckIoctl(std::uint64_t (*Adapter)(CpuStateFrame*, std::int32_t, std::uint32_t, GuestWord),
-                std::uint32_t Command, GuestWord Argument, unsigned long HostArgument) {
+                std::uint32_t Command, GuestWord Argument, unsigned long HostArgument,
+                long HostResult = 0, int HostError = 0) {
   ExpectedCommand = Command;
   ExpectedArgument = HostArgument;
+  SyntheticResult = HostResult;
+  SyntheticError = HostError;
   constexpr std::int32_t FileDescriptors[] {42, -1};
   for (std::int32_t FD : FileDescriptors) {
     ExpectedFD = FD;
     Calls = 0;
     const std::uint64_t Result = Adapter(&Frame, FD, Command, Argument);
-    const std::uint64_t ExpectedResult = FD == -1 ? static_cast<std::uint64_t>(-EBADF) : 0;
-    Check(Result == ExpectedResult, "success result or native EBADF");
+    const long ExpectedResult = FD == -1 ? -EBADF : (HostError != 0 ? -HostError : HostResult);
+    Check(Result == static_cast<std::uint64_t>(ExpectedResult), "synthetic result or native EBADF");
     Check(Calls == 1 && CurrentFrame == nullptr, "single syscall and restored guest scope");
   }
 }
@@ -79,7 +84,11 @@ extern "C" long __wrap_syscall(long Number, ...) {
     Check(va_arg(Arguments, long) == 0, "remaining Linux syscall arguments");
   }
   va_end(Arguments);
-  return FD == -1 ? __real_syscall(Number, FD, Command, Argument, 0L, 0L, 0L) : 0;
+  if (FD == -1) {
+    return __real_syscall(Number, FD, Command, Argument, 0L, 0L, 0L);
+  }
+  errno = SyntheticError;
+  return SyntheticError != 0 ? -1 : SyntheticResult;
 }
 
 int main() {
@@ -89,5 +98,10 @@ int main() {
   CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_CAPACITY, Word32, 0);
   CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_BLOCK_SIZE, Word64, Word64);
   CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_BLOCK_SIZE, Word32, Word32);
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CTL_ADD, std::uint64_t {0xFEDC'1234'FFFF'FFFE}, static_cast<unsigned long>(-2L), 42);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CTL_ADD, std::uint32_t {17}, 17, 17);
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_CTL_REMOVE, std::uint64_t {0xFEDC'1234'0000'002A}, 42);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_CTL_REMOVE, std::uint32_t {0x8000'0000}, static_cast<unsigned long>(-2147483648L), 0,
+             EINVAL);
   std::puts("LOOP_SCALAR_IOCTL_ABI_OK");
 }
