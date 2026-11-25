@@ -76,6 +76,8 @@ enum : int {
   GuestSOPeerPIDFD = 77,
   GuestSOPeerGroups = 59,
   GuestSOMemInfo = 55,
+  GuestSOIncomingCPU = 49,
+  GuestSOIncomingNAPIID = 56,
   GuestSOTimestampOld = 29,
   GuestSOTimestampNSOld = 35,
   GuestSOTimestampingOld = 37,
@@ -108,6 +110,12 @@ static_assert(SO_ATTACH_BPF == GuestSOAttachBPF);
 #endif
 #ifdef SO_TXTIME
 static_assert(SO_TXTIME == GuestSOTxTime);
+#endif
+#ifdef SO_INCOMING_CPU
+static_assert(SO_INCOMING_CPU == GuestSOIncomingCPU);
+#endif
+#ifdef SO_INCOMING_NAPI_ID
+static_assert(SO_INCOMING_NAPI_ID == GuestSOIncomingNAPIID);
 #endif
 #ifdef UDP_CORK
 static_assert(UDP_CORK == GuestUDPCork);
@@ -554,6 +562,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case SO_PRIORITY:
     case GuestSOBindToIfIndex:
+    case GuestSOIncomingCPU:
 #ifdef SO_REUSEPORT
     case SO_REUSEPORT:
 #endif
@@ -721,6 +730,8 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case SO_PRIORITY:
     case GuestSOBindToIfIndex:
+    case GuestSOIncomingCPU:
+    case GuestSOIncomingNAPIID:
 #ifdef SO_REUSEPORT
     case SO_REUSEPORT:
 #endif
