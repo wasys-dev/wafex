@@ -460,6 +460,9 @@ public:
   void I16x8Mul() {
     EmitSIMDOpcode(Wasm::SIMD::I16x8Mul);
   }
+  void I16x8Q15MulRSatS() {
+    EmitSIMDOpcode(Wasm::SIMD::I16x8Q15MulRSatS);
+  }
   void I32x4Mul() {
     EmitSIMDOpcode(Wasm::SIMD::I32x4Mul);
   }

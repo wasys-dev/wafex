@@ -7,6 +7,7 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t VectorBytes = 16;
+  constexpr std::array<uint8_t, VectorBytes> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
   uint32_t VectorDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
@@ -26,9 +27,40 @@ namespace {
             "Wasm64 VMul supports only 8/16/32/64-bit integer lanes (got {} bytes)", Bytes);
     return Bytes;
   }
+
+  void EmitPMulHRSW(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize Size) {
+    Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 PMULHRSW supports only 64/128-bit vectors");
+    const auto* Multiply = Context.IR.GetOp<IR::IROp_WasmVPMulHRSW>(CodeNode);
+    auto& Function = Context.Function;
+    EmitFPRValue(Function, Context.IR, Multiply->Vector1);
+    EmitFPRValue(Function, Context.IR, Multiply->Vector2);
+    Function.I16x8Q15MulRSatS();
+
+    // Wasm saturates the sole overflowing pair to 0x7fff. x86 wraps it
+    // to 0x8000. The signed max equals INT16_MIN iff both inputs do.
+    EmitFPRValue(Function, Context.IR, Multiply->Vector1);
+    EmitFPRValue(Function, Context.IR, Multiply->Vector2);
+    Function.I16x8MaxS();
+    Function.I32Const(-32768);
+    Function.I16x8Splat();
+    Function.I16x8Eq();
+    Function.V128Xor();
+
+    if (Size == IR::OpSize::i64Bit) {
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    }
+    // Keep both source locals intact until the final store, including tied
+    // MMX operands and fixed SSE destinations.
+    Function.LocalSet(VectorDestinationLocal(CodeNode));
+  }
 } // namespace
 
 void EmitVectorMultiply(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  if (IROp->Op == IR::IROps::OP_WASMVPMULHRSW) {
+    EmitPMulHRSW(Context, CodeNode, IROp->Size);
+    return;
+  }
   Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VMul supports only 128-bit vectors");
   const uint32_t ElementBytes = VectorElementBytes(IROp->ElementSize);
   const auto* Multiply = Context.IR.GetOp<IR::IROp_VMul>(CodeNode);

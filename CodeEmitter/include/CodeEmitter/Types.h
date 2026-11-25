@@ -316,6 +316,7 @@ namespace Wasm {
       I8x16MaxS = 0x78,
       I8x16MaxU = 0x79,
       I8x16AvgrU = 0x7B,
+      I16x8Q15MulRSatS = 0x82,
       I16x8Bitmask = 0x84,
       I16x8NarrowI32x4S = 0x85,
       I16x8NarrowI32x4U = 0x86,

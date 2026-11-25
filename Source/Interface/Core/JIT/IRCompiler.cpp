@@ -423,6 +423,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VUMAX:
       case IR::IROps::OP_VSMIN:
       case IR::IROps::OP_VSMAX: EmitVectorMinMax(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMVPMULHRSW:
       case IR::IROps::OP_VMUL: EmitVectorMultiply(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VADDP: EmitVectorPairwise(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VUABDL:
