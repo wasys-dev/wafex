@@ -272,19 +272,43 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Function.Block(CodeEmitter::ValType::I64);
   const auto SharedColdExitDepth = Function.CurrentControlDepth();
   Function.Loop();
+  const auto DispatchLoopDepth = Function.CurrentControlDepth();
+
+  // Bound structured nesting for large translations. Each table target exits
+  // to the corresponding IR body, and only the default reaches the trap.
+  constexpr uint32_t MaxTableBlocks = 512;
+  const bool UseDispatchTable = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
+  if (UseDispatchTable) {
+    Function.Block();
+    fextl::vector<uint32_t> Depths;
+    Depths.reserve(Blocks.size());
+    for (uint32_t Depth = 0; Depth < Blocks.size(); ++Depth) {
+      Function.Block();
+      Depths.push_back(Depth);
+    }
+    Function.LocalGet(WasmBlockIndexLocal);
+    Function.I32WrapI64();
+    Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Depths.size())),
+            "Wasm64 could not encode the IR dispatch table");
+  }
 
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
-    Function.LocalGet(WasmBlockIndexLocal);
-    Function.I64Const(BlockIndex);
-    Function.I64Eq();
-    Function.If();
+    if (UseDispatchTable) {
+      Function.End();
+    } else {
+      Function.LocalGet(WasmBlockIndexLocal);
+      Function.I64Const(BlockIndex);
+      Function.I64Eq();
+      Function.If();
+    }
 
     LoweringContext Context {Function, IR, GuestEntry, ThunkImport, BlockIndexByNode};
     Context.SpillLocals = &SpillLocals;
     Context.SystemImports = &SystemImports;
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
     Context.SharedColdExitDepth = SharedColdExitDepth;
+    Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
@@ -757,6 +781,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
 
     Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
+    if (!UseDispatchTable) {
+      Function.End();
+    }
+  }
+  if (UseDispatchTable) {
     Function.End();
   }
 

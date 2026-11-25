@@ -157,6 +157,7 @@ namespace Wasm64 {
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
     uint32_t SharedColdExitDepth = 0;
+    uint32_t DispatchLoopDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;

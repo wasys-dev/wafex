@@ -286,7 +286,9 @@ void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t TargetIndex = GetBlockIndex(Jump->TargetBlock, "jump");
   Function.I64Const(TargetIndex);
   Function.LocalSet(WasmBlockIndexLocal);
-  Require(Function.Br(1), "Wasm64 could not branch from an IR block back to its dispatch loop");
+  const uint32_t ControlDepth = Function.CurrentControlDepth();
+  Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR jump requires an open dispatch loop");
+  Require(Function.Br(ControlDepth - DispatchLoopDepth), "Wasm64 could not branch from an IR block back to its dispatch loop");
   SawTerminator = true;
   return;
 }
@@ -304,7 +306,9 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   Function.I64Const(FalseTargetIndex);
   Function.LocalSet(WasmBlockIndexLocal);
   Function.End();
-  Require(Function.Br(1), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
+  const uint32_t ControlDepth = Function.CurrentControlDepth();
+  Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR conditional requires an open dispatch loop");
+  Require(Function.Br(ControlDepth - DispatchLoopDepth), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
   SawTerminator = true;
   return;
 }

@@ -30,6 +30,7 @@ $end_info$
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 
 namespace CodeEmitter {
 
@@ -1098,6 +1099,24 @@ public:
     }
     Body.Emit8(Wasm::Br);
     Body.EmitULEB128(Depth);
+    return true;
+  }
+  bool BrTable(std::span<const uint32_t> Depths, uint32_t DefaultDepth) {
+    if (Depths.size() > std::numeric_limits<uint32_t>::max() || DefaultDepth > ControlDepth) {
+      return false;
+    }
+    for (uint32_t Depth : Depths) {
+      if (Depth > ControlDepth) {
+        return false;
+      }
+    }
+    constexpr uint8_t BrTableOpcode = 0x0E;
+    Body.Emit8(BrTableOpcode);
+    Body.EmitULEB128(Depths.size());
+    for (uint32_t Depth : Depths) {
+      Body.EmitULEB128(Depth);
+    }
+    Body.EmitULEB128(DefaultDepth);
     return true;
   }
   void Else() {
