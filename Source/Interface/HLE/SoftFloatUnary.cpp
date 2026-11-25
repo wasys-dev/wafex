@@ -53,9 +53,28 @@ namespace {
     return Words[0] == 0 && Words[1] == 0 && (Words[2] & 0x7fff) == 0;
   }
 
+  constexpr int SmallF2XM1Exponent = -24;
+  float128_t SmallF2XM1(softfloat_state& State, float128_t Input) {
+    // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
+    // the degree-five expm1 series has relative truncation error below 2^-128.
+    constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
+    constexpr std::array<float128_t, 4> Coefficients {{
+      {{0x5555555555555555ULL, 0x3ffa555555555555ULL}}, // 1/24
+      {{0x5555555555555555ULL, 0x3ffc555555555555ULL}}, // 1/6
+      {{0, 0x3ffe000000000000ULL}}, // 1/2
+      {{0, 0x3fff000000000000ULL}}, // 1
+    }};
+    const float128_t T = f128_mul(&State, Input, Ln2);
+    float128_t Polynomial {{0x1111111111111111ULL, 0x3ff8111111111111ULL}}; // 1/120
+    for (const auto& Coefficient : Coefficients) {
+      Polynomial = f128_add(&State, f128_mul(&State, T, Polynomial), Coefficient);
+    }
+    return f128_mul(&State, T, Polynomial);
+  }
+
   GuestVector F2XM1(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
     const X80SoftFloat Input {Source};
-    constexpr uint16_t SmallExponentLimit = 0x3fff - 24;
+    constexpr uint16_t SmallExponentLimit = 0x3fff + SmallF2XM1Exponent;
     const bool HasIntegerBit = (Input.Significand >> 63) != 0;
     if (Input.Top.Exponent >= SmallExponentLimit || HasIntegerBit != (Input.Top.Exponent != 0)) {
       return OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame);
@@ -69,23 +88,8 @@ namespace {
     ScopedSoftFloatState Output {FCW, Frame, true};
     softfloat_state Working = Output.State;
     Working.roundingMode = softfloat_round_near_even;
-
-    // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
-    // the degree-five expm1 series has relative truncation error below 2^-128.
-    // Evaluate at binary128 precision before applying the x87 rounding mode.
-    constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
-    constexpr std::array<float128_t, 4> Coefficients {{
-      {{0x5555555555555555ULL, 0x3ffa555555555555ULL}}, // 1/24
-      {{0x5555555555555555ULL, 0x3ffc555555555555ULL}}, // 1/6
-      {{0, 0x3ffe000000000000ULL}}, // 1/2
-      {{0, 0x3fff000000000000ULL}}, // 1
-    }};
-    const float128_t T = f128_mul(&Working, extF80_to_f128(&Working, Input), Ln2);
-    float128_t Polynomial {{0x1111111111111111ULL, 0x3ff8111111111111ULL}}; // 1/120
-    for (const auto& Coefficient : Coefficients) {
-      Polynomial = f128_add(&Working, f128_mul(&Working, T, Polynomial), Coefficient);
-    }
-    const float128_t Result = f128_mul(&Working, T, Polynomial);
+    const float128_t Extended = extF80_to_f128(&Working, Input);
+    const float128_t Result = SmallF2XM1(Working, Extended);
     Output.State.exceptionFlags |= Working.exceptionFlags;
     return X80SoftFloat(f128_to_extF80(&Output.State, Result));
   }
@@ -103,6 +107,28 @@ namespace {
   WasmSoftFloatVector FromDouble(double Value) {
     const uint64_t Bits = std::bit_cast<uint64_t>(Value);
     return FromWords({static_cast<uint32_t>(Bits), static_cast<uint32_t>(Bits >> 32), 0, 0});
+  }
+
+  double ReducedF2XM1(double Input, GuestFrame* Frame) {
+    const uint64_t Bits = std::bit_cast<uint64_t>(Input);
+    const uint64_t Magnitude = Bits & UINT64_C(0x7fffffffffffffff);
+    constexpr uint64_t SmallLimit = uint64_t {0x3ff + SmallF2XM1Exponent} << 52;
+    if (Magnitude >= SmallLimit) {
+      return OpHandlers<IR::OP_F64F2XM1>::handle(Input, Frame);
+    }
+
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    if (Magnitude == 0) {
+      return Input;
+    }
+
+    // Reduced precision uses binary64 RNE without forwarding x87 exceptions.
+    softfloat_state State {};
+    State.detectTininess = softfloat_tininess_afterRounding;
+    State.roundingMode = softfloat_round_near_even;
+    const float128_t Extended = extF80_to_f128(&State, f64_to_extF80(&State, float64_t {.v = Bits}));
+    const float64_t Result = f128_to_f64(&State, SmallF2XM1(State, Extended));
+    return std::bit_cast<double>(Result.v);
   }
 
   [[noreturn]] void UnknownOperation(uint32_t Operation) {
@@ -136,7 +162,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::ReducedSin: return FromDouble(OpHandlers<IR::OP_F64SIN>::handle(ToDouble(Value), Frame));
   case WasmSoftFloatUnaryOperation::ReducedCos: return FromDouble(OpHandlers<IR::OP_F64COS>::handle(ToDouble(Value), Frame));
   case WasmSoftFloatUnaryOperation::ReducedTan: return FromDouble(OpHandlers<IR::OP_F64TAN>::handle(ToDouble(Value), Frame));
-  case WasmSoftFloatUnaryOperation::ReducedF2XM1: return FromDouble(OpHandlers<IR::OP_F64F2XM1>::handle(ToDouble(Value), Frame));
+  case WasmSoftFloatUnaryOperation::ReducedF2XM1: return FromDouble(ReducedF2XM1(ToDouble(Value), Frame));
   case WasmSoftFloatUnaryOperation::ReducedSinCos: {
     const VectorScalarF64Pair Pair = OpHandlers<IR::OP_F64SINCOS>::handle(ToDouble(Value), Frame);
     const std::array<uint64_t, 2> Words {std::bit_cast<uint64_t>(Pair.val[0]), std::bit_cast<uint64_t>(Pair.val[1])};
