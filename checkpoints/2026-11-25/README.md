@@ -500,3 +500,20 @@ not reach its synchronization and join acceptance stages. The
 remaining work is to measure progress across those overlapping module
 opens and locate any stalled transition. The trace rules out a
 failure confined to host thread creation or initial Worker admission.
+
+## Versioned zlib checksums through the real Wasm thunk
+
+JIT `7719e79` adds the x86-64 `ZLIB_1.2.9` exports `crc32_z` and
+`adler32_z`. The new entry points retain the guest's 64-bit size and
+feed the real zlib implementation through bounded guest-memory reads.
+The nonidentity memory check included inputs larger than 4 GiB.
+
+A native thunkgen built using LibTooling from the verified Linux64 SDK
+parsed both ABIs and generated the host and guest interfaces. The
+guest executable links the generated x86 zlib DSO and the Wasm host
+module links the pinned zlib 1.3.1 implementation. Using the same
+frozen FEX/FEXServer build, Node 24.18.0 checked checksum output and
+exit status 7, then completed cleanup. Chrome 153.0.8010.36 verified
+the same image over two boots and shutdowns. The reproduced native
+tool, host and guest modules, and runtime evidence are in
+`2026-11-25-libz-checksum-sdk-thunkgen`.

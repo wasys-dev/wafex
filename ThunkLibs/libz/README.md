@@ -1,7 +1,7 @@
 # libz thunk
 
 This private thunk exposes `compressBound`, `compress2`, `uncompress`,
-`uncompress2`, `crc32`, `adler32`, default-allocator streaming inflate, and
+`uncompress2`, `crc32`, `adler32`, `crc32_z`, `adler32_z`, default-allocator streaming inflate, and
 default-allocator streaming deflate. The streaming entrypoints include
 `inflateInit_`, `inflateInit2_`, `inflate`, `inflateReset`, `inflateReset2`, `inflateResetKeep`,
 `inflateEnd`, `deflateInit_`, `deflateInit2_`, `deflate`, `deflateReset`, and
@@ -76,5 +76,6 @@ not write the caller's length field.
 The checksum wrappers read guest input through owned 4 KiB chunks and update
 the real zlib checksum incrementally. A NULL input retains zlib's reset values
 (`crc32` returns zero and `adler32` returns one) without reading guest memory;
-a non-NULL zero-length input preserves the caller's seed. Their length
-parameters remain zlib's `uInt` ABI width.
+a non-NULL zero-length input preserves the caller's seed. The original APIs
+take zlib's `uInt` length. The `ZLIB_1.2.9` variants take the full x86-64
+`z_size_t` length.
