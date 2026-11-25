@@ -13,8 +13,7 @@ namespace {
     Require(SystemImports->SoftFloatUnary.has_value(), "Wasm64 x87 unary lowering has no soft-float import");
   }
 
-  uint32_t FPRDestinationLocal(IR::Ref CodeNode, const char* Operation) {
-    const IR::PhysicalRegister Destination {CodeNode};
+  uint32_t FPRDestinationLocal(IR::PhysicalRegister Destination, const char* Operation) {
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed,
             "Wasm64 {} result must use an allocated or fixed FPR local", Operation);
     return LocalForRegister(Destination);
@@ -40,7 +39,42 @@ namespace {
     Context.Function.LocalSet(WasmSystemVectorLocal);
     EmitFinishForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
-    Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Name));
+    Context.Function.LocalSet(FPRDestinationLocal(IR::PhysicalRegister {CodeNode}, Name));
+  }
+
+  void EmitSoftFloatSinCos(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 F80SINCOS requires a 128-bit x87 value");
+    RequireSoftFloatUnaryImport(Context.SystemImports);
+    const auto* Op = Context.IR.GetOp<IR::IROp_F80SINCOS>(CodeNode);
+    Require(Op->OutSin.IsImmediate() && Op->OutCos.IsImmediate(), "Wasm64 F80SINCOS results require allocated FPRs");
+    const uint32_t SinLocal = FPRDestinationLocal(IR::PhysicalRegister {Op->OutSin}, "F80SINCOS sine");
+    const uint32_t CosLocal = FPRDestinationLocal(IR::PhysicalRegister {Op->OutCos}, "F80SINCOS cosine");
+    Require(SinLocal != CosLocal, "Wasm64 F80SINCOS results require distinct FPRs");
+
+    auto& Function = Context.Function;
+    // Preserve the original operand across both helper calls and publish
+    // neither result until both calls pass the signal-generation check.
+    EmitVectorValue(Function, Context.IR, Op->X80Src, Context.GuestEntry);
+    Function.LocalSet(WasmMemoryVectorLocal);
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+
+    const auto Call = [&](WasmSoftFloatUnaryOperation Operation, uint32_t ResultLocal) {
+      EmitBeginForeignCall(Function);
+      Function.LocalGet(WasmStateParameter);
+      Function.I32Const(static_cast<int32_t>(Operation));
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.Call(*Context.SystemImports->SoftFloatUnary);
+      Function.LocalSet(ResultLocal);
+      EmitFinishForeignCall(Function);
+    };
+    Call(WasmSoftFloatUnaryOperation::Sin, WasmSystemVectorLocal);
+    Call(WasmSoftFloatUnaryOperation::Cos, WasmSecondaryVectorLocal);
+
+    Function.LocalGet(WasmSystemVectorLocal);
+    Function.LocalSet(SinLocal);
+    Function.LocalGet(WasmSecondaryVectorLocal);
+    Function.LocalSet(CosLocal);
   }
 } // namespace
 
@@ -66,6 +100,9 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     return;
   case IR::IROps::OP_F80COS:
     EmitSoftFloatUnary<IR::IROp_F80COS>(Context, CodeNode, IROp, WasmSoftFloatUnaryOperation::Cos, "F80COS");
+    return;
+  case IR::IROps::OP_F80SINCOS:
+    EmitSoftFloatSinCos(Context, CodeNode, IROp);
     return;
   case IR::IROps::OP_F80TAN:
     EmitSoftFloatUnary<IR::IROp_F80TAN>(Context, CodeNode, IROp, WasmSoftFloatUnaryOperation::Tan, "F80TAN");

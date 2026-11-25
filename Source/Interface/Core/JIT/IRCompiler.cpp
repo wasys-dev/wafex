@@ -470,6 +470,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_F80F2XM1:
       case IR::IROps::OP_F80SIN:
       case IR::IROps::OP_F80COS:
+      case IR::IROps::OP_F80SINCOS:
       case IR::IROps::OP_F80TAN:
       case IR::IROps::OP_F80BCDLOAD:
       case IR::IROps::OP_F80BCDSTORE:

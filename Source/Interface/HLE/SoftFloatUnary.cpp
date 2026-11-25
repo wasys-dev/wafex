@@ -48,6 +48,11 @@ namespace {
     return std::bit_cast<std::array<uint32_t, 4>>(Value);
   }
 
+  bool IsX87Zero(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return Words[0] == 0 && Words[1] == 0 && (Words[2] & 0x7fff) == 0;
+  }
+
   WasmSoftFloatVector FromWords(const std::array<uint32_t, 4>& Words) {
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
@@ -80,7 +85,13 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::F2XM1: Result = OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::Sin: Result = OpHandlers<IR::OP_F80SIN>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::Sin:
+    // The generic sine fallback can lose the sign of an exact zero.
+    if (IsX87Zero(Value)) {
+      return ToWasmVector(Source);
+    }
+    Result = OpHandlers<IR::OP_F80SIN>::handle(FCW, Source, Frame);
+    break;
   case WasmSoftFloatUnaryOperation::Cos: Result = OpHandlers<IR::OP_F80COS>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Tan: Result = OpHandlers<IR::OP_F80TAN>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
