@@ -335,6 +335,10 @@ extern "C" const char* ZEXPORT zError(int Error) {
   return Messages[Z_NEED_DICT - Error];
 }
 
+extern "C" int ZEXPORT compress(Bytef* Output, uLongf* OutputSize, const Bytef* Input, uLong InputSize) {
+  return ::compress2(Output, OutputSize, Input, InputSize, Z_DEFAULT_COMPRESSION);
+}
+
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
                                        const char* Version, int StreamSize) {
   const uint64_t Result = fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
