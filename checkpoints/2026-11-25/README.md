@@ -1586,3 +1586,24 @@ The fixed Linux64 SDK built the complete FEX target. Native Linux,
 Node and two Chrome rounds per fixture passed. Each browser round
 closed the machine and devices, and both Chrome runs closed.
 See `2026-11-25-wipe-on-fork`.
+
+## Fork wipe policy after remap
+
+`5138edc` adds the regression fixture for the existing `c8f1829`
+runtime. The `MREMAP_DONTUNMAP` case checks wipe policy on both
+surviving ranges. The fixed, equal-length move checks that a wipe
+slice and a neighboring keep slice preserve their individual policy.
+Both cases passed Node and two Chrome rounds each, including the
+machine, device and browser shutdown checks. The native Linux
+6.14.0-37 reference passed the first case and returned EFAULT for
+the mixed move. The target kernel supports moving multiple VMAs
+in the fixed, equal-length path. See `2026-11-25-wipe-remap`.
+
+## Explicit PCRE2 JIT and original GNU grep
+
+An x86-64 executable called the system PCRE2 JIT on a lookbehind
+pattern, checked nonzero JIT code size and exact match offsets, and
+then executed unmodified GNU grep 3.11 with `-oP`. Node and two
+Chrome rounds matched native stdout and exit 0. Every Chrome round
+closed the machine and devices, and Chrome closed after the second
+round. See `2026-11-25-pcre2-jit`.
