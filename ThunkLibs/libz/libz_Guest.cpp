@@ -34,6 +34,7 @@ __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmZlibVersionBridge(ui
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
   uint64_t, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateGetHeaderBridge(uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflatePrimeBridge(uint64_t, int, int);
@@ -311,6 +312,10 @@ extern "C" int ZEXPORT inflateInit_(z_streamp Stream, const char* Version, int S
 extern "C" int ZEXPORT inflate(z_streamp Stream, int Flush) {
   const uint64_t Result = fexfn_pack_FEXWasmInflateRunBridge(GuestAddress(Stream), Flush);
   return ApplyResult(Stream, Result);
+}
+
+extern "C" int ZEXPORT inflateGetHeader(z_streamp Stream, gz_headerp Header) {
+  return fexfn_pack_FEXWasmInflateGetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
 }
 
 extern "C" int ZEXPORT inflateSync(z_streamp Stream) {

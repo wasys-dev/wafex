@@ -25,6 +25,7 @@ using ZlibVersionBridge = int (*)(uint64_t, uint64_t);
 using InflateInit2WithAllocatorBridge = uint64_t (*)(uint64_t, int, uint64_t, int,
                                                       uint64_t, uint64_t, uint64_t, uint64_t);
 using InflateRunBridge = uint64_t (*)(uint64_t, int);
+using InflateGetHeaderBridge = int (*)(uint64_t, uint64_t);
 using InflateSyncBridge = uint64_t (*)(uint64_t);
 using InflateSyncPointBridge = int (*)(uint64_t);
 using InflatePrimeBridge = int (*)(uint64_t, int, int);
@@ -85,6 +86,7 @@ extern "C" uint64_t FEXWasmInflateInit2WithAllocatorBridge(
   uint64_t GuestDefaultAllocate, uint64_t GuestDefaultFree,
   uint64_t GuestAllocateUnpacker, uint64_t GuestFreeUnpacker);
 extern "C" uint64_t FEXWasmInflateRunBridge(uint64_t GuestStream, int Flush);
+extern "C" int FEXWasmInflateGetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader);
 extern "C" uint64_t FEXWasmInflateSyncBridge(uint64_t GuestStream);
 extern "C" int FEXWasmInflateSyncPointBridge(uint64_t GuestStream);
 extern "C" int FEXWasmInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value);
@@ -262,6 +264,10 @@ struct fex_gen_config<static_cast<InflateInit2WithAllocatorBridge>(&::FEXWasmInf
 
 template<>
 struct fex_gen_config<static_cast<InflateRunBridge>(&::FEXWasmInflateRunBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<InflateGetHeaderBridge>(&::FEXWasmInflateGetHeaderBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

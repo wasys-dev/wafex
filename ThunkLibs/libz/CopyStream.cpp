@@ -149,7 +149,9 @@ uint64_t CopyStream(uint64_t GuestDestination, uint64_t GuestSource) noexcept {
   }
 
   Destination->Initialized = true;
-  if constexpr (Family == StreamFamily::Deflate) {
+  if constexpr (Family == StreamFamily::Inflate) {
+    CopyInflateHeader(*Destination, *Source);
+  } else {
     if (auto* Header = Source->DeflateHeader.get()) {
       Header->Retain();
       Destination->DeflateHeader.reset(Header);

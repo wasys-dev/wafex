@@ -27,6 +27,13 @@ enum class StreamFamily : uint8_t {
   Deflate,
 };
 
+struct InflateHeaderState {
+  uint64_t GuestAddress {};
+  gz_header Host {};
+  uint32_t ExtraLength {};
+  uint32_t StringOffset {};
+};
+
 struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   explicit StreamSession(uint64_t Address, StreamFamily Kind) noexcept
     : GuestAddress {Address}
@@ -56,6 +63,7 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   std::atomic<uint32_t> References {1};
   z_stream Stream {};
   DeflateHeaderReference DeflateHeader;
+  InflateHeaderState InflateHeader;
   GuestZlibAllocator* Allocator {};
   std::mutex Mutex;
   InflateMessageSnapshot Message {};
@@ -69,6 +77,9 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   bool Poisoned {};
   bool ResetAdler {};
 };
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN void CopyInflateHeader(StreamSession& Destination,
+                                                  const StreamSession& Source) noexcept;
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
   StreamSession& Session, uint64_t ActualAllocate, uint64_t ActualFree,

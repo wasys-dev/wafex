@@ -438,6 +438,10 @@ static uint64_t fexfn_impl_libz_FEXWasmInflateRunBridge(uint64_t GuestStream, in
   return FEXWasm::LibZInternal::InflateStreamRunResult(GuestStream, Flush);
 }
 
+static int fexfn_impl_libz_FEXWasmInflateGetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
+  return FEXWasm::LibZInternal::InflateStreamGetHeader(GuestStream, GuestHeader);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmInflateSyncBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::InflateStreamSyncResult(GuestStream);
 }

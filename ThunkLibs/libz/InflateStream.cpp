@@ -21,6 +21,7 @@ $end_info$
 #include <memory>
 #include <mutex>
 #include <new>
+#include <span>
 #include <utility>
 #include <zlib.h>
 
@@ -51,6 +52,12 @@ static_assert(offsetof(z_stream, opaque) == offsetof(GuestZStream64, Opaque));
 static_assert(offsetof(z_stream, data_type) == offsetof(GuestZStream64, DataType));
 static_assert(offsetof(z_stream, adler) == offsetof(GuestZStream64, Adler));
 static_assert(offsetof(z_stream, reserved) == offsetof(GuestZStream64, Reserved));
+static_assert(sizeof(gz_header) == 80 && offsetof(gz_header, time) == 8 &&
+              offsetof(gz_header, os) == 20 && offsetof(gz_header, extra) == 24 &&
+              offsetof(gz_header, extra_len) == 32 && offsetof(gz_header, extra_max) == 36 &&
+              offsetof(gz_header, name) == 40 && offsetof(gz_header, name_max) == 48 &&
+              offsetof(gz_header, comment) == 56 && offsetof(gz_header, comm_max) == 64 &&
+              offsetof(gz_header, hcrc) == 68 && offsetof(gz_header, done) == 72);
 
 struct FreeBytes {
   void operator()(Bytef* Buffer) const noexcept {
@@ -99,6 +106,162 @@ bool WriteField(uint64_t Base, std::size_t Offset, const T& Value) noexcept {
 
 bool ReadStream(uint64_t GuestAddress, GuestZStream64* Stream) noexcept {
   return FEXWasmReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
+}
+
+constexpr int HeaderFieldUnchanged = -2;
+constexpr auto HeaderTimeUnchanged = std::numeric_limits<uLong>::max();
+constexpr auto HeaderExtraUnchanged = std::numeric_limits<uInt>::max();
+
+struct InflateHeaderCursor {
+  inflate_mode Mode {};
+  unsigned Bits {};
+  unsigned Length {};
+};
+
+void PrepareInflateHeaderOutput(gz_header& Head) noexcept {
+  Head.text = Head.xflags = Head.os = Head.hcrc = Head.done = HeaderFieldUnchanged;
+  Head.time = HeaderTimeUnchanged;
+  Head.extra_len = HeaderExtraUnchanged;
+}
+
+bool PublishInflateHeaderBytes(uint64_t Header, std::size_t PointerField, std::size_t CapacityField,
+                               unsigned& Stored, std::span<const Bytef> Bytes) noexcept {
+  if (Bytes.empty()) {
+    return true;
+  }
+  uint64_t Target {};
+  if (!ReadField(Header, PointerField, &Target)) {
+    return false;
+  }
+  if (!Target) {
+    return true;
+  }
+  uint32_t Capacity {};
+  if (!ReadField(Header, CapacityField, &Capacity)) {
+    return false;
+  }
+  if (Capacity <= Stored) {
+    return true;
+  }
+  const auto Count = std::min<std::size_t>(Bytes.size(), Capacity - Stored);
+  if (Stored > std::numeric_limits<uint64_t>::max() - Target) {
+    (void)FEXWasmWriteThunkResult(std::numeric_limits<uint64_t>::max(), Bytes.data(), 1);
+    return false;
+  }
+  if (!FEXWasmWriteThunkResult(Target + Stored, Bytes.data(), Count)) {
+    return false;
+  }
+  Stored += static_cast<unsigned>(Count);
+  return true;
+}
+
+enum class HeaderStringResult { Complete, Pending, Fault };
+
+HeaderStringResult PublishInflateHeaderString(uint64_t Header, std::size_t PointerField,
+                                              std::size_t CapacityField, bool Present,
+                                              unsigned& Stored, std::span<const Bytef>& Bytes) noexcept {
+  if (!Present) {
+    const uint64_t Null {};
+    return WriteField(Header, PointerField, Null) ? HeaderStringResult::Complete : HeaderStringResult::Fault;
+  }
+  const auto End = std::find(Bytes.begin(), Bytes.end(), 0);
+  const bool Terminated = End != Bytes.end();
+  const auto Length = Terminated ? static_cast<std::size_t>(End - Bytes.begin()) + 1 : Bytes.size();
+  if (!PublishInflateHeaderBytes(Header, PointerField, CapacityField, Stored, Bytes.first(Length))) {
+    return HeaderStringResult::Fault;
+  }
+  Bytes = Bytes.subspan(Length);
+  if (!Terminated) {
+    return HeaderStringResult::Pending;
+  }
+  Stored = 0;
+  return HeaderStringResult::Complete;
+}
+
+bool PublishInflateHeader(InflateHeaderState& Header, const InflateHeaderCursor& Before,
+                          int Flags, std::span<const Bytef> Bytes) noexcept {
+  const uint64_t Guest = Header.GuestAddress;
+  const auto& Head = Header.Host;
+  if ((Head.text != HeaderFieldUnchanged && !WriteField(Guest, offsetof(gz_header, text), Head.text)) ||
+      (Head.time != HeaderTimeUnchanged && !WriteField(Guest, offsetof(gz_header, time), Head.time)) ||
+      (Head.xflags != HeaderFieldUnchanged && !WriteField(Guest, offsetof(gz_header, xflags), Head.xflags)) ||
+      (Head.os != HeaderFieldUnchanged && !WriteField(Guest, offsetof(gz_header, os), Head.os))) {
+    return false;
+  }
+  if (Head.done == -1) {
+    return WriteField(Guest, offsetof(gz_header, done), Head.done);
+  }
+
+  // Native zlib validates and advances the envelope itself. Its buffers are
+  // null, so name/comment do not increment native length; keep the copied
+  // guest byte count independently, including when a buffer is truncated.
+  // Only inspect the input bytes native consumed. Finish at HCRC, before any
+  // deflate payload that may also have been consumed by that same call.
+  if (Before.Mode <= OS) {
+    if (Head.os == HeaderFieldUnchanged) {
+      return true;
+    }
+    constexpr std::array<std::size_t, 4> FixedWidths {2, 2, 4, 2};
+    std::size_t FixedBytes {};
+    for (unsigned Mode = Before.Mode; Mode <= OS; ++Mode) {
+      const auto Width = FixedWidths[Mode - HEAD];
+      FixedBytes += Mode == Before.Mode ? Width - Before.Bits / 8 : Width;
+    }
+    if (FixedBytes > Bytes.size()) {
+      return false;
+    }
+    Bytes = Bytes.subspan(FixedBytes);
+  }
+  if (Before.Mode <= EXLEN) {
+    if (Flags & 0x0400) {
+      if (Head.extra_len == HeaderExtraUnchanged) {
+        return true;
+      }
+      const std::size_t LengthBytes = 2 - (Before.Mode == EXLEN ? Before.Bits / 8 : 0);
+      if (LengthBytes > Bytes.size() || !WriteField(Guest, offsetof(gz_header, extra_len), Head.extra_len)) {
+        return false;
+      }
+      Header.ExtraLength = Head.extra_len;
+      Bytes = Bytes.subspan(LengthBytes);
+    } else {
+      const uint64_t Null {};
+      if (!WriteField(Guest, offsetof(gz_header, extra), Null)) {
+        return false;
+      }
+    }
+  }
+  if (Before.Mode <= EXTRA && (Flags & 0x0400)) {
+    const unsigned Remaining = Before.Mode == EXTRA ? Before.Length : Header.ExtraLength;
+    if (Remaining > Header.ExtraLength) {
+      return false;
+    }
+    unsigned Offset = Header.ExtraLength - Remaining;
+    const auto Count = std::min<std::size_t>(Remaining, Bytes.size());
+    if (!PublishInflateHeaderBytes(Guest, offsetof(gz_header, extra), offsetof(gz_header, extra_max),
+                                   Offset, Bytes.first(Count))) {
+      return false;
+    }
+    if (Count < Remaining) {
+      return true;
+    }
+    Bytes = Bytes.subspan(Count);
+  }
+  if (Before.Mode <= NAME) {
+    const auto Result = PublishInflateHeaderString(Guest, offsetof(gz_header, name), offsetof(gz_header, name_max),
+                                                   Flags & 0x0800, Header.StringOffset, Bytes);
+    if (Result != HeaderStringResult::Complete) {
+      return Result == HeaderStringResult::Pending;
+    }
+  }
+  if (Before.Mode <= COMMENT) {
+    const auto Result = PublishInflateHeaderString(Guest, offsetof(gz_header, comment), offsetof(gz_header, comm_max),
+                                                   Flags & 0x1000, Header.StringOffset, Bytes);
+    if (Result != HeaderStringResult::Complete) {
+      return Result == HeaderStringResult::Pending;
+    }
+  }
+  return (Head.hcrc == HeaderFieldUnchanged || WriteField(Guest, offsetof(gz_header, hcrc), Head.hcrc)) &&
+         (Head.done == HeaderFieldUnchanged || WriteField(Guest, offsetof(gz_header, done), Head.done));
 }
 
 SessionReference AcquireInflateControlSession(uint64_t GuestStream) noexcept {
@@ -434,6 +597,44 @@ FEXWASM_LIBZ_INTERNAL int InflateStreamInit2(uint64_t GuestStream, int WindowBit
                                                        InflateTestDefaultFree));
 }
 
+void CopyInflateHeader(StreamSession& Destination, const StreamSession& Source) noexcept {
+  Destination.InflateHeader = Source.InflateHeader;
+  if (Destination.InflateHeader.GuestAddress != 0) {
+    auto* State = reinterpret_cast<inflate_state*>(Destination.Stream.state);
+    // inflateCopy retains the pointer, but each session needs its own staging
+    // fields. Both registrations still write to the same guest object.
+    State->head = &Destination.InflateHeader.Host;
+  }
+}
+
+int InflateStreamGetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept {
+  SessionReference Session = AcquireInflateControlSession(GuestStream);
+  if (!Session || GuestHeader == 0) {
+    return Z_STREAM_ERROR;
+  }
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned) {
+    return Z_STREAM_ERROR;
+  }
+  auto* State = reinterpret_cast<inflate_state*>(Session->Stream.state);
+  if (!State || State->mode != HEAD || !(State->wrap & 2)) {
+    return Z_STREAM_ERROR;
+  }
+  auto& Header = Session->InflateHeader;
+  auto* Previous = State->head;
+  const int Result = ::inflateGetHeader(&Session->Stream, &Header.Host);
+  if (Result == Z_OK) {
+    if (!WriteField(GuestHeader, offsetof(gz_header, done), Header.Host.done)) {
+      State->head = Previous;
+      return Z_STREAM_ERROR;
+    }
+    Header.GuestAddress = GuestHeader;
+    Header.ExtraLength = 0;
+    Header.StringOffset = 0;
+  }
+  return Result;
+}
+
 uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   if (GuestStream == 0) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
@@ -524,6 +725,27 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
     }
   }
 
+  auto& Header = Session->InflateHeader;
+  const auto* State = reinterpret_cast<const inflate_state*>(Session->Stream.state);
+  const bool TrackHeader = Header.GuestAddress != 0 && State->mode >= HEAD && State->mode <= HCRC;
+  InflateHeaderCursor HeaderBefore;
+  OwnedBytes HeaderInputCopy;
+  const Bytef* HeaderInput = LocalInput;
+  if (TrackHeader) {
+    HeaderBefore = {State->mode, State->bits, State->length};
+    // If next_out shares the staged input buffer, native may overwrite bytes
+    // we still need to deliver to the registered metadata buffers.
+    if (Aliased) {
+      HeaderInputCopy = AllocateBytes(InputSize);
+      if (!HeaderInputCopy) {
+        return ResultWithMessage(Z_MEM_ERROR, InflateMessagePreserve);
+      }
+      std::memcpy(HeaderInputCopy.get(), LocalInput, InputSize);
+      HeaderInput = HeaderInputCopy.get();
+    }
+    PrepareInflateHeaderOutput(Header.Host);
+  }
+
   Session->Stream.next_in = const_cast<Bytef*>(LocalInput);
   Session->Stream.avail_in = Guest.AvailableIn;
   Session->Stream.total_in = Guest.TotalIn;
@@ -536,6 +758,8 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
 
   const InflateMessageSnapshot MessageBefore = Session->Message;
   const int Result = ::inflate(&Session->Stream, Flush);
+  Session->Stream.next_in = Z_NULL;
+  Session->Stream.next_out = Z_NULL;
   CaptureMessage(*Session);
   const uint32_t MessageID = ChangedMessageID(MessageBefore, Session->Message);
 
@@ -555,6 +779,11 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   // Actual inflate work is not reversible. If any result publication faults,
   // the synchronous guest #PF wins and this session cannot be retried from
   // stale guest pointers/counters. inflateEnd remains available for cleanup.
+  if (TrackHeader && !PublishInflateHeader(Header, HeaderBefore, State->flags,
+                                           std::span<const Bytef> {HeaderInput, Consumed})) {
+    Session->Poisoned = true;
+    return ResultWithMessage(Z_DATA_ERROR, MessageID);
+  }
   if (Produced != 0 && !FEXWasmWriteThunkResult(Guest.NextOut, ProducedBytes, Produced)) {
     Session->Poisoned = true;
     return ResultWithMessage(Z_DATA_ERROR, MessageID);
@@ -572,10 +801,6 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
     return ResultWithMessage(Z_DATA_ERROR, MessageID);
   }
 
-  // The internal host z_stream must not retain pointers into this call's
-  // temporary staging buffers between inflate calls.
-  Session->Stream.next_in = Z_NULL;
-  Session->Stream.next_out = Z_NULL;
   return ResultWithMessage(Result, MessageID);
 }
 
@@ -638,6 +863,7 @@ uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept {
   const uint32_t MessageID = Recovered ? InflateMessageNull : InflateMessagePreserve;
   Stream.avail_in = Guest.AvailableIn - Consumed;
   if (Recovered) {
+    Session->InflateHeader = {};
     CaptureMessage(*Session);
     const auto* State = reinterpret_cast<const inflate_state*>(Stream.state);
     Session->ResetAdler = State->wrap != 0;
@@ -788,6 +1014,7 @@ static uint64_t ResetInflateStreamResult(uint64_t GuestStream, InflateResetMode 
     return ResultWithMessage(Result, InflateMessagePreserve);
   }
 
+  Session->InflateHeader = {};
   if (Mode == InflateResetMode::ResetWindowBits) {
     Session->ResetAdler = ResetAdlerForWindowBits(WindowBits);
   }
