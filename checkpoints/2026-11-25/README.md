@@ -665,3 +665,73 @@ global data, stack data, and GS TLS. Both Chrome rounds used two
 configured CPUs, reached exact output and exit 0, and completed
 machine, device, and browser shutdown. Inputs and logs are in
 `i386-fork-proof` in the fixed SDK recovery directory.
+
+## Full-precision x87 FSINCOS
+
+JIT `1aca16f` lowers the FEX IR instruction with two allocated
+outputs. It captures the original operand for both calls and
+writes their results only after the signal-generation checks.
+The Wasm sine bridge preserves the sign of exact x87 zero.
+
+The baseline trapped on the full-precision fixture. The first
+lowering produced the correct cosine but returned positive zero
+for the sine of negative zero. The final build matched native
+x86-64 on the signed-zero bytes, produced both results in the
+correct x87 stack order, preserved the lower stack entry and the
+control word, and verified exact output and exit 0 in Node.
+Chrome completed two rounds and closed both virtual devices,
+the machine and the browser. Inputs and logs are in
+`x87-sincos-proof` in the fixed SDK recovery directory.
+
+## GNU Make process-launch gap
+
+The original GNU Make binary ran a two-job makefile through the
+fixed Node target and reached its first shell launch. Native
+Make produced the expected result. The Wasm target reported
+`make: /bin/sh: Operation not supported` and exited 2. The
+current private-copy fork profile admits no caller-supplied stack,
+while glibc's spawn fallback uses a stack and a shared child-to-
+parent error result. Success requires preserving both parts of
+that contract. The makefile and failure logs are in
+`gnu-make-spawn-gap` in the fixed SDK recovery directory.
+
+## Shared Wasm translations for call continuations
+
+JIT `e96f55b` publishes the FEX IR's externally callable entries
+through one Wasm function and selects the entry using the saved
+guest RIP. This retains the original compile-time address base
+and the same function signature. A CPython startup trace before
+the change recorded 3,737 distinct compilation misses in its
+observation window, including runs of static call continuations.
+
+A native-built fixture with 60 call continuations matched native
+output and exit 0 in both fixed Node runs. The variant emitting
+one translation per dispatch entry wrote 63 Wasm modules. With
+the shared entries it wrote three. The final fixture also passed
+two Chrome rounds and complete shutdown. A separate Node SMC
+fixture changed executable bytes between calls and returned the
+new value. Inputs and logs are in `multientry-proof`.
+
+## Original CPython and the zlib thunk
+
+The unchanged Ubuntu CPython 3.12 binary processed and verified
+a 16 KiB zlib round trip with its original x86 libz. Node and
+two Chrome rounds matched native output and exit 0 and completed
+shutdown. The browser proof gives each round a 240-second
+runtime observation window.
+
+JIT `4b35053` supplies the base `zlibVersion` ELF symbol through
+the existing zlib thunk. It copies the loaded Wasm library's
+NUL-terminated version into guest-owned storage, preserves errno,
+and releases the buffer when the guest DSO unloads. The fixed
+Node target verified pointer reuse and two real unload/reload
+cycles. The same original CPython binary read version 1.3.1 and
+computed CRC-32 and Adler-32 through the final Wasm thunk in Node
+and two Chrome rounds. Both rounds closed the machine and
+devices, and the browser closed successfully.
+
+The full compression script with the Wasm thunk reaches
+`zlib.compress` after successfully importing the module. It
+still fails at stream initialization. CPython supplies its own
+allocation and free callbacks, which the current stream bridge
+rejects. Inputs and both result paths are in `python-runtime-proof`.
