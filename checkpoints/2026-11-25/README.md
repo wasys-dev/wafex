@@ -1378,3 +1378,31 @@ the existing short pipe splice case matched native in Node. Browser
 coverage applies to the seek-and-write case. External inode shrink
 still has the existing concurrent readback limit. Sources, fixed
 images and logs are in `2026-11-25-unpositioned-write-growth`.
+
+The optimized GCC `-O2` fixture was also replayed with the exact same
+x86 ELF and runtime on both versions. The baseline branched to its
+metadata error diagnostic, while `bdbe809` matched native stdout
+and exit 0 in Node and two Chrome runs. Both Chrome runs completed
+shutdown. See `2026-11-25-optimized-write-growth`.
+
+## Saving and restoring selected x86 floating-point flags
+
+`389277e` exports `fegetexceptflag` and `fesetexceptflag` at
+`GLIBC_2.2.5`. The getter snapshots selected x87 and SSE status
+bits. The setter preserves unrelated flags and controls, clears
+selected zero bits in both units, and installs new sticky bits in
+MXCSR without raising the corresponding exception. The versioned
+x86 consumer verified the x87 invalid-operation bit, SSE flags,
+unchanged masks and rounding, and no SIGFPE when installing an
+enabled divide-by-zero sticky bit. Native, Node and two Chrome runs
+matched stdout and exit 7. Both Chrome runs completed shutdown.
+Evidence is in `2026-11-25-libm-fenv-sticky`.
+
+## Original jq with Unicode regex captures
+
+Unmodified Ubuntu jq 1.7 with its x86-64 libjq and libonig ran a
+JSON transformation using named regex captures over ASCII and
+UTF-8 input, grouping, numeric conversion and sorting. Node and
+two Chrome runs matched native JSON and exit 0. Both Chrome runs
+closed the machine and devices. Evidence is in
+`2026-11-25-original-jq`.
