@@ -30,8 +30,10 @@ inline bool NeedsGuestMemoryImports(const FEXCore::IR::IRListView& IR) {
       (void)CodeNode;
       switch (Op->Op) {
       case FEXCore::IR::IROps::OP_LOADMEM:
+      case FEXCore::IR::IROps::OP_WASMLOADMEM:
       case FEXCore::IR::IROps::OP_STOREMEM:
       case FEXCore::IR::IROps::OP_LOADMEMTSO:
+      case FEXCore::IR::IROps::OP_WASMLOADMEMTSO:
       case FEXCore::IR::IROps::OP_STOREMEMTSO:
       case FEXCore::IR::IROps::OP_LOADMEMPAIR:
       case FEXCore::IR::IROps::OP_STOREMEMPAIR:
@@ -58,11 +60,16 @@ inline bool NeedsGuestMemoryImports(const FEXCore::IR::IRListView& IR) {
       case FEXCore::IR::IROps::OP_WASMVLOADVECTORELEMENT:
       case FEXCore::IR::IROps::OP_VSTOREVECTORELEMENT:
       case FEXCore::IR::IROps::OP_VBROADCASTFROMMEM:
+      case FEXCore::IR::IROps::OP_WASMVBROADCASTFROMMEM:
       case FEXCore::IR::IROps::OP_VLOADNONTEMPORAL:
+      case FEXCore::IR::IROps::OP_WASMVLOADNONTEMPORAL:
       case FEXCore::IR::IROps::OP_VLOADVECTORMASKED:
+      case FEXCore::IR::IROps::OP_WASMLOADVECTORMASKED:
       case FEXCore::IR::IROps::OP_VSTOREVECTORMASKED:
       case FEXCore::IR::IROps::OP_VLOADVECTORGATHERMASKED:
       case FEXCore::IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS:
+      case FEXCore::IR::IROps::OP_WASMVLOADVECTORGATHERMASKED:
+      case FEXCore::IR::IROps::OP_WASMVLOADVECTORGATHERMASKEDQPS:
       case FEXCore::IR::IROps::OP_VSTORENONTEMPORAL:
       case FEXCore::IR::IROps::OP_VSTORENONTEMPORALPAIR: return true;
       default: break;
