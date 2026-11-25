@@ -216,3 +216,32 @@ their 64-bit forms. The x86-64 thunk and consumer built with native
 thunkgen and have the pinned ELF symbol versions. Native comparisons
 matched checksums of concatenated segments, including a virtual 4 GiB
 suffix. Target Wasm host linkage and execution remain pending.
+
+## Prepared browser bundles and ioctl adapters
+
+JIT `93618a8` lets `run-linux-fex.sh --prepare-only --bundle-manifest`
+record the prepared initramfs, the selected kernel package and optional
+disk. The browser launcher consumes that manifest through local files.
+Packaging and HTTP round-trip checks covered no disk, snapshot and
+writable ext4. A manifest using the digest-checked archived proc-openat2
+bundle booted twice in Chrome 153.0.8010.36 with Linux `10e7181` and
+runtime `8bd2298`. Both rounds matched the x86 program output and exit
+status 7 and completed machine and device shutdown. The browser session
+and server closed. Evidence and input digests are in
+`2026-11-25-browser-manifest`. The archive predates this source checkpoint.
+
+JIT `6272dbd` adds reusable CRC composition operators. Native LLVM22
+thunkgen built the x86-64 DSO and consumer with `ZLIB_1.2.12` bindings
+for all three functions. GCC and Clang checks against pinned zlib 1.3.1
+covered operator reuse, an empty suffix and a virtual 4 GiB suffix.
+
+JIT `ebb6b93`, `f946080` and `4d5ba6f` implement loop control add/remove,
+TUN persistence and owner/group configuration, and PTY packet-mode
+queries. FEX `b956dd2a5` routes the x86-64 and i386 calls through these
+adapters only in the Wasm build. GCC and Clang probes exercised real TUN
+configuration in isolated native namespaces and PTY packet-mode status
+changes. The loop probe exercised signed indexes and all six syscall
+words with interposition and checked actual bad-file-descriptor errors.
+The host denied opening loop-control, so device creation and removal
+still require execution in the target. The updated JIT and FEX sources
+still await a full Linux64 SDK build and target tests.
