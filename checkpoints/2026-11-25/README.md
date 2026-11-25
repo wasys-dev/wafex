@@ -132,3 +132,29 @@ Private zlib now supports `inflatePrime` and `inflateMark` at
 `b870068`, with versioned link coverage at `83d1bfb`. The production
 bridge and pinned zlib references validated bit-level restart and signed
 marks, including negative sentinels. Target Wasm execution remains pending.
+
+## Shared runtime bundles and long string operations
+
+Launcher `859e1ac` can assemble a bundle with `--prepare-only`. Its output
+lists the absolute initramfs path and the optional effective disk path.
+The same initramfs can be supplied directly to the Node runner and the
+private browser fixture at `7a32058`. The browser fixture serves only the
+specified artifacts on loopback. Its two-boot gate verifies the exact
+program marker, one pass each, `machine.closed` and device shutdown.
+Chrome 153.0.8010.36 passed both rounds with the archived `proc-openat2`
+bundle, Linux `10e7181` and runtime `8bd2298`. The kernel JS input was
+digest-matched to the original archived files, including the bare package
+imports rewritten by the server. Evidence is in
+`2026-11-25-private-browser-fixture` in the recovery root.
+
+JIT `58b3ddb` yields to the dispatcher between chunks of at most 1024
+completed elements in REP MOVS and STOS with single-stepping inactive.
+It restores the pending RIP, count and pointers before the dispatcher's
+poll. Recompiled native FEX IR produced the tested Wasm functions.
+In Node v25.9.0, both byte operations and directions yielded twice and
+performed exactly 2051 stores without replay. The fault/restart fixtures
+also passed with the updated emitter. The qword probe verified a fault
+after a yield and tested that nonzero packed TF retains the existing step
+path. These probes use reference memory imports. Current-source FEX
+cross-building and Linux signal delivery at the new boundary remain pending.
+Generated Wasm, the input ELFs and evidence are in `2026-11-25-rep-cooperative`.
