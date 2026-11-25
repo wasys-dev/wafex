@@ -71,6 +71,7 @@ enum : int {
   GuestUDPCork = 1,
   GuestUDPSegment = 103,
   GuestUDPGRO = 104,
+  GuestTCPInq = 36,
   GuestSOPassPIDFD = 76,
   GuestSOPeerPIDFD = 77,
   GuestSOPeerGroups = 59,
@@ -105,6 +106,12 @@ static_assert(UDP_SEGMENT == GuestUDPSegment);
 #endif
 #ifdef UDP_GRO
 static_assert(UDP_GRO == GuestUDPGRO);
+#endif
+#ifdef TCP_INQ
+static_assert(TCP_INQ == GuestTCPInq);
+#endif
+#ifdef TCP_CM_INQ
+static_assert(TCP_CM_INQ == GuestTCPInq);
 #endif
 #ifdef SO_BINDTOIFINDEX
 static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
@@ -558,6 +565,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
+    case GuestTCPInq:
     case TCP_SAVE_SYN: return ValueKind::Integer;
     default: return ValueKind::Unsupported;
     }
@@ -714,6 +722,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_FASTOPEN_CONNECT:
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
+    case GuestTCPInq:
     case TCP_SAVE_SYN: return ValueKind::Integer;
     case TCP_SAVED_SYN: return ValueKind::TCPSavedSyn;
     default: return ValueKind::Unsupported;
