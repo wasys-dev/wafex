@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -122,6 +123,13 @@ long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
 long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                 std::int64_t* InputOffset, std::int32_t OutFD, std::int64_t* OutputOffset,
                                 std::uint64_t Length, std::uint32_t Flags) noexcept;
+
+// Recognizes a readable pipe and writable regular file. Owns the one host
+// splice with no VMA or guest-memory lock held and refreshes initialized
+// mappings. A disengaged result leaves the syscall to the caller.
+std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
+                                                int OutFD, std::int64_t* OutputOffset, std::uint64_t Length,
+                                                std::uint32_t Flags) noexcept;
 
 uint64_t FEXWasmTruncate(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, int64_t Length);
 uint64_t FEXWasmFtruncate(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int32_t FD, int64_t Length);

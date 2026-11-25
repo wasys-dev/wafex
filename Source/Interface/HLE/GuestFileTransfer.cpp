@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <fcntl.h>
+#include <optional>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -276,19 +277,31 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
   }
 
   int StableInFD = -1;
+  std::optional<long> PipeToFileResult;
   if (!OutOffsetCopyFailed && !InOffsetCopyFailed) {
-    const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareSpliceInputSync(
-      Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestInOffset != 0 ? &InOffset : nullptr, GuestOutOffset != 0, Length,
-      StableInFD);
-    if (SyncResult != 0) {
-      return SyncResult;
+    if (GuestInOffset == 0) {
+      PipeToFileResult = FEX::HLE::FEXWasmSplicePipeToFileStable(
+        Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestOutOffset != 0 ? &OutOffset : nullptr, Length, Flags);
+    }
+    if (!PipeToFileResult) {
+      const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareSpliceInputSync(
+        Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestInOffset != 0 ? &InOffset : nullptr, GuestOutOffset != 0, Length,
+        StableInFD);
+      if (SyncResult != 0) {
+        return SyncResult;
+      }
     }
   }
   ScopedStableDescriptor StableSource {StableInFD};
 
-  errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_splice), static_cast<long>(StableInFD >= 0 ? StableInFD : InFD), HostInOffset,
-                                static_cast<long>(OutFD), HostOutOffset, static_cast<long>(Length), static_cast<long>(Flags));
+  long Result;
+  if (PipeToFileResult) {
+    Result = *PipeToFileResult;
+  } else {
+    errno = 0;
+    Result = ::syscall(static_cast<long>(SYS_splice), static_cast<long>(StableInFD >= 0 ? StableInFD : InFD), HostInOffset,
+                       static_cast<long>(OutFD), HostOutOffset, static_cast<long>(Length), static_cast<long>(Flags));
+  }
   if (Result < 0) {
     return SyscallResult(Result);
   }
