@@ -14,6 +14,7 @@ $end_info$
 #include <type_traits>
 #include <zlib.h>
 
+#include "ChecksumCombine.h"
 #include "common/Host.h"
 #include "FEXWasm/ThunkArguments.h"
 
@@ -135,6 +136,22 @@ static uLong fexfn_impl_libz_crc32(uLong Crc, guest_layout<const Bytef*> GuestIn
 
 static uLong fexfn_impl_libz_adler32(uLong Adler, guest_layout<const Bytef*> GuestInput, uInt InputSize) {
   return ChecksumGuestInput(Adler, GuestInput, InputSize, ::adler32);
+}
+
+static uLong fexfn_impl_libz_crc32_combine(uLong First, uLong Second, z_off_t SecondLength) {
+  return ::crc32_combine(First, Second, SecondLength);
+}
+
+static uLong fexfn_impl_libz_crc32_combine64(uLong First, uLong Second, z_off64_t SecondLength) {
+  return ::crc32_combine64(First, Second, SecondLength);
+}
+
+static uLong fexfn_impl_libz_adler32_combine(uLong First, uLong Second, z_off_t SecondLength) {
+  return ::adler32_combine(First, Second, SecondLength);
+}
+
+static uLong fexfn_impl_libz_adler32_combine64(uLong First, uLong Second, z_off64_t SecondLength) {
+  return ::adler32_combine64(First, Second, SecondLength);
 }
 
 static int fexfn_impl_libz_compress2(guest_layout<Bytef*> GuestOutput,

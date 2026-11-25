@@ -15,6 +15,7 @@ foreach(_required_path IN ITEMS
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Host.h"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include/common/Guest.h"
     "${FEX_WASM_JIT_SOURCE_ROOT}/scripts/prepare-thunk-provider.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ChecksumCombine.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/DeflateStream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/CopyStream.cpp"
@@ -96,7 +97,9 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
       "--host-clang-args-file=${FEX_THUNKGEN_HOST_ARGS_FILE}" -- -std=c++20
       -DARCHITECTURE_wasm64=1 "-isystem${FEX_SOURCE_ROOT}/ThunkLibs/include"
       ${_zlib_include_args}
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp" "${FEX_THUNKGEN_HOST_ARGS_FILE}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ChecksumCombine.h"
+            "${FEX_THUNKGEN_HOST_ARGS_FILE}"
     VERBATIM)
 
   add_library(z-host-64 SHARED libz_Host.cpp "${_generated_interface}")
@@ -156,6 +159,7 @@ elseif (FEX_LIBZ_THUNK_SIDE STREQUAL "guest")
       -std=c++20 --target=x86_64-linux-gnu --sysroot "${FEX_X86_DEV_ROOTFS}"
       "-isystem${FEX_SOURCE_ROOT}/ThunkLibs/include" ${_zlib_include_args}
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libz_interface.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ChecksumCombine.h"
     VERBATIM)
 
   add_library(z-guest SHARED libz_Guest.cpp "${_generated_interface}")

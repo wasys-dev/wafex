@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include <zlib.h>
+#include "ChecksumCombine.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -12,6 +12,72 @@ constexpr unsigned InputChunk = 11;
 constexpr unsigned OutputChunk = 37;
 constexpr unsigned DeflateInputChunk = 17;
 constexpr unsigned DeflateOutputChunk = 31;
+
+int CheckCombinedChecksums() {
+  struct Checksums {
+    uLong CRC;
+    uLong Adler;
+    bool operator==(const Checksums&) const = default;
+  };
+  const auto Digest = [](const Bytef* Buffer, uInt Size) {
+    return Checksums {
+      ::crc32(::crc32(0, nullptr, 0), Buffer, Size),
+      ::adler32(::adler32(0, nullptr, 0), Buffer, Size),
+    };
+  };
+  const auto Combine = [](Checksums Left, Checksums Right, z_off_t Length) {
+    return Checksums {
+      ::crc32_combine(Left.CRC, Right.CRC, Length),
+      ::adler32_combine(Left.Adler, Right.Adler, Length),
+    };
+  };
+  const auto Combine64 = [](Checksums Left, Checksums Right, z_off64_t Length) {
+    return Checksums {
+      ::crc32_combine64(Left.CRC, Right.CRC, Length),
+      ::adler32_combine64(Left.Adler, Right.Adler, Length),
+    };
+  };
+
+  const Bytef Input[] {0, 0x83, 'a', 0, 0xff, 'b', 0, 'u', 0xfe, 0, 0x91};
+  constexpr uInt PrefixSize = 5;
+  constexpr uInt SuffixSize = sizeof(Input) - PrefixSize;
+  const auto Prefix = Digest(Input, PrefixSize);
+  const auto Suffix = Digest(Input + PrefixSize, SuffixSize);
+  const auto Whole = Digest(Input, sizeof(Input));
+  const auto Empty = Digest(nullptr, 0);
+  errno = EDOM;
+  if (Combine(Prefix, Suffix, SuffixSize) != Whole ||
+      Combine64(Prefix, Suffix, SuffixSize) != Whole ||
+      Combine(Prefix, Empty, 0) != Prefix || Combine64(Prefix, Empty, 0) != Prefix ||
+      errno != EDOM) {
+    return 1;
+  }
+  if (::adler32_combine(Prefix.Adler, Suffix.Adler, -1) != 0xffffffffUL ||
+      ::adler32_combine64(Prefix.Adler, Suffix.Adler, -1) != 0xffffffffUL || errno != EDOM) {
+    return 2;
+  }
+
+  // Build a 4 GiB virtual all-zero suffix via segments small enough for
+  // a signed 32-bit length. A single combine must accept the full length.
+  constexpr z_off_t Segment = z_off_t {1} << 30;
+  const Bytef Zeros[256] {};
+  auto ZeroSegment = Digest(Zeros, sizeof(Zeros));
+  for (z_off_t Length = sizeof(Zeros); Length < Segment; Length *= 2) {
+    ZeroSegment = Combine(ZeroSegment, ZeroSegment, Length);
+  }
+  auto Expected = Prefix;
+  auto LongSuffix = Empty;
+  for (int Index = 0; Index < 4; ++Index) {
+    Expected = Combine(Expected, ZeroSegment, Segment);
+    LongSuffix = Combine(LongSuffix, ZeroSegment, Segment);
+  }
+  if (Combine(Prefix, LongSuffix, Segment * 4) != Expected ||
+      Combine64(Prefix, LongSuffix, Segment * 4) != Expected ||
+      Combine(Prefix, LongSuffix, 0) == Expected || errno != EDOM) {
+    return 3;
+  }
+  return 0;
+}
 
 int CheckPrimeAndMark() {
   constexpr long OutsideBlock = -(1L << 16);
@@ -477,6 +543,9 @@ int main() {
   }
   if (const int IndexResult = CheckPrimeAndMark()) {
     return 80 + IndexResult;
+  }
+  if (const int ChecksumResult = CheckCombinedChecksums()) {
+    return 100 + ChecksumResult;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;

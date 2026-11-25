@@ -19,6 +19,7 @@ $end_info$
 #include <limits>
 #include <unistd.h>
 
+#include "ChecksumCombine.h"
 #include "InflateStream.h"
 #include "GzipStream.h"
 

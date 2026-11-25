@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include <zlib.h>
+#include "ChecksumCombine.h"
 
 #include <common/GeneratorInterface.h>
 
@@ -197,6 +197,18 @@ struct fex_gen_param<static_cast<Crc32>(&::crc32), 1, const Bytef*> : fexgen::pt
 
 template<>
 struct fex_gen_config<static_cast<Adler32>(&::adler32)> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::crc32_combine> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::crc32_combine64> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::adler32_combine> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::adler32_combine64> : fexgen::custom_host_impl {};
 
 // These private bridges keep the generated guest pack ABI while letting the
 // public zlib entrypoints be ordinary guest wrappers. custom_guest_entrypoint
