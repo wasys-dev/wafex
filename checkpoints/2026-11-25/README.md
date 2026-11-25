@@ -185,3 +185,30 @@ with a recording backend and passed in Node, preserving negative and high
 tests also passed. The Wasm probe uses the stock compiler and an isolated
 recording backend. Target execution with the production Linux64 SDK
 remains pending. The probe is in `2026-11-25-host-syscall-words`.
+
+## Dual-CPU browser boots and file-copy coherence
+
+Browser launcher `d58e28f` forwards `--cpus` on every boot. With archived
+Linux `10e7181` and runtime `8bd2298`, a Wasm64 program checked that
+`/proc/stat` had exactly CPU 0 and CPU 1. Node completed the run and both
+Chrome 153.0.8010.36 rounds independently verified the CPU lines, one pass
+marker and machine/device shutdown. The initial archive and evidence are
+in `2026-11-25-browser-smp`. This verifies the Linux boot environment for
+future hosted thread tests.
+
+Private `595ad85` adds destination mapping refresh for `copy_file_range`
+when the output offset is implicit. A single Linux syscall consumes the
+shared descriptor position. The mapping transaction flushes dirty source
+bytes before the copy and refreshes populated destination aliases and
+invalidates their executable ranges. GCC and Clang static x86 references
+confirmed the shared position, shared and clean private views, preservation
+of a private COW page, and re-execution of the updated code. The Wasm-gated
+source passed Clang syntax with generated FEX headers. The existing
+unpositioned path still leaves some EOF growth cases to the host operation.
+Full target validation awaits the SDK.
+
+Private zlib `1a3ac53` adds CRC32 and Adler-32 checksum combination and
+their 64-bit forms. The x86-64 thunk and consumer built with native
+thunkgen and have the pinned ELF symbol versions. Native comparisons
+matched checksums of concatenated segments, including a virtual 4 GiB
+suffix. Target Wasm host linkage and execution remain pending.
