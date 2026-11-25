@@ -11,8 +11,10 @@
 #include <FEXCore/Core/CoreState.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <linux/fs.h>
+#include <linux/loop.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -36,6 +38,23 @@ static_assert(BLKALIGNOFF == 0x127A);
 static_assert(BLKPBSZGET == 0x127B);
 static_assert(BLKZEROOUT == 0x127F);
 
+static_assert(LOOP_SET_FD == 0x4C00);
+static_assert(LOOP_CLR_FD == 0x4C01);
+static_assert(LOOP_SET_STATUS64 == 0x4C04);
+static_assert(LOOP_GET_STATUS64 == 0x4C05);
+static_assert(LOOP_CONFIGURE == 0x4C0A);
+static_assert(LOOP_CTL_GET_FREE == 0x4C82);
+// Both x86 ABIs use the same fixed-width, pointer-free layouts for these
+// requests. The legacy loop_info structure has a different layout.
+static_assert(sizeof(struct loop_info64) == 232);
+static_assert(offsetof(struct loop_info64, lo_offset) == 24);
+static_assert(offsetof(struct loop_info64, lo_flags) == 52);
+static_assert(offsetof(struct loop_info64, lo_file_name) == 56);
+static_assert(offsetof(struct loop_info64, lo_init) == 216);
+static_assert(sizeof(struct loop_config) == 304);
+static_assert(offsetof(struct loop_config, info) == 8);
+static_assert(offsetof(struct loop_config, __reserved) == 240);
+
 constexpr std::uint32_t I386_BLKGETSIZE64 = 0x80041272;
 
 std::uint64_t ErrorResult(int Error) noexcept {
@@ -46,12 +65,52 @@ long HostPointerWord(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
-long RunBlockIoctl(std::int32_t FD, std::uint32_t Command, void* HostOutput) noexcept {
+long RunIoctlWord(std::int32_t FD, std::uint32_t Command, long Argument) noexcept {
   errno = 0;
-  // Keep each variadic syscall argument in a machine-word type. The guest
-  // pointer is never passed to the host kernel.
-  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(HostOutput),
-                   0L, 0L, 0L);
+  // The variadic syscall reads six machine-word arguments.
+  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), Argument, 0L, 0L, 0L);
+}
+
+long RunBlockIoctl(std::int32_t FD, std::uint32_t Command, void* HostOutput) noexcept {
+  return RunIoctlWord(FD, Command, HostPointerWord(HostOutput));
+}
+
+std::uint64_t LoopIoctlResult(long Result) noexcept {
+  return Result == -1 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+}
+
+template<typename Value>
+std::uint64_t RunLoopInput(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
+  Value Input {};
+  void* HostArgument = &Input;
+  if (FEXWasmCopyFromUser(&Input, reinterpret_cast<const void*>(GuestArgument), sizeof(Input)) != 0) {
+    // Let Linux perform fd and permission checks before rejecting the buffer.
+    HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
+  }
+  return LoopIoctlResult(RunBlockIoctl(FD, Command, HostArgument));
+}
+
+std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
+  switch (Command) {
+  case LOOP_CTL_GET_FREE:
+  case LOOP_CLR_FD: return LoopIoctlResult(RunIoctlWord(FD, Command, 0L));
+  case LOOP_SET_FD:
+    // The loop driver stores arg in loop_config.fd, which is a u32.
+    return LoopIoctlResult(RunIoctlWord(FD, Command, static_cast<std::uint32_t>(GuestArgument)));
+  case LOOP_CONFIGURE: return RunLoopInput<struct loop_config>(FD, Command, GuestArgument);
+  case LOOP_SET_STATUS64: return RunLoopInput<struct loop_info64>(FD, Command, GuestArgument);
+  case LOOP_GET_STATUS64: {
+    struct loop_info64 Output {};
+    // For a null pointer Linux returns EINVAL before checking whether the
+    // loop device is bound. For other addresses it looks up status first.
+    const long Result = RunBlockIoctl(FD, Command, GuestArgument == 0 ? nullptr : &Output);
+    if (Result != 0 || GuestArgument == 0) {
+      return LoopIoctlResult(Result);
+    }
+    return FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestArgument), &Output, sizeof(Output)) == 0 ? 0 : ErrorResult(EFAULT);
+  }
+  default: return ErrorResult(ENOTTY);
+  }
 }
 
 template<typename GuestPointer>
@@ -122,6 +181,12 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   switch (Command) {
+  case LOOP_CTL_GET_FREE:
+  case LOOP_CLR_FD:
+  case LOOP_SET_FD:
+  case LOOP_CONFIGURE:
+  case LOOP_GET_STATUS64:
+  case LOOP_SET_STATUS64: return RunLoopIoctl(FD, Command, GuestArgument);
   case BLKROSET: return RunScalarMutation(Frame, FD, Command, GuestArgument);
   case BLKDISCARD:
   case BLKZEROOUT: return RunRangeMutation(Frame, FD, Command, GuestArgument);
@@ -163,6 +228,12 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   switch (Command) {
+  case LOOP_CTL_GET_FREE:
+  case LOOP_CLR_FD:
+  case LOOP_SET_FD:
+  case LOOP_CONFIGURE:
+  case LOOP_GET_STATUS64:
+  case LOOP_SET_STATUS64: return RunLoopIoctl(FD, Command, GuestArgument);
   case BLKROSET: return RunScalarMutation(Frame, FD, Command, GuestArgument);
   case BLKDISCARD:
   case BLKZEROOUT: return RunRangeMutation(Frame, FD, Command, GuestArgument);
