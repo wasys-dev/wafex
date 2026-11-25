@@ -1885,3 +1885,22 @@ preceding checkpoint matched native stdout byte for byte, including
 the fixture's function DIE. Node and two Chromium boots exited zero
 and completed shutdown. The input, unchanged executable and logs
 are in `2026-11-26-original-readelf-dwarf`.
+
+## MMX PALIGNR, IPv6 interface selection, and magnitude ordering
+
+JIT `14d0eba` lowers byte extraction for the MMX form of `PALIGNR`.
+The ELF checks every in-range offset, out-of-range zero fill, tied
+operands and the existing XMM path. JIT `e179599` forwards
+`IPV6_UNICAST_IF` while preserving its network-order interface
+index and Linux option length rules. The fixture uses the loopback
+interface with TCP and UDP and checks selection, reset and errors.
+JIT `87b34ff` supplies the float and double `totalordermag` bindings
+for both `GLIBC_2.25` and `GLIBC_2.31`. The linked consumer checks
+both calling conventions and the unchanged floating-point state.
+
+With FEX `1f152ff90` and the pinned Wasm64 SDK, all three ELF cases
+matched the required output and exit status in Node 24.18.0.
+Chromium 153.0.8010.36 ran each image twice, verified the same
+results and completed machine, device and browser shutdown. The
+images, build identities and logs are archived in
+`2026-11-26-portability-capabilities`.
