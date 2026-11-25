@@ -87,6 +87,8 @@ enum : int {
   GuestIPMSFilter = 41,
   GuestIPFreebind = 15,
   GuestIPBindAddressNoPort = 24,
+  GuestIPUnicastIf = 50,
+  GuestIPLocalPortRange = 51,
   GuestSONetNSCookie = 71,
   GuestIPv6MTU = 24,
   GuestIPv6ReceivePathMTU = 60,
@@ -136,6 +138,12 @@ static_assert(IP_FREEBIND == GuestIPFreebind);
 #endif
 #ifdef IP_BIND_ADDRESS_NO_PORT
 static_assert(IP_BIND_ADDRESS_NO_PORT == GuestIPBindAddressNoPort);
+#endif
+#ifdef IP_UNICAST_IF
+static_assert(IP_UNICAST_IF == GuestIPUnicastIf);
+#endif
+#ifdef IP_LOCAL_PORT_RANGE
+static_assert(IP_LOCAL_PORT_RANGE == GuestIPLocalPortRange);
 #endif
 #ifdef IPV6_FREEBIND
 static_assert(IPV6_FREEBIND == GuestIPv6Freebind);
@@ -618,6 +626,8 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_RECVERR:
     case GuestIPFreebind:
     case GuestIPBindAddressNoPort:
+    case GuestIPUnicastIf:
+    case GuestIPLocalPortRange:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS: return ValueKind::IPv4Scalar;
     case IP_MULTICAST_TTL:
@@ -785,6 +795,8 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_RECVERR:
     case GuestIPFreebind:
     case GuestIPBindAddressNoPort:
+    case GuestIPUnicastIf:
+    case GuestIPLocalPortRange:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS:
     case IP_MTU: return ValueKind::Integer;
@@ -827,7 +839,8 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IP) {
     return Option == IP_RECVERR || Option == IP_MTU_DISCOVER || Option == IP_RECVTOS || Option == IP_MTU ||
-           Option == GuestIPFreebind || Option == GuestIPBindAddressNoPort;
+           Option == GuestIPFreebind || Option == GuestIPBindAddressNoPort ||
+           Option == GuestIPUnicastIf || Option == GuestIPLocalPortRange;
   }
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
@@ -1667,19 +1680,26 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     HostOptlen = static_cast<int>(ReadLimit);
     break;
   }
-  case ValueKind::IPv4Scalar:
+  case ValueKind::IPv4Scalar: {
+    // Linux reads the scalar before checking the exact length for these
+    // options. Keep the original length and the unchanged wire bytes.
+    const bool ExactLength = Option == GuestIPUnicastIf || Option == GuestIPLocalPortRange;
     if (Optlen >= static_cast<int32_t>(sizeof(IntegerValue))) {
       if (!CopyFromGuest(&IntegerValue, GuestOptval, sizeof(IntegerValue))) {
         return ErrorResult(EFAULT);
       }
-      HostOptlen = sizeof(IntegerValue);
+      if (!ExactLength) {
+        HostOptlen = sizeof(IntegerValue);
+      }
     } else if (Optlen != 0) {
       uint8_t ByteValue {};
       if (!CopyFromGuest(&ByteValue, GuestOptval, sizeof(ByteValue))) {
         return ErrorResult(EFAULT);
       }
       IntegerValue = ByteValue;
-      HostOptlen = sizeof(ByteValue);
+      if (!ExactLength) {
+        HostOptlen = sizeof(ByteValue);
+      }
     } else {
       // These IPv4 options interpret a zero-length value as integer zero;
       // IP_TTL itself lets the kernel reject the missing byte.
@@ -1687,6 +1707,7 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
       HostOptlen = 0;
     }
     break;
+  }
   case ValueKind::IPv4Options:
     // Linux checks the 40-byte limit before copying the option bytes. The
     // socket has already been validated above; preserve that error ordering
