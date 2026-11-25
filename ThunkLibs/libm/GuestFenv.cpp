@@ -17,6 +17,26 @@ namespace {
 // The glibc x86-64 ABI omits the architecture's denormal-operand flag.
 constexpr uint32_t PublicExceptions = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
 static_assert(PublicExceptions == 0x3d);
+constexpr uint32_t DenormalException = 0x02;
+constexpr uint32_t HardwareExceptions = PublicExceptions | DenormalException;
+constexpr uint32_t X87ExtendedPrecision = 0x0300;
+constexpr uint32_t X87SavedControls = HardwareExceptions | X87ExtendedPrecision | 0x0c00;
+constexpr unsigned SSEExceptionMaskShift = 7;
+// The second sentinel belongs to the glibc x86 ABI, even when the x86 build
+// sysroot's <fenv.h> does not expose the GNU FE_NOMASK_ENV macro.
+constexpr uintptr_t NoMaskEnvironment = UINTPTR_MAX - 1;
+static_assert(sizeof(fenv_t) == 32 && offsetof(fenv_t, __control_word) == 0 &&
+              offsetof(fenv_t, __status_word) == 4 && offsetof(fenv_t, __mxcsr) == 28);
+
+void SaveEnvironment(fenv_t& Environment) noexcept {
+  __asm__ volatile("fnstenv %0\n\tstmxcsr %1"
+                   : "=m"(Environment), "=m"(Environment.__mxcsr) : : "memory");
+}
+
+void RestoreEnvironment(const fenv_t& Environment) noexcept {
+  __asm__ volatile("fldenv %0\n\tldmxcsr %1"
+                   : : "m"(Environment), "m"(Environment.__mxcsr) : "memory");
+}
 
 uint16_t ReadX87ExceptionControl() noexcept {
   uint16_t Control;
@@ -128,6 +148,57 @@ __attribute__((visibility("default"))) int fedisableexcept(int excepts) noexcept
 
 __attribute__((visibility("default"))) int fegetexcept(void) noexcept {
   return static_cast<int>(~static_cast<uint32_t>(ReadX87ExceptionControl()) & PublicExceptions);
+}
+
+__attribute__((visibility("default"))) int fegetenv(fenv_t* environment) noexcept {
+  // FNSTENV masks x87 exceptions on native hardware. Undo that side effect.
+  __asm__ volatile("fnstenv %0\n\tfldenv %0\n\tstmxcsr %1"
+                   : "=m"(*environment), "=m"(environment->__mxcsr) : : "memory");
+  return 0;
+}
+
+__attribute__((visibility("default"))) int fesetenv(const fenv_t* environment) noexcept {
+  fenv_t current;
+  SaveEnvironment(current);
+
+  const bool defaultEnvironment = environment == FE_DFL_ENV;
+  if (defaultEnvironment || reinterpret_cast<uintptr_t>(environment) == NoMaskEnvironment) {
+    const auto exceptionMasks = defaultEnvironment ? HardwareExceptions : DenormalException;
+    current.__control_word = (current.__control_word & ~X87SavedControls) | X87ExtendedPrecision | exceptionMasks;
+    current.__status_word &= ~HardwareExceptions;
+    current.__eip = current.__data_offset = 0;
+    current.__cs_selector = current.__opcode = current.__data_selector = 0;
+    // Reset all defined MXCSR controls and flags; leave the reserved high word.
+    current.__mxcsr = (current.__mxcsr & ~0xffffu) | (exceptionMasks << SSEExceptionMaskShift);
+  } else {
+    // Import the control and status fields prescribed by the x86 glibc ABI
+    // while retaining the live x87 stack TOP, tags, condition and reserved bits.
+    current.__control_word = (current.__control_word & ~X87SavedControls) |
+      (environment->__control_word & X87SavedControls);
+    current.__status_word = (current.__status_word & ~HardwareExceptions) |
+      (environment->__status_word & HardwareExceptions);
+    current.__eip = environment->__eip;
+    current.__cs_selector = environment->__cs_selector;
+    current.__opcode = environment->__opcode;
+    current.__data_offset = environment->__data_offset;
+    current.__data_selector = environment->__data_selector;
+    current.__mxcsr = environment->__mxcsr;
+  }
+
+  RestoreEnvironment(current);
+  return 0;
+}
+
+__attribute__((visibility("default"))) int feholdexcept(fenv_t* environment) noexcept {
+  SaveEnvironment(*environment);
+  // Explicitly mask exceptions as the guest FNSTENV implementation can save
+  // the image without making the native instruction's FCW side effect.
+  const auto x87Masked = static_cast<uint16_t>(environment->__control_word | HardwareExceptions);
+  const uint32_t sseMasked = (environment->__mxcsr & ~HardwareExceptions) |
+    (HardwareExceptions << SSEExceptionMaskShift);
+  __asm__ volatile("fldcw %0\n\tfnclex\n\tldmxcsr %1"
+                   : : "m"(x87Masked), "m"(sseMasked) : "memory");
+  return 0;
 }
 
 // FEX exposes SSE4.1 to x86-64 programs. Immediate bits 2 and 3 select
