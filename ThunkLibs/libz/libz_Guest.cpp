@@ -11,10 +11,13 @@ $end_info$
 #include <stdarg.h>
 #include <stdio.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <limits>
+#include <unistd.h>
 
 #include "InflateStream.h"
 #include "GzipStream.h"
@@ -104,6 +107,9 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteB
 #endif
 #ifdef gzoffset
 #undef gzoffset
+#endif
+#ifdef gzopen
+#undef gzopen
 #endif
 
 namespace {
@@ -348,8 +354,9 @@ extern "C" int ZEXPORT deflateCopy(z_streamp Destination, z_streamp Source) {
   return ApplyResult(Destination, Result);
 }
 
-extern "C" gzFile ZEXPORT gzdopen(int FD, const char* Mode) {
-  if (!Mode) {
+namespace {
+gzFile OpenGzipDescriptor(int FD, const char* Mode) {
+  if (FD < 0 || !Mode) {
     return Z_NULL;
   }
 
@@ -367,18 +374,84 @@ extern "C" gzFile ZEXPORT gzdopen(int FD, const char* Mode) {
   auto* GuestFile = static_cast<GuestGzFileStorage*>(
     std::calloc(1, sizeof(GuestGzFileStorage)));
   if (!GuestFile) {
+    const int Error = errno;
     std::free(OwnedMode);
+    errno = Error;
     return Z_NULL;
   }
 
   const int Opened = fexfn_pack_FEXWasmGzipOpenBridge(
     GuestAddress(&GuestFile->Prefix), FD, GuestAddress(OwnedMode));
+  const int Error = errno;
   std::free(OwnedMode);
   if (!Opened) {
     std::free(GuestFile);
+    errno = Error;
     return Z_NULL;
   }
+  errno = Error;
   return reinterpret_cast<gzFile>(GuestFile);
+}
+
+gzFile OpenGzipPath(const char* Path, const char* Mode) {
+  if (!Path || !Mode) {
+    return Z_NULL;
+  }
+
+  // Select only the options needed before opening the guest path. The host
+  // gzdopen still handles the original compression level and strategy.
+  int Access = -1;
+  int Flags = 0;
+  bool Exclusive = false;
+  bool Transparent = false;
+  for (const char* Option = Mode; *Option; ++Option) {
+    switch (*Option) {
+    case 'r': Access = O_RDONLY; break;
+    case 'w': Access = O_WRONLY | O_CREAT | O_TRUNC; break;
+    case 'a': Access = O_WRONLY | O_CREAT | O_APPEND; break;
+    case 'e': Flags |= O_CLOEXEC; break;
+    case 'x': Exclusive = true; break;
+    case 'T': Transparent = true; break;
+    case '+': return Z_NULL;
+    default: break;
+    }
+  }
+  if (Access == -1 || (Access == O_RDONLY && Transparent)) {
+    return Z_NULL;
+  }
+  if (Access != O_RDONLY && Exclusive) {
+    Flags |= O_EXCL;
+  }
+#ifdef O_LARGEFILE
+  Flags |= O_LARGEFILE;
+#endif
+
+  // Resolve paths through the normal x86 libc syscall and filesystem view.
+  const int FD = ::open(Path, Flags | Access, 0666);
+  if (FD < 0) {
+    return Z_NULL;
+  }
+  gzFile Result = OpenGzipDescriptor(FD, Mode);
+  if (!Result) {
+    const int Error = errno;
+    // Failed descriptor setup never takes ownership of FD.
+    (void)::close(FD);
+    errno = Error;
+  }
+  return Result;
+}
+} // namespace
+
+extern "C" gzFile ZEXPORT gzdopen(int FD, const char* Mode) {
+  return OpenGzipDescriptor(FD, Mode);
+}
+
+extern "C" gzFile ZEXPORT gzopen(const char* Path, const char* Mode) {
+  return OpenGzipPath(Path, Mode);
+}
+
+extern "C" gzFile ZEXPORT gzopen64(const char* Path, const char* Mode) {
+  return OpenGzipPath(Path, Mode);
 }
 
 extern "C" int ZEXPORT gzread(gzFile File, voidp Buffer, unsigned Length) {

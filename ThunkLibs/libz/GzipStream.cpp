@@ -80,8 +80,6 @@ struct GzipSession {
   std::atomic<uint32_t> References {1};
   gzFile HostFile {};
   std::mutex Mutex;
-  bool InRegistry {};
-  bool Initializing {};
   bool Active {};
   bool CloseCalled {};
   char* ErrorSnapshot {};
@@ -161,22 +159,16 @@ bool InsertInitializingSession(GzipSession* Session) noexcept {
 
   Session->Token = NextToken;
   NextToken = NextToken == std::numeric_limits<uint64_t>::max() ? 0 : NextToken + 1;
-  Session->Initializing = true;
-  Session->InRegistry = true;
   Session->References.fetch_add(1, std::memory_order_relaxed); // Registry reference.
   Session->Next = RegistryHead;
   RegistryHead = Session;
   return true;
 }
 
-bool ActivateSession(GzipSession* Session) noexcept {
+void ActivateSession(GzipSession* Session) noexcept {
   std::lock_guard Lock {RegistryMutex};
-  if (!Session->InRegistry || !Session->Initializing || Session->Token == 0) {
-    return false;
-  }
-  Session->Initializing = false;
+  // Only the creator can see this reserved session until it becomes active.
   Session->Active = true;
-  return true;
 }
 
 void UnregisterSession(GzipSession* Session) noexcept {
@@ -188,8 +180,6 @@ void UnregisterSession(GzipSession* Session) noexcept {
       if (*Link == Session) {
         *Link = Session->Next;
         Session->Next = nullptr;
-        Session->InRegistry = false;
-        Session->Initializing = false;
         Session->Active = false;
         Removed = true;
         break;
@@ -414,12 +404,13 @@ uint64_t TransferGzipItems(bool Read, uint64_t GuestFile, uint64_t GuestBuffer,
 
 int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcept {
   PreserveErrno Errno;
-  if (GuestFile == 0) {
+  if (GuestFile == 0 || FD < 0) {
     return 0;
   }
 
   OwnedGuestString Mode;
   if (!ReadGuestString(GuestMode, &Mode)) {
+    Errno.Capture();
     return 0;
   }
 
@@ -431,6 +422,7 @@ int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcep
 
   GzipSession* Session = AllocateSession(GuestFile);
   if (!Session) {
+    Errno.Capture();
     return 0;
   }
   if (!InsertInitializingSession(Session)) {
@@ -438,6 +430,17 @@ int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcep
     return 0;
   }
 
+  // New zlib streams start at logical position zero even with O_APPEND.
+  // Complete fallible guest setup before gzdopen takes ownership of FD.
+  GuestGzFile64 GuestState {};
+  GuestState.Token = Session->Token;
+  if (!FEXWasmWriteThunkResult(GuestFile, &GuestState, sizeof(GuestState))) {
+    UnregisterSession(Session);
+    ReleaseSession(Session);
+    return 0;
+  }
+
+  Errno.Restore();
   Session->HostFile = ::gzdopen(FD, Mode.Data);
   Errno.Capture();
   if (!Session->HostFile) {
@@ -446,16 +449,7 @@ int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcep
     return 0;
   }
 
-  GuestGzFile64 GuestState {};
-  GuestState.Position = static_cast<int64_t>(FEXWasmGzipTell64(Session->HostFile));
-  GuestState.Token = Session->Token;
-  if (!FEXWasmWriteThunkResult(GuestFile, &GuestState, sizeof(GuestState)) ||
-      !ActivateSession(Session)) {
-    UnregisterSession(Session);
-    ReleaseSession(Session); // Destructor closes the fd transferred to gzdopen.
-    return 0;
-  }
-
+  ActivateSession(Session);
   ReleaseSession(Session); // Registry now owns the live session.
   return 1;
 }

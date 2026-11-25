@@ -14,6 +14,9 @@
 #ifdef gzoffset
 #undef gzoffset
 #endif
+#ifdef gzopen
+#undef gzopen
+#endif
 
 namespace {
 constexpr char FilePath[] = "/tmp/fex-libz-gzip-runtime.tmp";
@@ -115,6 +118,91 @@ int CheckItemIO() {
   }
   if (::gzclose(Reader) != Z_OK || ::unlink(FilePath) != 0) {
     return Fail(42);
+  }
+  return 0;
+}
+
+int CheckPathOpen() {
+  if (::chdir("/tmp") != 0) {
+    return Fail(43);
+  }
+  constexpr const char* RelativePath = FilePath + sizeof("/tmp/") - 1;
+  errno = EDOM;
+  if (::gzopen(RelativePath, "wb+") != nullptr ||
+      ::gzopen64(RelativePath, "rT") != nullptr ||
+      ::gzopen(RelativePath, "e9x") != nullptr || errno != EDOM) {
+    return Fail(44);
+  }
+  if (::gzopen64(RelativePath, "rb") != nullptr || errno != ENOENT) {
+    return Fail(45);
+  }
+  const int StreamFD = ::open(".", O_RDONLY | O_DIRECTORY);
+  if (StreamFD < 0) {
+    return Fail(46);
+  }
+  errno = EDOM;
+  if (::gzdopen(StreamFD, "r+") != nullptr || errno != EDOM ||
+      ::fcntl(StreamFD, F_GETFD) < 0 || ::close(StreamFD) != 0) {
+    return Fail(62);
+  }
+
+  gzFile Writer = ::gzopen(RelativePath, "wbe9F");
+  if (!Writer) {
+    return Fail(47);
+  }
+  if (::fcntl(StreamFD, F_GETFD) != FD_CLOEXEC || ::gzwrite(Writer, "first-", 6) != 6) {
+    return Fail(48, Writer);
+  }
+  if (::gzclose(Writer) != Z_OK || ::fcntl(StreamFD, F_GETFD) != -1 || errno != EBADF) {
+    return Fail(49);
+  }
+  if (::gzopen64(RelativePath, "wbx") != nullptr || errno != EEXIST) {
+    return Fail(50);
+  }
+
+  Writer = ::gzopen64(RelativePath, "ab");
+  if (!Writer) {
+    return Fail(51);
+  }
+  if (::gzoffset64(Writer) <= 0 || ::gztell64(Writer) != 0 ||
+      ::gzwrite(Writer, "second", 6) != 6) {
+    return Fail(52, Writer);
+  }
+  if (::gzclose(Writer) != Z_OK) {
+    return Fail(53);
+  }
+
+  // The last access mode wins, and x has no effect for a read-only open.
+  gzFile Reader = ::gzopen64(RelativePath, "warbxQ");
+  if (!Reader) {
+    return Fail(54);
+  }
+  char Buffer[16] {};
+  if (::gzread(Reader, Buffer, sizeof(Buffer)) != 12 ||
+      std::memcmp(Buffer, "first-second", 12) != 0) {
+    return Fail(55, Reader);
+  }
+  if (::gzclose(Reader) != Z_OK) {
+    return Fail(56);
+  }
+
+  Writer = ::gzopen(RelativePath, "wT");
+  if (!Writer) {
+    return Fail(57);
+  }
+  if (::gzwrite(Writer, "raw", 3) != 3) {
+    return Fail(58, Writer);
+  }
+  if (::gzclose(Writer) != Z_OK) {
+    return Fail(59);
+  }
+  const int RawFD = ::open(RelativePath, O_RDONLY);
+  if (RawFD < 0 || ::read(RawFD, Buffer, sizeof(Buffer)) != 3 ||
+      std::memcmp(Buffer, "raw", 3) != 0) {
+    return Fail(60, nullptr, RawFD);
+  }
+  if (::close(RawFD) != 0 || ::unlink(RelativePath) != 0) {
+    return Fail(61);
   }
   return 0;
 }
@@ -239,6 +327,9 @@ int main() {
   }
   if (const int ItemsFailure = CheckItemIO()) {
     return ItemsFailure;
+  }
+  if (const int PathFailure = CheckPathOpen()) {
+    return PathFailure;
   }
   if (::write(STDOUT_FILENO, SuccessToken, sizeof(SuccessToken) - 1) !=
       static_cast<ssize_t>(sizeof(SuccessToken) - 1)) {
