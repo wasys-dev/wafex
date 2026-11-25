@@ -1684,3 +1684,31 @@ The test root has no proc mount. The path conversion draft remains
 uncommitted. Root-changing operations need a generated-module
 loading path that uses the owned descriptor independently of the
 program's pathname root. See `2026-11-26-path-abi-probe`.
+
+## IPv6 traffic class
+
+`d2c7156` forwards x86 `IPV6_TCLASS` to Linux. The fixture
+checks independent UDP and TCP socket values, TCP ECN bit
+preservation, short option reads, invalid values and resets.
+The old build returned EOPNOTSUPP. Node and two Chrome rounds
+matched native stdout and exit 0, with machine, device and
+browser shutdown. See `2026-11-26-ipv6-tclass`.
+
+## Gamma functions through the libm thunk
+
+`8aae00a` forwards x86 `tgamma` and `tgammaf` at GLIBC_2.2.5
+to the SDK's musl implementation. The consumer checks finite
+values, poles, infinities, NaN and signed underflow results,
+with the expected x86 errno. Node and two Chrome rounds agreed
+with native stdout and exit 7. Both rounds closed the machine
+and devices, and Chrome closed. See `2026-11-26-libm-tgamma`.
+
+## Smaller rpmalloc span during threaded XZ
+
+An isolated Wasm SDK build with a 64 MiB allocation span ran the
+same threaded x86-64 XZ input. Node exited 137 before the expected
+output. Sampling observed a resident high-water mark of at least
+12,486,144 KiB. Both images and the single-line build patch were
+archived. The paired control was prepared without executing it for
+this measurement. The allocator change has not been adopted.
+See `2026-11-26-xz-rpmalloc-span`.
