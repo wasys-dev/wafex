@@ -18,6 +18,28 @@ namespace {
 constexpr uint32_t PublicExceptions = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
 static_assert(PublicExceptions == 0x3d);
 
+uint16_t ReadX87ExceptionControl() noexcept {
+  uint16_t Control;
+  __asm__ volatile("fstcw %0" : "=m"(Control));
+  return Control;
+}
+
+int UpdateExceptionMasks(int Excepts, bool Enable) noexcept {
+  const uint32_t Mask = static_cast<uint32_t>(Excepts) & PublicExceptions;
+  const uint16_t Previous = ReadX87ExceptionControl();
+  const auto Control = static_cast<uint16_t>(Enable ? Previous & ~Mask : Previous | Mask);
+  __asm__ volatile("fldcw %0" : : "m"(Control) : "memory");
+
+  uint32_t MXCSR;
+  __asm__ volatile("stmxcsr %0" : "=m"(MXCSR));
+  const uint32_t SSEMask = Mask << 7;
+  MXCSR = Enable ? MXCSR & ~SSEMask : MXCSR | SSEMask;
+  __asm__ volatile("ldmxcsr %0" : : "m"(MXCSR) : "memory");
+
+  // glibc reports the previous x87 trap mask even if MXCSR differed.
+  return static_cast<int>(~static_cast<uint32_t>(Previous) & PublicExceptions);
+}
+
 // FNSTENV/FLDENV use the 28-byte environment in x86-64 mode. The low
 // 16 bits at byte offset 4 are FSW; restore all other words unchanged.
 struct X87Environment {
@@ -94,6 +116,18 @@ __attribute__((visibility("default"))) int feclearexcept(int excepts) noexcept {
   mxcsr &= ~mask;
   __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
   return 0;
+}
+
+__attribute__((visibility("default"))) int feenableexcept(int excepts) noexcept {
+  return UpdateExceptionMasks(excepts, true);
+}
+
+__attribute__((visibility("default"))) int fedisableexcept(int excepts) noexcept {
+  return UpdateExceptionMasks(excepts, false);
+}
+
+__attribute__((visibility("default"))) int fegetexcept(void) noexcept {
+  return static_cast<int>(~static_cast<uint32_t>(ReadX87ExceptionControl()) & PublicExceptions);
 }
 
 // FEX exposes SSE4.1 to x86-64 programs. Immediate bits 2 and 3 select
