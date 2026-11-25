@@ -8,6 +8,7 @@ GLIBC_2.2.5 {
     cabs; cabsf; carg; cargf; cbrt; cbrtf;
     ceil; ceilf;
     copysign; copysignf;
+    cproj; cprojf;
     cos; cosf; cosh; coshf;
     erf; erfc; erfcf; erff;
     exp; exp10; exp10f; exp2; exp2f; expf;

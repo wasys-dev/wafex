@@ -7,6 +7,7 @@ $end_info$
 
 #define _GNU_SOURCE 1
 #include <bit>
+#include <float.h>
 #include <stdint.h>
 #include <math.h>
 
@@ -35,6 +36,22 @@ double PropagateComplexNaN(double Real, double Imaginary) noexcept {
 float PropagateComplexNaN(float Real, float Imaginary) noexcept {
   __asm__ volatile("addss %1, %0" : "+x"(Real) : "x"(Imaginary));
   return Real;
+}
+
+// Quiet comparisons raise invalid for signaling NaNs while returning false
+// for unordered operands. Keep the comparison in the guest's FP environment.
+bool HasInfiniteMagnitude(double Value) noexcept {
+  const double Magnitude = std::bit_cast<double>(std::bit_cast<uint64_t>(Value) & 0x7fffffffffffffffULL);
+  bool Infinite;
+  __asm__ volatile("ucomisd %2, %1\n\tseta %0" : "=q"(Infinite) : "x"(Magnitude), "x"(DBL_MAX) : "cc");
+  return Infinite;
+}
+
+bool HasInfiniteMagnitude(float Value) noexcept {
+  const float Magnitude = std::bit_cast<float>(std::bit_cast<uint32_t>(Value) & 0x7fffffffU);
+  bool Infinite;
+  __asm__ volatile("ucomiss %2, %1\n\tseta %0" : "=q"(Infinite) : "x"(Magnitude), "x"(FLT_MAX) : "cc");
+  return Infinite;
 }
 }
 
@@ -86,6 +103,23 @@ float cargf(__complex__ float Value) noexcept {
     return PropagateComplexNaN(Real, Imaginary);
   }
   return fexfn_pack_atan2f(Imaginary, Real);
+}
+
+__complex__ double cproj(__complex__ double Value) noexcept {
+  // The first infinite component ends classification, including FP side effects.
+  if (HasInfiniteMagnitude(__real__ Value) || HasInfiniteMagnitude(__imag__ Value)) {
+    __real__ Value = __builtin_inf();
+    __imag__ Value = std::bit_cast<double>(std::bit_cast<uint64_t>(__imag__ Value) & 0x8000000000000000ULL);
+  }
+  return Value;
+}
+
+__complex__ float cprojf(__complex__ float Value) noexcept {
+  if (HasInfiniteMagnitude(__real__ Value) || HasInfiniteMagnitude(__imag__ Value)) {
+    __real__ Value = __builtin_inff();
+    __imag__ Value = std::bit_cast<float>(std::bit_cast<uint32_t>(__imag__ Value) & 0x80000000U);
+  }
+  return Value;
 }
 }
 
