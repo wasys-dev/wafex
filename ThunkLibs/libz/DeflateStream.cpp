@@ -265,7 +265,9 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
                                   int WindowBits, int MemoryLevel, int Strategy,
                                   uint64_t GuestVersion, int StreamSize,
                                   uint64_t GuestDefaultAllocate,
-                                  uint64_t GuestDefaultFree) noexcept {
+                                  uint64_t GuestDefaultFree,
+                                  uint64_t AllocateUnpacker,
+                                  uint64_t FreeUnpacker) noexcept {
   if (GuestVersion == 0) {
     return DeflateResult(Z_VERSION_ERROR, InflateMessagePreserve);
   }
@@ -284,24 +286,27 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
 
   // deflateInit2_ clears msg before touching allocator fields. A NULL guest
   // allocator is replaced with the guest DSO's default callback and clears
-  // opaque; custom callbacks remain outside this bridge's supported profile.
+  // opaque before zfree is examined.
   const uint64_t NullPointer {};
   if (!DeflateWriteField(GuestStream, offsetof(GuestZStream64, Message), NullPointer)) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
 
+  const bool CanUseGuestAllocator = AllocateUnpacker != 0 && FreeUnpacker != 0;
   uint64_t GuestAllocate {};
   if (!DeflateReadField(GuestStream, offsetof(GuestZStream64, Allocate), &GuestAllocate)) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
-  if (GuestAllocate == 0) {
+  const bool SetDefaultAllocate = GuestAllocate == 0;
+  if (SetDefaultAllocate) {
     if (!DeflateWriteField(GuestStream, offsetof(GuestZStream64, Allocate), GuestDefaultAllocate)) {
       return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
     }
     if (!DeflateWriteField(GuestStream, offsetof(GuestZStream64, Opaque), NullPointer)) {
       return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
     }
-  } else if (GuestAllocate != GuestDefaultAllocate) {
+    GuestAllocate = GuestDefaultAllocate;
+  } else if (GuestAllocate != GuestDefaultAllocate && !CanUseGuestAllocator) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
 
@@ -313,7 +318,8 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
     if (!DeflateWriteField(GuestStream, offsetof(GuestZStream64, Free), GuestDefaultFree)) {
       return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
     }
-  } else if (GuestFree != GuestDefaultFree) {
+    GuestFree = GuestDefaultFree;
+  } else if (GuestFree != GuestDefaultFree && !CanUseGuestAllocator) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
 
@@ -324,17 +330,28 @@ uint64_t DeflateStreamInit2Result(uint64_t GuestStream, int Level, int Method,
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
 
+  uint64_t Opaque {};
+  const bool CustomAllocator = GuestAllocate != GuestDefaultAllocate || GuestFree != GuestDefaultFree;
+  if (CustomAllocator && !SetDefaultAllocate &&
+      !DeflateReadField(GuestStream, offsetof(GuestZStream64, Opaque), &Opaque)) {
+    return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
+  }
+
   SessionReference Session {AllocateSession(GuestStream, StreamFamily::Deflate)};
   if (!Session) {
     return DeflateResult(Z_MEM_ERROR, InflateMessageNull);
   }
-  Session->GuestDefaultAllocate = GuestDefaultAllocate;
-  Session->GuestDefaultFree = GuestDefaultFree;
   if (!InsertInitializingSession(Session.get())) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessageNull);
   }
 
   Session->Stream = {};
+  if (!ConfigureGuestStreamAllocator(*Session, GuestAllocate, GuestFree, GuestDefaultAllocate, GuestDefaultFree,
+                                     Opaque, AllocateUnpacker, FreeUnpacker)) {
+    UnregisterSession(Session.get());
+    return DeflateResult(Z_MEM_ERROR, InflateMessageNull);
+  }
+
   const int Result = ::deflateInit2_(&Session->Stream, Level, Method, WindowBits,
                                      MemoryLevel, Strategy, ZLIB_VERSION,
                                      static_cast<int>(sizeof(z_stream)));

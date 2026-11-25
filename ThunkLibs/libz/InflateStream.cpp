@@ -299,7 +299,9 @@ uLong InflateDictionaryAdler(const Bytef* Dictionary, uint32_t Length) noexcept 
 uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
                                   uint64_t GuestVersion, int StreamSize,
                                   uint64_t GuestDefaultAllocate,
-                                  uint64_t GuestDefaultFree) noexcept {
+                                  uint64_t GuestDefaultFree,
+                                  uint64_t AllocateUnpacker,
+                                  uint64_t FreeUnpacker) noexcept {
   if (GuestVersion == 0) {
     return ResultWithMessage(Z_VERSION_ERROR, InflateMessagePreserve);
   }
@@ -327,18 +329,21 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
 
+  const bool CanUseGuestAllocator = AllocateUnpacker != 0 && FreeUnpacker != 0;
   uint64_t GuestAllocate {};
   if (!ReadField(GuestStream, offsetof(GuestZStream64, Allocate), &GuestAllocate)) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
-  if (GuestAllocate == 0) {
+  const bool SetDefaultAllocate = GuestAllocate == 0;
+  if (SetDefaultAllocate) {
     if (!WriteField(GuestStream, offsetof(GuestZStream64, Allocate), GuestDefaultAllocate)) {
       return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
     }
     if (!WriteField(GuestStream, offsetof(GuestZStream64, Opaque), NullPointer)) {
       return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
     }
-  } else if (GuestAllocate != GuestDefaultAllocate) {
+    GuestAllocate = GuestDefaultAllocate;
+  } else if (GuestAllocate != GuestDefaultAllocate && !CanUseGuestAllocator) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
 
@@ -350,7 +355,15 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
     if (!WriteField(GuestStream, offsetof(GuestZStream64, Free), GuestDefaultFree)) {
       return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
     }
-  } else if (GuestFree != GuestDefaultFree) {
+    GuestFree = GuestDefaultFree;
+  } else if (GuestFree != GuestDefaultFree && !CanUseGuestAllocator) {
+    return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
+  }
+
+  uint64_t Opaque {};
+  const bool CustomAllocator = GuestAllocate != GuestDefaultAllocate || GuestFree != GuestDefaultFree;
+  if (CustomAllocator && !SetDefaultAllocate &&
+      !ReadField(GuestStream, offsetof(GuestZStream64, Opaque), &Opaque)) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
 
@@ -358,8 +371,6 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
   if (!Session) {
     return ResultWithMessage(Z_MEM_ERROR, InflateMessageNull);
   }
-  Session->GuestDefaultAllocate = GuestDefaultAllocate;
-  Session->GuestDefaultFree = GuestDefaultFree;
   if (!InsertInitializingSession(Session.get())) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
@@ -378,6 +389,11 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
   Session->Stream.data_type = Z_UNKNOWN;
   Session->Stream.adler = 0;
   Session->Stream.reserved = 0;
+  if (!ConfigureGuestStreamAllocator(*Session, GuestAllocate, GuestFree, GuestDefaultAllocate, GuestDefaultFree,
+                                     Opaque, AllocateUnpacker, FreeUnpacker)) {
+    UnregisterSession(Session.get());
+    return ResultWithMessage(Z_MEM_ERROR, InflateMessageNull);
+  }
 
   const int Result = ::inflateInit2_(&Session->Stream, WindowBits, ZLIB_VERSION, static_cast<int>(sizeof(z_stream)));
   CaptureMessage(*Session);

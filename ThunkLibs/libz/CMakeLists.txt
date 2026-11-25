@@ -102,7 +102,7 @@ if (FEX_LIBZ_THUNK_SIDE STREQUAL "host")
             "${FEX_THUNKGEN_HOST_ARGS_FILE}"
     VERBATIM)
 
-  add_library(z-host-64 SHARED libz_Host.cpp "${_generated_interface}")
+  add_library(z-host-64 SHARED libz_Host.cpp GuestAllocator.cpp "${_generated_interface}")
   set_target_properties(z-host-64 PROPERTIES
     OUTPUT_NAME z-host
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/HostLibs_64")

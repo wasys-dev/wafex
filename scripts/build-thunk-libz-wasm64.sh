@@ -33,7 +33,7 @@ Usage: build-thunk-libz-wasm64.sh --sdk-root PATH --host-thunkgen PATH \
        [--side all|host|guest] [--jobs N]
 
 Build a private wasm64 host thunk and x86-64 guest thunk for one-shot zlib,
-checksums, default-allocator streaming inflate/deflate, and FD-backed gzip
+checksums, streaming inflate/deflate, and FD-backed gzip
 streams. The host links a
 static copy of the pinned upstream zlib 1.3.1 source. Host and guest builds use
 separate CMake trees and toolchains. Guest builds also produce a small
@@ -537,7 +537,9 @@ for name, path in files.items():
     }
 source_names = (
     "libz_interface.cpp", "libz_Host.cpp", "libz_Guest.cpp", "InflateStream.h",
-    "DeflateStream.cpp", "GzipStream.cpp", "GzipStream.h", "DeflateParamsGuestTest.cpp",
+    "InflateStream.cpp", "DeflateStream.cpp", "CopyStream.cpp", "StreamRegistry.h",
+    "GuestAllocator.cpp", "GuestAllocator.h", "GuestAllocatorPackets.h",
+    "GzipStream.cpp", "GzipStream.h", "DeflateParamsGuestTest.cpp",
     "DeflateBoundGuestTest.cpp", "DeflatePendingGuestTest.cpp",
     "libz_guest.map", "CMakeLists.txt", "GzipRuntimeGuestTest.cpp",
 )

@@ -114,7 +114,9 @@ struct InflateMessageSnapshot {
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
                                                          uint64_t GuestVersion, int StreamSize,
                                                          uint64_t GuestDefaultAllocate,
-                                                         uint64_t GuestDefaultFree) noexcept;
+                                                         uint64_t GuestDefaultFree,
+                                                         uint64_t AllocateUnpacker = 0,
+                                                         uint64_t FreeUnpacker = 0) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept;
@@ -138,7 +140,9 @@ FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamInit2Result(uint64_t GuestStream, in
                                                          int MemoryLevel, int Strategy,
                                                          uint64_t GuestVersion, int StreamSize,
                                                          uint64_t GuestDefaultAllocate,
-                                                         uint64_t GuestDefaultFree) noexcept;
+                                                         uint64_t GuestDefaultFree,
+                                                         uint64_t AllocateUnpacker = 0,
+                                                         uint64_t FreeUnpacker = 0) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamParamsResult(uint64_t GuestStream,
                                                           int Level, int Strategy) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamBound(uint64_t GuestStream,

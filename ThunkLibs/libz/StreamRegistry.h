@@ -2,6 +2,7 @@
 #pragma once
 
 #include "InflateStream.h"
+#include "GuestAllocator.h"
 
 #include <atomic>
 #include <cstdint>
@@ -39,6 +40,11 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
         (void)::inflateEnd(&Stream);
       }
     }
+#if defined(ARCHITECTURE_wasm64)
+    if (Allocator) {
+      Allocator->Release();
+    }
+#endif
   }
 
   uint64_t GuestAddress {};
@@ -48,6 +54,7 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   StreamSession* Next {};
   std::atomic<uint32_t> References {1};
   z_stream Stream {};
+  GuestZlibAllocator* Allocator {};
   std::mutex Mutex;
   InflateMessageSnapshot Message {};
   StreamFamily Family {StreamFamily::Inflate};
@@ -60,6 +67,34 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   bool Poisoned {};
   bool ResetAdler {};
 };
+
+FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ConfigureGuestStreamAllocator(
+  StreamSession& Session, uint64_t ActualAllocate, uint64_t ActualFree,
+  uint64_t DefaultAllocate, uint64_t DefaultFree, uint64_t Opaque,
+  uint64_t AllocateUnpacker, uint64_t FreeUnpacker) noexcept {
+  Session.GuestDefaultAllocate = ActualAllocate;
+  Session.GuestDefaultFree = ActualFree;
+  if (ActualAllocate == DefaultAllocate && ActualFree == DefaultFree) {
+    return true;
+  }
+#if defined(ARCHITECTURE_wasm64)
+  if (!ActualAllocate || !ActualFree || !AllocateUnpacker || !FreeUnpacker) {
+    return false;
+  }
+  Session.Allocator = GuestZlibAllocator::Create(
+    ActualAllocate, ActualFree, Opaque, AllocateUnpacker, FreeUnpacker);
+  if (!Session.Allocator) {
+    return false;
+  }
+  Session.Allocator->Bind(Session.Stream);
+  return true;
+#else
+  (void)Opaque;
+  (void)AllocateUnpacker;
+  (void)FreeUnpacker;
+  return false;
+#endif
+}
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline std::mutex RegistryMutex;
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* RegistryHead {};
@@ -112,6 +147,11 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
   for (StreamSession* Session = RegistryHead; Session; Session = Session->Next) {
     if (!Session->Initializing && Session->Family == Family && Session->Token == Token &&
         Session->GuestAddress == GuestAddress) {
+#if defined(ARCHITECTURE_wasm64)
+      if (Session->Allocator && Session->Allocator->InCallbackOnThisThread()) {
+        return {};
+      }
+#endif
       Session->References.fetch_add(1, std::memory_order_relaxed);
       return SessionReference {Session};
     }

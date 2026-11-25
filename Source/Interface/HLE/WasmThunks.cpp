@@ -14,6 +14,7 @@
 #include <FEXCore/Utils/LogManager.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -56,28 +57,19 @@ private:
   CpuStateFrame* Frame;
   uint64_t OriginalStackPointer;
 };
-} // namespace
 
-extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FEXCore::CPU::CallbackInstanceInfo* GuestCall,
-                                                                        void* HostPacket, std::size_t Size, std::size_t Alignment) {
-  CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
-  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr) {
-    InvalidCallbackPacketContext("missing active guest frame");
-  }
-  if (GuestCall == nullptr || GuestCall->CallCallback == nullptr || HostPacket == nullptr || Size == 0) {
-    InvalidCallbackPacketContext("invalid callback descriptor or packet");
-  }
+template<typename Invoke>
+bool TransferGuestCallbackPacket(CpuStateFrame* Frame, bool Is64BitGuest, void* HostPacket,
+                                 std::size_t Size, std::size_t Alignment, Invoke InvokeCallback) {
   if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     return false;
   }
 
-  const auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
-  const bool Is64BitGuest = Context->Config.Is64BitMode;
   const uint64_t RedZone = Is64BitGuest ? 128 : 0;
   GuestStackPointerGuard StackPointer {Frame};
   const uint64_t OriginalRSP = StackPointer.Original();
 
-  if (Alignment == 0 || (Alignment & (Alignment - 1)) != 0) {
+  if (!std::has_single_bit(Alignment)) {
     InvalidCallbackPacketContext("packet alignment is not a power of two");
   }
   const uint64_t PacketAlignment = std::max<uint64_t>(16, static_cast<uint64_t>(Alignment));
@@ -112,13 +104,51 @@ extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FE
   }
 
   StackPointer.Set(GuestPacket);
-  GuestCall->CallCallback(GuestCall->GuestUnpacker, GuestCall->GuestTarget, reinterpret_cast<void*>(static_cast<uintptr_t>(GuestPacket)));
+  InvokeCallback(GuestPacket);
   StackPointer.Restore();
 
   if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     return false;
   }
   return FEXWasmReadThunkArguments(HostPacket, GuestPacket, Size);
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket(const FEXCore::CPU::CallbackInstanceInfo* GuestCall,
+                                                                        void* HostPacket, std::size_t Size, std::size_t Alignment) {
+  CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr) {
+    InvalidCallbackPacketContext("missing active guest frame");
+  }
+  if (GuestCall == nullptr || GuestCall->CallCallback == nullptr || HostPacket == nullptr || Size == 0) {
+    InvalidCallbackPacketContext("invalid callback descriptor or packet");
+  }
+
+  const auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
+  return TransferGuestCallbackPacket(Frame, Context->Config.Is64BitMode, HostPacket, Size, Alignment, [GuestCall](uint64_t GuestPacket) {
+    GuestCall->CallCallback(GuestCall->GuestUnpacker, GuestCall->GuestTarget, reinterpret_cast<void*>(static_cast<uintptr_t>(GuestPacket)));
+  });
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY bool FEXWasmInvokeGuestCallbackPacket64(
+  uint64_t Unpacker, uint64_t Target, void* HostPacket, std::size_t Size, std::size_t Alignment) {
+  if (Unpacker == 0 || Target == 0 || HostPacket == nullptr || Size == 0 || !std::has_single_bit(Alignment)) {
+    return false;
+  }
+  CpuStateFrame* Frame = FEXCore::CPU::GetCurrentWasmGuestFrame();
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Frame->Thread->CurrentFrame != Frame) {
+    return false;
+  }
+  auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
+  if (!Context->Config.Is64BitMode) {
+    return false;
+  }
+
+  return TransferGuestCallbackPacket(Frame, true, HostPacket, Size, Alignment, [Frame, Context, Unpacker, Target](uint64_t GuestPacket) {
+    Frame->State.gregs[FEXCore::X86State::REG_RDI] = Target;
+    Frame->State.gregs[FEXCore::X86State::REG_RSI] = GuestPacket;
+    Context->HandleCallback(Frame->Thread, Unpacker);
+  });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Args, std::uint64_t Hash0,

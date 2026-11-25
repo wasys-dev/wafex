@@ -85,6 +85,12 @@ uint64_t CopyStream(uint64_t GuestDestination, uint64_t GuestSource) noexcept {
   }
   Destination->GuestDefaultAllocate = Source->GuestDefaultAllocate;
   Destination->GuestDefaultFree = Source->GuestDefaultFree;
+  Destination->Allocator = Source->Allocator;
+#if defined(ARCHITECTURE_wasm64)
+  if (Destination->Allocator) {
+    Destination->Allocator->Retain();
+  }
+#endif
   if (!InsertInitializingSession(Destination.get())) {
     return StreamError();
   }

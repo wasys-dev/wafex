@@ -73,6 +73,8 @@ if(ARCHITECTURE_wasm64)
     "-Wl,--export=FEXWasmWriteThunkResult"
     "-Wl,--undefined=FEXWasmValidateThunkResultRange"
     "-Wl,--export=FEXWasmValidateThunkResultRange"
+    "-Wl,--undefined=FEXWasmInvokeGuestCallbackPacket64"
+    "-Wl,--export=FEXWasmInvokeGuestCallbackPacket64"
     "-Wl,--undefined=FEXWasmCPUID"
     "-Wl,--export=FEXWasmCPUID"
     "-Wl,--undefined=FEXWasmXGetBV"

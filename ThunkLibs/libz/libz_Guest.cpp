@@ -21,6 +21,7 @@ $end_info$
 #include <unistd.h>
 
 #include "ChecksumCombine.h"
+#include "GuestAllocatorPackets.h"
 #include "InflateStream.h"
 #include "GzipStream.h"
 
@@ -30,8 +31,8 @@ $end_info$
 // still letting this translation unit call them below.
 extern "C" {
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmZlibVersionBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2Bridge(
-  uint64_t, int, uint64_t, int, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
+  uint64_t, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
@@ -48,8 +49,8 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSetDicti
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateGetDictionaryBridge(
   uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateCopyBridge(uint64_t, uint64_t);
-__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateInit2Bridge(
-  uint64_t, int, int, int, int, int, uint64_t, int, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateInit2WithAllocatorBridge(
+  uint64_t, int, int, int, int, int, uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateParamsBridge(
   uint64_t, int, int);
 __attribute__((visibility("hidden"))) uLong fexfn_pack_FEXWasmDeflateBoundBridge(uint64_t, uLong);
@@ -182,6 +183,18 @@ uint64_t GuestAddress(const void* Pointer) {
   return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Pointer));
 }
 
+__attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackAllocate(uintptr_t Target, void* Argument) {
+  auto& Packet = *static_cast<FEXWasm::LibZInternal::GuestAllocatePacket*>(Argument);
+  const auto Allocate = reinterpret_cast<alloc_func>(Target);
+  Packet.Result = GuestAddress(Allocate(reinterpret_cast<voidpf>(Packet.Opaque), Packet.Items, Packet.Size));
+}
+
+__attribute__((force_align_arg_pointer)) void THUNK_ABI GuestUnpackFree(uintptr_t Target, void* Argument) {
+  const auto& Packet = *static_cast<const FEXWasm::LibZInternal::GuestFreePacket*>(Argument);
+  const auto Free = reinterpret_cast<free_func>(Target);
+  Free(reinterpret_cast<voidpf>(Packet.Opaque), reinterpret_cast<voidpf>(Packet.Address));
+}
+
 const char MessageIncorrectHeaderCheck[] = "incorrect header check";
 const char MessageUnknownCompressionMethod[] = "unknown compression method";
 const char MessageInvalidWindowSize[] = "invalid window size";
@@ -281,10 +294,12 @@ extern "C" const char* ZEXPORT zlibVersion() {
 
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,
                                        const char* Version, int StreamSize) {
-  const uint64_t Result = fexfn_pack_FEXWasmInflateInit2Bridge(
+  const uint64_t Result = fexfn_pack_FEXWasmInflateInit2WithAllocatorBridge(
     GuestAddress(Stream), WindowBits, GuestAddress(Version), StreamSize,
     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultAllocate)),
-    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultFree)));
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultFree)),
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestUnpackAllocate)),
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestUnpackFree)));
   return ApplyResult(Stream, Result);
 }
 
@@ -364,11 +379,13 @@ extern "C" int ZEXPORT inflateCopy(z_streamp Destination, z_streamp Source) {
 extern "C" int ZEXPORT deflateInit2_(z_streamp Stream, int Level, int Method,
                                        int WindowBits, int MemoryLevel, int Strategy,
                                        const char* Version, int StreamSize) {
-  const uint64_t Result = fexfn_pack_FEXWasmDeflateInit2Bridge(
+  const uint64_t Result = fexfn_pack_FEXWasmDeflateInit2WithAllocatorBridge(
     GuestAddress(Stream), Level, Method, WindowBits, MemoryLevel, Strategy,
     GuestAddress(Version), StreamSize,
     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultAllocate)),
-    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultFree)));
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestDefaultFree)),
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestUnpackAllocate)),
+    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&GuestUnpackFree)));
   return ApplyResult(Stream, Result);
 }
 

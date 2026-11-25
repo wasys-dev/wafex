@@ -424,13 +424,14 @@ static int fexfn_impl_libz_uncompress2(guest_layout<Bytef*> GuestOutput,
   return Result;
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmInflateInit2Bridge(uint64_t GuestStream, int WindowBits,
+static uint64_t fexfn_impl_libz_FEXWasmInflateInit2WithAllocatorBridge(uint64_t GuestStream, int WindowBits,
                                                            uint64_t GuestVersion, int StreamSize,
                                                            uint64_t GuestDefaultAllocate,
-                                                           uint64_t GuestDefaultFree) {
+                                                           uint64_t GuestDefaultFree,
+                                                           uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
   return FEXWasm::LibZInternal::InflateStreamInit2Result(
     GuestStream, WindowBits, GuestVersion, StreamSize,
-    GuestDefaultAllocate, GuestDefaultFree);
+    GuestDefaultAllocate, GuestDefaultFree, AllocateUnpacker, FreeUnpacker);
 }
 
 static uint64_t fexfn_impl_libz_FEXWasmInflateRunBridge(uint64_t GuestStream, int Flush) {
@@ -494,13 +495,14 @@ static uint64_t fexfn_impl_libz_FEXWasmInflateCopyBridge(
   return FEXWasm::LibZInternal::InflateStreamCopyResult(GuestDestination, GuestSource);
 }
 
-static uint64_t fexfn_impl_libz_FEXWasmDeflateInit2Bridge(
+static uint64_t fexfn_impl_libz_FEXWasmDeflateInit2WithAllocatorBridge(
   uint64_t GuestStream, int Level, int Method, int WindowBits,
   int MemoryLevel, int Strategy, uint64_t GuestVersion, int StreamSize,
-  uint64_t GuestDefaultAllocate, uint64_t GuestDefaultFree) {
+  uint64_t GuestDefaultAllocate, uint64_t GuestDefaultFree,
+  uint64_t AllocateUnpacker, uint64_t FreeUnpacker) {
   return FEXWasm::LibZInternal::DeflateStreamInit2Result(
     GuestStream, Level, Method, WindowBits, MemoryLevel, Strategy,
-    GuestVersion, StreamSize, GuestDefaultAllocate, GuestDefaultFree);
+    GuestVersion, StreamSize, GuestDefaultAllocate, GuestDefaultFree, AllocateUnpacker, FreeUnpacker);
 }
 
 static uint64_t fexfn_impl_libz_FEXWasmDeflateRunBridge(uint64_t GuestStream, int Flush) {
