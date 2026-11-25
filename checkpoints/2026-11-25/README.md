@@ -1783,3 +1783,32 @@ confirms byte-identical retries while callers hold live handles.
 The fixed Wasm SDK build and the program runs above used the same
 CodeManager. The injected publication failure was verified natively.
 Evidence is in `2026-11-26-independent-runtime-capabilities`.
+
+## Ownership paths, IPv6 flow labels, complex components and rounded word multiply
+
+FEX `c980af38b` translates i386 `chown32` and `lchown32` pathname
+arguments through the existing software-address-space adapter.
+The i386 ELF covers regular files, symlinks, dangling symlinks,
+unchanged ownership sentinels and invalid addresses.
+JIT `6af50d6` supports the IPv6 automatic flow-label socket option.
+The consumer checks independent socket state, short inputs and
+outputs, and failed full-width reads.
+The preceding FEX binary failed both ELF fixtures.
+
+JIT `fe52d57` adds x86-64 `creal`, `cimag`, `conj` and their float
+versions at `GLIBC_2.2.5`. An ordinary dynamically linked x86 executable
+checked signed zeros, NaN payloads, and preserved x86 floating-point
+environment state through the six real symbol relocations.
+
+FEX `a90773792` and JIT `8b870f0` give legacy MMX/XMM `PMULHRSW`
+a Wasm-specific IR node. It lowers to the Wasm SIMD Q15 operation
+with an explicit correction for x86's wrapped minimum-times-minimum
+case. The native fixture and the emitted Wasm fragment agree lane
+for lane, including a true positive maximum and tied operands.
+VEX forms still use the existing IR path.
+
+The fixed wasm64 SDK built the combined target. All four ELF
+fixtures passed in Node and each passed twice in Chromium. The
+Chromium runs checked exact output and status before joining the
+machine and devices, and the browser closed. Inputs and results
+are in `2026-11-26-next-ordinary-capabilities`.
