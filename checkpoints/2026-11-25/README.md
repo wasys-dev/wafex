@@ -1915,3 +1915,31 @@ staged, the runner reached its 150-second watchdog before a result
 marker. Assembly equality and orderly shutdown remain unverified.
 The final image, earlier logs and reference are checksummed in
 `2026-11-26-gcc-cc1-probe`.
+
+## Packed MMX operations, IPv4 socket selection, and NaN classification
+
+JIT `db62541` handles the 64-bit lane shuffle used by MMX
+`PHSUBW`, `PHSUBD` and unpack instructions. JIT `ced4fc9`
+allows x86 callers to choose their IPv4 egress interface and bound
+ephemeral ports on a socket. Its UDP fixture checks that Linux
+actually allocates a loopback port within the requested range.
+JIT `1b0cb15` resolves the float and double glibc
+`issignaling` macro dependencies at `GLIBC_2.18` and tests
+classification without changing the floating-point environment.
+
+All three fixtures matched output and exit status in Node 24.18.0.
+Chromium 153.0.8010.36 completed two rounds for each, including
+machine, device and browser shutdown. The SDK identity, test images
+and logs are in `2026-11-26-ipv4-mmx-issignaling`.
+
+## Original GCC 12 cc1 stage isolation
+
+The original compiler's `-E` output was byte-identical to native
+GCC in Node and in two Chromium rounds, with orderly shutdown.
+On the same preprocessed translation unit, `-fpreprocessed
+-fsyntax-only` exited zero and closed the Node machine. Assembly
+generation produced no result marker within the 150-second
+watchdog at either `-O2` or `-O0`. A slow or stuck path beyond
+syntax checking remains to be identified. The two executable
+revisions, stage arguments and exact images are checksummed in
+`2026-11-26-gcc-stage-probe`.
