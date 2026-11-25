@@ -1268,3 +1268,43 @@ text file. The fixed SDK Node runner matched the native output and
 exit 0. Two Chrome rounds matched the same output and exit, then
 closed the machine, both devices and the browser. The exact image,
 package versions and logs are in `2026-11-25-ordinary-file`.
+
+## Pipe splice into a mapped file
+
+The fixed SDK baseline moved 19 bytes from a pipe into a memfd and
+advanced the explicit output offset. Its existing shared and clean
+private mappings then both read zero at the first written byte.
+The same x86-64 executable saw the transferred bytes on native Linux.
+
+JIT `f82df21` flushes the existing dirty shared range, releases mapping
+locks for the real splice, and refreshes initialized aliases from the
+same file after rechecking their current mappings. The complete x86-64
+fixture checks explicit and implicit offsets, empty-pipe `EAGAIN`, shared
+visibility, clean private visibility, and preservation of unrelated dirty
+bytes and private COW. Node and two Chrome rounds matched native output
+and exit 0. Both Chrome rounds closed the machine and devices before
+browser shutdown. The refactored readback also passed the previous
+sendfile and copy_file_range mapped-destination checks in Node.
+Growth into a formerly SIGBUS-backed range remains unsupported.
+Concurrent splice stress remains unverified. See
+`2026-11-25-pipe-to-mapped-splice`.
+
+## Complex magnitude and phase through the libm thunk
+
+JIT `98cf3bb` adds `cabs`, `cabsf`, `carg`, and `cargf` as
+`GLIBC_2.2.5` exports. The x86-64 guest handles the complex argument
+layout and calls existing scalar thunks with its real and imaginary
+components. An ordinary dynamic ELF verified four quadrants, signed
+zero, infinities, quiet NaNs, signaling NaN quieting with `FE_INVALID`,
+and range errors. Node and two Chrome rounds matched native output and
+exit 7 with complete browser shutdown. Ordinary scalar calls retain
+the existing limit on host floating-point status propagation.
+Evidence is in `2026-11-25-libm-complex-polar`.
+
+## Unmodified GNU patch
+
+The original dynamically linked x86-64 GNU patch applied a unified
+diff with an edited hunk and an appended line. Node and two Chrome
+rounds matched native stdout and exit 0. Both Chrome rounds closed
+the machine and devices before browser shutdown. The exact input,
+image and output are in `2026-11-25-ordinary-patch`.
