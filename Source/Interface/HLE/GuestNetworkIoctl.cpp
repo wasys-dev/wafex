@@ -43,6 +43,8 @@ static_assert(TUNSETOWNER == 0x400454ccU);
 static_assert(TUNSETGROUP == 0x400454ceU);
 static_assert(TUNGETIFF == 0x800454d2U);
 static_assert(TUNGETFEATURES == 0x800454cfU);
+static_assert(TUNGETVNETHDRSZ == 0x800454d7U);
+static_assert(TUNSETVNETHDRSZ == 0x400454d8U);
 
 struct X32Ifreq {
   std::array<std::byte, 16> Name;
@@ -114,7 +116,8 @@ bool IsTunScalarCommand(std::uint32_t Command) noexcept {
 }
 
 bool IsTunCommand(std::uint32_t Command) noexcept {
-  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES || IsTunScalarCommand(Command);
+  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES || Command == TUNGETVNETHDRSZ ||
+         Command == TUNSETVNETHDRSZ || IsTunScalarCommand(Command);
 }
 
 bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std::size_t& Size) noexcept {
@@ -161,6 +164,20 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
       return FinishSyscall(Result);
     }
     return FEXWasmCopyToUser(GuestPointer, &Features, sizeof(Features)) == 0 ? 0 : NegativeErrno(EFAULT);
+  }
+
+  if (Command == TUNGETVNETHDRSZ || Command == TUNSETVNETHDRSZ) {
+    std::int32_t Size {};
+    void* HostArgument = &Size;
+    if (Command == TUNSETVNETHDRSZ && FEXWasmCopyFromUser(&Size, GuestPointer, sizeof(Size)) != 0) {
+      // The kernel checks that the file is attached before reading the size.
+      HostArgument = InvalidHostPointer();
+    }
+    const long Result = RawIoctl(FD, Command, HostArgument);
+    if (Result != 0 || Command == TUNSETVNETHDRSZ) {
+      return FinishSyscall(Result);
+    }
+    return FEXWasmCopyToUser(GuestPointer, &Size, sizeof(Size)) == 0 ? 0 : NegativeErrno(EFAULT);
   }
 
   // These commands encode a four-byte argument but use the entire ifreq.
