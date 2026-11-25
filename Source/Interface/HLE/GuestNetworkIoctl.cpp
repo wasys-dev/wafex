@@ -47,6 +47,7 @@ static_assert(TUNGETSNDBUF == 0x800454d3U);
 static_assert(TUNSETSNDBUF == 0x400454d4U);
 static_assert(TUNGETVNETHDRSZ == 0x800454d7U);
 static_assert(TUNSETVNETHDRSZ == 0x400454d8U);
+static_assert(TUNSETQUEUE == 0x400454d9U);
 
 struct X32Ifreq {
   std::array<std::byte, 16> Name;
@@ -122,8 +123,8 @@ bool IsTunIntPointerCommand(std::uint32_t Command) noexcept {
 }
 
 bool IsTunCommand(std::uint32_t Command) noexcept {
-  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES || IsTunIntPointerCommand(Command) ||
-         IsTunScalarCommand(Command);
+  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNSETQUEUE || Command == TUNGETFEATURES ||
+         IsTunIntPointerCommand(Command) || IsTunScalarCommand(Command);
 }
 
 bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std::size_t& Size) noexcept {
@@ -193,14 +194,15 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
 
   // These commands encode a four-byte argument but use the entire ifreq.
   // The i386 prefix has identical layout for the fields used by TUN.
+  const bool CopyIn = Command == TUNSETIFF || Command == TUNSETQUEUE;
   X64Ifreq Ifreq {};
   void* HostArgument = &Ifreq;
-  if (Command == TUNSETIFF && FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0) {
+  if (CopyIn && FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0) {
     // Retain the kernel's fd and ioctl validation order on a bad input.
     HostArgument = InvalidHostPointer();
   }
   const long Result = RawIoctl(FD, Command, HostArgument);
-  if (Result != 0) {
+  if (Result != 0 || Command == TUNSETQUEUE) {
     return FinishSyscall(Result);
   }
   // SETIFF returns the assigned name after successfully attaching the file.
