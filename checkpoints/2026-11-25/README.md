@@ -2064,3 +2064,51 @@ dynamic modules still remain resident for the process lifetime.
 The layered JavaScript files and exact result are archived under
 `2026-11-26-gcc-o2-no-admission-retention`. Further runs of this
 image need a change to instantiated-code ownership and reclamation.
+
+## Private generated-code arena
+
+JIT `bc54f70` adds the opt-in `FEX_WASM_PRIVATE_CODE_ARENA` build.
+In this build each JIT runtime publishes into a separate table64 on its
+own Worker. Generated blocks share the process memory and import the
+typed Wasm helpers directly, including v128 parameters and results.
+Releasing a generation clears table entries and drops the engine
+references owned by the arena. Generations remain monotonic when slots
+are reused. Regular dynamic objects stay on the existing table and
+loader.
+
+The C++ transport caps live generated source bytes at 128 MiB and live
+slots at 16,384. At a cache miss after either half-capacity watermark,
+the owning thread clears its RIP mappings and releases the translated
+blocks before recompiling. Cleanup waits for the outermost generated call
+to unwind. These bounds measure retained input bytes and slots. The
+engine determines when to reclaim native code and its pages.
+
+Build FEX with `-DFEX_WASM_PRIVATE_CODE_ARENA=ON`, or pass
+`--private-code-arena ON` to `scripts/build-fex-sdk-wasm64.sh`. Build
+the matching private runtime with `scripts/build-private-code-arena-runtime.py`
+using the pinned distro source, TypeScript and wasm64 kernel assets.
+Pass the staged `kernel/dist/index.js` as `--kernel-js`. The default
+build continues to use the standard Linux transport.
+
+The native C++ module dumper and Node executed 5,000,000 mutual tail
+transitions. After release, an indirect call into the empty slot trapped
+and the stale lease stayed invalid after reuse. The fixed SDK then
+built the arena-enabled FEX. A real x86 ELF traversed 18,000 distinct
+indirect-jump blocks and revisited the first four with exact sums. The
+normal Node runner finished in 15.36 seconds and awaited shutdown.
+Chrome 153.0.8010.36 completed the same ELF twice, awaiting both machines,
+their devices and the browser. The corpus exceeds the transport's total
+slot capacity even before replay.
+
+JIT `c0849a4` provides eight GLIBC_2.35 float and double magnitude
+extrema functions. The real x86 ELF matched native behavior for ties,
+NaN, DAZ and floating-point state. The standard transport and the arena
+variant each passed one Node run and two Chrome rounds, including
+shutdown. These checks used the private runtime staged from distro
+`9d76343` for the arena variant. Inputs and logs are archived under
+`2026-11-26-private-code-arena`.
+
+The original GCC `-O2` image has been repacked with only the FEX module
+replaced and is running against the private arena. Its assembly and
+shutdown results are pending. The arena profile's fork and Worker replay
+lifecycle still needs separate verification.
