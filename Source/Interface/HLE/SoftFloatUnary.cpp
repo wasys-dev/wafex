@@ -208,9 +208,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
     const std::array<uint64_t, 2> Words {std::bit_cast<uint64_t>(Pair.val[0]), std::bit_cast<uint64_t>(Pair.val[1])};
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
-  case WasmSoftFloatUnaryOperation::XtractStack:
-  case WasmSoftFloatUnaryOperation::ExamineStack:
-  case WasmSoftFloatUnaryOperation::ExamineReducedStack:
+  case WasmSoftFloatUnaryOperation::WaitStack:
     if (const uint8_t Code = PendingX87SignalCode(Frame->State)) {
       Frame->SynchronousFaultData = {
         .FaultToTopAndGeneratedException = true,
@@ -222,11 +220,13 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
       // Lane zero is the dispatcher's request to deliver the recorded fault.
       return FromWords({1, 0, 0, 0});
     }
-    if (Kind == WasmSoftFloatUnaryOperation::XtractStack) {
-      CommitX87Extract(Frame->State);
-    } else {
-      ExamineX87Stack(Frame->State, Kind == WasmSoftFloatUnaryOperation::ExamineReducedStack);
-    }
+    return {};
+  case WasmSoftFloatUnaryOperation::XtractStack:
+    CommitX87Extract(Frame->State);
+    return {};
+  case WasmSoftFloatUnaryOperation::ExamineStack:
+  case WasmSoftFloatUnaryOperation::ExamineReducedStack:
+    ExamineX87Stack(Frame->State, Kind == WasmSoftFloatUnaryOperation::ExamineReducedStack);
     return {};
   default: UnknownOperation(Operation);
   }

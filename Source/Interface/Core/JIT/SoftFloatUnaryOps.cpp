@@ -82,12 +82,22 @@ namespace {
 void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_WASMX87EXTRACT:
+  case IR::IROps::OP_WASMX87WAIT:
   case IR::IROps::OP_WASMX87EXAMINE: {
     auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
     if (IROp->Op == IR::IROps::OP_WASMX87EXAMINE) {
       Operation = Context.IR.GetOp<IR::IROp_WasmX87Examine>(CodeNode)->Reduced
                     ? WasmSoftFloatUnaryOperation::ExamineReducedStack
                     : WasmSoftFloatUnaryOperation::ExamineStack;
+    }
+    const bool Wait = IROp->Op == IR::IROps::OP_WASMX87WAIT;
+    if (Wait) {
+      Operation = WasmSoftFloatUnaryOperation::WaitStack;
+      Context.Function.LocalGet(WasmStateParameter);
+      constexpr auto Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_ES_LOC;
+      Require(Context.Function.I64Load8U(Offset), "Wasm64 could not read x87 exception summary");
+      Context.Function.I32WrapI64();
+      Context.Function.If();
     }
     RequireSoftFloatUnaryImport(Context.SystemImports);
     EmitMaterializeGuestRegisters(Context.Function);
@@ -105,6 +115,9 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     Context.Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
     Context.Function.Return();
     Context.Function.End();
+    if (Wait) {
+      Context.Function.End();
+    }
     return;
   }
   case IR::IROps::OP_F80SQRT:
