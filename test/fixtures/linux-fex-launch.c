@@ -144,6 +144,30 @@ static void MountBinfmtMisc(void) {
   WriteBinfmtRegistrations();
 }
 
+static void EnsureBinfmtDevFDLink(void) {
+  static const char Target[] = "/proc/self/fd";
+  static const char Path[] = "/dev/fd";
+  if (symlink(Target, Path) == 0) {
+    return;
+  }
+  int Error = errno;
+  if (Error != EEXIST) {
+    FailWithErrorAndPark("create /dev/fd alias", Error);
+  }
+
+  // Check the target text so children use their own descriptor directory.
+  // An inode check here would also accept a link to the launcher's PID.
+  char Existing[32];
+  const ssize_t Length = readlink(Path, Existing, sizeof(Existing) - 1);
+  if (Length == -1) {
+    FailWithErrorAndPark("read existing /dev/fd alias", errno);
+  }
+  Existing[Length] = '\0';
+  if (strcmp(Existing, Target) != 0 && strcmp(Existing, "../proc/self/fd") != 0) {
+    FailAndPark("existing /dev/fd is not a process-relative alias");
+  }
+}
+
 static int RunBinfmtGuest(char* GuestPath, const struct GuestArguments* GuestArguments,
                           const struct ExpectedOutput* ExpectedOutput, unsigned int ExpectedExit) {
   if (GuestArguments->Count > SIZE_MAX - 1 || GuestArguments->Count + 1 > SIZE_MAX / sizeof(char*)) {
@@ -316,6 +340,7 @@ int main(int Argc, char** Argv) {
     FailWithErrorAndPark("mount devpts at /dev/pts", errno);
   }
   EnsureDevPTSLink();
+  EnsureBinfmtDevFDLink();
   MountDataExt4IfRequested();
   if (!MakeDirectory("/tmp", 01777)) {
     FailWithErrorAndPark("mkdir /tmp", errno);
