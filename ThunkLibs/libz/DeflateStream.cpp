@@ -578,8 +578,8 @@ uint64_t DeflateStreamBound(uint64_t GuestStream, uint64_t SourceLength) noexcep
   return ::deflateBound(&Session->Stream, SourceLength);
 }
 
-int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
-                      int NiceLength, int MaxChain) noexcept {
+template<typename Operation>
+static int WithDeflateControlSession(uint64_t GuestStream, Operation Run) noexcept {
   if (GuestStream == 0) {
     return Z_STREAM_ERROR;
   }
@@ -605,7 +605,20 @@ int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
       GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
     return Z_STREAM_ERROR;
   }
-  return ::deflateTune(&Session->Stream, GoodLength, MaxLazy, NiceLength, MaxChain);
+  return Run(Session->Stream);
+}
+
+int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
+                      int NiceLength, int MaxChain) noexcept {
+  return WithDeflateControlSession(GuestStream, [=](z_stream& Stream) {
+    return ::deflateTune(&Stream, GoodLength, MaxLazy, NiceLength, MaxChain);
+  });
+}
+
+int DeflateStreamPrime(uint64_t GuestStream, int Bits, int Value) noexcept {
+  return WithDeflateControlSession(GuestStream, [=](z_stream& Stream) {
+    return ::deflatePrime(&Stream, Bits, Value);
+  });
 }
 
 int DeflateStreamPending(uint64_t GuestStream, uint64_t GuestPending,

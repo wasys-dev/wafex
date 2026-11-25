@@ -13,7 +13,10 @@ ZLIB_1.2.0.2 {
     gzclearerr;
     gzungetc;
 } ZLIB_1.2.0;
-ZLIB_1.2.0.8 { } ZLIB_1.2.0.2;
+ZLIB_1.2.0.8 {
+  global:
+    deflatePrime;
+} ZLIB_1.2.0.2;
 ZLIB_1.2.2 {
   global:
     adler32_combine;

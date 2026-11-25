@@ -497,6 +497,10 @@ static int fexfn_impl_libz_FEXWasmDeflateTuneBridge(
   return FEXWasm::LibZInternal::DeflateStreamTune(GuestStream, GoodLength, MaxLazy, NiceLength, MaxChain);
 }
 
+static int fexfn_impl_libz_FEXWasmDeflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
+  return FEXWasm::LibZInternal::DeflateStreamPrime(GuestStream, Bits, Value);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmDeflateEndBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::DeflateStreamEndResult(GuestStream);
 }
