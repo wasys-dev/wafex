@@ -2488,10 +2488,36 @@ includes the exact result, errno and x87/SSE sticky flags. Node and
 both Chromium rounds returned the expected status. Browser runs
 waited for machine, device and browser closure.
 
-With exceptions unmasked, the same original library still failed
-to deliver the first `logbl` divide-by-zero signal in Node. Three
-native-passing probes confirmed that FWAIT, FSTP and FISTP currently
-continue past a pending FXTRACT exception in the Wasm build. The
+With exceptions unmasked, this build failed to deliver the first
+`logbl` divide-by-zero signal in Node. Three native-passing probes
+confirmed that FWAIT, FSTP and FISTP continued past a pending FXTRACT
+exception in that build. The
 probes distinguish the signal address, unchanged memory/stack state,
 and signal return. Images, outputs and source evidence are archived
 at `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-examine`.
+
+## Delivery before waiting x87 instructions
+
+FEX `e486ba7d4` and JIT `86c9c07` mark waiting instructions at
+decode, materialize x87 state and test the exception summary before
+running the instruction. The ordinary path uses a Wasm flag load
+and branch. The fault path uses the existing Linux x86 signal
+dispatch. No-wait state operations such as FNSTSW and FNCLEX
+retain their access to pending state.
+
+Node and both Chromium rounds matched the native bundle output for
+FWAIT, FSTP, FISTP and the FNCLEX control, including fault addresses,
+untouched stack and memory, and sigreturn. The same bundle also
+rechecked FXTRACT-to-FXTRACT delivery and both original libm functions
+with exceptions masked. Both browser rounds waited for machine and
+device closure, followed by browser closure.
+
+The original unmasked glibc probe advanced through its first four
+cases, including divide-by-zero, denormal and invalid exceptions
+from FXTRACT. At the fifth case, FISTP set invalid but failed to
+schedule the deferred x87 fault. The library proceeded to set
+EDOM and reached an SSE invalid signal. A native probe confirmed
+the required distinction: an unmasked invalid FISTP preserves
+memory and TOP, while an unmasked precision exception still stores
+the rounded result and pops. Source pins, exact images and logs
+are at `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-wait`.
