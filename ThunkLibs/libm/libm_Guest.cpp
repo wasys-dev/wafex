@@ -7,6 +7,7 @@ $end_info$
 
 #define _GNU_SOURCE 1
 #include <bit>
+#include <errno.h>
 #include <float.h>
 #include <stdint.h>
 #include <math.h>
@@ -16,6 +17,51 @@ $end_info$
 #include "thunkgen_guest_libm.inl"
 
 namespace {
+unsigned NaNTagDigit(unsigned char Character) noexcept {
+  if (Character >= '0' && Character <= '9') {
+    return Character - '0';
+  }
+  const unsigned Lower = Character | ('a' ^ 'A');
+  return Lower >= 'a' && Lower <= 'f' ? Lower - 'a' + 10 : 16;
+}
+
+uint64_t ParseNaNTag(const char* Tag) noexcept {
+  // The guest glibc ABI rejects a tag containing any character outside its
+  // ASCII letter/digit/underscore grammar before attempting conversion.
+  for (const auto* Cursor = Tag; *Cursor; ++Cursor) {
+    const unsigned Lower = static_cast<unsigned char>(*Cursor) | ('a' ^ 'A');
+    if (!(*Cursor >= '0' && *Cursor <= '9') && !(Lower >= 'a' && Lower <= 'z') && *Cursor != '_') {
+      return 0;
+    }
+  }
+
+  unsigned Base = 10;
+  if (Tag[0] == '0') {
+    Base = 8;
+    if (Tag[1] == 'x' || Tag[1] == 'X') {
+      Base = 16;
+      Tag += 2;
+    }
+  }
+  const uint64_t Limit = UINT64_MAX / Base;
+  const uint64_t LastDigit = UINT64_MAX % Base;
+  uint64_t Mantissa = 0;
+  bool Overflow = false;
+  for (unsigned Digit = NaNTagDigit(*Tag); Digit < Base; Digit = NaNTagDigit(*++Tag)) {
+    if (Mantissa > Limit || (Mantissa == Limit && Digit > LastDigit)) {
+      Overflow = true;
+      Mantissa = UINT64_MAX;
+    } else {
+      Mantissa = Mantissa * Base + Digit;
+    }
+  }
+  if (Overflow) {
+    // Match the overflow errno observable on the glibc 2.39 guest baseline.
+    errno = ERANGE;
+  }
+  return *Tag == '\0' ? Mantissa : 0;
+}
+
 bool IsSignalingNaN(double Value) noexcept {
   const auto Bits = std::bit_cast<uint64_t>(Value) & 0x7fffffffffffffffULL;
   return Bits > 0x7ff0000000000000ULL && Bits < 0x7ff8000000000000ULL;
@@ -148,6 +194,16 @@ __complex__ float conjf(__complex__ float Value) noexcept {
   const auto Imaginary = std::bit_cast<uint32_t>(__imag__ Value);
   __imag__ Value = std::bit_cast<float>(Imaginary ^ 0x80000000U);
   return Value;
+}
+
+double nan(const char* Tag) noexcept {
+  const uint64_t Payload = ParseNaNTag(Tag) & 0x0007ffffffffffffULL;
+  return std::bit_cast<double>(0x7ff8000000000000ULL | Payload);
+}
+
+float nanf(const char* Tag) noexcept {
+  const uint32_t Payload = static_cast<uint32_t>(ParseNaNTag(Tag)) & 0x003fffffU;
+  return std::bit_cast<float>(0x7fc00000U | Payload);
 }
 }
 
