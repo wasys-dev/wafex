@@ -13,8 +13,12 @@
 #include <cstring>
 #include <limits>
 #include <linux/ethtool.h>
+#include <linux/if_tun.h>
 #include <linux/sockios.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 
 namespace {
 struct alignas(8) X64Ifreq {
@@ -28,8 +32,13 @@ static_assert(sizeof(short) == 2);
 static_assert(SIOCGIFNAME == 0x8910);
 static_assert(SIOCGIFINDEX == 0x8933);
 static_assert(sizeof(X64Ifreq) == 40);
+static_assert(sizeof(struct ifreq) == sizeof(X64Ifreq));
 static_assert(offsetof(X64Ifreq, Name) == 0);
 static_assert(offsetof(X64Ifreq, Union) == 16);
+static_assert(IFNAMSIZ == 16);
+static_assert(TUNSETIFF == 0x400454caU);
+static_assert(TUNGETIFF == 0x800454d2U);
+static_assert(TUNGETFEATURES == 0x800454cfU);
 
 struct X32Ifreq {
   std::array<std::byte, 16> Name;
@@ -96,6 +105,10 @@ bool IsSupportedCommand(std::uint32_t Command) noexcept {
   return IsGetterCommand(Command) || IsSetterCommand(Command);
 }
 
+bool IsTunCommand(std::uint32_t Command) noexcept {
+  return Command == TUNSETIFF || Command == TUNGETIFF || Command == TUNGETFEATURES;
+}
+
 bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std::size_t& Size) noexcept {
   switch (Command) {
   case ETHTOOL_GDRVINFO: Size = sizeof(struct ethtool_drvinfo); break;
@@ -109,7 +122,8 @@ bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std
 
 long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
   errno = 0;
-  return static_cast<long>(::syscall(static_cast<long>(SYS_ioctl), static_cast<long>(FD), static_cast<unsigned long>(Command), Argument));
+  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+                   static_cast<long>(reinterpret_cast<std::uintptr_t>(Argument)), 0L, 0L, 0L);
 }
 
 std::uint64_t FinishSyscall(long Result) noexcept {
@@ -119,6 +133,36 @@ std::uint64_t FinishSyscall(long Result) noexcept {
   }
   return static_cast<std::uint64_t>(Result);
 }
+
+template<typename GuestIfreq>
+std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
+  auto* GuestPointer = reinterpret_cast<void*>(GuestArgument);
+  if (Command == TUNGETFEATURES) {
+    unsigned int Features {};
+    const long Result = RawIoctl(FD, Command, &Features);
+    if (Result != 0) {
+      return FinishSyscall(Result);
+    }
+    return FEXWasmCopyToUser(GuestPointer, &Features, sizeof(Features)) == 0 ? 0 : NegativeErrno(EFAULT);
+  }
+
+  // These commands encode a four-byte argument but use the entire ifreq.
+  // The i386 prefix has identical layout for the fields used by TUN.
+  X64Ifreq Ifreq {};
+  void* HostArgument = &Ifreq;
+  if (Command == TUNSETIFF && FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0) {
+    // Retain the kernel's fd and ioctl validation order on a bad input.
+    HostArgument = InvalidHostPointer();
+  }
+  const long Result = RawIoctl(FD, Command, HostArgument);
+  if (Result != 0) {
+    return FinishSyscall(Result);
+  }
+  // SETIFF returns the assigned name after successfully attaching the file.
+  // GETIFF never reads the guest object. For both commands Linux uses
+  // copy_to_user, so a fault can leave an already-copied prefix in place.
+  return FEXWasmCopyToUserPartial(GuestPointer, &Ifreq, sizeof(GuestIfreq)) == 0 ? 0 : NegativeErrno(EFAULT);
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
@@ -127,6 +171,9 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     return NegativeErrno(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (IsTunCommand(Command)) {
+    return RunTunIoctl<X64Ifreq>(FD, Command, GuestArgument);
+  }
 
   X64Ifreq Ifreq {};
   void* HostArgument = InvalidHostPointer();
@@ -191,11 +238,15 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     return NegativeErrno(EFAULT);
   }
   const bool IsEttoolCommand = Command == SIOCETHTOOL;
-  if (!IsSupportedCommand(Command) && !IsEttoolCommand) {
+  const bool TunCommand = IsTunCommand(Command);
+  if (!IsSupportedCommand(Command) && !IsEttoolCommand && !TunCommand) {
     return NegativeErrno(ENOTTY);
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (TunCommand) {
+    return RunTunIoctl<X32Ifreq>(FD, Command, GuestArgument);
+  }
 
   X32Ifreq GuestIfreq {};
   X64Ifreq HostIfreq {};
