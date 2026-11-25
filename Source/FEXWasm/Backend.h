@@ -3,6 +3,8 @@
 
 #include "Interface/Core/CPUBackend.h"
 
+#include <span>
+
 namespace FEXCore::Context {
 class ContextImpl;
 }
@@ -13,6 +15,9 @@ struct InternalThreadState;
 
 namespace FEXCore::CPU {
 class CodeManager;
+
+// Only the Wasm dispatch owner's backend reaches this quiescent operation.
+void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots);
 
 [[nodiscard]] fextl::unique_ptr<CPUBackend> CreateWasm64JITCore(FEXCore::Context::ContextImpl* Context,
                                                                  FEXCore::Core::InternalThreadState* Thread,

@@ -30,6 +30,10 @@ public:
 
   BatchModuleCodeManager::Config MakeCodeManagerConfig(uint32_t BlocksPerGeneration = 128);
   uint64_t Invoke(uint64_t Slot, uint64_t Frame);
+  void MarkUsed(uint64_t Slot);
+  // Select complete generations at a quiescent point. The caller invalidates
+  // the corresponding lookups and handles before returning slots to the host.
+  [[nodiscard]] std::vector<uint64_t> SelectEvictionSlots();
   /** Child-only repair after private-memory cloning into a fresh Worker.
    * Begin detaches the borrowed parent arena without a host operation. Clear
    * CodeManager handles and lookup caches before Finish creates a new arena.
@@ -51,6 +55,7 @@ private:
     uint32_t Count = 0;
     bool Occupied = false;
     size_t Bytes = 0; // Stored once, on the first slot of each generation.
+    bool Referenced = false; // Stored on the first slot.
   };
   static bool CommitAdapter(void*, uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
   static CodeReleaseResult ReleaseAdapter(void*, uint32_t, uint64_t const*, size_t);
@@ -63,6 +68,7 @@ private:
   uint32_t ActiveInvocations = 0;
   uint32_t OccupiedSlots = 0;
   size_t LiveModuleBytes = 0;
+  size_t EvictionCursor = 1;
   uint32_t LastSuccessfulGeneration = 0;
   bool HasSuccessfulGeneration = false;
   bool ForkChildResetting = false;

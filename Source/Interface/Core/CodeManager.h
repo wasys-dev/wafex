@@ -143,6 +143,9 @@ public:
     // Required maximum for the shared memory64 import, supplied by the target
     // SDK/profile rather than guessed by the manager.
     uint64_t MaximumMemoryPages = 0;
+    // Optional inclusive table-slot upper bound. Zero preserves arbitrary
+    // bridge slots; a bound preallocates occupancy (including valid slot 0).
+    uint64_t MaximumTableSlot = 0;
     // Owned imports are declared in this order in every generation. Their
     // absolute function indices remain stable across generations.
     fextl::vector<FunctionImport> FunctionImports;
@@ -217,6 +220,7 @@ private:
   fextl::vector<uint64_t> CurrentHandles;
   fextl::unordered_map<uint64_t, HandleRecord> Handles;
   fextl::vector<GenerationRecord> CommittedGenerations;
+  fextl::vector<uint8_t> OccupiedTableSlots;
   // Exact, sorted, disjoint ID intervals keep Released observable without
   // retaining per-handle or per-generation records forever.
   fextl::vector<ReleasedHandleRange> ReleasedHandleRanges;

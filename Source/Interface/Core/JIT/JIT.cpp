@@ -12,6 +12,8 @@
 
 #include <FEXCore/Utils/LogManager.h>
 
+#include <algorithm>
+
 namespace FEXCore::CPU {
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
@@ -98,6 +100,23 @@ void Wasm64JITCore::ClearCache() {
   }
   OwnedHandles.clear();
   (void)Manager.Flush();
+}
+
+void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
+  const auto Removed = std::remove_if(OwnedHandles.begin(), OwnedHandles.end(), [&](CodeHandle Handle) {
+    const auto Slot = Manager.ResolveFunction(Handle);
+    if (!Slot || !std::binary_search(SortedSlots.begin(), SortedSlots.end(), *Slot)) {
+      return false;
+    }
+    Manager.DestroyFunction(Handle);
+    return true;
+  });
+  OwnedHandles.erase(Removed, OwnedHandles.end());
+  (void)Manager.Flush();
+}
+
+void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots) {
+  static_cast<Wasm64JITCore&>(Backend).RetireSlots(SortedSlots);
 }
 
 fextl::unique_ptr<CPUBackend>

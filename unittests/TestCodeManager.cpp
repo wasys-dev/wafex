@@ -17,6 +17,7 @@ $end_info$
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -29,7 +30,11 @@ char const *FormatInto(char const *Format, ...) {
 
 void LogMessage(char const *, char const *) {}
 
-[[noreturn]] void LogFatal(char const *) { std::abort(); }
+bool ThrowOnFatalForTest = false;
+[[noreturn]] void LogFatal(char const *) {
+  if (ThrowOnFatalForTest) throw std::runtime_error("expected broken bridge contract");
+  std::abort();
+}
 } // namespace FEXCore::Utils
 
 namespace {
@@ -267,7 +272,7 @@ void TestPendingFailureRetryAndRetirement() {
          CodeRetirementStatus::Unknown);
 }
 
-void TestReentrantDestroySchedulesAnEarlierGeneration() {
+void TestReentrantDestroySchedulesAnEarlierGeneration(uint64_t MaximumTableSlot = 0) {
   struct CallbackState {
     BatchModuleCodeManager *Manager {};
     CodeHandle Earlier;
@@ -275,6 +280,7 @@ void TestReentrantDestroySchedulesAnEarlierGeneration() {
   } Callbacks;
   BatchModuleCodeManager::Config Config;
   Config.BlocksPerGeneration = 1;
+  Config.MaximumTableSlot = MaximumTableSlot;
   Config.MaximumMemoryPages = 262144;
   Config.UserData = &Callbacks;
   Config.Commit = [](void *, uint32_t Generation, uint8_t const *, size_t,
@@ -316,6 +322,98 @@ void TestReentrantDestroySchedulesAnEarlierGeneration() {
   assert(Manager.Flush());
   assert(Callbacks.Releases == std::vector<uint32_t>({1, 1, 0}));
   assert(Manager.GetRetirementStatus(Callbacks.Earlier) == CodeRetirementStatus::Released);
+}
+
+void TestBoundedSlotRetryAndReuse() {
+  struct State {
+    bool Fail = true;
+    uint32_t Releases = 0;
+  } State;
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 262144;
+  Config.MaximumTableSlot = 2;
+  Config.UserData = &State;
+  Config.Commit = [](void *Opaque, uint32_t Generation, uint8_t const *, size_t,
+                     uint64_t *Slots, size_t Count) {
+    auto &S = *static_cast<struct State *>(Opaque);
+    assert(Count == 1);
+    Slots[0] = S.Fail ? 12345 : Generation == 1 ? 2 : 0;
+    if (S.Fail) {
+      S.Fail = false;
+      return false;
+    }
+    return true;
+  };
+  Config.Release = [](void *Opaque, uint32_t Generation, uint64_t const *, size_t) {
+    auto &S = *static_cast<struct State *>(Opaque);
+    if (Generation == 0) {
+      ++S.Releases;
+      if (S.Releases == 1) return CodeReleaseResult::Deferred;
+      if (S.Releases == 2) return CodeReleaseResult::Unsupported;
+    }
+    return CodeReleaseResult::Released;
+  };
+  BatchModuleCodeManager Manager{Config};
+  const auto Type = CodeEmitter::BlockABIType();
+  auto First = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(First.Valid() && !Manager.ResolveFunction(First));
+  assert(Manager.Flush());
+  assert(Manager.ResolveFunction(First) == std::optional<uint64_t>{0});
+  Manager.DestroyFunction(First);
+  assert(Manager.GetRetirementStatus(First) == CodeRetirementStatus::Deferred);
+  auto Second = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Manager.ResolveFunction(Second) == std::optional<uint64_t>{2});
+  assert(Manager.GetRetirementStatus(First) == CodeRetirementStatus::Unsupported);
+  assert(Manager.Flush());
+  assert(Manager.GetRetirementStatus(First) == CodeRetirementStatus::Released);
+  auto Reused = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Manager.ResolveFunction(Reused) == std::optional<uint64_t>{0});
+  assert(Manager.ResolveFunction(Second) == std::optional<uint64_t>{2});
+  Manager.DestroyFunction(Second);
+  Manager.DestroyFunction(Reused);
+  assert(Manager.GetRetirementStatus(Second) == CodeRetirementStatus::Released);
+  assert(Manager.GetRetirementStatus(Reused) == CodeRetirementStatus::Released);
+}
+
+void TestBoundedSlotsRejectBrokenBridge() {
+  for (uint32_t Mode = 0; Mode < 5; ++Mode) {
+    BatchModuleCodeManager::Config Config;
+    Config.MaximumMemoryPages = 262144;
+    Config.MaximumTableSlot = 2;
+    Config.BlocksPerGeneration = Mode == 2 ? 2 : 1;
+    Config.UserData = &Mode;
+    Config.Commit = [](void *Opaque, uint32_t, uint8_t const *, size_t,
+                       uint64_t *Slots, size_t Count) {
+      const auto Mode = *static_cast<uint32_t *>(Opaque);
+      for (size_t I = 0; I < Count; ++I) {
+        Slots[I] = Mode == 0 ? 3 : Mode == 1 ? ~uint64_t{0} : 0;
+      }
+      return true;
+    };
+    Config.Release = [](void *Opaque, uint32_t, uint64_t const *, size_t) {
+      return *static_cast<uint32_t *>(Opaque) == 4 ? CodeReleaseResult::Unsupported
+                                                 : CodeReleaseResult::Deferred;
+    };
+    BatchModuleCodeManager Manager{Config};
+    const auto Type = CodeEmitter::BlockABIType();
+    if (Mode >= 3) {
+      const auto First = Manager.CreateFunction(Body(), Type, nullptr);
+      Manager.DestroyFunction(First);
+      assert(Manager.GetRetirementStatus(First) == (Mode == 4 ? CodeRetirementStatus::Unsupported
+                                                           : CodeRetirementStatus::Deferred));
+    }
+    bool Rejected = false;
+    FEXCore::Utils::ThrowOnFatalForTest = true;
+    try {
+      Manager.CreateFunction(Body(), Type, nullptr);
+      if (Mode == 2) Manager.CreateFunction(Body(), Type, nullptr);
+    } catch (std::runtime_error const &) {
+      Rejected = true;
+    }
+    FEXCore::Utils::ThrowOnFatalForTest = false;
+    assert(Rejected);
+  }
 }
 
 void TestAbandonedPublicationDoesNotPoisonNextCompilation() {
@@ -439,6 +537,9 @@ int main(int Argc, char **Argv) {
   assert(Argc <= 2);
   TestPendingFailureRetryAndRetirement();
   TestReentrantDestroySchedulesAnEarlierGeneration();
+  TestReentrantDestroySchedulesAnEarlierGeneration(64);
+  TestBoundedSlotRetryAndReuse();
+  TestBoundedSlotsRejectBrokenBridge();
   TestAbandonedPublicationDoesNotPoisonNextCompilation();
   TestUnsupportedEnvironmentIsRejected();
   std::vector<uint8_t> ImportedModule;

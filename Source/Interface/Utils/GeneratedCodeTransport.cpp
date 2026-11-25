@@ -49,6 +49,7 @@ BatchModuleCodeManager::Config GeneratedCodeTransport::MakeCodeManagerConfig(uin
   BatchModuleCodeManager::Config Result;
   Result.BlocksPerGeneration = BlocksPerGeneration;
   Result.MaximumMemoryPages = Cfg.MaximumMemoryPages;
+  Result.MaximumTableSlot = Cfg.MaximumSlots;
   Result.UserData = this;
   Result.Commit = CommitAdapter;
   Result.Release = ReleaseAdapter;
@@ -78,6 +79,7 @@ bool GeneratedCodeTransport::FinishForkChildReset() {
     }
     ID = FreshID;
     ForkChildResetting = false;
+    EvictionCursor = 1;
     // Keep the copied generation high-water mark: the child's CodeManager
     // also retains its monotonically increasing generation numbering.
     return true;
@@ -175,6 +177,57 @@ CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t 
   return CodeReleaseResult::Released;
 }
 
+void GeneratedCodeTransport::MarkUsed(uint64_t Slot) {
+  if (Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
+    return;
+  }
+  Slots[Slot - Slots[Slot].Ordinal].Referenced = true;
+}
+
+std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
+  if (Poisoned || ID == 0 || !ShouldEvictBeforeCompilation()) {
+    return {};
+  }
+
+  const size_t TargetSlots = static_cast<uint64_t>(Cfg.MaximumSlots) * 3 / 8;
+  const size_t TargetBytes = Cfg.MaximumModuleBytes / 8 * 3 + Cfg.MaximumModuleBytes % 8 * 3 / 8;
+  size_t RemainingSlots = OccupiedSlots;
+  size_t RemainingBytes = LiveModuleBytes;
+  std::vector<uint64_t> Selected;
+  Selected.reserve(OccupiedSlots);
+  const auto Scan = [&] {
+    for (size_t Scanned = 0; Scanned < Cfg.MaximumSlots; ++Scanned) {
+      const size_t First = EvictionCursor;
+      if (++EvictionCursor == Slots.size()) {
+        EvictionCursor = 1;
+      }
+      auto& Record = Slots[First];
+      if (!Record.Occupied || Record.Ordinal != 0) {
+        continue;
+      }
+      if (Record.Referenced) {
+        Record.Referenced = false;
+        continue;
+      }
+      for (size_t Offset = 0; Offset < Record.Count; ++Offset) {
+        Selected.push_back(First + Offset);
+      }
+      RemainingSlots -= Record.Count;
+      RemainingBytes -= Record.Bytes;
+      if (RemainingSlots <= TargetSlots && RemainingBytes <= TargetBytes) {
+        break;
+      }
+    }
+  };
+  Scan();
+  // A wholly referenced arena still needs room for the next compilation.
+  // That sweep has aged each generation, with no prior selections to repeat.
+  if (Selected.empty()) {
+    Scan();
+  }
+  return Selected;
+}
+
 uint64_t GeneratedCodeTransport::Invoke(uint64_t Slot, uint64_t Frame) {
   if (Poisoned || ID == 0 || Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
     throw std::invalid_argument("unknown generated code transport slot");
@@ -187,6 +240,7 @@ uint64_t GeneratedCodeTransport::Invoke(uint64_t Slot, uint64_t Frame) {
     explicit InvocationGuard(uint32_t& Count_) : Count{Count_} { ++Count; }
     ~InvocationGuard() { --Count; }
   } Guard{ActiveInvocations};
+  MarkUsed(Slot);
   const auto Record = Slots[Slot];
   return fex_jit_invoke(ID, Record.Generation, Record.Ordinal, Frame);
 }

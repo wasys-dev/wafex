@@ -4,6 +4,9 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/JIT/DebugData.h"
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#include "FEXWasm/Backend.h"
+#endif
 #include "Interface/Core/LookupCache.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GeneratedCodeFork.h"
@@ -13,6 +16,7 @@
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/TypeDefines.h>
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -105,17 +109,44 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   }
 
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-  if (Runtime->Transport.ShouldEvictBeforeCompilation()) {
-    // This thread owns its Wasm lookup map and every handle in its code
-    // manager. Remove all entry points before making their slots reusable.
-    // A nested dispatcher can reach this path through a generated call;
-    // the transport keeps the outer call active until it has unwound.
+  auto Victims = Runtime->Transport.SelectEvictionSlots();
+  if (!Victims.empty()) {
+    std::sort(Victims.begin(), Victims.end());
+    auto& Lookup = *Thread->LookupCache;
+    // The transport selected whole generations at a quiescent point.
+    // Remove their current aliases before surrendering any table slots.
     {
-      auto LookupLock = Thread->LookupCache->AcquireWriteLock();
-      Thread->LookupCache->ClearCache(LookupLock);
+      auto LookupLock = Lookup.AcquireWriteLock();
+      fextl::vector<uint64_t> Addresses;
+      for (const auto& [Address, Mapping] : Lookup.Shared->BlockList) {
+        if (!Mapping.WasmHandle) {
+          continue;
+        }
+        const auto Slot = Manager.ResolveFunction(*Mapping.WasmHandle);
+        if (Slot && std::binary_search(Victims.begin(), Victims.end(), *Slot)) {
+          Addresses.push_back(Address);
+        }
+      }
+      std::sort(Addresses.begin(), Addresses.end());
+      for (const auto Address : Addresses) {
+        Lookup.Shared->Erase(Address, LookupLock);
+        Runtime->SingleStepBlocks.erase(Address);
+      }
+      if (!Addresses.empty()) {
+        auto& CodePages = Lookup.Shared->CodePages;
+        for (auto Page = CodePages.begin(); Page != CodePages.end();) {
+          std::erase_if(Page->second, [&](const auto Address) {
+            return std::binary_search(Addresses.begin(), Addresses.end(), Address);
+          });
+          if (Page->second.empty()) {
+            Page = CodePages.erase(Page);
+          } else {
+            ++Page;
+          }
+        }
+      }
     }
-    Runtime->SingleStepBlocks.clear();
-    Thread->CPUBackend->ClearCache();
+    CPU::RetireWasm64Slots(*Thread->CPUBackend, Victims);
   }
 #endif
 

@@ -32,6 +32,9 @@ namespace {
   struct TailDispatchState {
     Core::CpuStateFrame* Frame {};
     CodeManager* Manager {};
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+    GeneratedCodeTransport* Transport {};
+#endif
   };
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
@@ -98,7 +101,11 @@ namespace {
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
       Frame->CooperativeDispatchBudget = WasmDispatchBudget;
       const uint64_t Reason = [&] {
-        TailDispatchScope Scope {Mode == DispatchMode::Normal ? TailDispatchState {Frame, &Manager} : TailDispatchState {}};
+        TailDispatchState Normal {Frame, &Manager};
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+        Normal.Transport = Transport.get();
+#endif
+        TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         return Transport->Invoke(*Slot, reinterpret_cast<uint64_t>(Frame));
 #else
@@ -206,7 +213,15 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
       Slot = ActiveTailDispatch.Manager->ResolveFunction(*Cached).value_or(0);
     }
   }
-  return Frame->WasmSignalRestoreGeneration == RestoreGeneration && Frame->State.rip == RIP ? Slot : 0;
+  if (Frame->WasmSignalRestoreGeneration != RestoreGeneration || Frame->State.rip != RIP) {
+    return 0;
+  }
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  if (Slot != 0) {
+    ActiveTailDispatch.Transport->MarkUsed(Slot);
+  }
+#endif
+  return Slot;
 }
 
 Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {}

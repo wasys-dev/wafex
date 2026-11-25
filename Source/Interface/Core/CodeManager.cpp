@@ -67,6 +67,11 @@ BatchModuleCodeManager::BatchModuleCodeManager(Config Config_) : Cfg{Config_} {
   if (Cfg.BlocksPerGeneration == 0) {
     Cfg.BlocksPerGeneration = 1;
   }
+  if (Cfg.MaximumTableSlot != 0) {
+    LOGMAN_THROW_A_FMT(Cfg.MaximumTableSlot < OccupiedTableSlots.max_size(),
+                       "table-slot occupancy bound is too large");
+    OccupiedTableSlots.resize(static_cast<size_t>(Cfg.MaximumTableSlot) + 1, 0);
+  }
   StartGeneration();
 }
 
@@ -231,6 +236,15 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
   for (size_t I = 0; I < TableSlots.size(); ++I) {
     LOGMAN_THROW_A_FMT(TableSlots[I] != InvalidTableSlot,
                        "commit bridge omitted an output table slot");
+    if (Cfg.MaximumTableSlot != 0) {
+      LOGMAN_THROW_A_FMT(TableSlots[I] <= Cfg.MaximumTableSlot,
+                         "commit bridge exceeded the configured table-slot bound");
+      auto &Occupied = OccupiedTableSlots[static_cast<size_t>(TableSlots[I])];
+      LOGMAN_THROW_A_FMT(!Occupied,
+                         "commit bridge aliased an occupied output table slot");
+      Occupied = 1;
+      continue;
+    }
     for (size_t J = 0; J < I; ++J) {
       LOGMAN_THROW_A_FMT(TableSlots[I] != TableSlots[J],
                          "commit bridge aliased two output table slots");
@@ -380,6 +394,13 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
 
   switch (ReleaseResult) {
   case CodeReleaseResult::Released:
+    // Keep slots reserved throughout the host callback, including any
+    // reentrant DestroyFunction calls, until release is confirmed.
+    if (Cfg.MaximumTableSlot != 0) {
+      for (uint64_t Slot : Record.TableSlots) {
+        OccupiedTableSlots[static_cast<size_t>(Slot)] = 0;
+      }
+    }
     Record.RetirementStatus = CodeRetirementStatus::Released;
     ReleasedGenerationsPending = true;
     for (uint64_t HandleId : Record.HandleIds) {
@@ -543,22 +564,16 @@ BatchModuleCodeManager::FindHandle(CodeHandle Handle) const {
 
 BatchModuleCodeManager::GenerationRecord *
 BatchModuleCodeManager::FindGeneration(uint32_t Number) {
-  for (GenerationRecord &Record : CommittedGenerations) {
-    if (Record.Number == Number) {
-      return &Record;
-    }
-  }
-  return nullptr;
+  const auto Iter = std::lower_bound(CommittedGenerations.begin(), CommittedGenerations.end(), Number,
+                                    [](GenerationRecord const &Record, uint32_t Value) { return Record.Number < Value; });
+  return Iter != CommittedGenerations.end() && Iter->Number == Number ? &*Iter : nullptr;
 }
 
 BatchModuleCodeManager::GenerationRecord const *
 BatchModuleCodeManager::FindGeneration(uint32_t Number) const {
-  for (GenerationRecord const &Record : CommittedGenerations) {
-    if (Record.Number == Number) {
-      return &Record;
-    }
-  }
-  return nullptr;
+  const auto Iter = std::lower_bound(CommittedGenerations.begin(), CommittedGenerations.end(), Number,
+                                    [](GenerationRecord const &Record, uint32_t Value) { return Record.Number < Value; });
+  return Iter != CommittedGenerations.end() && Iter->Number == Number ? &*Iter : nullptr;
 }
 
 } // namespace FEXCore::CPU

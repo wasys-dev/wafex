@@ -7,6 +7,8 @@
 #include <FEXCore/fextl/memory.h>
 #include <FEXCore/fextl/vector.h>
 
+#include <span>
+
 namespace FEXCore::Context {
 class ContextImpl;
 }
@@ -27,6 +29,9 @@ public:
   fextl::vector<FEXCore::CPU::Relocation> TakeRelocations(uint64_t GuestBaseAddress) override;
 
   void ClearCache() override;
+
+  // Caller has removed every RIP alias and excluded active generated frames.
+  void RetireSlots(std::span<const uint64_t> SortedSlots);
 
 private:
   CodeManager& Manager;
