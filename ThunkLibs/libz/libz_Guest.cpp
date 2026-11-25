@@ -132,6 +132,8 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteB
 namespace {
 static_assert(sizeof(void*) == sizeof(uint64_t));
 static_assert(sizeof(long) == sizeof(int64_t));
+static_assert(sizeof(uInt) == sizeof(uint32_t));
+static_assert(sizeof(uLong) == sizeof(uint64_t));
 static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(sizeof(z_off64_t) == sizeof(int64_t));
@@ -293,6 +295,25 @@ extern "C" const char* ZEXPORT zlibVersion() {
   }
   errno = SavedErrno;
   return Published;
+}
+
+extern "C" const char* ZEXPORT zError(int Error) {
+  // The pinned zlib defines these strings independently of build options.
+  static constexpr const char* Messages[] = {
+    "need dictionary",
+    "stream end",
+    "",
+    "file error",
+    "stream error",
+    "data error",
+    "insufficient memory",
+    "buffer error",
+    "incompatible version",
+  };
+  if (Error < Z_VERSION_ERROR || Error > Z_NEED_DICT) {
+    return "";
+  }
+  return Messages[Z_NEED_DICT - Error];
 }
 
 extern "C" int ZEXPORT inflateInit2_(z_streamp Stream, int WindowBits,

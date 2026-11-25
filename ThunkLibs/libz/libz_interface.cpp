@@ -15,6 +15,7 @@ template<auto, int, typename = void>
 struct fex_gen_param {};
 
 using CompressBound = uLong (*)(uLong);
+using ZlibCompileFlags = uLong (*)();
 using Compress2 = int (*)(Bytef*, uLongf*, const Bytef*, uLong, int);
 using Uncompress = int (*)(Bytef*, uLongf*, const Bytef*, uLong);
 using Uncompress2 = int (*)(Bytef*, uLongf*, const Bytef*, uLong*);
@@ -168,6 +169,9 @@ extern "C" uint64_t FEXWasmGzipCloseWriteBridge(uint64_t GuestFile);
 
 template<>
 struct fex_gen_config<static_cast<CompressBound>(&::compressBound)> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<static_cast<ZlibCompileFlags>(&::zlibCompileFlags)> : fexgen::custom_host_impl {};
 
 template<>
 struct fex_gen_config<static_cast<Compress2>(&::compress2)> : fexgen::custom_host_impl {};

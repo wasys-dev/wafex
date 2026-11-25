@@ -1,6 +1,6 @@
 /* Match pinned upstream zlib symbol versions for the APIs this thunk exports.
  * Exports omitted from a named node remain Base (unversioned), as in zlib.
- * zlibVersion is intentionally an unversioned export.
+ * zlibVersion and zError are unversioned exports.
  */
 ZLIB_1.2.0 {
   global:
@@ -13,6 +13,7 @@ ZLIB_1.2.0.2 {
   global:
     gzclearerr;
     gzungetc;
+    zlibCompileFlags;
 } ZLIB_1.2.0;
 ZLIB_1.2.0.8 {
   global:

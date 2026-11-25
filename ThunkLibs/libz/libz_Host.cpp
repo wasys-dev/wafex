@@ -35,6 +35,8 @@ static_assert(sizeof(uLong) == sizeof(std::size_t));
 static_assert(sizeof(uLongf) == sizeof(uLong));
 static_assert(sizeof(uInt) == sizeof(uint32_t));
 static_assert(sizeof(z_size_t) == sizeof(uint64_t));
+static_assert(sizeof(voidpf) == sizeof(uint64_t));
+static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(std::is_same_v<uLong, uLongf>);
 
 namespace {
@@ -125,6 +127,10 @@ uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, z
   return Result;
 }
 } // namespace
+
+static uLong fexfn_impl_libz_zlibCompileFlags() {
+  return ::zlibCompileFlags();
+}
 
 static int fexfn_impl_libz_FEXWasmZlibVersionBridge(uint64_t GuestOutput, uint64_t Capacity) {
   const char* Version = ::zlibVersion();
