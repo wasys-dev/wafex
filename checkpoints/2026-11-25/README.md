@@ -2010,5 +2010,31 @@ transport calls musl `dlclose` and reports deferred retirement because
 the loader retains admitted modules. Logical slot retirement therefore
 does not establish engine code reclamation. The exact image, native
 reference, runtime output, and failure log are in
-`2026-11-26-gcc-o2-candidate`. A diagnostic repeat with Wasm tier-up
-disabled has started. Default Node and browser acceptance remain open.
+`2026-11-26-gcc-o2-candidate`. With Wasm tier-up disabled, the same
+image failed at the same engine limit. A default-Node run changing only
+the shared caller-wrapper implementation from distro `aa5cb25` also
+hit that limit. Both exited 134 and the logs are archived. Further
+work on this corpus needs a lifecycle that can bound the number of
+resident generated modules and reclaim their slots and engine
+references after all users quiesce.
+
+## Mapping discard, adjacent floating-point values and split VEX
+
+JIT `ed31ac1` routes `MADV_DONTNEED_LOCKED` through the current
+software mappings' discard path. The x86 ELF checks byte-exact
+zeroing, neighboring pages, and the mapped prefix/suffix on either
+side of a hole. The software mappings currently carry no VM_LOCKED.
+JIT `b792959` exports the four float/double directional stepping
+functions at GLIBC_2.24. The consumer checks signed zero, denormal
+flags, DAZ, NaN payloads, and errno using real versioned bindings.
+FEX `1b3d4f781` routes VEX `VPMULHRSW` through the existing Wasm
+Q15 operation for each XMM-width half. JIT fixture `aa4142c`
+checks XMM upper-half clearing, YMM memory and aliased register
+operands, and overflow wrapping. The default feature profile
+remains in use.
+
+All three ELF consumers matched their expected output and exit
+status in Node and in two Chromium 153.0.8010.36 boots each. The
+Node runners completed shutdown, and Chromium recorded each
+machine and both devices closing before final browser shutdown.
+Images and logs are archived under `2026-11-26-madvise-libm-next-step`.
