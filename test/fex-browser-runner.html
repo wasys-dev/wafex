@@ -11,10 +11,13 @@ const result = document.querySelector("#result");
 const progress = document.querySelector("#progress");
 const pass = "::vm-test::pass";
 const fail = "::vm-test::fail";
-const expectedStage = new URL(location.href).searchParams.get("stage");
+const params = new URL(location.href).searchParams;
+const expectedStage = params.get("stage");
+const diskMode = params.get("disk");
 const bootTimeout = 60_000;
 const runtimeTimeout = 60_000;
 const shutdownTimeout = 20_000;
+const maximumDiskBytes = 64 * 1024 * 1024;
 
 function bounded(promise, milliseconds, phase) {
   let timer;
@@ -51,7 +54,55 @@ function consoleSink(onLine, recordError) {
   });
 }
 
-async function runRound(kernel, initcpio, round) {
+async function loadDisk() {
+  const response = await fetch("/disk.img", { signal: AbortSignal.timeout(bootTimeout) });
+  if (!response.ok) throw new Error(`disk fetch failed: HTTP ${response.status}`);
+  const length = Number(response.headers.get("Content-Length"));
+  if (!response.body || !Number.isSafeInteger(length) || length <= 0 ||
+      length % 512 !== 0 || length > maximumDiskBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("disk must be sector-aligned and fit the 64 MiB fixture limit");
+  }
+  const reader = response.body.getReader();
+  const image = new Uint8Array(length);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > length - offset) throw new Error("disk response exceeded its advertised size");
+      image.set(value, offset);
+      offset += value.byteLength;
+    }
+    if (offset !== length) throw new Error("disk response ended before its advertised size");
+    return image;
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function createWritableDisk(kernel, image) {
+  // Each boot gets a private copy. Flush acknowledges synchronous memory
+  // writes, and closing discards this boot's modifications.
+  let bytes = image.slice();
+  return kernel.blockDevice({
+    capacity: bytes.byteLength,
+    read(offset, target) {
+      const source = bytes.subarray(offset, offset + target.byteLength);
+      target.set(source);
+      return source.byteLength;
+    },
+    write(offset, source) {
+      bytes.set(source, offset);
+      return source.byteLength;
+    },
+    flush() {},
+    close() { bytes = null; },
+  });
+}
+
+async function runRound(kernel, initcpio, round, createDisk) {
   const phase = `Round ${round}`;
   const outcome = Promise.withResolvers();
   void outcome.promise.catch(() => {});
@@ -92,6 +143,10 @@ async function runRound(kernel, initcpio, round) {
   let machine;
   let bootConsole;
   try {
+    if (createDisk) devices.push(createDisk());
+    if (devices.some((device) => typeof device.closed?.then !== "function")) {
+      throw new Error("runtime device closure is unavailable");
+    }
     startup = kernel.bootMachine({ cpus: 1, initcpio, plugins: devices });
     machine = await bounded(startup, bootTimeout, `${phase} boot`);
     bootConsole = machine.bootConsole
@@ -137,7 +192,8 @@ async function runRound(kernel, initcpio, round) {
   if (passes !== 1 || (expectedStage !== null && stages !== 1)) {
     throw new Error(`${phase}: incomplete or duplicate runtime markers\n${tail}`);
   }
-  const message = `${phase}: observed ${pass}; machine.closed and both devices closed`;
+  const deviceStatus = createDisk ? `all ${devices.length} devices closed (${diskMode} disk)` : "both devices closed";
+  const message = `${phase}: observed ${pass}; machine.closed and ${deviceStatus}`;
   progress.textContent += message + "\n";
   console.log(message);
 }
@@ -147,12 +203,26 @@ try {
   if (expectedStage !== null && (!expectedStage || expectedStage.length > 4096 || /[\r\n]/.test(expectedStage))) {
     throw new Error("stage must be one nonempty console line");
   }
+  if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4") {
+    throw new Error("disk mode must be snapshot or data-ext4");
+  }
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
   const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });
   if (!response.ok) throw new Error(`initramfs fetch failed: HTTP ${response.status}`);
   const archive = new Uint8Array(await response.arrayBuffer());
-  await runRound(kernel, archive, 1);
-  await runRound(kernel, archive, 2);
+  let createDisk;
+  if (diskMode === "snapshot") {
+    const { snapshot_block_device } = await bounded(
+      import("/kernel/dist/immutable-image.js"), bootTimeout, "snapshot device module import",
+    );
+    const image = await loadDisk();
+    createDisk = () => snapshot_block_device(image);
+  } else if (diskMode === "data-ext4") {
+    const image = await loadDisk();
+    createDisk = () => createWritableDisk(kernel, image);
+  }
+  await runRound(kernel, archive, 1, createDisk);
+  await runRound(kernel, archive, 2, createDisk);
   result.textContent = "PASS";
 } catch (error) {
   result.textContent = "FAIL: " + (error.stack ?? error);

@@ -8,14 +8,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
-import shutil
 from urllib.parse import urlencode
 
 
 JS_TYPE = "text/javascript; charset=utf-8"
+DISK_ROUTE = "/disk.img"
+MAX_DISK_BYTES = 64 * 1024 * 1024
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js")
 BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
+
+
+def valid_disk_size(length):
+    return 0 < length <= MAX_DISK_BYTES and length % 512 == 0
 
 
 def handler_for(assets, kernel_dist):
@@ -80,6 +85,9 @@ def handler_for(assets, kernel_dist):
                     else None
                 )
                 length = len(body) if body is not None else os.fstat(stream.fileno()).st_size
+                if route == DISK_ROUTE and not valid_disk_size(length):
+                    self.send_error(400, "Invalid disk image size")
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(length))
@@ -87,7 +95,15 @@ def handler_for(assets, kernel_dist):
                 if include_body:
                     try:
                         if body is None:
-                            shutil.copyfileobj(stream, self.wfile)
+                            # Keep the response bounded even if a staged file grows
+                            # after opening it and advertising its length.
+                            remaining = length
+                            while remaining:
+                                chunk = stream.read(min(remaining, 64 * 1024))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
                         else:
                             self.wfile.write(body)
                     except (BrokenPipeError, ConnectionResetError):
@@ -105,6 +121,9 @@ def main():
     parser.add_argument("--vmlinux", type=Path, required=True)
     parser.add_argument("--kernel-dist", type=Path, required=True)
     parser.add_argument("--bytes-module", type=Path, required=True)
+    disk_options = parser.add_mutually_exclusive_group()
+    disk_options.add_argument("--disk-image", type=Path, help="Read-only snapshot image, up to 64 MiB.")
+    disk_options.add_argument("--data-ext4", type=Path, help="Ext4 source for fresh writable copies, up to 64 MiB.")
     parser.add_argument("--expected-stage", metavar="LINE", help="Exact user console line before each pass.")
     parser.add_argument("--port", type=int, default=0, help="Local port (default: choose a free port).")
     args = parser.parse_args()
@@ -115,6 +134,10 @@ def main():
         "\n" in args.expected_stage or "\r" in args.expected_stage
     ):
         parser.error("--expected-stage must be a single nonempty line of at most 4096 characters")
+    query = {}
+    if args.expected_stage:
+        query["stage"] = args.expected_stage
+    disk_input = args.disk_image if args.disk_image is not None else args.data_ext4
     try:
         kernel_dist = args.kernel_dist.resolve(strict=True)
         entry = (kernel_dist / "index.js").resolve(strict=True)
@@ -130,12 +153,18 @@ def main():
         }
         if any(not path.is_file() for path, _ in assets.values()):
             parser.error("the page, initramfs, vmlinux and bytes module must be regular files")
+        if disk_input is not None:
+            disk = disk_input.resolve(strict=True)
+            if not disk.is_file() or not valid_disk_size(disk.stat().st_size):
+                parser.error("the disk must be a regular, nonempty sector-aligned image up to 64 MiB")
+            assets[DISK_ROUTE] = (disk, "application/octet-stream")
+            query["disk"] = "snapshot" if args.disk_image is not None else "data-ext4"
         server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(assets, kernel_dist))
     except (OSError, RuntimeError) as error:
         parser.error(str(error))
     with server:
-        query = "?" + urlencode({"stage": args.expected_stage}) if args.expected_stage else ""
-        print(f"http://127.0.0.1:{server.server_port}/{query}", flush=True)
+        suffix = "?" + urlencode(query) if query else ""
+        print(f"http://127.0.0.1:{server.server_port}/{suffix}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
