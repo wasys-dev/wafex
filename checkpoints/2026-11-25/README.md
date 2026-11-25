@@ -1437,3 +1437,23 @@ source. The earlier DSO did not export the already implemented
 in Node and two Chrome runs. Both workloads closed the machine
 and devices in each browser round. The fixed images, build inputs
 and logs are in `2026-11-25-zlib-crc-table-pigz`.
+
+## Reduced x87 F2XM1 near zero
+
+`886f7ed` shares the bounded binary128 evaluation between the ext80
+and opt-in binary64 paths. The reduced path preserves signed zero
+and uses nearest-even binary64 rounding within the small-input range.
+The reduced profile previously rounded the tested near-zero values
+to positive zero. Its ten output words now match native x87 with
+binary64-rounded inputs, including underflowed signed input and the
+unchanged results at ±1. Node and two Chrome rounds passed, including
+both device closures. The ext80 fixture also passed again in Node.
+See `2026-11-25-x87-reduced-f2xm1`.
+
+## Original GNU bc
+
+Unmodified x86-64 GNU bc 1.07.1 ran a file exercising a user-defined
+factorial, 35-digit square root, large division and remainder. Node
+and two Chrome rounds matched native stdout and exit 0. Both Chrome
+rounds closed the machine, devices and browser. See
+`2026-11-25-original-bc`.
