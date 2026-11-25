@@ -970,7 +970,23 @@ A native-built x86-64 program called glibc `memcmp` 12,000 times over
 384-byte slices. Both fixed Node builds matched native output and exit 0.
 One control run took 15.98 s and one run with the change took 15.57 s.
 The candidate passed two Chrome boots with normal shutdown.
-The 140,000-record parallel GNU sort run is tracked separately.
+
+GNU sort with 140,000 records and `--parallel=2` took 230.66 s to
+exit with an error on the same candidate. The losing publisher
+reported a channel generation timeout while observing another
+transaction in Prepare with two participants. The launcher observed
+signal 11 and no expected stdout. The log identifies the outstanding
+barrier. It does not identify which operation delayed its receiver.
+
+A separate experiment replaced byte-pointer assembly with exact-width
+scalar and vector reads for contiguous backing spans. The fixed SDK
+emitted unaligned Wasm loads. The nonidentity fixture passed in Node,
+including unaligned widths, short vector zero fill, cross-span reads
+and fault priority. The x86-64 glibc `memcmp` workload matched native
+output and exit 0 on both builds. Reference runs took 14.85 s and
+14.58 s. The load experiment took 15.16 s and 14.84 s and passed two
+Chrome boots with normal shutdown. The measured workload gave no
+speedup, so the experiment was left out of the production source.
 
 ## Callback-driven raw decompression through libz
 
@@ -993,5 +1009,11 @@ The unmodified Ubuntu x86-64 CPython 3.12 image staged the original
 stdlib files used by a ZIP create, Deflate, extract and compare
 workflow. The same program completed on native Linux. The fixed Node
 target reached the Python startup marker and hit the 300-second
-watchdog before the `zipfile` import marker. ZIP operations and
-browser execution for this workload remain unverified.
+watchdog before the `zipfile` import marker.
+
+An import profile using the same image with CPython's `-X importtime`
+option completed the `zipfile` import, recorded 189.39 s of cumulative
+import time and reached the ZIP write marker. It then imported
+`encodings.cp437` before the 300-second watchdog. Archive integrity,
+extracted byte comparison, expected exit and clean shutdown remain
+unverified in that run.
