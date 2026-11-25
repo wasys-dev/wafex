@@ -814,6 +814,25 @@ loader mutation during the borrowed execution. A translated child also
 needs a way to execute previously untranslated code while keeping its
 emulator state and code publication separate from the suspended parent.
 
+## Resetting signal dispositions in private clone3 children
+
+JIT `5ceda4b` accepts x86 `clone3(CLONE_CLEAR_SIGHAND)` in the
+existing private process copy profile, including its synchronous
+`CLONE_VFORK` form. Before the child restores its signal mask, caught
+actions are reset to default and ignored dispositions are retained.
+Flags, restorer and action masks are cleared in the child. The parent
+keeps its dispositions, and the child inherits the thread signal mask.
+
+The x86-64 ELF checked ordinary clone inheritance, both private reset
+forms, parent state and the `CLONE_SIGHAND` conflict. It sent actual
+signals to verify ignored delivery and the default termination status.
+The reference build without the change rejected the reset flag, and
+the earlier Worker runtime rejected synchronous private copy. The
+fixed SDK candidate and public runtime supporting synchronous private
+copy matched native output and exit 0 in Node and two Chrome boots.
+Both boots closed the machine and devices, and the browser closed.
+Shared-address-space process creation remains separate.
+
 ## Native Wasm i32 branch lowering
 
 JIT `4257890` emits Wasm i32 instructions for direct dword conditions.
