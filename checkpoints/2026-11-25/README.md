@@ -2200,7 +2200,9 @@ x86 `cc1`, options, C input and embedded native assembler output.
 Only the FEX module was replaced in the image. The run took 543.02
 seconds, reached 4,682,380 KiB peak RSS and exited 0 after shutdown.
 The embedded expected assembly was verified against the archived
-native output. Chromium is running the same image for both rounds.
+native output. Chromium 153.0.8010.36 completed two rounds with the
+same image and byte comparison. Both machines and devices closed
+before the browser closed.
 
 Node and two Chrome rounds passed precise memory faults, partial
 REP MOVS restart, and the 18,000-block cache test with exact output
@@ -2233,3 +2235,43 @@ private file COW after a partial truncate, and pthread synchronization.
 Chromium repeated the precise fault and private COW fixtures twice
 each and closed both machines, devices and the browser. The exact
 images and logs are archived under `2026-11-26-private-code-arena`.
+
+## Packed VEX SIMD, libm payload and exception flags, and original bzip2
+
+FEX `82816c066` routes Wasm64 VEX `VPHADDSW`, `VPHSUBSW` and
+`VPSHUFB` through the existing Wasm IR. The established AVX128
+dispatcher continues to split YMM halves and zero the upper half
+on XMM writes. The x86 fixture verified signed saturation,
+per-half shuffle indices and zeroing, and aliased destinations.
+
+JIT `b185668` exports eight x86-64 libm functions at `GLIBC_2.25`.
+Six read or write quiet and signaling NaN payloads with exact
+integer bounds and invalid-output behavior. The other two query
+saved exception flags or set sticky flags without raising a trap.
+The guest DSO calls no new host bridge for these functions.
+Two dynamically linked consumers verified behavior against native
+glibc, including negative zero and preservation of unrelated
+x87/MXCSR state. `feupdateenv` still needs complete x87 exception
+reconstruction and delivery for overflow, underflow and inexact.
+
+The original Ubuntu bzip2 compressed the same 66,000-byte input
+with its original libbz2. The result was byte-identical to native
+bzip2 and native decompression recovered the input. All four
+programs passed in Node and twice in Chromium with exact output
+and status. Chromium closed the machines, both devices and the
+browser. The images and logs are in
+`2026-11-26-packed-lanes-libm-bzip2`.
+
+## Interpreter startup isolation
+
+The same CPython 3.12 executable was invoked with `-I -S` and a
+single print, before the zlib import. Neither the current arena
+build nor the earlier legacy FEX executable reached the marker
+within 120 seconds with this image and the fixed Linux 7.1.5 runner.
+Only the FEX executable differed between the two images. The
+legacy run peaked at 11,474,612 KiB. The original Perl executable,
+with its native shared libraries, also hit the 150-second deadline
+while running the file and regular expression probe. These runs
+locate the CPython problem before extension or codec validation
+and leave the exact failing startup stage open. Images, transcripts
+and native expected output are in `2026-11-26-dynamic-interpreter-startup`.
