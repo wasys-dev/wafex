@@ -2521,3 +2521,30 @@ the required distinction: an unmasked invalid FISTP preserves
 memory and TOP, while an unmasked precision exception still stores
 the rounded result and pops. Source pins, exact images and logs
 are at `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-wait`.
+
+## x87 integer-store commit and original glibc trap ordering
+
+FEX `5f2b6a49b` and JIT `1a1ecaa` route full-precision FIST, FISTP
+and FISTTP through the guest-memory path. A conversion computes the
+integer and status first. Only after the writable span passes the
+guest address-space check does it update x87 state. Unmasked invalid
+preserves the destination and TOP. Unmasked precision commits the
+rounded integer and any pop before the next waiting instruction
+delivers the exception.
+
+For a read-only destination and fresh unmasked invalid, the native
+reference exhibited two outcomes. This implementation selects the
+write-protection fault at FISTP without changing memory or x87 state.
+Exact and inexact writing conversions also preserved both on a
+write-protection fault. The bundle exercised the real guest protection
+path, all three integer-store encodings, zero and nonzero stack effects,
+and the deferred invalid and precision signal cases.
+
+The unmodified x86-64 glibc library passed all seven unmasked
+`logbl`/`ilogbl` cases in Node and in two Chromium runs. The suite
+checked signal type, errno and the separation between saved x87 and
+SSE exception state. It also repeated all 14 masked cases. Node
+separately passed the prior-pending FISTP regression. Both browser
+rounds verified machine and device closure before closing Chromium.
+The exact images, output and logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-integer-store`.
