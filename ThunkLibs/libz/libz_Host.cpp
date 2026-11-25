@@ -554,6 +554,10 @@ static int64_t fexfn_impl_libz_FEXWasmGzipTellBridge(uint64_t GuestFile) {
   return FEXWasm::LibZInternal::GzipStreamTellResult(GuestFile);
 }
 
+static int64_t fexfn_impl_libz_FEXWasmGzipOffsetBridge(uint64_t GuestFile) {
+  return FEXWasm::LibZInternal::GzipStreamOffsetResult(GuestFile);
+}
+
 static int fexfn_impl_libz_FEXWasmGzipEofBridge(uint64_t GuestFile) {
   return FEXWasm::LibZInternal::GzipStreamEofResult(GuestFile);
 }

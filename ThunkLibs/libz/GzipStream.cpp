@@ -35,6 +35,8 @@ extern "C" z_off64_t ZEXPORT FEXWasmGzipTell64(gzFile File)
   __asm__(FEXWASM_LIBZ_STRINGIFY(gztell64));
 extern "C" z_off64_t ZEXPORT FEXWasmGzipSeek64(gzFile File, z_off64_t Offset, int Whence)
   __asm__(FEXWASM_LIBZ_STRINGIFY(gzseek64));
+extern "C" z_off64_t ZEXPORT FEXWasmGzipOffset64(gzFile File)
+  __asm__(FEXWASM_LIBZ_STRINGIFY(gzoffset64));
 extern "C" void FEXWasmGzipSetError(gz_statep State, int Error, const char* Message)
   __asm__(FEXWASM_LIBZ_STRINGIFY(gz_error));
 #undef FEXWASM_LIBZ_STRINGIFY
@@ -980,7 +982,7 @@ int64_t GzipStreamSeekResult(uint64_t GuestFile, int64_t Offset, int Whence) noe
   return static_cast<int64_t>(Result);
 }
 
-int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept {
+static int64_t QueryGzipPosition(uint64_t GuestFile, z_off64_t (*Query)(gzFile)) noexcept {
   PreserveErrno Errno;
   if (GuestFile == 0) {
     return -1;
@@ -999,9 +1001,17 @@ int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept {
     return -1;
   }
 
-  const int64_t Result = static_cast<int64_t>(FEXWasmGzipTell64(Session->HostFile));
+  const auto Result = Query(Session->HostFile);
   Errno.Capture();
-  return Result;
+  return static_cast<int64_t>(Result);
+}
+
+int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept {
+  return QueryGzipPosition(GuestFile, FEXWasmGzipTell64);
+}
+
+int64_t GzipStreamOffsetResult(uint64_t GuestFile) noexcept {
+  return QueryGzipPosition(GuestFile, FEXWasmGzipOffset64);
 }
 
 int GzipStreamEofResult(uint64_t GuestFile) noexcept {

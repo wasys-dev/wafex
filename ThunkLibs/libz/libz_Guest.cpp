@@ -73,6 +73,7 @@ __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPutCBridge(uint6
 __attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipSeekBridge(
   uint64_t, int64_t, int);
 __attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipTellBridge(uint64_t);
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmGzipOffsetBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipEofBridge(uint64_t);
 __attribute__((visibility("hidden"))) void fexfn_pack_FEXWasmGzipClearErrorBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipRewindBridge(uint64_t);
@@ -96,6 +97,9 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteB
 #endif
 #ifdef gztell
 #undef gztell
+#endif
+#ifdef gzoffset
+#undef gzoffset
 #endif
 
 namespace {
@@ -479,6 +483,14 @@ extern "C" z_off_t ZEXPORT gztell(gzFile File) {
 
 extern "C" z_off64_t ZEXPORT gztell64(gzFile File) {
   return static_cast<z_off64_t>(fexfn_pack_FEXWasmGzipTellBridge(GuestAddress(File)));
+}
+
+extern "C" z_off_t ZEXPORT gzoffset(gzFile File) {
+  return static_cast<z_off_t>(fexfn_pack_FEXWasmGzipOffsetBridge(GuestAddress(File)));
+}
+
+extern "C" z_off64_t ZEXPORT gzoffset64(gzFile File) {
+  return static_cast<z_off64_t>(fexfn_pack_FEXWasmGzipOffsetBridge(GuestAddress(File)));
 }
 
 extern "C" int ZEXPORT gzeof(gzFile File) {

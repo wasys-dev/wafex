@@ -99,6 +99,7 @@ FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPutCResult(uint64_t GuestFile, int Char
 FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamSeekResult(
   uint64_t GuestFile, int64_t Offset, int Whence) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamTellResult(uint64_t GuestFile) noexcept;
+FEXWASM_LIBZ_GZIP_INTERNAL int64_t GzipStreamOffsetResult(uint64_t GuestFile) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamEofResult(uint64_t GuestFile) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL void GzipStreamClearErrorResult(uint64_t GuestFile) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamRewindResult(uint64_t GuestFile) noexcept;

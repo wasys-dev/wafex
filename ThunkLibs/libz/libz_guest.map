@@ -32,6 +32,8 @@ ZLIB_1.2.3.4 {
 ZLIB_1.2.3.5 {
   global:
     gzbuffer;
+    gzoffset;
+    gzoffset64;
     gzclose_r;
     gzclose_w;
 } ZLIB_1.2.3.4;

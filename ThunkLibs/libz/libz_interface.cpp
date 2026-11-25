@@ -56,6 +56,7 @@ using GzipPutCBridge = int (*)(uint64_t, int);
 using GzipUngetCBridge = int (*)(uint64_t, int);
 using GzipSeekBridge = int64_t (*)(uint64_t, int64_t, int);
 using GzipTellBridge = int64_t (*)(uint64_t);
+using GzipOffsetBridge = int64_t (*)(uint64_t);
 using GzipEofBridge = int (*)(uint64_t);
 using GzipClearErrorBridge = void (*)(uint64_t);
 using GzipRewindBridge = int (*)(uint64_t);
@@ -121,6 +122,7 @@ extern "C" int FEXWasmGzipUngetCBridge(uint64_t GuestFile, int Character);
 extern "C" int FEXWasmGzipPutCBridge(uint64_t GuestFile, int Character);
 extern "C" int64_t FEXWasmGzipSeekBridge(uint64_t GuestFile, int64_t Offset, int Whence);
 extern "C" int64_t FEXWasmGzipTellBridge(uint64_t GuestFile);
+extern "C" int64_t FEXWasmGzipOffsetBridge(uint64_t GuestFile);
 extern "C" int FEXWasmGzipEofBridge(uint64_t GuestFile);
 extern "C" void FEXWasmGzipClearErrorBridge(uint64_t GuestFile);
 extern "C" int FEXWasmGzipRewindBridge(uint64_t GuestFile);
@@ -327,6 +329,10 @@ struct fex_gen_config<static_cast<GzipSeekBridge>(&::FEXWasmGzipSeekBridge)>
 
 template<>
 struct fex_gen_config<static_cast<GzipTellBridge>(&::FEXWasmGzipTellBridge)>
+  : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<static_cast<GzipOffsetBridge>(&::FEXWasmGzipOffsetBridge)>
   : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
