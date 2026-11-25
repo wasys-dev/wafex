@@ -1607,3 +1607,16 @@ then executed unmodified GNU grep 3.11 with `-oP`. Node and two
 Chrome rounds matched native stdout and exit 0. Every Chrome round
 closed the machine and devices, and Chrome closed after the second
 round. See `2026-11-25-pcre2-jit`.
+
+## TCP receive queue size
+
+`309ecc1` forwards `TCP_INQ` for x86 socket callers. The x86-64
+fixture reads five of nine queued bytes into two iovecs and
+checks the four-byte count in `TCP_CM_INQ`. It also verifies a short
+option read, invalid-value rejection, disabling the option and
+receiving the remaining bytes without ancillary data.
+
+The control build returned EOPNOTSUPP. The fixed SDK built FEX and
+the Node and two Chrome rounds matched native stdout and exit 0.
+Each browser round closed the machine and both devices. Chrome
+closed after round two. See `2026-11-26-tcp-inq`.
