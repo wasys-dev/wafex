@@ -27,6 +27,21 @@ struct X87Environment {
   uint32_t Remaining[5];
 };
 static_assert(sizeof(X87Environment) == 28 && offsetof(X87Environment, Status) == 4);
+
+// x86-64 glibc uses the same signed 64-bit conversion for long and long long.
+static_assert(sizeof(long) == sizeof(int64_t) && sizeof(long long) == sizeof(int64_t));
+
+int64_t RoundToInteger(double value) noexcept {
+  int64_t result;
+  __asm__ volatile("cvtsd2si %1, %0" : "=r"(result) : "x"(value));
+  return result;
+}
+
+int64_t RoundToInteger(float value) noexcept {
+  int64_t result;
+  __asm__ volatile("cvtss2si %1, %0" : "=r"(result) : "x"(value));
+  return result;
+}
 }
 
 extern "C" {
@@ -102,6 +117,22 @@ __attribute__((visibility("default"))) double rint(double value) noexcept {
 __attribute__((visibility("default"))) float rintf(float value) noexcept {
   __asm__ volatile("roundss $4, %0, %0" : "+x"(value));
   return value;
+}
+
+__attribute__((visibility("default"))) long lrint(double value) noexcept {
+  return RoundToInteger(value);
+}
+
+__attribute__((visibility("default"))) long lrintf(float value) noexcept {
+  return RoundToInteger(value);
+}
+
+__attribute__((visibility("default"))) long long llrint(double value) noexcept {
+  return RoundToInteger(value);
+}
+
+__attribute__((visibility("default"))) long long llrintf(float value) noexcept {
+  return RoundToInteger(value);
 }
 
 }
