@@ -134,7 +134,7 @@ namespace {
                       Source.MaximumProtection, Source.Shared, Source.FileSource, Source.FileSource ? Source.FileOffset + Delta : 0,
                       Source.PrivateFileState, Source.PrivateFileState ? Source.PrivateFileImageOffset + Delta : 0, Source.SharedFileChunk,
                       Source.GrowDown, Source.SharedAnonymousSource,
-                      Source.SharedAnonymousSource ? Source.SharedAnonymousOffset + Delta : 0});
+                      Source.SharedAnonymousSource ? Source.SharedAnonymousOffset + Delta : 0, Source.WipeOnFork});
     return true;
   }
 
@@ -151,8 +151,10 @@ namespace {
     if (ZeroHostBase > std::numeric_limits<std::uint64_t>::max() - Offset || Begin > std::numeric_limits<std::uint64_t>::max() - (End - Begin)) {
       return false;
     }
-    Output.push_back({Begin, End - Begin, Source.Protection, ZeroHostBase + Offset, std::shared_ptr<void> {ZeroBacking}, Source.BusError,
-                      Source.MaximumProtection, Source.Shared, {}, 0, {}, 0, {}, Source.GrowDown});
+    Output.push_back({.Base = Begin, .Length = End - Begin, .Protection = Source.Protection,
+                      .BackingBase = ZeroHostBase + Offset, .BackingOwner = ZeroBacking, .BusError = Source.BusError,
+                      .MaximumProtection = Source.MaximumProtection, .Shared = Source.Shared, .GrowDown = Source.GrowDown,
+                      .WipeOnFork = Source.WipeOnFork});
     return true;
   }
 
@@ -384,7 +386,8 @@ namespace {
   }
 
   bool SourceRangeIsMapped(const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, std::uint64_t Begin,
-                           std::uint64_t End, std::uint32_t ExpectedProtection) noexcept {
+                           std::uint64_t End, std::uint64_t RetainedEnd, std::uint32_t ExpectedProtection,
+                           bool AllowMixedPolicy, bool& WipeOnFork) noexcept {
     std::uint64_t Cursor = Begin;
     for (const auto& Mapping : Mappings) {
       const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
@@ -392,6 +395,13 @@ namespace {
         continue;
       }
       if (Mapping.Base > Cursor || Mapping.Protection != ExpectedProtection) {
+        return false;
+      }
+      if (Cursor == Begin) {
+        WipeOnFork = Mapping.WipeOnFork;
+      } else if (!AllowMixedPolicy && Cursor < RetainedEnd && Mapping.WipeOnFork != WipeOnFork) {
+        // For a resize, crossing a wipe-policy boundary is only allowed in
+        // the discarded part of a shrink. A fixed move can preserve slices.
         return false;
       }
       Cursor = std::min(End, MappingEnd);
@@ -565,7 +575,10 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
       return static_cast<std::uint64_t>(CaptureResult);
     }
     const std::uint32_t SourceProtection = ProtectionBits(VMA);
-    if (!SourceRangeIsMapped(CurrentMappings, OldAddress, SourceRangeEnd, SourceProtection)) {
+    bool SourceWipeOnFork {};
+    const std::uint64_t RetainedEnd = OldAddress + std::min(SourceRangeLength, RoundedNewLength);
+    const bool AllowMixedWipePolicy = Fixed && RoundedNewLength == RoundedOldLength;
+    if (!SourceRangeIsMapped(CurrentMappings, OldAddress, SourceRangeEnd, RetainedEnd, SourceProtection, AllowMixedWipePolicy, SourceWipeOnFork)) {
       return ErrorResult(EFAULT);
     }
     bool HasFileSource = false;
@@ -899,6 +912,7 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
             .MaximumProtection = SourceMaximumProtection,
             .Shared = VMA.Flags.Shared,
             .GrowDown = VMA.Flags.GrowDown,
+            .WipeOnFork = SourceWipeOnFork,
           });
         } catch (const std::bad_alloc&) {
           return ErrorResult(ENOMEM);

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <linux/sched.h>
 #include <limits>
@@ -22,9 +23,13 @@
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 namespace FEX::HLE {
 namespace {
+
+using ForkWipeRange = FEXCore::CPU::WasmGuestAddressSpace::ForkWipeRange;
 
 struct ChildLaunch {
   FEXCore::Core::CpuStateFrame* Frame;
@@ -34,6 +39,7 @@ struct ChildLaunch {
   WasmForkStack Stack {};
   std::uint64_t SignalMask {};
   int VForkPipe[2] {-1, -1};
+  std::vector<ForkWipeRange> WipeRanges;
 };
 
 constinit thread_local WasmForkStack ActiveForkStack {};
@@ -74,10 +80,25 @@ void ClearGuestSignalHandlers(SignalDelegator& Delegator) {
   }
 }
 
+int PrepareForkWipeRanges(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std::vector<ForkWipeRange>& Ranges) {
+  const int Result = AddressSpace.CaptureForkWipeRanges(Ranges);
+  if (Result != 0) {
+    return -Result;
+  }
+  for (const auto& Range : Ranges) {
+    const auto* Backing = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Range.BackingBase));
+    const int Error = FEXWasmValidateUserRange(Backing, Range.Length);
+    if (Error != 0) {
+      return Error;
+    }
+  }
+  return 0;
+}
+
 int RunForkChild(void* Opaque) {
   // The callback already runs on its new C stack. Complete the loads from
   // the copied caller stack before reclaiming an earlier callback's stack.
-  const auto Launch = *static_cast<const ChildLaunch*>(Opaque);
+  auto Launch = std::move(*static_cast<ChildLaunch*>(Opaque));
   std::atomic_signal_fence(std::memory_order_acq_rel);
   auto PreviousStack = ActiveForkStack;
   ActiveForkStack = Launch.Stack;
@@ -87,6 +108,20 @@ int RunForkChild(void* Opaque) {
   auto* ThreadObject = ThreadManager::GetStateObjectFromCPUState(Frame);
   Handler->UnlockAfterFork(Frame->Thread, true);
   ReleaseWasmForkStack(PreviousStack);
+  {
+    // The kernel admitted a private copy with no other user of this mm.
+    // Zero backing directly, including guest pages protected with PROT_NONE.
+    auto WipeRanges = std::move(Launch.WipeRanges);
+    for (const auto& Range : WipeRanges) {
+      auto* Backing = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Range.BackingBase));
+      std::memset(Backing, 0, Range.Length);
+    }
+    for (const auto& Range : WipeRanges) {
+      // Parent JIT blocks can outlive a permission change. Child invalidation
+      // is required even when normal SMC tracking is disabled.
+      Handler->TM.InvalidateGuestCodeRange(Frame->Thread, Range.GuestBase, Range.Length);
+    }
+  }
   if (Launch.VForkPipe[0] >= 0) {
     // Its write end stays open until this process execs or exits.
     close(Launch.VForkPipe[0]);
@@ -218,6 +253,14 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   }
 
   Handler->LockBeforeFork(Frame->Thread);
+  if (!SharesMemory && Frame->WasmAddressSpace) {
+    const int WipeError = PrepareForkWipeRanges(*Frame->WasmAddressSpace, Launch.WipeRanges);
+    if (WipeError != 0) {
+      Handler->UnlockAfterFork(Frame->Thread, false);
+      (void)SetSignalMask(Launch.SignalMask);
+      return FailSetup(WipeError);
+    }
+  }
   // Each side unlocks its private copy. For CLONE_VFORK without CLONE_VM,
   // Linux suspends the parent until the child execs or exits.
   int PIDFD = -1;

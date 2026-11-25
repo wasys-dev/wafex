@@ -41,6 +41,8 @@ namespace {
   // libc's older mman.h does not declare them.
   constexpr int LinuxMadvFree = 8;
   constexpr int LinuxMadvRemove = 9;
+  constexpr int LinuxMadvWipeOnFork = 18;
+  constexpr int LinuxMadvKeepOnFork = 19;
   constexpr int LinuxMadvPopulateRead = 22;
   constexpr int LinuxMadvPopulateWrite = 23;
 
@@ -103,12 +105,8 @@ namespace {
 #ifdef MADV_DODUMP
     case MADV_DODUMP:
 #endif
-#ifdef MADV_WIPEONFORK
-    case MADV_WIPEONFORK:
-#endif
-#ifdef MADV_KEEPONFORK
-    case MADV_KEEPONFORK:
-#endif
+    case LinuxMadvWipeOnFork:
+    case LinuxMadvKeepOnFork:
 #ifdef MADV_GUARD_INSTALL
     case MADV_GUARD_INSTALL:
 #endif
@@ -403,8 +401,10 @@ namespace {
         if (AnonymousHostBase > std::numeric_limits<std::uint64_t>::max() - BackingOffset) {
           return -ENOMEM;
         }
-        Overlays.push_back({SliceBegin, SliceLength, Mapping.Protection, AnonymousHostBase + BackingOffset, AnonymousBacking, false,
-                            Mapping.MaximumProtection, false, {}, 0, {}, 0, {}, Mapping.GrowDown});
+        Overlays.push_back({.Base = SliceBegin, .Length = SliceLength, .Protection = Mapping.Protection,
+                            .BackingBase = AnonymousHostBase + BackingOffset, .BackingOwner = AnonymousBacking,
+                            .MaximumProtection = Mapping.MaximumProtection, .GrowDown = Mapping.GrowDown,
+                            .WipeOnFork = Mapping.WipeOnFork});
       }
       Cursor = SliceEnd;
       if (Cursor == End) {
@@ -592,18 +592,18 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
     return 0;
   }
   const bool PopulateAdvice = IsPopulateAdvice(Advice);
-  if (Advice != MADV_DONTNEED && Advice != LinuxMadvFree && Advice != LinuxMadvRemove && !IsStatelessHint(Advice) && !PopulateAdvice) {
+  const bool ForkAdvice = Advice == LinuxMadvWipeOnFork || Advice == LinuxMadvKeepOnFork;
+  const bool NeedsAddressSpace = Advice == MADV_DONTNEED || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice || ForkAdvice;
+  if (!NeedsAddressSpace && !IsStatelessHint(Advice)) {
     return ErrorResult(EOPNOTSUPP);
   }
-  if (Handler == nullptr || Thread == nullptr ||
-      ((Advice == MADV_DONTNEED || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice) && Context == nullptr)) {
+  if (Handler == nullptr || Thread == nullptr || (NeedsAddressSpace && Context == nullptr)) {
     return ErrorResult(EINVAL);
   }
 
   const std::uint64_t End = Address + RoundedLength;
   FEXCore::CPU::WasmGuestAddressSpace* AddressSpace {};
-  if (Advice == MADV_DONTNEED || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice ||
-      (Advice == MADV_WILLNEED && Context != nullptr)) {
+  if (NeedsAddressSpace || (Advice == MADV_WILLNEED && Context != nullptr)) {
     auto* ContextImpl = static_cast<FEXCore::Context::ContextImpl*>(Context);
     try {
       AddressSpace = &ContextImpl->GetWasmAddressSpace();
@@ -678,6 +678,18 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
 
       const std::uint64_t RegionBegin = std::max(Cursor, VMAAddress);
       const std::uint64_t RegionEnd = std::min(End, VMAEnd);
+      if (ForkAdvice) {
+        const bool Wipe = Advice == LinuxMadvWipeOnFork;
+        if (Wipe && (VMA.Flags.Shared || !IsAnonymousVMA(VMA))) {
+          Result = ErrorResult(EINVAL);
+          break;
+        }
+        const int PolicyResult = AddressSpace->SetWipeOnFork(RegionBegin, RegionEnd - RegionBegin, Wipe);
+        if (PolicyResult != 0) {
+          Result = static_cast<std::uint64_t>(PolicyResult);
+          break;
+        }
+      }
       if (PopulateAdvice) {
         const int PopulateResult = ValidatePopulateRange(AddressSpace, RegionBegin, RegionEnd, PopulateRequiredProtection(Advice), VMA);
         if (PopulateResult != 0) {

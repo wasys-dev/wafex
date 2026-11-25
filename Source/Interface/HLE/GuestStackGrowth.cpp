@@ -130,12 +130,14 @@ bool WasmTryGrowGuestStack(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
     }
 
     std::optional<std::uint32_t> MaximumProtection;
+    bool WipeOnFork {};
     for (const auto& Mapping : CurrentMappings) {
       if (Stack.Base >= Mapping.Base && Stack.Base - Mapping.Base < Mapping.Length) {
         if (!Mapping.GrowDown || Mapping.Shared || Mapping.BusError || Mapping.FileSource || Mapping.Protection != Protection) {
           return false;
         }
         MaximumProtection = Mapping.MaximumProtection;
+        WipeOnFork = Mapping.WipeOnFork;
         break;
       }
     }
@@ -151,7 +153,7 @@ bool WasmTryGrowGuestStack(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
     FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
     const std::shared_ptr<void> BackingOwner {Backing};
     const int PrepareResult = AddressSpace->PrepareMapBacking(NewBase, Backing->HostBase(), GrowthLength, Protection, false, Prepared,
-                                                               BackingOwner, *MaximumProtection, false, true);
+                                                               BackingOwner, *MaximumProtection, false, true, {}, 0, WipeOnFork);
     if (PrepareResult != 0) {
       return false;
     }

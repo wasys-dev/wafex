@@ -187,6 +187,7 @@ void WasmGuestAddressSpace::MergeAdjacent(Snapshot& State) noexcept {
     const uint64_t PreviousHostEnd = Previous->second.HostBase + (Previous->second.End - Previous->first);
     if (Previous->second.End == Current->first && Previous->second.Protection == Current->second.Protection &&
         Previous->second.MaximumProtection == Current->second.MaximumProtection && Previous->second.BusError == Current->second.BusError &&
+        Previous->second.WipeOnFork == Current->second.WipeOnFork &&
         Previous->second.Shared == Current->second.Shared && Previous->second.GrowDown == Current->second.GrowDown &&
         CanMergeSharedAnonymousRanges(Previous->second, Previous->first, Current->second) &&
         CanMergeFileRanges(Previous->second, Previous->first, Current->second) &&
@@ -208,11 +209,14 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
                                        const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState, uint64_t PrivateFileImageOffset,
                                        const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk, bool GrowDown,
                                        const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource,
-                                       uint64_t SharedAnonymousOffset) {
+                                       uint64_t SharedAnonymousOffset, bool WipeOnFork) {
   if (!IsValidProtection(Protection) || !IsValidProtection(MaximumProtection)) {
     return -EINVAL;
   }
   if (!IsValidFileRange(FileSource, FileOffset, End - Base)) {
+    return -EINVAL;
+  }
+  if (WipeOnFork && (Shared || BusError || FileSource)) {
     return -EINVAL;
   }
   if (!IsValidPrivateFileImage(FileSource, Shared, PrivateFileState, PrivateFileImageOffset, End - Base)) {
@@ -272,7 +276,7 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
 
   Updated.emplace(Base, Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
                                 FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
-                                SharedAnonymousSource, SharedAnonymousOffset});
+                                SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork});
   State.Regions.swap(Updated);
   MergeAdjacent(State);
   return 0;
@@ -369,7 +373,8 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
     Updated.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), Existing.BackingOwner,
                                             Existing.BusError, Existing.MaximumProtection, Existing.Shared, Existing.FileSource,
                                             ProtectedFileOffset, Existing.PrivateFileState, ProtectedImageOffset, Existing.SharedFileChunk,
-                                            Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset});
+                                            Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset,
+                                            Existing.WipeOnFork});
 
     if (Existing.End > End) {
       Region Right = Existing;
@@ -472,6 +477,71 @@ int WasmGuestAddressSpace::Protect(uint64_t Base, uint64_t Length, uint32_t Prot
   return Mutate([=](Snapshot& Updated) { return ProtectSnapshot(Updated, Base, End, Protection); });
 }
 
+int WasmGuestAddressSpace::SetWipeOnFork(uint64_t Base, uint64_t Length, bool Wipe) noexcept {
+  uint64_t End {};
+  if (!IsValidPageRange(Base, Length, End)) {
+    return -EINVAL;
+  }
+
+  return Mutate([=](Snapshot& Updated) {
+    if (!IsFullyMapped(Updated, Base, End)) {
+      return -ENOMEM;
+    }
+    auto It = std::prev(Updated.Regions.upper_bound(Base));
+    for (; It != Updated.Regions.end() && It->first < End; ++It) {
+      const uint64_t Start = It->first;
+      auto& Existing = It->second;
+      if (Wipe && (Existing.Shared || Existing.BusError || Existing.FileSource)) {
+        return -EINVAL;
+      }
+      if (Existing.WipeOnFork == Wipe) {
+        continue;
+      }
+
+      // A changed region is private anonymous memory, so only its backing
+      // address needs adjustment at a split.
+      if (Start < Base) {
+        Region Middle = Existing;
+        Middle.HostBase += Base - Start;
+        Existing.End = Base;
+        It = Updated.Regions.emplace(Base, std::move(Middle)).first;
+      }
+      auto& Middle = It->second;
+      if (Middle.End > End) {
+        Region Right = Middle;
+        Right.HostBase += End - It->first;
+        Updated.Regions.emplace(End, std::move(Right));
+        Middle.End = End;
+      }
+      Middle.WipeOnFork = Wipe;
+    }
+    MergeAdjacent(Updated);
+    return 0;
+  });
+}
+
+int WasmGuestAddressSpace::CaptureForkWipeRanges(std::vector<ForkWipeRange>& Output) const noexcept {
+  std::shared_ptr<const Snapshot> Current;
+  {
+    WasmGuestMemoryGuard Guard;
+    Current = State;
+  }
+  try {
+    std::vector<ForkWipeRange> Captured;
+    for (const auto& [GuestBase, Region] : Current->Regions) {
+      if (Region.WipeOnFork) {
+        Captured.push_back({GuestBase, Region.HostBase, Region.End - GuestBase});
+      }
+    }
+    Output.swap(Captured);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
 int WasmGuestAddressSpace::PrepareMappings(std::span<const Mapping> Mappings, PreparedMappings& Prepared) const noexcept {
   return PrepareOverlayMappings(Mappings, std::span<const Mapping> {}, Prepared);
 }
@@ -497,6 +567,9 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
       }
       if (!IsWithinMaximumProtection(Mapping.Protection, Mapping.MaximumProtection)) {
         return -EACCES;
+      }
+      if (Mapping.WipeOnFork && (Mapping.Shared || Mapping.BusError || Mapping.FileSource)) {
+        return -EINVAL;
       }
       if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || !Mapping.BackingOwner)) {
         return -EINVAL;
@@ -541,6 +614,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
         Previous == Updated->Regions.rend() ? 0 : Previous->second.HostBase + (Previous->second.End - Previous->first);
       if (Previous != Updated->Regions.rend() && Previous->second.End == Mapping.Base && Previous->second.Protection == Mapping.Protection &&
           Previous->second.MaximumProtection == Mapping.MaximumProtection && Previous->second.BusError == Mapping.BusError &&
+          Previous->second.WipeOnFork == Mapping.WipeOnFork &&
           Previous->second.Shared == Mapping.Shared && Previous->second.GrowDown == Mapping.GrowDown &&
           CanMergeSharedAnonymousRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
           CanMergeFileRanges(Previous->second, Updated->Regions.rbegin()->first, Mapping) &&
@@ -553,7 +627,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
                                  Region {End, HostBase, static_cast<uint8_t>(Mapping.Protection), Mapping.BackingOwner, Mapping.BusError,
                                          Mapping.MaximumProtection, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                          Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
-                                         Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset});
+                                         Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork});
       }
     }
 
@@ -563,7 +637,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
       const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
                                             Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                             Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
-                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset);
+                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork);
       if (OverlayResult != 0) {
         return OverlayResult;
       }
@@ -637,7 +711,7 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
       const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
                                             Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                             Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
-                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset);
+                                            Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork);
       if (OverlayResult != 0) {
         return OverlayResult;
       }
@@ -835,7 +909,7 @@ int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* P
       Captured.push_back(
         {Base, Length, Region.Protection, Region.HostBase, Region.BackingOwner, Region.BusError, Region.MaximumProtection, Region.Shared,
          Region.FileSource, Region.FileOffset, Region.PrivateFileState, Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown,
-         Region.SharedAnonymousSource, Region.SharedAnonymousOffset});
+         Region.SharedAnonymousSource, Region.SharedAnonymousOffset, Region.WipeOnFork});
     }
     Output.swap(Captured);
     if (PermissionsEnabled != nullptr) {
@@ -924,7 +998,7 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
                                              PreparedMappings& Prepared, std::shared_ptr<void> BackingOwner, uint32_t MaximumProtection,
                                              bool Shared, bool GrowDown,
                                              std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource,
-                                             uint64_t SharedAnonymousOffset) const noexcept {
+                                             uint64_t SharedAnonymousOffset, bool WipeOnFork) const noexcept {
   uint64_t End {};
   if (!IsValidPageRange(GuestBase, Length, End) || !IsValidBackingRange(HostBase, Length) || !IsValidProtection(Protection) ||
       !IsValidProtection(MaximumProtection)) {
@@ -944,7 +1018,7 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
     auto Updated = std::make_shared<Snapshot>(*Previous);
     const int MapResult =
       MapSnapshot(*Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0, {},
-                  GrowDown, SharedAnonymousSource, SharedAnonymousOffset);
+                  GrowDown, SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork);
     if (MapResult != 0) {
       return MapResult;
     }
