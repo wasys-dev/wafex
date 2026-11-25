@@ -205,6 +205,15 @@ template<>
 struct fex_gen_config<&::crc32_combine64> : fexgen::custom_host_impl {};
 
 template<>
+struct fex_gen_config<&::crc32_combine_gen> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::crc32_combine_gen64> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::crc32_combine_op> : fexgen::custom_host_impl {};
+
+template<>
 struct fex_gen_config<&::adler32_combine> : fexgen::custom_host_impl {};
 
 template<>

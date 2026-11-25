@@ -52,6 +52,17 @@ int CheckCombinedChecksums() {
       errno != EDOM) {
     return 1;
   }
+  const uLong Operator = ::crc32_combine_gen(SuffixSize);
+  const uLong EmptyOperator = ::crc32_combine_gen64(0);
+  if (Operator != ::crc32_combine_gen64(SuffixSize) ||
+      ::crc32_combine_op(Prefix.CRC, Suffix.CRC, Operator) != Whole.CRC ||
+      ::crc32_combine_op(Suffix.CRC, Suffix.CRC, Operator) !=
+        ::crc32(Suffix.CRC, Input + PrefixSize, SuffixSize) ||
+      EmptyOperator != ::crc32_combine_gen(0) ||
+      ::crc32_combine_op(Prefix.CRC, Empty.CRC, EmptyOperator) != Prefix.CRC ||
+      errno != EDOM) {
+    return 4;
+  }
   if (::adler32_combine(Prefix.Adler, Suffix.Adler, -1) != 0xffffffffUL ||
       ::adler32_combine64(Prefix.Adler, Suffix.Adler, -1) != 0xffffffffUL || errno != EDOM) {
     return 2;
@@ -75,6 +86,12 @@ int CheckCombinedChecksums() {
       Combine64(Prefix, LongSuffix, Segment * 4) != Expected ||
       Combine(Prefix, LongSuffix, 0) == Expected || errno != EDOM) {
     return 3;
+  }
+  const uLong LongOperator = ::crc32_combine_gen64(Segment * 4);
+  if (LongOperator != ::crc32_combine_gen(Segment * 4) || LongOperator == EmptyOperator ||
+      ::crc32_combine_op(Prefix.CRC, LongSuffix.CRC, LongOperator) != Expected.CRC ||
+      errno != EDOM) {
+    return 5;
   }
   return 0;
 }

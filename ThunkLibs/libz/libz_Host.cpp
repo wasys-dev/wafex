@@ -146,6 +146,18 @@ static uLong fexfn_impl_libz_crc32_combine64(uLong First, uLong Second, z_off64_
   return ::crc32_combine64(First, Second, SecondLength);
 }
 
+static uLong fexfn_impl_libz_crc32_combine_gen(z_off_t SecondLength) {
+  return ::crc32_combine_gen(SecondLength);
+}
+
+static uLong fexfn_impl_libz_crc32_combine_gen64(z_off64_t SecondLength) {
+  return ::crc32_combine_gen64(SecondLength);
+}
+
+static uLong fexfn_impl_libz_crc32_combine_op(uLong First, uLong Second, uLong Operator) {
+  return ::crc32_combine_op(First, Second, Operator);
+}
+
 static uLong fexfn_impl_libz_adler32_combine(uLong First, uLong Second, z_off_t SecondLength) {
   return ::adler32_combine(First, Second, SecondLength);
 }
