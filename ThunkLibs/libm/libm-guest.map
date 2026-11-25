@@ -7,17 +7,17 @@ GLIBC_2.2.5 {
     atan; atan2; atan2f; atanf; atanh; atanhf;
     cabs; cabsf; carg; cargf; cbrt; cbrtf;
     ceil; ceilf; cimag; cimagf; conj; conjf;
-    copysign; copysignf;
+    copysign; copysignf; copysignl;
     cproj; cprojf; creal; crealf;
     cos; cosf; cosh; coshf;
     erf; erfc; erfcf; erff;
     exp; exp10; exp10f; exp2; exp2f; expf;
     expm1; expm1f;
-    fabs; fabsf;
+    fabs; fabsf; fabsl;
     fdim; fdimf;
     feclearexcept; fedisableexcept; feenableexcept; fegetenv; fegetexcept; fegetexceptflag; fegetround;
     feholdexcept; fesetenv; fesetexceptflag; fesetround; fetestexcept;
-    floor; floorf;
+    finitel; floor; floorf;
     fma; fmaf;
     fmax; fmaxf; fmin; fminf;
     fmod; fmodf;
@@ -42,11 +42,12 @@ GLIBC_2.2.5 {
     tgamma; tgammaf;
     trunc; truncf;
     y0; y0f; y1; y1f; yn; ynf;
+    __finitel; __fpclassifyl; __signbitl;
   local: *;
 };
 
 GLIBC_2.18 {
-  global: __issignaling; __issignalingf;
+  global: __issignaling; __issignalingf; __issignalingl;
 } GLIBC_2.2.5;
 
 GLIBC_2.23 {

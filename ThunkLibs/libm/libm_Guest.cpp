@@ -18,6 +18,35 @@ $end_info$
 #include "thunkgen_guest_libm.inl"
 
 namespace {
+// SysV x86-64 stores the 80-bit x87 value in the first ten bytes of the
+// long double slot. Keep the padding out of all bit operations.
+struct __attribute__((packed)) X87Encoding {
+  uint64_t Significand;
+  uint16_t SignExponent;
+};
+
+static_assert(sizeof(long double) == 16 && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384);
+static_assert(sizeof(X87Encoding) == 10 && __builtin_offsetof(X87Encoding, SignExponent) == 8);
+
+constexpr uint16_t X87Sign = 0x8000;
+constexpr uint16_t X87Exponent = 0x7fff;
+constexpr uint64_t X87IntegerBit = uint64_t{1} << 63;
+constexpr uint64_t X87QuietBit = uint64_t{1} << 62;
+
+X87Encoding ReadX87Encoding(const long double& Value) noexcept {
+  X87Encoding Raw;
+  __builtin_memcpy(&Raw, &Value, sizeof(Raw));
+  return Raw;
+}
+
+long double WithX87Sign(X87Encoding Raw, uint16_t Sign) noexcept {
+  Raw.SignExponent = (Raw.SignExponent & X87Exponent) | Sign;
+  long double Result;
+  // Return through ST(0) without arithmetic or conversion to binary64.
+  __asm__("fldt %1" : "=t"(Result) : "m"(Raw));
+  return Result;
+}
+
 template<typename UInt>
 UInt TotalOrderKey(UInt Bits) noexcept {
   // Reverse the encoding order for negatives and put positives after them.
@@ -317,6 +346,52 @@ int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noex
 
 extern "C" {
 __attribute__((visibility("default"))) int __signgam = 0;
+
+long double fabsl(long double Value) noexcept {
+  return WithX87Sign(ReadX87Encoding(Value), 0);
+}
+
+long double copysignl(long double Value, long double Sign) noexcept {
+  return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
+}
+
+int __fpclassifyl(long double Value) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(Value);
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent == 0 && (Raw.Significand & X87IntegerBit) == 0) {
+    return Raw.Significand == 0 ? FP_ZERO : FP_SUBNORMAL;
+  }
+  if ((Raw.Significand & X87IntegerBit) == 0) {
+    return FP_NAN; // Unsupported unnormal or pseudo-special encoding.
+  }
+  if (Exponent == X87Exponent) {
+    return Raw.Significand == X87IntegerBit ? FP_INFINITE : FP_NAN;
+  }
+  return FP_NORMAL; // An explicit integer bit includes pseudo-denormals.
+}
+
+int __finitel(long double Value) noexcept {
+  return (ReadX87Encoding(Value).SignExponent & X87Exponent) != X87Exponent;
+}
+
+int finitel(long double Value) noexcept {
+  return (ReadX87Encoding(Value).SignExponent & X87Exponent) != X87Exponent;
+}
+
+int __signbitl(long double Value) noexcept {
+  // glibc exposes the sign as the x87 status-word C1 mask.
+  return (ReadX87Encoding(Value).SignExponent & X87Sign) != 0 ? 0x0200 : 0;
+}
+
+int __issignalingl(long double Value) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(Value);
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent != 0 && (Raw.Significand & X87IntegerBit) == 0) {
+    return 1;
+  }
+  return Exponent == X87Exponent && (Raw.Significand & X87QuietBit) == 0 &&
+         Raw.Significand != X87IntegerBit;
+}
 
 double j0(double Value) noexcept {
   return BesselJ<uint64_t>(0, Value, FEXWasmJ0Bridge);
