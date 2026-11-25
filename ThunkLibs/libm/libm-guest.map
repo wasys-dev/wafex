@@ -27,7 +27,7 @@ GLIBC_2.2.5 {
     llround; llroundf; lround; lroundf;
     log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logf;
     modf; modff;
-    nextafter; nextafterf;
+    nearbyint; nearbyintf; nextafter; nextafterf;
     pow; powf;
     remainder; remainderf; remquo; remquof;
     round; roundf;

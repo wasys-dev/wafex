@@ -9,6 +9,7 @@
  */
 
 #include <fenv.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -78,6 +79,18 @@ __attribute__((visibility("default"))) int feclearexcept(int excepts) noexcept {
   mxcsr &= ~mask;
   __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
   return 0;
+}
+
+// FEX exposes SSE4.1 to x86-64 programs. Immediate bits 2 and 3 select
+// MXCSR.RC and suppress the precision exception, respectively.
+__attribute__((visibility("default"))) double nearbyint(double value) noexcept {
+  __asm__ volatile("roundsd $12, %0, %0" : "+x"(value));
+  return value;
+}
+
+__attribute__((visibility("default"))) float nearbyintf(float value) noexcept {
+  __asm__ volatile("roundss $12, %0, %0" : "+x"(value));
+  return value;
 }
 
 }
