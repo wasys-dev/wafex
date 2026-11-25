@@ -59,6 +59,8 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     .SSEFMA32 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA32"),
     .SSEFMA64 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA64"),
     .SSEHalfConvert = Manager.FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
+    .ResolveTailTarget = Manager.FindFunctionImport("env", "FEXWasmResolveTailTarget"),
+    .TailBlockType = Manager.TailBlockTypeIndex(),
   };
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
   const auto GuestAddressSize = GuestContext->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;

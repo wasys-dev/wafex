@@ -339,6 +339,20 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
+  if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
+    // The resolver sees the materialized successor state. Zero leaves
+    // dispatch to the outer loop, and a hit returns a table64 index.
+    Function.LocalGet(WasmStateParameter);
+    Function.Call(*SystemImports->ResolveTailTarget);
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+    Function.End();
+  }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Function.Return();
   SawTerminator = true;

@@ -90,6 +90,11 @@ public:
   }
 
   /**
+   * @brief Type index of the block ABI for indirect dispatch through table 0.
+   */
+  virtual std::optional<uint32_t> TailBlockTypeIndex() const { return std::nullopt; }
+
+  /**
    * @brief Flushes batched compilation and retries deferred retirements.
    *
    * False means the current module generation was not committed. Its handles
@@ -150,6 +155,7 @@ public:
   void DestroyFunction(CodeHandle Handle) override;
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;
   std::optional<uint32_t> FindFunctionImport(const char *Module, const char *Field) const override;
+  std::optional<uint32_t> TailBlockTypeIndex() const override { return BlockTypeIndex; }
   bool Flush() override;
 
   /**

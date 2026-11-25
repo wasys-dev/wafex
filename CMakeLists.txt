@@ -117,6 +117,8 @@ if(ARCHITECTURE_wasm64)
     "-Wl,--export=FEXWasmMemoryLoad"
     "-Wl,--undefined=FEXWasmValidateCodeBytes"
     "-Wl,--export=FEXWasmValidateCodeBytes"
+    "-Wl,--undefined=FEXWasmResolveTailTarget"
+    "-Wl,--export=FEXWasmResolveTailTarget"
     "-Wl,--undefined=FEXWasmMemoryStore"
     "-Wl,--export=FEXWasmMemoryStore"
     "-Wl,--undefined=FEXWasmMemoryLoadVector"

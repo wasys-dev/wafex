@@ -6,14 +6,17 @@
 #include "Interface/Context/Context.h"
 #include "Interface/Core/CodeManager.h"
 #include "Interface/Core/Dispatcher/ExitReason.h"
+#include "Interface/Core/LookupCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/LogManager.h>
+#include <FEXCore/Utils/SignalScopeGuards.h>
 
 #include <limits>
+#include <shared_mutex>
 
 namespace FEXCore::CPU {
 namespace {
@@ -21,6 +24,31 @@ namespace {
     Normal,
     Callback,
     SignalHandler,
+  };
+
+  struct TailDispatchState {
+    Core::CpuStateFrame* Frame {};
+    CodeManager* Manager {};
+  };
+
+  constinit thread_local TailDispatchState ActiveTailDispatch {};
+
+  class TailDispatchScope {
+  public:
+    explicit TailDispatchScope(TailDispatchState State)
+      : Previous {ActiveTailDispatch} {
+      ActiveTailDispatch = State;
+    }
+
+    ~TailDispatchScope() {
+      ActiveTailDispatch = Previous;
+    }
+
+    TailDispatchScope(const TailDispatchScope&) = delete;
+    TailDispatchScope& operator=(const TailDispatchScope&) = delete;
+
+  private:
+    TailDispatchState Previous;
   };
 
   uint64_t RunDispatchLoop(Context::ContextImpl* CTX, Core::CpuStateFrame* Frame, DispatchMode Mode) {
@@ -65,7 +93,10 @@ namespace {
       auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(*Slot));
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
       Frame->CooperativeDispatchBudget = WasmDispatchBudget;
-      const uint64_t Reason = Entry(Frame);
+      const uint64_t Reason = [&] {
+        TailDispatchScope Scope {Mode == DispatchMode::Normal ? TailDispatchState {Frame, &Manager} : TailDispatchState {}};
+        return Entry(Frame);
+      }();
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {
         if (!CTX->SignalDelegation || !CTX->SignalDelegation->HandleWasmGuestFault(Thread)) {
@@ -144,6 +175,28 @@ namespace {
     uint64_t OriginalRSP;
   };
 } // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
+  if (!Frame || Frame != ActiveTailDispatch.Frame || Frame != GetCurrentWasmGuestFrame() ||
+      Frame->CooperativeDispatchBudget == 0 || Frame->WasmSyscallDepth || Frame->WasmSignalHandlerDepth ||
+      Frame->State.flags[X86State::RFLAG_TF_RAW_LOC]) {
+    return 0;
+  }
+
+  auto* Thread = Frame->Thread;
+  const auto RIP = Frame->State.rip;
+  const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
+  uint64_t Slot {};
+  {
+    auto Lock = GuardSignalDeferringSection<std::shared_lock>(Thread->CTX->GetCodeInvalidationMutex(), Thread);
+    // Invalidation removes entries from this lookup. Generation retirement
+    // belongs to the thread owning the active code manager.
+    if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, RIP)) {
+      Slot = ActiveTailDispatch.Manager->ResolveFunction(*Cached).value_or(0);
+    }
+  }
+  return Frame->WasmSignalRestoreGeneration == RestoreGeneration && Frame->State.rip == RIP ? Slot : 0;
+}
 
 Dispatcher::Dispatcher(Context::ContextImpl* Context) : CTX {Context} {}
 Dispatcher::~Dispatcher() = default;
