@@ -890,3 +890,13 @@ ordinary x86-64 ELF consumer linked against both exports, checked the
 flag widths and error strings, and matched the pinned native stdout
 `LIBZ_BUILD_INFO_OK flags=0xa9` and exit 7. Node and two Chrome rounds
 passed with machine, device and browser closure.
+
+## Base-10 logarithms through the Wasm libm thunk
+
+JIT `624a0bb` exports x86-64 `log10@GLIBC_2.2.5` and
+`log10f@GLIBC_2.2.5`. The Wasm libm supplies the result, and the
+thunk implements the x86-64 glibc errno contract for zero and negative
+inputs. The versioned consumer verified positive finite values,
+subnormals, both signs of zero, infinities, NaN and preserved errno.
+It matched native output `LIBM_LOG10_THUNK_OK` and exit 7 in Node and
+two Chrome rounds, with machine, device and browser shutdown.
