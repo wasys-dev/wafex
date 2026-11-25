@@ -45,10 +45,12 @@ void NormalizeWasmX87ControlWords(IR::IREmitter* IREmit) {
 
     IREmit->SetWriteCursorBefore(Node);
     const IR::Ref Low16 = IREmit->_Bfe(IR::OpSize::i32Bit, 16, 0, Value).Node;
-    const IR::Ref Masked = IREmit->_And(IR::OpSize::i32Bit, Low16,
-                                        IREmit->Constant(X87ControlWord::WritableMask)).Node;
-    const IR::Ref Normalized = IREmit->_Or(IR::OpSize::i32Bit, Masked,
-                                           IREmit->Constant(X87ControlWord::RequiredOneBits)).Node;
+    // This pass rewrites stores in several blocks. Give each mask its own
+    // inline operand because the emitter's constant pool is block-local.
+    const IR::Ref WritableMask = IREmit->_InlineConstant(X87ControlWord::WritableMask);
+    const IR::Ref Masked = IREmit->_And(IR::OpSize::i32Bit, Low16, WritableMask);
+    const IR::Ref RequiredOneBits = IREmit->_InlineConstant(X87ControlWord::RequiredOneBits);
+    const IR::Ref Normalized = IREmit->_Or(IR::OpSize::i32Bit, Masked, RequiredOneBits);
     IREmit->ReplaceNodeArgument(Node, IR::IROp_StoreContext::Value_Index, Normalized);
   }
   IREmit->SetWriteCursor(RestoredWriteCursor);
