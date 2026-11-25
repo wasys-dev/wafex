@@ -1406,3 +1406,34 @@ UTF-8 input, grouping, numeric conversion and sorting. Node and
 two Chrome runs matched native JSON and exit 0. Both Chrome runs
 closed the machine and devices. Evidence is in
 `2026-11-25-original-jq`.
+
+## Full-precision x87 F2XM1 near zero
+
+`0f421b5` evaluates the bounded small-operand range with a binary128
+series for `2^x - 1`, then rounds to ext80 using the x87 control word.
+Both signed zeros are preserved. The default path previously removed
+the sign of negative zero and rounded the tested small nonzero inputs
+to zero. The same x86 ELF now matches native bytes for signed zero,
+signed powers at exponents -120 and -1000, and ±1 in Node and two
+Chrome rounds, with browser and virtual-machine shutdown.
+The reduced-precision path and delayed x87 exception delivery have
+separate behavior. Fixed artifacts are in `2026-11-25-x87-f2xm1-near-zero`.
+
+## Guest CRC table and original pigz
+
+`247c3d5` exports the unversioned `get_crc_table` symbol for x86 zlib
+consumers. Its 256 entries live in guest read-only storage and match
+pinned native zlib 1.3.1. An x86 caller verified pointer identity,
+unchanged errno and the standard CRC-32 of `123456789`. It passed
+Node and two Chrome runs with complete shutdown.
+
+The unmodified pigz 2.8 binary initially failed to resolve the
+symbol. With the guest fix, `pigz -p 1 -n -1 -c` produced the
+native gzip stream in Node and two Chrome runs. The decompression
+case additionally required rebuilding the host DSO from matching
+source. The earlier DSO did not export the already implemented
+`inflateBack` initialization thunk. With the rebuilt DSO,
+`pigz -p 1 -d -c` matched native UTF-8 payload bytes and exit 0
+in Node and two Chrome runs. Both workloads closed the machine
+and devices in each browser round. The fixed images, build inputs
+and logs are in `2026-11-25-zlib-crc-table-pigz`.
