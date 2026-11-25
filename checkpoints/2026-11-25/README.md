@@ -1951,10 +1951,12 @@ guest dispatch progress through the original 150-second watchdog.
 With a 420-second budget, unmodified GCC 12 `cc1` compiled the
 preprocessed C input at `-O0` in Node. The output matched native
 assembly byte for byte and the runner exited after shutdown.
-More than 13,000 compilation misses were sampled. The isolated
-diagnostic patches, logs and images are in
-`2026-11-26-gcc-dispatch-trace`. The normal build is being checked
-separately.
+The sampled counter reached 13,056 completed compilations. The
+isolated diagnostic patches, logs and images are in
+`2026-11-26-gcc-dispatch-trace`. The normal build at `7328e77`
+also matched the native `-O0` assembly in Node and shut down.
+Its exact image and log are in `2026-11-26-gcc-regular`, with
+Chromium verification running separately on that image.
 
 JIT `7328e77` reserves its generation records before host
 publication and grows that storage only when full. Existing
