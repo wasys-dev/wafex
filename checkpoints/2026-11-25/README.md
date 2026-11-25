@@ -2038,3 +2038,29 @@ status in Node and in two Chromium 153.0.8010.36 boots each. The
 Node runners completed shutdown, and Chromium recorded each
 machine and both devices closing before final browser shutdown.
 Images and logs are archived under `2026-11-26-madvise-libm-next-step`.
+
+## Split VEX masks, floating-point extrema and admission lifetime
+
+FEX `c7aae39a5` uses the Wasm sign-bitmask IR for each XMM-width
+half of `VMOVMSKPS`, `VMOVMSKPD` and `VPMOVMSKB` and combines
+the masks in x86 lane order. The fixture at JIT `bec38b2` checks
+all six XMM/YMM forms and full register zero-extension.
+JIT `5d9382d` supplies eight GLIBC_2.35 floating-point maximum
+and minimum exports. The x86 consumer checks versioned ELF
+bindings, signed zero, NaN selection and payloads, DAZ, exception
+flags and errno. Both programs matched their expected output and
+exit status in Node and two Chromium 153.0.8010.36 boots each.
+Machine, devices and browser completed shutdown. A renderer was
+killed in the first concurrent run while the compiler was live.
+The serial retry and the earlier crash record are archived under
+`2026-11-26-vex-masks-libm-extrema`.
+
+The same GCC `-O2` image with the earlier wrapper sharing and
+the admission-lifetime changes from distro `a9d6218` still hit
+V8's committed Wasm code limit. This exact run ended with status
+133 after 428 seconds. The initial admission-only modules no
+longer have committed loader references, while the instantiated
+dynamic modules still remain resident for the process lifetime.
+The layered JavaScript files and exact result are archived under
+`2026-11-26-gcc-o2-no-admission-retention`. Further runs of this
+image need a change to instantiated-code ownership and reclamation.
