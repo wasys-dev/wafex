@@ -39,6 +39,7 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateCodesUse
 __attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmInflateMarkBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetBridge(uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetKeepBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateReset2Bridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSetDictionaryBridge(
   uint64_t, uint64_t, uint32_t);
@@ -289,6 +290,11 @@ extern "C" int ZEXPORT inflateEnd(z_streamp Stream) {
 
 extern "C" int ZEXPORT inflateReset(z_streamp Stream) {
   const uint64_t Result = fexfn_pack_FEXWasmInflateResetBridge(GuestAddress(Stream));
+  return ApplyResult(Stream, Result);
+}
+
+extern "C" int ZEXPORT inflateResetKeep(z_streamp Stream) {
+  const uint64_t Result = fexfn_pack_FEXWasmInflateResetKeepBridge(GuestAddress(Stream));
   return ApplyResult(Stream, Result);
 }
 

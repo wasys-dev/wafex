@@ -56,7 +56,10 @@ ZLIB_1.2.5.1 {
   global:
     deflatePending;
 } ZLIB_1.2.3.5;
-ZLIB_1.2.5.2 { } ZLIB_1.2.5.1;
+ZLIB_1.2.5.2 {
+  global:
+    inflateResetKeep;
+} ZLIB_1.2.5.1;
 ZLIB_1.2.7.1 {
   global:
     gzvprintf;

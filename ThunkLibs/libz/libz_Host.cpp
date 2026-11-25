@@ -452,6 +452,10 @@ static uint64_t fexfn_impl_libz_FEXWasmInflateResetBridge(uint64_t GuestStream) 
   return FEXWasm::LibZInternal::InflateStreamResetResult(GuestStream);
 }
 
+static uint64_t fexfn_impl_libz_FEXWasmInflateResetKeepBridge(uint64_t GuestStream) {
+  return FEXWasm::LibZInternal::InflateStreamResetKeepResult(GuestStream);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmInflateReset2Bridge(uint64_t GuestStream, int WindowBits) {
   return FEXWasm::LibZInternal::InflateStreamReset2Result(GuestStream, WindowBits);
 }

@@ -720,8 +720,13 @@ FEXWASM_LIBZ_INTERNAL int InflateStreamEnd(uint64_t GuestStream) noexcept {
   return InflateResultStatus(InflateStreamEndResult(GuestStream));
 }
 
-static uint64_t ResetInflateStreamResult(uint64_t GuestStream, bool ResetWindowBits,
-                                         int WindowBits) noexcept {
+enum class InflateResetMode {
+  Reset,
+  ResetWindowBits,
+  KeepWindow,
+};
+
+static uint64_t ResetInflateStreamResult(uint64_t GuestStream, InflateResetMode Mode, int WindowBits) noexcept {
   if (GuestStream == 0) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
   }
@@ -751,13 +756,23 @@ static uint64_t ResetInflateStreamResult(uint64_t GuestStream, bool ResetWindowB
   // Keep zlib's own state and allocator. In particular, inflateReset2() may
   // free a differently-sized window; ending and reinitializing would change
   // that allocation lifecycle and the existing stream handle.
-  const int Result = ResetWindowBits ? ::inflateReset2(&Session->Stream, WindowBits)
-                                     : ::inflateReset(&Session->Stream);
+  int Result {};
+  switch (Mode) {
+  case InflateResetMode::Reset:
+    Result = ::inflateReset(&Session->Stream);
+    break;
+  case InflateResetMode::ResetWindowBits:
+    Result = ::inflateReset2(&Session->Stream, WindowBits);
+    break;
+  case InflateResetMode::KeepWindow:
+    Result = ::inflateResetKeep(&Session->Stream);
+    break;
+  }
   if (Result != Z_OK) {
     return ResultWithMessage(Result, InflateMessagePreserve);
   }
 
-  if (ResetWindowBits) {
+  if (Mode == InflateResetMode::ResetWindowBits) {
     Session->ResetAdler = ResetAdlerForWindowBits(WindowBits);
   }
   CaptureMessage(*Session);
@@ -779,11 +794,15 @@ static uint64_t ResetInflateStreamResult(uint64_t GuestStream, bool ResetWindowB
 }
 
 uint64_t InflateStreamResetResult(uint64_t GuestStream) noexcept {
-  return ResetInflateStreamResult(GuestStream, false, 0);
+  return ResetInflateStreamResult(GuestStream, InflateResetMode::Reset, 0);
 }
 
 uint64_t InflateStreamReset2Result(uint64_t GuestStream, int WindowBits) noexcept {
-  return ResetInflateStreamResult(GuestStream, true, WindowBits);
+  return ResetInflateStreamResult(GuestStream, InflateResetMode::ResetWindowBits, WindowBits);
+}
+
+uint64_t InflateStreamResetKeepResult(uint64_t GuestStream) noexcept {
+  return ResetInflateStreamResult(GuestStream, InflateResetMode::KeepWindow, 0);
 }
 
 FEXWASM_LIBZ_INTERNAL int InflateStreamReset(uint64_t GuestStream) noexcept {

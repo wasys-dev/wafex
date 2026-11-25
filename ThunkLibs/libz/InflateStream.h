@@ -124,6 +124,7 @@ FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noex
 FEXWASM_LIBZ_INTERNAL int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamResetResult(uint64_t GuestStream) noexcept;
+FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamResetKeepResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamReset2Result(uint64_t GuestStream,
                                                           int WindowBits) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSetDictionaryResult(

@@ -88,6 +88,7 @@ extern "C" uint64_t FEXWasmInflateCodesUsedBridge(uint64_t GuestStream);
 extern "C" int64_t FEXWasmInflateMarkBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateEndBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateResetBridge(uint64_t GuestStream);
+extern "C" uint64_t FEXWasmInflateResetKeepBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateReset2Bridge(uint64_t GuestStream, int WindowBits);
 extern "C" uint64_t FEXWasmInflateSetDictionaryBridge(uint64_t GuestStream,
                                                        uint64_t GuestDictionary,
@@ -269,6 +270,10 @@ struct fex_gen_config<static_cast<InflateEndBridge>(&::FEXWasmInflateEndBridge)>
 
 template<>
 struct fex_gen_config<static_cast<InflateResetBridge>(&::FEXWasmInflateResetBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<InflateResetBridge>(&::FEXWasmInflateResetKeepBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

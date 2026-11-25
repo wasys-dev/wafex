@@ -651,6 +651,69 @@ int CheckResetApis(const Bytef* Compressed, uLong CompressedSize,
   }
   return 0;
 }
+
+bool CheckResetKeep() {
+  constexpr char History[] = "history bytes";
+  constexpr uInt HistorySize = sizeof(History) - 1;
+  Bytef First[] {0x01, 0x0d, 0, 0xf2, 0xff, 'h', 'i', 's', 't', 'o', 'r',
+                 'y', ' ', 'b', 'y', 't', 'e', 's'};
+  // A raw DEFLATE block encoded with History as its preset dictionary.
+  Bytef Next[] {0xcb, 0x40, 0xe6, 0, 0};
+  z_stream Stream {};
+  if (::inflateInit2(&Stream, -MAX_WBITS) != Z_OK) {
+    return false;
+  }
+
+  Bytef Output[HistorySize] {};
+  const auto Decode = [&](Bytef* Input, uInt Size) {
+    Stream.next_in = Input;
+    Stream.avail_in = Size;
+    Stream.next_out = Output;
+    Stream.avail_out = sizeof(Output);
+    return ::inflate(&Stream, Z_NO_FLUSH);
+  };
+  const auto CheckWindow = [&]() {
+    if (Decode(First, sizeof(First)) != Z_STREAM_END ||
+        Stream.total_out != HistorySize || std::memcmp(Output, History, HistorySize) != 0) {
+      return false;
+    }
+
+    auto* Inaccessible = reinterpret_cast<Bytef*>(uintptr_t {1});
+    Stream.next_in = Inaccessible;
+    Stream.avail_in = 7;
+    Stream.next_out = Inaccessible;
+    Stream.avail_out = 9;
+    Stream.data_type = 0x1234;
+    Stream.adler = 0x5678;
+    char Message[] = "reset sentinel";
+    Stream.msg = Message;
+    const z_stream Saved = Stream;
+    errno = EDOM;
+    if (::inflateResetKeep(&Stream) != Z_OK || errno != EDOM || Stream.msg != nullptr ||
+        Stream.total_in != 0 || Stream.total_out != 0 || Stream.adler != Saved.adler ||
+        Stream.state != Saved.state || Stream.zalloc != Saved.zalloc || Stream.zfree != Saved.zfree ||
+        Stream.next_in != Saved.next_in || Stream.next_out != Saved.next_out ||
+        Stream.avail_in != Saved.avail_in || Stream.avail_out != Saved.avail_out ||
+        Stream.data_type != Saved.data_type) {
+      return false;
+    }
+
+    Bytef Dictionary[32768] {};
+    uInt DictionarySize {};
+    return ::inflateGetDictionary(&Stream, Dictionary, &DictionarySize) == Z_OK &&
+      DictionarySize == HistorySize && std::memcmp(Dictionary, History, HistorySize) == 0 &&
+      Decode(Next, sizeof(Next)) == Z_STREAM_END && Stream.total_out == HistorySize &&
+      std::memcmp(Output, History, HistorySize) == 0 &&
+      ::inflateReset(&Stream) == Z_OK &&
+      ::inflateGetDictionary(&Stream, nullptr, &DictionarySize) == Z_OK && DictionarySize == 0 &&
+      Decode(Next, sizeof(Next)) == Z_DATA_ERROR;
+  };
+  const bool Correct = CheckWindow();
+  const int End = ::inflateEnd(&Stream);
+  errno = EDOM;
+  return Correct && End == Z_OK && ::inflateResetKeep(&Stream) == Z_STREAM_ERROR &&
+    ::inflateResetKeep(nullptr) == Z_STREAM_ERROR && errno == EDOM;
+}
 } // namespace
 
 int main() {
@@ -724,6 +787,9 @@ int main() {
   if (::inflateCodesUsed(nullptr) != std::numeric_limits<uLong>::max() || errno != EDOM ||
       !CheckCodesUsed(true) || !CheckCodesUsed(false)) {
     return 111;
+  }
+  if (!CheckResetKeep()) {
+    return 112;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;
