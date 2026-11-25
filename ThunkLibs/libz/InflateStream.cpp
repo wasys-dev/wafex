@@ -656,6 +656,13 @@ int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept {
                                    [Check](z_stream& Stream) { return ::inflateValidate(&Stream, Check); });
 }
 
+uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noexcept {
+  return WithInflateControlSession(GuestStream, std::numeric_limits<uint64_t>::max(),
+                                   [](z_stream& Stream) {
+    return static_cast<uint64_t>(::inflateCodesUsed(&Stream));
+  });
+}
+
 int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept {
   constexpr int64_t InvalidMark = -(INT64_C(1) << 16);
   return WithInflateControlSession(GuestStream, InvalidMark,

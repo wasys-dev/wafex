@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace {
 constexpr unsigned InputSize = 8192;
@@ -12,6 +13,78 @@ constexpr unsigned InputChunk = 11;
 constexpr unsigned OutputChunk = 37;
 constexpr unsigned DeflateInputChunk = 17;
 constexpr unsigned DeflateOutputChunk = 31;
+
+bool CheckCodesUsed(bool Fixed) {
+  constexpr uLong InvalidCount = std::numeric_limits<uLong>::max();
+  Bytef Payload[4096];
+  for (unsigned Index = 0; Index < sizeof(Payload); ++Index) {
+    Payload[Index] = static_cast<Bytef>(Index % 7);
+  }
+  Bytef Encoded[128] {};
+  z_stream Encoder {};
+  if (::deflateInit2(&Encoder, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS,
+                     8, Fixed ? Z_FIXED : Z_DEFAULT_STRATEGY) != Z_OK) {
+    return false;
+  }
+  Encoder.next_in = Payload;
+  Encoder.avail_in = sizeof(Payload);
+  Encoder.next_out = Encoded;
+  Encoder.avail_out = sizeof(Encoded);
+  const int Finish = ::deflate(&Encoder, Z_FINISH);
+  const uInt EncodedSize = static_cast<uInt>(Encoder.total_out);
+  if (::deflateEnd(&Encoder) != Z_OK || Finish != Z_STREAM_END ||
+      EncodedSize == 0 || ((Encoded[0] >> 1) & 3U) != (Fixed ? 1U : 2U)) {
+    return false;
+  }
+
+  z_stream Reader {};
+  if (::inflateInit2(&Reader, -MAX_WBITS) != Z_OK) {
+    return false;
+  }
+  const auto CheckLiveCount = [&]() {
+    if (::inflateCodesUsed(&Reader) != 0) {
+      return false;
+    }
+    Bytef Decoded[sizeof(Payload)] {};
+    Reader.next_in = Encoded;
+    Reader.avail_in = EncodedSize;
+    Reader.next_out = Decoded;
+    Reader.avail_out = sizeof(Decoded);
+    if (::inflate(&Reader, Z_TREES) != Z_OK || (Reader.data_type & 256) == 0 ||
+        Reader.total_out != 0) {
+      return false;
+    }
+    // The block header and any dynamic tables have been consumed, but no
+    // payload bytes have been decoded. The query needs only stream identity.
+    const z_stream Saved = Reader;
+    auto* Inaccessible = reinterpret_cast<Bytef*>(uintptr_t {1});
+    Reader.next_in = Inaccessible;
+    Reader.avail_in = 7;
+    Reader.next_out = Inaccessible;
+    Reader.avail_out = 9;
+    errno = EDOM;
+    const uLong Count = ::inflateCodesUsed(&Reader);
+    const bool CountMatches = Fixed ? Count == 0 : Count != 0 && Count != InvalidCount;
+    if (!CountMatches || errno != EDOM ||
+        Reader.next_in != Inaccessible || Reader.avail_in != 7 ||
+        Reader.next_out != Inaccessible || Reader.avail_out != 9 ||
+        Reader.total_in != Saved.total_in || Reader.total_out != Saved.total_out ||
+        Reader.msg != Saved.msg || Reader.state != Saved.state) {
+      return false;
+    }
+    Reader.next_in = Saved.next_in;
+    Reader.avail_in = Saved.avail_in;
+    Reader.next_out = Saved.next_out;
+    Reader.avail_out = Saved.avail_out;
+    return ::inflate(&Reader, Z_FINISH) == Z_STREAM_END &&
+           Reader.total_out == sizeof(Payload) &&
+           std::memcmp(Decoded, Payload, sizeof(Payload)) == 0 &&
+           ::inflateReset(&Reader) == Z_OK && ::inflateCodesUsed(&Reader) == 0;
+  };
+  const bool Correct = CheckLiveCount();
+  const int End = ::inflateEnd(&Reader);
+  return Correct && End == Z_OK && ::inflateCodesUsed(&Reader) == InvalidCount;
+}
 
 bool CheckValidationToggle(bool Gzip) {
   const int WindowBits = MAX_WBITS + (Gzip ? 16 : 0);
@@ -646,6 +719,11 @@ int main() {
   if (::inflateValidate(nullptr, 0) != Z_STREAM_ERROR || errno != EDOM ||
       !CheckValidationToggle(false) || !CheckValidationToggle(true)) {
     return 110;
+  }
+  errno = EDOM;
+  if (::inflateCodesUsed(nullptr) != std::numeric_limits<uLong>::max() || errno != EDOM ||
+      !CheckCodesUsed(true) || !CheckCodesUsed(false)) {
+    return 111;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;

@@ -26,6 +26,7 @@ using InflateSyncBridge = uint64_t (*)(uint64_t);
 using InflateSyncPointBridge = int (*)(uint64_t);
 using InflatePrimeBridge = int (*)(uint64_t, int, int);
 using InflateValidateBridge = int (*)(uint64_t, int);
+using InflateCodesUsedBridge = uint64_t (*)(uint64_t);
 using InflateMarkBridge = int64_t (*)(uint64_t);
 using InflateEndBridge = uint64_t (*)(uint64_t);
 using InflateResetBridge = uint64_t (*)(uint64_t);
@@ -83,6 +84,7 @@ extern "C" uint64_t FEXWasmInflateSyncBridge(uint64_t GuestStream);
 extern "C" int FEXWasmInflateSyncPointBridge(uint64_t GuestStream);
 extern "C" int FEXWasmInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value);
 extern "C" int FEXWasmInflateValidateBridge(uint64_t GuestStream, int Check);
+extern "C" uint64_t FEXWasmInflateCodesUsedBridge(uint64_t GuestStream);
 extern "C" int64_t FEXWasmInflateMarkBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateEndBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateResetBridge(uint64_t GuestStream);
@@ -251,6 +253,10 @@ struct fex_gen_config<static_cast<InflatePrimeBridge>(&::FEXWasmInflatePrimeBrid
 
 template<>
 struct fex_gen_config<static_cast<InflateValidateBridge>(&::FEXWasmInflateValidateBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<InflateCodesUsedBridge>(&::FEXWasmInflateCodesUsedBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
