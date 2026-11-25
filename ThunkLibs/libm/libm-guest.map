@@ -48,7 +48,7 @@ GLIBC_2.23 {
 } GLIBC_2.2.5;
 
 GLIBC_2.25 {
-  global: totalorder; totalorderf;
+  global: totalorder; totalorderf; totalordermag; totalordermagf;
 } GLIBC_2.2.5;
 
 GLIBC_2.27 {
@@ -60,7 +60,7 @@ GLIBC_2.29 {
 } GLIBC_2.2.5;
 
 GLIBC_2.31 {
-  global: totalorder; totalorderf;
+  global: totalorder; totalorderf; totalordermag; totalordermagf;
 } GLIBC_2.2.5;
 
 GLIBC_2.32 {

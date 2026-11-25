@@ -25,6 +25,14 @@ UInt TotalOrderKey(UInt Bits) noexcept {
   return (Bits & Sign) != 0 ? ~Bits : Bits ^ Sign;
 }
 
+template<typename UInt>
+UInt MagnitudeOrderKey(UInt Bits) noexcept {
+  // The positive encodings already follow IEEE magnitude order, including
+  // signaling NaNs before quiet NaNs and ascending payloads in each class.
+  constexpr UInt Sign = UInt{1} << (sizeof(UInt) * 8 - 1);
+  return Bits & ~Sign;
+}
+
 unsigned NaNTagDigit(unsigned char Character) noexcept {
   if (Character >= '0' && Character <= '9') {
     return Character - '0';
@@ -229,6 +237,22 @@ int FEXLibMTotalOrderByValue(double Left, double Right) noexcept {
 int FEXLibMTotalOrderfByValue(float Left, float Right) noexcept {
   return TotalOrderKey(std::bit_cast<uint32_t>(Left)) <= TotalOrderKey(std::bit_cast<uint32_t>(Right));
 }
+
+int FEXLibMTotalOrderMagByPointer(const double* Left, const double* Right) noexcept {
+  return MagnitudeOrderKey(std::bit_cast<uint64_t>(*Left)) <= MagnitudeOrderKey(std::bit_cast<uint64_t>(*Right));
+}
+
+int FEXLibMTotalOrderMagfByPointer(const float* Left, const float* Right) noexcept {
+  return MagnitudeOrderKey(std::bit_cast<uint32_t>(*Left)) <= MagnitudeOrderKey(std::bit_cast<uint32_t>(*Right));
+}
+
+int FEXLibMTotalOrderMagByValue(double Left, double Right) noexcept {
+  return MagnitudeOrderKey(std::bit_cast<uint64_t>(Left)) <= MagnitudeOrderKey(std::bit_cast<uint64_t>(Right));
+}
+
+int FEXLibMTotalOrderMagfByValue(float Left, float Right) noexcept {
+  return MagnitudeOrderKey(std::bit_cast<uint32_t>(Left)) <= MagnitudeOrderKey(std::bit_cast<uint32_t>(Right));
+}
 }
 
 // glibc 2.31 changed these interfaces from values to pointers. The old
@@ -237,6 +261,10 @@ __asm__(".symver FEXLibMTotalOrderByValue,totalorder@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderfByValue,totalorderf@GLIBC_2.25");
 __asm__(".symver FEXLibMTotalOrderByPointer,totalorder@@GLIBC_2.31");
 __asm__(".symver FEXLibMTotalOrderfByPointer,totalorderf@@GLIBC_2.31");
+__asm__(".symver FEXLibMTotalOrderMagByValue,totalordermag@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderMagfByValue,totalordermagf@GLIBC_2.25");
+__asm__(".symver FEXLibMTotalOrderMagByPointer,totalordermag@@GLIBC_2.31");
+__asm__(".symver FEXLibMTotalOrderMagfByPointer,totalordermagf@@GLIBC_2.31");
 
 // glibc keeps compatibility versions for symbols whose default ABI was
 // updated after GLIBC_2.2.5. The guest wrappers currently share the same
