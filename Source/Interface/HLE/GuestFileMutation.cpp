@@ -1496,6 +1496,7 @@ static std::uint64_t UnpositionedWriteStableFile(
       return ErrorResult(ErrorFromNegativeResult(PlanResult));
     }
 
+    bool HasDirtyEOFTail {};
     if (HasMatchingSharedMappings) {
       const int CollectResult =
           AddressSpace->GetSharedFileBacking().CollectFileChunks(
@@ -1505,17 +1506,13 @@ static std::uint64_t UnpositionedWriteStableFile(
         return ErrorResult(ErrorFromNegativeResult(CollectResult));
       }
 
-      // Bytes dirtied in the old partial EOF page weren't eligible for the
-      // pre-write flush. A write with an unknown offset could grow EOF through
-      // them, so avoid overwriting those existing stores with file readback.
-      // Stores made after this check remain protected by the dirty-preserving
-      // merge below.
+      // Bytes beyond EOF cannot be flushed. If this write grows the file,
+      // the implicit position leaves their overlap with its payload unknown.
       const std::uint64_t EOFPageOffset = OldSize & ~GuestPageMask;
       const std::uint64_t EOFTailOffset = OldSize & GuestPageMask;
       if (EOFTailOffset != 0) {
         for (const auto &Chunk : SharedFileChunks) {
           FEXCore::CPU::WasmGuestSharedFileChunk::DirtyPageSnapshot Snapshot{};
-          bool HasDirtyEOFTail{};
           {
             FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
             HasDirtyEOFTail = Chunk->SnapshotDirtyRange(
@@ -1523,16 +1520,18 @@ static std::uint64_t UnpositionedWriteStableFile(
                 Snapshot);
           }
           if (HasDirtyEOFTail) {
-            return CallOperationOnce();
+            break;
           }
         }
       }
 
+      const auto FlushEnd = std::min(OldSize, MaximumFileEnd);
+      const auto FlushLength = FlushEnd > MinimumFileOffset ? FlushEnd - MinimumFileOffset : 0;
       const std::uint64_t FlushResult =
           FEX::HLE::FEXWasmWriteBackSharedFileRange(
               CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev),
               static_cast<std::uint64_t>(FileStatus.st_ino), MinimumFileOffset,
-              MaximumFileEnd - MinimumFileOffset, false);
+              FlushLength, false);
       if (FlushResult != 0) {
         const int SignedFlushResult =
             static_cast<int>(static_cast<std::int64_t>(FlushResult));
@@ -1562,10 +1561,14 @@ static std::uint64_t UnpositionedWriteStableFile(
     const std::uint64_t ActualSize =
         static_cast<std::uint64_t>(ResultStatus.st_size);
 
-    ReadBackMappedFileBytes(AddressSpace, ReadbackSource->GetFileDescriptor(), ReadbackRanges, ActualSize, SharedFileChunks,
+    // Refresh the valid prefix even with a dirty EOF tail. When the write
+    // grew the file, leave that tail unresolved and its private size metadata
+    // at the prior observation until the newly exposed bytes can be reconciled.
+    const auto ReadbackSize = HasDirtyEOFTail ? std::min(OldSize, ActualSize) : ActualSize;
+    ReadBackMappedFileBytes(AddressSpace, ReadbackSource->GetFileDescriptor(), ReadbackRanges, ReadbackSize, SharedFileChunks,
                             ByteMutationPlan, "unpositioned write");
 
-    if (ActualSize >= OldSize) {
+    if (ActualSize >= OldSize && ReadbackSize == ActualSize) {
       FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
       for (const auto &State : StatesToSync) {
         State->SetObservedFileSize(ActualSize);
