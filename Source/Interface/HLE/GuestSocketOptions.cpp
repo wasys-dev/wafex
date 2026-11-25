@@ -92,6 +92,7 @@ enum : int {
   GuestIPv6ReceivePathMTU = 60,
   GuestIPv6PathMTU = 61,
   GuestIPv6TClass = 67,
+  GuestIPv6AutoFlowLabel = 70,
   GuestIPv6Freebind = 78,
   // SO_BINDTOIFINDEX is a newer Linux UAPI option and may be absent from the
   // SDK headers used to build this adapter.
@@ -138,6 +139,9 @@ static_assert(IPV6_FREEBIND == GuestIPv6Freebind);
 #endif
 #ifdef IPV6_TCLASS
 static_assert(IPV6_TCLASS == GuestIPv6TClass);
+#endif
+#ifdef IPV6_AUTOFLOWLABEL
+static_assert(IPV6_AUTOFLOWLABEL == GuestIPv6AutoFlowLabel);
 #endif
 #ifdef IPV6_RECVPATHMTU
 static_assert(IPV6_RECVPATHMTU == GuestIPv6ReceivePathMTU);
@@ -635,6 +639,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
     case GuestIPv6TClass:
+    case GuestIPv6AutoFlowLabel:
     case GuestIPv6MTU:
     case GuestIPv6ReceivePathMTU:
     case IPV6_MULTICAST_IF:
@@ -787,6 +792,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
     case GuestIPv6TClass:
+    case GuestIPv6AutoFlowLabel:
     case GuestIPv6MTU:
     case GuestIPv6ReceivePathMTU: return ValueKind::Integer;
     case GuestIPv6PathMTU: return ValueKind::IPv6PathMTU;
@@ -808,7 +814,7 @@ bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
            Option == GuestIPv6MTU || Option == GuestIPv6ReceivePathMTU || Option == GuestIPv6Freebind ||
-           Option == GuestIPv6TClass;
+           Option == GuestIPv6TClass || Option == GuestIPv6AutoFlowLabel;
   }
   return false;
 }
@@ -1549,14 +1555,15 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   // their optional four-byte input read. Preserve those kernel error/copy
   // orderings by leaving the final validation to setsockopt.
   const bool IPv4MembershipLengthOrder = Kind == ValueKind::IPv4Membership;
-  const bool IPv6TypeBeforeLength = Level == IPPROTO_IPV6 && (Option == IPV6_MULTICAST_IF || Option == IPV6_MULTICAST_HOPS);
+  const bool DeferIPv6Length = Level == IPPROTO_IPV6 &&
+                             (Option == IPV6_MULTICAST_IF || Option == IPV6_MULTICAST_HOPS || Option == GuestIPv6AutoFlowLabel);
   const bool DeferMembershipLengthOrder = Kind == ValueKind::IPv4SourceMembership || Kind == ValueKind::GroupRequest ||
                                          Kind == ValueKind::GroupSourceRequest;
   // sk_setsockopt checks SO_TXTIME's exact wire size before reading its value.
   if (Kind == ValueKind::SocketTxtime && Optlen != static_cast<int32_t>(sizeof(GuestSocketTxtime))) {
     return ErrorResult(EINVAL);
   }
-  if (!IPv4MembershipLengthOrder && !IPv6TypeBeforeLength && !DeferMembershipLengthOrder &&
+  if (!IPv4MembershipLengthOrder && !DeferIPv6Length && !DeferMembershipLengthOrder &&
       Optlen < static_cast<int32_t>(ValueSize(Kind, Guest64Bit))) {
     return ErrorResult(EINVAL);
   }
@@ -1808,10 +1815,9 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     HostOptlen = sizeof(GroupSourceRequest);
     break;
   case ValueKind::IPv6Scalar:
-    // Most IPv6 integer setters require four bytes. Multicast IF/HOPS check
-    // socket type before optlen, so leave their short-length result to the
-    // kernel after preserving the optional input read.
-    HostOptlen = IPv6TypeBeforeLength ? Optlen : sizeof(IntegerValue);
+    // Multicast IF/HOPS check socket type before optlen. AUTOFLOWLABEL
+    // accepts short inputs as zero without reading optval.
+    HostOptlen = DeferIPv6Length ? Optlen : sizeof(IntegerValue);
     if (GuestOptval == 0) {
       IntegerValue = 0;
       HostIntegerNull = true;
