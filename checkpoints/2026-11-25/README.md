@@ -649,3 +649,19 @@ Three i386 programs passed Node checks for the legacy mmap argument
 block, moving growth with mremap, and an mmap2 private-file mapping.
 The mremap program also passed two Chrome rounds and shutdowns.
 Inputs and logs are in `i386-mapping-proof`.
+
+## i386 callback fork
+
+JIT `e75113a` uses the existing single-thread private-copy callback
+for ordinary i386 fork and zero-stack clone. The child receives
+zero in EAX, advances EIP with 32-bit wrap, and resets robust-list
+accounting to the i386 word size. The existing x86-64 vfork
+emulation profile is unchanged.
+
+The same ELF32 fixture passed on native Linux, Node 24.18.0, and
+Chrome 153.0.8010.36. It exercised an ordinary fork followed by a
+nested clone, wait status, 32-bit TID writes, and isolation of
+global data, stack data, and GS TLS. Both Chrome rounds used two
+configured CPUs, reached exact output and exit 0, and completed
+machine, device, and browser shutdown. Inputs and logs are in
+`i386-fork-proof` in the fixed SDK recovery directory.
