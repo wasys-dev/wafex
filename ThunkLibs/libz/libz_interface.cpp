@@ -37,6 +37,7 @@ using DeflateInit2Bridge = uint64_t (*)(uint64_t, int, int, int, int, int, uint6
 using DeflateParamsBridge = uint64_t (*)(uint64_t, int, int);
 using DeflateBoundBridge = uLong (*)(uint64_t, uLong);
 using DeflatePendingBridge = int (*)(uint64_t, uint64_t, uint64_t);
+using DeflateTuneBridge = int (*)(uint64_t, int, int, int, int);
 using DeflateRunBridge = uint64_t (*)(uint64_t, int);
 using DeflateEndBridge = uint64_t (*)(uint64_t);
 using DeflateResetBridge = uint64_t (*)(uint64_t);
@@ -101,6 +102,8 @@ extern "C" uLong FEXWasmDeflateBoundBridge(uint64_t GuestStream, uLong SourceLen
 extern "C" int FEXWasmDeflatePendingBridge(uint64_t GuestStream,
                                              uint64_t GuestPending,
                                              uint64_t GuestBits);
+extern "C" int FEXWasmDeflateTuneBridge(uint64_t GuestStream, int GoodLength, int MaxLazy,
+                                          int NiceLength, int MaxChain);
 extern "C" uint64_t FEXWasmDeflateRunBridge(uint64_t GuestStream, int Flush);
 extern "C" uint64_t FEXWasmDeflateEndBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmDeflateResetBridge(uint64_t GuestStream);
@@ -284,6 +287,10 @@ struct fex_gen_config<static_cast<DeflateBoundBridge>(&::FEXWasmDeflateBoundBrid
 
 template<>
 struct fex_gen_config<static_cast<DeflatePendingBridge>(&::FEXWasmDeflatePendingBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<DeflateTuneBridge>(&::FEXWasmDeflateTuneBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

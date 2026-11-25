@@ -21,6 +21,7 @@ ZLIB_1.2.2 {
 } ZLIB_1.2.0.8;
 ZLIB_1.2.2.3 {
   global:
+    deflateTune;
     gzdirect;
 } ZLIB_1.2.2;
 ZLIB_1.2.2.4 {

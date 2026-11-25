@@ -578,6 +578,36 @@ uint64_t DeflateStreamBound(uint64_t GuestStream, uint64_t SourceLength) noexcep
   return ::deflateBound(&Session->Stream, SourceLength);
 }
 
+int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
+                      int NiceLength, int MaxChain) noexcept {
+  if (GuestStream == 0) {
+    return Z_STREAM_ERROR;
+  }
+
+  uint64_t GuestAllocate {};
+  uint64_t GuestFree {};
+  uint64_t Token {};
+  if (!DeflateReadField(GuestStream, offsetof(GuestZStream64, Allocate), &GuestAllocate) ||
+      GuestAllocate == 0 ||
+      !DeflateReadField(GuestStream, offsetof(GuestZStream64, Free), &GuestFree) ||
+      GuestFree == 0 ||
+      !DeflateReadField(GuestStream, offsetof(GuestZStream64, State), &Token) ||
+      Token == 0) {
+    return Z_STREAM_ERROR;
+  }
+  SessionReference Session = AcquireSession(GuestStream, Token, StreamFamily::Deflate);
+  if (!Session) {
+    return Z_STREAM_ERROR;
+  }
+
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned ||
+      GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
+    return Z_STREAM_ERROR;
+  }
+  return ::deflateTune(&Session->Stream, GoodLength, MaxLazy, NiceLength, MaxChain);
+}
+
 int DeflateStreamPending(uint64_t GuestStream, uint64_t GuestPending,
                          uint64_t GuestBits) noexcept {
   static_assert(sizeof(unsigned) == sizeof(uint32_t));

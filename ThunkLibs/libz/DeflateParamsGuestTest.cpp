@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +26,82 @@ int Fail(int Code, z_stream* Deflater = nullptr, z_stream* Inflater = nullptr) {
 
 std::size_t Produced(const z_stream& Stream, uInt Before) {
   return static_cast<std::size_t>(Before - Stream.avail_out);
+}
+
+bool CompressForTune(const std::vector<Bytef>& Plain, bool Tune, std::vector<Bytef>& Compressed) {
+  z_stream Stream {};
+  if (::deflateInit(&Stream, Z_DEFAULT_COMPRESSION) != Z_OK) {
+    return false;
+  }
+  constexpr uInt PrefixSize = 64;
+  Stream.next_in = const_cast<Bytef*>(Plain.data());
+  Stream.avail_in = PrefixSize;
+  Stream.next_out = Compressed.data();
+  Stream.avail_out = static_cast<uInt>(Compressed.size());
+  bool Correct = ::deflate(&Stream, Z_SYNC_FLUSH) == Z_OK &&
+                 Stream.avail_in == 0 && Stream.total_out != 0;
+  if (Correct && Tune) {
+    const z_stream Saved = Stream;
+    auto* Inaccessible = reinterpret_cast<Bytef*>(uintptr_t {1});
+    Stream.next_in = Inaccessible;
+    Stream.next_out = Inaccessible;
+    Stream.avail_in = 7;
+    Stream.avail_out = 9;
+    errno = EDOM;
+    Correct = ::deflateTune(&Stream, -1, -2, -3, -4) == Z_OK &&
+              ::deflateTune(&Stream, 1, 1, 3, 1) == Z_OK && errno == EDOM &&
+              Stream.next_in == Inaccessible && Stream.avail_in == 7 &&
+              Stream.next_out == Inaccessible && Stream.avail_out == 9 &&
+              Stream.total_in == Saved.total_in && Stream.total_out == Saved.total_out &&
+              Stream.msg == Saved.msg && Stream.state == Saved.state;
+    Stream.next_out = Saved.next_out;
+    Stream.avail_out = Saved.avail_out;
+  }
+  if (Correct) {
+    Stream.next_in = const_cast<Bytef*>(Plain.data() + PrefixSize);
+    Stream.avail_in = static_cast<uInt>(Plain.size() - PrefixSize);
+    Correct = ::deflate(&Stream, Z_FINISH) == Z_STREAM_END && Stream.total_in == Plain.size();
+  }
+  const uLong CompressedLength = Stream.total_out;
+  const int End = ::deflateEnd(&Stream);
+  if (!Correct || End != Z_OK || ::deflateTune(&Stream, 1, 1, 3, 1) != Z_STREAM_ERROR) {
+    return false;
+  }
+  Compressed.resize(CompressedLength);
+  return true;
+}
+
+bool CheckDeflateTune() {
+  errno = EDOM;
+  if (::deflateTune(nullptr, 1, 1, 3, 1) != Z_STREAM_ERROR || errno != EDOM) {
+    return false;
+  }
+  // Many records share a short prefix. Changing match-search depth should
+  // change the compressed bytes while preserving the decoded payload.
+  constexpr std::size_t RecordSize = 13;
+  std::vector<Bytef> Plain(1024 * RecordSize);
+  for (std::size_t Offset = 0; Offset < Plain.size(); Offset += RecordSize) {
+    std::memcpy(Plain.data() + Offset, "ABC", 3);
+    const std::size_t Pattern = (Offset / RecordSize) % 7;
+    for (std::size_t Index = 3; Index < RecordSize; ++Index) {
+      Plain[Offset + Index] = static_cast<Bytef>(Pattern * RecordSize + Index);
+    }
+  }
+  std::vector<Bytef> Baseline(Plain.size() * 2);
+  std::vector<Bytef> Tuned(Baseline.size());
+  if (!CompressForTune(Plain, false, Baseline) || !CompressForTune(Plain, true, Tuned) ||
+      Baseline == Tuned) {
+    return false;
+  }
+  std::vector<Bytef> Decoded(Plain.size());
+  for (const auto* Compressed : {&Baseline, &Tuned}) {
+    uLongf Length = Decoded.size();
+    if (::uncompress(Decoded.data(), &Length, Compressed->data(), Compressed->size()) != Z_OK ||
+        Length != Plain.size() || Decoded != Plain) {
+      return false;
+    }
+  }
+  return true;
 }
 } // namespace
 
@@ -158,6 +235,9 @@ int main() {
     return Fail(13);
   }
 
+  if (!CheckDeflateTune()) {
+    return Fail(15);
+  }
   if (std::fwrite(SuccessToken, 1, sizeof(SuccessToken) - 1, stdout) != sizeof(SuccessToken) - 1) {
     return 14;
   }

@@ -140,6 +140,8 @@ FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamParamsResult(uint64_t GuestStream,
                                                           int Level, int Strategy) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t DeflateStreamBound(uint64_t GuestStream,
                                                    uint64_t SourceLength) noexcept;
+FEXWASM_LIBZ_INTERNAL int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
+                                           int NiceLength, int MaxChain) noexcept;
 FEXWASM_LIBZ_INTERNAL int DeflateStreamPending(uint64_t GuestStream,
                                                uint64_t GuestPending,
                                                uint64_t GuestBits) noexcept;

@@ -50,6 +50,8 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateParamsBr
 __attribute__((visibility("hidden"))) uLong fexfn_pack_FEXWasmDeflateBoundBridge(uint64_t, uLong);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflatePendingBridge(
   uint64_t, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflateTuneBridge(
+  uint64_t, int, int, int, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateRunBridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateResetBridge(uint64_t);
@@ -344,6 +346,11 @@ extern "C" uLong ZEXPORT deflateBound(z_streamp Stream, uLong SourceLength) {
 extern "C" int ZEXPORT deflatePending(z_streamp Stream, unsigned* Pending, int* Bits) {
   return fexfn_pack_FEXWasmDeflatePendingBridge(
     GuestAddress(Stream), GuestAddress(Pending), GuestAddress(Bits));
+}
+
+extern "C" int ZEXPORT deflateTune(z_streamp Stream, int GoodLength, int MaxLazy,
+                                    int NiceLength, int MaxChain) {
+  return fexfn_pack_FEXWasmDeflateTuneBridge(GuestAddress(Stream), GoodLength, MaxLazy, NiceLength, MaxChain);
 }
 
 extern "C" int ZEXPORT deflateEnd(z_streamp Stream) {
