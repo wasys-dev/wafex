@@ -2,6 +2,7 @@
 #pragma once
 
 #include "InflateStream.h"
+#include "DeflateHeader.h"
 #include "GuestAllocator.h"
 
 #include <atomic>
@@ -54,6 +55,7 @@ struct FEXWASM_LIBZ_REGISTRY_HIDDEN StreamSession {
   StreamSession* Next {};
   std::atomic<uint32_t> References {1};
   z_stream Stream {};
+  DeflateHeaderReference DeflateHeader;
   GuestZlibAllocator* Allocator {};
   std::mutex Mutex;
   InflateMessageSnapshot Message {};

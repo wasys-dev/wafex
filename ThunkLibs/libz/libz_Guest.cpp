@@ -59,6 +59,7 @@ __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflatePendingBridge
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflateTuneBridge(
   uint64_t, int, int, int, int);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflatePrimeBridge(uint64_t, int, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmDeflateSetHeaderBridge(uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateRunBridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateResetBridge(uint64_t);
@@ -427,6 +428,10 @@ extern "C" int ZEXPORT deflateTune(z_streamp Stream, int GoodLength, int MaxLazy
 
 extern "C" int ZEXPORT deflatePrime(z_streamp Stream, int Bits, int Value) {
   return fexfn_pack_FEXWasmDeflatePrimeBridge(GuestAddress(Stream), Bits, Value);
+}
+
+extern "C" int ZEXPORT deflateSetHeader(z_streamp Stream, gz_headerp Header) {
+  return fexfn_pack_FEXWasmDeflateSetHeaderBridge(GuestAddress(Stream), GuestAddress(Header));
 }
 
 extern "C" int ZEXPORT deflateEnd(z_streamp Stream) {

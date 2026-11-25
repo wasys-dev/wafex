@@ -22,6 +22,7 @@ ZLIB_1.2.2 {
   global:
     adler32_combine;
     crc32_combine;
+    deflateSetHeader;
 } ZLIB_1.2.0.8;
 ZLIB_1.2.2.3 {
   global:

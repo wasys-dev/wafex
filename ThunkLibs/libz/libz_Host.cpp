@@ -532,6 +532,10 @@ static int fexfn_impl_libz_FEXWasmDeflatePrimeBridge(uint64_t GuestStream, int B
   return FEXWasm::LibZInternal::DeflateStreamPrime(GuestStream, Bits, Value);
 }
 
+static int fexfn_impl_libz_FEXWasmDeflateSetHeaderBridge(uint64_t GuestStream, uint64_t GuestHeader) {
+  return FEXWasm::LibZInternal::DeflateStreamSetHeader(GuestStream, GuestHeader);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmDeflateEndBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::DeflateStreamEndResult(GuestStream);
 }

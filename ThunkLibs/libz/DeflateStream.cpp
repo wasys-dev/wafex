@@ -65,6 +65,83 @@ bool DeflateReadField(uint64_t Base, std::size_t Offset, T* Value) noexcept {
          FEXWasmReadThunkArguments(Value, Address, sizeof(*Value));
 }
 
+struct GuestGzipHeader64 {
+  int32_t Text;
+  uint64_t Time;
+  int32_t XFlags;
+  int32_t OS;
+  uint64_t Extra;
+  uint32_t ExtraLength;
+  uint32_t ExtraMax;
+  uint64_t Name;
+  uint32_t NameMax;
+  uint64_t Comment;
+  uint32_t CommentMax;
+  int32_t HeaderCRC;
+  int32_t Done;
+};
+
+static_assert(sizeof(GuestGzipHeader64) == 80);
+static_assert(offsetof(GuestGzipHeader64, Time) == 8);
+static_assert(offsetof(GuestGzipHeader64, Extra) == 24);
+static_assert(offsetof(GuestGzipHeader64, ExtraLength) == 32);
+static_assert(offsetof(GuestGzipHeader64, Name) == 40);
+static_assert(offsetof(GuestGzipHeader64, Comment) == 56);
+static_assert(offsetof(GuestGzipHeader64, HeaderCRC) == 68);
+
+int CopyDeflateHeaderString(uint64_t Address, Bytef*& Output) noexcept {
+  if (Address == 0) {
+    return Z_OK;
+  }
+
+  constexpr std::size_t MaxSize = 64 * 1024;
+  std::size_t Capacity {};
+  for (std::size_t Length = 0; Length < MaxSize; ++Length) {
+    if (Length == Capacity) {
+      Capacity = Capacity == 0 ? 64 : Capacity * 2;
+      auto* Buffer = static_cast<Bytef*>(std::realloc(Output, Capacity));
+      if (!Buffer) {
+        return Z_MEM_ERROR;
+      }
+      Output = Buffer;
+    }
+    // Read through the NUL without requiring storage beyond it.
+    if (!DeflateReadField(Address, Length, &Output[Length])) {
+      return Z_STREAM_ERROR;
+    }
+    if (Output[Length] == 0) {
+      return Z_OK;
+    }
+  }
+  return Z_STREAM_ERROR;
+}
+
+int CopyDeflateHeader(uint64_t Address, gz_header& Output) noexcept {
+  GuestGzipHeader64 Header {};
+  if (!FEXWasmReadThunkArguments(&Header, Address, sizeof(Header))) {
+    return Z_STREAM_ERROR;
+  }
+  Output.text = Header.Text;
+  Output.time = Header.Time;
+  Output.os = Header.OS;
+  Output.hcrc = Header.HeaderCRC;
+  if (Header.Extra != 0) {
+    // Upstream emits only the low 16 bits, but deflateBound sees extra_len
+    // unchanged. Preserve non-null extra even when the wire length is zero.
+    Output.extra_len = Header.ExtraLength;
+    const std::size_t WireLength = Header.ExtraLength & 0xffffU;
+    Output.extra = static_cast<Bytef*>(std::malloc(std::max<std::size_t>(1, WireLength)));
+    if (!Output.extra) {
+      return Z_MEM_ERROR;
+    }
+    if (WireLength != 0 && !FEXWasmReadThunkArguments(Output.extra, Header.Extra, WireLength)) {
+      return Z_STREAM_ERROR;
+    }
+  }
+  const int NameStatus = CopyDeflateHeaderString(Header.Name, Output.name);
+  return NameStatus == Z_OK ? CopyDeflateHeaderString(Header.Comment, Output.comment) : NameStatus;
+}
+
 template<typename T>
 bool DeflateWriteField(uint64_t Base, std::size_t Offset, const T& Value) noexcept {
   uint64_t Address {};
@@ -622,19 +699,55 @@ static int WithDeflateControlSession(uint64_t GuestStream, Operation Run) noexce
       GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
     return Z_STREAM_ERROR;
   }
-  return Run(Session->Stream);
+  return Run(*Session);
 }
 
 int DeflateStreamTune(uint64_t GuestStream, int GoodLength, int MaxLazy,
                       int NiceLength, int MaxChain) noexcept {
-  return WithDeflateControlSession(GuestStream, [=](z_stream& Stream) {
-    return ::deflateTune(&Stream, GoodLength, MaxLazy, NiceLength, MaxChain);
+  return WithDeflateControlSession(GuestStream, [=](DeflateSession& Session) {
+    return ::deflateTune(&Session.Stream, GoodLength, MaxLazy, NiceLength, MaxChain);
   });
 }
 
 int DeflateStreamPrime(uint64_t GuestStream, int Bits, int Value) noexcept {
-  return WithDeflateControlSession(GuestStream, [=](z_stream& Stream) {
-    return ::deflatePrime(&Stream, Bits, Value);
+  return WithDeflateControlSession(GuestStream, [=](DeflateSession& Session) {
+    return ::deflatePrime(&Session.Stream, Bits, Value);
+  });
+}
+
+int DeflateStreamSetHeader(uint64_t GuestStream, uint64_t GuestHeader) noexcept {
+  return WithDeflateControlSession(GuestStream, [=](DeflateSession& Session) {
+    const auto* State = reinterpret_cast<const deflate_state*>(Session.Stream.state);
+    if (!State || State->wrap != 2) {
+      return Z_STREAM_ERROR;
+    }
+    // Replacing storage during header emission would reuse the old gzindex
+    // with a different buffer. The public contract permits setting headers
+    // before the first deflate call, including after deflateReset.
+    if (State->status == EXTRA_STATE || State->status == NAME_STATE ||
+        State->status == COMMENT_STATE || State->status == HCRC_STATE) {
+      return Z_STREAM_ERROR;
+    }
+
+    // Snapshot the caller's bytes once. The guest must keep the supplied
+    // header and its payload unchanged while zlib can consume it. Native
+    // deflateReset retains gzhead, as does a successfully copied stream.
+    DeflateHeaderReference Header;
+    if (GuestHeader != 0) {
+      Header.reset(OwnedDeflateHeader::Create());
+      if (!Header) {
+        return Z_MEM_ERROR;
+      }
+      const int Copied = CopyDeflateHeader(GuestHeader, Header->Value);
+      if (Copied != Z_OK) {
+        return Copied;
+      }
+    }
+    const int Result = ::deflateSetHeader(&Session.Stream, Header ? &Header->Value : nullptr);
+    if (Result == Z_OK) {
+      Session.DeflateHeader = std::move(Header);
+    }
+    return Result;
   });
 }
 

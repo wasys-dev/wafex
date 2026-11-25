@@ -149,6 +149,12 @@ uint64_t CopyStream(uint64_t GuestDestination, uint64_t GuestSource) noexcept {
   }
 
   Destination->Initialized = true;
+  if constexpr (Family == StreamFamily::Deflate) {
+    if (auto* Header = Source->DeflateHeader.get()) {
+      Header->Retain();
+      Destination->DeflateHeader.reset(Header);
+    }
+  }
   Destination->Message = Source->Message;
   Destination->ResetAdler = Source->ResetAdler;
 
