@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestCloneArguments.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestFork.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <linux/sched.h>
 #include <limits>
 #include <type_traits>
 
@@ -100,5 +102,10 @@ FEXWasmGuestClone3(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestArgs,
     return ErrorResult(CopyError);
   }
 
+  if (Args.args.flags & CLONE_CLEAR_SIGHAND) {
+    if (const auto Result = FEX::HLE::TryWasmGuestFork(Frame, Args)) {
+      return *Result;
+    }
+  }
   return FEX::HLE::CloneHandler(Frame, &Args);
 }

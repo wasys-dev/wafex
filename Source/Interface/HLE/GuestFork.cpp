@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestThreadTID.h"
+#include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 
 #include <FEXCore/Core/Context.h>
@@ -44,6 +45,31 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
                    static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
                    static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
                    static_cast<long>(sizeof(Mask)), 0L, 0L);
+}
+
+void ClearGuestSignalHandlers(SignalDelegator& Delegator) {
+  for (int Signal = 1; Signal <= static_cast<int>(SignalDelegator::MAX_SIGNALS); ++Signal) {
+    if (Signal == SIGKILL || Signal == SIGSTOP) {
+      continue;
+    }
+
+    GuestSigAction OldAction {};
+    if (Delegator.RegisterGuestSignalHandler(Signal, nullptr, &OldAction) != 0) {
+      std::_Exit(EXIT_FAILURE);
+    }
+    const auto OldDisposition = OldAction.sigaction_handler.handler;
+    const auto Disposition = OldDisposition == SIG_IGN ? SIG_IGN : SIG_DFL;
+    if (OldDisposition == Disposition && !OldAction.sa_flags && !OldAction.restorer && !OldAction.sa_mask.Val) {
+      // Keep host-only handlers for untouched guest actions installed as is.
+      continue;
+    }
+
+    GuestSigAction Action {};
+    Action.sigaction_handler.handler = Disposition;
+    if (Delegator.RegisterGuestSignalHandler(Signal, &Action, nullptr) != 0) {
+      std::_Exit(EXIT_FAILURE);
+    }
+  }
 }
 
 int RunForkChild(void* Opaque) {
@@ -88,6 +114,9 @@ int RunForkChild(void* Opaque) {
     Info.clear_child_tid = ChildTID;
   }
 
+  if (Launch.Flags & CLONE_CLEAR_SIGHAND) {
+    ClearGuestSignalHandlers(*Handler->GetSignalDelegator());
+  }
   Frame->WasmSyscallDepth = 0;
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
   if (Launch.GuestStackPointer != 0) {
@@ -116,12 +145,15 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   const bool IsVFork = (Flags & CLONE_VFORK) != 0;
   const bool SharesMemory = (Flags & CLONE_VM) != 0;
   const bool UseVForkPipe = IsVFork && SharesMemory;
-  constexpr std::uint64_t AllowedFlags = CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM;
+  const bool ClearSighand = (Flags & CLONE_CLEAR_SIGHAND) != 0;
+  constexpr std::uint64_t AllowedFlags =
+    CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM | CLONE_CLEAR_SIGHAND;
 
   auto* Handler = _SyscallHandler;
   const bool Is64Bit = Handler->Is64BitMode();
   if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
-      Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork)) {
+      Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork) ||
+      (ClearSighand && (Clone.Type != TYPE_CLONE3 || SharesMemory))) {
     return std::nullopt;
   }
   // Legacy clone receives the new SP directly. clone3 describes the stack
