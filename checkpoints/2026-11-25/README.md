@@ -1751,3 +1751,35 @@ i386 file sync, and x86-64 file sync. Each round verified exact
 output and exit status, then closed the machine and three devices.
 Chromium closed at the end. The fixtures, initramfs archives, ext4
 seed and logs are in `2026-11-26-mapped-file-sync-and-i386`.
+
+## File advice, range writeback, source bind and complex projection
+
+FEX `4ef16415f` keeps the two i386 file-advice layouts and returns
+kernel errors with the raw syscall sign convention. JIT `0c19ae3`
+and FEX `60df9841d` implement `sync_file_range` submission for
+managed shared mappings. The ext4 fixture verifies that WAIT alone
+keeps the file sparse, a byte-range WRITE at an offset above 4 GiB
+submits the intersecting page, and length zero writes through EOF.
+JIT `fa98545` allows an IPv4 TCP client to bind its source address
+with port zero and allocate a source port on connect.
+
+JIT `5675f0b` lets an ordinary dynamically linked x86-64 ELF call
+`cproj` and `cprojf` at the glibc symbol versions. The fixture
+checks both widths, signed zeros, quiet and signaling NaNs, infinity
+and the guest MXCSR side effects with DAZ enabled and disabled.
+
+Node and two Chromium rounds per fixture matched exact expected
+output and status. The browser rounds closed the machines and
+devices before closing Chromium. The earlier FEX executable failed
+the file-advice, bind and x86-64 range fixtures. The native Linux
+6.14 file-advice reference accepts a negative offset that the fixed
+target rejects. The fixture records these kernel-specific outcomes.
+
+JIT `6dec0ef` drops an unpublished generation once the last caller
+discards its handle. A local CodeManager fixture confirms a failed
+publication can be abandoned and the next compilation can publish
+without including the failed body. The existing retry test still
+confirms byte-identical retries while callers hold live handles.
+The fixed Wasm SDK build and the program runs above used the same
+CodeManager. The injected publication failure was verified natively.
+Evidence is in `2026-11-26-independent-runtime-capabilities`.
