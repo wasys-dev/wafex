@@ -109,11 +109,10 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
     std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
     void *Opaque);
 
-// Performs one explicit-output-offset copy_file_range operation while
-// flushing dirty shared source bytes and synchronizing destination mappings.
-// A null OutputOffset synchronizes mapped source bytes before the host call.
-// Destination mapping readback remains unavailable for that form because the
-// host owns the destination open-file-description position.
+// Performs one copy_file_range while flushing dirty shared source bytes and
+// synchronizing destination mappings. A null OutputOffset preserves the host
+// open-file-description position and refreshes eligible initialized mappings
+// with the same EOF/backing constraints as an unpositioned write.
 long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                 std::int64_t* InputOffset, std::int32_t OutFD, std::int64_t* OutputOffset,
                                 std::uint64_t Length, std::uint32_t Flags) noexcept;

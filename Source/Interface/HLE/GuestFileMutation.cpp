@@ -1232,10 +1232,13 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
   return HostResultBits;
 }
 
-std::uint64_t FEXWasmUnpositionedWriteStableFile(
+using UnpositionedWritePreparation = int (*)(
+    const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> &, void *) noexcept;
+
+static std::uint64_t UnpositionedWriteStableFile(
     FEXCore::Core::CpuStateFrame *Frame, SyscallHandler *Handler, int StableFD,
     std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
-    void *Opaque) {
+    void *Opaque, UnpositionedWritePreparation Prepare = nullptr) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
@@ -1303,6 +1306,12 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
     const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
     if (CaptureResult != 0) {
       return ErrorResult(ErrorFromNegativeResult(CaptureResult));
+    }
+    if (Prepare != nullptr) {
+      const int Error = Prepare(CurrentMappings, Opaque);
+      if (Error != 0) {
+        return ErrorResult(Error);
+      }
     }
 
     bool HasMatchingMappings{};
@@ -1548,6 +1557,13 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
   return HostResultBits;
 }
 
+std::uint64_t FEXWasmUnpositionedWriteStableFile(
+    FEXCore::Core::CpuStateFrame *Frame, SyscallHandler *Handler, int StableFD,
+    std::uint64_t Length, GuestFilePositionedWriteOperation Operation,
+    void *Opaque) {
+  return UnpositionedWriteStableFile(Frame, Handler, StableFD, Length, Operation, Opaque);
+}
+
 long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                 std::int64_t* InputOffset, std::int32_t OutFD, std::int64_t* OutputOffset,
                                 std::uint64_t Length, std::uint32_t Flags) noexcept {
@@ -1562,8 +1578,7 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
         static_cast<long>(Length), static_cast<long>(Flags));
   };
 
-  // Keep the exact host path for cases that cannot change mapped file bytes or
-  // whose destination position is managed by the shared open-file description.
+  // Keep the exact host path for requests that cannot be staged for file mapping updates.
   if (Frame == nullptr || Handler == nullptr || Frame->Thread == nullptr ||
       Frame->WasmAddressSpace == nullptr || Length == 0 || Flags != 0 ||
       (InputOffset != nullptr &&
@@ -1590,27 +1605,10 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
   }
 
   if (OutputOffset == nullptr) {
-    // The destination offset is owned by the shared open-file description and
-    // cannot be predicted here. Synchronize only the source before letting one
-    // real syscall consume the input/output positions. This intentionally does
-    // not provide destination mapping readback for this implicit-output form.
-    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-
+    // Check the original destination before dup can allocate its number.
     struct stat CandidateStatus {};
     errno = 0;
     if (::fstat(OutFD, &CandidateStatus) != 0 || !S_ISREG(CandidateStatus.st_mode) || CandidateStatus.st_size < 0) {
-      return CallHost(InFD, OutFD);
-    }
-    errno = 0;
-    const int CandidateFlags = ::fcntl(OutFD, F_GETFL);
-    if (CandidateFlags < 0 || (CandidateFlags & O_ACCMODE) == O_RDONLY || (CandidateFlags & O_APPEND) != 0
-#ifdef O_PATH
-        || (CandidateFlags & O_PATH) != 0
-#endif
-#ifdef O_DIRECT
-        || (CandidateFlags & O_DIRECT) != 0
-#endif
-    ) {
       return CallHost(InFD, OutFD);
     }
 
@@ -1623,6 +1621,11 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
     }
     ScopedFileDescriptor StableInFD {DuplicatedInFD};
     const int SourceFD = StableInFD.Get();
+    if (SourceFD == OutFD) {
+      // The caller's destination closed after the check. Our source pin is
+      // occupying its old descriptor number and cannot serve as destination.
+      return CallHost(SourceFD, -1);
+    }
 
     struct stat InputStatus {};
     errno = 0;
@@ -1641,43 +1644,83 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
     ) {
       return CallHost(SourceFD, OutFD);
     }
-    if (static_cast<std::uint64_t>(InputStatus.st_dev) != static_cast<std::uint64_t>(CandidateStatus.st_dev)) {
-      return CallHost(SourceFD, OutFD);
+
+    errno = 0;
+    const ScopedFileDescriptor StableOutFD {::fcntl(OutFD, F_DUPFD_CLOEXEC, 0)};
+    const int DestinationFD = StableOutFD.Get() >= 0 ? StableOutFD.Get() : OutFD;
+    struct stat OutputStatus {};
+    if (::fstat(DestinationFD, &OutputStatus) != 0 || !S_ISREG(OutputStatus.st_mode) || OutputStatus.st_size < 0 ||
+        InputStatus.st_dev != OutputStatus.st_dev) {
+      return CallHost(SourceFD, DestinationFD);
+    }
+    const int OutputFlags = ::fcntl(DestinationFD, F_GETFL);
+    if (OutputFlags < 0 || (OutputFlags & O_ACCMODE) == O_RDONLY || (OutputFlags & O_APPEND) != 0
+#ifdef O_PATH
+        || (OutputFlags & O_PATH) != 0
+#endif
+#ifdef O_DIRECT
+        || (OutputFlags & O_DIRECT) != 0
+#endif
+    ) {
+      return CallHost(SourceFD, DestinationFD);
     }
 
-    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings;
-    const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(CurrentMappings);
-    if (CaptureResult != 0) {
-      errno = ErrorFromNegativeResult(CaptureResult);
+    struct CopyContext {
+      decltype(CallHost)& Operation;
+      int SourceFD;
+      const std::int64_t* InputOffset;
+      std::uint64_t Length;
+    } Context {CallHost, SourceFD, InputOffset, Length};
+    using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
+    const auto PrepareSource = [](const std::vector<Mapping>& CurrentMappings, void* Opaque) noexcept -> int {
+      const auto& Context = *static_cast<const CopyContext*>(Opaque);
+      struct stat SourceStatus {};
+      if (::fstat(Context.SourceFD, &SourceStatus) != 0) {
+        return errno != 0 ? errno : EIO;
+      }
+      const std::uint64_t InputSize = static_cast<std::uint64_t>(SourceStatus.st_size);
+      const std::uint64_t InputBegin = Context.InputOffset != nullptr ? static_cast<std::uint64_t>(*Context.InputOffset) : 0;
+      const std::uint64_t InputLength = Context.InputOffset == nullptr
+        ? InputSize
+        : (InputBegin >= InputSize ? 0 : std::min(Context.Length, InputSize - InputBegin));
+      const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
+        CurrentMappings, static_cast<std::uint64_t>(SourceStatus.st_dev), static_cast<std::uint64_t>(SourceStatus.st_ino),
+        InputBegin, InputLength, false);
+      return SyncResult != 0 ? ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(SyncResult))) : 0;
+    };
+
+    if (StableOutFD.Get() < 0) {
+      // Keep the source-only path under descriptor pressure. The destination
+      // cannot participate in mapping readback without a stable pin.
+      auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+      std::vector<Mapping> CurrentMappings;
+      const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(CurrentMappings);
+      if (CaptureResult != 0) {
+        errno = ErrorFromNegativeResult(CaptureResult);
+        return -1;
+      }
+      const int PrepareError = PrepareSource(CurrentMappings, &Context);
+      if (PrepareError != 0) {
+        errno = PrepareError;
+        return -1;
+      }
+      return CallHost(SourceFD, DestinationFD);
+    }
+
+    // One VMA critical section covers source writeback, destination staging,
+    // the single copy and readback. Both pins retain their original OFD.
+    const auto InvokeCopy = [](int StableFD, void* Opaque) noexcept -> ssize_t {
+      const auto& Context = *static_cast<const CopyContext*>(Opaque);
+      return Context.Operation(Context.SourceFD, StableFD);
+    };
+    const long Result = static_cast<long>(UnpositionedWriteStableFile(Frame, Handler, DestinationFD, Length, InvokeCopy,
+                                                                      &Context, PrepareSource));
+    if (Result < 0) {
+      errno = static_cast<int>(-Result);
       return -1;
     }
-
-    const bool HasMatchingSourceMapping = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const auto& Existing) {
-      return IsSameRegularFile(Existing, InputStatus);
-    });
-    if (HasMatchingSourceMapping) {
-      const std::uint64_t InputSize = static_cast<std::uint64_t>(InputStatus.st_size);
-      const std::uint64_t InputBegin = InputOffset != nullptr ? static_cast<std::uint64_t>(*InputOffset) : 0;
-      const std::uint64_t InputLength = InputOffset == nullptr
-        ? InputSize
-        : (InputBegin >= InputSize ? 0 : std::min(Length, InputSize - InputBegin));
-      if (InputLength != 0) {
-        const std::uint64_t SyncResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
-          CurrentMappings, static_cast<std::uint64_t>(InputStatus.st_dev), static_cast<std::uint64_t>(InputStatus.st_ino),
-          InputBegin, InputLength, false);
-        if (SyncResult != 0) {
-          const int SignedSyncResult = static_cast<int>(static_cast<std::int64_t>(SyncResult));
-          errno = ErrorFromNegativeResult(SignedSyncResult);
-          return -1;
-        }
-      }
-    }
-
-    return CallHost(SourceFD, OutFD);
+    return Result;
   }
-
-  // OutputOffset is known non-null after the implicit-position source-only
-  // path above, so the destination-range transaction may safely dereference it.
 
   const std::uint64_t OutputBegin = static_cast<std::uint64_t>(*OutputOffset);
   const std::uint64_t RequestedEnd = OutputBegin + Length;
