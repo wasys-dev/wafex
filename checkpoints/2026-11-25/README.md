@@ -1904,3 +1904,14 @@ Chromium 153.0.8010.36 ran each image twice, verified the same
 results and completed machine, device and browser shutdown. The
 images, build identities and logs are archived in
 `2026-11-26-portability-capabilities`.
+
+## Original GCC 12 cc1 probe
+
+The original x86-64 `cc1` was run on a small C translation unit
+with a native `-O2` assembly reference. The first run hit a thunk
+load assertion. Staging the matching Wasm libz moved execution to
+the compiler's missing `stdc-predef.h` diagnostic. With that header
+staged, the runner reached its 150-second watchdog before a result
+marker. Assembly equality and orderly shutdown remain unverified.
+The final image, earlier logs and reference are checksummed in
+`2026-11-26-gcc-cc1-probe`.
