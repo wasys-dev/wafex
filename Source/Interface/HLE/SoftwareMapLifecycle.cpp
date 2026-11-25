@@ -9,11 +9,13 @@
 #include <FEXCore/Utils/SignalScopeGuards.h>
 #include <FEXCore/Utils/LogManager.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <limits>
 #include <sys/mman.h>
 #include <utility>
+#include <vector>
 
 namespace FEX::HLE {
 namespace {
@@ -175,6 +177,10 @@ std::uint64_t WasmUnmapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
 std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, SyscallHandler* Handler,
                                     FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address,
                                     std::uint64_t Length, int Protection) {
+  using AddressSpaceType = FEXCore::CPU::WasmGuestAddressSpace;
+  static_assert(AddressSpaceType::Read == PROT_READ);
+  static_assert(AddressSpaceType::Write == PROT_WRITE);
+  static_assert(AddressSpaceType::Execute == PROT_EXEC);
   const std::uint32_t InputProtection = static_cast<std::uint32_t>(Protection);
   constexpr std::uint32_t GrowthModifiers = LinuxProtGrowDown | LinuxProtGrowUp;
   const std::uint32_t GrowthMode = InputProtection & GrowthModifiers;
@@ -206,9 +212,10 @@ std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, Syscall
 
   auto* ContextImpl = static_cast<FEXCore::Context::ContextImpl*>(Context);
   auto& AddressSpace = ContextImpl->GetWasmAddressSpace();
-  FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+  AddressSpaceType::PreparedMappings Prepared;
   std::uint64_t ProtectAddress = Address;
-  std::uint64_t ProtectLength = RoundedLength;
+  std::uint64_t ProtectLength {};
+  int RangeResult {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
     if (GrowthMode != 0) {
@@ -225,13 +232,51 @@ std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, Syscall
           return ErrorResult(EINVAL);
         }
         ProtectAddress = Candidate->second.Base;
-        ProtectLength = RequestedEnd - ProtectAddress;
       } else {
         // No GROWSUP VMA is represented by this software address space yet.
         // Linux returns ENOMEM if no VMA overlaps the range, then EINVAL when
         // the matching VMA lacks VM_GROWSUP.
         return ErrorResult(EINVAL);
       }
+    }
+
+    // Linux changes VMAs in address order. A hole or a maximum-protection
+    // violation stops the syscall, leaving the preceding changes in effect.
+    // Plan that prefix before preparing its transactional snapshot so that a
+    // failed allocation cannot be confused with an unmapped address.
+    std::vector<AddressSpaceType::Mapping> Mappings;
+    bool PermissionsEnabled {};
+    if (const int CaptureResult = AddressSpace.CaptureMappings(Mappings, &PermissionsEnabled); CaptureResult != 0) {
+      return static_cast<std::uint64_t>(CaptureResult);
+    }
+    if (!PermissionsEnabled) {
+      return ErrorResult(EOPNOTSUPP);
+    }
+
+    std::uint64_t Cursor = ProtectAddress;
+    for (const auto& Mapping : Mappings) {
+      const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
+      if (MappingEnd <= Cursor) {
+        continue;
+      }
+      if (Mapping.Base > Cursor) {
+        break;
+      }
+      if ((NormalizedProtection & ~Mapping.MaximumProtection) != 0) {
+        RangeResult = -EACCES;
+        break;
+      }
+      Cursor = std::min(RequestedEnd, MappingEnd);
+      if (Cursor == RequestedEnd) {
+        break;
+      }
+    }
+    if (Cursor != RequestedEnd && RangeResult == 0) {
+      RangeResult = -ENOMEM;
+    }
+    ProtectLength = Cursor - ProtectAddress;
+    if (ProtectLength == 0) {
+      return static_cast<std::uint64_t>(RangeResult);
     }
 
     const int PrepareResult =
@@ -249,6 +294,6 @@ std::uint64_t WasmProtectGuestMemory(FEXCore::Context::Context* Context, Syscall
   }
 
   Handler->InvalidateCodeRangeIfNecessary(Thread, ProtectAddress, ProtectLength, false);
-  return 0;
+  return static_cast<std::uint64_t>(RangeResult);
 }
 } // namespace FEX::HLE
