@@ -3,6 +3,7 @@
 #define _GNU_SOURCE 1
 #endif
 #include <math.h>
+#include <stdint.h>
 
 #include <common/GeneratorInterface.h>
 
@@ -196,6 +197,48 @@ struct fex_gen_config<static_cast<TgammaDouble>(&::tgamma)> : fexgen::custom_hos
 
 template<>
 struct fex_gen_config<&::tgammaf> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+// The public guest wrappers handle NaNs and Y domain/pole exceptions before
+// entering the generated errno-preserving scalar bridge.
+extern "C" {
+double FEXWasmJ0Bridge(double);
+float FEXWasmJ0fBridge(float);
+double FEXWasmJ1Bridge(double);
+float FEXWasmJ1fBridge(float);
+double FEXWasmJnBridge(int32_t, double);
+float FEXWasmJnfBridge(int32_t, float);
+double FEXWasmY0Bridge(double);
+float FEXWasmY0fBridge(float);
+double FEXWasmY1Bridge(double);
+float FEXWasmY1fBridge(float);
+double FEXWasmYnBridge(int32_t, double);
+float FEXWasmYnfBridge(int32_t, float);
+}
+
+template<>
+struct fex_gen_config<&FEXWasmJ0Bridge> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&FEXWasmJ0fBridge> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&FEXWasmJ1Bridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmJ1fBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmJnBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmJnfBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmY0Bridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmY0fBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmY1Bridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmY1fBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmYnBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+template<>
+struct fex_gen_config<&FEXWasmYnfBridge> : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
 struct fex_gen_config<static_cast<SqrtDouble>(&::sqrt)> : fexgen::custom_host_impl, fexgen::propagate_errno {};

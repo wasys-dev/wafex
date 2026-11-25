@@ -252,6 +252,59 @@ Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferN
   __builtin_unreachable();
 }
 
+template<typename UInt, typename Float, typename Numeric>
+Float BesselJ(int Order, Float Value, Numeric Evaluate) noexcept {
+  constexpr UInt Infinity = std::bit_cast<UInt>(std::numeric_limits<Float>::infinity());
+  constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
+  const UInt Bits = std::bit_cast<UInt>(Value);
+  const UInt Magnitude = MagnitudeOrderKey(Bits);
+  if (Magnitude > Infinity) {
+    return PropagateNaN(Value, Value);
+  }
+  if (Magnitude == 0 || Magnitude == Infinity) {
+    if (Order == 0 && Magnitude == 0) {
+      return 1;
+    }
+    // musl j1 returns +0 for either infinity. Retain the guest sign
+    // from both J(n, -x) and J(-n, x) for odd orders, without negating n.
+    const bool Negative = (Order & 1) && ((Order < 0) != ((Bits & SignBit) != 0));
+    return std::bit_cast<Float>(Negative ? SignBit : UInt{0});
+  }
+  return Evaluate(Value);
+}
+
+double BesselDivideByZero(double Numerator) noexcept {
+  __asm__ volatile("divsd %1, %0" : "+x"(Numerator) : "x"(0.0));
+  return Numerator;
+}
+
+float BesselDivideByZero(float Numerator) noexcept {
+  __asm__ volatile("divss %1, %0" : "+x"(Numerator) : "x"(0.0f));
+  return Numerator;
+}
+
+template<typename UInt, typename Float, typename Numeric>
+Float BesselY(Float Value, Numeric Evaluate, bool PositivePole = false) noexcept {
+  constexpr UInt QuietBit = UInt{1} << (std::numeric_limits<Float>::digits - 2);
+  switch (CompareQuietly(Value, Float{0})) {
+  case FloatingOrder::Greater:
+    return Evaluate(Value);
+  case FloatingOrder::Unordered:
+    // The comparison already reported any signaling-NaN exception.
+    return std::bit_cast<Float>(std::bit_cast<UInt>(Value) | QuietBit);
+  case FloatingOrder::Less:
+    BesselDivideByZero(Float{0});
+    errno = EDOM;
+    return std::numeric_limits<Float>::quiet_NaN();
+  case FloatingOrder::Equal: {
+    const Float Result = BesselDivideByZero(PositivePole ? Float{1} : Float{-1});
+    errno = ERANGE;
+    return Result;
+  }
+  }
+  __builtin_unreachable();
+}
+
 int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noexcept {
   // Both comparisons report below on unordered operands. A trapping COMI
   // exits before this point, so errno is written only after a masked invalid.
@@ -264,6 +317,54 @@ int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noex
 
 extern "C" {
 __attribute__((visibility("default"))) int __signgam = 0;
+
+double j0(double Value) noexcept {
+  return BesselJ<uint64_t>(0, Value, FEXWasmJ0Bridge);
+}
+
+float j0f(float Value) noexcept {
+  return BesselJ<uint32_t>(0, Value, FEXWasmJ0fBridge);
+}
+
+double j1(double Value) noexcept {
+  return BesselJ<uint64_t>(1, Value, FEXWasmJ1Bridge);
+}
+
+float j1f(float Value) noexcept {
+  return BesselJ<uint32_t>(1, Value, FEXWasmJ1fBridge);
+}
+
+double jn(int Order, double Value) noexcept {
+  return BesselJ<uint64_t>(Order, Value, [Order](double x) { return FEXWasmJnBridge(Order, x); });
+}
+
+float jnf(int Order, float Value) noexcept {
+  return BesselJ<uint32_t>(Order, Value, [Order](float x) { return FEXWasmJnfBridge(Order, x); });
+}
+
+double y0(double Value) noexcept {
+  return BesselY<uint64_t>(Value, FEXWasmY0Bridge);
+}
+
+float y0f(float Value) noexcept {
+  return BesselY<uint32_t>(Value, FEXWasmY0fBridge);
+}
+
+double y1(double Value) noexcept {
+  return BesselY<uint64_t>(Value, FEXWasmY1Bridge);
+}
+
+float y1f(float Value) noexcept {
+  return BesselY<uint32_t>(Value, FEXWasmY1fBridge);
+}
+
+double yn(int Order, double Value) noexcept {
+  return BesselY<uint64_t>(Value, [Order](double x) { return FEXWasmYnBridge(Order, x); }, Order < 0 && (Order & 1));
+}
+
+float ynf(int Order, float Value) noexcept {
+  return BesselY<uint32_t>(Value, [Order](float x) { return FEXWasmYnfBridge(Order, x); }, Order < 0 && (Order & 1));
+}
 extern __attribute__((weak, alias("__signgam"), visibility("default"))) int signgam;
 
 double lgamma(double value) noexcept {

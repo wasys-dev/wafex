@@ -24,6 +24,7 @@ GLIBC_2.2.5 {
     frexp; frexpf;
     hypot; hypotf;
     ilogb; ilogbf;
+    j0; j0f; j1; j1f; jn; jnf;
     ldexp; ldexpf;
     lgamma; lgamma_r; lgammaf; lgammaf_r;
     llrint; llrintf; llround; llroundf; lrint; lrintf; lround; lroundf;
@@ -40,6 +41,7 @@ GLIBC_2.2.5 {
     tan; tanf; tanh; tanhf;
     tgamma; tgammaf;
     trunc; truncf;
+    y0; y0f; y1; y1f; yn; ynf;
   local: *;
 };
 

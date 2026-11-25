@@ -655,6 +655,72 @@ static float fexfn_impl_libm_tgammaf(float value) {
   return result;
 }
 
+static double fexfn_impl_libm_FEXWasmJ0Bridge(double value) {
+  return ::j0(value);
+}
+
+static float fexfn_impl_libm_FEXWasmJ0fBridge(float value) {
+  return ::j0f(value);
+}
+
+template<typename T, typename Fn, typename... Args>
+static T fexfn_bessel_j_with_range_errno(T value, Fn function, Args... args) {
+  const int incoming_errno = errno;
+  const T result = function(args..., value);
+  fexfn_set_range_errno(value, result, incoming_errno);
+  return result;
+}
+
+static double fexfn_impl_libm_FEXWasmJ1Bridge(double value) {
+  return fexfn_bessel_j_with_range_errno(value, ::j1);
+}
+
+static float fexfn_impl_libm_FEXWasmJ1fBridge(float value) {
+  return fexfn_bessel_j_with_range_errno(value, ::j1f);
+}
+
+static double fexfn_impl_libm_FEXWasmJnBridge(int32_t order, double value) {
+  return fexfn_bessel_j_with_range_errno(value, ::jn, order);
+}
+
+static float fexfn_impl_libm_FEXWasmJnfBridge(int32_t order, float value) {
+  return fexfn_bessel_j_with_range_errno(value, ::jnf, order);
+}
+
+template<typename T, typename Fn, typename... Args>
+static T fexfn_bessel_y_with_range_errno(T value, Fn function, Args... args) {
+  const int incoming_errno = errno;
+  const T result = function(args..., value);
+  // The guest already handles domain and pole errors. A finite positive
+  // argument can overflow to either infinity, depending on order and parity.
+  errno = std::isfinite(value) && std::isinf(result) ? ERANGE : incoming_errno;
+  return result;
+}
+
+static double fexfn_impl_libm_FEXWasmY0Bridge(double value) {
+  return fexfn_bessel_y_with_range_errno(value, ::y0);
+}
+
+static float fexfn_impl_libm_FEXWasmY0fBridge(float value) {
+  return fexfn_bessel_y_with_range_errno(value, ::y0f);
+}
+
+static double fexfn_impl_libm_FEXWasmY1Bridge(double value) {
+  return fexfn_bessel_y_with_range_errno(value, ::y1);
+}
+
+static float fexfn_impl_libm_FEXWasmY1fBridge(float value) {
+  return fexfn_bessel_y_with_range_errno(value, ::y1f);
+}
+
+static double fexfn_impl_libm_FEXWasmYnBridge(int32_t order, double value) {
+  return fexfn_bessel_y_with_range_errno(value, ::yn, order);
+}
+
+static float fexfn_impl_libm_FEXWasmYnfBridge(int32_t order, float value) {
+  return fexfn_bessel_y_with_range_errno(value, ::ynf, order);
+}
+
 static double fexfn_impl_libm_ldexp(double value, int exponent) {
   const int incoming_errno = errno;
   const double result = ::ldexp(value, exponent);
