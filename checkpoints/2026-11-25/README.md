@@ -1354,3 +1354,11 @@ verified Unicode repetition, ASCII, an empty result, and NULL.
 Native, Node and two Chrome rounds agreed on stdout and exit 0,
 including browser shutdown. The extension source, shared object,
 SQL, exact image and logs are in `2026-11-25-sqlite-extension`.
+
+## Original x86-64 ripgrep
+
+The unmodified static x86-64 ripgrep from the host installation ran
+the same capture-and-replacement search on a UTF-8 input. Node and
+two Chrome rounds matched the three native output lines and exit 0.
+Both Chrome rounds closed the machine and devices. The fixed image,
+reference output and logs are in `2026-11-25-original-ripgrep`.
