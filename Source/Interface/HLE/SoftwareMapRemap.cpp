@@ -493,6 +493,39 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
 
   FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
   bool PendingResourceDeletion {};
+  if (!Fixed && !DontUnmap && RoundedNewLength < RoundedOldLength) {
+    const std::uint64_t TailAddress = OldAddress + RoundedNewLength;
+    const std::uint64_t TailLength = OldEnd - TailAddress;
+    {
+      auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
+      if (Handler->VMATracking.FindVMAEntry(OldAddress) == Handler->VMATracking.VMAs.end()) {
+        return ErrorResult(EFAULT);
+      }
+      {
+        FEXCore::CPU::WasmGuestMemoryGuard Guard;
+        using CheckKind = FEXCore::CPU::WasmGuestAddressSpace::CheckKind;
+        if (AddressSpace->CheckLocked(OldAddress, 1, 0, Guard).Kind == CheckKind::Unmapped) {
+          return ErrorResult(EFAULT);
+        }
+      }
+
+      // Linux validates the starting VMA, then unmaps just the discarded
+      // suffix. The retained pages and the tail may span separate VMAs or holes.
+      const int PrepareResult = AddressSpace->PrepareUnmap(TailAddress, TailLength, Prepared);
+      if (PrepareResult != 0) {
+        return static_cast<std::uint64_t>(PrepareResult);
+      }
+      Handler->TrackMunmap(Thread, reinterpret_cast<void*>(static_cast<std::uintptr_t>(TailAddress)), TailLength);
+      PendingResourceDeletion = Handler->VMATracking.HasPendingResourceDeletions();
+      const int PublishResult = AddressSpace->PublishMappings(std::move(Prepared));
+      if (PublishResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm mremap shrink lost its prepared address-space owner after VMA tracking committed");
+      }
+    }
+    Handler->InvalidateCodeRangeIfNecessary(Thread, TailAddress, TailLength, PendingResourceDeletion);
+    return OldAddress;
+  }
+
   std::uint64_t TargetAddress {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
