@@ -1812,3 +1812,42 @@ fixtures passed in Node and each passed twice in Chromium. The
 Chromium runs checked exact output and status before joining the
 machine and devices, and the browser closed. Inputs and results
 are in `2026-11-26-next-ordinary-capabilities`.
+
+## Horizontal saturating words, IPv6 do-not-fragment and tagged NaNs
+
+FEX `05a3cafb2` and JIT `91e2daf` lower legacy MMX/XMM
+`PHADDSW` and `PHSUBSW` through one Wasm-specific IR node. The
+Wasm fragment shuffles the even and odd source lanes and uses
+signed saturating SIMD arithmetic. Six x86 cases cover both widths,
+signed saturation, operand order, aliases, and a memory operand.
+The isolated emitter test also compares the written lanes.
+
+JIT `3e8f591` implements the IPv6 `IPV6_DONTFRAG` option for the
+tested stream and datagram sockets. The previous binary returned
+`EOPNOTSUPP`. The fixture checks independent state and the native
+partial integer semantics. JIT `7703918` adds `nan` and `nanf` at
+`GLIBC_2.2.5`. A dynamically linked x86-64 consumer exercises the
+linker relocations, payload bits, overflow errno for the pinned glibc
+2.39 reference, and unchanged floating-point environment.
+
+All three ELF programs passed under the same fixed wasm64 SDK in
+Node and in two Chromium rounds each. Exact output and exit status
+were checked, then the machines and devices closed, followed by
+Chromium. Evidence is in `2026-11-26-horizontal-vector-capabilities`.
+
+The i386 legacy `signal` registration draft stays outside this
+build. The pinned kernel installs it with `SA_RESETHAND | SA_NODEFER`.
+Wasm delivery consumes `SA_NODEFER` but needs a synchronized reset
+of the guest action before entering the handler to support
+`SA_RESETHAND`. A native i386 registration reference and the draft
+are in `2026-11-26-i386-legacy-signal-draft`.
+
+The GNU Make reference uses a separate child stack and
+`CLONE_VM | CLONE_VFORK | CLONE_CLEAR_SIGHAND`. Its child needs
+shared x86 memory to return an exec error. The existing private-copy
+launcher owns a copied FEX thread state, while the shared callback
+vfork loader gate prevents module publication in the child. A
+shared-memory launch therefore needs a separate child execution
+state and a publication path that preserves the suspended parent's
+module and slot ownership. The acceptance cases must include both
+successful shell exec and failed exec reported to the parent.
