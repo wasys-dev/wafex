@@ -629,6 +629,32 @@ static void fexfn_set_range_errno(T input, T result, int incoming_errno) {
   }
 }
 
+template<typename T>
+static void fexfn_set_tgamma_errno(T input, T result, int incoming_errno) {
+  if (input == T{}) {
+    errno = ERANGE;
+  } else if (input < T{} && std::isnan(result)) {
+    // The host returns NaN at the negative integer poles and at -infinity.
+    errno = EDOM;
+  } else {
+    fexfn_set_range_errno(input, result, incoming_errno);
+  }
+}
+
+static double fexfn_impl_libm_tgamma(double value) {
+  const int incoming_errno = errno;
+  const double result = ::tgamma(value);
+  fexfn_set_tgamma_errno(value, result, incoming_errno);
+  return result;
+}
+
+static float fexfn_impl_libm_tgammaf(float value) {
+  const int incoming_errno = errno;
+  const float result = ::tgammaf(value);
+  fexfn_set_tgamma_errno(value, result, incoming_errno);
+  return result;
+}
+
 static double fexfn_impl_libm_ldexp(double value, int exponent) {
   const int incoming_errno = errno;
   const double result = ::ldexp(value, exponent);

@@ -37,6 +37,7 @@ GLIBC_2.2.5 {
     sin; sincos; sincosf; sinf; sinh; sinhf;
     sqrt; sqrtf;
     tan; tanf; tanh; tanhf;
+    tgamma; tgammaf;
     trunc; truncf;
   local: *;
 };

@@ -32,6 +32,7 @@ using FrexpDouble = double (*)(double, int*);
 using FrexpFloat = float (*)(float, int*);
 using LgammaDouble = double (*)(double, int*);
 using LgammaFloat = float (*)(float, int*);
+using TgammaDouble = double (*)(double);
 using SqrtDouble = double (*)(double);
 using LogDouble = double (*)(double);
 using LogbDouble = double (*)(double);
@@ -189,6 +190,12 @@ struct fex_gen_config<static_cast<LgammaFloat>(&::lgammaf_r)> : fexgen::custom_h
 
 template<>
 struct fex_gen_param<static_cast<LgammaFloat>(&::lgammaf_r), 1, int*> : fexgen::ptr_passthrough {};
+
+template<>
+struct fex_gen_config<static_cast<TgammaDouble>(&::tgamma)> : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<&::tgammaf> : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
 struct fex_gen_config<static_cast<SqrtDouble>(&::sqrt)> : fexgen::custom_host_impl, fexgen::propagate_errno {};
