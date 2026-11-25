@@ -13,6 +13,84 @@ constexpr unsigned OutputChunk = 37;
 constexpr unsigned DeflateInputChunk = 17;
 constexpr unsigned DeflateOutputChunk = 31;
 
+bool CheckValidationToggle(bool Gzip) {
+  const int WindowBits = MAX_WBITS + (Gzip ? 16 : 0);
+  Bytef Payload[] = "validation is controlled by the live inflater";
+  Bytef Encoded[128] {};
+  z_stream Encoder {};
+  if (::deflateInit2(&Encoder, Z_DEFAULT_COMPRESSION, Z_DEFLATED, WindowBits,
+                     8, Z_DEFAULT_STRATEGY) != Z_OK) {
+    return false;
+  }
+  Encoder.next_in = Payload;
+  Encoder.avail_in = sizeof(Payload);
+  Encoder.next_out = Encoded;
+  Encoder.avail_out = sizeof(Encoded);
+  const int EncodedResult = ::deflate(&Encoder, Z_FINISH);
+  const uInt EncodedLength = static_cast<uInt>(Encoder.total_out);
+  const uInt HeaderLength = Gzip ? 10 : 2;
+  const uInt TailLength = Gzip ? 8 : 4;
+  if (::deflateEnd(&Encoder) != Z_OK || EncodedResult != Z_STREAM_END ||
+      EncodedLength <= HeaderLength + TailLength) {
+    return false;
+  }
+
+  const uInt ChecksumIndex = EncodedLength - TailLength;
+  Encoded[ChecksumIndex] ^= 1;
+  z_stream Reader {};
+  if (::inflateInit2(&Reader, WindowBits) != Z_OK) {
+    return false;
+  }
+  const auto InflateWithValidation = [&](int Check, int Expected) {
+    Bytef Decoded[sizeof(Payload)] {};
+    Reader.next_in = Encoded;
+    Reader.avail_in = HeaderLength;
+    Reader.next_out = Decoded;
+    Reader.avail_out = sizeof(Decoded);
+    if (::inflate(&Reader, Z_NO_FLUSH) != Z_OK || Reader.total_in != HeaderLength ||
+        Reader.total_out != 0 || Reader.avail_in != 0) {
+      return false;
+    }
+
+    // Toggle after consuming the wrapper header. This state-only call must
+    // not look through the nested pointers or alter visible stream progress.
+    const z_stream Saved = Reader;
+    auto* Inaccessible = reinterpret_cast<Bytef*>(uintptr_t {1});
+    Reader.next_in = Inaccessible;
+    Reader.avail_in = 7;
+    Reader.next_out = Inaccessible;
+    Reader.avail_out = 9;
+    errno = EDOM;
+    if (::inflateValidate(&Reader, Check) != Z_OK || errno != EDOM ||
+        Reader.next_in != Inaccessible || Reader.avail_in != 7 ||
+        Reader.next_out != Inaccessible || Reader.avail_out != 9 ||
+        Reader.total_in != Saved.total_in || Reader.total_out != Saved.total_out ||
+        Reader.adler != Saved.adler || Reader.msg != Saved.msg || Reader.state != Saved.state) {
+      return false;
+    }
+    Reader.next_in = Saved.next_in;
+    Reader.avail_in = EncodedLength - HeaderLength;
+    Reader.next_out = Saved.next_out;
+    Reader.avail_out = Saved.avail_out;
+    if (::inflate(&Reader, Z_FINISH) != Expected ||
+        Reader.total_out != sizeof(Payload) ||
+        std::memcmp(Decoded, Payload, sizeof(Payload)) != 0) {
+      return false;
+    }
+    return Expected == Z_STREAM_END ? Reader.msg == nullptr :
+      Reader.msg && std::strcmp(Reader.msg, "incorrect data check") == 0;
+  };
+
+  bool Correct = InflateWithValidation(0, Z_STREAM_END) &&
+                 ::inflateReset(&Reader) == Z_OK &&
+                 InflateWithValidation(-1, Z_DATA_ERROR);
+  Encoded[ChecksumIndex] ^= 1;
+  Correct = Correct && ::inflateReset(&Reader) == Z_OK &&
+            InflateWithValidation(1, Z_STREAM_END);
+  const int End = ::inflateEnd(&Reader);
+  return Correct && End == Z_OK && ::inflateValidate(&Reader, 0) == Z_STREAM_ERROR;
+}
+
 int CheckCombinedChecksums() {
   struct Checksums {
     uLong CRC;
@@ -563,6 +641,11 @@ int main() {
   }
   if (const int ChecksumResult = CheckCombinedChecksums()) {
     return 100 + ChecksumResult;
+  }
+  errno = EDOM;
+  if (::inflateValidate(nullptr, 0) != Z_STREAM_ERROR || errno != EDOM ||
+      !CheckValidationToggle(false) || !CheckValidationToggle(true)) {
+    return 110;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;

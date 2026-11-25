@@ -651,6 +651,11 @@ int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept
                                    [=](z_stream& Stream) { return ::inflatePrime(&Stream, Bits, Value); });
 }
 
+int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept {
+  return WithInflateControlSession(GuestStream, Z_STREAM_ERROR,
+                                   [Check](z_stream& Stream) { return ::inflateValidate(&Stream, Check); });
+}
+
 int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept {
   constexpr int64_t InvalidMark = -(INT64_C(1) << 16);
   return WithInflateControlSession(GuestStream, InvalidMark,

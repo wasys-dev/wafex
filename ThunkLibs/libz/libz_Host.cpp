@@ -432,6 +432,10 @@ static int fexfn_impl_libz_FEXWasmInflatePrimeBridge(uint64_t GuestStream, int B
   return FEXWasm::LibZInternal::InflateStreamPrimeResult(GuestStream, Bits, Value);
 }
 
+static int fexfn_impl_libz_FEXWasmInflateValidateBridge(uint64_t GuestStream, int Check) {
+  return FEXWasm::LibZInternal::InflateStreamValidate(GuestStream, Check);
+}
+
 static int64_t fexfn_impl_libz_FEXWasmInflateMarkBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::InflateStreamMarkResult(GuestStream);
 }
