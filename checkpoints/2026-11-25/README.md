@@ -2470,3 +2470,28 @@ observed results identify FXAM classification as the next gap.
 The unmodified library uses it to bypass FXTRACT for those inputs.
 The exact images and logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-extract`.
+
+## Exact FXAM classification and original x86-64 libm
+
+FEX `08d20a6d3` and JIT `368c971` route FXAM through a Wasm x87
+operation. It reads the physical stack slot and its occupancy,
+classifies raw ext80, and writes only C0 through C3. An empty slot
+retains the underlying register sign in C1. The reduced-precision
+path classifies the value represented in its binary64 slot.
+
+The direct full- and reduced-precision probes passed in Node and
+two Chromium rounds each. A separate consumer loaded the original
+x86-64 glibc 2.39 libm. It matched the native output for both `logbl`
+and `ilogbl` across all 14 masked cases, including signed zeros,
+infinities, subnormals, NaNs and unusual encodings. The comparison
+includes the exact result, errno and x87/SSE sticky flags. Node and
+both Chromium rounds returned the expected status. Browser runs
+waited for machine, device and browser closure.
+
+With exceptions unmasked, the same original library still failed
+to deliver the first `logbl` divide-by-zero signal in Node. Three
+native-passing probes confirmed that FWAIT, FSTP and FISTP currently
+continue past a pending FXTRACT exception in the Wasm build. The
+probes distinguish the signal address, unchanged memory/stack state,
+and signal return. Images, outputs and source evidence are archived
+at `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-examine`.
