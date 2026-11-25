@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloatUnary.h"
+#include "X87Examine.h"
 #include "X87ExtractState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
@@ -123,6 +124,19 @@ namespace {
     return 0;
   }
 
+  void ExamineX87Stack(FEXCore::Core::CPUState& State, bool Reduced) {
+    using namespace FEXCore::X86State;
+    const unsigned Top = State.flags[X87FLAG_TOP_LOC] & 7u;
+    const bool Occupied = (State.AbridgedFTW & (1u << Top)) != 0;
+    const auto& Slot = State.mm[Top];
+    const auto Result = Reduced ? EvaluateX87ExamineBinary64(Slot[0], Occupied)
+                                : EvaluateX87Examine({Slot[0], static_cast<uint16_t>(Slot[1])}, Occupied);
+    State.flags[X87FLAG_C0_LOC] = Result.Class & 1;
+    State.flags[X87FLAG_C1_LOC] = Result.Negative;
+    State.flags[X87FLAG_C2_LOC] = (Result.Class >> 1) & 1;
+    State.flags[X87FLAG_C3_LOC] = (Result.Class >> 2) & 1;
+  }
+
   double ToDouble(WasmSoftFloatVector Value) {
     const auto Words = ToWords(Value);
     const uint64_t Bits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
@@ -167,7 +181,8 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   const GuestVector Source = ToGuestVector(Value);
   GuestVector Result {};
 
-  switch (static_cast<WasmSoftFloatUnaryOperation>(Operation)) {
+  const auto Kind = static_cast<WasmSoftFloatUnaryOperation>(Operation);
+  switch (Kind) {
   case WasmSoftFloatUnaryOperation::Sqrt: Result = OpHandlers<IR::OP_F80SQRT>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Round: Result = OpHandlers<IR::OP_F80ROUND>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
@@ -194,6 +209,8 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
     return std::bit_cast<WasmSoftFloatVector>(Words);
   }
   case WasmSoftFloatUnaryOperation::XtractStack:
+  case WasmSoftFloatUnaryOperation::ExamineStack:
+  case WasmSoftFloatUnaryOperation::ExamineReducedStack:
     if (const uint8_t Code = PendingX87SignalCode(Frame->State)) {
       Frame->SynchronousFaultData = {
         .FaultToTopAndGeneratedException = true,
@@ -205,7 +222,11 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
       // Lane zero is the dispatcher's request to deliver the recorded fault.
       return FromWords({1, 0, 0, 0});
     }
-    CommitX87Extract(Frame->State);
+    if (Kind == WasmSoftFloatUnaryOperation::XtractStack) {
+      CommitX87Extract(Frame->State);
+    } else {
+      ExamineX87Stack(Frame->State, Kind == WasmSoftFloatUnaryOperation::ExamineReducedStack);
+    }
     return {};
   default: UnknownOperation(Operation);
   }

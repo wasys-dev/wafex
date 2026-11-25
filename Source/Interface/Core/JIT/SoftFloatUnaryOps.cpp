@@ -82,12 +82,19 @@ namespace {
 void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_WASMX87EXTRACT:
+  case IR::IROps::OP_WASMX87EXAMINE: {
+    auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
+    if (IROp->Op == IR::IROps::OP_WASMX87EXAMINE) {
+      Operation = Context.IR.GetOp<IR::IROp_WasmX87Examine>(CodeNode)->Reduced
+                    ? WasmSoftFloatUnaryOperation::ExamineReducedStack
+                    : WasmSoftFloatUnaryOperation::ExamineStack;
+    }
     RequireSoftFloatUnaryImport(Context.SystemImports);
     EmitMaterializeGuestRegisters(Context.Function);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
-    Context.Function.I32Const(static_cast<int32_t>(WasmSoftFloatUnaryOperation::XtractStack));
+    Context.Function.I32Const(static_cast<int32_t>(Operation));
     Context.Function.V128Const(std::array<uint8_t, 16> {});
     Context.Function.Call(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
@@ -99,6 +106,7 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     Context.Function.Return();
     Context.Function.End();
     return;
+  }
   case IR::IROps::OP_F80SQRT:
     EmitSoftFloatUnary<IR::IROp_F80SQRT>(Context, CodeNode, IROp, WasmSoftFloatUnaryOperation::Sqrt, "F80SQRT");
     return;
