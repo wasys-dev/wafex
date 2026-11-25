@@ -30,6 +30,8 @@ extern "C" {
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2Bridge(
   uint64_t, int, uint64_t, int, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateReset2Bridge(uint64_t, int);
@@ -245,6 +247,14 @@ extern "C" int ZEXPORT inflateInit_(z_streamp Stream, const char* Version, int S
 extern "C" int ZEXPORT inflate(z_streamp Stream, int Flush) {
   const uint64_t Result = fexfn_pack_FEXWasmInflateRunBridge(GuestAddress(Stream), Flush);
   return ApplyResult(Stream, Result);
+}
+
+extern "C" int ZEXPORT inflateSync(z_streamp Stream) {
+  return ApplyResult(Stream, fexfn_pack_FEXWasmInflateSyncBridge(GuestAddress(Stream)));
+}
+
+extern "C" int ZEXPORT inflateSyncPoint(z_streamp Stream) {
+  return fexfn_pack_FEXWasmInflateSyncPointBridge(GuestAddress(Stream));
 }
 
 extern "C" int ZEXPORT inflateEnd(z_streamp Stream) {

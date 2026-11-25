@@ -100,6 +100,23 @@ bool ReadStream(uint64_t GuestAddress, GuestZStream64* Stream) noexcept {
   return FEXWasmReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
 }
 
+SessionReference AcquireSyncSession(uint64_t GuestStream) noexcept {
+  uint64_t Allocate {};
+  uint64_t Free {};
+  uint64_t Token {};
+  if (GuestStream == 0 ||
+      !ReadField(GuestStream, offsetof(GuestZStream64, Allocate), &Allocate) || Allocate == 0 ||
+      !ReadField(GuestStream, offsetof(GuestZStream64, Free), &Free) || Free == 0 ||
+      !ReadField(GuestStream, offsetof(GuestZStream64, State), &Token) || Token == 0) {
+    return {};
+  }
+  SessionReference Session = AcquireSession(GuestStream, Token, StreamFamily::Inflate);
+  if (!Session || Allocate != Session->GuestDefaultAllocate || Free != Session->GuestDefaultFree) {
+    return {};
+  }
+  return Session;
+}
+
 void CaptureMessage(InflateSession& Session) noexcept {
   Session.Message = {};
   if (Session.Stream.msg == Z_NULL) {
@@ -534,6 +551,92 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
 
 FEXWASM_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noexcept {
   return InflateResultStatus(InflateStreamRunResult(GuestStream, Flush));
+}
+
+uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept {
+  SessionReference Session = AcquireSyncSession(GuestStream);
+  if (!Session) {
+    return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
+  }
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned) {
+    return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
+  }
+
+  GuestZStream64 Guest {};
+  if (!ReadStream(GuestStream, &Guest) || (Guest.AvailableIn != 0 && Guest.NextIn == 0)) {
+    return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
+  }
+
+  constexpr uInt ChunkSize = 16 * 1024;
+  std::array<Bytef, ChunkSize> Input;
+  auto& Stream = Session->Stream;
+  Stream.total_in = Guest.TotalIn;
+  Stream.total_out = Guest.TotalOut;
+  Stream.adler = Guest.Adler;
+  uInt Consumed = 0;
+  int Result;
+  do {
+    const uInt Offered = std::min(Guest.AvailableIn - Consumed, ChunkSize);
+    if (Offered != 0) {
+      uint64_t Address {};
+      if (!AddOffset(Guest.NextIn, Consumed, &Address) ||
+          !FEXWasmReadThunkArguments(Input.data(), Address, Offered)) {
+        // An earlier chunk may already have advanced the marker search.
+        Session->Poisoned = Consumed != 0;
+        return ResultWithMessage(Z_DATA_ERROR, InflateMessagePreserve);
+      }
+    }
+
+    Stream.next_in = Input.data();
+    Stream.avail_in = Offered;
+    Result = ::inflateSync(&Stream);
+    Stream.next_in = Z_NULL;
+    if (Stream.avail_in > Offered) {
+      Session->Poisoned = true;
+      return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
+    }
+    const uInt Used = Offered - Stream.avail_in;
+    Consumed += Used;
+    if (Result != Z_DATA_ERROR || Used != Offered) {
+      break;
+    }
+    // zlib keeps the partially matched marker in its own state.
+  } while (Consumed < Guest.AvailableIn);
+
+  const bool Recovered = Result == Z_OK;
+  const uint32_t MessageID = Recovered ? InflateMessageNull : InflateMessagePreserve;
+  Stream.avail_in = Guest.AvailableIn - Consumed;
+  if (Recovered) {
+    CaptureMessage(*Session);
+    const auto* State = reinterpret_cast<const inflate_state*>(Stream.state);
+    Session->ResetAdler = State->wrap != 0;
+  }
+
+  uint64_t NextIn {};
+  if ((Consumed != 0 &&
+       (!AddOffset(Guest.NextIn, Consumed, &NextIn) ||
+        !WriteField(GuestStream, offsetof(GuestZStream64, NextIn), NextIn) ||
+        !WriteField(GuestStream, offsetof(GuestZStream64, AvailableIn), Stream.avail_in) ||
+        !WriteField(GuestStream, offsetof(GuestZStream64, TotalIn), Stream.total_in))) ||
+      (Recovered && Session->ResetAdler &&
+       !WriteField(GuestStream, offsetof(GuestZStream64, Adler), Stream.adler))) {
+    Session->Poisoned = true;
+    return ResultWithMessage(Z_DATA_ERROR, MessageID);
+  }
+  return ResultWithMessage(Result, MessageID);
+}
+
+int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept {
+  SessionReference Session = AcquireSyncSession(GuestStream);
+  if (!Session) {
+    return Z_STREAM_ERROR;
+  }
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned) {
+    return Z_STREAM_ERROR;
+  }
+  return ::inflateSyncPoint(&Session->Stream);
 }
 
 uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept {

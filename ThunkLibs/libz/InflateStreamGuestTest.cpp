@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <zlib.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,105 @@ constexpr unsigned InputChunk = 11;
 constexpr unsigned OutputChunk = 37;
 constexpr unsigned DeflateInputChunk = 17;
 constexpr unsigned DeflateOutputChunk = 31;
+
+int CheckSyncRecovery() {
+  // A full flush after an uncompressed block gives the input scanner more
+  // than one staging chunk to search. The final four bytes are the marker.
+  constexpr uInt PrefixSize = 17029;
+  Bytef Prefix[PrefixSize];
+  std::memset(Prefix, 'A', sizeof(Prefix));
+  Bytef Tail[] = "recover this independent block after the damaged prefix";
+  Bytef Encoded[PrefixSize + 256] {};
+  z_stream Encoder {};
+  if (::deflateInit(&Encoder, Z_NO_COMPRESSION) != Z_OK) {
+    return 1;
+  }
+  Encoder.next_in = Prefix;
+  Encoder.avail_in = sizeof(Prefix);
+  Encoder.next_out = Encoded;
+  Encoder.avail_out = sizeof(Encoded);
+  const int Flush = ::deflate(&Encoder, Z_FULL_FLUSH);
+  const uInt FlushEnd = static_cast<uInt>(Encoder.total_out);
+  static constexpr Bytef Marker[] {0, 0, 255, 255};
+  if (Flush != Z_OK || Encoder.avail_in != 0 || FlushEnd < sizeof(Marker) ||
+      std::memcmp(Encoded + FlushEnd - sizeof(Marker), Marker, sizeof(Marker)) != 0) {
+    (void)::deflateEnd(&Encoder);
+    return 2;
+  }
+  Encoder.next_in = Tail;
+  Encoder.avail_in = sizeof(Tail);
+  const int Finish = ::deflate(&Encoder, Z_FINISH);
+  const uInt EncodedSize = static_cast<uInt>(Encoder.total_out);
+  if (::deflateEnd(&Encoder) != Z_OK || Finish != Z_STREAM_END) {
+    return 3;
+  }
+
+  Bytef Decoded[PrefixSize + sizeof(Tail)] {};
+  z_stream Reader {};
+  if (::inflateInit(&Reader) != Z_OK) {
+    return 4;
+  }
+  int Failure = 0;
+  errno = EDOM;
+  if (::inflateSync(nullptr) != Z_STREAM_ERROR || ::inflateSyncPoint(nullptr) != Z_STREAM_ERROR ||
+      ::inflateSync(&Reader) != Z_BUF_ERROR || ::inflateSyncPoint(&Reader) != 0 || errno != EDOM) {
+    Failure = 5;
+  } else {
+    Reader.next_in = Encoded;
+    Reader.avail_in = FlushEnd - sizeof(Marker);
+    Reader.next_out = Decoded;
+    Reader.avail_out = sizeof(Decoded);
+    if (::inflate(&Reader, Z_NO_FLUSH) != Z_OK || Reader.avail_in != 0 ||
+        Reader.total_out != PrefixSize || ::inflateSyncPoint(&Reader) != 1) {
+      Failure = 6;
+    }
+  }
+  if (::inflateEnd(&Reader) != Z_OK || Failure != 0) {
+    return Failure ? Failure : 7;
+  }
+
+  Reader = {};
+  if (::inflateInit(&Reader) != Z_OK) {
+    return 8;
+  }
+  const auto CheckDamagedInput = [&]() {
+    // The first byte after the two-byte zlib header contains BTYPE.
+    Encoded[2] |= 6;
+    Reader.next_in = Encoded;
+    Reader.avail_in = FlushEnd - 2;
+    Reader.next_out = Decoded;
+    Reader.avail_out = sizeof(Decoded);
+    if (::inflate(&Reader, Z_NO_FLUSH) != Z_DATA_ERROR || Reader.msg == nullptr ||
+        ::inflateSyncPoint(&Reader) != 0) {
+      return 9;
+    }
+    const char* ErrorMessage = Reader.msg;
+    errno = EDOM;
+    if (::inflateSync(&Reader) != Z_DATA_ERROR || Reader.avail_in != 0 ||
+        Reader.next_in != Encoded + FlushEnd - 2 || Reader.total_in != FlushEnd - 2 ||
+        Reader.msg != ErrorMessage || errno != EDOM) {
+      return 10;
+    }
+    Reader.avail_in = EncodedSize - (FlushEnd - 2);
+    if (::inflateSync(&Reader) != Z_OK || Reader.next_in != Encoded + FlushEnd ||
+        Reader.avail_in != EncodedSize - FlushEnd || Reader.total_in != FlushEnd ||
+        Reader.next_out != Decoded || Reader.avail_out != sizeof(Decoded) ||
+        Reader.total_out != 0 || Reader.msg != nullptr || Reader.adler != 1 || errno != EDOM) {
+      return 11;
+    }
+    if (::inflate(&Reader, Z_FINISH) != Z_STREAM_END || Reader.total_in != EncodedSize ||
+        Reader.total_out != sizeof(Tail) || std::memcmp(Decoded, Tail, sizeof(Tail)) != 0 ||
+        ::inflateSyncPoint(&Reader) != 0) {
+      return 12;
+    }
+    return 0;
+  };
+  Failure = CheckDamagedInput();
+  if (::inflateEnd(&Reader) != Z_OK || Failure != 0) {
+    return Failure ? Failure : 13;
+  }
+  return 0;
+}
 
 int DeflateInChunks(z_streamp Stream, const Bytef* Input, uLong InputLength,
                     Bytef* Output, uLong OutputCapacity) {
@@ -270,6 +370,9 @@ int main() {
   const int ResetResult = CheckResetApis(Compressed, CompressedSize, Input, sizeof(Input));
   if (ResetResult != 0) {
     return 30 + ResetResult;
+  }
+  if (const int SyncResult = CheckSyncRecovery()) {
+    return 60 + SyncResult;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;
