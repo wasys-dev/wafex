@@ -93,4 +93,15 @@ __attribute__((visibility("default"))) float nearbyintf(float value) noexcept {
   return value;
 }
 
+// Only bit 2 is set for rint: use MXCSR.RC and report inexact rounding.
+__attribute__((visibility("default"))) double rint(double value) noexcept {
+  __asm__ volatile("roundsd $4, %0, %0" : "+x"(value));
+  return value;
+}
+
+__attribute__((visibility("default"))) float rintf(float value) noexcept {
+  __asm__ volatile("roundss $4, %0, %0" : "+x"(value));
+  return value;
+}
+
 }
