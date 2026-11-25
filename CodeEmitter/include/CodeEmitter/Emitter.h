@@ -164,6 +164,36 @@ public:
   void I32Eqz() {
     Body.Emit8(Wasm::I32Eqz);
   }
+  void I32Eq() {
+    Body.Emit8(Wasm::I32Eq);
+  }
+  void I32Ne() {
+    Body.Emit8(Wasm::I32Ne);
+  }
+  void I32LtS() {
+    Body.Emit8(Wasm::I32LtS);
+  }
+  void I32LtU() {
+    Body.Emit8(Wasm::I32LtU);
+  }
+  void I32GtS() {
+    Body.Emit8(Wasm::I32GtS);
+  }
+  void I32GtU() {
+    Body.Emit8(Wasm::I32GtU);
+  }
+  void I32LeS() {
+    Body.Emit8(Wasm::I32LeS);
+  }
+  void I32LeU() {
+    Body.Emit8(Wasm::I32LeU);
+  }
+  void I32GeS() {
+    Body.Emit8(Wasm::I32GeS);
+  }
+  void I32GeU() {
+    Body.Emit8(Wasm::I32GeU);
+  }
   void I64Eqz() {
     Body.Emit8(Wasm::I64Eqz);
   }
