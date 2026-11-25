@@ -591,7 +591,7 @@ also passed and checked the child argument and environment. Both
 images matched native stdout and exit status in Node and Chrome,
 each with two browser boots and shutdowns.
 
-The dash command substitution and pipeline case still fails at
+The initial dash command substitution and pipeline case failed at
 process creation. Its Wasm syscall trace selected flags-v2 clone
 with SIGCHLD and had no C-stack continuation or callback entry. A
 separate real Wasm process using standard callback clone completed
@@ -601,3 +601,48 @@ existing host building block for an x86 fork implementation, which
 will need to save the guest state and resume it from a fresh callback
 stack within the supported host thread boundary. Proof and the
 reproduction inputs are under `guest-exec-proof`.
+
+## x86 fork via the existing callback clone
+
+Private JIT `7cfba1e` implements the callback stack and guest resume.
+FEX `216e2469b` calls it from the Wasm architecture path. The child
+uses a new C stack, restores its mask, repairs FEX's PID/TID and fork
+state, and resumes the saved x86 frame after the syscall with zero
+in RAX. The parent receives the new PID. The supported initial
+profile is ordinary x86-64 SIGCHLD fork and FEX's existing vfork
+emulation using private memory and a parent wait. Host support is
+still restricted to the kernel's single-user memory-copy boundary.
+A separate two-CPU Wasm test without procfs verified refusal while
+a second pthread was alive, no residual child, and successful copy
+after join.
+
+The fixed Node target ran an x86-64 regression checking repeated and
+nested fork, actual PID/TID, wait status, and isolated TLS and data.
+The same version ran the original Ubuntu dash command substitution
+and pipeline with exact output and exit 0. Four private copies
+spanned about 1.69 GB each. With distro `38b88a0`, each copy wrote
+about 24 MB of nonzero-containing blocks in the Node trace.
+
+In Chrome, the interactive Playwright launch hit a renderer crash
+with both full and sparse copying. A direct headless Chrome diagnostic
+using the sparse runtime observed both rounds' correct output and
+machine/device shutdown. Its 180-second observation limit fired just
+before the second round reported completion. A direct run with a
+longer observation window is in progress. Exact images, source
+overlays and logs are in `guest-fork-proof` in the SDK recovery
+directory.
+
+## Relative execveat and i386 mapping checks
+
+Private JIT `8f0ec02` and FEX `c9c872fe6` resolve an x86 ELF named
+relative to a real directory descriptor. The Wasm helper checks
+execute access and uses the held file through the existing FD re-entry.
+The native reference and target use a CLOEXEC directory descriptor
+and exec a relative `echo` outside the caller's current directory.
+Node matched output and exit 0, and both Chrome rounds completed
+shutdown. The images and exact overlays are in `relative-exec-proof`.
+
+Three i386 programs passed Node checks for the legacy mmap argument
+block, moving growth with mremap, and an mmap2 private-file mapping.
+The mremap program also passed two Chrome rounds and shutdowns.
+Inputs and logs are in `i386-mapping-proof`.
