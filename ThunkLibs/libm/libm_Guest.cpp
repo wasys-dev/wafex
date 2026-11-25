@@ -559,6 +559,18 @@ float nextdownf(float Value) noexcept {
   return StepToAdjacentValue<uint32_t>(Value, true);
 }
 
+double roundeven(double Value) noexcept {
+  // Immediate 8 selects nearest-even independently of MXCSR and suppresses
+  // the precision exception, while leaving signaling NaN invalid enabled.
+  __asm__ volatile("roundsd $8, %0, %0" : "+x"(Value));
+  return Value;
+}
+
+float roundevenf(float Value) noexcept {
+  __asm__ volatile("roundss $8, %0, %0" : "+x"(Value));
+  return Value;
+}
+
 double fmaximum(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
 }
