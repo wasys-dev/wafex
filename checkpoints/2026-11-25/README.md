@@ -430,3 +430,28 @@ does not support the target's Linux64 ABI. Export `45554914044` is
 building the corresponding native LibTooling development package from
 the unchanged compiler recipe and source pin. The native guest shim
 and linked x86 scalar consumer are available for the later target run.
+
+## Signal syscalls and process capability boundaries
+
+The same Linux64 SDK, FEX provider, and FEXServer ran three further
+native-built x86-64 static PIEs. The programs installed and queried
+signal actions, waited for a signal with a timeout, and checked queued
+signal information. Node 24.18.0 checked exact output and exit 7 and
+returned after cleanup. Chrome 153.0.8010.36 completed two boots and
+shutdowns for each of the three initramfs images. Inputs and logs are
+under `2026-11-25-production-sdk-45527376414/process-proof`.
+
+The x86-64 direct and i386 legacy SysV mapping workloads reached
+`shmat` and failed. The fixed Linux kernel exposes SysV metadata
+operations but explicitly returns ENOSYS for attachment without shared
+linear-memory backing. A linked FEX handler alone cannot provide that
+backing.
+
+The x86 pthread workload reached the fixed Linux/Wasm target and hit a
+dynamic Worker receiver checkpoint deadline under both one and two
+configured CPUs. Its native reference validates thread creation, TLS,
+mutex/condition handoff, and join. A separate public Wasm pthread/dlopen
+control released and joined its existing worker in the first library's
+constructor, then failed opening its second library. These results
+identify target paths for diagnosis. They do not establish that the
+two failures have the same cause.
