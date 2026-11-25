@@ -30,3 +30,31 @@ The exact Node replay log is retained in the same recovery root.
 Public SDK export run `45527376414` was started from distro `dabbc19` for
 profile `linux64-abi-dynamic-wasm64` with runtime assets. It was still building
 at checkpoint time. Keep private source and logs out of public build inputs.
+
+## Native IR probe and runtime semantics
+
+FEX `0c6a75f3e` registers the result class for both Wasm load IR instructions
+when the native probe runs shared register allocation. The private JIT links
+the Wasm host feature policy into that probe and its memory adapter selection
+covers normalized guest load instructions. The canonical native probe linked
+with Clang 22.1.8 and the 23 ELF comparisons passed in Node v25.9.0, including
+integer, atomic, SIMD, string and floating-point instructions. The probe's
+syscall and guest-memory references remain development fixtures. The run log
+is retained as `2026-11-25-current-native-ir-probe-memory-adapters.log` in
+the recovery root.
+
+Two independent Chrome 153.0.8010.36 runs on an isolated local page each
+executed 5,000,000 cross-generation tail calls in the emitted Wasm modules,
+checked the returned value and shared memory, and closed the browser session.
+The page, module digests and evidence are in `2026-11-25-chrome-jit-tail-chain`.
+
+The private software address space now publishes the successful prefix of
+`mprotect` when a later page is unmapped or outside its maximum permissions.
+`REP STOS` stores the remaining count and offset at a fault so completed
+elements are not replayed. Native reference cases passed for both changes.
+The generated STOS code additionally passed forward and backward fault
+injection under the production lowering in Node; real Linux/Wasm signal
+delivery remains to be exercised. The SDK build uses one shared memory limit
+for the linker and vmsplice fault sentinel, and supports `--software-mappings ON`.
+The x86 zlib guest DSO and consumers built with the real thunkgen for
+`gzfread` and `gzfwrite`; Wasm-side validation remains pending.
