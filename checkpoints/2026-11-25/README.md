@@ -2275,3 +2275,48 @@ while running the file and regular expression probe. These runs
 locate the CPython problem before extension or codec validation
 and leave the exact failing startup stage open. Images, transcripts
 and native expected output are in `2026-11-26-dynamic-interpreter-startup`.
+
+## Bound Wasm translation size and extend libm
+
+The cold-start trace showed completed publications throughout
+both 140-second runs. The last sampled compile counts were
+19,456 for CPython and 16,384 for Perl, with sampled bodies as
+large as 428,227 and 412,211 bytes. With a 64-instruction limit,
+the sampled maxima were 60,673 and 56,086 bytes. Exact output
+checks passed after 73.45 seconds for CPython startup and
+34.96 seconds for the Perl file and regular expression script.
+
+JIT `6603f38` enforces that limit in its Wasm execution path.
+Smaller configured and explicit limits continue to apply,
+and single-step still decodes one instruction. The production
+build force-recompiled all sampled translation units and was
+checked for the absence of the trace marker. Node matched
+original Perl output in 42.83 seconds and the original CPython
+zlib round trip in 89.70 seconds, with exact status and shutdown.
+Chromium verified each program twice, including the exact output,
+machine and device shutdown, and browser closure.
+
+The larger original CPython ZIP workflow reached startup and the
+import of `importlib._abc` with this production build. It reached
+the 360-second limit before the ZIP output marker. A control with
+the pre-cap FEX executable and the same input and runtime is
+running. The capped build is also running the original GCC
+`-O2` assembly comparison.
+
+JIT `9898470` adds 12 float and double Bessel symbols at
+`GLIBC_2.2.5`. The first target run exposed the sign of zero for
+`j1(-infinity)`. The guest handles exact J zero/infinity cases
+and Y poles and domain errors, while the bridge handles finite
+numerical evaluation. The fixed Node and two Chromium rounds
+verified the dynamically linked consumer, expected exit 7,
+and shutdown. Finite host floating-point exception and rounding
+state still need guest synchronization.
+
+JIT `09ee60a` reserves spare function table entries geometrically.
+A fixed Node run of 4,096 small publications reduced table growth
+calls from 4,096 to 13. Elapsed ranges overlapped. The original
+continuation and 18,000-block eviction images both passed in
+Node using only the updated arena source. Chromium verified the
+continuation image twice and closed the machines, devices and
+browser. The images, logs and diagnostic patches are in
+`2026-11-26-interpreter-bessel-capacity`.
