@@ -285,6 +285,34 @@ namespace {
     ClearSaturatingUpper64(Context.Function, IROp->Size);
     Context.Function.LocalSet(VectorDestinationLocal(CodeNode));
   }
+
+  void EmitHorizontalSatWord(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize Size) {
+    RequireSupportedVectorWidth(Size, "PHADDSW/PHSUBSW");
+    const auto* Op = Context.IR.GetOp<IR::IROp_WasmVHorizontalSatWord>(CodeNode);
+    constexpr std::array<uint8_t, 16> XmmEven {0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29};
+    constexpr std::array<uint8_t, 16> XmmOdd {2, 3, 6, 7, 10, 11, 14, 15, 18, 19, 22, 23, 26, 27, 30, 31};
+    // MMX uses two pairs per operand. Bytes above the low qword are
+    // discarded after the arithmetic, so those shuffle indices may be zero.
+    constexpr std::array<uint8_t, 16> MmxEven {0, 1, 4, 5, 16, 17, 20, 21};
+    constexpr std::array<uint8_t, 16> MmxOdd {2, 3, 6, 7, 18, 19, 22, 23};
+    auto& Function = Context.Function;
+    const bool IsMMX = Size == IR::OpSize::i64Bit;
+    const auto Shuffle = [&](const std::array<uint8_t, 16>& Indices) {
+      EmitFPRValue(Function, Context.IR, Op->Vector1);
+      EmitFPRValue(Function, Context.IR, Op->Vector2);
+      Require(Function.I8x16Shuffle(Indices), "Wasm64 could not encode horizontal signed-word shuffle");
+    };
+    Shuffle(IsMMX ? MmxEven : XmmEven);
+    Shuffle(IsMMX ? MmxOdd : XmmOdd);
+    if (Op->Subtract) {
+      Function.I16x8SubSatS();
+    } else {
+      Function.I16x8AddSatS();
+    }
+    ClearSaturatingUpper64(Function, Size);
+    // Both shuffles have consumed the sources before storing an aliased result.
+    Function.LocalSet(VectorDestinationLocal(CodeNode));
+  }
 } // namespace
 
 void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -293,6 +321,7 @@ void EmitVectorSaturating(LoweringContext& Context, IR::Ref CodeNode, const IR::
   case IR::IROps::OP_VUQSUB: EmitVectorSaturating<IR::IROp_VUQSub>(Context, CodeNode, IROp, SaturatingKind::SubUnsigned, "VUQSub"); return;
   case IR::IROps::OP_VSQADD: EmitVectorSaturating<IR::IROp_VSQAdd>(Context, CodeNode, IROp, SaturatingKind::AddSigned, "VSQAdd"); return;
   case IR::IROps::OP_VSQSUB: EmitVectorSaturating<IR::IROp_VSQSub>(Context, CodeNode, IROp, SaturatingKind::SubSigned, "VSQSub"); return;
+  case IR::IROps::OP_WASMVHORIZONTALSATWORD: EmitHorizontalSatWord(Context, CodeNode, IROp->Size); return;
   default: EmitUnsupported(IROp); return;
   }
 }

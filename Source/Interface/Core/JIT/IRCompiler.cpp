@@ -444,6 +444,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VABS: EmitVectorUnary(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VUQADD:
       case IR::IROps::OP_VUQSUB:
+      case IR::IROps::OP_WASMVHORIZONTALSATWORD:
       case IR::IROps::OP_VSQADD:
       case IR::IROps::OP_VSQSUB: EmitVectorSaturating(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VSQXTN:
