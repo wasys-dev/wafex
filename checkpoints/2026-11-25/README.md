@@ -925,3 +925,21 @@ The target fixture covers MXCSR flags and x87 invalid-operation status.
 Native x86 also exposes x87 divide-by-zero and underflow independently
 of MXCSR. FEX's current status-word representation preserves only the x87
 invalid-operation sticky bit, so the latter two paths remain open.
+
+## Executing an x86 ELF opened with O_PATH
+
+JIT `1202832` handles `execveat` with `AT_EMPTY_PATH` on a named,
+ordinary x86 ELF opened with `O_PATH`. The runtime pins the inode,
+checks execute access, and re-enters through the existing ELF
+descriptor handoff. It preserves the original descriptor number in
+`AT_EXECFN` and records the proc executable link separately. The link
+is captured at exec time and includes an existing ` (deleted)` suffix.
+This execution path excludes set-ID and file-capability transitions.
+
+The fixed SDK fixture verified argv, environment, `AT_EXECFN`,
+`/proc/self/exe` and closure of the original descriptor at fd 128 in
+Node. The deleted-file case also passed two Chrome boots with
+machine, device and browser shutdown. At fd 4 the strict test still
+fails. The original executable inode is gone, and startup opens
+`/proc` into that slot where the x86 application can observe it.
+Internal descriptor isolation is a separate remaining requirement.
