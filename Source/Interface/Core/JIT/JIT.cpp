@@ -95,23 +95,26 @@ fextl::vector<FEXCore::CPU::Relocation> Wasm64JITCore::TakeRelocations(uint64_t 
 }
 
 void Wasm64JITCore::ClearCache() {
-  for (const CodeHandle Handle : OwnedHandles) {
-    Manager.DestroyFunction(Handle);
-  }
+  Manager.DestroyFunctions(OwnedHandles);
   OwnedHandles.clear();
   (void)Manager.Flush();
 }
 
 void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
-  const auto Removed = std::remove_if(OwnedHandles.begin(), OwnedHandles.end(), [&](CodeHandle Handle) {
+  fextl::vector<CodeHandle> Retiring;
+  Retiring.reserve(SortedSlots.size());
+  for (const auto Handle : OwnedHandles) {
     const auto Slot = Manager.ResolveFunction(Handle);
-    if (!Slot || !std::binary_search(SortedSlots.begin(), SortedSlots.end(), *Slot)) {
-      return false;
+    if (Slot && std::binary_search(SortedSlots.begin(), SortedSlots.end(), *Slot)) {
+      Retiring.push_back(Handle);
     }
-    Manager.DestroyFunction(Handle);
-    return true;
+  }
+  const auto ById = [](CodeHandle Left, CodeHandle Right) { return Left.Id() < Right.Id(); };
+  std::sort(Retiring.begin(), Retiring.end(), ById);
+  Manager.DestroyFunctions(Retiring);
+  std::erase_if(OwnedHandles, [&](CodeHandle Handle) {
+    return std::binary_search(Retiring.begin(), Retiring.end(), Handle, ById);
   });
-  OwnedHandles.erase(Removed, OwnedHandles.end());
   (void)Manager.Flush();
 }
 

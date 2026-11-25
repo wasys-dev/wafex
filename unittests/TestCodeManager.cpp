@@ -312,7 +312,8 @@ void TestReentrantDestroySchedulesAnEarlierGeneration(uint64_t MaximumTableSlot 
   assert(Manager.ResolveFunction(Callbacks.Earlier) == std::optional<uint64_t>{17});
   assert(Manager.ResolveFunction(Later) == std::optional<uint64_t>{18});
 
-  Manager.DestroyFunction(Later);
+  CodeManager &Base = Manager;
+  Base.DestroyFunctions(std::span<const CodeHandle>{&Later, 1});
   assert(Manager.GetRetirementStatus(Later) == CodeRetirementStatus::Deferred);
   assert(Manager.Flush());
   assert(Callbacks.Releases == std::vector<uint32_t>({1, 1}));
@@ -374,6 +375,67 @@ void TestBoundedSlotRetryAndReuse() {
   Manager.DestroyFunction(Reused);
   assert(Manager.GetRetirementStatus(Second) == CodeRetirementStatus::Released);
   assert(Manager.GetRetirementStatus(Reused) == CodeRetirementStatus::Released);
+}
+
+void TestBatchedRetirementNestingAndException() {
+  struct State {
+    BatchModuleCodeManager *Manager = nullptr;
+    CodeHandle Nested;
+    bool ThrowOnce = true;
+    std::vector<uint32_t> Releases;
+  } State;
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 262144;
+  Config.MaximumTableSlot = 8;
+  Config.UserData = &State;
+  Config.Commit = [](void *, uint32_t Generation, uint8_t const *, size_t,
+                     uint64_t *Slots, size_t Count) {
+    assert(Count == 1);
+    Slots[0] = Generation;
+    return true;
+  };
+  Config.Release = [](void *Opaque, uint32_t Generation, uint64_t const *, size_t) {
+    auto &S = *static_cast<struct State *>(Opaque);
+    S.Releases.push_back(Generation);
+    if (Generation == 1) {
+      S.Manager->DestroyFunctions(std::span<const CodeHandle>{&S.Nested, 1});
+      assert(!S.Manager->ResolveFunction(S.Nested));
+    }
+    if (Generation == 0 && S.ThrowOnce) {
+      S.ThrowOnce = false;
+      throw std::runtime_error("release failed once");
+    }
+    return CodeReleaseResult::Released;
+  };
+  BatchModuleCodeManager Manager{Config};
+  State.Manager = &Manager;
+  const auto Type = CodeEmitter::BlockABIType();
+  auto First = Manager.CreateFunction(Body(), Type, nullptr);
+  auto Second = Manager.CreateFunction(Body(), Type, nullptr);
+  auto Keep = Manager.CreateFunction(Body(), Type, nullptr);
+  State.Nested = Manager.CreateFunction(Body(), Type, nullptr);
+  const CodeHandle Batch[] = {Second, Second, CodeHandle{}, First};
+  bool Threw = false;
+  try {
+    Manager.DestroyFunctions(Batch);
+  } catch (std::runtime_error const &) {
+    Threw = true;
+  }
+  assert(Threw);
+  assert(!Manager.ResolveFunction(First));
+  assert(!Manager.ResolveFunction(Second));
+  assert(!Manager.ResolveFunction(State.Nested));
+  assert(Manager.GetRetirementStatus(Second) == CodeRetirementStatus::Released);
+  assert(Manager.ResolveFunction(Keep) == std::optional<uint64_t>{2});
+  assert(Manager.Flush());
+  assert(State.Releases == std::vector<uint32_t>({1, 0, 0, 3}));
+  assert(Manager.GetRetirementStatus(First) == CodeRetirementStatus::Released);
+  assert(Manager.GetRetirementStatus(State.Nested) == CodeRetirementStatus::Released);
+  assert(Manager.ResolveFunction(Keep) == std::optional<uint64_t>{2});
+  Manager.DestroyFunctions(std::span<const CodeHandle>{&Keep, 1});
+  assert(Manager.GetRetirementStatus(Keep) == CodeRetirementStatus::Released);
+  assert(Manager.ResolveFunction(Manager.CreateFunction(Body(), Type, nullptr)) == std::optional<uint64_t>{4});
 }
 
 void TestBoundedSlotsRejectBrokenBridge() {
@@ -540,6 +602,7 @@ int main(int Argc, char **Argv) {
   TestReentrantDestroySchedulesAnEarlierGeneration(64);
   TestBoundedSlotRetryAndReuse();
   TestBoundedSlotsRejectBrokenBridge();
+  TestBatchedRetirementNestingAndException();
   TestAbandonedPublicationDoesNotPoisonNextCompilation();
   TestUnsupportedEnvironmentIsRejected();
   std::vector<uint8_t> ImportedModule;

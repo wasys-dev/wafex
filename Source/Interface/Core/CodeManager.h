@@ -23,6 +23,7 @@ $end_info$
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace FEXCore::CPU {
 
@@ -74,6 +75,11 @@ public:
                                     CodeEmitter::FunctionType Type,
                                     JITEnvironment *Env) = 0;
   virtual void DestroyFunction(CodeHandle Handle) = 0;
+  /** Same logical invalidation as individual calls; implementations may batch
+   * structural retirement work while preserving callback ordering. */
+  virtual void DestroyFunctions(std::span<const CodeHandle> Handles) {
+    for (CodeHandle Handle : Handles) DestroyFunction(Handle);
+  }
 
   /**
    * @brief Returns the real callable table slot only for a ready handle.
@@ -157,6 +163,7 @@ public:
                             CodeEmitter::FunctionType Type,
                             JITEnvironment *Env) override;
   void DestroyFunction(CodeHandle Handle) override;
+  void DestroyFunctions(std::span<const CodeHandle> Handles) override;
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;
   std::optional<uint32_t> FindFunctionImport(const char *Module, const char *Field) const override;
   std::optional<uint32_t> TailBlockTypeIndex() const override { return BlockTypeIndex; }
@@ -229,6 +236,7 @@ private:
   uint32_t Generation = 0;
   uint64_t NextHandleId = 0;
   uint32_t ReleaseCallbackDepth = 0;
+  uint32_t DestroyBatchDepth = 0;
   size_t ReservedTombstoneSlots = 0;
   bool RetirementRetryPending = false;
   bool ReleasedGenerationsPending = false;

@@ -426,19 +426,18 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
 
 void BatchModuleCodeManager::PruneReleasedGenerations() {
   // Release callbacks may re-enter DestroyFunction. Keep records stable until
-  // the outer callback and its caller have returned to a safe point.
-  if (ReleaseCallbackDepth != 0 ||
+  // the outer callback and its caller have returned to a safe point. A batch
+  // similarly compacts only after its outermost destruction loop has ended.
+  if (ReleaseCallbackDepth != 0 || DestroyBatchDepth != 0 ||
       !std::exchange(ReleasedGenerationsPending, false)) {
     return;
   }
-  for (size_t I = 0; I < CommittedGenerations.size();) {
-    if (CommittedGenerations[I].RetirementStatus ==
-        CodeRetirementStatus::Released) {
-      CommittedGenerations.erase(CommittedGenerations.begin() + I);
-    } else {
-      ++I;
-    }
-  }
+  CommittedGenerations.erase(
+      std::remove_if(CommittedGenerations.begin(), CommittedGenerations.end(),
+                     [](GenerationRecord const &Record) {
+                       return Record.RetirementStatus == CodeRetirementStatus::Released;
+                     }),
+      CommittedGenerations.end());
 }
 
 void BatchModuleCodeManager::RememberReleasedHandle(uint64_t HandleId) {
@@ -484,6 +483,21 @@ bool BatchModuleCodeManager::IsReleasedHandle(uint64_t HandleId) const {
         return Range.Last < Id;
       });
   return Iter != ReleasedHandleRanges.end() && Iter->First <= HandleId;
+}
+
+void BatchModuleCodeManager::DestroyFunctions(std::span<const CodeHandle> Handles) {
+  LOGMAN_THROW_A_FMT(DestroyBatchDepth != UINT32_MAX, "CodeManager destruction nesting exhausted");
+  struct BatchScope {
+    BatchModuleCodeManager &Manager;
+    explicit BatchScope(BatchModuleCodeManager &Manager_) : Manager{Manager_} {
+      ++Manager.DestroyBatchDepth;
+    }
+    ~BatchScope() {
+      --Manager.DestroyBatchDepth;
+      Manager.PruneReleasedGenerations();
+    }
+  } Scope{*this};
+  for (CodeHandle Handle : Handles) DestroyFunction(Handle);
 }
 
 void BatchModuleCodeManager::DestroyFunction(CodeHandle Handle) {
