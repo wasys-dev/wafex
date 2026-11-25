@@ -2382,7 +2382,7 @@ candidate. The default capacity and eviction policy remain in place.
 Exact images, patches and logs are archived under
 `2026-11-26-zip-misses-roundeven`.
 
-## Masked x87 status candidate
+## Masked x87 status and restored state
 
 A static x86 fixture exercised sticky precision, divide-by-zero,
 overflow, underflow and invalid flags; explicit denormal-bit
@@ -2391,9 +2391,46 @@ It also checked the stack top and a retained x87 value across
 `FNCLEX`. Native x86, Node and two Chromium rounds passed the
 extended probe. Both Chromium runs verified machine and device
 closure, and the browser closed. The original Wasm build failed
-the initial status probe. Before integrating the candidate, the
-reduced-precision `FRSTOR` path needs a check that its internal
-representation conversions cannot add exception flags to restored
-state. Unmasked exception delivery and generated denormal flags
-are still open. The candidate patches, image and logs are in
-`2026-11-26-x87-sticky-status`.
+the initial status probe.
+
+FEX `3788ed7e2` includes the status changes and defers restoring the
+saved status until after internal register conversions in Wasm
+reduced-precision `FRSTOR`. A second fixture injects exact f80
+register bytes into a saved image, including a value that would
+set precision and a value too large for f64. The first candidate
+failed with reduced precision. The fix restored the exact saved
+sticky flags and TOP in native x86 and Node, with default and reduced
+precision on Node. The reduced configuration and the default sticky
+probe each passed two Chromium rounds with machine, device and
+browser closure. JIT `607fee4` contains both fixtures.
+Unmasked exception delivery and generated denormal flags are still
+open. Exact images, configuration and logs are archived under
+`2026-11-26-x87-frstor-totalorder`.
+
+JIT `851561c` implements `totalorderl` and `totalordermagl` in both
+glibc ABIs, by value at `GLIBC_2.25` and by pointer at `GLIBC_2.31`.
+A dynamically linked x86 consumer verified 1,296 signed input pairs
+per ABI call, including unusual x87 encodings, signed zeros and
+NaN payloads. Native glibc, Node and two Chromium rounds matched
+the expected results while preserving errno and both x87 and SSE
+floating-point state. Both rounds observed machine and device
+closure before closing the browser. The same archive contains
+the exact target image and logs.
+
+## Unmodified Git reading and updating a repository
+
+The original Ubuntu x86-64 Git 2.43, using its original dynamic
+loader, glibc, PCRE2 and zlib, reported the same porcelain status as
+native execution. The repository contained a staged rename, a
+deleted file, staged and unstaged edits to the same file, and an
+untracked nested file.
+
+An unmodified x86 shell then ran separate Git processes to stage all
+changes, commit, obtain the new object ID, check for a clean working
+tree and read the tracked content back. Node and two Chromium
+rounds matched the native output byte for byte, including commit
+`59eacf8ef5b1695f14daa95a8b96411f8f83ffc3`. The separate status
+workload also passed in Node and both Chromium rounds. All browser
+rounds verified machine and device closure before closing Chromium.
+The exact images, script, expected output and logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/original-git`.
