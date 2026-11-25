@@ -71,13 +71,18 @@ int PrepareWasmForkStack(WasmForkStack& Stack) noexcept {
   return 0;
 }
 
-int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent) noexcept {
+int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent, int* PIDFD) noexcept {
   if (!Stack.Base || !Entry) {
     errno = EINVAL;
     return -1;
   }
   auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
   const int Flags = SIGCHLD | (SuspendParent ? CLONE_VFORK : 0);
+  if (PIDFD) {
+    static_assert(sizeof(pid_t) == sizeof(int));
+    return ::clone(Entry, StackTop, Flags | CLONE_PIDFD, Arg, static_cast<pid_t*>(PIDFD),
+                   static_cast<void*>(nullptr), static_cast<pid_t*>(nullptr));
+  }
   return ::clone(Entry, StackTop, Flags, Arg);
 }
 

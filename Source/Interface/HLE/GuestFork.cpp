@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFork.h"
 
+#include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestThreadTID.h"
+#include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -146,14 +148,24 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   const bool SharesMemory = (Flags & CLONE_VM) != 0;
   const bool UseVForkPipe = IsVFork && SharesMemory;
   const bool ClearSighand = (Flags & CLONE_CLEAR_SIGHAND) != 0;
+  const bool CreatePIDFD = (Flags & CLONE_PIDFD) != 0;
+  const auto PIDFDAddress = Clone.Type == TYPE_CLONE3 ? Args.pidfd : Args.parent_tid;
   constexpr std::uint64_t AllowedFlags =
-    CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM | CLONE_CLEAR_SIGHAND;
+    CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM | CLONE_CLEAR_SIGHAND | CLONE_PIDFD;
 
   auto* Handler = _SyscallHandler;
   const bool Is64Bit = Handler->Is64BitMode();
+  if (CreatePIDFD && (Flags & CLONE_PARENT_SETTID) && PIDFDAddress == Args.parent_tid) {
+    return ErrorResult(EINVAL);
+  }
   if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
       Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork) ||
-      (ClearSighand && (Clone.Type != TYPE_CLONE3 || SharesMemory))) {
+      (ClearSighand && (Clone.Type != TYPE_CLONE3 || SharesMemory)) || (CreatePIDFD && SharesMemory)) {
+    if (CreatePIDFD) {
+      // The fallback clone drops CLONE_PIDFD and would create a child without
+      // the descriptor the caller asked for.
+      return ErrorResult(EOPNOTSUPP);
+    }
     return std::nullopt;
   }
   // Legacy clone receives the new SP directly. clone3 describes the stack
@@ -196,15 +208,33 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (SetSignalMask(BlockedSignals, &Launch.SignalMask) != 0) {
     return FailSetup(errno);
   }
+  if (CreatePIDFD) {
+    const int WriteError = FEXWasmPrepareGuestRangeForIO(Frame, PIDFDAddress, sizeof(std::int32_t),
+                                                        FEXCore::CPU::WasmGuestAddressSpace::Write);
+    if (WriteError != 0) {
+      (void)SetSignalMask(Launch.SignalMask);
+      return FailSetup(WriteError);
+    }
+  }
 
   Handler->LockBeforeFork(Frame->Thread);
   // Each side unlocks its private copy. For CLONE_VFORK without CLONE_VM,
   // Linux suspends the parent until the child execs or exits.
-  const int PID = CloneWasmFork(Launch.Stack, RunForkChild, &Launch, IsVFork && !SharesMemory);
+  int PIDFD = -1;
+  const int PID = CloneWasmFork(Launch.Stack, RunForkChild, &Launch, IsVFork && !SharesMemory, CreatePIDFD ? &PIDFD : nullptr);
   const int CloneError = errno;
   Handler->UnlockAfterFork(Frame->Thread, false);
   ReleaseWasmForkStack(Launch.Stack);
 
+  int OutputError = 0;
+  if (PID > 0 && CreatePIDFD) {
+    // The kernel accepted the private fork with no other user of the parent
+    // mm, and signals remain blocked until both parent-only copies complete.
+    OutputError = PIDFD >= 0 ? CopyGuestTID(Frame, PIDFDAddress, PIDFD) : EIO;
+    if (OutputError != 0 && PIDFD >= 0) {
+      close(PIDFD);
+    }
+  }
   if (PID > 0 && (Flags & CLONE_PARENT_SETTID)) {
     (void)CopyGuestTID(Frame, Args.parent_tid, PID);
   }
@@ -222,6 +252,9 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (PID < 0) {
     errno = CloneError;
     return ErrorResult(CloneError);
+  }
+  if (OutputError != 0) {
+    return ErrorResult(OutputError);
   }
   return static_cast<std::uint64_t>(PID);
 }

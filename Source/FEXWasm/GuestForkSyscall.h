@@ -18,7 +18,7 @@ struct WasmForkStack {
 // Reserve a callback stack before acquiring the fork locks. Returns 0 or -1
 // with errno set. The callback clone syscall enforces the single-user-mm gate.
 int PrepareWasmForkStack(WasmForkStack& Stack) noexcept;
-int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent) noexcept;
+int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent, int* PIDFD = nullptr) noexcept;
 void ReleaseWasmForkStack(WasmForkStack& Stack) noexcept;
 
 } // namespace FEX::HLE

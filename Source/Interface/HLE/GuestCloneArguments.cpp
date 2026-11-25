@@ -102,7 +102,8 @@ FEXWasmGuestClone3(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestArgs,
     return ErrorResult(CopyError);
   }
 
-  if (Args.args.flags & CLONE_CLEAR_SIGHAND) {
+  const auto Flags = Args.args.flags;
+  if ((Flags & CLONE_CLEAR_SIGHAND) || ((Flags & CLONE_PIDFD) && !(Flags & CLONE_THREAD))) {
     if (const auto Result = FEX::HLE::TryWasmGuestFork(Frame, Args)) {
       return *Result;
     }
