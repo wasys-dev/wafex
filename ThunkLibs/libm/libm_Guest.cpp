@@ -121,6 +121,34 @@ __complex__ float cprojf(__complex__ float Value) noexcept {
   }
   return Value;
 }
+
+double creal(__complex__ double Value) noexcept {
+  return __real__ Value;
+}
+
+float crealf(__complex__ float Value) noexcept {
+  return __real__ Value;
+}
+
+double cimag(__complex__ double Value) noexcept {
+  return __imag__ Value;
+}
+
+float cimagf(__complex__ float Value) noexcept {
+  return __imag__ Value;
+}
+
+__complex__ double conj(__complex__ double Value) noexcept {
+  const auto Imaginary = std::bit_cast<uint64_t>(__imag__ Value);
+  __imag__ Value = std::bit_cast<double>(Imaginary ^ 0x8000000000000000ULL);
+  return Value;
+}
+
+__complex__ float conjf(__complex__ float Value) noexcept {
+  const auto Imaginary = std::bit_cast<uint32_t>(__imag__ Value);
+  __imag__ Value = std::bit_cast<float>(Imaginary ^ 0x80000000U);
+  return Value;
+}
 }
 
 // glibc keeps compatibility versions for symbols whose default ABI was
