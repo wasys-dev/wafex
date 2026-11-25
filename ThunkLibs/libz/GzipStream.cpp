@@ -13,6 +13,7 @@
 #undef gzgetc
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <climits>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <type_traits>
@@ -48,6 +50,7 @@ namespace {
 static_assert(sizeof(void*) == sizeof(uint64_t));
 static_assert(sizeof(unsigned) == sizeof(uint32_t));
 static_assert(sizeof(std::size_t) == sizeof(uint64_t));
+static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(va_list) == sizeof(void*));
 static_assert(std::is_pointer_v<va_list>);
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
@@ -99,6 +102,7 @@ public:
   PreserveErrno() noexcept : Original {errno}, Value {Original} {}
   ~PreserveErrno() { errno = Value; }
   void Capture() noexcept { Value = errno; }
+  void Restore() const noexcept { errno = Value; }
 
 private:
   int Original;
@@ -319,6 +323,93 @@ bool WriteGuestPosition(uint64_t GuestFile, gzFile HostFile) noexcept {
   return WriteGuestPositionValue(GuestFile, FEXWasmGzipTell64(HostFile));
 }
 
+bool CopyGzipItemChunk(bool ToGuest, uint64_t GuestBuffer, uint64_t Offset,
+                       Bytef* Buffer, z_size_t Count) noexcept {
+  uint64_t GuestAddress {};
+  if (!AddGuestOffset(GuestBuffer, Offset, &GuestAddress)) {
+    if (ToGuest) {
+      TriggerWriteFault();
+    } else {
+      TriggerReadFault();
+    }
+    return false;
+  }
+  return ToGuest ? FEXWasmWriteThunkResult(GuestAddress, Buffer, Count) :
+                   FEXWasmReadThunkArguments(Buffer, GuestAddress, Count);
+}
+
+uint64_t TransferGzipItems(bool Read, uint64_t GuestFile, uint64_t GuestBuffer,
+                           z_size_t Size, z_size_t Items) noexcept {
+  PreserveErrno Errno;
+  uint64_t Token {};
+  if (GuestFile == 0 || !ReadGuestToken(GuestFile, &Token)) {
+    return 0;
+  }
+  GzipSessionReference Session = AcquireSession(GuestFile, Token);
+  if (!Session) {
+    return 0;
+  }
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || !Session->HostFile) {
+    return 0;
+  }
+
+  const gzFile HostFile = Session->HostFile;
+  // zlib checks the mode and prior error before checking multiplication.
+  // All of these paths return without inspecting the buffer or moving the
+  // logical position. Let the real entry point set the overflow error state.
+  if (!(Read ? IsReadable(HostFile) : IsWritable(HostFile)) || Size == 0 ||
+      Items == 0 || Items > std::numeric_limits<z_size_t>::max() / Size) {
+    Errno.Restore();
+    const auto Result = Read ? ::gzfread(nullptr, Size, Items, HostFile) :
+                               ::gzfwrite(nullptr, Size, Items, HostFile);
+    Errno.Capture();
+    return Result;
+  }
+
+  constexpr z_size_t MaxChunk = 64 * 1024;
+  const z_size_t Length = Size * Items;
+  const z_size_t Capacity = std::min(Length, MaxChunk);
+  std::unique_ptr<Bytef, decltype(&std::free)> Buffer {
+    static_cast<Bytef*>(std::malloc(Capacity)), std::free};
+  if (!Buffer) {
+    Errno.Capture();
+    return 0;
+  }
+
+  // Transfer bytes so an item can cross a bounce-buffer boundary. zlib
+  // delivers the incomplete last item at EOF without counting it.
+  z_size_t Transferred = 0;
+  bool Succeeded = true;
+  while (Transferred < Length) {
+    const z_size_t Count = std::min(Length - Transferred, Capacity);
+    if (!Read && !CopyGzipItemChunk(false, GuestBuffer, Transferred, Buffer.get(), Count)) {
+      if (Transferred == 0) {
+        return 0;
+      }
+      Succeeded = false;
+      break;
+    }
+    Errno.Restore();
+    const z_size_t Bytes = Read ? ::gzfread(Buffer.get(), 1, Count, HostFile) :
+                                  ::gzfwrite(Buffer.get(), 1, Count, HostFile);
+    Errno.Capture();
+    if (Read) {
+      Succeeded = IsReadable(HostFile) &&
+                  (Bytes == 0 || CopyGzipItemChunk(true, GuestBuffer, Transferred, Buffer.get(), Bytes));
+    } else {
+      // The pinned gz_write returns zero if it fails after consuming input.
+      Succeeded = Bytes == Count;
+    }
+    Transferred += Bytes;
+    if (!Succeeded || Bytes != Count) {
+      break;
+    }
+  }
+  const bool PositionSucceeded = WriteGuestPosition(GuestFile, HostFile);
+  return Succeeded && PositionSucceeded ? Transferred / Size : 0;
+}
+
 } // namespace
 
 int GzipStreamOpenResult(uint64_t GuestFile, int FD, uint64_t GuestMode) noexcept {
@@ -470,6 +561,14 @@ int GzipStreamWriteResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Len
     return 0;
   }
   return Result;
+}
+
+uint64_t GzipStreamReadItemsResult(uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept {
+  return TransferGzipItems(true, GuestFile, GuestBuffer, Size, Items);
+}
+
+uint64_t GzipStreamWriteItemsResult(uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept {
+  return TransferGzipItems(false, GuestFile, GuestBuffer, Size, Items);
 }
 
 int GzipStreamPutSResult(uint64_t GuestFile, uint64_t GuestString) noexcept {

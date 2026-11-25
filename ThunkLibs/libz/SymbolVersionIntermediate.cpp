@@ -19,6 +19,8 @@ int gzvprintf_ZLIB_1_2_7_1(gzFile, const char *, va_list);
 int inflateGetDictionary_ZLIB_1_2_7_1(z_streamp, Bytef *, uInt *);
 int deflateGetDictionary_ZLIB_1_2_9(z_streamp, Bytef *, uInt *);
 int uncompress2_ZLIB_1_2_9(Bytef *, uLongf *, const Bytef *, uLong *);
+z_size_t gzfread_ZLIB_1_2_9(voidp, z_size_t, z_size_t, gzFile);
+z_size_t gzfwrite_ZLIB_1_2_9(voidpc, z_size_t, z_size_t, gzFile);
 }
 
 __asm__(".symver compressBound_ZLIB_1_2_0,compressBound@ZLIB_1.2.0");
@@ -36,6 +38,8 @@ __asm__(".symver gzvprintf_ZLIB_1_2_7_1,gzvprintf@ZLIB_1.2.7.1");
 __asm__(".symver inflateGetDictionary_ZLIB_1_2_7_1,inflateGetDictionary@ZLIB_1.2.7.1");
 __asm__(".symver deflateGetDictionary_ZLIB_1_2_9,deflateGetDictionary@ZLIB_1.2.9");
 __asm__(".symver uncompress2_ZLIB_1_2_9,uncompress2@ZLIB_1.2.9");
+__asm__(".symver gzfread_ZLIB_1_2_9,gzfread@ZLIB_1.2.9");
+__asm__(".symver gzfwrite_ZLIB_1_2_9,gzfwrite@ZLIB_1.2.9");
 
 extern "C" int libz_versioned_intermediate_references(
   gzFile Stream, z_streamp Inflater, z_streamp Deflater, Bytef *Buffer,
@@ -59,6 +63,8 @@ extern "C" int libz_versioned_intermediate_references(
   Result += inflateCopy_ZLIB_1_2_0(Inflater, Inflater);
   Result += deflateGetDictionary_ZLIB_1_2_9(Deflater, Buffer, &DictionaryLength);
   Result += uncompress2_ZLIB_1_2_9(Buffer, OutputLength, Buffer, InputLength);
+  Result += static_cast<int>(gzfread_ZLIB_1_2_9(Buffer, 0, 1, Stream));
+  Result += static_cast<int>(gzfwrite_ZLIB_1_2_9(Buffer, 0, 1, Stream));
   Result += gzungetc_ZLIB_1_2_0_2('x', Stream);
   Result += gzdirect_ZLIB_1_2_2_3(Stream);
   Result += gzsetparams(Stream, Z_DEFAULT_COMPRESSION, Z_DEFAULT_STRATEGY);

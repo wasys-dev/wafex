@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #ifdef gzoffset
 #undef gzoffset
@@ -28,6 +29,94 @@ int Fail(int Code, gzFile File = nullptr, int FD = -1) {
   }
   (void)::unlink(FilePath);
   return Code;
+}
+
+int CheckItemIO() {
+  constexpr z_size_t ItemSize = 3;
+  constexpr z_size_t PayloadSize = 2 * 65536 + 3;
+  constexpr z_size_t WholeItems = PayloadSize / ItemSize;
+  constexpr z_size_t Tail = PayloadSize % ItemSize;
+  constexpr z_size_t OverflowCount = std::numeric_limits<z_size_t>::max() / 2 + 1;
+  static_assert(Tail != 0);
+  static unsigned char Input[PayloadSize];
+  static unsigned char Output[PayloadSize + ItemSize];
+  for (z_size_t I = 0; I < PayloadSize; ++I) {
+    Input[I] = static_cast<unsigned char>(31 * I + I / 251);
+  }
+  std::memset(Output, 0xff, sizeof(Output));
+
+  int FD = ::open(FilePath, O_CREAT | O_EXCL | O_WRONLY, 0600);
+  if (FD < 0) {
+    return Fail(29);
+  }
+  gzFile Writer = ::gzdopen(FD, "wb");
+  if (!Writer) {
+    return Fail(30, nullptr, FD);
+  }
+  int Error {};
+  errno = EDOM;
+  if (::gzfread(nullptr, 2, OverflowCount, Writer) != 0 ||
+      ::gzfwrite(nullptr, 0, OverflowCount, Writer) != 0 ||
+      ::gzfwrite(nullptr, OverflowCount, 0, Writer) != 0 ||
+      ::gztell64(Writer) != 0 || errno != EDOM) {
+    return Fail(31, Writer);
+  }
+  ::gzerror(Writer, &Error);
+  if (Error != Z_OK || ::gzfwrite(nullptr, 2, OverflowCount, Writer) != 0 ||
+      ::gzfwrite(Input, ItemSize, 1, Writer) != 0) {
+    return Fail(32, Writer);
+  }
+  ::gzerror(Writer, &Error);
+  if (Error != Z_STREAM_ERROR || ::gztell64(Writer) != 0) {
+    return Fail(33, Writer);
+  }
+  ::gzclearerr(Writer);
+  if (::gzfwrite(Input, ItemSize, WholeItems, Writer) != WholeItems ||
+      ::gzfwrite(Input + WholeItems * ItemSize, 1, Tail, Writer) != Tail ||
+      ::gztell64(Writer) != PayloadSize) {
+    return Fail(34, Writer);
+  }
+  if (::gzclose(Writer) != Z_OK) {
+    return Fail(35);
+  }
+
+  FD = ::open(FilePath, O_RDONLY);
+  if (FD < 0) {
+    return Fail(36);
+  }
+  gzFile Reader = ::gzdopen(FD, "rb");
+  if (!Reader) {
+    return Fail(37, nullptr, FD);
+  }
+  errno = EDOM;
+  if (::gzfwrite(nullptr, 2, OverflowCount, Reader) != 0 ||
+      ::gzfread(nullptr, 0, OverflowCount, Reader) != 0 ||
+      ::gzfread(nullptr, OverflowCount, 0, Reader) != 0 ||
+      ::gzfread(nullptr, 2, OverflowCount, nullptr) != 0 ||
+      ::gztell64(Reader) != 0 || errno != EDOM) {
+    return Fail(38, Reader);
+  }
+  ::gzerror(Reader, &Error);
+  if (Error != Z_OK || ::gzfread(nullptr, 2, OverflowCount, Reader) != 0 ||
+      ::gzfread(Output, ItemSize, 1, Reader) != 0) {
+    return Fail(39, Reader);
+  }
+  ::gzerror(Reader, &Error);
+  if (Error != Z_STREAM_ERROR || ::gztell64(Reader) != 0) {
+    return Fail(40, Reader);
+  }
+  ::gzclearerr(Reader);
+  // Items cross the staging chunk boundary and the final short item must
+  // appear in the destination even though only complete items are counted.
+  if (::gzfread(Output, ItemSize, WholeItems + 1, Reader) != WholeItems ||
+      std::memcmp(Output, Input, PayloadSize) != 0 || Output[PayloadSize] != 0xff ||
+      ::gztell64(Reader) != PayloadSize || ::gzeof(Reader) != 1) {
+    return Fail(41, Reader);
+  }
+  if (::gzclose(Reader) != Z_OK || ::unlink(FilePath) != 0) {
+    return Fail(42);
+  }
+  return 0;
 }
 } // namespace
 
@@ -147,6 +236,9 @@ int main() {
 
   if (::unlink(FilePath) != 0) {
     return 15;
+  }
+  if (const int ItemsFailure = CheckItemIO()) {
+    return ItemsFailure;
   }
   if (::write(STDOUT_FILENO, SuccessToken, sizeof(SuccessToken) - 1) !=
       static_cast<ssize_t>(sizeof(SuccessToken) - 1)) {

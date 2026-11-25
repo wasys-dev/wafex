@@ -53,6 +53,10 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmDeflateCopyBrid
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipOpenBridge(uint64_t, int, uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipReadBridge(uint64_t, uint64_t, unsigned);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipWriteBridge(uint64_t, uint64_t, unsigned);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipReadItemsBridge(
+  uint64_t, uint64_t, uint64_t, uint64_t);
+__attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipWriteItemsBridge(
+  uint64_t, uint64_t, uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipPutSBridge(uint64_t, uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmGzipGetSBridge(
   uint64_t, uint64_t, int);
@@ -104,6 +108,7 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteB
 
 namespace {
 static_assert(sizeof(void*) == sizeof(uint64_t));
+static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(sizeof(z_off64_t) == sizeof(int64_t));
 
@@ -382,6 +387,14 @@ extern "C" int ZEXPORT gzread(gzFile File, voidp Buffer, unsigned Length) {
 
 extern "C" int ZEXPORT gzwrite(gzFile File, voidpc Buffer, unsigned Length) {
   return fexfn_pack_FEXWasmGzipWriteBridge(GuestAddress(File), GuestAddress(Buffer), Length);
+}
+
+extern "C" z_size_t ZEXPORT gzfread(voidp Buffer, z_size_t Size, z_size_t Items, gzFile File) {
+  return fexfn_pack_FEXWasmGzipReadItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
+}
+
+extern "C" z_size_t ZEXPORT gzfwrite(voidpc Buffer, z_size_t Size, z_size_t Items, gzFile File) {
+  return fexfn_pack_FEXWasmGzipWriteItemsBridge(GuestAddress(File), GuestAddress(Buffer), Size, Items);
 }
 
 extern "C" int ZEXPORT gzputs(gzFile File, const char* String) {

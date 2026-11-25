@@ -489,6 +489,16 @@ static int fexfn_impl_libz_FEXWasmGzipWriteBridge(uint64_t GuestFile,
   return FEXWasm::LibZInternal::GzipStreamWriteResult(GuestFile, GuestBuffer, Length);
 }
 
+static uint64_t fexfn_impl_libz_FEXWasmGzipReadItemsBridge(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) {
+  return FEXWasm::LibZInternal::GzipStreamReadItemsResult(GuestFile, GuestBuffer, Size, Items);
+}
+
+static uint64_t fexfn_impl_libz_FEXWasmGzipWriteItemsBridge(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) {
+  return FEXWasm::LibZInternal::GzipStreamWriteItemsResult(GuestFile, GuestBuffer, Size, Items);
+}
+
 static int fexfn_impl_libz_FEXWasmGzipPutSBridge(uint64_t GuestFile, uint64_t GuestString) {
   return FEXWasm::LibZInternal::GzipStreamPutSResult(GuestFile, GuestString);
 }

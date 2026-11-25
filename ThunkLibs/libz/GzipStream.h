@@ -74,6 +74,10 @@ FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamReadResult(
   uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamWriteResult(
   uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length) noexcept;
+FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamReadItemsResult(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept;
+FEXWASM_LIBZ_GZIP_INTERNAL uint64_t GzipStreamWriteItemsResult(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamPutSResult(
   uint64_t GuestFile, uint64_t GuestString) noexcept;
 FEXWASM_LIBZ_GZIP_INTERNAL int GzipStreamGetSResult(

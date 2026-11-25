@@ -42,6 +42,7 @@ using DeflateCopyBridge = uint64_t (*)(uint64_t, uint64_t);
 using GzipOpenBridge = int (*)(uint64_t, int, uint64_t);
 using GzipReadBridge = int (*)(uint64_t, uint64_t, unsigned);
 using GzipWriteBridge = int (*)(uint64_t, uint64_t, unsigned);
+using GzipItemsBridge = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
 using GzipPutSBridge = int (*)(uint64_t, uint64_t);
 using GzipGetSBridge = int (*)(uint64_t, uint64_t, int);
 using GzipPrintfPrepareBridge = int64_t (*)(uint64_t, uint64_t);
@@ -106,6 +107,10 @@ extern "C" uint64_t FEXWasmDeflateCopyBridge(uint64_t GuestDestination,
 extern "C" int FEXWasmGzipOpenBridge(uint64_t GuestFile, int FD, uint64_t GuestMode);
 extern "C" int FEXWasmGzipReadBridge(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length);
 extern "C" int FEXWasmGzipWriteBridge(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Length);
+extern "C" uint64_t FEXWasmGzipReadItemsBridge(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items);
+extern "C" uint64_t FEXWasmGzipWriteItemsBridge(
+  uint64_t GuestFile, uint64_t GuestBuffer, uint64_t Size, uint64_t Items);
 extern "C" int FEXWasmGzipPutSBridge(uint64_t GuestFile, uint64_t GuestString);
 extern "C" int FEXWasmGzipGetSBridge(uint64_t GuestFile, uint64_t GuestBuffer, int Length);
 extern "C" int64_t FEXWasmGzipPrintfPrepareBridge(
@@ -270,6 +275,14 @@ struct fex_gen_config<static_cast<GzipReadBridge>(&::FEXWasmGzipReadBridge)>
 
 template<>
 struct fex_gen_config<static_cast<GzipWriteBridge>(&::FEXWasmGzipWriteBridge)>
+  : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<static_cast<GzipItemsBridge>(&::FEXWasmGzipReadItemsBridge)>
+  : fexgen::custom_host_impl, fexgen::propagate_errno {};
+
+template<>
+struct fex_gen_config<static_cast<GzipItemsBridge>(&::FEXWasmGzipWriteItemsBridge)>
   : fexgen::custom_host_impl, fexgen::propagate_errno {};
 
 template<>
