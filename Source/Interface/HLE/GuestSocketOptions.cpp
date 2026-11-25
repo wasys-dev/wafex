@@ -83,6 +83,7 @@ enum : int {
   GuestSOTimestampNSNew = 64,
   GuestSOTimestampingNew = 65,
   GuestSOCookie = 57,
+  GuestSOPeekOff = 42,
   GuestIPMSFilter = 41,
   GuestSONetNSCookie = 71,
   GuestIPv6MTU = 24,
@@ -115,6 +116,9 @@ static_assert(TCP_CM_INQ == GuestTCPInq);
 #endif
 #ifdef SO_BINDTOIFINDEX
 static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
+#endif
+#ifdef SO_PEEK_OFF
+static_assert(SO_PEEK_OFF == GuestSOPeekOff);
 #endif
 #ifdef IPV6_MTU
 static_assert(IPV6_MTU == GuestIPv6MTU);
@@ -504,6 +508,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case SO_KEEPALIVE:
     case SO_OOBINLINE:
+    case GuestSOPeekOff:
 #ifdef SO_NO_CHECK
     case SO_NO_CHECK:
 #endif
@@ -660,6 +665,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case SO_BROADCAST:
     case SO_KEEPALIVE:
     case SO_OOBINLINE:
+    case GuestSOPeekOff:
 #ifdef SO_NO_CHECK
     case SO_NO_CHECK:
 #endif
