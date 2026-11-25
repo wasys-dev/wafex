@@ -20,6 +20,22 @@ uint64_t fex_jit_invoke(uint32_t, uint32_t, uint32_t, uint64_t);
 }
 
 namespace FEXCore::CPU {
+namespace {
+
+constinit std::atomic<uint64_t> NextThreadToken {1};
+constinit thread_local uint64_t ThreadToken = 0;
+
+uint64_t AllocateThreadToken() {
+  auto Token = NextThreadToken.load(std::memory_order_relaxed);
+  while (Token != std::numeric_limits<uint64_t>::max()) {
+    if (NextThreadToken.compare_exchange_weak(Token, Token + 1, std::memory_order_relaxed)) {
+      return Token;
+    }
+  }
+  return 0;
+}
+
+} // namespace
 
 GeneratedCodeTransport::GeneratedCodeTransport(Config Config_) : Cfg{Config_} {
   static_assert(sizeof(size_t) == 8, "generated code transport requires wasm64");
@@ -28,13 +44,14 @@ GeneratedCodeTransport::GeneratedCodeTransport(Config Config_) : Cfg{Config_} {
   }
   // All bookkeeping allocation precedes arena creation and publication.
   Slots.resize(static_cast<size_t>(Cfg.MaximumSlots) + 1);
-  ID = fex_jit_create();
-  if (ID == 0) {
-    throw std::runtime_error("generated code arena creation failed");
-  }
 }
 
 GeneratedCodeTransport::~GeneratedCodeTransport() {
+  if (!IsOwnedByCurrentThread()) {
+    // A joined thread can be reaped by a different Worker. Only the owning
+    // Worker's lifetime can clean up its remaining host arena in that case.
+    return;
+  }
   // Destroying the owner during an invocation would also invalidate the stack
   // guard and CodeManager user-data pointer. It is a lifecycle violation.
   if (ActiveInvocations != 0) {
@@ -42,6 +59,31 @@ GeneratedCodeTransport::~GeneratedCodeTransport() {
   }
   if (ID != 0 && fex_jit_destroy(ID) != 1) {
     std::terminate();
+  }
+}
+
+bool GeneratedCodeTransport::IsOwnedByCurrentThread() const {
+  return ThreadToken != 0 && OwnerToken.load(std::memory_order_acquire) == ThreadToken;
+}
+
+bool GeneratedCodeTransport::ClaimOwnerForCommit() {
+  auto Owner = OwnerToken.load(std::memory_order_acquire);
+  if (Owner != 0) {
+    return Owner == ThreadToken;
+  }
+  if (ThreadToken == 0) {
+    ThreadToken = AllocateThreadToken();
+  }
+  return ThreadToken != 0 &&
+         OwnerToken.compare_exchange_strong(Owner, ThreadToken, std::memory_order_acq_rel);
+}
+
+bool GeneratedCodeTransport::CreateOwnedArena() {
+  try {
+    ID = fex_jit_create();
+    return ID != 0;
+  } catch (...) {
+    return false;
   }
 }
 
@@ -57,35 +99,36 @@ BatchModuleCodeManager::Config GeneratedCodeTransport::MakeCodeManagerConfig(uin
 }
 
 bool GeneratedCodeTransport::BeginForkChildReset() {
-  if (ID == 0 || ActiveInvocations != 0 || Poisoned || ForkChildResetting) {
+  if (ActiveInvocations != 0 || Poisoned || ForkChildResetting) {
+    return false;
+  }
+  const uint64_t ChildToken = AllocateThreadToken();
+  if (ChildToken == 0) {
     return false;
   }
   // The copied number belongs to the parent Worker. Never release or destroy
   // it through the child's host registry, even if that registry reuses IDs.
+  // The private snapshot copied the parent's TLS too.
+  ThreadToken = ChildToken;
+  OwnerToken.store(ChildToken, std::memory_order_release);
   ID = 0;
   ForkChildResetting = true;
   return true;
 }
 
 bool GeneratedCodeTransport::FinishForkChildReset() {
-  if (!ForkChildResetting || ID != 0 || ActiveInvocations != 0 || Poisoned ||
+  if (!IsOwnedByCurrentThread() || !ForkChildResetting || ID != 0 || ActiveInvocations != 0 || Poisoned ||
       OccupiedSlots != 0 || LiveModuleBytes != 0) {
     return false;
   }
-  try {
-    const uint32_t FreshID = fex_jit_create();
-    if (FreshID == 0) {
-      return false;
-    }
-    ID = FreshID;
-    ForkChildResetting = false;
-    EvictionCursor = 1;
-    // Keep the copied generation high-water mark: the child's CodeManager
-    // also retains its monotonically increasing generation numbering.
-    return true;
-  } catch (...) {
+  if (!CreateOwnedArena()) {
     return false;
   }
+  ForkChildResetting = false;
+  EvictionCursor = 1;
+  // Keep the copied generation high-water mark: the child's CodeManager
+  // also retains its monotonically increasing generation numbering.
+  return true;
 }
 
 bool GeneratedCodeTransport::CommitAdapter(void* UserData, uint32_t Generation, uint8_t const* Bytes,
@@ -101,7 +144,8 @@ CodeReleaseResult GeneratedCodeTransport::ReleaseAdapter(void* UserData, uint32_
 
 bool GeneratedCodeTransport::Commit(uint32_t Generation, uint8_t const* Bytes, size_t Size,
                                   uint64_t* TableSlots, size_t Count) {
-  if (Poisoned || ForkChildResetting || ID == 0 || !Bytes || Size == 0 || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
+  if (!Bytes || Size == 0 || Size > Cfg.MaximumModuleBytes || !TableSlots || Count == 0 ||
+      Count > Cfg.MaximumSlots || !ClaimOwnerForCommit() || Poisoned || ForkChildResetting) {
     return false;
   }
   // CodeManager never wraps its generation counter. Failed publications leave
@@ -109,6 +153,10 @@ bool GeneratedCodeTransport::Commit(uint32_t Generation, uint8_t const* Bytes, s
   if ((HasSuccessfulGeneration && Generation <= LastSuccessfulGeneration) ||
       Count > Cfg.MaximumSlots - OccupiedSlots ||
       Size > Cfg.MaximumModuleBytes - LiveModuleBytes) {
+    return false;
+  }
+  if (ID == 0 && !CreateOwnedArena()) {
+    OwnerToken.store(0, std::memory_order_release);
     return false;
   }
   const uint64_t First = fex_jit_publish(ID, Generation, Bytes, Size, static_cast<uint32_t>(Count));
@@ -147,6 +195,9 @@ bool GeneratedCodeTransport::Commit(uint32_t Generation, uint8_t const* Bytes, s
 }
 
 CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t const* TableSlots, size_t Count) {
+  if (!IsOwnedByCurrentThread()) {
+    return CodeReleaseResult::Deferred;
+  }
   if ((!ForkChildResetting && ID == 0) || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
     return CodeReleaseResult::Unsupported;
   }
@@ -178,14 +229,21 @@ CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t 
 }
 
 void GeneratedCodeTransport::MarkUsed(uint64_t Slot) {
-  if (Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
+  if (!IsOwnedByCurrentThread() || ID == 0 || Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
     return;
   }
   Slots[Slot - Slots[Slot].Ordinal].Referenced = true;
 }
 
+bool GeneratedCodeTransport::ShouldEvictBeforeCompilation() const {
+  // Keep room for compilation by callbacks nested beneath a generated call.
+  return IsOwnedByCurrentThread() && ID != 0 && !Poisoned && ActiveInvocations == 0 &&
+         (OccupiedSlots >= (Cfg.MaximumSlots + 1ULL) / 2 ||
+          LiveModuleBytes >= Cfg.MaximumModuleBytes / 2);
+}
+
 std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
-  if (Poisoned || ID == 0 || !ShouldEvictBeforeCompilation()) {
+  if (!ShouldEvictBeforeCompilation()) {
     return {};
   }
 
@@ -229,7 +287,8 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
 }
 
 uint64_t GeneratedCodeTransport::Invoke(uint64_t Slot, uint64_t Frame) {
-  if (Poisoned || ID == 0 || Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
+  if (!IsOwnedByCurrentThread() || Poisoned || ID == 0 || Slot == 0 ||
+      Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
     throw std::invalid_argument("unknown generated code transport slot");
   }
   if (ActiveInvocations == std::numeric_limits<uint32_t>::max()) {

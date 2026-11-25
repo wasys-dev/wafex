@@ -5,6 +5,7 @@
 #if defined(__wasm64__)
 #include "Interface/Core/CodeManager.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -12,7 +13,8 @@
 namespace FEXCore::CPU {
 
 /** Single-context owner of a private host generated-code arena. The transport
- * must outlive its CodeManager and all calls made through Invoke. */
+ * binds to the executing Worker on first publication. It must outlive its
+ * CodeManager and all calls made through Invoke, including at destruction. */
 class GeneratedCodeTransport final {
 public:
   struct Config {
@@ -41,12 +43,7 @@ public:
    */
   bool BeginForkChildReset();
   bool FinishForkChildReset();
-  bool ShouldEvictBeforeCompilation() const {
-    // Keep room for compilation by callbacks nested beneath a generated call.
-    return ActiveInvocations == 0 &&
-           (OccupiedSlots >= (Cfg.MaximumSlots + 1ULL) / 2 ||
-            LiveModuleBytes >= Cfg.MaximumModuleBytes / 2);
-  }
+  bool ShouldEvictBeforeCompilation() const;
 
 private:
   struct SlotRecord {
@@ -59,11 +56,15 @@ private:
   };
   static bool CommitAdapter(void*, uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
   static CodeReleaseResult ReleaseAdapter(void*, uint32_t, uint64_t const*, size_t);
+  bool IsOwnedByCurrentThread() const;
+  bool ClaimOwnerForCommit();
+  bool CreateOwnedArena();
   bool Commit(uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
   CodeReleaseResult Release(uint32_t, uint64_t const*, size_t);
 
   Config Cfg;
   std::vector<SlotRecord> Slots;
+  std::atomic<uint64_t> OwnerToken {0};
   uint32_t ID = 0;
   uint32_t ActiveInvocations = 0;
   uint32_t OccupiedSlots = 0;
