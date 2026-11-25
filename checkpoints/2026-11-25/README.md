@@ -1570,3 +1570,19 @@ fixture with a fixed test key and IV. Node and two Chrome rounds
 matched the native ciphertext byte for byte and returned exit 0.
 Both rounds closed the machine and devices, and Chrome closed at
 the end. See `2026-11-25-original-openssl`.
+
+## Private anonymous pages wiped on fork
+
+`c8f1829` honors x86 `MADV_WIPEONFORK` and `MADV_KEEPONFORK`.
+The child zeros marked private backing before applying child TID
+state and invalidates cached translations for those addresses.
+The parent retains its data. The data fixture checks nested fork,
+`PROT_NONE` splits, an unmapped hole, a moved and grown mapping,
+and rejection of wipe on shared or file-backed mappings. A
+separate executable fixture verifies the child faults on zeroed
+code and the parent's cached function still returns 42.
+
+The fixed Linux64 SDK built the complete FEX target. Native Linux,
+Node and two Chrome rounds per fixture passed. Each browser round
+closed the machine and devices, and both Chrome runs closed.
+See `2026-11-25-wipe-on-fork`.
