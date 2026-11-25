@@ -880,3 +880,13 @@ ordinary reset as a control, gzip headers and allocator ownership. The
 fixed zlib native reference, Node and two Chrome rounds reported
 `LIBZ_DEFLATE_RESET_KEEP_OK` and exit 7. Browser rounds closed the
 machine, devices and browser.
+
+## Reading libz build flags and error strings
+
+JIT `026eeb3` adds `zlibCompileFlags@ZLIB_1.2.0.2` and unversioned
+`zError`. The first returns the pinned host zlib's actual flags, and
+the second supplies stable strings owned by the x86-64 shim. The
+ordinary x86-64 ELF consumer linked against both exports, checked the
+flag widths and error strings, and matched the pinned native stdout
+`LIBZ_BUILD_INFO_OK flags=0xa9` and exit 7. Node and two Chrome rounds
+passed with machine, device and browser closure.
