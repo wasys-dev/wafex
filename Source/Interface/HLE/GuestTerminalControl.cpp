@@ -28,6 +28,10 @@ static_assert(TIOCNXCL == 0x540D);
 static_assert(TIOCPKT == 0x5420);
 static_assert(TIOCGPKT == 0x80045438);
 static_assert(TIOCGEXCL == 0x80045440);
+static_assert(TCFLSH == 0x540B);
+static_assert(TCXONC == 0x540A);
+static_assert(TCSBRK == 0x5409);
+static_assert(TCSBRKP == 0x5425);
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
@@ -85,8 +89,12 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
   case TIOCNOTTY:
   case TIOCEXCL:
   case TIOCNXCL:
-    // TIOCSCTTY consumes a scalar (narrowed to int by the kernel); TIOCNOTTY
-    // ignores its argument. Neither command interprets it as a guest pointer.
+  case TCFLSH:
+  case TCXONC:
+  case TCSBRK:
+  case TCSBRKP:
+    // Forward the scalar word so Linux applies each command's validation and
+    // narrowing rules without interpreting it as a guest pointer here.
     return SyscallResult(HostIoctl(FD, Command, static_cast<unsigned long>(GuestArgument)));
   default: return ErrorResult(ENOTTY);
   }
