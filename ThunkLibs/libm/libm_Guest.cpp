@@ -114,6 +114,15 @@ bool HasInfiniteMagnitude(float Value) noexcept {
   __asm__ volatile("ucomiss %2, %1\n\tseta %0" : "=q"(Infinite) : "x"(Magnitude), "x"(FLT_MAX) : "cc");
   return Infinite;
 }
+
+int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noexcept {
+  // Both comparisons report below on unordered operands. A trapping COMI
+  // exits before this point, so errno is written only after a masked invalid.
+  if (!RightAtLeastLeft && !LeftAtLeastRight) {
+    errno = EDOM;
+  }
+  return RightAtLeastLeft && LeftAtLeastRight;
+}
 }
 
 extern "C" {
@@ -227,6 +236,20 @@ int __issignaling(double Value) noexcept {
 
 int __issignalingf(float Value) noexcept {
   return IsSignalingNaN(Value);
+}
+
+int __iseqsig(double Left, double Right) noexcept {
+  bool RightAtLeastLeft, LeftAtLeastRight;
+  __asm__ volatile("comisd %2, %3\n\tsetae %0\n\tcomisd %3, %2\n\tsetae %1"
+                   : "=q"(RightAtLeastLeft), "=q"(LeftAtLeastRight) : "x"(Left), "x"(Right) : "cc");
+  return FinishSignalingComparison(RightAtLeastLeft, LeftAtLeastRight);
+}
+
+int __iseqsigf(float Left, float Right) noexcept {
+  bool RightAtLeastLeft, LeftAtLeastRight;
+  __asm__ volatile("comiss %2, %3\n\tsetae %0\n\tcomiss %3, %2\n\tsetae %1"
+                   : "=q"(RightAtLeastLeft), "=q"(LeftAtLeastRight) : "x"(Left), "x"(Right) : "cc");
+  return FinishSignalingComparison(RightAtLeastLeft, LeftAtLeastRight);
 }
 
 int canonicalize(double* Destination, const double* Source) noexcept {
