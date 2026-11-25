@@ -85,10 +85,12 @@ enum : int {
   GuestSOCookie = 57,
   GuestSOPeekOff = 42,
   GuestIPMSFilter = 41,
+  GuestIPFreebind = 15,
   GuestSONetNSCookie = 71,
   GuestIPv6MTU = 24,
   GuestIPv6ReceivePathMTU = 60,
   GuestIPv6PathMTU = 61,
+  GuestIPv6Freebind = 78,
   // SO_BINDTOIFINDEX is a newer Linux UAPI option and may be absent from the
   // SDK headers used to build this adapter.
   GuestSOBindToIfIndex = 62,
@@ -122,6 +124,12 @@ static_assert(SO_PEEK_OFF == GuestSOPeekOff);
 #endif
 #ifdef IPV6_MTU
 static_assert(IPV6_MTU == GuestIPv6MTU);
+#endif
+#ifdef IP_FREEBIND
+static_assert(IP_FREEBIND == GuestIPFreebind);
+#endif
+#ifdef IPV6_FREEBIND
+static_assert(IPV6_FREEBIND == GuestIPv6Freebind);
 #endif
 #ifdef IPV6_RECVPATHMTU
 static_assert(IPV6_RECVPATHMTU == GuestIPv6ReceivePathMTU);
@@ -584,6 +592,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_PKTINFO:
     case IP_RECVTTL:
     case IP_RECVERR:
+    case GuestIPFreebind:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS: return ValueKind::IPv4Scalar;
     case IP_MULTICAST_TTL:
@@ -613,6 +622,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_UNICAST_HOPS:
     case IPV6_RECVHOPLIMIT:
     case IPV6_RECVERR:
+    case GuestIPv6Freebind:
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
     case GuestIPv6MTU:
@@ -743,6 +753,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_PKTINFO:
     case IP_RECVTTL:
     case IP_RECVERR:
+    case GuestIPFreebind:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS:
     case IP_MTU: return ValueKind::Integer;
@@ -761,6 +772,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_UNICAST_HOPS:
     case IPV6_RECVHOPLIMIT:
     case IPV6_RECVERR:
+    case GuestIPv6Freebind:
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
     case GuestIPv6MTU:
@@ -778,11 +790,12 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 
 bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IP) {
-    return Option == IP_RECVERR || Option == IP_MTU_DISCOVER || Option == IP_RECVTOS || Option == IP_MTU;
+    return Option == IP_RECVERR || Option == IP_MTU_DISCOVER || Option == IP_RECVTOS || Option == IP_MTU ||
+           Option == GuestIPFreebind;
   }
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
-           Option == GuestIPv6MTU || Option == GuestIPv6ReceivePathMTU;
+           Option == GuestIPv6MTU || Option == GuestIPv6ReceivePathMTU || Option == GuestIPv6Freebind;
   }
   return false;
 }
