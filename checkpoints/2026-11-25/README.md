@@ -1556,9 +1556,9 @@ See `2026-11-25-tcp-fastopen-listener`.
 ## Original rsync
 
 Unmodified Debian x86-64 rsync 3.2.7 ran `-aH --delete` on a local
-directory tree. In Node it matched native output and exit 0, with
+directory tree. Node and two Chrome rounds matched native output and exit 0, with
 exact bytes, hardlink inode, symlink target, mode, nanosecond mtime,
 and deletion of an obsolete file. The fixture sets the source mtime
 after loading the CPIO so its nanoseconds are present at runtime.
-The two Chrome rounds remain under verification.
+Both browser rounds closed the machine and devices, and Chrome closed at the end.
 See `2026-11-25-original-rsync`.
