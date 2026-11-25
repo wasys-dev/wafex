@@ -30,6 +30,20 @@ if(NOT DEFINED FEX_WASM_FEXCORE_INCLUDE_DIRS)
   set(FEX_WASM_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
 endif()
 
+function(fex_wasm_profile_memory_bytes PagesVariable Output)
+  set(Pages "${${PagesVariable}}")
+  if(NOT Pages MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "${PagesVariable} must be a positive page count from the selected SDK profile")
+  endif()
+  # math(EXPR) uses signed 64-bit integers. Bound the product before
+  # multiplying by the 64 KiB page size.
+  if(Pages GREATER 140737488355327)
+    message(FATAL_ERROR "${PagesVariable} exceeds the supported maximum of 9223372036854710272 bytes")
+  endif()
+  math(EXPR Bytes "${Pages} * 65536")
+  set(${Output} "${Bytes}" PARENT_SCOPE)
+endfunction()
+
 # The private Wasm emitter has a unique include entry because FEX already owns
 # the public CodeEmitter/Emitter.h path for its AArch64 emitter.
 add_library(FEXWasmCodeEmitter INTERFACE)
@@ -48,8 +62,9 @@ if(TARGET softfloat_3e)
   target_compile_definitions(softfloat_3e PRIVATE SOFTFLOAT_ROUND_ODD=1)
 endif()
 if(ARCHITECTURE_wasm64)
+  fex_wasm_profile_memory_bytes(FEX_WASM_MAX_MEMORY_PAGES _fex_wasm_max_memory_bytes)
   target_link_options(FEXWasmRuntimeExports INTERFACE
-    "-Wl,--max-memory=17179803648"
+    "-Wl,--max-memory=${_fex_wasm_max_memory_bytes}"
     "-Wl,--undefined=FEXWasmThunk"
     "-Wl,--export=FEXWasmThunk"
     "-Wl,--undefined=FEXWasmReadThunkArguments"
@@ -407,8 +422,13 @@ target_compile_definitions(FEXWasmBackendSources INTERFACE
 
 add_library(FEXWasmLinuxRuntimeSources INTERFACE)
 target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
-  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>
-  FEX_WASM_HOST_FAULT_ADDRESS=17179803648ULL)
+  FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+if(ARCHITECTURE_wasm64)
+  # The first byte beyond the selected host memory must remain inaccessible
+  # after any successful memory.grow.
+  target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
+    FEX_WASM_HOST_FAULT_ADDRESS=${_fex_wasm_max_memory_bytes}ULL)
+endif()
 target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestProtection.cpp"
@@ -544,9 +564,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
 )
 
 if(FEX_WASM_BUILD_LINUX_RUNTIME)
-  if(NOT FEX_WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "FEX_WASM64_MAX_MEMORY_PAGES must be supplied from the selected profile")
-  endif()
+  fex_wasm_profile_memory_bytes(FEX_WASM64_MAX_MEMORY_PAGES _fex_wasm_runtime_max_memory_bytes)
   if(NOT FEX_WASM64_SDK_ROOT)
     message(FATAL_ERROR "FEX_WASM64_SDK_ROOT must point at sdk-dynamic-loader-wasm64")
   endif()
@@ -566,6 +584,7 @@ if(FEX_WASM_BUILD_LINUX_RUNTIME)
   )
   target_compile_options(FEXWasmLinuxRuntime PRIVATE -mtail-call -mreference-types)
   target_link_options(FEXWasmLinuxRuntime PRIVATE
+    "-Wl,--max-memory=${_fex_wasm_runtime_max_memory_bytes}"
     -Wl,--export=Wasm64Dispatch
     -Wl,--export=RuntimeChainCreate
     -Wl,--export=RuntimeChainRun
