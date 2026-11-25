@@ -319,6 +319,14 @@ if(FEX_WASM_FEXCORE_INCLUDE_DIRS)
   )
 endif()
 target_link_libraries(FEXWasmIRCompiler INTERFACE FEXWasmCodeEmitter)
+if(NOT ARCHITECTURE_wasm64 AND NOT FEX_WASM_STANDALONE)
+  # The native IR probe selects the same guest lowering capabilities as the
+  # Wasm runtime. The Wasm consumer gets this source from its Linux runtime.
+  target_sources(FEXWasmIRCompiler INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/HostFeatures.cpp")
+  target_compile_definitions(FEXWasmIRCompiler INTERFACE
+    FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>)
+endif()
 
 add_library(FEXWasmBackendSources INTERFACE)
 function(fex_wasm_configure_runtime_sources Target)
