@@ -1955,8 +1955,12 @@ The sampled counter reached 13,056 completed compilations. The
 isolated diagnostic patches, logs and images are in
 `2026-11-26-gcc-dispatch-trace`. The normal build at `7328e77`
 also matched the native `-O0` assembly in Node and shut down.
-Its exact image and log are in `2026-11-26-gcc-regular`, with
-Chromium verification running separately on that image.
+Chromium 153.0.8010.36 ran the same image twice and matched the
+native assembly each time. Both machines and their devices closed,
+followed by the browser. The first browser attempt hit its
+240-second per-round deadline, and the successful run used
+480 seconds per round. The image and logs are in
+`2026-11-26-gcc-regular`.
 
 JIT `7328e77` reserves its generation records before host
 publication and grows that storage only when full. Existing
@@ -1971,3 +1975,22 @@ signaling-NaN handling and the invalid exception in guest FP state.
 Both ELF cases passed Node and two Chromium rounds with verified
 shutdown. The corresponding record is in
 `2026-11-26-socket-canonicalize-growth`.
+
+## Retirement, disk queries, and signaling equality
+
+JIT `e638797` skips the generation retirement and pruning scans
+when no work is pending. Native tests include a release callback
+that destroys an already-visited generation, which retires on the
+following flush. The executable-byte invalidation fixture returned
+the new instruction result in Node and two Chromium boots.
+
+FEX `4f96009dc` routes two block property ioctls to JIT `92d30d1`.
+The x86-64 and i386 programs checked the stable 64-bit disk
+sequence and the 16-bit rotational value on a real read-only
+virtio disk. Each passed Node and two Chromium boots. JIT
+`ac844ec` exports glibc `iseqsig` for float and double through
+the guest signaling comparisons, preserving guest FP flags
+and errno. Its ELF consumer passed the same environments.
+All browser runs verified machine, device and browser shutdown.
+The source identities and images are in
+`2026-11-26-retirement-disk-iseqsig`.
