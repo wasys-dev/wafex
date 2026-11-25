@@ -9,11 +9,13 @@ host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 maximum_memory_pages="${FEX_WASM64_MAX_MEMORY_PAGES:-}"
 build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
 build_thunks=ON
+software_mappings="${FEX_WASM_SOFTWARE_MAPPINGS:-OFF}"
 
 usage() {
   cat <<'EOF'
 Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
+                               [--software-mappings ON|OFF] \
                                [--source-dir PATH] [--build-dir PATH]
 
 Configure and build the full FEX wasm64/Linux source tree using a previously
@@ -25,6 +27,10 @@ FEX_WASM_MAX_MEMORY_PAGES. Builds are kept under /tmp.
 The native thunkgen path is required when BUILD_THUNKS is enabled (the default).
 Use --build-thunks OFF to build the core without a native thunkgen or optional
 thunk dependencies. No SDK or host tool is built by this script.
+
+Use --software-mappings ON to enable the private JIT's software address space.
+The option overrides FEX_WASM_SOFTWARE_MAPPINGS and defaults to OFF. Each run
+applies the selected value even when reusing a build directory.
 EOF
 }
 
@@ -67,6 +73,14 @@ while (($#)); do
     fi
     shift 2
     ;;
+  --software-mappings)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    software_mappings="$2"
+    shift 2
+    ;;
   --source-dir)
     (($# >= 2)) || {
       usage >&2
@@ -95,6 +109,11 @@ while (($#)); do
   esac
 done
 
+if [[ $software_mappings != ON && $software_mappings != OFF ]]; then
+  printf 'invalid software mappings value: %s (expected ON or OFF for --software-mappings or FEX_WASM_SOFTWARE_MAPPINGS)\n' \
+    "$software_mappings" >&2
+  exit 2
+fi
 if [[ -z $sdk_root ]]; then
   printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set FEX_WASM64_SDK_ROOT\n' >&2
   exit 2
@@ -263,6 +282,7 @@ if [[ $build_thunks == ON ]]; then
   printf 'Host thunkgen: %s\n' "$host_thunkgen"
 fi
 printf 'Build FEX thunks: %s\n' "$build_thunks"
+printf 'Software mappings profile: %s\n' "$software_mappings"
 printf 'SDK maximum memory: %s pages (%s bytes)\n' "$maximum_memory_pages" "$memory_bytes"
 printf 'Build output: %s\n' "$build_dir"
 
@@ -272,6 +292,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
   "${thunkgen_option[@]}" \
   -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
+  -DFEX_WASM_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
   -DCMAKE_BUILD_TYPE:STRING=Release \
   -DCMAKE_INSTALL_PREFIX:PATH=/tmp/fex-wasm64-sdk-install \
   -DBUILD_TESTING:BOOL=OFF \
