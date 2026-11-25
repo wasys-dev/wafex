@@ -30,6 +30,13 @@ public:
 
   BatchModuleCodeManager::Config MakeCodeManagerConfig(uint32_t BlocksPerGeneration = 128);
   uint64_t Invoke(uint64_t Slot, uint64_t Frame);
+  /** Child-only repair after private-memory cloning into a fresh Worker.
+   * Begin detaches the borrowed parent arena without a host operation. Clear
+   * CodeManager handles and lookup caches before Finish creates a new arena.
+   * Failure requires the child to exit rather than resume generated code.
+   */
+  bool BeginForkChildReset();
+  bool FinishForkChildReset();
   bool ShouldEvictBeforeCompilation() const {
     // Keep room for compilation by callbacks nested beneath a generated call.
     return ActiveInvocations == 0 &&
@@ -58,6 +65,7 @@ private:
   size_t LiveModuleBytes = 0;
   uint32_t LastSuccessfulGeneration = 0;
   bool HasSuccessfulGeneration = false;
+  bool ForkChildResetting = false;
   bool Poisoned = false;
 };
 

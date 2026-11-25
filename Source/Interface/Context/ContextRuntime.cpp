@@ -6,6 +6,7 @@
 #include "Interface/Core/JIT/DebugData.h"
 #include "Interface/Core/LookupCache.h"
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GeneratedCodeFork.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
@@ -18,6 +19,32 @@
 #include <utility>
 
 namespace FEXCore::Context {
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
+  std::shared_ptr<WasmThreadRuntime> Runtime;
+  {
+    std::scoped_lock Lock {Context.CodeBufferListLock};
+    const auto It = Context.WasmRuntimes.find(Thread);
+    if (It == Context.WasmRuntimes.end() || !It->second) {
+      return false;
+    }
+    Runtime = It->second;
+  }
+  // The child owns copied C++ cache state, but its Worker never owned the
+  // parent's host arena. Detach that ID before retiring the copied handles.
+  if (!Runtime->Transport.BeginForkChildReset()) {
+    return false;
+  }
+  {
+    auto LookupLock = Thread->LookupCache->AcquireWriteLock();
+    Thread->LookupCache->ClearCache(LookupLock);
+  }
+  Runtime->SingleStepBlocks.clear();
+  Thread->CPUBackend->ClearCache();
+  return Runtime->Transport.FinishForkChildReset();
+}
+#endif
+
 CPU::WasmGuestAddressSpace& ContextImpl::GetWasmAddressSpace() {
   std::scoped_lock lk {CodeBufferListLock};
   if (!WasmAddressSpace) {
@@ -128,4 +155,19 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   return Entry->second;
 }
 } // namespace FEXCore::Context
+
+namespace FEXCore::CPU {
+bool ResetWasmGeneratedCodeAfterFork(Core::InternalThreadState* Thread) {
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  if (!Thread || !Thread->CTX) {
+    return false;
+  }
+  auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Thread->CTX);
+  return FEXCore::Context::ResetWasmGeneratedCodeAfterFork(*Context, Thread);
+#else
+  (void)Thread;
+  return true;
+#endif
+}
+} // namespace FEXCore::CPU
 #endif

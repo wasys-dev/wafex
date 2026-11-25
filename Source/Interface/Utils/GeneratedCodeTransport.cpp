@@ -55,6 +55,37 @@ BatchModuleCodeManager::Config GeneratedCodeTransport::MakeCodeManagerConfig(uin
   return Result;
 }
 
+bool GeneratedCodeTransport::BeginForkChildReset() {
+  if (ID == 0 || ActiveInvocations != 0 || Poisoned || ForkChildResetting) {
+    return false;
+  }
+  // The copied number belongs to the parent Worker. Never release or destroy
+  // it through the child's host registry, even if that registry reuses IDs.
+  ID = 0;
+  ForkChildResetting = true;
+  return true;
+}
+
+bool GeneratedCodeTransport::FinishForkChildReset() {
+  if (!ForkChildResetting || ID != 0 || ActiveInvocations != 0 || Poisoned ||
+      OccupiedSlots != 0 || LiveModuleBytes != 0) {
+    return false;
+  }
+  try {
+    const uint32_t FreshID = fex_jit_create();
+    if (FreshID == 0) {
+      return false;
+    }
+    ID = FreshID;
+    ForkChildResetting = false;
+    // Keep the copied generation high-water mark: the child's CodeManager
+    // also retains its monotonically increasing generation numbering.
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 bool GeneratedCodeTransport::CommitAdapter(void* UserData, uint32_t Generation, uint8_t const* Bytes,
                                          size_t Size, uint64_t* TableSlots, size_t Count) {
   return UserData && static_cast<GeneratedCodeTransport*>(UserData)->Commit(Generation, Bytes, Size, TableSlots, Count);
@@ -68,7 +99,7 @@ CodeReleaseResult GeneratedCodeTransport::ReleaseAdapter(void* UserData, uint32_
 
 bool GeneratedCodeTransport::Commit(uint32_t Generation, uint8_t const* Bytes, size_t Size,
                                   uint64_t* TableSlots, size_t Count) {
-  if (Poisoned || ID == 0 || !Bytes || Size == 0 || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
+  if (Poisoned || ForkChildResetting || ID == 0 || !Bytes || Size == 0 || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
     return false;
   }
   // CodeManager never wraps its generation counter. Failed publications leave
@@ -114,7 +145,7 @@ bool GeneratedCodeTransport::Commit(uint32_t Generation, uint8_t const* Bytes, s
 }
 
 CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t const* TableSlots, size_t Count) {
-  if (ID == 0 || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
+  if ((!ForkChildResetting && ID == 0) || !TableSlots || Count == 0 || Count > Cfg.MaximumSlots) {
     return CodeReleaseResult::Unsupported;
   }
   const uint64_t First = TableSlots[0];
@@ -127,12 +158,14 @@ CodeReleaseResult GeneratedCodeTransport::Release(uint32_t Generation, uint64_t 
       return CodeReleaseResult::Unsupported;
     }
   }
-  const auto Result = fex_jit_release(ID, Generation);
-  if (Result == 0) {
-    return CodeReleaseResult::Deferred;
-  }
-  if (Result != 1) {
-    return CodeReleaseResult::Unsupported;
+  if (!ForkChildResetting) {
+    const auto Result = fex_jit_release(ID, Generation);
+    if (Result == 0) {
+      return CodeReleaseResult::Deferred;
+    }
+    if (Result != 1) {
+      return CodeReleaseResult::Unsupported;
+    }
   }
   LiveModuleBytes -= Slots[First].Bytes;
   for (size_t I = 0; I < Count; ++I) {

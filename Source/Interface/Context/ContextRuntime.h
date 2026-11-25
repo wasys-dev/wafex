@@ -18,6 +18,7 @@
 namespace FEXCore::Context {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 inline std::shared_ptr<CPU::GeneratedCodeTransport> RetainWasmCodeTransport(ContextImpl& Context, Core::InternalThreadState* Thread);
+inline bool ResetWasmGeneratedCodeAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
 #endif
 
 struct ContextImpl::WasmThreadRuntime {
@@ -42,6 +43,8 @@ struct ContextImpl::WasmThreadRuntime {
 
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 private:
+  static bool ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread);
+
   static std::shared_ptr<TransportType> RetainTransport(ContextImpl& Context, Core::InternalThreadState* Thread) {
     std::scoped_lock Lock {Context.CodeBufferListLock};
     const auto& Runtime = Context.WasmRuntimes.at(Thread);
@@ -50,6 +53,10 @@ private:
 
   friend std::shared_ptr<TransportType> RetainWasmCodeTransport(ContextImpl& Context, Core::InternalThreadState* Thread) {
     return RetainTransport(Context, Thread);
+  }
+
+  friend bool ResetWasmGeneratedCodeAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
+    return ResetAfterFork(Context, Thread);
   }
 #endif
 };

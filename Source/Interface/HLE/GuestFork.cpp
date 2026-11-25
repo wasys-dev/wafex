@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFork.h"
 
+#include "FEXWasm/GeneratedCodeFork.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestThreadTID.h"
@@ -107,6 +108,9 @@ int RunForkChild(void* Opaque) {
   auto* Handler = _SyscallHandler;
   auto* ThreadObject = ThreadManager::GetStateObjectFromCPUState(Frame);
   Handler->UnlockAfterFork(Frame->Thread, true);
+  if (!FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
+    std::_Exit(EXIT_FAILURE);
+  }
   ReleaseWasmForkStack(PreviousStack);
   {
     // The kernel admitted a private copy with no other user of this mm.
