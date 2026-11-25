@@ -455,3 +455,22 @@ control released and joined its existing worker in the first library's
 constructor, then failed opening its second library. These results
 identify target paths for diagnosis. They do not establish that the
 two failures have the same cause.
+
+## Unmodified BusyBox archive listing
+
+The private launcher in `ed5994e` can preserve an explicitly selected
+guest basename. The unmodified Ubuntu `busybox-static` 1.36.1 x86-64
+executable now runs as `busybox` and selects `tar` from its argument
+vector. The earlier fixed filename caused BusyBox to select a nonexistent
+applet. Using the verified Linux64 SDK and provider, Node 24.18.0
+matched the native two-entry archive listing, exit status 0 and
+cleanup. Chrome 153.0.8010.36 passed two boots and shutdowns with the
+same input image. Evidence and the archived image are in
+`2026-11-25-production-sdk-45527376414/busybox-proof`.
+
+The updated public Worker runtime lets a fresh thread replay the current
+dynamic graph after an earlier publication. The separate Wasm control
+now completes both dynamic loads under two CPUs in Node and Chrome.
+The x86 pthread synchronization workload still lacks a successful
+target run. A diagnostic variant reaches the host's dynamic clone path;
+publication and clone progress remain under investigation.
