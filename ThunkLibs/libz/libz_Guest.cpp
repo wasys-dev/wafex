@@ -728,6 +728,11 @@ extern "C" int ZEXPORT gzgetc(gzFile File) {
   return fexfn_pack_FEXWasmGzipGetCBridge(GuestAddress(File));
 }
 
+// The zlib 1.2.5.2 macro calls this symbol when the buffer is empty.
+extern "C" int ZEXPORT gzgetc_(gzFile File) {
+  return ::gzgetc(File);
+}
+
 extern "C" int ZEXPORT gzungetc(int Character, gzFile File) {
   return fexfn_pack_FEXWasmGzipUngetCBridge(GuestAddress(File), Character);
 }
