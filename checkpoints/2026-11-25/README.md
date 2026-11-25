@@ -1532,3 +1532,13 @@ runtime image also passed an independent plain line-copy workload
 in Node and two Chrome rounds. Early runs hit outer timeouts. A
 standalone rerun completed the full script in about 54 seconds
 in Node. See `2026-11-25-original-sed`.
+
+## Original GNU tar
+
+Unmodified Debian GNU tar 1.35 extracted a ustar archive through
+a fork and exec from an x86-64 launcher. The launcher verified
+the UTF-8 file bytes, nested file, shared hardlink inode, symlink
+target, file mode, and mtime. Node and two Chrome rounds matched
+native output and exit 0. The machine and devices closed in each
+browser round, and Chrome closed at the end. See
+`2026-11-25-original-tar`.
