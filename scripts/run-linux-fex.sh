@@ -12,6 +12,7 @@ cpus=1
 prepare_only=0
 bundle_manifest=""
 guest_elf=""
+guest_name=""
 guest_rootfs=""
 binfmt_misc=0
 disk_image=""
@@ -28,7 +29,7 @@ usage() {
 Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         --fex-build PATH --work-dir PATH [--timeout-seconds COUNT] \
                         [--cpus COUNT] [--prepare-only [--bundle-manifest PATH]] \
-                        [--guest-elf PATH] [--guest-rootfs PATH] \
+                        [--guest-elf PATH [--guest-name NAME]] [--guest-rootfs PATH] \
                         [--binfmt-misc] \
                         [--disk-image PATH | --data-ext4 PATH] \
                         [--guest-arg VALUE]... \
@@ -49,6 +50,8 @@ through 4294967295, the runtime's CPU-count field range. The watchdog defaults
 to 300 seconds; an explicit timeout must be a positive base-10 integer.
 Repeat --guest-arg to pass arguments verbatim to the guest program; an empty
 value is a valid argument.
+--guest-name requires --guest-elf and uses NAME as the program's basename
+inside the initramfs. Use ASCII letters, digits, dots, underscores or hyphens.
 --prepare-only assembles the same bundle without starting Linux. Standard
 output gives the absolute initramfs path on the first line and, if supplied,
 the effective disk path on the second line.
@@ -82,7 +85,7 @@ while (($#)); do
     shift
     ;;
   --sdk-root | --runtime-assets | --kernel-js | --fex-build | --work-dir | --timeout-seconds | --cpus | \
-  --guest-elf | --guest-rootfs | --disk-image | --data-ext4 | --guest-arg | --expected-stdout | --expected-exit | --bundle-manifest)
+  --guest-elf | --guest-name | --guest-rootfs | --disk-image | --data-ext4 | --guest-arg | --expected-stdout | --expected-exit | --bundle-manifest)
     (($# >= 2)) || {
       usage >&2
       exit 2
@@ -99,6 +102,13 @@ while (($#)); do
     --timeout-seconds) timeout_seconds="$value" ;;
     --cpus) cpus="$value" ;;
     --guest-elf) guest_elf="$value" ;;
+    --guest-name)
+      if [[ ! $value =~ ^[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-]+$ ||
+        $value == . || $value == .. || ${#value} -gt 255 ]]; then
+        fail '--guest-name requires a safe ASCII basename'
+      fi
+      guest_name="$value"
+      ;;
     --guest-rootfs) guest_rootfs="$value" ;;
     --disk-image)
       [[ -n $value ]] || fail '--disk-image requires a nonempty path'
@@ -135,6 +145,12 @@ while (($#)); do
     ;;
   esac
 done
+
+guest_path=/x86-write-exit.elf
+if [[ -n $guest_name ]]; then
+  [[ -n $guest_elf ]] || fail '--guest-name requires --guest-elf'
+  guest_path="/.fex-test-program/$guest_name"
+fi
 
 if [[ -n $bundle_manifest ]]; then
   ((prepare_only)) || fail '--bundle-manifest requires --prepare-only'
@@ -411,6 +427,13 @@ else
   chmod 1777 "$rootfs/tmp"
 fi
 
+if [[ -n $guest_name ]]; then
+  # Reserve a new directory rather than resolving a supplied rootfs link
+  # that could alias a different launcher or runtime artifact.
+  mkdir -m 0755 -- "$rootfs${guest_path%/*}" ||
+    fail 'cannot create private guest program directory'
+fi
+
 install_rootfs_file() {
   local guest_path="$1"
   local source_path="$2"
@@ -444,12 +467,16 @@ if ((data_ext4)); then
   install_rootfs_file /.fex-test-data-ext4 "$data_ext4_marker_source" 0644
 fi
 
-"$sdk_root/bin/wasm-linux-dlopen-cc" -std=c11 -O2 -Wall -Wextra -Werror -Wcast-qual \
+launcher_defines=()
+if [[ -n $guest_name ]]; then
+  launcher_defines+=("-DFEX_TEST_GUEST_PATH=\"${guest_path}\"")
+fi
+"$sdk_root/bin/wasm-linux-dlopen-cc" -std=c11 -O2 -Wall -Wextra -Werror -Wcast-qual "${launcher_defines[@]}" \
   "$launcher_source" -o "$work_dir/init"
 install_rootfs_file /init "$work_dir/init" 0755
 
 if [[ -n $guest_elf ]]; then
-  install_rootfs_file /x86-write-exit.elf "$guest_elf" 0755
+  install_rootfs_file "$guest_path" "$guest_elf" 0755
 else
   "$host_cc" -nostdlib -static-pie -Wl,-e,_start "$guest_source" -o "$work_dir/x86-write-exit.elf"
   if ! "$readelf_tool" -h "$work_dir/x86-write-exit.elf" | grep -Eq 'Type:[[:space:]]+DYN'; then
@@ -458,7 +485,7 @@ else
   if "$readelf_tool" -l "$work_dir/x86-write-exit.elf" | grep -q 'INTERP'; then
     fail 'x86 fixture unexpectedly has PT_INTERP'
   fi
-  install_rootfs_file /x86-write-exit.elf "$work_dir/x86-write-exit.elf" 0755
+  install_rootfs_file "$guest_path" "$work_dir/x86-write-exit.elf" 0755
 fi
 
 # These private test data files are consumed by the prototype init launcher.

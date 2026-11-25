@@ -157,7 +157,9 @@ class RootedGuestPathsTest(unittest.TestCase):
 
             write_file(
                 os.path.join(sdk_root, "bin", "wasm-linux-dlopen-cc"),
-                b'#!/bin/sh\nset -eu\nout=\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = -o ]; then out=$2; shift 2; else shift; fi\ndone\n[ -n "$out" ]\nprintf \'%s\\n\' \'mock launcher\' >"$out"\nchmod 755 "$out"\n'
+                b"#!/bin/sh\nset -eu\nout=\n"
+                b'printf "%s\\n" "$@" >"${MOCK_FEX_COMPILER_ARGS:-/dev/null}"\n'
+                b'while [ $# -gt 0 ]; do\n  if [ "$1" = -o ]; then out=$2; shift 2; else shift; fi\ndone\n[ -n "$out" ]\nprintf \'%s\\n\' \'mock launcher\' >"$out"\nchmod 755 "$out"\n'
                 b'if [ "${MOCK_FEX_COMPILER_NOISE:-0}" = 1 ]; then echo mock compiler diagnostic; fi\n',
                 executable=True,
             )
@@ -409,9 +411,103 @@ class RootedGuestPathsTest(unittest.TestCase):
             )
             static_root = os.path.join(static_work, "rootfs")
             self.assertTrue(os.path.isfile(os.path.join(static_root, "init")))
-            self.assertTrue(
-                os.path.isfile(os.path.join(static_root, "x86-write-exit.elf"))
+            static_guest = os.path.join(static_root, "x86-write-exit.elf")
+            self.assertTrue(os.path.isfile(static_guest))
+            self.assertFalse(
+                os.path.lexists(os.path.join(static_root, ".fex-test-program"))
             )
+
+            for mode, base_args, source in (
+                ((), [*static_args, "--guest-elf", static_guest], static_guest),
+                (("--binfmt-misc",), runner_args, dynamic_elf),
+            ):
+                with self.subTest(named_launcher=mode):
+                    named_work = os.path.join(temp, f"named-work-{bool(mode)}")
+                    compiler_args = os.path.join(named_work, "compiler-args")
+                    named_args = list(base_args)
+                    named_args[work_dir_arg] = named_work
+                    named_result = subprocess.run(
+                        [
+                            *named_args,
+                            "--prepare-only",
+                            "--guest-name",
+                            "busybox",
+                            *mode,
+                        ],
+                        text=True,
+                        capture_output=True,
+                        env={**env, "MOCK_FEX_COMPILER_ARGS": compiler_args},
+                    )
+                    self.assertEqual(named_result.returncode, 0, named_result.stderr)
+                    named_root = os.path.join(named_work, "rootfs")
+                    named_guest = os.path.join(
+                        named_root, ".fex-test-program", "busybox"
+                    )
+                    with (
+                        open(named_guest, "rb") as staged,
+                        open(source, "rb") as original,
+                    ):
+                        self.assertEqual(staged.read(), original.read())
+                    self.assertEqual(stat.S_IMODE(os.stat(named_guest).st_mode), 0o755)
+                    self.assertFalse(
+                        os.path.lexists(os.path.join(named_root, "x86-write-exit.elf"))
+                    )
+                    with open(compiler_args) as arguments:
+                        self.assertIn(
+                            '-DFEX_TEST_GUEST_PATH="/.fex-test-program/busybox"',
+                            arguments.read().splitlines(),
+                        )
+
+            for name in (
+                "",
+                ".",
+                "..",
+                "../busybox",
+                "a/b",
+                'a"b',
+                "a b",
+                "é",
+                "a" * 256,
+            ):
+                with self.subTest(invalid_guest_name=name):
+                    invalid = subprocess.run(
+                        [run_script, "--guest-elf", dynamic_elf, "--guest-name", name],
+                        text=True,
+                        capture_output=True,
+                        env=env,
+                    )
+                    self.assertEqual(invalid.returncode, 2)
+                    self.assertIn(
+                        "--guest-name requires a safe ASCII basename", invalid.stderr
+                    )
+
+            missing_elf = subprocess.run(
+                [run_script, "--guest-name", "busybox"],
+                text=True,
+                capture_output=True,
+                env=env,
+            )
+            self.assertEqual(missing_elf.returncode, 2)
+            self.assertIn("--guest-name requires --guest-elf", missing_elf.stderr)
+
+            reserved = os.path.join(guest_rootfs, ".fex-test-program")
+            os.symlink("/", reserved)
+            try:
+                collision_args = list(runner_args)
+                collision_args[work_dir_arg] = os.path.join(temp, "collision-work")
+                collision = subprocess.run(
+                    [*collision_args, "--prepare-only", "--guest-name", "init"],
+                    text=True,
+                    capture_output=True,
+                    env=env,
+                )
+                self.assertEqual(collision.returncode, 2)
+                self.assertIn(
+                    "cannot create private guest program directory", collision.stderr
+                )
+                self.assertEqual(os.readlink(reserved), "/")
+            finally:
+                os.unlink(reserved)
 
             writable_work = os.path.join(temp, "writable-work")
             writable_args = list(static_args)

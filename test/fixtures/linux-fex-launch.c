@@ -10,7 +10,11 @@ static const char BinfmtMarkerPath[] = "/.fex-test-binfmt-misc";
 static const char BinfmtMountPath[] = "/proc/sys/fs/binfmt_misc";
 static const char BinfmtX86_64RulePath[] = "/proc/sys/fs/binfmt_misc/fex-x86_64";
 static const char BinfmtI386RulePath[] = "/proc/sys/fs/binfmt_misc/fex-i386";
+#ifdef FEX_TEST_GUEST_PATH
+static char* const BinfmtArgv0 = DefaultGuestPath;
+#else
 static char BinfmtArgv0[] = "binfmt-custom-argv0";
+#endif
 
 static bool BinfmtMarkerEnabled(void) {
   struct stat LinkStatus;
@@ -149,7 +153,7 @@ static int RunBinfmtGuest(char* GuestPath, const struct GuestArguments* GuestArg
   if (ChildArgv == NULL) {
     FailWithErrorAndPark("allocate binfmt guest argument vector", ENOMEM);
   }
-  ChildArgv[0] = (char*)BinfmtArgv0;
+  ChildArgv[0] = BinfmtArgv0;
   for (size_t Index = 0; Index < GuestArguments->Count; ++Index) {
     ChildArgv[Index + 1] = GuestArguments->Values[Index];
   }
@@ -245,7 +249,7 @@ int main(int Argc, char** Argv) {
   if (Argc != 1) {
     FailAndPark("binfmt launcher does not accept init arguments");
   }
-  char* GuestPath = "/x86-write-exit.elf";
+  char* GuestPath = DefaultGuestPath;
   struct ExpectedOutput* ExpectedOutput = &ExpectedOutputStorage;
   memset(ExpectedOutput, 0, sizeof(*ExpectedOutput));
   unsigned int ExpectedExit = 7;

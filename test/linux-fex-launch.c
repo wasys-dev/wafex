@@ -23,6 +23,12 @@
 
 extern char** environ;
 
+#ifdef FEX_TEST_GUEST_PATH
+static char DefaultGuestPath[] = FEX_TEST_GUEST_PATH;
+#else
+static char DefaultGuestPath[] = "/x86-write-exit.elf";
+#endif
+
 static const char ExpectedGuestOutput[] = "FEX_WASM_STATIC_PIE_WRITE_OK\n";
 #define OUTPUT_CAPACITY (1024U * 1024U)
 static const size_t OutputCapacity = OUTPUT_CAPACITY;
@@ -836,7 +842,7 @@ static int RunGuest(char* InterpreterPath, char* GuestPath, const struct GuestAr
 
 int main(int Argc, char** Argv) {
   char* InterpreterPath = "/FEX";
-  char* GuestPath = "/x86-write-exit.elf";
+  char* GuestPath = DefaultGuestPath;
   if (Argc == 3) {
     InterpreterPath = Argv[1];
     GuestPath = Argv[2];
