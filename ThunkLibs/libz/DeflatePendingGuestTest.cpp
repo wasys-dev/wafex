@@ -2,9 +2,11 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -23,6 +25,80 @@ int Fail(int Code, z_stream* Deflater = nullptr, z_stream* Inflater = nullptr) {
 
 std::size_t Produced(const z_stream& Stream, uInt Before) {
   return static_cast<std::size_t>(Before - Stream.avail_out);
+}
+
+int CheckPrimedRawStream() {
+  errno = EDOM;
+  if (::deflatePrime(nullptr, 3, 2) != Z_STREAM_ERROR || errno != EDOM) {
+    return 1;
+  }
+  z_stream Deflater {};
+  if (::deflateInit2(&Deflater, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS,
+                     8, Z_FIXED) != Z_OK) {
+    return 2;
+  }
+  auto* Inaccessible = reinterpret_cast<Bytef*>(uintptr_t {1});
+  Deflater.next_in = Inaccessible;
+  Deflater.avail_in = 7;
+  Deflater.next_out = Inaccessible;
+  Deflater.avail_out = 9;
+  unsigned Pending {};
+  int Bits {};
+  // Build an empty nonfinal fixed Huffman block: its three-bit header is
+  // followed by the seven zero bits of the fixed end-of-block symbol.
+  const auto CheckPrime = [&]() {
+    errno = EDOM;
+    if (::deflatePrime(&Deflater, 3, 0xfa) != Z_OK ||
+        ::deflatePending(&Deflater, &Pending, &Bits) != Z_OK || Pending != 0 || Bits != 3 ||
+        ::deflatePrime(&Deflater, 7, 0x80) != Z_OK ||
+        ::deflatePending(&Deflater, &Pending, &Bits) != Z_OK || Pending != 1 || Bits != 2 ||
+        ::deflatePrime(&Deflater, -1, 0) != Z_BUF_ERROR ||
+        ::deflatePrime(&Deflater, 17, 0) != Z_BUF_ERROR ||
+        ::deflatePrime(&Deflater, 0, -1) != Z_OK ||
+        ::deflatePending(&Deflater, &Pending, &Bits) != Z_OK || Pending != 1 || Bits != 2 ||
+        errno != EDOM || Deflater.next_in != Inaccessible || Deflater.avail_in != 7 ||
+        Deflater.next_out != Inaccessible || Deflater.avail_out != 9 ||
+        Deflater.total_in != 0 || Deflater.total_out != 0) {
+      return 3;
+    }
+    return 0;
+  };
+  const int PrimeFailure = CheckPrime();
+  if (PrimeFailure != 0) {
+    (void)::deflateEnd(&Deflater);
+    return PrimeFailure;
+  }
+
+  Bytef Payload[] = "raw deflate appended at bit ten";
+  Bytef Compressed[128] {};
+  Deflater.next_in = Payload;
+  Deflater.avail_in = sizeof(Payload);
+  Deflater.next_out = Compressed;
+  Deflater.avail_out = sizeof(Compressed);
+  const int Finish = ::deflate(&Deflater, Z_FINISH);
+  const uInt CompressedLength = static_cast<uInt>(Deflater.total_out);
+  if (::deflateEnd(&Deflater) != Z_OK || Finish != Z_STREAM_END ||
+      CompressedLength < 2 || Compressed[0] != 2 || (Compressed[1] & 3U) != 0 ||
+      ::deflatePrime(&Deflater, 3, 2) != Z_STREAM_ERROR) {
+    return 4;
+  }
+
+  z_stream Inflater {};
+  if (::inflateInit2(&Inflater, -MAX_WBITS) != Z_OK) {
+    return 5;
+  }
+  Bytef Decoded[sizeof(Payload)] {};
+  Inflater.next_in = Compressed;
+  Inflater.avail_in = CompressedLength;
+  Inflater.next_out = Decoded;
+  Inflater.avail_out = sizeof(Decoded);
+  const int Outcome = ::inflate(&Inflater, Z_FINISH);
+  const bool Correct = Outcome == Z_STREAM_END && Inflater.total_out == sizeof(Payload) &&
+                       std::memcmp(Decoded, Payload, sizeof(Payload)) == 0;
+  if (::inflateEnd(&Inflater) != Z_OK || !Correct) {
+    return 6;
+  }
+  return 0;
 }
 } // namespace
 
@@ -131,6 +207,9 @@ int main() {
     return Fail(13);
   }
 
+  if (const int PrimeFailure = CheckPrimedRawStream()) {
+    return Fail(20 + PrimeFailure);
+  }
   if (std::fwrite(SuccessToken, 1, sizeof(SuccessToken) - 1, stdout) != sizeof(SuccessToken) - 1) {
     return 14;
   }
