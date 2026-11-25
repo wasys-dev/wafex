@@ -282,3 +282,37 @@ staged store layout on Chrome completed twice with exact output and exit
 7, with machine/device shutdown in both runs. Evidence is in
 `2026-11-25-browser-private-store`. Public SDK run `45527376414` published
 both the closure and the matching kernel bundle for distro `dabbc19`.
+
+## Scalar SSE and half-precision execution
+
+The native IR frontend initially omitted virtual MXCSR metadata for some
+scalar predicates, and used the ARM rounding-state path for packed
+F32-to-F16. FEX `5b7251907` uses the selected backend's virtual MXCSR
+feature for those existing paths. JIT `61146f0` connects the probe's
+typed half conversion import to the real production C++ helper. With
+both changes, the narrow scalar compare, unordered scalar compare,
+half widening and half narrowing ELF fixtures matched native stdout
+and exit status in Node. All 23 core ELF differential checks also
+passed. Isolated compare probes checked the unmasked exception RIP,
+trap number, MXCSR and preserved destination. The Linux signal-handler
+fixture requires actual syscall delivery for `rt_sigaction` and remains
+pending. Logs are in `2026-11-25-scalar-sse-f16c`.
+
+JIT `70a64d9` adds `deflatePrime` through the managed zlib stream session.
+Native LLVM22 thunkgen verified `ZLIB_1.2.0.8`. The native reference and
+nonidentity-address production leaf composed a raw stream at a non-byte
+boundary and decompressed it successfully. JIT `47758f4` and `261e85a`
+add TUN send-buffer size and loop backing-FD requests, routed on Wasm in
+FEX `a6d3e13ca`. Native dual-queue TAP and loop machine-word tests passed.
+Current-source Wasm device and library execution remain pending.
+
+A native shared-pipe exercise showed that pipe-to-file splice can wait on
+the pipe mutex even with `SPLICE_F_NONBLOCK`. A concurrent splice to a full
+blocking socket holds that mutex. Mapped-destination refresh therefore
+requires a design that keeps the host splice outside the VMA lock and
+preserves writes and mapping changes during the unlocked interval.
+
+The SDK download and queued build use a frozen source snapshot containing
+FEX `09ca16c7f` and JIT `db2402f`. Source revisions and the matching
+kernel export manifest are in `2026-11-25-production-sdk-45527376414`.
+Subsequent source changes require their own target build record.
