@@ -1044,5 +1044,10 @@ on Node 24.18.0. The unmodified x86-64 CPython created a Deflate ZIP,
 checked the member names and CRCs, extracted each member and compared
 the resulting bytes. The launcher matched the native line
 `PYTHON_ZIPFILE_DEFLATE_OK 3 40984` and exit 0. The host returned
-success after awaiting machine shutdown. Browser execution of this
-workload remains separate.
+success after awaiting machine shutdown.
+
+The same image passed two independent Chrome 153.0.8010.36 sessions
+in 319.21 s and 320.08 s. Each matched the native output and exit 0,
+then closed the Linux machine, its devices and the browser. The
+artifact and the three successful runtime logs are stored under
+`2026-11-25-cpython-zipfile/importtime` in the recovery archive.
