@@ -474,3 +474,29 @@ now completes both dynamic loads under two CPUs in Node and Chrome.
 The x86 pthread synchronization workload still lacks a successful
 target run. A diagnostic variant reaches the host's dynamic clone path;
 publication and clone progress remain under investigation.
+
+## Unmodified dynamically linked GNU sha256sum
+
+Ubuntu coreutils `9.4-3ubuntu6.3` ran on the same fixed Linux64 SDK
+and FEX binaries. The original x86-64 executable uses the GNU ELF
+interpreter and depends on glibc and OpenSSL's `libcrypto.so.3`. The
+launcher staged those x86-64 libraries into a small root filesystem.
+It compared the output for a staged tar archive byte for byte with
+native coreutils and checked exit status 0. Node 24.18.0 returned
+after cleanup. Chrome 153.0.8010.36 ran the same initramfs twice,
+verifying the result and closing the machine and both devices each
+time. The archive, package versions, input hashes, and logs are in
+`2026-11-25-production-sdk-45527376414/gnu-sha-proof`.
+
+## Thread startup and concurrent publication boundary
+
+Synchronous tracing in a private Node overlay of the updated Worker
+runtime records successful replay of 298 previously loaded modules,
+a successful host clone, and entry into the new thread callback.
+Both x86 execution threads subsequently open new JIT modules. The
+trace shows successful publications from both Workers before the
+diagnostic run reaches its external time limit. The workload did
+not reach its synchronization and join acceptance stages. The
+remaining work is to measure progress across those overlapping module
+opens and locate any stalled transition. The trace rules out a
+failure confined to host thread creation or initial Worker admission.
