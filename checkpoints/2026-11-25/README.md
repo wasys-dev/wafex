@@ -1024,6 +1024,25 @@ format error reporting. The pinned native reference, Node and two
 Chrome boots matched `LIBZ_INFLATE_BACK_OK` and exit 7. Browser
 rounds completed machine, device and browser shutdown.
 
+## Integer rounding through the x86 floating-point environment
+
+JIT `60d36a7` adds `lrint`, `lrintf`, `llrint` and `llrintf` at
+`GLIBC_2.2.5`. The x86-64 shim executes the guest SSE2 conversion
+with the current rounding mode. The ordinary ELF checked all four
+modes, signed 64-bit limits, NaN, infinity, the distinction between
+invalid and inexact conversion, and preservation of existing flags
+and errno. Native glibc, Node and two Chrome rounds agreed on the
+output and exit 7. The browser rounds recorded full shutdown.
+
+## Legacy zlib macro character reads
+
+JIT `9cbdeb8` adds `gzgetc_@ZLIB_1.2.5.2` through the existing
+`gzgetc` implementation. An ordinary ELF built with the original
+zlib 1.2.5.2 headers contains the versioned relocation. It checked
+multiple bytes, positions, pushback and EOF. Native zlib 1.3.1,
+Node and two Chrome rounds matched output and exit 0. Both browser
+rounds recorded machine, device and browser shutdown.
+
 ## CPython ZIP workflow observation
 
 The unmodified Ubuntu x86-64 CPython 3.12 image staged the original
@@ -1051,3 +1070,19 @@ in 319.21 s and 320.08 s. Each matched the native output and exit 0,
 then closed the Linux machine, its devices and the browser. The
 artifact and the three successful runtime logs are stored under
 `2026-11-25-cpython-zipfile/importtime` in the recovery archive.
+
+## Unmodified SQLite WAL workflow
+
+Ubuntu SQLite 3.45.1 ran from its original x86-64 CLI and libsqlite3.
+The input enabled WAL with full synchronization, created an indexed
+table, committed 32 rows and rolled back an update. It checkpointed
+and truncated the WAL, reopened the database, verified the rows and
+ran `PRAGMA integrity_check`. It also exercised SQLite's SQL
+`log10` function with the existing libm thunk.
+
+The fixed Node 24.18.0 image matched the native output and exit 0 in
+79.09 s. Chrome 153.0.8010.36 matched them in two boots. Each boot
+observed the pass marker and closed the machine and devices before
+the browser closed. This workload uses one SQLite connection at a
+time on the in-memory root filesystem. The image and evidence are
+stored under `2026-11-25-ordinary-sqlite` in the recovery archive.
