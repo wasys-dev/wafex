@@ -1258,3 +1258,13 @@ Node and two Chrome boots matched all 71,680 archive bytes and exit 0.
 Native tar extracted the 66,000-byte file back to the original bytes.
 The two Chrome rounds recorded machine, device and browser shutdown.
 The exact image and evidence are in `2026-11-25-ordinary-tar`.
+
+## Unmodified file with the system magic database
+
+Ubuntu `file` 5.45 ran as the original dynamic x86-64 executable
+with its original libmagic and compiled magic database. One command
+recognized a dynamically linked ELF, a symbolic link and an ASCII
+text file. The fixed SDK Node runner matched the native output and
+exit 0. Two Chrome rounds matched the same output and exit, then
+closed the machine, both devices and the browser. The exact image,
+package versions and logs are in `2026-11-25-ordinary-file`.
