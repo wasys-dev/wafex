@@ -1308,3 +1308,49 @@ diff with an edited hunk and an appended line. Node and two Chrome
 rounds matched native stdout and exit 0. Both Chrome rounds closed
 the machine and devices before browser shutdown. The exact input,
 image and output are in `2026-11-25-ordinary-patch`.
+
+## Pipe splice growing an already mapped file
+
+The initialized-mapping baseline completed the splice but raised
+`SIGBUS` when the application read a newly exposed file page.
+JIT `cf59529` restores mapped backing using the live map and actual
+EOF after the host transfer. It populates the sparse gap and the
+transferred bytes, preserves unrelated private COW, and leaves
+pages beyond the rounded EOF faulting.
+
+The short-splice fixture matched native in Node and two Chrome
+rounds, including `SIGBUS` before growth and beyond the final EOF.
+Both browser rounds closed the machine, devices and browser. Existing
+positioned-write growth and private `ftruncate` remap fixtures also
+passed in Node with the rebuilt binary. Outside-FEX inode changes
+are still subject to the existing concurrent readback limits. See
+`2026-11-25-splice-growth`.
+
+A separate two-Worker case waited until `/proc/self/task/<tid>/syscall`
+reported the worker in `splice` on the empty pipe. The controller
+replaced an alias at the same guest address with a different inode,
+dirtied a separate byte in the remaining alias, and wrote to the
+pipe. The rebuilt binary passed in Node and two Chrome rounds with
+exact native output, exit 0 and complete browser shutdown. The new
+inode kept its marker, and the surviving alias showed both the pipe
+payload and unrelated dirty byte. See `2026-11-25-splice-concurrent`.
+
+## Unmodified GNU gzip compressing a file
+
+The original x86-64 gzip executable compressed the same 66,000-byte
+file with `gzip -n -9 -c`. Node and two Chrome rounds matched the
+5,641-byte native gzip stream and exit 0. Native gzip decompressed
+the stream back to the exact input. Both browser rounds completed
+shutdown. The image, reference stream and logs are in
+`2026-11-25-ordinary-gzip`.
+
+## SQLite loading a native x86-64 extension
+
+The original Ubuntu SQLite 3.45.1 executable loaded a separately
+compiled x86-64 shared extension with its standard `.load` command.
+The extension used the standard `sqlite3ext.h` API table to register
+a scalar function and return UTF-8 and NULL results. The consumer
+verified Unicode repetition, ASCII, an empty result, and NULL.
+Native, Node and two Chrome rounds agreed on stdout and exit 0,
+including browser shutdown. The extension source, shared object,
+SQL, exact image and logs are in `2026-11-25-sqlite-extension`.
