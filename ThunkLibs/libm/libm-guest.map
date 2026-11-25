@@ -52,7 +52,7 @@ GLIBC_2.23 {
 } GLIBC_2.2.5;
 
 GLIBC_2.25 {
-  global: totalorder; totalorderf; totalordermag; totalordermagf;
+  global: canonicalize; canonicalizef; totalorder; totalorderf; totalordermag; totalordermagf;
 } GLIBC_2.2.5;
 
 GLIBC_2.27 {

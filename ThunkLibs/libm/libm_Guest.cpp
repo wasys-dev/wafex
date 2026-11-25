@@ -88,16 +88,15 @@ bool IsSignalingNaN(float Value) noexcept {
   return Bits > 0x7f800000U && Bits < 0x7fc00000U;
 }
 
-// A signaling operand takes precedence over infinity in glibc cabs.
-// Quiet it in the guest so its MXCSR also records the invalid exception.
-double PropagateComplexNaN(double Real, double Imaginary) noexcept {
-  __asm__ volatile("addsd %1, %0" : "+x"(Real) : "x"(Imaginary));
-  return Real;
+// Guest SSE arithmetic quiets signaling NaNs and records invalid in MXCSR.
+double PropagateNaN(double Left, double Right) noexcept {
+  __asm__ volatile("addsd %1, %0" : "+x"(Left) : "x"(Right));
+  return Left;
 }
 
-float PropagateComplexNaN(float Real, float Imaginary) noexcept {
-  __asm__ volatile("addss %1, %0" : "+x"(Real) : "x"(Imaginary));
-  return Real;
+float PropagateNaN(float Left, float Right) noexcept {
+  __asm__ volatile("addss %1, %0" : "+x"(Left) : "x"(Right));
+  return Left;
 }
 
 // Quiet comparisons raise invalid for signaling NaNs while returning false
@@ -135,7 +134,7 @@ double cabs(__complex__ double Value) noexcept {
   const double Real = __real__ Value;
   const double Imaginary = __imag__ Value;
   if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
-    return PropagateComplexNaN(Real, Imaginary);
+    return PropagateNaN(Real, Imaginary);
   }
   return fexfn_pack_hypot(Real, Imaginary);
 }
@@ -144,7 +143,7 @@ float cabsf(__complex__ float Value) noexcept {
   const float Real = __real__ Value;
   const float Imaginary = __imag__ Value;
   if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
-    return PropagateComplexNaN(Real, Imaginary);
+    return PropagateNaN(Real, Imaginary);
   }
   return fexfn_pack_hypotf(Real, Imaginary);
 }
@@ -153,7 +152,7 @@ double carg(__complex__ double Value) noexcept {
   const double Real = __real__ Value;
   const double Imaginary = __imag__ Value;
   if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
-    return PropagateComplexNaN(Real, Imaginary);
+    return PropagateNaN(Real, Imaginary);
   }
   return fexfn_pack_atan2(Imaginary, Real);
 }
@@ -162,7 +161,7 @@ float cargf(__complex__ float Value) noexcept {
   const float Real = __real__ Value;
   const float Imaginary = __imag__ Value;
   if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
-    return PropagateComplexNaN(Real, Imaginary);
+    return PropagateNaN(Real, Imaginary);
   }
   return fexfn_pack_atan2f(Imaginary, Real);
 }
@@ -228,6 +227,18 @@ int __issignaling(double Value) noexcept {
 
 int __issignalingf(float Value) noexcept {
   return IsSignalingNaN(Value);
+}
+
+int canonicalize(double* Destination, const double* Source) noexcept {
+  const double Value = *Source;
+  *Destination = IsSignalingNaN(Value) ? PropagateNaN(Value, Value) : Value;
+  return 0;
+}
+
+int canonicalizef(float* Destination, const float* Source) noexcept {
+  const float Value = *Source;
+  *Destination = IsSignalingNaN(Value) ? PropagateNaN(Value, Value) : Value;
+  return 0;
 }
 
 int FEXLibMTotalOrderByPointer(const double* Left, const double* Right) noexcept {
