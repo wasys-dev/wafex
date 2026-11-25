@@ -2335,8 +2335,12 @@ small entry point, and the resulting x86 ELF executed under FEX
 and verified its computation. Node and two Chromium rounds
 compared the object and linked executable byte for byte against
 native GNU binutils and checked the program's exit and shutdown.
-An additional image integrating the original compiler front end
-into this same shell pipeline is running.
+An additional image ran the original GCC 12 `cc1 -O2`, GNU assembler
+and GNU linker in one shell session, then executed the resulting x86
+ELF. Node and both Chromium rounds verified the assembly, object and
+executable byte for byte, along with the computation and exit status.
+Both Chromium rounds observed machine and device closure before the
+browser closed.
 
 JIT `41cfd49` adds seven versioned x86-64 libm symbols for
 80-bit `long double`. The sign functions return through x87 ST(0).
@@ -2355,3 +2359,41 @@ blocks and duplicate edges are excluded. Two flag consumers and
 a self-modifying x86 program passed in Node and two Chromium
 rounds each, including shutdown. Evidence is archived under
 `2026-11-26-binutils-long-double-smc`.
+
+## Versioned roundeven and ZIP cache diagnostics
+
+JIT `74852d3` supplies x86-64 `roundeven` and `roundevenf` at
+`GLIBC_2.25`. The dynamic x86 consumer checked both widths across
+four rounding modes, signed zero, errno, existing exception flags,
+and a signaling NaN with the inexact exception unmasked. Node and
+two Chromium rounds verified the expected output, exit status and
+shutdown.
+
+At 36,864 cache misses, the original CPython ZIP diagnostic had
+seen 14,150 distinct guest instruction addresses. At that same
+sample point, the 512 MiB cache saw 20,278 and the executed-twice
+retention policy saw 14,073. These counters use guest addresses
+and do not identify distinct versions of code at the same address.
+The base ran to its 150-second diagnostic limit. The two candidates
+ran to their 360-second limits without completing the ZIP workload.
+Peak RSS for the larger candidate was 5,530,064 KiB, compared with
+4,077,704 KiB for the base and 4,033,396 KiB for the retention
+candidate. The default capacity and eviction policy remain in place.
+Exact images, patches and logs are archived under
+`2026-11-26-zip-misses-roundeven`.
+
+## Masked x87 status candidate
+
+A static x86 fixture exercised sticky precision, divide-by-zero,
+overflow, underflow and invalid flags; explicit denormal-bit
+restoration via `FLDENV`; and clearing with `FNCLEX` and `FNINIT`.
+It also checked the stack top and a retained x87 value across
+`FNCLEX`. Native x86, Node and two Chromium rounds passed the
+extended probe. Both Chromium runs verified machine and device
+closure, and the browser closed. The original Wasm build failed
+the initial status probe. Before integrating the candidate, the
+reduced-precision `FRSTOR` path needs a check that its internal
+representation conversions cannot add exception flags to restored
+state. Unmasked exception delivery and generated denormal flags
+are still open. The candidate patches, image and logs are in
+`2026-11-26-x87-sticky-status`.
