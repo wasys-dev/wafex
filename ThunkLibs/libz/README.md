@@ -3,7 +3,7 @@
 This private thunk exposes `compressBound`, `compress2`, `uncompress`,
 `uncompress2`, `crc32`, `adler32`, default-allocator streaming inflate, and
 default-allocator streaming deflate. The streaming entrypoints include
-`inflateInit_`, `inflateInit2_`, `inflate`, `inflateReset`, `inflateReset2`,
+`inflateInit_`, `inflateInit2_`, `inflate`, `inflateReset`, `inflateReset2`, `inflateResetKeep`,
 `inflateEnd`, `deflateInit_`, `deflateInit2_`, `deflate`, `deflateReset`, and
 `deflateEnd`, `inflateCopy`, and `deflateCopy`. It also exposes
 `inflateSetDictionary`, `inflateGetDictionary`,
@@ -41,10 +41,10 @@ length writeback.
 The streaming implementation owns each host `z_stream` in one synchronized
 session registry shared by inflate and deflate. Tokens are unique across both
 families, and each operation checks the family tag before using a session.
-Input and output are staged through guest-memory copies. `inflateReset`,
-`inflateReset2`, and `deflateReset` operate on their existing host stream and
-retain its allocator and session token; reset does not end and recreate the
-stream. The default allocator profile is supported: guest-visible `zalloc` and
+Input and output are staged through guest-memory copies. The reset operations
+keep the existing host stream, allocator, and session token. `inflateResetKeep`
+also retains the decoded history window and is exported at `ZLIB_1.2.5.2`.
+The default allocator profile is supported: guest-visible `zalloc` and
 `zfree` fields contain valid guest callback addresses, while custom callbacks
 are rejected and never invoked by host zlib. zlib diagnostics are mapped to
 guest-side static strings, so host pointers do not escape into guest state.

@@ -380,3 +380,28 @@ faulting RIP and pending registers through the probe memory adapters.
 All 23 core ELF comparisons also passed. Logs and temporary probe
 sources are in `2026-11-25-addr32-rep-move`. The frozen SDK smoke
 snapshot predates this pair of commits.
+
+## LODS segment overrides and retained inflate history
+
+FEX `b3c51a41b` passes decoded FS and GS source overrides to the Wasm
+long-mode LODS paths. JIT fixture `69282c7` ran as the same static PIE
+on native x86 and through actual FEX IR on Node Wasm. Both exited 0.
+The five cases cover single and repeated loads, forward and backward
+direction, address truncation and full-width indices, and preserved
+flags. All 23 core differential checks also passed. The probe handles
+the exit syscall outside the target kernel.
+
+JIT `0134fad` exposes `inflateResetKeep@ZLIB_1.2.5.2` on the managed
+stream. Native zlib 1.3.1 and a nonidentity production bridge both
+decoded a subsequent raw block using the retained dictionary. The
+ordinary reset discarded the dictionary. The actual native thunkgen
+and guest link verified symbol versioning. The target execution of
+this revision remains pending.
+
+The SDK artifact was resumed and verified by SHA-256. The full
+`BUILD_THUNKS=ON` configuration stopped at its required desktop
+OpenGL dependency. The fixed source build now uses the normal HostLibs
+component selector with `libfex_thunk_test`. An independent native
+build produced the x86 guest thunk and linked the static PIE scalar
+consumer. Reproduction records are in `2026-11-25-lods-inflate-reset-keep`
+and `2026-11-25-production-sdk-45527376414`.
