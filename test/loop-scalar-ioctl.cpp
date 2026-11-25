@@ -94,6 +94,14 @@ extern "C" long __wrap_syscall(long Number, ...) {
 int main() {
   constexpr std::uint64_t Word64 = 0xF123'4567'7654'1000ULL;
   constexpr std::uint32_t Word32 = 0x8765'1000U;
+  // A high-only x86-64 immediate catches truncation to a disabled request.
+  // The i386 sign bit catches sign-extension and either case catches bool conversion.
+  constexpr std::uint64_t DirectIO64 = 0xF123'4567'0000'0000ULL;
+  constexpr std::uint32_t DirectIO32 = 0x8000'0000U;
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_DIRECT_IO, DirectIO64, DirectIO64);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_DIRECT_IO, DirectIO32, DirectIO32, 0, EINVAL);
+  CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_DIRECT_IO, std::uint64_t {0}, 0);
+  CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_DIRECT_IO, std::uint32_t {0}, 0);
   CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_CAPACITY, Word64, 0);
   CheckIoctl(FEXWasmGuestBlockIoctl32, LOOP_SET_CAPACITY, Word32, 0);
   CheckIoctl(FEXWasmGuestBlockIoctl, LOOP_SET_BLOCK_SIZE, Word64, Word64);
