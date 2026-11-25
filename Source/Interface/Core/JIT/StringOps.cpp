@@ -34,21 +34,49 @@ namespace {
     Function.If();
   }
 
-  void EmitLoopBodyEnd(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
+  void EmitLoopBodyEnd(LoweringContext& Context, uint32_t CountLocal, void (*EmitProgress)(LoweringContext&)) {
+    auto& Function = Context.Function;
     Function.LocalGet(CountLocal);
     Function.I64Const(1);
     Function.I64Sub();
-    Function.LocalSet(CountLocal);
+    Function.LocalTee(CountLocal);
+
+    // With single-stepping inactive, return to the dispatcher within 1024
+    // completed elements. The caller has advanced the address to the next
+    // element. A zero count completes through the normal IR path.
+    Function.I64Const(1024 - 1);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.If();
+    Function.LocalGet(CountLocal);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    // Packed TF may owe a trap for this instruction. A synthetic same-RIP
+    // entry would consume it before the existing single-step path can finish.
+    constexpr uint32_t TrapFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC]);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load8U(TrapFlagOffset), "Wasm64 could not load the packed TF state at the REP polling boundary");
+    Function.I64Eqz();
+    Function.I32And();
+    Function.If();
+    EmitMaterializeGuestRegisters(Function);
+    EmitProgress(Context);
+    EmitPublishGuestRIP(Function);
+    Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+    Function.Return();
+    Function.End();
+    Function.End();
+
     Require(Function.Br(1), "Wasm64 could not encode a string memory loop branch");
     Function.End();
     Function.End();
   }
 
   template<bool HasPrefix>
-  void EmitRepStosFaultState(LoweringContext& Context) {
+  void EmitRepStosProgress(LoweringContext& Context) {
     auto& Function = Context.Function;
-    // The loop advances these locals only after a successful store. Keep
-    // the faulting element pending when execution resumes at REP STOS.
+    // The loop advances these locals only after a successful store. They
+    // identify the next element to execute when resuming at REP STOS.
     constexpr uint32_t CountOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX]);
     constexpr uint32_t DestinationOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RDI]);
     Function.LocalGet(WasmStateParameter);
@@ -61,10 +89,10 @@ namespace {
       Function.LocalGet(WasmMemoryResultLocal);
       Function.I64Sub();
     }
-    Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the faulting REP STOS destination");
+    Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the pending REP STOS destination");
   }
 
-  void EmitRepMovsFaultState(LoweringContext& Context) {
+  void EmitRepMovsProgress(LoweringContext& Context) {
     auto& Function = Context.Function;
     constexpr auto Count = FEXCore::X86State::REG_RCX;
     constexpr uint32_t GPROffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
@@ -94,7 +122,7 @@ namespace {
       // The frontend rejects address-size overrides. Compat offsets wrap at
       // 32 bits and are zero-extended in the materialized guest frame.
       NormalizeIntegerTop(Function, Context.GuestAddressSize);
-      Require(Function.I64Store(GPROffset + Register * sizeof(uint64_t)), "Wasm64 could not store a faulting REP MOVS offset");
+      Require(Function.I64Store(GPROffset + Register * sizeof(uint64_t)), "Wasm64 could not store a pending REP MOVS offset");
     }
   }
 
@@ -130,13 +158,14 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitLoopBodyStart(Function, WasmScratchLocal1);
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal2);
-    EmitGuestMemoryStore(*this, Set->Size, HasPrefix ? EmitRepStosFaultState<true> : EmitRepStosFaultState<false>);
+    const auto EmitProgress = HasPrefix ? EmitRepStosProgress<true> : EmitRepStosProgress<false>;
+    EmitGuestMemoryStore(*this, Set->Size, EmitProgress);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Add();
     Function.LocalSet(WasmScratchLocal0);
-    EmitLoopBodyEnd(Function, WasmScratchLocal1);
+    EmitLoopBodyEnd(*this, WasmScratchLocal1, EmitProgress);
 
     // The IR result excludes Prefix, even though stores use Addr + Prefix.
     Function.LocalGet(WasmScratchLocal0);
@@ -165,11 +194,11 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
 
     EmitLoopBodyStart(Function, WasmScratchLocal2);
     Function.LocalGet(WasmScratchLocal1);
-    EmitGuestMemoryLoad(*this, Copy->Size, EmitRepMovsFaultState);
+    EmitGuestMemoryLoad(*this, Copy->Size, EmitRepMovsProgress);
     Function.LocalSet(WasmMemoryResultLocal);
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmMemoryResultLocal);
-    EmitGuestMemoryStore(*this, Copy->Size, EmitRepMovsFaultState);
+    EmitGuestMemoryStore(*this, Copy->Size, EmitRepMovsProgress);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmArithmeticResultLocal);
@@ -179,7 +208,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Add();
     Function.LocalSet(WasmScratchLocal1);
-    EmitLoopBodyEnd(Function, WasmScratchLocal2);
+    EmitLoopBodyEnd(*this, WasmScratchLocal2, EmitRepMovsProgress);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalSet(DstOutputLocal);
