@@ -1643,3 +1643,16 @@ non-advancing peeks. The control build returned EOPNOTSUPP. Node
 and two Chrome rounds matched native stdout and exit 0. Each round
 closed the machine and both devices, then Chrome closed after round
 two. See `2026-11-26-socket-peek-off`.
+
+## File allocation and existing shared mappings
+
+JIT `d688cd6` builds the existing file allocation adapter and FEX
+`527c3454e` routes x86-64 `fallocate` through it in the Wasm64 build.
+The control build did not update mapped aliases after
+`FALLOC_FL_ZERO_RANGE` extended an ext4 file. The fixed build matched
+the expected bytes, growth and exit status in Node and two Chrome
+rounds. Each round mounted a fresh writable ext4 disk and closed the
+machine and all three devices. Chrome closed after round two.
+Four native fixtures passed for the allocation adapter. The target
+run exercised shared mapping growth and zeroing.
+See `2026-11-26-fallocate-wiring`.
