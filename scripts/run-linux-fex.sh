@@ -10,6 +10,7 @@ work_dir=""
 timeout_seconds=300
 cpus=1
 prepare_only=0
+bundle_manifest=""
 guest_elf=""
 guest_rootfs=""
 binfmt_misc=0
@@ -26,7 +27,7 @@ usage() {
   cat <<'EOF'
 Usage: run-linux-fex.sh --sdk-root PATH --runtime-assets PATH --kernel-js PATH \
                         --fex-build PATH --work-dir PATH [--timeout-seconds COUNT] \
-                        [--cpus COUNT] [--prepare-only] \
+                        [--cpus COUNT] [--prepare-only [--bundle-manifest PATH]] \
                         [--guest-elf PATH] [--guest-rootfs PATH] \
                         [--binfmt-misc] \
                         [--disk-image PATH | --data-ext4 PATH] \
@@ -51,6 +52,12 @@ value is a valid argument.
 --prepare-only assembles the same bundle without starting Linux. Standard
 output gives the absolute initramfs path on the first line and, if supplied,
 the effective disk path on the second line.
+--bundle-manifest writes a new browser bundle JSON alongside preparation.
+It requires the packaged kernel dist/index.js with its matching Wasm and bytes
+module. An attached disk must fit the browser fixture's 64 MiB limit.
+The manifest's parent directory must exist. The manifest records local paths.
+Keep the work directory, kernel package and any original snapshot image in
+place while using it. A writable ext4 image lives in the work directory.
 At most one disk image may be supplied. --data-ext4 also adds an empty launcher
 marker that mounts an ext4 disk at /mnt/data. --disk-image uses the runtime's
 read-only first-disk snapshot mode. --data-ext4 instead creates a private,
@@ -75,7 +82,7 @@ while (($#)); do
     shift
     ;;
   --sdk-root | --runtime-assets | --kernel-js | --fex-build | --work-dir | --timeout-seconds | --cpus | \
-  --guest-elf | --guest-rootfs | --disk-image | --data-ext4 | --guest-arg | --expected-stdout | --expected-exit)
+  --guest-elf | --guest-rootfs | --disk-image | --data-ext4 | --guest-arg | --expected-stdout | --expected-exit | --bundle-manifest)
     (($# >= 2)) || {
       usage >&2
       exit 2
@@ -111,6 +118,10 @@ while (($#)); do
     --guest-arg) guest_args+=("$value") ;;
     --expected-stdout) expected_stdout="$value" ;;
     --expected-exit) expected_exit="$value" ;;
+    --bundle-manifest)
+      [[ -n $value ]] || fail '--bundle-manifest requires a nonempty path'
+      bundle_manifest="$value"
+      ;;
     esac
     ;;
   -h | --help)
@@ -125,6 +136,11 @@ while (($#)); do
   esac
 done
 
+if [[ -n $bundle_manifest ]]; then
+  ((prepare_only)) || fail '--bundle-manifest requires --prepare-only'
+  command -v python3 >/dev/null 2>&1 || fail 'python3 is required for --bundle-manifest'
+  [[ ! -e $bundle_manifest && ! -L $bundle_manifest ]] || fail 'bundle manifest path already exists'
+fi
 if ((prepare_only)); then
   # Reserve stdout for the artifact paths, even if a build tool prints there.
   exec 3>&1 1>&2
@@ -161,6 +177,10 @@ fi
 for tool in realpath find install timeout sed head grep chmod mkdir; do
   command -v "$tool" >/dev/null 2>&1 || fail "required host tool is missing: $tool"
 done
+if [[ -n $bundle_manifest ]]; then
+  bundle_manifest="$(realpath -m -- "$bundle_manifest")"
+  [[ -d ${bundle_manifest%/*}/ ]] || fail 'bundle manifest parent directory does not exist'
+fi
 host_cc="${HOST_CC:-cc}"
 readelf_tool="${READELF:-readelf}"
 command -v "$host_cc" >/dev/null 2>&1 || fail "host x86-64 compiler is missing: $host_cc"
@@ -192,6 +212,9 @@ if [[ -n $disk_image ]]; then
   [[ $disk_image_bytes =~ ^[0-9]+$ ]] || fail "disk image size is not a decimal byte count: $disk_image"
   ((10#$disk_image_bytes > 0 && 10#$disk_image_bytes % 512 == 0)) ||
     fail "disk image size must be a positive multiple of 512 bytes: $disk_image"
+  if [[ -n $bundle_manifest ]] && ((10#$disk_image_bytes > 64 * 1024 * 1024)); then
+    fail 'browser bundle disk must fit the 64 MiB limit'
+  fi
 fi
 if ((data_ext4)); then
   command -v dd >/dev/null 2>&1 || fail 'required host tool is missing: dd'
@@ -209,6 +232,18 @@ done
 [[ -x $runtime_assets/node ]] || fail 'runtime Node executable is not executable'
 [[ -x $runtime_assets/cpio ]] || fail 'runtime cpio executable is not executable'
 [[ -f $kernel_js ]] || fail "kernel JavaScript module is missing: $kernel_js"
+if [[ -n $bundle_manifest ]]; then
+  [[ $kernel_js == */dist/index.js ]] || fail 'browser bundle requires --kernel-js to resolve to dist/index.js'
+  browser_kernel_dist="${kernel_js%/index.js}"
+  browser_kernel_package="${browser_kernel_dist%/dist}"
+  browser_vmlinux="$(realpath -e -- "$browser_kernel_package/vmlinux.wasm")" ||
+    fail 'browser bundle kernel package is missing vmlinux.wasm'
+  browser_bytes="$(realpath -e -- "$browser_kernel_package/node_modules/@lowland/bytes/dist/index.js")" ||
+    fail 'browser bundle kernel package is missing its bytes module'
+  for asset in "$kernel_js" "$browser_vmlinux" "$browser_bytes"; do
+    [[ -f $asset && -r $asset && -s $asset ]] || fail "browser bundle asset is unreadable or empty: $asset"
+  done
+fi
 
 for artifact in \
   "$fex_build/Bin/FEX" \
@@ -459,6 +494,45 @@ install_rootfs_file "$install_prefix/share/fex-emu/AppConfig/steamwebhelper.json
 [[ -s $initramfs ]] || fail 'assembled initramfs is empty'
 
 if ((prepare_only)); then
+  if [[ -n $bundle_manifest ]]; then
+    disk_mode=snapshot
+    if ((data_ext4)); then
+      disk_mode=data-ext4
+    fi
+    python3 - "$bundle_manifest" "$initramfs" "$browser_vmlinux" "$browser_kernel_dist" "$browser_bytes" \
+      "$disk_mode" "$runner_disk_image" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+manifest, archive, vmlinux, kernel_dist, bytes_module, disk_mode, disk_path = sys.argv[1:]
+destination = Path(manifest)
+payload = {
+    "schemaVersion": 1,
+    "initramfs": archive,
+    "vmlinux": vmlinux,
+    "kernelDist": kernel_dist,
+    "bytesModule": bytes_module,
+    "disk": {"mode": disk_mode, "path": disk_path} if disk_path else None,
+}
+
+# Publish only the complete JSON and preserve any concurrent file at the target.
+temporary = None
+try:
+    with tempfile.NamedTemporaryFile("w", dir=destination.parent, encoding="utf-8", delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump(payload, stream, indent=2)
+        stream.write("\n")
+    os.link(temporary, destination)
+except OSError as error:
+    sys.exit(f"run-linux-fex: cannot write bundle manifest: {error}")
+finally:
+    if temporary is not None:
+        temporary.unlink(missing_ok=True)
+PY
+  fi
   printf '%s\n' "$initramfs" >&3
   if [[ -n $runner_disk_image ]]; then
     printf '%s\n' "$runner_disk_image" >&3

@@ -5,6 +5,7 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import re
@@ -34,6 +35,43 @@ def parse_cpu_count(value):
     raise argparse.ArgumentTypeError(
         f"CPU count must be a decimal integer from 1 through {MAX_CPUS}"
     )
+
+
+def read_bundle_manifest(path):
+    manifest = path.resolve(strict=True)
+    if not manifest.is_file():
+        raise ValueError("bundle manifest must be a regular file")
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get("schemaVersion")) is not int
+        or payload["schemaVersion"] != 1
+    ):
+        raise ValueError("bundle manifest requires schemaVersion 1")
+
+    def local_path(field, value):
+        if (
+            not isinstance(value, str)
+            or not value
+            or "\0" in value
+            or value.startswith("//")
+            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value)
+        ):
+            raise ValueError(f"bundle manifest {field} must name a local path")
+        return manifest.parent / value
+
+    paths = tuple(
+        local_path(field, payload.get(field))
+        for field in ("initramfs", "vmlinux", "kernelDist", "bytesModule")
+    )
+    if "disk" not in payload:
+        raise ValueError("bundle manifest must specify disk or null")
+    disk = payload["disk"]
+    if disk is None:
+        return paths, None, None
+    if not isinstance(disk, dict) or disk.get("mode") not in ("snapshot", "data-ext4"):
+        raise ValueError("bundle manifest disk mode must be snapshot or data-ext4")
+    return paths, local_path("disk.path", disk.get("path")), disk["mode"]
 
 
 def handler_for(assets, kernel_dist):
@@ -130,10 +168,15 @@ def main():
         description=__doc__,
         epilog="Open the printed URL in a local browser and wait for #result to show PASS or FAIL.",
     )
-    parser.add_argument("--initramfs", type=Path, required=True)
-    parser.add_argument("--vmlinux", type=Path, required=True)
-    parser.add_argument("--kernel-dist", type=Path, required=True)
-    parser.add_argument("--bytes-module", type=Path, required=True)
+    parser.add_argument(
+        "--bundle-manifest", type=Path,
+        help="Local prepared bundle JSON referencing existing files in place. "
+        "Replaces the four manual asset paths and disk options.",
+    )
+    parser.add_argument("--initramfs", type=Path)
+    parser.add_argument("--vmlinux", type=Path)
+    parser.add_argument("--kernel-dist", type=Path)
+    parser.add_argument("--bytes-module", type=Path)
     disk_options = parser.add_mutually_exclusive_group()
     disk_options.add_argument("--disk-image", type=Path, help="Read-only snapshot image, up to 64 MiB.")
     disk_options.add_argument("--data-ext4", type=Path, help="Ext4 source for fresh writable copies, up to 64 MiB.")
@@ -153,9 +196,19 @@ def main():
         query["cpus"] = args.cpus
     if args.expected_stage:
         query["stage"] = args.expected_stage
+    inputs = (args.initramfs, args.vmlinux, args.kernel_dist, args.bytes_module)
     disk_input = args.disk_image if args.disk_image is not None else args.data_ext4
+    disk_mode = "snapshot" if args.disk_image is not None else "data-ext4"
+    if args.bundle_manifest is not None:
+        if any(value is not None for value in (*inputs, disk_input)):
+            parser.error("--bundle-manifest cannot be combined with manual asset or disk options")
+    elif any(value is None for value in inputs):
+        parser.error("supply --bundle-manifest or all of --initramfs, --vmlinux, --kernel-dist and --bytes-module")
     try:
-        kernel_dist = args.kernel_dist.resolve(strict=True)
+        if args.bundle_manifest is not None:
+            inputs, disk_input, disk_mode = read_bundle_manifest(args.bundle_manifest)
+        initramfs, vmlinux, kernel_dist, bytes_module = inputs
+        kernel_dist = kernel_dist.resolve(strict=True)
         entry = (kernel_dist / "index.js").resolve(strict=True)
         page = (Path(__file__).resolve().parent.parent / "test/fex-browser-runner.html").resolve(strict=True)
         if not entry.is_file() or not entry.is_relative_to(kernel_dist) or entry.suffix != ".js":
@@ -163,9 +216,9 @@ def main():
         assets = {
             "/": (page, "text/html; charset=utf-8"),
             "/index.html": (page, "text/html; charset=utf-8"),
-            "/initramfs.cpio": (args.initramfs.resolve(strict=True), "application/octet-stream"),
-            "/kernel/vmlinux.wasm": (args.vmlinux.resolve(strict=True), "application/wasm"),
-            "/bytes.js": (args.bytes_module.resolve(strict=True), JS_TYPE),
+            "/initramfs.cpio": (initramfs.resolve(strict=True), "application/octet-stream"),
+            "/kernel/vmlinux.wasm": (vmlinux.resolve(strict=True), "application/wasm"),
+            "/bytes.js": (bytes_module.resolve(strict=True), JS_TYPE),
         }
         if any(not path.is_file() for path, _ in assets.values()):
             parser.error("the page, initramfs, vmlinux and bytes module must be regular files")
@@ -174,9 +227,13 @@ def main():
             if not disk.is_file() or not valid_disk_size(disk.stat().st_size):
                 parser.error("the disk must be a regular, nonempty sector-aligned image up to 64 MiB")
             assets[DISK_ROUTE] = (disk, "application/octet-stream")
-            query["disk"] = "snapshot" if args.disk_image is not None else "data-ext4"
+            query["disk"] = disk_mode
+        if args.bundle_manifest is not None:
+            for path in (entry, *(path for path, _ in assets.values())):
+                if not os.access(path, os.R_OK) or path.stat().st_size == 0:
+                    parser.error(f"bundle asset is unreadable or empty: {path}")
         server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(assets, kernel_dist))
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     with server:
         suffix = "?" + urlencode(query) if query else ""
