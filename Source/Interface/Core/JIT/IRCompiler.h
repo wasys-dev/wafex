@@ -28,6 +28,7 @@ inline constexpr uint32_t Wasm64FixedFPRCount = 16;
 struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
   uint64_t GuestEntry {};
+  fextl::vector<uint64_t> GuestEntries;
 };
 
 struct WasmSystemImports {

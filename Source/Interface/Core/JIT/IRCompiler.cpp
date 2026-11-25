@@ -3,6 +3,8 @@
 #include "SingleStepOps.h"
 #include "VectorState.h"
 
+#include <algorithm>
+
 namespace FEXCore::CPU::Wasm64 {
 uint64_t SpillLocalKey(uint32_t Slot, IR::RegClass Class) {
   return (static_cast<uint64_t>(Class) << 32) | Slot;
@@ -141,6 +143,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
   fextl::vector<CompileBlock> Blocks;
   fextl::unordered_map<uint32_t, uint32_t> BlockIndexByNode;
+  fextl::vector<uint64_t> GuestEntries;
   uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
@@ -155,11 +158,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Require(Inserted, "Wasm64 IR contains duplicate block node ID {}", NodeID.Value);
     Blocks.push_back({Node, NodeID, Block});
 
-    // Entry blocks can also be branch targets; GuestEntryOffset identifies
-    // the single block corresponding to the original Compile Entry.
-    if (Block->EntryPoint && Block->GuestEntryOffset == 0) {
-      Require(EntryBlockIndex == std::numeric_limits<uint32_t>::max(), "Wasm64 IR contains multiple blocks at the original Compile Entry");
-      EntryBlockIndex = Index;
+    // This is the same externally callable entry set published by the native
+    // JIT. GuestBlockBoundary alone does not make a block a valid entry.
+    if (Block->EntryPoint) {
+      GuestEntries.push_back(Entry + Block->GuestEntryOffset);
+      if (Block->GuestEntryOffset == 0) {
+        Require(EntryBlockIndex == std::numeric_limits<uint32_t>::max(), "Wasm64 IR contains multiple blocks at the original Compile Entry");
+        EntryBlockIndex = Index;
+      }
     }
   }
   Require(Blocks.size() == ExpectedBlockCount, "Wasm64 IR block count mismatch: header={}, iterated={}", ExpectedBlockCount, Blocks.size());
@@ -216,11 +222,39 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   EmitRestoreGuestRegisters(Function);
 
-  Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
-  Function.LocalSet(WasmActiveGuestRIPLocal);
+  if (GuestEntries.size() == 1) {
+    Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+    Function.LocalSet(WasmActiveGuestRIPLocal);
+    Function.I64Const(EntryBlockIndex);
+    Function.LocalSet(WasmBlockIndexLocal);
+  } else {
+    std::sort(GuestEntries.begin(), GuestEntries.end());
+    Require(std::adjacent_find(GuestEntries.begin(), GuestEntries.end()) == GuestEntries.end(),
+            "Wasm64 IR contains duplicate guest entry addresses");
 
-  Function.I64Const(EntryBlockIndex);
-  Function.LocalSet(WasmBlockIndexLocal);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 could not load the saved guest RIP");
+    Function.LocalSet(WasmActiveGuestRIPLocal);
+    Function.Block();
+    for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+      const auto* Header = Blocks[BlockIndex].Header;
+      if (!Header->EntryPoint) {
+        continue;
+      }
+      Function.LocalGet(WasmActiveGuestRIPLocal);
+      Function.I64Const(std::bit_cast<int64_t>(GuestEntry + Header->GuestEntryOffset));
+      Function.I64Eq();
+      Function.If();
+      Function.I64Const(BlockIndex);
+      Function.LocalSet(WasmBlockIndexLocal);
+      Require(Function.Br(1), "Wasm64 could not select guest entry block {}", BlockIndex);
+      Function.End();
+    }
+    // Do not dispatch internal IR blocks, or default to the original entry
+    // when a stale caller supplies an address outside this compilation.
+    Function.Unreachable();
+    Function.End();
+  }
   Function.Loop();
 
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
@@ -718,6 +752,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   return Wasm64IRCompileResult {
     .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),
     .GuestEntry = GuestEntry,
+    .GuestEntries = std::move(GuestEntries),
   };
 }
 

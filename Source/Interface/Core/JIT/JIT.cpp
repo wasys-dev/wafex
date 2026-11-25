@@ -77,6 +77,9 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
 
   CompiledCode Result {};
   Result.WasmEntrypoints.emplace(Compilation.GuestEntry, Handle);
+  for (const uint64_t GuestEntry : Compilation.GuestEntries) {
+    Result.WasmEntrypoints.emplace(GuestEntry, Handle);
+  }
   Result.WasmStatus = WasmArtifactStatus::Ready;
   OwnedHandles.push_back(Handle);
   return Result;
