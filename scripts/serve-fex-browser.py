@@ -16,6 +16,7 @@ JS_TYPE = "text/javascript; charset=utf-8"
 DISK_ROUTE = "/disk.img"
 MAX_DISK_BYTES = 64 * 1024 * 1024
 MAX_CPUS = 0xFFFF_FFFF
+NIX_STORE = Path("/nix/store")
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js")
 BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
@@ -37,7 +38,7 @@ def parse_cpu_count(value):
     )
 
 
-def read_bundle_manifest(path):
+def read_bundle_manifest(path, nix_store=None):
     manifest = path.resolve(strict=True)
     if not manifest.is_file():
         raise ValueError("bundle manifest must be a regular file")
@@ -58,7 +59,16 @@ def read_bundle_manifest(path):
             or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value)
         ):
             raise ValueError(f"bundle manifest {field} must name a local path")
-        return manifest.parent / value
+        path = Path(value)
+        if nix_store is not None and path.is_relative_to(NIX_STORE):
+            relative = path.relative_to(NIX_STORE)
+            if not relative.parts or ".." in relative.parts:
+                raise ValueError(f"bundle manifest {field} must name an asset under /nix/store")
+            mapped = (nix_store / relative).resolve(strict=True)
+            if not mapped.is_relative_to(nix_store):
+                raise ValueError(f"bundle manifest {field} escapes the private Nix store")
+            return mapped
+        return manifest.parent / path
 
     paths = tuple(
         local_path(field, payload.get(field))
@@ -173,6 +183,11 @@ def main():
         help="Local prepared bundle JSON referencing existing files in place. "
         "Replaces the four manual asset paths and disk options.",
     )
+    parser.add_argument(
+        "--nix-store", type=Path, metavar="DIR",
+        help="With --bundle-manifest, resolve /nix/store assets in DIR. "
+        "Pass the store subdirectory of run-with-sdk-closure.py's --nix-root.",
+    )
     parser.add_argument("--initramfs", type=Path)
     parser.add_argument("--vmlinux", type=Path)
     parser.add_argument("--kernel-dist", type=Path)
@@ -202,11 +217,22 @@ def main():
     if args.bundle_manifest is not None:
         if any(value is not None for value in (*inputs, disk_input)):
             parser.error("--bundle-manifest cannot be combined with manual asset or disk options")
-    elif any(value is None for value in inputs):
-        parser.error("supply --bundle-manifest or all of --initramfs, --vmlinux, --kernel-dist and --bytes-module")
+    else:
+        if args.nix_store is not None:
+            parser.error("--nix-store requires --bundle-manifest")
+        if any(value is None for value in inputs):
+            parser.error("supply --bundle-manifest or all of --initramfs, --vmlinux, --kernel-dist and --bytes-module")
     try:
         if args.bundle_manifest is not None:
-            inputs, disk_input, disk_mode = read_bundle_manifest(args.bundle_manifest)
+            nix_store = None
+            if args.nix_store is not None:
+                nix_store = args.nix_store.resolve(strict=True)
+                if (
+                    not nix_store.is_dir() or args.nix_store.is_symlink()
+                    or nix_store == NIX_STORE or nix_store == Path("/")
+                ):
+                    parser.error("--nix-store must be an existing private store directory")
+            inputs, disk_input, disk_mode = read_bundle_manifest(args.bundle_manifest, nix_store)
         initramfs, vmlinux, kernel_dist, bytes_module = inputs
         kernel_dist = kernel_dist.resolve(strict=True)
         entry = (kernel_dist / "index.js").resolve(strict=True)
