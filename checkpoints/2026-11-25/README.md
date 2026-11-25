@@ -833,6 +833,24 @@ copy matched native output and exit 0 in Node and two Chrome boots.
 Both boots closed the machine and devices, and the browser closed.
 Shared-address-space process creation remains separate.
 
+## Kernel pidfds from private x86 clones
+
+JIT `4679f95` passes `CLONE_PIDFD` through the existing callback
+clone syscall for private processes. Linux creates the descriptor
+as part of clone. The runtime checks the guest output before creating
+the child and copies the descriptor back to the parent on success.
+Legacy clone uses the parent TID slot for this output. Clone3 can
+return both the descriptor and the parent TID through distinct slots.
+
+The x86-64 fixture checked both calls, `FD_CLOEXEC`, readiness through
+`poll`, and reaping through `waitid(P_PIDFD)` with the expected PID
+and exit status. It also verified that the output values stay private
+to the parent and that a null or conflicting output leaves no child.
+The control build returned `EOPNOTSUPP`. The candidate matched native
+output and exit 0 in Node and two Chrome boots, with normal shutdown.
+The fixture covers private SIGCHLD processes created without
+`CLONE_VFORK`. Thread pidfds remain on the existing path.
+
 ## Native Wasm i32 branch lowering
 
 JIT `4257890` emits Wasm i32 instructions for direct dword conditions.
@@ -1105,3 +1123,42 @@ observed the pass marker and closed the machine and devices before
 the browser closed. This workload uses one SQLite connection at a
 time on the in-memory root filesystem. The image and evidence are
 stored under `2026-11-25-ordinary-sqlite` in the recovery archive.
+
+## Unmodified Git reading packed history
+
+Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
+two-commit fixture contained a real pack with a depth-one delta.
+Git traversed the packed objects and printed commit IDs, subjects
+and per-commit line counts through its ordinary `log --numstat`
+path with the zlib thunk installed. The first image used the build
+user's ownership and Git rejected it. The accepted image recorded
+root ownership for the root user inside Linux, preserving Git's
+repository ownership check.
+
+Node matched native output and exit 0 in 51.99 s. Two Chrome boots
+matched the same output and exit and closed the machine and devices
+before the browser closed. This exercises reading a packed repository.
+The image and evidence are in `2026-11-25-ordinary-git-pack`.
+
+## Default compression through the zlib thunk
+
+JIT `d326841` exports the unversioned `compress` symbol and calls
+the existing `compress2` bridge with the default level. An ordinary
+dynamic ELF exercised byte-exact compression, a one-byte output
+buffer and empty input. It checked output lengths, return codes
+and errno against native zlib 1.3.1. Node and two Chrome boots
+matched the expected output and exit 0 with normal shutdown.
+
+## Floating-point trap masks through the libm thunk
+
+JIT `0072787` exports `feenableexcept`, `fedisableexcept` and
+`fegetexcept` at `GLIBC_2.2.5`. The x86 library updates both x87
+and MXCSR trap masks and reports the x87 mask, as glibc does. The
+consumer checked both registers and executed an unmasked SSE
+divide by zero. Its signal handler verified `SIGFPE`,
+`FPE_FLTDIV` and the x86 instruction address.
+
+Native glibc, the direct shim reference, Node and two Chrome boots
+matched `LIBM_FENV_TRAPS_THUNK_OK` and exit 7. The browser boots
+recorded machine, device and browser shutdown. Pending x87 exception
+delivery through FWAIT remains outside this acceptance.
