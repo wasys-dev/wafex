@@ -517,3 +517,20 @@ exit status 7, then completed cleanup. Chrome 153.0.8010.36 verified
 the same image over two boots and shutdowns. The reproduced native
 tool, host and guest modules, and runtime evidence are in
 `2026-11-25-libz-checksum-sdk-thunkgen`.
+
+## Scalar thunk through the normal FEX CMake targets
+
+`f29a85c` makes the native thunkgen build consume the SDK's imported
+`clang-cpp` when it contains LLVM. It verifies the actual loader paths,
+and still accepts the separately packaged LLVM layout. Both layouts
+generated bindings with their corresponding headers and target flags.
+
+The normal `fex_thunk_test-host-64` and `fex_thunk_test` targets
+produced the Wasm thunk and its independent implementation library
+from FEX `09ca16c7f`. A matching x86-64 static PIE linked against the
+normal GuestLibs object and used the reference NOMMU `--norelro`
+configuration. The real guest call returned 42. Node 24.18.0 checked
+the exact output and exit 0 and closed normally. Chrome 153.0.8010.36
+verified the same initramfs in two boots and closed the machine and
+both devices each time. Logs, input modules and the boot image are in
+`2026-11-25-production-sdk-45527376414/scalar-thunk-proof`.
