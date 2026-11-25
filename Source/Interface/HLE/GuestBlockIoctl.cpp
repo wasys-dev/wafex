@@ -36,7 +36,9 @@ static_assert(BLKIOMIN == 0x1278);
 static_assert(BLKIOOPT == 0x1279);
 static_assert(BLKALIGNOFF == 0x127A);
 static_assert(BLKPBSZGET == 0x127B);
+static_assert(BLKROTATIONAL == 0x127E);
 static_assert(BLKZEROOUT == 0x127F);
+static_assert(BLKGETDISKSEQ == 0x80081280);
 
 static_assert(LOOP_SET_FD == 0x4C00);
 static_assert(LOOP_CLR_FD == 0x4C01);
@@ -213,7 +215,9 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   case BLKROSET: return RunScalarMutation(Frame, FD, Command, GuestArgument);
   case BLKDISCARD:
   case BLKZEROOUT: return RunRangeMutation(Frame, FD, Command, GuestArgument);
-  case BLKGETSIZE64: return RunQuery<std::uint64_t>(Frame, FD, Command, GuestArgument);
+  case BLKGETSIZE64:
+  case BLKGETDISKSEQ: return RunQuery<std::uint64_t>(Frame, FD, Command, GuestArgument);
+  case BLKROTATIONAL: return RunQuery<std::uint16_t>(Frame, FD, Command, GuestArgument);
   // On the x86-64 ABI BLKGETSIZE writes an unsigned long, which is 8 bytes.
   case BLKGETSIZE: return RunQuery<unsigned long>(Frame, FD, Command, GuestArgument);
   case BLKSSZGET:
@@ -268,6 +272,8 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case BLKZEROOUT: return RunRangeMutation(Frame, FD, Command, GuestArgument);
   case I386_BLKGETSIZE64:
     return RunQuery32<std::uint64_t>(Frame, FD, BLKGETSIZE64, GuestArgument);
+  case BLKGETDISKSEQ: return RunQuery32<std::uint64_t>(Frame, FD, Command, GuestArgument);
+  case BLKROTATIONAL: return RunQuery32<std::uint16_t>(Frame, FD, Command, GuestArgument);
   case BLKGETSIZE: {
     unsigned long Output {};
     const long Result = RunBlockIoctl(FD, BLKGETSIZE, &Output);
