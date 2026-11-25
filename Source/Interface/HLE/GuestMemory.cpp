@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstdint>
 #include <csignal>
+#include <cstring>
 #include <limits>
 
 namespace FEXCore::CPU {
@@ -104,7 +105,7 @@ namespace {
   }
 
   bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryGuard& Guard, uint64_t Address, uint32_t Width,
-                              bool IsWrite, std::array<uint8_t*, 16>& BytePointers) noexcept {
+                              bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr) noexcept {
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
       const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
@@ -157,8 +158,12 @@ namespace {
         }
 
         auto* HostBytes = GuestBytes(Translation.HostAddress);
-        for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
-          BytePointers[TranslatedBytes + Index] = HostBytes + Index;
+        if (Contiguous && TranslatedBytes == 0 && Translation.Length == Width) {
+          *Contiguous = HostBytes;
+        } else {
+          for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
+            BytePointers[TranslatedBytes + Index] = HostBytes + Index;
+          }
         }
         TranslatedBytes += static_cast<uint32_t>(Translation.Length);
         GuestCursor += Translation.Length;
@@ -178,8 +183,12 @@ namespace {
       return false;
     }
     auto* HostBytes = GuestBytes(Address);
-    for (uint32_t Index = 0; Index < Width; ++Index) {
-      BytePointers[Index] = HostBytes + Index;
+    if (Contiguous) {
+      *Contiguous = HostBytes;
+    } else {
+      for (uint32_t Index = 0; Index < Width; ++Index) {
+        BytePointers[Index] = HostBytes + Index;
+      }
     }
     return true;
   }
@@ -207,6 +216,39 @@ namespace {
     for (uint32_t Index = 0; Index < Width; ++Index) {
       *Bytes[Index] = static_cast<uint8_t>(Value >> (Index * 8));
     }
+  }
+
+  template<typename T>
+  T ReadUnaligned(const uint8_t* Bytes) noexcept {
+    T Value;
+    std::memcpy(&Value, Bytes, sizeof(Value));
+    return Value;
+  }
+
+  uint64_t ReadContiguousScalar(const uint8_t* Bytes, uint32_t Width) noexcept {
+    switch (Width) {
+    case 1: return ReadUnaligned<uint8_t>(Bytes);
+    case 2: return ReadUnaligned<uint16_t>(Bytes);
+    case 4: return ReadUnaligned<uint32_t>(Bytes);
+    case 8: return ReadUnaligned<uint64_t>(Bytes);
+    }
+    __builtin_unreachable();
+  }
+
+  template<typename T>
+  void WriteUnaligned(uint8_t* Bytes, uint64_t Scalar) noexcept {
+    auto Value = static_cast<T>(Scalar);
+    std::memcpy(Bytes, &Value, sizeof(Value));
+  }
+
+  void WriteContiguousScalar(uint8_t* Bytes, uint64_t Value, uint32_t Width) noexcept {
+    switch (Width) {
+    case 1: return WriteUnaligned<uint8_t>(Bytes, Value);
+    case 2: return WriteUnaligned<uint16_t>(Bytes, Value);
+    case 4: return WriteUnaligned<uint32_t>(Bytes, Value);
+    case 8: return WriteUnaligned<uint64_t>(Bytes, Value);
+    }
+    __builtin_unreachable();
   }
 
   uint64_t WidthMask(uint32_t Width) noexcept {
@@ -265,11 +307,13 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, F
   }
 
   WasmGuestMemoryGuard Guard;
-  std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers)) {
+  std::array<uint8_t*, 16> BytePointers;
+  uint8_t* Contiguous = nullptr;
+  auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers, ContiguousResult)) {
     return 0;
   }
-  return ReadLittleEndian(BytePointers, Width);
+  return Contiguous ? ReadContiguousScalar(Contiguous, Width) : ReadLittleEndian(BytePointers, Width);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
@@ -280,11 +324,17 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint
   }
 
   WasmGuestMemoryGuard Guard;
-  std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+  std::array<uint8_t*, 16> BytePointers;
+  uint8_t* Contiguous = nullptr;
+  auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult)) {
     return;
   }
-  WriteLittleEndian(BytePointers, Value, Width);
+  if (Contiguous) {
+    WriteContiguousScalar(Contiguous, Value, Width);
+  } else {
+    WriteLittleEndian(BytePointers, Value, Width);
+  }
   if (Frame->WasmAddressSpace != nullptr) {
     Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
   }
