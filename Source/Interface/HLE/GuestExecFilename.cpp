@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestExecFilename.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
@@ -10,6 +12,8 @@
 #include <string_view>
 
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 
 namespace FEX::HLE {
 
@@ -54,6 +58,46 @@ int BuildWasmGuestExecFilename(int DirFD, std::string_view Pathname, std::string
   } catch (const std::length_error&) {
     return ENOMEM;
   }
+}
+
+int OpenWasmRelativeExecutable(int DirFD, const char* Pathname, int Flags, int& FD) noexcept {
+  FD = -1;
+  if (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
+    return EINVAL;
+  }
+  const int OpenFlags = O_PATH | O_CLOEXEC | ((Flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
+  const int PathFD = openat(DirFD, Pathname, OpenFlags);
+  if (PathFD < 0) {
+    return errno;
+  }
+
+  const auto Finish = [PathFD](int Error) {
+    close(PathFD);
+    return Error;
+  };
+  struct stat Stat {};
+  if (fstat(PathFD, &Stat) == -1) {
+    return Finish(errno);
+  }
+  if (S_ISLNK(Stat.st_mode)) {
+    return Finish(ELOOP);
+  }
+  if (!S_ISREG(Stat.st_mode)) {
+    return Finish(EACCES);
+  }
+  if (FEXWasm::HostSyscall(SYS_faccessat2, PathFD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS) == -1) {
+    return Finish(errno);
+  }
+
+  // Read the inode already held by O_PATH, even if the original path has
+  // been renamed or replaced since openat.
+  char ProcFDPath[64];
+  std::snprintf(ProcFDPath, sizeof(ProcFDPath), "/proc/self/fd/%d", PathFD);
+  FD = open(ProcFDPath, O_RDONLY | O_CLOEXEC);
+  if (FD < 0 && errno != EACCES && errno != EPERM) {
+    return Finish(errno);
+  }
+  return Finish(0);
 }
 
 int ConsumeWasmGuestExecFilename(char* const* Envp, bool IsFDLaunch, std::string& Result, bool& Present) noexcept {
