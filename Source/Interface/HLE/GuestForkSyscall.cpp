@@ -71,13 +71,14 @@ int PrepareWasmForkStack(WasmForkStack& Stack) noexcept {
   return 0;
 }
 
-int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg) noexcept {
+int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent) noexcept {
   if (!Stack.Base || !Entry) {
     errno = EINVAL;
     return -1;
   }
   auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
-  return ::clone(Entry, StackTop, SIGCHLD, Arg);
+  const int Flags = SIGCHLD | (SuspendParent ? CLONE_VFORK : 0);
+  return ::clone(Entry, StackTop, Flags, Arg);
 }
 
 void ReleaseWasmForkStack(WasmForkStack& Stack) noexcept {

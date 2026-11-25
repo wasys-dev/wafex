@@ -114,12 +114,14 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   const auto& Args = Clone.args;
   const auto Flags = Args.flags;
   const bool IsVFork = (Flags & CLONE_VFORK) != 0;
+  const bool SharesMemory = (Flags & CLONE_VM) != 0;
+  const bool UseVForkPipe = IsVFork && SharesMemory;
   constexpr std::uint64_t AllowedFlags = CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM;
 
   auto* Handler = _SyscallHandler;
   const bool Is64Bit = Handler->Is64BitMode();
-  if ((IsVFork && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
-      Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || ((Flags & CLONE_VM) && !IsVFork)) {
+  if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
+      Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork)) {
     return std::nullopt;
   }
   // Legacy clone receives the new SP directly. clone3 describes the stack
@@ -154,7 +156,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     errno = Error;
     return ErrorResult(Error);
   };
-  if (IsVFork && pipe2(Launch.VForkPipe, O_CLOEXEC) != 0) {
+  if (UseVForkPipe && pipe2(Launch.VForkPipe, O_CLOEXEC) != 0) {
     return FailSetup(errno);
   }
 
@@ -164,9 +166,9 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   }
 
   Handler->LockBeforeFork(Frame->Thread);
-  // This always requests a private process copy with SIGCHLD. The kernel
-  // rejects an address space that still has multiple host users.
-  const int PID = CloneWasmFork(Launch.Stack, RunForkChild, &Launch);
+  // Each side unlocks its private copy. For CLONE_VFORK without CLONE_VM,
+  // Linux suspends the parent until the child execs or exits.
+  const int PID = CloneWasmFork(Launch.Stack, RunForkChild, &Launch, IsVFork && !SharesMemory);
   const int CloneError = errno;
   Handler->UnlockAfterFork(Frame->Thread, false);
   ReleaseWasmForkStack(Launch.Stack);
@@ -174,7 +176,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (PID > 0 && (Flags & CLONE_PARENT_SETTID)) {
     (void)CopyGuestTID(Frame, Args.parent_tid, PID);
   }
-  if (IsVFork) {
+  if (UseVForkPipe) {
     close(Launch.VForkPipe[1]);
     if (PID > 0) {
       // The pipe is only a lifetime notification. Do not reap the child.
