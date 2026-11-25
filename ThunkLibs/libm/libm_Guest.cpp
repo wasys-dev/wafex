@@ -6,11 +6,37 @@ $end_info$
 */
 
 #define _GNU_SOURCE 1
+#include <bit>
+#include <stdint.h>
 #include <math.h>
 
 #include "common/Guest.h"
 
 #include "thunkgen_guest_libm.inl"
+
+namespace {
+bool IsSignalingNaN(double Value) noexcept {
+  const auto Bits = std::bit_cast<uint64_t>(Value) & 0x7fffffffffffffffULL;
+  return Bits > 0x7ff0000000000000ULL && Bits < 0x7ff8000000000000ULL;
+}
+
+bool IsSignalingNaN(float Value) noexcept {
+  const auto Bits = std::bit_cast<uint32_t>(Value) & 0x7fffffffU;
+  return Bits > 0x7f800000U && Bits < 0x7fc00000U;
+}
+
+// A signaling operand takes precedence over infinity in glibc cabs.
+// Quiet it in the guest so its MXCSR also records the invalid exception.
+double PropagateComplexNaN(double Real, double Imaginary) noexcept {
+  __asm__ volatile("addsd %1, %0" : "+x"(Real) : "x"(Imaginary));
+  return Real;
+}
+
+float PropagateComplexNaN(float Real, float Imaginary) noexcept {
+  __asm__ volatile("addss %1, %0" : "+x"(Real) : "x"(Imaginary));
+  return Real;
+}
+}
 
 extern "C" {
 __attribute__((visibility("default"))) int __signgam = 0;
@@ -22,6 +48,44 @@ double lgamma(double value) noexcept {
 
 float lgammaf(float value) noexcept {
   return fexfn_pack_lgammaf_r(value, &signgam);
+}
+
+// GNU complex values are decoded under the x86-64 guest ABI. The host thunk
+// receives only the already-supported scalar arguments.
+double cabs(__complex__ double Value) noexcept {
+  const double Real = __real__ Value;
+  const double Imaginary = __imag__ Value;
+  if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
+    return PropagateComplexNaN(Real, Imaginary);
+  }
+  return fexfn_pack_hypot(Real, Imaginary);
+}
+
+float cabsf(__complex__ float Value) noexcept {
+  const float Real = __real__ Value;
+  const float Imaginary = __imag__ Value;
+  if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
+    return PropagateComplexNaN(Real, Imaginary);
+  }
+  return fexfn_pack_hypotf(Real, Imaginary);
+}
+
+double carg(__complex__ double Value) noexcept {
+  const double Real = __real__ Value;
+  const double Imaginary = __imag__ Value;
+  if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
+    return PropagateComplexNaN(Real, Imaginary);
+  }
+  return fexfn_pack_atan2(Imaginary, Real);
+}
+
+float cargf(__complex__ float Value) noexcept {
+  const float Real = __real__ Value;
+  const float Imaginary = __imag__ Value;
+  if (IsSignalingNaN(Real) || IsSignalingNaN(Imaginary)) {
+    return PropagateComplexNaN(Real, Imaginary);
+  }
+  return fexfn_pack_atan2f(Imaginary, Real);
 }
 }
 
