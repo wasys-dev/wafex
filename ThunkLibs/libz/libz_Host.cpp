@@ -33,6 +33,7 @@ $end_info$
 static_assert(sizeof(uLong) == sizeof(std::size_t));
 static_assert(sizeof(uLongf) == sizeof(uLong));
 static_assert(sizeof(uInt) == sizeof(uint32_t));
+static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(std::is_same_v<uLong, uLongf>);
 
 namespace {
@@ -85,16 +86,17 @@ bool WriteOutput(guest_layout<Bytef*> GuestOutput, const Bytef* Output, uLongf O
   return FEXWasmWriteThunkResult(GuestOutput.data, Output, static_cast<std::size_t>(OutputSize));
 }
 
-using ChecksumFunction = uLong (*)(uLong, const Bytef*, uInt);
+using ChecksumFunction = uLong (*)(uLong, const Bytef*, z_size_t);
 
-uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, uInt InputSize,
+uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, z_size_t InputSize,
                          ChecksumFunction Checksum) {
   // Both zlib checksum functions use NULL as a reset request and do not read
   // the buffer in that case. Preserve that API meaning without touching the
   // guest address. For a non-NULL zero-length buffer, pass a local non-NULL
   // pointer so the caller's seed is preserved rather than reset.
   if (GuestInput.data == 0) {
-    return Checksum(Initial, nullptr, InputSize);
+    // The pinned Adler implementation tests len == 1 before testing for NULL.
+    return Checksum(Initial, nullptr, 0);
   }
 
   std::array<Bytef, 4096> Buffer {};
@@ -103,9 +105,7 @@ uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, u
   }
 
   uLong Result = Initial;
-  uint64_t Offset = 0;
-  uInt Remaining = InputSize;
-  while (Remaining != 0) {
+  for (z_size_t Offset = 0; Offset < InputSize;) {
     if (Offset > std::numeric_limits<uint64_t>::max() - GuestInput.data) {
       // Reuse the normal guest read-fault path rather than wrapping the guest
       // pointer and accidentally reading from a low address.
@@ -114,13 +114,12 @@ uLong ChecksumGuestInput(uLong Initial, guest_layout<const Bytef*> GuestInput, u
       return Result;
     }
 
-    const uInt ChunkSize = static_cast<uInt>(std::min<std::size_t>(Remaining, Buffer.size()));
+    const z_size_t ChunkSize = std::min<z_size_t>(InputSize - Offset, Buffer.size());
     if (!FEXWasmReadThunkArguments(Buffer.data(), GuestInput.data + Offset, ChunkSize)) {
       return Result;
     }
     Result = Checksum(Result, Buffer.data(), ChunkSize);
     Offset += ChunkSize;
-    Remaining -= ChunkSize;
   }
   return Result;
 }
@@ -131,11 +130,19 @@ static uLong fexfn_impl_libz_compressBound(uLong SourceSize) {
 }
 
 static uLong fexfn_impl_libz_crc32(uLong Crc, guest_layout<const Bytef*> GuestInput, uInt InputSize) {
-  return ChecksumGuestInput(Crc, GuestInput, InputSize, ::crc32);
+  return ChecksumGuestInput(Crc, GuestInput, InputSize, ::crc32_z);
 }
 
 static uLong fexfn_impl_libz_adler32(uLong Adler, guest_layout<const Bytef*> GuestInput, uInt InputSize) {
-  return ChecksumGuestInput(Adler, GuestInput, InputSize, ::adler32);
+  return ChecksumGuestInput(Adler, GuestInput, InputSize, ::adler32_z);
+}
+
+static uLong fexfn_impl_libz_crc32_z(uLong Crc, guest_layout<const Bytef*> GuestInput, z_size_t InputSize) {
+  return ChecksumGuestInput(Crc, GuestInput, InputSize, ::crc32_z);
+}
+
+static uLong fexfn_impl_libz_adler32_z(uLong Adler, guest_layout<const Bytef*> GuestInput, z_size_t InputSize) {
+  return ChecksumGuestInput(Adler, GuestInput, InputSize, ::adler32_z);
 }
 
 static uLong fexfn_impl_libz_crc32_combine(uLong First, uLong Second, z_off_t SecondLength) {

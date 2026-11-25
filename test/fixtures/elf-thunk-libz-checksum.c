@@ -29,6 +29,14 @@ int main(void) {
   if (crc32(0x12345678UL, checksum_input, 0) != 0x12345678UL) return fail(7);
   if (adler32(0x12345678UL, checksum_input, 0) != 0x12345678UL) return fail(8);
 
+  if (crc32_z(0x12345678UL, checksum_input, sizeof(checksum_input)) != 0xc1acbff1UL) return fail(9);
+  if (adler32_z(0x12345678UL, checksum_input, sizeof(checksum_input)) != 0x838ccbfaUL) return fail(10);
+  const z_size_t large_size = UINT64_C(0x100000001);
+  if (crc32_z(0x12345678UL, NULL, large_size) != 0) return fail(11);
+  if (adler32_z(0x12345678UL, NULL, large_size) != 1) return fail(12);
+  if (crc32_z(0x12345678UL, checksum_input, 0) != 0x12345678UL) return fail(13);
+  if (adler32_z(0x12345678UL, checksum_input, 0) != 0x12345678UL) return fail(14);
+
   puts("LIBZ_CHECKSUM_THUNK_OK");
   return 7;
 }

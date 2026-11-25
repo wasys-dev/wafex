@@ -20,6 +20,7 @@ using Uncompress = int (*)(Bytef*, uLongf*, const Bytef*, uLong);
 using Uncompress2 = int (*)(Bytef*, uLongf*, const Bytef*, uLong*);
 using Crc32 = uLong (*)(uLong, const Bytef*, uInt);
 using Adler32 = uLong (*)(uLong, const Bytef*, uInt);
+using ChecksumSize = uLong (*)(uLong, const Bytef*, z_size_t);
 using InflateInit2Bridge = uint64_t (*)(uint64_t, int, uint64_t, int, uint64_t, uint64_t);
 using InflateRunBridge = uint64_t (*)(uint64_t, int);
 using InflateSyncBridge = uint64_t (*)(uint64_t);
@@ -207,6 +208,21 @@ struct fex_gen_param<static_cast<Crc32>(&::crc32), 1, const Bytef*> : fexgen::pt
 
 template<>
 struct fex_gen_config<static_cast<Adler32>(&::adler32)> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_param<static_cast<Adler32>(&::adler32), 1, const Bytef*> : fexgen::ptr_passthrough {};
+
+template<>
+struct fex_gen_config<static_cast<ChecksumSize>(&::crc32_z)> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_param<static_cast<ChecksumSize>(&::crc32_z), 1, const Bytef*> : fexgen::ptr_passthrough {};
+
+template<>
+struct fex_gen_config<static_cast<ChecksumSize>(&::adler32_z)> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_param<static_cast<ChecksumSize>(&::adler32_z), 1, const Bytef*> : fexgen::ptr_passthrough {};
 
 template<>
 struct fex_gen_config<&::crc32_combine> : fexgen::custom_host_impl {};
@@ -458,6 +474,3 @@ struct fex_gen_config<static_cast<GzipCloseReadBridge>(&::FEXWasmGzipCloseReadBr
 template<>
 struct fex_gen_config<static_cast<GzipCloseWriteBridge>(&::FEXWasmGzipCloseWriteBridge)>
   : fexgen::custom_host_impl, fexgen::propagate_errno {};
-
-template<>
-struct fex_gen_param<static_cast<Adler32>(&::adler32), 1, const Bytef*> : fexgen::ptr_passthrough {};
