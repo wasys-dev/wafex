@@ -13,6 +13,107 @@ constexpr unsigned OutputChunk = 37;
 constexpr unsigned DeflateInputChunk = 17;
 constexpr unsigned DeflateOutputChunk = 31;
 
+int CheckPrimeAndMark() {
+  constexpr long OutsideBlock = -(1L << 16);
+  errno = EDOM;
+  if (::inflatePrime(nullptr, -1, 0) != Z_STREAM_ERROR ||
+      ::inflateMark(nullptr) != OutsideBlock || errno != EDOM) {
+    return 1;
+  }
+
+  Bytef Content[] = "the payload starts inside an earlier byte";
+  Bytef Raw[128] {};
+  z_stream Encoder {};
+  if (::deflateInit2(&Encoder, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS,
+                     8, Z_FIXED) != Z_OK) {
+    return 2;
+  }
+  Encoder.next_in = Content;
+  Encoder.avail_in = sizeof(Content);
+  Encoder.next_out = Raw;
+  Encoder.avail_out = sizeof(Raw);
+  const int Finish = ::deflate(&Encoder, Z_FINISH);
+  const uInt RawSize = static_cast<uInt>(Encoder.total_out);
+  if (::deflateEnd(&Encoder) != Z_OK || Finish != Z_STREAM_END ||
+      RawSize == 0 || (Raw[0] & 7U) != 3U) {
+    return 3;
+  }
+
+  // Prepend a non-final fixed block with just an end-of-block code. Its
+  // three-bit header and seven-bit code place the next block at bit 2.
+  constexpr uInt BlockStart = 10;
+  Bytef Shifted[sizeof(Raw) + 2] {2};
+  for (uInt Bit = 0; Bit < RawSize * 8; ++Bit) {
+    const uInt Offset = BlockStart + Bit;
+    Shifted[Offset / 8] |= static_cast<Bytef>(((Raw[Bit / 8] >> (Bit % 8)) & 1U) << (Offset % 8));
+  }
+  const uInt ShiftedSize = (BlockStart + RawSize * 8 + 7) / 8;
+  const uInt FirstFullByte = (BlockStart + 7) / 8;
+  Bytef Decoded[sizeof(Content)] {};
+  z_stream Reader {};
+  if (::inflateInit2(&Reader, -MAX_WBITS) != Z_OK) {
+    return 4;
+  }
+  const auto CheckIndexedBlock = [&]() {
+    errno = EDOM;
+    if (::inflateMark(&Reader) != OutsideBlock ||
+        ::inflatePrime(&Reader, 17, 0) != Z_STREAM_ERROR ||
+        ::inflatePrime(&Reader, 16, -1) != Z_OK ||
+        ::inflatePrime(&Reader, 16, -1) != Z_OK ||
+        ::inflatePrime(&Reader, 1, 0) != Z_STREAM_ERROR ||
+        ::inflatePrime(&Reader, 0, 0) != Z_OK ||
+        ::inflatePrime(&Reader, -9, 0) != Z_OK ||
+        ::inflatePrime(&Reader, 8 - (BlockStart % 8),
+                       Shifted[BlockStart / 8] >> (BlockStart % 8)) != Z_OK ||
+        Reader.total_in != 0 || Reader.total_out != 0 || errno != EDOM) {
+      return 5;
+    }
+    Reader.next_in = Shifted + FirstFullByte;
+    Reader.avail_in = ShiftedSize - FirstFullByte;
+    Reader.next_out = Decoded;
+    Reader.avail_out = sizeof(Decoded);
+    if (::inflate(&Reader, Z_FINISH) != Z_STREAM_END ||
+        Reader.total_out != sizeof(Content) || Reader.avail_in > 1 ||
+        Reader.total_in + Reader.avail_in != ShiftedSize - FirstFullByte ||
+        Reader.next_in != Shifted + FirstFullByte + Reader.total_in ||
+        std::memcmp(Decoded, Content, sizeof(Content)) != 0 ||
+        ::inflateMark(&Reader) != OutsideBlock) {
+      return 6;
+    }
+    return 0;
+  };
+  int Failure = CheckIndexedBlock();
+  if (::inflateEnd(&Reader) != Z_OK || Failure != 0) {
+    return Failure ? Failure : 7;
+  }
+
+  // The low word reports the bytes still to copy from a stored block.
+  Bytef Stored[] {1, 5, 0, 250, 255, 'a', 'b', 'c', 'd', 'e'};
+  Reader = {};
+  if (::inflateInit2(&Reader, -MAX_WBITS) != Z_OK) {
+    return 8;
+  }
+  Reader.next_in = Stored;
+  Reader.avail_in = sizeof(Stored);
+  Reader.next_out = Decoded;
+  Reader.avail_out = 2;
+  if (::inflate(&Reader, Z_NO_FLUSH) != Z_OK ||
+      ::inflateMark(&Reader) != OutsideBlock + 3 ||
+      Reader.total_out != 2 || std::memcmp(Decoded, "ab", 2) != 0) {
+    Failure = 9;
+  } else {
+    Reader.avail_out = sizeof(Decoded) - 2;
+    if (::inflate(&Reader, Z_FINISH) != Z_STREAM_END || ::inflateMark(&Reader) != OutsideBlock ||
+        Reader.total_out != 5 || std::memcmp(Decoded, "abcde", 5) != 0) {
+      Failure = 10;
+    }
+  }
+  if (::inflateEnd(&Reader) != Z_OK || Failure != 0) {
+    return Failure ? Failure : 11;
+  }
+  return 0;
+}
+
 int CheckSyncRecovery() {
   // A full flush after an uncompressed block gives the input scanner more
   // than one staging chunk to search. The final four bytes are the marker.
@@ -373,6 +474,9 @@ int main() {
   }
   if (const int SyncResult = CheckSyncRecovery()) {
     return 60 + SyncResult;
+  }
+  if (const int IndexResult = CheckPrimeAndMark()) {
+    return 80 + IndexResult;
   }
   std::puts("LIBZ_INFLATE_STREAM_OK");
   return 0;

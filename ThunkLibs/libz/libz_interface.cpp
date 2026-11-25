@@ -24,6 +24,8 @@ using InflateInit2Bridge = uint64_t (*)(uint64_t, int, uint64_t, int, uint64_t, 
 using InflateRunBridge = uint64_t (*)(uint64_t, int);
 using InflateSyncBridge = uint64_t (*)(uint64_t);
 using InflateSyncPointBridge = int (*)(uint64_t);
+using InflatePrimeBridge = int (*)(uint64_t, int, int);
+using InflateMarkBridge = int64_t (*)(uint64_t);
 using InflateEndBridge = uint64_t (*)(uint64_t);
 using InflateResetBridge = uint64_t (*)(uint64_t);
 using InflateReset2Bridge = uint64_t (*)(uint64_t, int);
@@ -76,6 +78,8 @@ extern "C" uint64_t FEXWasmInflateInit2Bridge(uint64_t GuestStream, int WindowBi
 extern "C" uint64_t FEXWasmInflateRunBridge(uint64_t GuestStream, int Flush);
 extern "C" uint64_t FEXWasmInflateSyncBridge(uint64_t GuestStream);
 extern "C" int FEXWasmInflateSyncPointBridge(uint64_t GuestStream);
+extern "C" int FEXWasmInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value);
+extern "C" int64_t FEXWasmInflateMarkBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateEndBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateResetBridge(uint64_t GuestStream);
 extern "C" uint64_t FEXWasmInflateReset2Bridge(uint64_t GuestStream, int WindowBits);
@@ -211,6 +215,14 @@ struct fex_gen_config<static_cast<InflateSyncBridge>(&::FEXWasmInflateSyncBridge
 
 template<>
 struct fex_gen_config<static_cast<InflateSyncPointBridge>(&::FEXWasmInflateSyncPointBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<InflatePrimeBridge>(&::FEXWasmInflatePrimeBridge)>
+  : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<static_cast<InflateMarkBridge>(&::FEXWasmInflateMarkBridge)>
   : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>

@@ -32,6 +32,8 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateInit2Bri
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateRunBridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflatePrimeBridge(uint64_t, int, int);
+__attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmInflateMarkBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateEndBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateResetBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateReset2Bridge(uint64_t, int);
@@ -116,6 +118,7 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmGzipCloseWriteB
 
 namespace {
 static_assert(sizeof(void*) == sizeof(uint64_t));
+static_assert(sizeof(long) == sizeof(int64_t));
 static_assert(sizeof(z_size_t) == sizeof(uint64_t));
 static_assert(sizeof(z_off_t) == sizeof(int64_t));
 static_assert(sizeof(z_off64_t) == sizeof(int64_t));
@@ -255,6 +258,14 @@ extern "C" int ZEXPORT inflateSync(z_streamp Stream) {
 
 extern "C" int ZEXPORT inflateSyncPoint(z_streamp Stream) {
   return fexfn_pack_FEXWasmInflateSyncPointBridge(GuestAddress(Stream));
+}
+
+extern "C" int ZEXPORT inflatePrime(z_streamp Stream, int Bits, int Value) {
+  return fexfn_pack_FEXWasmInflatePrimeBridge(GuestAddress(Stream), Bits, Value);
+}
+
+extern "C" long ZEXPORT inflateMark(z_streamp Stream) {
+  return static_cast<long>(fexfn_pack_FEXWasmInflateMarkBridge(GuestAddress(Stream)));
 }
 
 extern "C" int ZEXPORT inflateEnd(z_streamp Stream) {

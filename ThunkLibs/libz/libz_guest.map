@@ -19,7 +19,10 @@ ZLIB_1.2.2.3 {
   global:
     gzdirect;
 } ZLIB_1.2.2;
-ZLIB_1.2.2.4 { } ZLIB_1.2.2.3;
+ZLIB_1.2.2.4 {
+  global:
+    inflatePrime;
+} ZLIB_1.2.2.3;
 ZLIB_1.2.3.3 {
   global:
     gzopen64;
@@ -29,6 +32,7 @@ ZLIB_1.2.3.3 {
 ZLIB_1.2.3.4 {
   global:
     inflateReset2;
+    inflateMark;
 } ZLIB_1.2.3.3;
 ZLIB_1.2.3.5 {
   global:

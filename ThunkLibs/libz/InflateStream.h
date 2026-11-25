@@ -118,6 +118,8 @@ FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamInit2Result(uint64_t GuestStream, in
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept;
+FEXWASM_LIBZ_INTERNAL int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept;
+FEXWASM_LIBZ_INTERNAL int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamResetResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamReset2Result(uint64_t GuestStream,

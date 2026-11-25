@@ -35,6 +35,7 @@ namespace {
 
 static_assert(sizeof(uInt) == sizeof(uint32_t));
 static_assert(sizeof(uLong) == sizeof(uint64_t));
+static_assert(sizeof(long) == sizeof(int64_t));
 static_assert(sizeof(z_stream) == sizeof(GuestZStream64));
 static_assert(offsetof(z_stream, next_in) == offsetof(GuestZStream64, NextIn));
 static_assert(offsetof(z_stream, avail_in) == offsetof(GuestZStream64, AvailableIn));
@@ -100,7 +101,7 @@ bool ReadStream(uint64_t GuestAddress, GuestZStream64* Stream) noexcept {
   return FEXWasmReadThunkArguments(Stream, GuestAddress, sizeof(*Stream));
 }
 
-SessionReference AcquireSyncSession(uint64_t GuestStream) noexcept {
+SessionReference AcquireInflateControlSession(uint64_t GuestStream) noexcept {
   uint64_t Allocate {};
   uint64_t Free {};
   uint64_t Token {};
@@ -115,6 +116,19 @@ SessionReference AcquireSyncSession(uint64_t GuestStream) noexcept {
     return {};
   }
   return Session;
+}
+
+template<typename Result, typename Operation>
+Result WithInflateControlSession(uint64_t GuestStream, Result Error, Operation Run) noexcept {
+  SessionReference Session = AcquireInflateControlSession(GuestStream);
+  if (!Session) {
+    return Error;
+  }
+  std::lock_guard Lock {Session->Mutex};
+  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned) {
+    return Error;
+  }
+  return Run(Session->Stream);
 }
 
 void CaptureMessage(InflateSession& Session) noexcept {
@@ -554,7 +568,7 @@ FEXWASM_LIBZ_INTERNAL int InflateStreamRun(uint64_t GuestStream, int Flush) noex
 }
 
 uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept {
-  SessionReference Session = AcquireSyncSession(GuestStream);
+  SessionReference Session = AcquireInflateControlSession(GuestStream);
   if (!Session) {
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
   }
@@ -628,15 +642,19 @@ uint64_t InflateStreamSyncResult(uint64_t GuestStream) noexcept {
 }
 
 int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept {
-  SessionReference Session = AcquireSyncSession(GuestStream);
-  if (!Session) {
-    return Z_STREAM_ERROR;
-  }
-  std::lock_guard Lock {Session->Mutex};
-  if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned) {
-    return Z_STREAM_ERROR;
-  }
-  return ::inflateSyncPoint(&Session->Stream);
+  return WithInflateControlSession(GuestStream, Z_STREAM_ERROR,
+                                   [](z_stream& Stream) { return ::inflateSyncPoint(&Stream); });
+}
+
+int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept {
+  return WithInflateControlSession(GuestStream, Z_STREAM_ERROR,
+                                   [=](z_stream& Stream) { return ::inflatePrime(&Stream, Bits, Value); });
+}
+
+int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept {
+  constexpr int64_t InvalidMark = -(INT64_C(1) << 16);
+  return WithInflateControlSession(GuestStream, InvalidMark,
+                                   [](z_stream& Stream) { return static_cast<int64_t>(::inflateMark(&Stream)); });
 }
 
 uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept {

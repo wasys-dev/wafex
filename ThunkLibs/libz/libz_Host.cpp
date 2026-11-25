@@ -399,6 +399,14 @@ static int fexfn_impl_libz_FEXWasmInflateSyncPointBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::InflateStreamSyncPointResult(GuestStream);
 }
 
+static int fexfn_impl_libz_FEXWasmInflatePrimeBridge(uint64_t GuestStream, int Bits, int Value) {
+  return FEXWasm::LibZInternal::InflateStreamPrimeResult(GuestStream, Bits, Value);
+}
+
+static int64_t fexfn_impl_libz_FEXWasmInflateMarkBridge(uint64_t GuestStream) {
+  return FEXWasm::LibZInternal::InflateStreamMarkResult(GuestStream);
+}
+
 static uint64_t fexfn_impl_libz_FEXWasmInflateEndBridge(uint64_t GuestStream) {
   return FEXWasm::LibZInternal::InflateStreamEndResult(GuestStream);
 }
