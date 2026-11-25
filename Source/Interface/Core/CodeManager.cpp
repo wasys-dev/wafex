@@ -72,14 +72,14 @@ BatchModuleCodeManager::BatchModuleCodeManager(Config Config_) : Cfg{Config_} {
 
 void BatchModuleCodeManager::StartGeneration() {
   CodeEmitter::ModuleConfig ModuleConfig{CodeEmitter::TableIndexWidth::I64};
-  Builder = CodeEmitter::ModuleBuilder{ModuleConfig};
+  CodeEmitter::ModuleBuilder NewBuilder{ModuleConfig};
   // Generated modules share the host memory and LinkTable. No element segment
   // owns table slots; the host assigns them and returns their real indices.
   LOGMAN_THROW_A_FMT(
-      Builder.ImportSharedMemory64("env", "memory", 0, Cfg.MaximumMemoryPages),
+      NewBuilder.ImportSharedMemory64("env", "memory", 0, Cfg.MaximumMemoryPages),
       "invalid shared memory64 import configuration");
   LOGMAN_THROW_A_FMT(
-      Builder.TryImportTable("env", "__indirect_function_table", 0),
+      NewBuilder.TryImportTable("env", "__indirect_function_table", 0),
       "invalid shared table64 import configuration");
   if (Cfg.FunctionImports.size() > UINT32_MAX) {
     LOGMAN_MSG_A_FMT("CodeManager has too many function imports");
@@ -96,9 +96,9 @@ void BatchModuleCodeManager::StartGeneration() {
       GenerationExhausted = true;
       return;
     }
-    const uint32_t ImportTypeIndex = Builder.GetOrAddType(Import.Type);
+    const uint32_t ImportTypeIndex = NewBuilder.GetOrAddType(Import.Type);
     const auto ImportIndex =
-        Builder.TryImportFunction(ModuleName, FieldName, ImportTypeIndex);
+        NewBuilder.TryImportFunction(ModuleName, FieldName, ImportTypeIndex);
     if (!ImportIndex || *ImportIndex != ExpectedImportIndex) {
       LOGMAN_MSG_A_FMT("CodeManager failed to register a function import");
       GenerationExhausted = true;
@@ -106,12 +106,11 @@ void BatchModuleCodeManager::StartGeneration() {
     }
     ++ExpectedImportIndex;
   }
-  LOGMAN_THROW_A_FMT(Builder.SetDylinkInfo(CodeEmitter::DylinkInfo{0, 0, 0, 0}),
+  LOGMAN_THROW_A_FMT(NewBuilder.SetDylinkInfo(CodeEmitter::DylinkInfo{0, 0, 0, 0}),
                      "invalid dylink.0 metadata");
-  Builder.SetTailDispatchV1();
-  BlockTypeIndex = Builder.GetOrAddType(BlockType);
-  CurrentHandles.clear();
-  BlocksInGeneration = 0;
+  NewBuilder.SetTailDispatchV1();
+  BlockTypeIndex = NewBuilder.GetOrAddType(BlockType);
+  Builder = std::move(NewBuilder);
 }
 
 CodeHandle
@@ -132,6 +131,10 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
   if (GenerationExhausted || NextHandleId == InvalidTableSlot) {
     LOGMAN_MSG_A_FMT(
         "BatchModuleCodeManager exhausted its handle or generation ID space");
+    return {};
+  }
+
+  if (!DiscardAbandonedGeneration()) {
     return {};
   }
 
@@ -166,6 +169,35 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
     (void)Flush();
   }
   return Handle;
+}
+
+bool BatchModuleCodeManager::DiscardAbandonedGeneration() {
+  if (CurrentHandles.empty() || std::any_of(CurrentHandles.begin(), CurrentHandles.end(), [&](uint64_t Id) {
+        return Handles.at(Id).State != FunctionState::Destroyed;
+      })) {
+    return true;
+  }
+
+  // No caller can use these bodies, and no commit ever exposed them. Remove
+  // them before another compilation can inherit a failed publication.
+  const size_t Count = ReleasedHandleRanges.size();
+  const size_t Capacity = ReleasedHandleRanges.max_size() - Count;
+  if (ReservedTombstoneSlots > Capacity || CurrentHandles.size() > Capacity - ReservedTombstoneSlots) {
+    return false;
+  }
+  try {
+    ReleasedHandleRanges.reserve(Count + ReservedTombstoneSlots + CurrentHandles.size());
+    StartGeneration();
+  } catch (...) {
+    return false;
+  }
+  for (uint64_t Id : CurrentHandles) {
+    RememberReleasedHandle(Id);
+    Handles.erase(Id);
+  }
+  CurrentHandles.clear();
+  BlocksInGeneration = 0;
+  return true;
 }
 
 bool BatchModuleCodeManager::CommitCurrentGeneration() {
@@ -233,9 +265,10 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
   // erases it while callers can hold a reference or iterate the vector.
   PruneReleasedGenerations();
 
+  CurrentHandles.clear();
+  BlocksInGeneration = 0;
   if (Generation == UINT32_MAX) {
     GenerationExhausted = true;
-    BlocksInGeneration = 0;
     return true;
   }
   ++Generation;
@@ -244,7 +277,7 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
 }
 
 bool BatchModuleCodeManager::Flush() {
-  if (!RetryRetirements()) {
+  if (!RetryRetirements() || !DiscardAbandonedGeneration()) {
     return false;
   }
   return CommitCurrentGeneration();

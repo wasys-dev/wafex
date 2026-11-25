@@ -18,6 +18,7 @@ $end_info$
 #include <fstream>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace FEXCore::Utils {
@@ -266,6 +267,43 @@ void TestPendingFailureRetryAndRetirement() {
          CodeRetirementStatus::Unknown);
 }
 
+void TestAbandonedPublicationDoesNotPoisonNextCompilation() {
+  struct State {
+    unsigned Calls {};
+    std::vector<uint8_t> RejectedModule;
+  } Callback;
+  BatchModuleCodeManager::Config Config;
+  Config.MaximumMemoryPages = 262144;
+  Config.UserData = &Callback;
+  Config.Commit = [](void *Opaque, uint32_t, uint8_t const *Bytes, size_t Size, uint64_t *Slots, size_t FunctionCount) {
+    auto &Data = *static_cast<State *>(Opaque);
+    assert(FunctionCount == 1);
+    std::vector<uint8_t> Module{Bytes, Bytes + Size};
+    if (++Data.Calls == 1) {
+      Data.RejectedModule = std::move(Module);
+      return false;
+    }
+    assert(Module != Data.RejectedModule);
+    Slots[0] = 91;
+    return true;
+  };
+  BatchModuleCodeManager Manager{Config};
+  const auto Type = CodeEmitter::BlockABIType();
+  const auto Rejected = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Rejected.Valid());
+  assert(!Manager.Flush());
+  Manager.DestroyFunction(Rejected);
+
+  constexpr uint8_t NewBody[] = {0x00, 0x42, 0x01, 0x0f, 0x0b};
+  const auto Replacement = Manager.CreateFunction({NewBody, sizeof(NewBody)}, Type, nullptr);
+  assert(Replacement.Valid() && Replacement.Id() != Rejected.Id());
+  assert(Manager.GetRetirementStatus(Rejected) == CodeRetirementStatus::Released);
+  assert(Manager.Flush());
+  assert(Callback.Calls == 2);
+  assert(Manager.ResolveFunction(Replacement) == std::optional<uint64_t>{91});
+  assert(!Manager.ResolveFunction(Rejected));
+}
+
 void TestUnsupportedEnvironmentIsRejected() {
   struct CallbackState {
     CommitState Commit;
@@ -349,6 +387,7 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
 int main(int Argc, char **Argv) {
   assert(Argc <= 2);
   TestPendingFailureRetryAndRetirement();
+  TestAbandonedPublicationDoesNotPoisonNextCompilation();
   TestUnsupportedEnvironmentIsRejected();
   std::vector<uint8_t> ImportedModule;
   TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(&ImportedModule);

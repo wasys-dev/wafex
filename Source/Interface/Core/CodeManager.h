@@ -98,7 +98,8 @@ public:
    * @brief Flushes batched compilation and retries deferred retirements.
    *
    * False means the current module generation was not committed. Its handles
-   * remain pending and a later call may retry the same generation.
+   * remain pending and a later call may retry the same generation while
+   * callers still own at least one of its handles.
    */
   virtual bool Flush() { return true; }
 };
@@ -197,6 +198,7 @@ private:
   };
 
   void StartGeneration();
+  bool DiscardAbandonedGeneration();
   bool CommitCurrentGeneration();
   bool RetryRetirements();
   bool TryRetireGeneration(GenerationRecord &Record);
