@@ -292,8 +292,12 @@ bool BatchModuleCodeManager::Flush() {
 
 bool BatchModuleCodeManager::RetryRetirements() {
   bool MetadataAvailable = true;
-  for (GenerationRecord &Record : CommittedGenerations) {
-    MetadataAvailable &= TryRetireGeneration(Record);
+  // Clear the flag before walking the records. A callback can destroy the
+  // last handle of a generation we have already visited.
+  if (std::exchange(RetirementRetryPending, false)) {
+    for (GenerationRecord &Record : CommittedGenerations) {
+      MetadataAvailable &= TryRetireGeneration(Record);
+    }
   }
   PruneReleasedGenerations();
   return MetadataAvailable;
@@ -319,6 +323,7 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
   // release this generation (or another one) from that callback; the outer
   // safe point or a later Flush will retry it.
   if (ReleaseCallbackDepth != 0) {
+    RetirementRetryPending = true;
     return true;
   }
 
@@ -330,6 +335,7 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
       ReservedTombstoneSlots > MaxRangeCount - RangeCount ||
       Record.HandleIds.size() >
           MaxRangeCount - RangeCount - ReservedTombstoneSlots) {
+    RetirementRetryPending = true;
     LOGMAN_MSG_A_FMT(
         "CodeManager cannot represent released handle IDs without overflow");
     return false;
@@ -338,6 +344,7 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
     ReleasedHandleRanges.reserve(RangeCount + ReservedTombstoneSlots +
                                   Record.HandleIds.size());
   } catch (...) {
+    RetirementRetryPending = true;
     LOGMAN_MSG_A_FMT(
         "CodeManager could not allocate released-handle retirement metadata");
     return false;
@@ -360,17 +367,21 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
     }
   };
   CodeReleaseResult ReleaseResult;
-  {
+  try {
     ReleaseCallbackScope Scope{ReleaseCallbackDepth, ReservedTombstoneSlots,
                                Record.HandleIds.size()};
     ReleaseResult = Cfg.Release(Cfg.UserData, Record.Number,
                                 Record.TableSlots.data(),
                                 Record.TableSlots.size());
+  } catch (...) {
+    RetirementRetryPending = true;
+    throw;
   }
 
   switch (ReleaseResult) {
   case CodeReleaseResult::Released:
     Record.RetirementStatus = CodeRetirementStatus::Released;
+    ReleasedGenerationsPending = true;
     for (uint64_t HandleId : Record.HandleIds) {
       RememberReleasedHandle(HandleId);
       Handles.erase(HandleId);
@@ -381,10 +392,12 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
     break;
   case CodeReleaseResult::Deferred:
     Record.RetirementStatus = CodeRetirementStatus::Deferred;
+    RetirementRetryPending = true;
     break;
   case CodeReleaseResult::Unsupported:
   default:
     Record.RetirementStatus = CodeRetirementStatus::Unsupported;
+    RetirementRetryPending = true;
     break;
   }
   return true;
@@ -393,7 +406,8 @@ bool BatchModuleCodeManager::TryRetireGeneration(GenerationRecord &Record) {
 void BatchModuleCodeManager::PruneReleasedGenerations() {
   // Release callbacks may re-enter DestroyFunction. Keep records stable until
   // the outer callback and its caller have returned to a safe point.
-  if (ReleaseCallbackDepth != 0) {
+  if (ReleaseCallbackDepth != 0 ||
+      !std::exchange(ReleasedGenerationsPending, false)) {
     return;
   }
   for (size_t I = 0; I < CommittedGenerations.size();) {

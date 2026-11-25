@@ -267,6 +267,57 @@ void TestPendingFailureRetryAndRetirement() {
          CodeRetirementStatus::Unknown);
 }
 
+void TestReentrantDestroySchedulesAnEarlierGeneration() {
+  struct CallbackState {
+    BatchModuleCodeManager *Manager {};
+    CodeHandle Earlier;
+    std::vector<uint32_t> Releases;
+  } Callbacks;
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 262144;
+  Config.UserData = &Callbacks;
+  Config.Commit = [](void *, uint32_t Generation, uint8_t const *, size_t,
+                     uint64_t *Slots, size_t Count) {
+    assert(Count == 1);
+    Slots[0] = 17 + Generation;
+    return true;
+  };
+  Config.Release = [](void *Opaque, uint32_t Generation, uint64_t const *Slots,
+                      size_t Count) {
+    auto &State = *static_cast<CallbackState *>(Opaque);
+    assert(Count == 1 && Slots[0] == 17 + Generation);
+    State.Releases.push_back(Generation);
+    if (State.Releases.size() == 1) {
+      return CodeReleaseResult::Deferred;
+    }
+    if (Generation == 1) {
+      State.Manager->DestroyFunction(State.Earlier);
+      assert(State.Releases.size() == 2);
+      assert(!State.Manager->ResolveFunction(State.Earlier));
+    }
+    return CodeReleaseResult::Released;
+  };
+  BatchModuleCodeManager Manager{Config};
+  Callbacks.Manager = &Manager;
+  const auto Type = CodeEmitter::BlockABIType();
+  Callbacks.Earlier = Manager.CreateFunction(Body(), Type, nullptr);
+  const auto Later = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Manager.ResolveFunction(Callbacks.Earlier) == std::optional<uint64_t>{17});
+  assert(Manager.ResolveFunction(Later) == std::optional<uint64_t>{18});
+
+  Manager.DestroyFunction(Later);
+  assert(Manager.GetRetirementStatus(Later) == CodeRetirementStatus::Deferred);
+  assert(Manager.Flush());
+  assert(Callbacks.Releases == std::vector<uint32_t>({1, 1}));
+  assert(Manager.GetRetirementStatus(Later) == CodeRetirementStatus::Released);
+  assert(Manager.GetRetirementStatus(Callbacks.Earlier) == CodeRetirementStatus::NotRetired);
+
+  assert(Manager.Flush());
+  assert(Callbacks.Releases == std::vector<uint32_t>({1, 1, 0}));
+  assert(Manager.GetRetirementStatus(Callbacks.Earlier) == CodeRetirementStatus::Released);
+}
+
 void TestAbandonedPublicationDoesNotPoisonNextCompilation() {
   struct State {
     unsigned Calls {};
@@ -387,6 +438,7 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
 int main(int Argc, char **Argv) {
   assert(Argc <= 2);
   TestPendingFailureRetryAndRetirement();
+  TestReentrantDestroySchedulesAnEarlierGeneration();
   TestAbandonedPublicationDoesNotPoisonNextCompilation();
   TestUnsupportedEnvironmentIsRejected();
   std::vector<uint8_t> ImportedModule;

@@ -226,6 +226,8 @@ private:
   uint64_t NextHandleId = 0;
   uint32_t ReleaseCallbackDepth = 0;
   size_t ReservedTombstoneSlots = 0;
+  bool RetirementRetryPending = false;
+  bool ReleasedGenerationsPending = false;
   bool GenerationExhausted = false;
 };
 
