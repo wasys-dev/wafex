@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { GeneratedCodeArena } from '../Source/Interface/Utils/GeneratedCodeArena.mjs';
+import { createGeneratedCodeImports } from '../Source/Interface/Utils/GeneratedCodeImports.mjs';
 
 const memoryMaximum = 2;
 const i32 = 0x7f;
@@ -188,4 +189,47 @@ test('cannot release or close while a helper is running and clears the active st
   assert.equal(arena.release(other), false);
   assert.throws(() => arena.invoke(other, 0, 9n));
   assert.throws(() => arena.publish(callsProbe, 1));
+});
+
+test('instance retirement waits for nested calls across arenas to finish', () => {
+  const memory = testMemory();
+  let inner;
+  const owner = createGeneratedCodeImports({
+    memory,
+    maxArenas: 2,
+    maxSlots: 4,
+    maxBytes: 4096,
+    helpers: {
+      replace(frame) {
+        owner.retire();
+        assert.equal(host.create(), 0);
+        assert.throws(() => host.invoke(inner, 0, 0, frame), TypeError);
+        return frame;
+      },
+      enter(frame) {
+        return host.invoke(inner, 0, 0, frame);
+      },
+    },
+  });
+  const host = owner.imports.fex_jit_v1;
+  const outer = host.create();
+  inner = host.create();
+  function publish(id, generation, module) {
+    const address = 256;
+    new Uint8Array(memory.buffer).set(module, address);
+    const slot = host.publish(id, generation, BigInt(address), BigInt(module.byteLength), 1);
+    assert.ok(slot > 0n);
+    return slot;
+  }
+  publish(inner, 0, generatedModule([[...local0, 0x10, 0]], { helpers: ['replace'] }));
+  const leaf = publish(outer, 0, generatedModule([add(4)]));
+  new DataView(memory.buffer).setBigUint64(0, leaf, true);
+  publish(outer, 1, generatedModule([[...local0, 0x10, 0, 0x1a, ...tailTo(0)]], { helpers: ['enter'] }));
+
+  // The outer call still reaches a Wasm tail target after the inner call retires.
+  assert.equal(host.invoke(outer, 1, 0, 7n), 11n);
+  assert.equal(host.release(outer, 0), 0);
+  assert.equal(host.destroy(inner), 0);
+  assert.throws(() => host.invoke(outer, 1, 0, 7n), TypeError);
+  owner.close();
 });

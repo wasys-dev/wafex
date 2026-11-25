@@ -86,6 +86,13 @@ def patch_kernel(source, helpers):
         anchor
         + '\nimport { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
     )
+    anchor = "  const poll_threads = new WeakMap<WebAssembly.Instance, ReturnType<typeof user_poll_thread>>();"
+    replace_once(
+        worker,
+        anchor,
+        anchor
+        + "\n  const generated_code_retirements = new WeakMap<WebAssembly.Instance, () => void>();",
+    )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
     replace_once(
         worker,
@@ -129,6 +136,27 @@ def patch_kernel(source, helpers):
       }} : {{}}),
 ''',
     )
+    anchor = "    maintenanceReady = true;\n    return created;"
+    replace_once(
+        worker,
+        anchor,
+        """    maintenanceReady = true;
+    if (requestsGeneratedCode)
+      generated_code_retirements.set(created, () => generatedCode?.retire());
+    return created;""",
+    )
+    anchor = "    instance = create_instance(context);"
+    replace_once(
+        worker,
+        anchor,
+        """    const previous_generated_instance = fresh_memory ? instance : null;
+    instance = create_instance(context);
+    if (previous_generated_instance) {
+      const retire = generated_code_retirements.get(previous_generated_instance);
+      generated_code_retirements.delete(previous_generated_instance);
+      retire?.();
+    }""",
+    )
 
 
 def stage_arena(source, output):
@@ -152,6 +180,7 @@ def stage_arena(source, output):
     }};
   }};
   close(): void;
+  retire(): void;
 }};
 """,
         encoding="utf-8",

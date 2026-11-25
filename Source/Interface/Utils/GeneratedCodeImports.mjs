@@ -21,10 +21,11 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     throw new RangeError("invalid generated code arena capacity");
   const arenas = new Map();
   let nextId = 1;
-  let closed = false;
+  let activeInvocations = 0;
+  let retired = false;
 
   function create() {
-    if (closed || arenas.size >= maxArenas || nextId > maxArenaId) return 0;
+    if (retired || arenas.size >= maxArenas || nextId > maxArenaId) return 0;
     try {
       const arena = new GeneratedCodeArena({ memory, helpers, maxSlots, maxBytes });
       const id = nextId;
@@ -37,6 +38,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function destroy(id) {
+    if (retired) return 0;
     const record = arenas.get(id);
     if (!record || record.active !== 0) return 0;
     record.arena.close();
@@ -45,6 +47,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function publish(id, generation, bytes, size, count) {
+    if (retired) return 0n;
     const record = arenas.get(id);
     const key = generationKey(generation);
     if (!record || key === undefined || key <= record.lastGeneration) return 0n;
@@ -73,6 +76,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function release(id, generation) {
+    if (retired) return 0;
     const record = arenas.get(id);
     const key = generationKey(generation);
     const lease = record?.generations.get(key);
@@ -82,25 +86,37 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function invoke(id, generation, ordinal, frame) {
+    if (retired) throw new TypeError("unknown generated code arena or generation");
     const record = arenas.get(id);
     const lease = record?.generations.get(generationKey(generation));
     if (!lease) throw new TypeError("unknown generated code arena or generation");
     record.active++;
+    activeInvocations++;
     try {
       return record.arena.invoke(lease, ordinal, frame);
     } finally {
       record.active--;
+      if (--activeInvocations === 0 && retired) closeArenas();
     }
   }
 
-  function close() {
-    for (const record of arenas.values()) {
-      if (record.active !== 0) throw new Error("cannot close generated code imports during invocation");
-    }
-    closed = true;
+  function closeArenas() {
     for (const record of arenas.values()) record.arena.close();
     arenas.clear();
   }
 
-  return { imports: { fex_jit_v1: { create, destroy, publish, release, invoke } }, close };
+  // Exec can replace the instance from inside a generated call. Existing
+  // invocations retain their tables until the whole call stack has unwound.
+  function retire() {
+    if (retired) return;
+    retired = true;
+    if (activeInvocations === 0) closeArenas();
+  }
+
+  function close() {
+    if (activeInvocations !== 0) throw new Error("cannot close generated code imports during invocation");
+    retire();
+  }
+
+  return { imports: { fex_jit_v1: { create, destroy, publish, release, invoke } }, close, retire };
 }
