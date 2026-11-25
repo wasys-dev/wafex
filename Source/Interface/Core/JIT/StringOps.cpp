@@ -126,6 +126,42 @@ namespace {
     }
   }
 
+  void EmitRepAddress32(LoweringContext& Context, uint32_t OffsetLocal, IR::OrderedNodeWrapper Prefix) {
+    auto& Function = Context.Function;
+    Function.LocalGet(OffsetLocal);
+    if (!Prefix.IsInvalid()) {
+      EmitValue(Function, Context.IR, Prefix, Context.GuestEntry);
+      Function.I64Add();
+    }
+  }
+
+  void AdvanceRepOffset32(CodeEmitter::FunctionEmitter& Function, uint32_t OffsetLocal) {
+    Function.LocalGet(OffsetLocal);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Add();
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    Function.LocalSet(OffsetLocal);
+  }
+
+  template<bool IsMovs>
+  void EmitRepProgress32(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    constexpr uint32_t GPROffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+    const auto StorePending = [&](uint32_t Register, uint32_t Local) {
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(Local);
+      Require(Function.I64Store(GPROffset + Register * sizeof(uint64_t)), "Wasm64 could not store pending addr32 REP progress");
+    };
+
+    // These locals are the next uncommitted element's raw, zero-extended
+    // offsets and count. STOS has no source index to materialize.
+    StorePending(FEXCore::X86State::REG_RCX, IsMovs ? WasmScratchLocal2 : WasmScratchLocal1);
+    StorePending(FEXCore::X86State::REG_RDI, WasmScratchLocal0);
+    if constexpr (IsMovs) {
+      StorePending(FEXCore::X86State::REG_RSI, WasmScratchLocal1);
+    }
+  }
+
 } // namespace
 
 void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -209,6 +245,59 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     Function.I64Add();
     Function.LocalSet(WasmScratchLocal1);
     EmitLoopBodyEnd(*this, WasmScratchLocal2, EmitRepMovsProgress);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalSet(DstOutputLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalSet(SrcOutputLocal);
+    return;
+  }
+  case IR::IROps::OP_WASMREPMEMSET32: {
+    const auto* Set = IR.GetOp<IR::IROp_WasmRepMemSet32>(CodeNode);
+    const uint32_t ResultLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+    EmitValue(Function, IR, Set->Addr, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Set->Length, GuestEntry);
+    Function.LocalSet(WasmScratchLocal1);
+    EmitValue(Function, IR, Set->Value, GuestEntry);
+    Function.LocalSet(WasmScratchLocal2);
+    EmitStringStride(Function, IR, Set->Direction, ScalarSize(Set->Size), GuestEntry, WasmArithmeticResultLocal);
+
+    EmitLoopBodyStart(Function, WasmScratchLocal1);
+    EmitRepAddress32(*this, WasmScratchLocal0, Set->Prefix);
+    Function.LocalGet(WasmScratchLocal2);
+    EmitGuestMemoryStore(*this, Set->Size, EmitRepProgress32<false>);
+    AdvanceRepOffset32(Function, WasmScratchLocal0);
+    EmitLoopBodyEnd(*this, WasmScratchLocal1, EmitRepProgress32<false>);
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalSet(ResultLocal);
+    return;
+  }
+  case IR::IROps::OP_WASMREPMEMCPY32: {
+    const auto* Copy = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
+    const uint32_t DstOutputLocal = StringOutputLocal(IR, Copy->OutDstAddress, "addr32 REP MOVS destination offset");
+    const uint32_t SrcOutputLocal = StringOutputLocal(IR, Copy->OutSrcAddress, "addr32 REP MOVS source offset");
+    Require(DstOutputLocal != SrcOutputLocal, "Wasm64 addr32 REP MOVS destination and source outputs alias");
+
+    EmitValue(Function, IR, Copy->Dest, GuestEntry);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, IR, Copy->Src, GuestEntry);
+    Function.LocalSet(WasmScratchLocal1);
+    EmitValue(Function, IR, Copy->Length, GuestEntry);
+    Function.LocalSet(WasmScratchLocal2);
+    EmitStringStride(Function, IR, Copy->Direction, ScalarSize(Copy->Size), GuestEntry, WasmArithmeticResultLocal);
+
+    EmitLoopBodyStart(Function, WasmScratchLocal2);
+    EmitRepAddress32(*this, WasmScratchLocal1, Copy->SrcPrefix);
+    EmitGuestMemoryLoad(*this, Copy->Size, EmitRepProgress32<true>);
+    Function.LocalSet(WasmMemoryResultLocal);
+    EmitRepAddress32(*this, WasmScratchLocal0, Copy->DstPrefix);
+    Function.LocalGet(WasmMemoryResultLocal);
+    EmitGuestMemoryStore(*this, Copy->Size, EmitRepProgress32<true>);
+    AdvanceRepOffset32(Function, WasmScratchLocal0);
+    AdvanceRepOffset32(Function, WasmScratchLocal1);
+    EmitLoopBodyEnd(*this, WasmScratchLocal2, EmitRepProgress32<true>);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalSet(DstOutputLocal);

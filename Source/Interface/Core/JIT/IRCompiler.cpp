@@ -596,7 +596,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_CACHELINECLEAR:
       case IR::IROps::OP_CACHELINECLEAN: EmitCacheMaintenance(Context, CodeNode, IROp); break;
       case IR::IROps::OP_MEMSET:
-      case IR::IROps::OP_MEMCPY: Context.Op_StringMemory(CodeNode, IROp); break;
+      case IR::IROps::OP_MEMCPY:
+      case IR::IROps::OP_WASMREPMEMSET32:
+      case IR::IROps::OP_WASMREPMEMCPY32: Context.Op_StringMemory(CodeNode, IROp); break;
       case IR::IROps::OP_PUSH:
       case IR::IROps::OP_POP:
       case IR::IROps::OP_PUSHTWO:

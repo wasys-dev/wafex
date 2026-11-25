@@ -46,6 +46,8 @@ inline bool NeedsGuestMemoryImports(const FEXCore::IR::IRListView& IR) {
       case FEXCore::IR::IROps::OP_CACHELINECLEAR:
       case FEXCore::IR::IROps::OP_CACHELINECLEAN:
       case FEXCore::IR::IROps::OP_MEMCPY:
+      case FEXCore::IR::IROps::OP_WASMREPMEMSET32:
+      case FEXCore::IR::IROps::OP_WASMREPMEMCPY32:
       case FEXCore::IR::IROps::OP_CAS:
       case FEXCore::IR::IROps::OP_ATOMICSWAP:
       case FEXCore::IR::IROps::OP_ATOMICFETCHADD:
