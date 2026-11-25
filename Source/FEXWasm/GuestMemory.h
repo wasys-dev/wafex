@@ -32,6 +32,10 @@ public:
   WasmGuestMemoryGuard(const WasmGuestMemoryGuard&) = delete;
   WasmGuestMemoryGuard& operator=(const WasmGuestMemoryGuard&) = delete;
 };
+
+// Validate a guest write, optionally committing its bytes. False records the
+// ordinary write fault. Validation and a requested write share one guard.
+bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, bool Write);
 } // namespace FEXCore::CPU
 
 // These leaf helpers perform no allocation, syscall, polling, or user callback.

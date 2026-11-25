@@ -316,7 +316,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, F
   return Contiguous ? ReadContiguousScalar(Contiguous, Width) : ReadLittleEndian(BytePointers, Width);
 }
 
-extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+bool FEXCore::CPU::AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
+                                              bool Write) {
   RequireFrame(Frame);
   ClearFault(Frame);
   if (!IsValidWidth(Width, false)) {
@@ -328,7 +329,10 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint
   uint8_t* Contiguous = nullptr;
   auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
   if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult)) {
-    return;
+    return false;
+  }
+  if (!Write) {
+    return true;
   }
   if (Contiguous) {
     WriteContiguousScalar(Contiguous, Value, Width);
@@ -338,6 +342,11 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint
   if (Frame->WasmAddressSpace != nullptr) {
     Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
   }
+  return true;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  AccessWasmGuestIntegerStore(Address, Value, Frame, Width, true);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,

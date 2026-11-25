@@ -83,6 +83,7 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
   switch (IROp->Op) {
   case IR::IROps::OP_WASMX87EXTRACT:
   case IR::IROps::OP_WASMX87WAIT:
+  case IR::IROps::OP_WASMX87INTEGERSTORE:
   case IR::IROps::OP_WASMX87EXAMINE: {
     auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
     if (IROp->Op == IR::IROps::OP_WASMX87EXAMINE) {
@@ -91,6 +92,10 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
                     : WasmSoftFloatUnaryOperation::ExamineStack;
     }
     const bool Wait = IROp->Op == IR::IROps::OP_WASMX87WAIT;
+    const auto* Store = IROp->Op == IR::IROps::OP_WASMX87INTEGERSTORE ? Context.IR.GetOp<IR::IROp_WasmX87IntegerStore>(CodeNode) : nullptr;
+    if (Store) {
+      Operation = WasmSoftFloatUnaryOperation::IntegerStore;
+    }
     if (Wait) {
       Operation = WasmSoftFloatUnaryOperation::WaitStack;
       Context.Function.LocalGet(WasmStateParameter);
@@ -106,6 +111,12 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Operation));
     Context.Function.V128Const(std::array<uint8_t, 16> {});
+    if (Store) {
+      EmitValue(Context.Function, Context.IR, Store->Address, Context.GuestEntry);
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 integer store address");
+      Context.Function.I64Const(Store->Width | (int64_t{Store->Truncate} << 8) | (int64_t{Store->Pop} << 9));
+      Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 could not pack the x87 integer store mode");
+    }
     Context.Function.Call(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
     EmitFinishForeignCall(Context.Function);
