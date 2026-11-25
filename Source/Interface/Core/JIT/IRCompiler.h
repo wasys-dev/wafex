@@ -156,6 +156,7 @@ namespace Wasm64 {
     const SpillLocalMap* SpillLocals = nullptr;
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
+    uint32_t SharedColdExitDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
@@ -260,6 +261,7 @@ namespace Wasm64 {
   void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP);
+  bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason);
   // Emits operation-specific frame updates after generic fault materialization.
   using GuestMemoryFaultEmitter = void (*)(LoweringContext&);
   // Address/value operands are already on the stack. These preserve all scratch locals.

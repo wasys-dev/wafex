@@ -81,6 +81,18 @@ void EmitUnsupported(const IR::IROp_Header* IROp) {
   Require(false, "Wasm64 JIT does not implement IR opcode {}", IR::GetName(IROp->Op));
 }
 
+bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
+  if (Context.SharedColdExitDepth == 0) {
+    return false;
+  }
+  auto& Function = Context.Function;
+  const auto Depth = Function.CurrentControlDepth();
+  Require(Depth >= Context.SharedColdExitDepth, "Wasm64 shared exit block is not open");
+  Function.I64Const(static_cast<int64_t>(Reason));
+  Require(Function.Br(Depth - Context.SharedColdExitDepth), "Wasm64 could not branch to shared cold exit");
+  return true;
+}
+
 void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
   for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
@@ -255,6 +267,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Unreachable();
     Function.End();
   }
+  // Cold exits carry only their reason to the common spill and RIP publish.
+  // Every guest register remains in its local until that block is reached.
+  Function.Block(CodeEmitter::ValType::I64);
+  const auto SharedColdExitDepth = Function.CurrentControlDepth();
   Function.Loop();
 
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
@@ -268,6 +284,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SpillLocals = &SpillLocals;
     Context.SystemImports = &SystemImports;
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
+    Context.SharedColdExitDepth = SharedColdExitDepth;
     Context.GuestAddressSize = GuestAddressSize;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
@@ -751,6 +768,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Wasm validation does not infer that this loop cannot exit. Keep the
   // non-void block ABI well-typed if the loop structure itself falls through.
   Function.Unreachable();
+  Function.End();
+  EmitMaterializeGuestRegisters(Function);
+  EmitPublishGuestRIP(Function);
+  Function.Return();
   const CodeEmitter::WasmFunctionBody Body = Function.Finish();
   return Wasm64IRCompileResult {
     .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),

@@ -40,6 +40,10 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.
   // A thunk call enters here with its frame already materialized at the call RIP.
+  if (MaterializeGuestState && !EmitFaultState && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
+    Function.End();
+    return;
+  }
   if (MaterializeGuestState) {
     EmitMaterializeGuestRegisters(Function);
     EmitPublishGuestRIP(Function);

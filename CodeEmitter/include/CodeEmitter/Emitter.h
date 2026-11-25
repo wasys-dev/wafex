@@ -1072,6 +1072,14 @@ public:
     Body.Emit8(Wasm::Block);
     Body.Emit8(Wasm::Empty);
   }
+  void Block(ValType Result) {
+    ++ControlDepth;
+    Body.Emit8(Wasm::Block);
+    Body.Emit8(static_cast<uint8_t>(Result));
+  }
+  uint32_t CurrentControlDepth() const {
+    return ControlDepth;
+  }
   void If() {
     ++ControlDepth;
     Body.Emit8(Wasm::If);
