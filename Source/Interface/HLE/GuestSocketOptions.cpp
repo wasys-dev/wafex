@@ -86,6 +86,7 @@ enum : int {
   GuestSOPeekOff = 42,
   GuestIPMSFilter = 41,
   GuestIPFreebind = 15,
+  GuestIPBindAddressNoPort = 24,
   GuestSONetNSCookie = 71,
   GuestIPv6MTU = 24,
   GuestIPv6ReceivePathMTU = 60,
@@ -128,6 +129,9 @@ static_assert(IPV6_MTU == GuestIPv6MTU);
 #endif
 #ifdef IP_FREEBIND
 static_assert(IP_FREEBIND == GuestIPFreebind);
+#endif
+#ifdef IP_BIND_ADDRESS_NO_PORT
+static_assert(IP_BIND_ADDRESS_NO_PORT == GuestIPBindAddressNoPort);
 #endif
 #ifdef IPV6_FREEBIND
 static_assert(IPV6_FREEBIND == GuestIPv6Freebind);
@@ -597,6 +601,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_RECVTTL:
     case IP_RECVERR:
     case GuestIPFreebind:
+    case GuestIPBindAddressNoPort:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS: return ValueKind::IPv4Scalar;
     case IP_MULTICAST_TTL:
@@ -759,6 +764,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IP_RECVTTL:
     case IP_RECVERR:
     case GuestIPFreebind:
+    case GuestIPBindAddressNoPort:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS:
     case IP_MTU: return ValueKind::Integer;
@@ -797,7 +803,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IP) {
     return Option == IP_RECVERR || Option == IP_MTU_DISCOVER || Option == IP_RECVTOS || Option == IP_MTU ||
-           Option == GuestIPFreebind;
+           Option == GuestIPFreebind || Option == GuestIPBindAddressNoPort;
   }
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
