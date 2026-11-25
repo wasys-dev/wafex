@@ -405,3 +405,28 @@ component selector with `libfex_thunk_test`. An independent native
 build produced the x86 guest thunk and linked the static PIE scalar
 consumer. Reproduction records are in `2026-11-25-lods-inflate-reset-keep`
 and `2026-11-25-production-sdk-45527376414`.
+
+## Production Linux64 SDK execution
+
+The FEX provider link on the frozen sources exposed missing references
+to both SysV shared memory mapping entry points. JIT `8122342` adds
+their existing implementation to the LinuxEmulation source list.
+The build used FEX `09ca16c7f`, JIT `db2402f` with that one-line
+overlay, the verified SDK from distro `dabbc19`, and software mappings
+enabled. Both FEX and FEXServer linked.
+
+The matching Linux/Wasm runtime under Node 24.18.0 executed the static
+x86-64 PIE smoke program and a separate native-built static PIE that
+reads /proc/self/maps and calls openat2. The expected output sidecar and
+x86 ELF digests were checked in the actual initramfs. Both images passed
+the exact output and exit-7 checks, emitted one pass marker, and the Node
+runner exited after cleanup. Chrome 153.0.8010.36 completed two boots
+and device shutdowns per image. The original artifacts, digests, build
+overlay, and logs are preserved in
+`2026-11-25-production-sdk-45527376414/target-proof`.
+
+The scalar host-thunk generation stopped because native stock libclang
+does not support the target's Linux64 ABI. Export `45554914044` is
+building the corresponding native LibTooling development package from
+the unchanged compiler recipe and source pin. The native guest shim
+and linked x86 scalar consumer are available for the later target run.
