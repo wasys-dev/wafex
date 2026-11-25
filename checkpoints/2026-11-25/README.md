@@ -852,3 +852,31 @@ verified metadata, bounded output, optional fields, CRC failure, wrapper
 detection, reset and stream copies. Node matched stdout and exit 7.
 Chrome matched them in two rounds and closed the machine, devices and
 browser.
+
+## Tail calls between translated Wasm modules
+
+JIT `a317ccb` tail-dispatches to already cached blocks in normal execution.
+It writes the next RIP and spills guest registers before resolving the
+target. Cache invalidation, signal state, guest single-step and the
+cooperative dispatch budget continue to govern whether a tail call can
+be taken. The ordinary dispatcher handles misses.
+
+An x86-64 test with 250,000 indirect calls matched native output and
+exit 0. Two Node 24.18.0 reference runs took 5.36 s and 5.23 s. Two runs
+with tail dispatch took 4.59 s and 4.60 s. The indirect-call, guest
+single-step and self-modifying-code tests each passed two Chrome
+153.0.8010.36 rounds with machine, device and browser shutdown.
+The separate 140,000-record GNU sort `--parallel=2` workload stopped
+at its 360 s Node watchdog before producing its completion marker.
+
+## Keeping deflate history across a stream reset
+
+JIT `80d79f5` exposes `deflateResetKeep@ZLIB_1.2.5.2` through the existing
+allocator and stream bridge. Native zlib retains the dictionary history,
+and the thunk preserves the registered allocator and gzip header.
+
+The versioned x86-64 consumer checked decoding with retained history,
+ordinary reset as a control, gzip headers and allocator ownership. The
+fixed zlib native reference, Node and two Chrome rounds reported
+`LIBZ_DEFLATE_RESET_KEEP_OK` and exit 7. Browser rounds closed the
+machine, devices and browser.
