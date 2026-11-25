@@ -347,3 +347,24 @@ and gzip validation before and after toggling. JIT `764aa1c` and FEX
 `51bfd8908` route `TUNSETQUEUE`, with real dual-queue native TAP
 detach and attach checks for both x86 ABIs. Current Wasm runtime
 validation remains pending for these library and device additions.
+
+## Addr32 single transfers and table usage
+
+FEX `c95842dcb` enables long-mode non-REP addr32 MOVS/STOS for the
+Wasm backend. JIT fixture `ff711cf` matched native x86 and Node Wasm on
+forward/backward copies and stores, including a separate FS source
+base and 32-bit index wrap. The 23 core ELF comparisons passed. A
+native comparison also established that REP MOVS/STOS truncate their
+participating indices and count on zero-count completion and before an
+initial access fault. Reference sources and logs are in
+`2026-11-25-addr32-move`.
+
+JIT `bec2f13` forwards `inflateCodesUsed` to the managed zlib stream.
+Native thunkgen verified the `ZLIB_1.2.9` binding. Native and
+nonidentity bridge checks covered fixed and dynamic tables, reset and
+the unsigned error result. Wasm-side library acceptance remains pending.
+
+The fixed SDK build is followed by a Node static PIE smoke run and two
+Chrome boots gated on that Node result. Both engines use the same
+initramfs manifest. The native reference for the separate
+proc-maps/openat2 fixture emits `PROC_MAPS_OPENAT2_OK` and exits 7.
