@@ -1542,3 +1542,23 @@ target, file mode, and mtime. Node and two Chrome rounds matched
 native output and exit 0. The machine and devices closed in each
 browser round, and Chrome closed at the end. See
 `2026-11-25-original-tar`.
+
+## TCP Fast Open listener backlog
+
+`a5f62e7` forwards the x86 `TCP_FASTOPEN` integer backlog to Linux.
+The control build returned EOPNOTSUPP. The fixed build sets the backlog
+before listen, reads and changes it after listen, and preserves the
+backlog and listening state when Linux rejects a negative value.
+Native, Node and two Chrome rounds agreed. Both browser rounds
+closed the machine and devices, and Chrome closed at the end.
+See `2026-11-25-tcp-fastopen-listener`.
+
+## Original rsync
+
+Unmodified Debian x86-64 rsync 3.2.7 ran `-aH --delete` on a local
+directory tree. In Node it matched native output and exit 0, with
+exact bytes, hardlink inode, symlink target, mode, nanosecond mtime,
+and deletion of an obsolete file. The fixture sets the source mtime
+after loading the CPIO so its nanoseconds are present at runtime.
+The two Chrome rounds remain under verification.
+See `2026-11-25-original-rsync`.
