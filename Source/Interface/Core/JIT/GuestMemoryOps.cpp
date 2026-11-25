@@ -26,9 +26,7 @@ namespace {
     return *Import;
   }
 
-} // namespace
-
-void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState) {
+void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
   auto& Function = Context.Function;
   constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
                                        offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
@@ -46,10 +44,19 @@ void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestSt
     EmitMaterializeGuestRegisters(Function);
     EmitPublishGuestRIP(Function);
   }
+  if (EmitFaultState) {
+    EmitFaultState(Function);
+  }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
   Function.Return();
 
   Function.End();
+}
+
+} // namespace
+
+void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState) {
+  EmitMemoryFaultCheck(Context, MaterializeGuestState, nullptr);
 }
 
 void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size) {
@@ -66,7 +73,7 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size) {
   Context.Function.LocalGet(WasmMemoryResultLocal);
 }
 
-void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size) {
+void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
   const uint32_t Width = ScalarSize(Size);
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStore, "guest scalar store");
 
@@ -75,7 +82,7 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size) {
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
   Context.Function.Call(Import);
-  EmitGuestMemoryFaultCheck(Context);
+  EmitMemoryFaultCheck(Context, true, EmitFaultState);
 }
 
 void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {

@@ -255,9 +255,11 @@ namespace Wasm64 {
   void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP);
+  // Emits operation-specific frame updates after generic fault materialization.
+  using GuestMemoryFaultEmitter = void (*)(CodeEmitter::FunctionEmitter&);
   // Address/value operands are already on the stack. These preserve all scratch locals.
   void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size);
-  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size);
   void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size);
   void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true);

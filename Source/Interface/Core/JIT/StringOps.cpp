@@ -2,6 +2,8 @@
 
 #include "IRCompiler.h"
 
+#include <cstddef>
+
 namespace FEXCore::CPU::Wasm64 {
 namespace {
 
@@ -42,6 +44,25 @@ namespace {
     Function.End();
   }
 
+  template<bool HasPrefix>
+  void EmitRepStosFaultState(CodeEmitter::FunctionEmitter& Function) {
+    // The loop advances these locals only after a successful store. Keep
+    // the faulting element pending when execution resumes at REP STOS.
+    constexpr uint32_t CountOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX]);
+    constexpr uint32_t DestinationOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RDI]);
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal1);
+    Require(Function.I64Store(CountOffset), "Wasm64 could not store the remaining REP STOS count");
+
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal0);
+    if constexpr (HasPrefix) {
+      Function.LocalGet(WasmMemoryResultLocal);
+      Function.I64Sub();
+    }
+    Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the faulting REP STOS destination");
+  }
+
 } // namespace
 
 void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -55,9 +76,13 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     // fill value and signed stride in the four non-control-flow scratch locals.
     EmitValue(Function, IR, Set->Addr, GuestEntry);
     Function.LocalSet(WasmScratchLocal0);
-    if (!Set->Prefix.IsInvalid()) {
+    const bool HasPrefix = !Set->Prefix.IsInvalid();
+    if (HasPrefix) {
+      // Scalar stores preserve this temporary, so both exits can recover the
+      // original destination offset without consulting the segment again.
       Function.LocalGet(WasmScratchLocal0);
       EmitValue(Function, IR, Set->Prefix, GuestEntry);
+      Function.LocalTee(WasmMemoryResultLocal);
       Function.I64Add();
       Function.LocalSet(WasmScratchLocal0);
     }
@@ -70,7 +95,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitLoopBodyStart(Function, WasmScratchLocal1);
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal2);
-    EmitGuestMemoryStore(*this, Set->Size);
+    EmitGuestMemoryStore(*this, Set->Size, HasPrefix ? EmitRepStosFaultState<true> : EmitRepStosFaultState<false>);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmArithmeticResultLocal);
@@ -80,8 +105,8 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
 
     // The IR result excludes Prefix, even though stores use Addr + Prefix.
     Function.LocalGet(WasmScratchLocal0);
-    if (!Set->Prefix.IsInvalid()) {
-      EmitValue(Function, IR, Set->Prefix, GuestEntry);
+    if (HasPrefix) {
+      Function.LocalGet(WasmMemoryResultLocal);
       Function.I64Sub();
     }
     Function.LocalSet(ResultLocal);
