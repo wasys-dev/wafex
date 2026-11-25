@@ -158,3 +158,30 @@ after a yield and tested that nonzero packed TF retains the existing step
 path. These probes use reference memory imports. Current-source FEX
 cross-building and Linux signal delivery at the new boundary remain pending.
 Generated Wasm, the input ELFs and evidence are in `2026-11-25-rep-cooperative`.
+
+## Browser disks and host syscall words
+
+Browser fixture `bd2ae61` accepts the prepared bundle's optional disk.
+Pass `--disk-image` for the kernel's read-only snapshot device or
+`--data-ext4` for an independent writable copy on each boot. The fixture
+accepts sector-aligned images up to 64 MiB. With Linux `10e7181` and
+runtime `8bd2298`, a small Wasm64 Linux program mounted ext4 and verified
+the seed bytes in both Node modes. Chrome 153.0.8010.36 passed two rounds
+per mode. It verified write refusal on the snapshot, and on the writable
+disk it created a file exclusively, wrote, called fsync, read it back,
+and unmounted. Each round awaited the machine and all three devices. The
+second writable round successfully recreated the same file and the source
+image digest stayed unchanged. The test exercises the real Linux disk
+path, with full FEX application execution against it still pending.
+Inputs and logs are in `2026-11-25-browser-ext4`.
+
+Private change `4f2b629` routes 113 short raw syscall invocations through a
+typed six-word helper across 54 adapters. The pinned musl variadic reader
+consumes six `long` values regardless of the syscall number. GCC and Clang
+host tests observed all six values through interposition and verified a real
+`getpid` result. A small Wasm64 probe linked the pinned musl `syscall.c`
+with a recording backend and passed in Node, preserving negative and high
+64-bit values and zero padding. Native representative scheduling and IPC
+tests also passed. The Wasm probe uses the stock compiler and an isolated
+recording backend. Target execution with the production Linux64 SDK
+remains pending. The probe is in `2026-11-25-host-syscall-words`.
