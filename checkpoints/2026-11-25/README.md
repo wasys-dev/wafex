@@ -1181,9 +1181,19 @@ Building a publication delta took 3.76–4.04 s across ten captured
 transactions. The receiver entered prepare within 1 ms of publication
 and took roughly 1.17–1.49 s to prepare. Replacing sorted property
 comparisons with own-key membership checks did not materially change
-the writer time across the six common transactions. Neither trace
-completed the workload. The exact image, trace scripts and logs are
-in `2026-11-25-threaded-xz`.
+the writer time across the six common transactions.
+
+Follow-up tracing isolated module analysis in snapshot validation.
+The initial 727-module graph exceeded the 64 MiB analysis cache.
+Sequential scans displaced entries before reusing them. An overlay
+with scan-only admission into spare capacity reduced median file
+validation from 1,129 ms to 561 ms for graphs of 727–730 modules.
+The two comparable writer replays dropped from about 1,191 ms to
+524 ms. Publication transaction 71 was the 36th observed transition
+from prepare to commit. The host process then exited 137 without
+completing the workload. The terminating process and its cause were
+not isolated. The exact image, scripts and logs are in
+`2026-11-25-threaded-xz`.
 
 ## SSE4.2 packed string comparisons
 
@@ -1195,7 +1205,7 @@ result selection and x86 flags. Node and two Chrome boots matched
 the output and exit 0. The Chrome boots closed the machine and devices
 before the browser closed. See `2026-11-25-pcmp-string`.
 
-## Narrow CMP conditional branches
+## Narrow CMP conditional branches and rollback
 
 JIT `de4356e` converts eligible 8- and 16-bit `CMP` branches to Wasm
 `i32` comparisons before register allocation. It masks or sign-extends
@@ -1205,12 +1215,46 @@ exact single-entry successor and retains the flag state for validation
 failure and later flag consumers. Unsigned branches continue to use
 flags when the guard path materializes an inverted carry.
 
-The fixed SDK Node run captured direct equality, signed and unsigned
-comparisons in authentic FEX IR with code validation enabled. Both Node
-and two Chrome boots matched native output and exit 0. The Chrome boots
-recorded full shutdown. The separate compiler probe confirmed the Wasm
-comparison opcodes and a carry-live control. An existing self-modifying
-ELF caused one invalidation and four memory recompilations in that
-probe. See `2026-11-25-narrow-cmp-branches` for the exact images and
-logs. These checks establish lowering and behavior without measuring
-application speedup.
+The original register-operand fixture passed Node and two Chrome
+boots. A later floating-point environment consumer failed when the
+optimizer moved comparison operands across a validation guard. A
+minimal `cmpw` with a memory operand followed by `jne` showed the
+same divergence. Wasm local 1 held the memory word until code
+validation reused it. The successor branch then compared the
+validation result in place of the original word. The cross-block
+value needs an explicit allocation and lifetime contract.
+
+JIT `96c194f` reverts `de4356e`. The minimal probe passes with the
+original pass, and the rebuilt production JIT passes the original
+floating-point consumer in Node and two Chrome boots. The exact
+comparison and code-validation evidence is available in
+`2026-11-25-narrow-cmp-branches/regression`.
+
+## Floating-point environment through the libm thunk
+
+JIT `222acfb` exports `fegetenv`, `fesetenv` and `feholdexcept` at
+`GLIBC_2.2.5` in the x86-64 libm thunk. The dynamic consumer checks
+x87 and MXCSR controls, the x87 invalid flag, the SSE exception
+flags, both environment sentinels, x87 stack preservation and errno.
+Native glibc, the isolated guest implementation, Node and two
+Chrome boots agree on output and exit 7. Both Chrome boots closed
+the machine and devices before the browser closed. The supported
+x87 state follows the CPU emulator's current representation. Full
+x87 exception and deferred trap delivery still require emulator work.
+Images and logs are in `2026-11-25-libm-fenv-environment`.
+
+JIT `bd2d63e` makes `fegetround` report the x87 control word as
+glibc does. The dynamic x86-64 consumer deliberately sets x87 to
+downward and SSE to upward. The original guest library returns
+`0x800` in Node. The corrected library matches native `0x400` and
+exit 7 in Node and two Chrome boots, including shutdown. Inputs and
+logs are in `2026-11-25-libm-fegetround`.
+
+## Unmodified GNU tar creating a ustar archive
+
+Ubuntu's original dynamically linked GNU tar encoded a directory,
+two regular files and a symbolic link with fixed ustar metadata.
+Node and two Chrome boots matched all 71,680 archive bytes and exit 0.
+Native tar extracted the 66,000-byte file back to the original bytes.
+The two Chrome rounds recorded machine, device and browser shutdown.
+The exact image and evidence are in `2026-11-25-ordinary-tar`.
