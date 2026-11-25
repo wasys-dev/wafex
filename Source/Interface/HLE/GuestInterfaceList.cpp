@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestInterfaceList.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -73,7 +74,8 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 
 long RawIfconfIoctl(std::int32_t FD, void* Argument) noexcept {
   errno = 0;
-  return static_cast<long>(::syscall(static_cast<long>(SYS_ioctl), static_cast<long>(FD), static_cast<unsigned long>(SIOCGIFCONF), Argument));
+  return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(SIOCGIFCONF),
+                              static_cast<long>(reinterpret_cast<std::uintptr_t>(Argument)));
 }
 
 } // namespace

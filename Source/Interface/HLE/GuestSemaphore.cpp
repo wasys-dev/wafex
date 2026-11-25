@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSemaphore.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -88,7 +89,7 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
   // The x86-64 syscall parameter is unsigned int: high guest register bits are
   // truncated by the kernel before its SEMOPM and zero-count checks.
   const uint32_t Count = static_cast<uint32_t>(OperationCount);
-  const unsigned long TimeoutAddress = TimeoutPointer == nullptr ? 0 : static_cast<unsigned long>(reinterpret_cast<uintptr_t>(TimeoutPointer));
+  const long TimeoutAddress = TimeoutPointer == nullptr ? 0 : static_cast<long>(reinterpret_cast<uintptr_t>(TimeoutPointer));
 
   // Ask the kernel to validate its namespace's current SEMOPM limit before
   // touching the guest operations. A deliberately invalid host pointer reaches
@@ -97,8 +98,7 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
   // timeout -> count -> operations-pointer error ordering.
   errno = 0;
   const long ProbeResult =
-    ::syscall(static_cast<long>(SYS_semtimedop), static_cast<long>(SemID),
-              static_cast<unsigned long>(std::numeric_limits<uintptr_t>::max()), static_cast<unsigned long>(Count), TimeoutAddress);
+    FEXWasm::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(std::numeric_limits<uintptr_t>::max()), Count, TimeoutAddress);
   if (ProbeResult != -1) {
     // The probe must fail at copy_from_user; it must never be mistaken for the
     // requested semaphore operation.
@@ -130,8 +130,7 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
 
   errno = 0;
   const long Result =
-    ::syscall(static_cast<long>(SYS_semtimedop), static_cast<long>(SemID),
-              static_cast<unsigned long>(reinterpret_cast<uintptr_t>(Operations)), static_cast<unsigned long>(Count), TimeoutAddress);
+    FEXWasm::HostSyscall(SYS_semtimedop, SemID, static_cast<long>(reinterpret_cast<uintptr_t>(Operations)), Count, TimeoutAddress);
   if (Result == -1) {
     return SyscallError();
   }

@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestFilesystemContext.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -117,7 +118,8 @@ FEXWasmGuestOpenTree64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Directo
 
   errno = 0;
   return FinishSyscall(
-    ::syscall(static_cast<long>(SYS_open_tree), static_cast<long>(DirectoryFD), HostAddress(HostPath), static_cast<unsigned long>(Flags)));
+    FEXWasm::HostSyscall(static_cast<long>(SYS_open_tree), static_cast<long>(DirectoryFD), HostAddress(HostPath),
+                         static_cast<unsigned long>(Flags)));
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
@@ -156,7 +158,7 @@ FEXWasmGuestFsopen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFil
   }
 
   errno = 0;
-  return FinishSyscall(::syscall(static_cast<long>(SYS_fsopen), HostAddress(HostName), static_cast<unsigned long>(Flags)));
+  return FinishSyscall(FEXWasm::HostSyscall(static_cast<long>(SYS_fsopen), HostAddress(HostName), static_cast<unsigned long>(Flags)));
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
@@ -173,5 +175,6 @@ FEXWasmGuestFspick64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Directory
 
   errno = 0;
   return FinishSyscall(
-    ::syscall(static_cast<long>(SYS_fspick), static_cast<long>(DirectoryFD), HostAddress(HostPath), static_cast<unsigned long>(Flags)));
+    FEXWasm::HostSyscall(static_cast<long>(SYS_fspick), static_cast<long>(DirectoryFD), HostAddress(HostPath),
+                         static_cast<unsigned long>(Flags)));
 }

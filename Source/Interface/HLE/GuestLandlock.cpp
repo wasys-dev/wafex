@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestLandlock.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -99,8 +100,7 @@ std::uint64_t HostPageSizeForOversize() noexcept {
 
 long InvokeCreateRuleset(const void* Attr, std::uint64_t Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  return ::syscall(static_cast<long>(SYS_landlock_create_ruleset), HostAddress(Attr), static_cast<unsigned long>(Size),
-                   static_cast<unsigned long>(Flags));
+  return FEXWasm::HostSyscall(SYS_landlock_create_ruleset, HostAddress(Attr), static_cast<long>(Size), Flags);
 }
 } // namespace
 
@@ -183,9 +183,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLandlockAddRule64(FE
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_landlock_add_rule), static_cast<long>(RulesetFD),
-                                static_cast<unsigned long>(RuleType), HostAddress(HostRuleAttr),
-                                static_cast<unsigned long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_landlock_add_rule, RulesetFD, RuleType, HostAddress(HostRuleAttr), Flags);
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

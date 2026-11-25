@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -51,9 +52,9 @@ FEXWasmGuestFchownat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, 
                        std::uint32_t Owner, std::uint32_t Group, std::int32_t Flags) {
   return WithGuestPath(Frame, DirFD, GuestPath,
                        [Owner, Group, Flags](std::int32_t FD, const char* Path) {
-                         return ::syscall(SYS_fchownat, static_cast<long>(FD),
-                                          static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
-                                          static_cast<long>(Owner), static_cast<long>(Group), static_cast<long>(Flags));
+                         return FEXWasm::HostSyscall(SYS_fchownat, static_cast<long>(FD),
+                                                     static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
+                                                     static_cast<long>(Owner), static_cast<long>(Group), static_cast<long>(Flags));
                        });
 }
 
@@ -61,8 +62,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestFchmodat64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                        std::uint32_t Mode) {
   return WithGuestPath(Frame, DirFD, GuestPath, [Mode](std::int32_t FD, const char* Path) {
-    return ::syscall(SYS_fchmodat, static_cast<long>(FD),
-                     static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)), static_cast<unsigned long>(Mode));
+    return FEXWasm::HostSyscall(SYS_fchmodat, static_cast<long>(FD),
+                              static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)), static_cast<unsigned long>(Mode));
   });
 }
 
@@ -71,8 +72,8 @@ FEXWasmGuestFchmodat2_64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD
                          std::uint32_t Mode, std::int32_t Flags) {
   return WithGuestPath(Frame, DirFD, GuestPath,
                        [Mode, Flags](std::int32_t FD, const char* Path) {
-                         return ::syscall(SYS_fchmodat2, static_cast<long>(FD),
-                                          static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
-                                          static_cast<unsigned long>(Mode), static_cast<long>(Flags));
+                         return FEXWasm::HostSyscall(SYS_fchmodat2, static_cast<long>(FD),
+                                                     static_cast<long>(reinterpret_cast<std::uintptr_t>(Path)),
+                                                     static_cast<unsigned long>(Mode), static_cast<long>(Flags));
                        });
 }

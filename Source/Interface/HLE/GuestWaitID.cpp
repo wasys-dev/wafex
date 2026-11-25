@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestRusage32.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -79,9 +80,9 @@ bool CopyWaitInfoToGuest(uint64_t GuestInfo, const X86WaitInfo& Info, bool IsCom
 uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t Options, uint64_t GuestRusage, bool IsCompat32) {
   X86WaitInfo Info {};
   GuestRusage64 Usage {};
-  const long Result = ::syscall(static_cast<long>(SYS_waitid), static_cast<long>(Which), static_cast<long>(PID),
-                                static_cast<long>(reinterpret_cast<uintptr_t>(&Info)), static_cast<long>(Options),
-                                static_cast<long>(GuestRusage == 0 ? 0 : reinterpret_cast<uintptr_t>(&Usage)));
+  const long Result = FEXWasm::HostSyscall(SYS_waitid, static_cast<long>(Which), static_cast<long>(PID),
+                                          static_cast<long>(reinterpret_cast<uintptr_t>(&Info)), static_cast<long>(Options),
+                                          static_cast<long>(GuestRusage == 0 ? 0 : reinterpret_cast<uintptr_t>(&Usage)));
   const int SyscallError = Result == -1 ? (errno != 0 ? errno : EIO) : 0;
 
   // The pinned kernel writes rusage before siginfo and only when an event was

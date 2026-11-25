@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
@@ -110,7 +111,7 @@ int CopyGuestMountData(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestD
 
 std::uint64_t RawPivotRoot(const char* NewRoot, const char* PutOld) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_pivot_root), NewRoot, PutOld);
+  const long Result = FEXWasm::HostSyscall(SYS_pivot_root, reinterpret_cast<long>(NewRoot), reinterpret_cast<long>(PutOld));
   return Result == -1 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 

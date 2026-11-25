@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
@@ -198,9 +199,10 @@ uint64_t FEXWasmLSetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Mana
 uint64_t FEXWasmFSetxattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName, uint64_t GuestValue, uint64_t Size, int Flags) {
   return FDSetXAttr(Frame, FD, GuestName, GuestValue, Size, Flags,
                     [](int HostFD, const char* Name, const void* Value, std::size_t Amount, int XAttrFlags) {
-                      return static_cast<uint64_t>(::syscall(SYS_fsetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
-                                                             reinterpret_cast<uintptr_t>(Value), static_cast<unsigned long>(Amount),
-                                                             static_cast<unsigned long>(static_cast<unsigned int>(XAttrFlags))));
+                      return static_cast<uint64_t>(
+                        FEXWasm::HostSyscall(SYS_fsetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
+                                             reinterpret_cast<uintptr_t>(Value), static_cast<unsigned long>(Amount),
+                                             static_cast<unsigned long>(static_cast<unsigned int>(XAttrFlags))));
                     });
 }
 
@@ -216,7 +218,7 @@ uint64_t FEXWasmLRemovexattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* M
 
 uint64_t FEXWasmFRemovexattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName) {
   return FDRemoveXAttr(Frame, FD, GuestName, [](int HostFD, const char* Name) {
-    return static_cast<uint64_t>(::syscall(SYS_fremovexattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name)));
+    return static_cast<uint64_t>(FEXWasm::HostSyscall(SYS_fremovexattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name)));
   });
 }
 } // namespace FEX::HLE

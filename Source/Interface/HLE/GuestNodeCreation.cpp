@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -52,9 +53,9 @@ std::uint64_t CreateNodeAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Dir
   // mknodat is a raw syscall route. Only translate the guest pointer into a
   // safe host-owned pathname; preserve the kernel's dirfd/path/flags behavior.
   errno = 0;
-  const long Result = ::syscall(SYS_mknodat, static_cast<long>(DirFD),
-                                static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPath)),
-                                static_cast<unsigned long>(Mode), static_cast<unsigned long>(Device));
+  const long Result = FEXWasm::HostSyscall(SYS_mknodat, static_cast<long>(DirFD),
+                                          static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPath)),
+                                          static_cast<unsigned long>(Mode), static_cast<unsigned long>(Device));
   return HostResult(Result);
 }
 

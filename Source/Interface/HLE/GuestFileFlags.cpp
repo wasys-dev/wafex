@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestFileFlags.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -68,8 +69,8 @@ std::uint64_t HostPointer(const void* Pointer) noexcept {
 
 std::uint64_t RunIoctl(std::uint32_t FD, std::uint32_t Command, const void* Argument) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_ioctl), static_cast<unsigned long>(FD),
-                                static_cast<unsigned long>(Command), static_cast<unsigned long>(HostPointer(Argument)));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(HostPointer(Argument)));
   return Result == -1 ? HostIoctlError() : static_cast<std::uint64_t>(Result);
 }
 

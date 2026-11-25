@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
@@ -204,13 +205,13 @@ namespace {
   }
 
   uint64_t RawListxattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long List, uint64_t Size) noexcept {
-    const long Result =
-      ::syscall(SYS_listxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), List, static_cast<unsigned long>(Size));
+    const long Result = FEXWasm::HostSyscall(SYS_listxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), List,
+                                            static_cast<unsigned long>(Size));
     return RawResult(Result);
   }
 
   uint64_t RawRemovexattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long Name) noexcept {
-    const long Result = ::syscall(SYS_removexattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name);
+    const long Result = FEXWasm::HostSyscall(SYS_removexattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name);
     return RawResult(Result);
   }
 

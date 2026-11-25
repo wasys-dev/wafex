@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestAdvice.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/SharedFileCodeInvalidation.h"
 #include "FEXWasm/SharedFileBacking.h"
 #include "FEXWasm/UserMemory.h"
@@ -208,7 +209,8 @@ namespace {
     for (const auto& Request : Requests) {
       // Linux madvise_willneed ignores vfs_fadvise's return value. fadvise64
       // reaches that same VFS hook while retaining the stable file reference.
-      static_cast<void>(::syscall(SYS_fadvise64, static_cast<long>(Request.FD), Request.Offset, Request.Length, POSIX_FADV_WILLNEED));
+      static_cast<void>(
+        FEXWasm::HostSyscall(SYS_fadvise64, static_cast<long>(Request.FD), Request.Offset, Request.Length, POSIX_FADV_WILLNEED));
     }
   }
 
@@ -547,8 +549,9 @@ namespace {
   int CallMadvRemove(const MadvRemoveRequest& Request) noexcept {
     constexpr int Mode = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
     errno = 0;
-    const long Result = ::syscall(SYS_fallocate, static_cast<long>(Request.FileSource->GetFileDescriptor()), static_cast<long>(Mode),
-                                  static_cast<off_t>(Request.FileOffset), static_cast<off_t>(Request.Length));
+    const long Result = FEXWasm::HostSyscall(SYS_fallocate, static_cast<long>(Request.FileSource->GetFileDescriptor()),
+                                            static_cast<long>(Mode), static_cast<off_t>(Request.FileOffset),
+                                            static_cast<off_t>(Request.Length));
     if (Result == -1) {
       return -(errno != 0 ? errno : EIO);
     }

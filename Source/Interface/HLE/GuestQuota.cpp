@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestQuota.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
 
@@ -81,8 +82,7 @@ std::uint64_t HostPointer(const void* Pointer) noexcept {
 
 std::uint64_t RunQuotactlFD(std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, const void* Argument) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_quotactl_fd), static_cast<unsigned long>(FD), static_cast<unsigned long>(Command),
-                                static_cast<unsigned long>(ID), static_cast<unsigned long>(HostPointer(Argument)));
+  const long Result = FEXWasm::HostSyscall(SYS_quotactl_fd, FD, Command, ID, static_cast<long>(HostPointer(Argument)));
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
 

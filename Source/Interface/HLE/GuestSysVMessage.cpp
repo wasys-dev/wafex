@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSysVMessage.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <algorithm>
@@ -64,8 +65,7 @@ void* MutableGuestPointer(std::uint64_t Address) noexcept {
 int QueryMessageLimit(std::size_t* MessageLimit) noexcept {
   struct msginfo Information {};
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_msgctl), 0L, static_cast<long>(IPC_INFO),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Information)));
+  const long Result = FEXWasm::HostSyscall(SYS_msgctl, 0, IPC_INFO, static_cast<long>(reinterpret_cast<std::uintptr_t>(&Information)));
   if (Result == -1) {
     return errno != 0 ? errno : EIO;
   }
@@ -182,9 +182,8 @@ std::uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Mess
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_msgsnd), static_cast<long>(MessageID),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
-                                static_cast<unsigned long>(PayloadSize), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_msgsnd, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
+                                         static_cast<long>(PayloadSize), Flags);
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
 
@@ -237,9 +236,8 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
     // a guest copy fault into EFAULT; with the feature enabled, this invalid
     // host pointer reaches the same copy_from_user stage and returns EFAULT.
     errno = 0;
-    const long ProbeResult = ::syscall(static_cast<long>(SYS_msgrcv), static_cast<long>(MessageID),
-                                       static_cast<unsigned long>(std::numeric_limits<std::uintptr_t>::max()),
-                                       static_cast<unsigned long>(PayloadCapacity), static_cast<long>(MessageType), static_cast<long>(Flags));
+    const long ProbeResult = FEXWasm::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(std::numeric_limits<std::uintptr_t>::max()),
+                                                static_cast<long>(PayloadCapacity), static_cast<long>(MessageType), Flags);
     if (ProbeResult == -1) {
       return SyscallError();
     }
@@ -247,9 +245,8 @@ std::uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_msgrcv), static_cast<long>(MessageID),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
-                                static_cast<unsigned long>(PayloadCapacity), static_cast<long>(MessageType), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_msgrcv, MessageID, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get())),
+                                         static_cast<long>(PayloadCapacity), static_cast<long>(MessageType), Flags);
   if (Result == -1) {
     return SyscallError();
   }

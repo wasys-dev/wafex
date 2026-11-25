@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -166,8 +167,7 @@ long FinishSyscall(long Result) noexcept {
 
 long RawBpf(std::int32_t Command, const void* Attribute, std::uint32_t AttrSize) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_bpf), static_cast<long>(Command), PointerWord(Attribute),
-                                static_cast<long>(AttrSize));
+  const long Result = FEXWasm::HostSyscall(SYS_bpf, Command, PointerWord(Attribute), AttrSize);
   return FinishSyscall(Result);
 }
 

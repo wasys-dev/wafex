@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
@@ -185,7 +186,7 @@ std::uint64_t NameToHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  const long RawResult = ::syscall(
+  const long RawResult = FEXWasm::HostSyscall(
     static_cast<long>(SYS_name_to_handle_at), static_cast<long>(DirFD), HostAddress(MappedPathPointer), HostAddress(HostHandlePointer),
     HostAddress(WantsUniqueMountID ? static_cast<void*>(&UniqueMountID) : static_cast<void*>(&MountID)), static_cast<long>(Flags));
   const int RawError = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
@@ -251,8 +252,8 @@ std::uint64_t OpenByHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
   }
 
   errno = 0;
-  const long RawResult = ::syscall(static_cast<long>(SYS_open_by_handle_at), static_cast<long>(MountDirFD), HostAddress(HostHandlePointer),
-                                   static_cast<long>(Flags));
+  const long RawResult = FEXWasm::HostSyscall(static_cast<long>(SYS_open_by_handle_at), static_cast<long>(MountDirFD),
+                                             HostAddress(HostHandlePointer), static_cast<long>(Flags));
   if (RawResult == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -353,8 +354,8 @@ std::uint64_t CreateReadOnlySnapshot(const std::string& Contents, int Flags) noe
   static_assert(sizeof(std::uintptr_t) == sizeof(std::uint64_t));
 
   errno = 0;
-  const long WritableFD = ::syscall(static_cast<long>(SYS_memfd_create), static_cast<long>(reinterpret_cast<std::uintptr_t>("guest-proc-maps")),
-                                    static_cast<unsigned long>(MFD_CLOEXEC));
+  const long WritableFD = FEXWasm::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>("guest-proc-maps")),
+                                              static_cast<long>(MFD_CLOEXEC));
   if (WritableFD < 0) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);

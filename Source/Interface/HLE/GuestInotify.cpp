@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -76,8 +77,8 @@ std::uint64_t InotifyAddWatch(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     }
 
     errno = 0;
-    const long Result = ::syscall(SYS_inotify_add_watch, static_cast<long>(FD), SyscallWord(PathForSyscall),
-                                  static_cast<unsigned long>(Mask));
+    const long Result = FEXWasm::HostSyscall(SYS_inotify_add_watch, static_cast<long>(FD), SyscallWord(PathForSyscall),
+                                            static_cast<long>(Mask));
     return SyscallResult(Result);
   } catch (const std::bad_alloc&) {
     return ErrorResult(ENOMEM);

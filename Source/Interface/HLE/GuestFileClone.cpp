@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestFileClone.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -80,7 +81,8 @@ void* InvalidHostPointer() noexcept {
 
 long RawIoctl(std::int32_t FD, std::uint32_t Command, void* Argument) noexcept {
   errno = 0;
-  return static_cast<long>(::syscall(static_cast<long>(SYS_ioctl), static_cast<long>(FD), static_cast<unsigned long>(Command), Argument));
+  return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+                              static_cast<long>(reinterpret_cast<std::uintptr_t>(Argument)));
 }
 
 std::uint64_t FinishSyscall(long Result) noexcept {

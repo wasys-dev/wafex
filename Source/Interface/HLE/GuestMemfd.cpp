@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMemfd.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <cerrno>
@@ -78,8 +79,8 @@ FEXWasmGuestMemfdCreate64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_memfd_create), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNamePointer)),
-                                static_cast<unsigned long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_memfd_create, static_cast<long>(reinterpret_cast<std::uintptr_t>(HostNamePointer)),
+                                          static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

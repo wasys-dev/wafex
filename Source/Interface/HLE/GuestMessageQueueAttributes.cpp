@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMessageQueueAttributes.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -100,8 +101,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqGetsetattr64(FEXCo
   X86KernelMQAttr64* HostOldAttr = GuestOldAttr == 0 ? nullptr : &OldAttr;
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_getsetattr), static_cast<long>(FD), HostAddress(HostNewAttr),
-                                HostAddress(HostOldAttr));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_getsetattr, FD, HostAddress(HostNewAttr), HostAddress(HostOldAttr));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -143,8 +143,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqGetsetattr32(FEXCo
   X86KernelMQAttr64* HostOldAttr = GuestOldAttr == 0 ? nullptr : &OldAttr;
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_getsetattr), static_cast<long>(FD), HostAddress(HostNewAttr),
-                                HostAddress(HostOldAttr));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_getsetattr, FD, HostAddress(HostNewAttr), HostAddress(HostOldAttr));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

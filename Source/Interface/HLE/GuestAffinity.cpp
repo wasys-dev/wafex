@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestAffinity.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -46,7 +47,8 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   const uint32_t KernelLength = static_cast<uint32_t>(Size);
   if (KernelLength == 0) {
     std::byte Dummy {};
-    const long Result = ::syscall(SYS_sched_getaffinity, static_cast<long>(PID), 0L, static_cast<long>(reinterpret_cast<uintptr_t>(&Dummy)));
+    const long Result =
+      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), 0L, static_cast<long>(reinterpret_cast<uintptr_t>(&Dummy)));
     if (Result < 0) {
       const int HostError = errno;
       return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -70,8 +72,9 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
       return ErrorResult(ENOMEM);
     }
 
-    const long Result = ::syscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
-                                  static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+    const long Result =
+      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
+                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
     if (Result < 0) {
       const int HostError = errno;
       if (HostError == EINVAL && Capacity < KernelLength) {
@@ -101,8 +104,9 @@ int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
       return ENOMEM;
     }
 
-    const long Result = ::syscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
-                                  static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+    const long Result =
+      FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
+                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
     if (Result >= 0) {
       if (Result == 0 || static_cast<uint64_t>(Result) > Capacity) {
         return EIO;
@@ -261,8 +265,9 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   if (!HostMask) {
     return ErrorResult(ENOMEM);
   }
-  const long Result = ::syscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
-                                static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
+                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -309,8 +314,9 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 
   // Pass a full owned mask so the kernel performs ordinary pid, permission,
   // and CPU-availability checks after guest copyin has succeeded.
-  const long Result = ::syscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
-                                static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
+                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);

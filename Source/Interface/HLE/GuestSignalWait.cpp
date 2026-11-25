@@ -4,6 +4,7 @@
 #include "ArchHelpers/UContext.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestSignalInfo32.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -134,10 +135,10 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
   }
 
   siginfo_t HostInfo {};
-  const long Result = ::syscall(static_cast<long>(SYS_rt_sigtimedwait), static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&SignalSet)),
-                                static_cast<unsigned long>(GuestInfo == 0 ? 0 : reinterpret_cast<uintptr_t>(&HostInfo)),
-                                static_cast<unsigned long>(TimeoutPointer == nullptr ? 0 : reinterpret_cast<uintptr_t>(TimeoutPointer)),
-                                static_cast<unsigned long>(sizeof(SignalSet)));
+  const long Result = FEXWasm::HostSyscall(SYS_rt_sigtimedwait, static_cast<long>(reinterpret_cast<uintptr_t>(&SignalSet)),
+                                          static_cast<long>(GuestInfo == 0 ? 0 : reinterpret_cast<uintptr_t>(&HostInfo)),
+                                          static_cast<long>(TimeoutPointer == nullptr ? 0 : reinterpret_cast<uintptr_t>(TimeoutPointer)),
+                                          static_cast<long>(sizeof(SignalSet)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);

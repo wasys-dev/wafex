@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestCapabilities.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -119,8 +120,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapget64(FEXCore::Core::C
 
   CapabilityHeader Header {Version, PID};
   std::array<CapabilityData, 2> Data {};
-  const long Result = ::syscall(static_cast<long>(SYS_capget), static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&Header)),
-                                static_cast<unsigned long>(reinterpret_cast<uintptr_t>(Data.data())));
+  const long Result = FEXWasm::HostSyscall(SYS_capget, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
+                                          static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {
     return CaptureSyscallError();
   }
@@ -153,7 +154,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
     return ErrorResult(EFAULT);
   }
   if (PID != 0) {
-    const long CurrentPID = ::syscall(static_cast<long>(SYS_getpid));
+    const long CurrentPID = FEXWasm::HostSyscall(SYS_getpid);
     if (CurrentPID == -1) {
       return CaptureSyscallError();
     }
@@ -169,8 +170,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
   }
 
   CapabilityHeader Header {Version, PID};
-  const long Result = ::syscall(static_cast<long>(SYS_capset), static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&Header)),
-                                static_cast<unsigned long>(reinterpret_cast<uintptr_t>(Data.data())));
+  const long Result = FEXWasm::HostSyscall(SYS_capset, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
+                                          static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {
     return CaptureSyscallError();
   }

@@ -7,6 +7,7 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -512,8 +513,9 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   // though the wasm64 kernel ABI uses 64-bit fields. Pass an explicit x64
   // user_msghdr to the real Linux syscall instead of that lossy wrapper.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
-  const long Result = ::syscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
-                                static_cast<long>(HostFlags));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
+                         static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -1049,8 +1051,9 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // Keep the kernel ABI's full-width input capacities and returned lengths;
   // the SDK libc wrapper narrows these fields and rewrites ancillary data.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
-  const long Result = ::syscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
-                                static_cast<long>(HostFlags));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
+                         static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -1152,8 +1155,9 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   const bool GuestBatchContinues = PreparedCount < MessageCount;
   const uint32_t HostFlags =
     (ABI == GuestMessageABI::X86_32 ? OriginalFlags & ~MsgCmsgCompat : OriginalFlags) | (GuestBatchContinues ? MsgBatch : 0);
-  const long Result = ::syscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages.get())),
-                                static_cast<long>(PreparedCount), static_cast<long>(HostFlags));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages.get())),
+                         static_cast<long>(PreparedCount), static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);

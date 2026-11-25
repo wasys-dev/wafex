@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFileMutation.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -60,8 +61,8 @@ namespace {
   std::uint64_t CallHostFallocate(int FD, int Mode, std::int64_t Offset, std::int64_t Length) noexcept {
     static_assert(sizeof(off_t) == sizeof(std::int64_t));
     errno = 0;
-    const long Result =
-      ::syscall(SYS_fallocate, static_cast<long>(FD), static_cast<long>(Mode), static_cast<off_t>(Offset), static_cast<off_t>(Length));
+    const long Result = FEXWasm::HostSyscall(SYS_fallocate, static_cast<long>(FD), static_cast<long>(Mode),
+                                            static_cast<off_t>(Offset), static_cast<off_t>(Length));
     if (Result < 0) {
       return HostErrorResult();
     }

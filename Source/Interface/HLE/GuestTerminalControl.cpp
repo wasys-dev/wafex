@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestTerminalControl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <cerrno>
@@ -41,7 +42,7 @@ std::uint64_t SyscallResult(long Result) noexcept {
 
 long HostIoctl(std::int32_t FD, std::uint32_t Command, unsigned long Argument) noexcept {
   errno = 0;
-  return ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command), Argument);
+  return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(Argument));
 }
 
 std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,

@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestLSM.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
@@ -87,21 +88,21 @@ std::uint64_t ConvertSyscallResult(long Result) noexcept {
 
 std::uint64_t RawGetSelfAttr(std::uint32_t Attr, void* Context, std::uint32_t* Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_lsm_get_self_attr), static_cast<long>(Attr), SyscallAddress(Context),
-                                SyscallAddress(Size), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_lsm_get_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
+                                          SyscallAddress(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 
 std::uint64_t RawSetSelfAttr(std::uint32_t Attr, const void* Context, std::uint32_t Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_lsm_set_self_attr), static_cast<long>(Attr), SyscallAddress(Context),
-                                static_cast<long>(Size), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_lsm_set_self_attr, static_cast<long>(Attr), SyscallAddress(Context),
+                                          static_cast<long>(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 
 std::uint64_t RawListModules(std::uint64_t* IDs, std::uint32_t* Size, std::uint32_t Flags) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_lsm_list_modules), SyscallAddress(IDs), SyscallAddress(Size), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_lsm_list_modules, SyscallAddress(IDs), SyscallAddress(Size), static_cast<long>(Flags));
   return ConvertSyscallResult(Result);
 }
 

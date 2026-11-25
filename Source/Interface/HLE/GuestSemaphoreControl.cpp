@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSemaphoreControl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -140,9 +141,7 @@ std::int64_t RunRawSemctl(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
   // x86-64 has IPC_64 == 0; semctl's syscall entry supplies IPC_64 as the
   // version argument. The command is matched exactly, so leave it unchanged.
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_semctl), static_cast<long>(SemaphoreID),
-                                static_cast<long>(SemaphoreNumber), static_cast<long>(Command),
-                                static_cast<unsigned long>(Argument));
+  const long Result = FEXWasm::HostSyscall(SYS_semctl, SemaphoreID, SemaphoreNumber, Command, static_cast<long>(Argument));
   if (Result == -1) {
     const int Error = errno;
     return -(Error != 0 ? Error : EIO);

@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/FileManagement.h"
@@ -173,8 +174,9 @@ uint64_t FEXWasmLGetxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Mana
 uint64_t FEXWasmFGetxattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestName, uint64_t GuestValue, uint64_t Size) {
   return FDGetXAttr(Frame, FD, GuestName, GuestValue, Size,
                     [](int HostFD, const char* Name, void* Value, std::size_t Amount) {
-                      return static_cast<uint64_t>(::syscall(SYS_fgetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
-                                                             reinterpret_cast<uintptr_t>(Value), static_cast<unsigned long>(Amount)));
+                      return static_cast<uint64_t>(
+                        FEXWasm::HostSyscall(SYS_fgetxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(Name),
+                                             reinterpret_cast<uintptr_t>(Value), static_cast<unsigned long>(Amount)));
                     });
 }
 
@@ -193,8 +195,9 @@ uint64_t FEXWasmLListxattr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
 uint64_t FEXWasmFListxattr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestList, uint64_t Size) {
   return FDListXAttr(Frame, FD, GuestList, Size,
                      [](int HostFD, char* List, std::size_t Amount) {
-                       return static_cast<uint64_t>(::syscall(SYS_flistxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(List),
-                                                              static_cast<unsigned long>(Amount)));
+                       return static_cast<uint64_t>(
+                         FEXWasm::HostSyscall(SYS_flistxattr, static_cast<long>(HostFD), reinterpret_cast<uintptr_t>(List),
+                                              static_cast<unsigned long>(Amount)));
                      });
 }
 } // namespace FEX::HLE

@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMessage.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 #include "GuestMessageInternal.h"
 
@@ -232,8 +233,9 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   const std::uint32_t HostFlags =
     ABI == GuestMessageABI::X86_32 ? static_cast<std::uint32_t>(Flags) & ~0x80000000U : static_cast<std::uint32_t>(Flags);
   const long RawResult =
-    ::syscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD), HostAddress(HostVLen == 0 ? nullptr : HostMessages.get()),
-              static_cast<unsigned long>(HostVLen), static_cast<unsigned long>(HostFlags), HostAddress(HostTimeout));
+    FEXWasm::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
+                         HostAddress(HostVLen == 0 ? nullptr : HostMessages.get()), static_cast<unsigned long>(HostVLen),
+                         static_cast<unsigned long>(HostFlags), HostAddress(HostTimeout));
   if (RawResult < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);

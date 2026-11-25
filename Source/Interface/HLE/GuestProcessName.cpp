@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestProcessName.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -76,8 +77,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessName64(
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_prctl), static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
-                                static_cast<long>(Arg4), static_cast<long>(Arg5));
+  const long Result = FEXWasm::HostSyscall(SYS_prctl, static_cast<long>(Option), static_cast<long>(Arg2), static_cast<long>(Arg3),
+                                          static_cast<long>(Arg4), static_cast<long>(Arg5));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);

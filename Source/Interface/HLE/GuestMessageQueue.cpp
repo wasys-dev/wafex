@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMessageQueue.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -164,8 +165,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen64(FEXCore::Co
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_open), HostAddress(HostName), static_cast<long>(Flags),
-                                static_cast<unsigned long>(Mode), HostAddress(HostAttr));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttr));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -202,8 +202,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen32(FEXCore::Co
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_open), HostAddress(HostName), static_cast<long>(Flags),
-                                static_cast<unsigned long>(Mode), HostAddress(HostAttrPointer));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_open, HostAddress(HostName), Flags, Mode, HostAddress(HostAttrPointer));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -240,8 +239,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend64(FEXCor
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_timedsend), static_cast<long>(FD), HostAddress(HostMessagePointer),
-                                static_cast<unsigned long>(MessageLength), static_cast<unsigned long>(Priority), HostAddress(HostTimeout));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -275,8 +274,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend32(FEXCor
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_timedsend), static_cast<long>(FD), HostAddress(HostMessagePointer),
-                                static_cast<unsigned long>(MessageLength), static_cast<unsigned long>(Priority), HostAddress(HostTimeout));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_mq_timedsend, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageLength), Priority, HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -314,8 +313,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
   std::uint32_t* HostPriority = GuestPriority == 0 ? nullptr : &Priority;
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_timedreceive), static_cast<long>(FD), HostAddress(HostMessagePointer),
-                                static_cast<unsigned long>(MessageCapacity), HostAddress(HostPriority), HostAddress(HostTimeout));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
+                                         HostAddress(HostPriority), HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -362,8 +361,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
   std::uint32_t* HostPriority = GuestPriority == 0 ? nullptr : &Priority;
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_timedreceive), static_cast<long>(FD), HostAddress(HostMessagePointer),
-                                static_cast<unsigned long>(MessageCapacity), HostAddress(HostPriority), HostAddress(HostTimeout));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_timedreceive, FD, HostAddress(HostMessagePointer), static_cast<long>(MessageCapacity),
+                                         HostAddress(HostPriority), HostAddress(HostTimeout));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -392,7 +391,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqUnlink64(FEXCore::
   const char* HostName = HostNamePointer(NameResult, Name);
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_unlink), HostAddress(HostName));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_unlink, HostAddress(HostName));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

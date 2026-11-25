@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/FileManagement.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -77,8 +78,8 @@ std::uint64_t FanotifyMark(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     }
 
     errno = 0;
-    const long Result = ::syscall(SYS_fanotify_mark, static_cast<long>(FD), static_cast<unsigned long>(Flags),
-                                  static_cast<unsigned long>(Mask), static_cast<long>(DirFD), SyscallWord(PathForSyscall));
+    const long Result = FEXWasm::HostSyscall(SYS_fanotify_mark, static_cast<long>(FD), static_cast<long>(Flags),
+                                            static_cast<long>(Mask), static_cast<long>(DirFD), SyscallWord(PathForSyscall));
     return SyscallResult(Result);
   } catch (const std::bad_alloc&) {
     return ErrorResult(ENOMEM);

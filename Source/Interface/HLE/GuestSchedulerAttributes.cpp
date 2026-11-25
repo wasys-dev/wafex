@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSchedulerAttributes.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <algorithm>
@@ -191,8 +192,9 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetattr64(FEXCore::C
   // The host syscall must see a complete owned structure regardless of the
   // guest's older or newer advertised size.
   Attr.Size = sizeof(Attr);
-  const long Result = ::syscall(static_cast<long>(SYS_sched_setattr), static_cast<long>(PID),
-                                static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(Flags));
+  const long Result =
+    FEXWasm::HostSyscall(static_cast<long>(SYS_sched_setattr), static_cast<long>(PID),
+                         static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(Flags));
   if (Result == -1) {
     return CaptureSyscallError();
   }
@@ -216,9 +218,10 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetattr64(FEXCore::C
   Attr.Size = sizeof(Attr);
   // Always ask the kernel for exactly our owned wire size. Passing the guest
   // size here could make copy_struct_to_user clear past this local object.
-  const long Result = ::syscall(static_cast<long>(SYS_sched_getattr), static_cast<long>(PID),
-                                static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)),
-                                static_cast<long>(sizeof(Attr)), static_cast<long>(Flags));
+  const long Result =
+    FEXWasm::HostSyscall(static_cast<long>(SYS_sched_getattr), static_cast<long>(PID),
+                         static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(sizeof(Attr)),
+                         static_cast<long>(Flags));
   if (Result == -1) {
     return CaptureSyscallError();
   }

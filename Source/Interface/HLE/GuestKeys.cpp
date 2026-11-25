@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestKeys.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -195,21 +196,21 @@ long FinishSyscall(long Result) noexcept {
 
 long RawAddKey(const void* Type, const void* Description, const void* Payload, std::uint64_t PayloadLength, std::int32_t KeyringID) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_add_key), PointerWord(Type), PointerWord(Description), PointerWord(Payload),
-                                Word(PayloadLength), static_cast<long>(KeyringID));
+  const long Result = FEXWasm::HostSyscall(SYS_add_key, PointerWord(Type), PointerWord(Description), PointerWord(Payload),
+                                           Word(PayloadLength), KeyringID);
   return FinishSyscall(Result);
 }
 
 long RawRequestKey(const void* Type, const void* Description, const void* CalloutInfo, std::int32_t DestinationKeyringID) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_request_key), PointerWord(Type), PointerWord(Description), PointerWord(CalloutInfo),
-                                static_cast<long>(DestinationKeyringID));
+  const long Result = FEXWasm::HostSyscall(SYS_request_key, PointerWord(Type), PointerWord(Description), PointerWord(CalloutInfo),
+                                           DestinationKeyringID);
   return FinishSyscall(Result);
 }
 
 long RawKeyctl(std::int32_t Command, long Arg2, long Arg3, long Arg4, long Arg5) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_keyctl), static_cast<long>(Command), Arg2, Arg3, Arg4, Arg5);
+  const long Result = FEXWasm::HostSyscall(SYS_keyctl, Command, Arg2, Arg3, Arg4, Arg5);
   return FinishSyscall(Result);
 }
 

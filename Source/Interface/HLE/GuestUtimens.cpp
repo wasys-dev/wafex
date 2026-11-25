@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <cerrno>
@@ -89,8 +90,8 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  if (::syscall(SYS_utimensat, static_cast<long>(DirFD), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPathPointer)),
-                static_cast<long>(reinterpret_cast<std::uintptr_t>(HostTimesPointer)), static_cast<long>(Flags)) != 0) {
+  if (FEXWasm::HostSyscall(SYS_utimensat, static_cast<long>(DirFD), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostPathPointer)),
+                           static_cast<long>(reinterpret_cast<std::uintptr_t>(HostTimesPointer)), static_cast<long>(Flags)) != 0) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
   }

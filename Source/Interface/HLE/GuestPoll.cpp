@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestPoll.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -190,9 +191,10 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
 
   const bool HasNonzeroTimeout = HostTimeout != nullptr && (Timeout.Seconds != 0 || Timeout.Nanoseconds != 0);
   errno = 0;
-  const long RawResult = ::syscall(static_cast<long>(SYS_ppoll), HostAddress(Nfds == 0 || !HaveDescriptors ? nullptr : Descriptors),
-                                   static_cast<unsigned long>(Nfds), HostAddress(HostTimeout), HostAddress(HostSignalMask),
-                                   static_cast<unsigned long>(SignalSetSize));
+  const long RawResult =
+    FEXWasm::HostSyscall(static_cast<long>(SYS_ppoll), HostAddress(Nfds == 0 || !HaveDescriptors ? nullptr : Descriptors),
+                         static_cast<unsigned long>(Nfds), HostAddress(HostTimeout), HostAddress(HostSignalMask),
+                         static_cast<unsigned long>(SignalSetSize));
   const int Error = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
 
   // do_sys_poll writes revents after do_poll even when it was interrupted.

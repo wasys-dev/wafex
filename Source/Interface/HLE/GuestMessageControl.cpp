@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMessageControl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <bit>
@@ -227,8 +228,7 @@ std::uint64_t RunRawMessageControl(std::int32_t MessageID, std::int32_t Command,
   // version argument. The command itself is matched exactly, so do not mask or
   // add 0x100 here.
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_msgctl), static_cast<long>(MessageID), static_cast<long>(Command),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(Buffer)));
+  const long Result = FEXWasm::HostSyscall(SYS_msgctl, MessageID, Command, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer)));
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
 

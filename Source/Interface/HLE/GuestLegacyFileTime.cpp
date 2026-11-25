@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <cerrno>
@@ -91,8 +92,8 @@ std::uint64_t RunUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_utimensat), static_cast<long>(AT_FDCWD), HostAddress(HostPath),
-                                HostAddress(HostTimesPointer), 0L);
+  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(AT_FDCWD), HostAddress(HostPath),
+                                          HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -140,8 +141,8 @@ std::uint64_t RunFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
-                                HostAddress(HostTimesPointer), 0L);
+  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
+                                          HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
@@ -191,8 +192,8 @@ FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, s
   }
 
   errno = 0;
-  const long Result =
-    ::syscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer), HostAddress(HostTimesPointer), 0L);
+  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_utimensat), static_cast<long>(DirFD), HostAddress(HostPathPointer),
+                                          HostAddress(HostTimesPointer), 0L);
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

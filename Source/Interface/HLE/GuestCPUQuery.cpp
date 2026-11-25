@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestCPUQuery.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <cerrno>
@@ -32,11 +33,11 @@ FEXWasmGuestGetcpu64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t CpuOut, 
 
   std::uint32_t CPU {};
   std::uint32_t Node {};
-  const auto HostCPU = CpuOut == 0 ? 0UL : static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&CPU));
-  const auto HostNode = NodeOut == 0 ? 0UL : static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Node));
+  const auto HostCPU = CpuOut == 0 ? 0L : static_cast<long>(reinterpret_cast<std::uintptr_t>(&CPU));
+  const auto HostNode = NodeOut == 0 ? 0L : static_cast<long>(reinterpret_cast<std::uintptr_t>(&Node));
 
   errno = 0;
-  const long Result = ::syscall(SYS_getcpu, HostCPU, HostNode, 0UL);
+  const long Result = FEXWasm::HostSyscall(SYS_getcpu, HostCPU, HostNode);
   if (Result < 0) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

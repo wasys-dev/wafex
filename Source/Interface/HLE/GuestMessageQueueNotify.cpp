@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMessageQueueNotify.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -82,7 +83,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
 
 std::uint64_t RunHostMqNotify(std::int32_t FD, const X86KernelSigevent64* HostEvent) noexcept {
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_mq_notify), static_cast<long>(FD), HostAddress(HostEvent));
+  const long Result = FEXWasm::HostSyscall(SYS_mq_notify, FD, HostAddress(HostEvent));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);

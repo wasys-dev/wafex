@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestScheduler.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -40,7 +41,7 @@ int CopyPriorityToGuest(std::uint64_t Address, const std::int32_t* Priority) noe
 
 int GetHostSchedRRInterval(std::int32_t Pid, struct timespec* HostInterval, std::uint64_t* Result) noexcept {
   const long HostResult =
-    ::syscall(SYS_sched_rr_get_interval, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostInterval)));
+    FEXWasm::HostSyscall(SYS_sched_rr_get_interval, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostInterval)));
   if (HostResult == -1) {
     return errno;
   }
@@ -77,7 +78,8 @@ FEXWasmGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
   // Linux's sched_param syscall wire record contains only sched_priority.
   // Avoid passing libc's potentially padded sched_param object to the kernel.
   std::int32_t HostPriority {};
-  const long Result = ::syscall(SYS_sched_getparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sched_getparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error);
@@ -100,7 +102,8 @@ FEXWasmGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
     return ErrorResult(CopyError);
   }
 
-  const long Result = ::syscall(SYS_sched_setparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sched_setparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error);
@@ -121,8 +124,9 @@ FEXWasmGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     return ErrorResult(CopyError);
   }
 
-  const long Result = ::syscall(SYS_sched_setscheduler, static_cast<long>(Pid), static_cast<long>(Policy),
-                                static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
+  const long Result =
+    FEXWasm::HostSyscall(SYS_sched_setscheduler, static_cast<long>(Pid), static_cast<long>(Policy),
+                         static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error);

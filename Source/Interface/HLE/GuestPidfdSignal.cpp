@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestSignalInfo32.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -78,8 +79,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_pidfd_send_signal), static_cast<long>(PidFD), static_cast<long>(Signal),
-                                SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
+                                          SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);
@@ -113,8 +114,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal32(
   }
 
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_pidfd_send_signal), static_cast<long>(PidFD), static_cast<long>(Signal),
-                                SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
+  const long Result = FEXWasm::HostSyscall(SYS_pidfd_send_signal, static_cast<long>(PidFD), static_cast<long>(Signal),
+                                          SyscallAddress(HostInfoPointer), static_cast<long>(Flags));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error != 0 ? Error : EIO);

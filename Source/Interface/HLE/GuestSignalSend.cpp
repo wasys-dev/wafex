@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestSignalInfo32.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <array>
@@ -396,10 +397,10 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
   const unsigned long InfoAddress = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&Info));
   switch (ArgumentCount) {
   case 2:
-    Result = ::syscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
+    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
     break;
   case 3:
-    Result = ::syscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
+    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
     break;
   default:
     return ErrorResult(EINVAL);
@@ -431,10 +432,10 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
   long Result {};
   switch (ArgumentCount) {
   case 2:
-    Result = ::syscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
+    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
     break;
   case 3:
-    Result = ::syscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
+    Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], Arguments[2], static_cast<long>(InfoAddress));
     break;
   default:
     return ErrorResult(EINVAL);

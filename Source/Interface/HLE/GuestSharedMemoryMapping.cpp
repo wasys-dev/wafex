@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSharedMemoryMapping.h"
 
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/HostSyscall.h"
 #include "Interface/Context/Context.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"
@@ -157,8 +158,7 @@ int FindGuestAddress(const SyscallHandler* Handler,
 std::uint64_t QuerySegmentLength(std::int32_t ShmID, std::uint64_t& Length) noexcept {
   struct shmid64_ds Information {};
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_shmctl), static_cast<long>(ShmID), static_cast<long>(IPC_STAT),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Information)));
+  const long Result = FEXWasm::HostSyscall(SYS_shmctl, ShmID, IPC_STAT, static_cast<long>(reinterpret_cast<std::uintptr_t>(&Information)));
   if (Result == -1) {
     return HostErrorResult();
   }

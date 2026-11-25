@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMountQuery.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -96,12 +97,12 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 
 long RawStatmount(const void* Request, void* Buffer, std::size_t BufferSize, unsigned int Flags) noexcept {
   errno = 0;
-  return static_cast<long>(::syscall(static_cast<long>(SYS_statmount), Request, Buffer, BufferSize, Flags));
+  return FEXWasm::HostSyscall(SYS_statmount, reinterpret_cast<long>(Request), reinterpret_cast<long>(Buffer), BufferSize, Flags);
 }
 
 long RawListmount(const void* Request, std::uint64_t* MountIDs, std::size_t Count, unsigned int Flags) noexcept {
   errno = 0;
-  return static_cast<long>(::syscall(static_cast<long>(SYS_listmount), Request, MountIDs, Count, Flags));
+  return FEXWasm::HostSyscall(SYS_listmount, reinterpret_cast<long>(Request), reinterpret_cast<long>(MountIDs), Count, Flags);
 }
 
 } // namespace

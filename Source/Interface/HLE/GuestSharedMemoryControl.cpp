@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSharedMemoryControl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <asm/shmbuf.h>
@@ -213,8 +214,7 @@ std::uint64_t RawShmctl(std::int32_t ShmID, std::int32_t Command, const void* Bu
   // The x86-64 syscall entry supplies IPC_64 itself. Preserve the command
   // exactly and pass only a host-owned pointer (or null), never GuestBuffer.
   errno = 0;
-  const long Result = ::syscall(static_cast<long>(SYS_shmctl), static_cast<long>(ShmID), static_cast<long>(Command),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(Buffer)));
+  const long Result = FEXWasm::HostSyscall(SYS_shmctl, ShmID, Command, static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer)));
   return Result == -1 ? SyscallError() : static_cast<std::uint64_t>(Result);
 }
 

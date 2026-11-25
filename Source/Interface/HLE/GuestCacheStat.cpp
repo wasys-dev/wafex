@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestCacheStat.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "Tools/LinuxEmulation/LinuxSyscalls/WasmSyscallNumbers.h"
@@ -84,9 +85,10 @@ std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   // The count unit is the backing kernel's page size. A 64-KiB Wasm kernel
   // does not expose enough residency detail to reconstruct x86 4-KiB counts
   // for arbitrary partial-page ranges, so do not scale or synthesize counts.
-  const long Result = ::syscall(static_cast<long>(SYS_cachestat), static_cast<unsigned long>(static_cast<std::uint32_t>(FD)),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Range)),
-                                static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Statistics)), static_cast<unsigned long>(Flags));
+  const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_cachestat), static_cast<unsigned long>(static_cast<std::uint32_t>(FD)),
+                                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Range)),
+                                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Statistics)),
+                                          static_cast<unsigned long>(Flags));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error);

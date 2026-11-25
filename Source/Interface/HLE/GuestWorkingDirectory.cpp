@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -55,7 +56,7 @@ FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffe
   // raw ABI's ERANGE ordering and any "(unreachable)" prefix; libc getcwd
   // would instead return a pointer and may rewrite that path.
   std::array<char, PATH_MAX> HostPath {};
-  const long Result = ::syscall(SYS_getcwd, HostPath.data(), static_cast<unsigned long>(Size));
+  const long Result = FEXWasm::HostSyscall(SYS_getcwd, reinterpret_cast<long>(HostPath.data()), static_cast<unsigned long>(Size));
   if (Result == -1) {
     const int Error = errno;
     return ErrorResult(Error);

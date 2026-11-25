@@ -6,6 +6,7 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -333,13 +334,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &WindowSize;
     }
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command), HostPointerWord(Argument));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TCGETS: {
     X64KernelTermios Termios {};
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command), HostPointerWord(&Termios));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -357,15 +358,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Termios;
     }
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(Argument));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TCGETS2: {
     X64KernelTermios2 Termios {};
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(&Termios));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termios));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -383,15 +382,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Termios;
     }
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(Argument));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TIOCGPTN: {
     std::uint32_t PTYNumber {};
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(&PTYNumber));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&PTYNumber));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -407,15 +404,13 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
       Argument = &Lock;
     }
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(Argument));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
     return IoctlSyscallResult(Result);
   }
   case TIOCGPTLCK: {
     std::int32_t Lock {};
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command),
-                                  HostPointerWord(&Lock));
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Lock));
     if (Result == -1) {
       return ErrorResult(errno);
     }
@@ -430,7 +425,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     // flag word before passing it as the host syscall's machine word.
     const auto OpenFlags = static_cast<unsigned long>(static_cast<std::uint32_t>(GuestArgument));
     errno = 0;
-    const long Result = ::syscall(SYS_ioctl, static_cast<long>(FD), static_cast<unsigned long>(Command), OpenFlags);
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), OpenFlags);
     return IoctlSyscallResult(Result);
   }
   case FIOCLEX:

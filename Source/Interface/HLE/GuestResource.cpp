@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestResource.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "Tools/LinuxEmulation/LinuxSyscalls/WasmSyscallNumbers.h"
@@ -183,8 +184,8 @@ FEXWasmGuestGetrlimit(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resourc
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct rlimit HostRlimit {};
-  if (::syscall(static_cast<long>(SYS_prlimit64), 0L, static_cast<long>(Resource), 0L,
-                static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit))) == -1) {
+  if (FEXWasm::HostSyscall(SYS_prlimit64, 0L, static_cast<long>(Resource), 0L,
+                           static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit))) == -1) {
     const int Error = errno;
     return ErrorResult(Error);
   }
@@ -215,8 +216,8 @@ FEXWasmGuestSetrlimit(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resourc
     return ErrorResult(CopyError);
   }
 
-  if (::syscall(static_cast<long>(SYS_prlimit64), 0L, static_cast<long>(Resource),
-                static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit)), 0L) == -1) {
+  if (FEXWasm::HostSyscall(SYS_prlimit64, 0L, static_cast<long>(Resource),
+                           static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit)), 0L) == -1) {
     const int Error = errno;
     return ErrorResult(Error);
   }
@@ -266,9 +267,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPrlimit64(
 
   const auto* NewRlimit = GuestNewRlimit == 0 ? static_cast<const struct rlimit*>(nullptr) : &HostNewRlimit;
   auto* OldRlimit = GuestOldRlimit == 0 ? static_cast<struct rlimit*>(nullptr) : &HostOldRlimit;
-  if (::syscall(static_cast<long>(SYS_prlimit64), static_cast<long>(Pid), static_cast<long>(Resource),
-                static_cast<long>(reinterpret_cast<std::uintptr_t>(NewRlimit)),
-                static_cast<long>(reinterpret_cast<std::uintptr_t>(OldRlimit))) == -1) {
+  if (FEXWasm::HostSyscall(SYS_prlimit64, static_cast<long>(Pid), static_cast<long>(Resource),
+                           static_cast<long>(reinterpret_cast<std::uintptr_t>(NewRlimit)),
+                           static_cast<long>(reinterpret_cast<std::uintptr_t>(OldRlimit))) == -1) {
     const int Error = errno;
     return ErrorResult(Error);
   }

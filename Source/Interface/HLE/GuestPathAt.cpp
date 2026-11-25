@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPath.h"
+#include "FEXWasm/HostSyscall.h"
 
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
 
@@ -68,43 +69,45 @@ uint64_t WithTwoPaths(FEXCore::Core::CpuStateFrame* Frame, uint64_t FirstGuestPa
 
 uint64_t FEXWasmMkdirat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, mode_t Mode) {
   return WithOnePath(Frame, GuestPath, [DirFD, Mode](const char* HostPath) {
-    return ::syscall(SYS_mkdirat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath), static_cast<unsigned long>(Mode));
+    return FEXWasm::HostSyscall(SYS_mkdirat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath),
+                               static_cast<unsigned long>(Mode));
   });
 }
 
 uint64_t FEXWasmUnlinkat(FEXCore::Core::CpuStateFrame* Frame, int DirFD, uint64_t GuestPath, int Flags) {
   return WithOnePath(Frame, GuestPath, [DirFD, Flags](const char* HostPath) {
-    return ::syscall(SYS_unlinkat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath), static_cast<long>(Flags));
+    return FEXWasm::HostSyscall(SYS_unlinkat, static_cast<long>(DirFD), reinterpret_cast<uintptr_t>(HostPath), static_cast<long>(Flags));
   });
 }
 
 uint64_t FEXWasmRenameat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                          uint64_t GuestNewPath) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD](const char* HostOldPath, const char* HostNewPath) {
-    return ::syscall(SYS_renameat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath), static_cast<long>(NewDirFD),
-                     reinterpret_cast<uintptr_t>(HostNewPath));
+    return FEXWasm::HostSyscall(SYS_renameat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+                               static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath));
   });
 }
 
 uint64_t FEXWasmRenameat2(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                           uint64_t GuestNewPath, unsigned int Flags) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD, Flags](const char* HostOldPath, const char* HostNewPath) {
-    return ::syscall(SYS_renameat2, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath), static_cast<long>(NewDirFD),
-                     reinterpret_cast<uintptr_t>(HostNewPath), static_cast<unsigned long>(Flags));
+    return FEXWasm::HostSyscall(SYS_renameat2, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+                               static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath), static_cast<unsigned long>(Flags));
   });
 }
 
 uint64_t FEXWasmLinkat(FEXCore::Core::CpuStateFrame* Frame, int OldDirFD, uint64_t GuestOldPath, int NewDirFD,
                        uint64_t GuestNewPath, int Flags) {
   return WithTwoPaths(Frame, GuestOldPath, GuestNewPath, [OldDirFD, NewDirFD, Flags](const char* HostOldPath, const char* HostNewPath) {
-    return ::syscall(SYS_linkat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath), static_cast<long>(NewDirFD),
-                     reinterpret_cast<uintptr_t>(HostNewPath), static_cast<long>(Flags));
+    return FEXWasm::HostSyscall(SYS_linkat, static_cast<long>(OldDirFD), reinterpret_cast<uintptr_t>(HostOldPath),
+                               static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostNewPath), static_cast<long>(Flags));
   });
 }
 
 uint64_t FEXWasmSymlinkat(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestTarget, int NewDirFD, uint64_t GuestLinkPath) {
   return WithTwoPaths(Frame, GuestTarget, GuestLinkPath, [NewDirFD](const char* HostTarget, const char* HostLinkPath) {
-    return ::syscall(SYS_symlinkat, reinterpret_cast<uintptr_t>(HostTarget), static_cast<long>(NewDirFD), reinterpret_cast<uintptr_t>(HostLinkPath));
+    return FEXWasm::HostSyscall(SYS_symlinkat, reinterpret_cast<uintptr_t>(HostTarget), static_cast<long>(NewDirFD),
+                               reinterpret_cast<uintptr_t>(HostLinkPath));
   });
 }
 } // namespace FEX::HLE
