@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/SharedFileBacking.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -17,9 +18,11 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
 #include <limits>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <vector>
@@ -39,6 +42,28 @@ std::uint64_t ErrorResult(int Error) noexcept {
 std::uint64_t HostErrorResult() noexcept {
   const int Error = errno;
   return ErrorResult(Error != 0 ? Error : EIO);
+}
+
+class ScopedSyncFD final {
+public:
+  explicit ScopedSyncFD(int FD) noexcept
+    : FD {FD} {}
+  ~ScopedSyncFD() {
+    const int SavedErrno = errno;
+    (void)::close(FD);
+    errno = SavedErrno;
+  }
+  ScopedSyncFD(const ScopedSyncFD&) = delete;
+  ScopedSyncFD& operator=(const ScopedSyncFD&) = delete;
+
+private:
+  int FD;
+};
+
+std::uint64_t CallHostSyncFile(int FD, bool DataOnly) noexcept {
+  errno = 0;
+  const long Result = FEXWasm::HostSyscall(DataOnly ? SYS_fdatasync : SYS_fsync, static_cast<long>(FD));
+  return Result < 0 ? HostErrorResult() : static_cast<std::uint64_t>(Result);
 }
 
 std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSpace::Mapping& Mapping, std::uint64_t GuestStart,
@@ -189,6 +214,69 @@ std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
     }
   }
   return 0;
+}
+
+std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly) {
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
+    return CallHostSyncFile(FD, DataOnly);
+  }
+
+  auto& AddressSpace = *Frame->WasmAddressSpace;
+  bool PermissionsEnabled;
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
+  }
+  if (!PermissionsEnabled) {
+    return CallHostSyncFile(FD, DataOnly);
+  }
+
+  errno = 0;
+  const int StableFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+  if (StableFD < 0) {
+    const std::uint64_t PinError = HostErrorResult();
+    const int Flags = ::fcntl(FD, F_GETFL);
+    struct stat Status {};
+    if (Flags >= 0 && (Flags & O_PATH) == 0 && ::fstat(FD, &Status) == 0 && S_ISREG(Status.st_mode)) {
+      // A would-be successful host sync alone cannot acknowledge mapped
+      // writes when the descriptor could not be pinned for writeback.
+      return PinError;
+    }
+    return CallHostSyncFile(FD, DataOnly);
+  }
+  const ScopedSyncFD Pin {StableFD};
+
+  errno = 0;
+  const int Flags = ::fcntl(StableFD, F_GETFL);
+  if (Flags < 0) {
+    return HostErrorResult();
+  }
+  if ((Flags & O_PATH) != 0) {
+    return CallHostSyncFile(StableFD, DataOnly);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+  struct stat Status {};
+  errno = 0;
+  if (::fstat(StableFD, &Status) != 0) {
+    return HostErrorResult();
+  }
+  if (S_ISREG(Status.st_mode) && Status.st_size > 0) {
+    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    const int CaptureResult = AddressSpace.CaptureMappings(Mappings);
+    if (CaptureResult != 0) {
+      return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
+    }
+    const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
+      Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), 0,
+      static_cast<std::uint64_t>(Status.st_size), false);
+    if (WritebackResult != 0) {
+      return WritebackResult;
+    }
+  }
+  return CallHostSyncFile(StableFD, DataOnly);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t

@@ -16,6 +16,9 @@ struct CpuStateFrame;
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::uint64_t Length, std::uint32_t Flags);
 
+// Synchronizes managed shared mappings before syncing the file descriptor.
+std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, bool DataOnly);
+
 namespace FEX::HLE {
 // Flush guest-dirty bytes in mappings matching one regular-file range. The
 // caller serializes VMA/file mutation; this routine never holds the guest
