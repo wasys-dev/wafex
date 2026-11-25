@@ -1478,3 +1478,25 @@ output diversions, macro evaluation, a regex substitution and UTF-8
 output. Node and two Chrome rounds matched native stdout and exit 0.
 Both browser rounds closed the machine and devices. See
 `2026-11-25-original-m4`.
+
+## Implicit writes when the partial EOF page is dirty
+
+`978ba09` refreshes the valid file prefix after an implicit-offset
+write even when a shared mapping has dirty bytes in the partial page
+past EOF. The previous build updated the file and offset but left the
+shared and clean private aliases stale. Native, Node and two Chrome
+runs agreed on the write, unchanged EOF and remaining dirty bytes.
+Both browser rounds closed the machine and devices. A second Node
+case confirmed that writing over an already dirty byte within the
+file replaces it while preserving unrelated dirty bytes. For growth
+through a previously dirty tail, the refresh stops at the old EOF
+until the runtime can resolve which bytes the implicit write covered.
+See `2026-11-25-dirty-eof-write`.
+
+## Original Info-ZIP UnZip
+
+The unmodified x86-64 Debian UnZip 6.00 read one ZIP that contained
+a Deflate member and a Bzip2 member. Node and two Chrome runs
+produced the same 28,672 stdout bytes as native and returned exit 0.
+Both browser runs closed the machine and devices. See
+`2026-11-25-original-unzip`.
