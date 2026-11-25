@@ -127,7 +127,45 @@ namespace {
     EmitShuffle(Context, CodeNode, Op->Vector, Op->Vector, Lanes);
   }
 
+  void EmitVectorExtractLow64(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    Require(IROp->ElementSize == IR::OpSize::i8Bit, "Wasm64 64-bit VExtr supports only byte elements");
+    const auto* Op = Context.IR.GetOp<IR::IROp_VExtr>(CodeNode);
+    constexpr uint32_t Width = 8;
+    auto& Function = Context.Function;
+    const uint32_t Start = Op->Index;
+    if (Start >= 2 * Width) {
+      Function.V128Const(ZeroVector);
+    } else if (Start < Width) {
+      // The two MMX operands occupy separate v128 locals. Select only their
+      // low qwords, with VectorUpper first as in the 128-bit VExtr path.
+      ByteShuffle Lanes {};
+      for (uint32_t Byte = 0; Byte < Width; ++Byte) {
+        const uint32_t Index = Start + Byte;
+        Lanes[Byte] = static_cast<uint8_t>(Index < Width ? Index : 16 + Index - Width);
+      }
+      EmitFPRValue(Function, Context.IR, Op->VectorUpper);
+      EmitFPRValue(Function, Context.IR, Op->VectorLower);
+      Require(Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid 64-bit VExtr shuffle selector");
+      Function.V128Const(Low64Mask);
+      Function.V128And();
+    } else {
+      ByteShuffle Lanes;
+      Lanes.fill(16);
+      for (uint32_t Byte = 0; Byte < 2 * Width - Start; ++Byte) {
+        Lanes[Byte] = static_cast<uint8_t>(Start - Width + Byte);
+      }
+      EmitFPRValue(Function, Context.IR, Op->VectorLower);
+      Function.V128Const(ZeroVector);
+      Require(Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid 64-bit VExtr tail selector");
+    }
+    Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
+  }
+
   void EmitVectorExtract(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    if (IROp->Size == IR::OpSize::i64Bit) {
+      EmitVectorExtractLow64(Context, CodeNode, IROp);
+      return;
+    }
     Require128BitVector(IROp->Size, "VExtr");
     const uint32_t LaneBytes = ElementBytes(IROp->ElementSize, "VExtr");
     const auto* Op = Context.IR.GetOp<IR::IROp_VExtr>(CodeNode);
