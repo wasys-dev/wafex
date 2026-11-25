@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createSoftFloatImports } from './softfloat-query.mjs';
 import { createSSEFloatImports } from './sse-float-query.mjs';
 import { createSSEFMAImports } from './sse-fma-query.mjs';
+import { createSSEHalfImports } from './sse-half-query.mjs';
 import { createGuestMemoryImports } from './guest-memory-reference.mjs';
 
 const runnerArguments = process.argv.slice(2);
@@ -321,6 +322,7 @@ try {
   }));
   Object.assign(systemImports, createSSEFloatImports({ query: runQuery, memory, frameBase, mxcsrOffset: frame.mxcsr_offset }));
   Object.assign(systemImports, createSSEFMAImports({ query: runQuery, memory, frameBase, mxcsrOffset: frame.mxcsr_offset }));
+  Object.assign(systemImports, createSSEHalfImports({ query: runQuery, memory, frameBase, mxcsrOffset: frame.mxcsr_offset }));
   Object.assign(systemImports, createSoftFloatImports({
     query: runQuery,
     memory,
@@ -419,6 +421,8 @@ try {
       'FEXWasmSSEFMA32Flags',
       'FEXWasmSSEFMA64Bits',
       'FEXWasmSSEFMA64Flags',
+      'FEXWasmSSEHalfConvertBits',
+      'FEXWasmSSEHalfConvertFlags',
     ]);
     assert.ok(functionImports.every(name => allowedFunctionImports.has(name)), 'block imports an unknown system function');
     assert.equal(new Set(functionImports).size, functionImports.length, 'block contains duplicate function imports');
@@ -428,6 +432,9 @@ try {
     const randomImportCount = functionImports.filter(name => name === 'FEXWasmRandomValue' || name === 'FEXWasmRandomValid').length;
     assert.ok(randomImportCount === 0 || randomImportCount === 2,
       'RDRAND scalar imports must include both value and valid getters or none');
+    const halfImportCount = functionImports.filter(name => name === 'FEXWasmSSEHalfConvertBits' ||
+      name === 'FEXWasmSSEHalfConvertFlags').length;
+    assert.ok(halfImportCount === 0 || halfImportCount === 2, 'SSE half imports must include both result and flags or none');
     for (const kind of ['Binary', 'Convert', 'Unary']) {
       const count = functionImports.filter(name => name === `FEXWasmSoftFloat${kind}Low` ||
         name === `FEXWasmSoftFloat${kind}High`).length;
