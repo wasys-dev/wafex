@@ -77,6 +77,21 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     }
   }
 
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  if (Runtime->Transport.ShouldEvictBeforeCompilation()) {
+    // This thread owns its Wasm lookup map and every handle in its code
+    // manager. Remove all entry points before making their slots reusable.
+    // A nested dispatcher can reach this path through a generated call;
+    // the transport keeps the outer call active until it has unwound.
+    {
+      auto LookupLock = Thread->LookupCache->AcquireWriteLock();
+      Thread->LookupCache->ClearCache(LookupLock);
+    }
+    Runtime->SingleStepBlocks.clear();
+    Thread->CPUBackend->ClearCache();
+  }
+#endif
+
   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
   auto Result = CompileCode(Thread, GuestRIP, MaxInst);
   if (Result.CompiledCode.WasmStatus != CPU::WasmArtifactStatus::Ready) {

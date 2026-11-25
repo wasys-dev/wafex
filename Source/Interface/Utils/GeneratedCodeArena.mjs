@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
+
+/** Own raw generated code separately from the process dynamic-linker table.
+ * maxSlots counts callable entries, excluding reserved null slot zero;
+ * maxBytes bounds live input bytes, not engine native-code allocation.
+ */
+export class GeneratedCodeArena {
+  #memory;
+  #helpers;
+  #table;
+  #maxSlots;
+  #maxBytes;
+  #bytes = 0;
+  #nextSlot = 1;
+  #free = [];
+  #leases = new Map();
+  #active = 0;
+  #closed = false;
+
+  constructor({ memory, helpers = {}, maxSlots, maxBytes }) {
+    if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
+    if (!Number.isSafeInteger(maxSlots) || maxSlots <= 0 || maxSlots >= Number.MAX_SAFE_INTEGER)
+      throw new RangeError("maxSlots must be a positive safe slot capacity");
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+      throw new RangeError("maxBytes must be a positive safe byte capacity");
+    if (helpers === null || typeof helpers !== "object")
+      throw new TypeError("expected helpers object");
+    if (Object.hasOwn(helpers, "memory") || Object.hasOwn(helpers, "__indirect_function_table"))
+      throw new TypeError("helpers cannot override arena memory or table");
+    const imports = Object.create(null);
+    for (const [name, helper] of Object.entries(helpers)) {
+      if (typeof helper !== "function") throw new TypeError(`helper ${name} must be a function`);
+      imports[name] = helper;
+    }
+    this.#table = new WebAssembly.Table({
+      element: "anyfunc",
+      address: "i64",
+      initial: 1n,
+      maximum: BigInt(maxSlots) + 1n,
+    });
+    this.#memory = memory;
+    this.#helpers = imports;
+    this.#maxSlots = maxSlots;
+    this.#maxBytes = maxBytes;
+  }
+
+  publish(bytes, functionCount) {
+    if (this.#closed) throw new Error("generated code arena is closed");
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("expected generated code bytes");
+    if (
+      !Number.isSafeInteger(functionCount) ||
+      functionCount <= 0 ||
+      functionCount > this.#maxSlots
+    )
+      throw new RangeError("invalid generated function count");
+    if (bytes.byteLength > this.#maxBytes - this.#bytes)
+      throw new RangeError("generated code byte capacity exceeded");
+    const freeIndex = this.#free.findIndex((range) => range.count >= functionCount);
+    const firstSlot = freeIndex < 0 ? this.#nextSlot : this.#free[freeIndex].first;
+    if (functionCount > this.#maxSlots + 1 - firstSlot)
+      throw new RangeError("generated code slot capacity exceeded");
+
+    // Neither the caller's view nor an admission-only module is retained.
+    const ownedBytes = new Uint8Array(bytes);
+    inspectGeneratedCode(ownedBytes, functionCount);
+    const module = new WebAssembly.Module(ownedBytes);
+    const instance = new WebAssembly.Instance(module, {
+      env: {
+        ...this.#helpers,
+        memory: this.#memory,
+        __indirect_function_table: this.#table,
+      },
+    });
+    const end = firstSlot + functionCount;
+    const lease = Object.freeze({ firstSlot, functionCount });
+    let installed = 0;
+    try {
+      this.#leases.set(lease, { firstSlot, functionCount, bytes: ownedBytes.byteLength });
+      const currentLength = BigInt(this.#table.length);
+      if (BigInt(end) > currentLength) this.#table.grow(BigInt(end) - currentLength);
+      for (; installed < functionCount; installed++) {
+        this.#table.set(BigInt(firstSlot + installed), instance.exports[`b${installed}`]);
+      }
+    } catch (error) {
+      for (let index = 0; index < installed; index++)
+        this.#table.set(BigInt(firstSlot + index), null);
+      this.#leases.delete(lease);
+      throw error;
+    }
+
+    if (freeIndex < 0) {
+      this.#nextSlot = end;
+    } else {
+      const range = this.#free[freeIndex];
+      range.first += functionCount;
+      range.count -= functionCount;
+      if (range.count === 0) this.#free.splice(freeIndex, 1);
+    }
+    this.#bytes += ownedBytes.byteLength;
+    return lease;
+  }
+
+  invoke(lease, ordinal, frame) {
+    if (this.#closed) throw new Error("generated code arena is closed");
+    const record = this.#leases.get(lease);
+    if (!record) throw new TypeError("unknown or released generated code lease");
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= record.functionCount)
+      throw new RangeError("generated code ordinal is out of range");
+    if (typeof frame !== "bigint") throw new TypeError("generated code frame must be i64");
+    this.#active++;
+    try {
+      return this.#table.get(BigInt(record.firstSlot + ordinal))(frame);
+    } finally {
+      this.#active--;
+    }
+  }
+
+  release(lease) {
+    const record = this.#leases.get(lease);
+    if (!record || this.#active !== 0) return false;
+    for (let index = 0; index < record.functionCount; index++)
+      this.#table.set(BigInt(record.firstSlot + index), null);
+    this.#leases.delete(lease);
+    this.#bytes -= record.bytes;
+    const range = { first: record.firstSlot, count: record.functionCount };
+    let index = this.#free.findIndex((entry) => entry.first > range.first);
+    if (index < 0) index = this.#free.length;
+    this.#free.splice(index, 0, range);
+    if (index > 0) {
+      const previous = this.#free[index - 1];
+      if (previous.first + previous.count === range.first) {
+        previous.count += range.count;
+        this.#free.splice(index, 1);
+        index--;
+      }
+    }
+    const merged = this.#free[index];
+    const next = this.#free[index + 1];
+    if (next && merged.first + merged.count === next.first) {
+      merged.count += next.count;
+      this.#free.splice(index + 1, 1);
+    }
+    const last = this.#free.at(-1);
+    if (last && last.first + last.count === this.#nextSlot) {
+      this.#nextSlot = last.first;
+      this.#free.pop();
+    }
+    return true;
+  }
+
+  close() {
+    if (this.#active !== 0) throw new Error("cannot close generated code arena during invocation");
+    if (this.#closed) return;
+    for (const record of this.#leases.values())
+      for (let index = 0; index < record.functionCount; index++)
+        this.#table.set(BigInt(record.firstSlot + index), null);
+    this.#leases.clear();
+    this.#free.length = 0;
+    this.#bytes = 0;
+    this.#memory = null;
+    this.#helpers = null;
+    this.#table = null;
+    this.#closed = true;
+  }
+}

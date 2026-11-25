@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// This optional bridge has no native import stubs or default dispatcher role.
+#if defined(__wasm64__)
+#include "Interface/Core/CodeManager.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace FEXCore::CPU {
+
+/** Single-context owner of a private host generated-code arena. The transport
+ * must outlive its CodeManager and all calls made through Invoke. */
+class GeneratedCodeTransport final {
+public:
+  struct Config {
+    uint64_t MaximumMemoryPages = 0;
+    uint32_t MaximumSlots = 0;
+    size_t MaximumModuleBytes = 128 * 1024 * 1024;
+  };
+
+  explicit GeneratedCodeTransport(Config Config_);
+  ~GeneratedCodeTransport();
+  GeneratedCodeTransport(GeneratedCodeTransport const&) = delete;
+  GeneratedCodeTransport& operator=(GeneratedCodeTransport const&) = delete;
+  GeneratedCodeTransport(GeneratedCodeTransport&&) = delete;
+  GeneratedCodeTransport& operator=(GeneratedCodeTransport&&) = delete;
+
+  BatchModuleCodeManager::Config MakeCodeManagerConfig(uint32_t BlocksPerGeneration = 128);
+  uint64_t Invoke(uint64_t Slot, uint64_t Frame);
+  bool ShouldEvictBeforeCompilation() const {
+    // Keep room for compilation by callbacks nested beneath a generated call.
+    return ActiveInvocations == 0 &&
+           (OccupiedSlots >= (Cfg.MaximumSlots + 1ULL) / 2 ||
+            LiveModuleBytes >= Cfg.MaximumModuleBytes / 2);
+  }
+
+private:
+  struct SlotRecord {
+    uint32_t Generation = 0;
+    uint32_t Ordinal = 0;
+    uint32_t Count = 0;
+    bool Occupied = false;
+    size_t Bytes = 0; // Stored once, on the first slot of each generation.
+  };
+  static bool CommitAdapter(void*, uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
+  static CodeReleaseResult ReleaseAdapter(void*, uint32_t, uint64_t const*, size_t);
+  bool Commit(uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
+  CodeReleaseResult Release(uint32_t, uint64_t const*, size_t);
+
+  Config Cfg;
+  std::vector<SlotRecord> Slots;
+  uint32_t ID = 0;
+  uint32_t ActiveInvocations = 0;
+  uint32_t OccupiedSlots = 0;
+  size_t LiveModuleBytes = 0;
+  uint32_t LastSuccessfulGeneration = 0;
+  bool HasSuccessfulGeneration = false;
+  bool Poisoned = false;
+};
+
+} // namespace FEXCore::CPU
+#endif

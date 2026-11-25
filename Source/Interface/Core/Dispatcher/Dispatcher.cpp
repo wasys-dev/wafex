@@ -4,6 +4,9 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+#include "Interface/Context/ContextRuntime.h"
+#endif
 #include "Interface/Core/CodeManager.h"
 #include "Interface/Core/Dispatcher/ExitReason.h"
 #include "Interface/Core/LookupCache.h"
@@ -69,8 +72,12 @@ namespace {
       ERROR_AND_DIE_FMT("Wasm signal-handler dispatch requires an active handler");
     }
 
-    using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
     auto& Manager = CTX->GetWasmCodeManager(Thread);
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+    auto Transport = Context::RetainWasmCodeTransport(*CTX, Thread);
+#else
+    using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
+#endif
     for (;;) {
       // Every poll happens with guest state materialized and before compilation
       // or execution of another guest block. A stop returns through the owning
@@ -88,14 +95,18 @@ namespace {
         ERROR_AND_DIE_FMT("Wasm block has no callable table entry");
       }
 
-      // A Wasm C++ function pointer is a canonical table index. Only the
-      // transport's resolved slot crosses this boundary, never a CodeHandle ID.
-      auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(*Slot));
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
       Frame->CooperativeDispatchBudget = WasmDispatchBudget;
       const uint64_t Reason = [&] {
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? TailDispatchState {Frame, &Manager} : TailDispatchState {}};
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+        return Transport->Invoke(*Slot, reinterpret_cast<uint64_t>(Frame));
+#else
+        // A Wasm C++ function pointer is a canonical table index. Only the
+        // transport's resolved slot crosses this boundary, never a CodeHandle ID.
+        auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(*Slot));
         return Entry(Frame);
+#endif
       }();
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {

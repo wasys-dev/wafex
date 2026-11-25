@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { GeneratedCodeArena } from '../Source/Interface/Utils/GeneratedCodeArena.mjs';
+
+const memoryMaximum = 2;
+const i32 = 0x7f;
+const i64 = 0x7e;
+
+function uleb(value) {
+  const bytes = [];
+  do {
+    const next = value % 128;
+    value = Math.floor(value / 128);
+    bytes.push(next | (value ? 0x80 : 0));
+  } while (value);
+  return bytes;
+}
+
+const vector = entries => [...uleb(entries.length), ...entries.flat()];
+const name = text => vector(Array.from(new TextEncoder().encode(text)));
+const section = (id, payload) => [id, ...vector(payload)];
+const local0 = [0x20, 0];
+
+function generatedModule(bodies, { valueType = i64, maximum = memoryMaximum, helpers = [] } = {}) {
+  const envImport = (field, kind, type) => [...name('env'), ...name(field), kind, ...type];
+  const body = instructions => vector([0, ...instructions, 0x0b]); // No locals and a final end.
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...section(1, vector([[0x60, 1, valueType, 1, valueType]])),
+    ...section(2, vector([
+      envImport('memory', 2, [7, 0, ...uleb(maximum)]), // Shared memory64, min 0, declared max.
+      envImport('__indirect_function_table', 1, [0x70, 4, 0]), // funcref table64, min 0.
+      ...helpers.map(helper => envImport(helper, 0, [0])),
+    ])),
+    ...section(3, vector(bodies.map(() => 0))),
+    ...section(7, vector(bodies.map((_, i) => [...name(`b${i}`), 0, ...uleb(helpers.length + i)]))),
+    ...section(10, vector(bodies.map(body))),
+  ]);
+}
+
+function testMemory() {
+  return new WebAssembly.Memory({ address: 'i64', initial: 1n, maximum: BigInt(memoryMaximum), shared: true });
+}
+
+function makeArena(memory, options = {}) {
+  return new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 4096, ...options });
+}
+
+// These fixtures use only small, nonnegative signed i64 constants.
+const constant = value => [0x42, ...uleb(value)];
+const add = value => [...local0, ...constant(value), 0x7c];
+const slotAt = address => [...constant(address), 0x29, 3, 0]; // i64.load, align 8, offset 0.
+const tailIndirect = [0x13, 0, 0]; // return_call_indirect, type 0, table 0.
+const tailTo = address => [...local0, ...slotAt(address), ...tailIndirect];
+
+function countdown(address, result) {
+  return [
+    ...local0, 0x50, 0x04, i64, // if (frame == 0), result i64
+    ...constant(result),
+    0x05, // else
+    ...local0, ...constant(1), 0x7d, // frame - 1
+    ...slotAt(address), ...tailIndirect,
+    0x0b,
+  ];
+}
+
+test('tail-calls between published instances through the shared memory64 and table64', () => {
+  const memory = testMemory();
+  const arena = makeArena(memory, { maxSlots: 2 });
+  const forward = arena.publish(generatedModule([countdown(0, 11)]), 1);
+  const reverse = arena.publish(generatedModule([countdown(8, 29)]), 1);
+  const slots = new DataView(memory.buffer);
+  slots.setBigUint64(0, BigInt(reverse.firstSlot), true);
+  slots.setBigUint64(8, BigInt(forward.firstSlot), true);
+
+  assert.equal(arena.invoke(forward, 0, 0n), 11n);
+  assert.equal(arena.invoke(forward, 0, 250_000n), 11n);
+  assert.equal(arena.invoke(forward, 0, 250_001n), 29n);
+  assert.equal(arena.invoke(reverse, 0, 250_001n), 11n);
+  arena.close();
+});
+
+test('released slots trap immediately and an old lease cannot address a reused slot', () => {
+  const memory = testMemory();
+  const arena = makeArena(memory, { maxSlots: 2 });
+  const jump = arena.publish(generatedModule([tailTo(0)]), 1);
+  const slots = new DataView(memory.buffer);
+  assert.throws(() => arena.invoke(jump, 0, 10n), WebAssembly.RuntimeError); // Reserved slot 0.
+
+  const old = arena.publish(generatedModule([add(1)]), 1);
+  slots.setBigUint64(0, BigInt(old.firstSlot), true);
+  assert.equal(arena.invoke(jump, 0, 10n), 11n);
+  assert.equal(arena.release({ ...old }), false);
+  assert.throws(() => arena.invoke({ ...old }, 0, 10n));
+  assert.equal(arena.release(old), true);
+  assert.throws(() => arena.invoke(jump, 0, 10n), WebAssembly.RuntimeError);
+
+  const replacement = arena.publish(generatedModule([add(2)]), 1);
+  assert.equal(replacement.firstSlot, old.firstSlot);
+  assert.equal(arena.release(old), false);
+  assert.throws(() => arena.invoke(old, 0, 10n));
+  assert.equal(arena.invoke(jump, 0, 10n), 12n);
+  arena.close();
+});
+
+test('rejects wrong ABI, compilation and linking without consuming a slot or bytes', () => {
+  const memory = testMemory();
+  const leaf = generatedModule([add(4)]);
+  const arena = makeArena(memory, { maxSlots: 2, maxBytes: 2 * leaf.byteLength });
+  const retained = arena.publish(leaf, 1);
+
+  const i32Block = generatedModule([local0], { valueType: i32 });
+  assert.ok(WebAssembly.validate(i32Block), 'wrong block ABI is valid WebAssembly');
+  assert.throws(() => arena.publish(i32Block, 1));
+  assert.throws(() => arena.publish(generatedModule([[0xff]]), 1), WebAssembly.CompileError);
+  const mismatchedMemory = generatedModule([add(8)], { maximum: memoryMaximum - 1 });
+  assert.ok(WebAssembly.validate(mismatchedMemory), 'different memory limits are valid WebAssembly');
+  assert.throws(() => arena.publish(mismatchedMemory, 1), WebAssembly.LinkError);
+
+  assert.equal(arena.invoke(retained, 0, 7n), 11n);
+  const next = arena.publish(leaf, 1);
+  assert.equal(next.firstSlot, retained.firstSlot + 1);
+  assert.throws(() => arena.invoke(next, 0, 7));
+  assert.throws(() => arena.invoke(next, -1, 7n));
+  assert.throws(() => arena.invoke(next, 1, 7n));
+  assert.equal(arena.invoke(next, 0, -7n), -3n);
+  arena.close();
+});
+
+test('enforces slot and live byte limits and reuses contiguous ranges', () => {
+  const leaf = generatedModule([add(1)]);
+  const pair = generatedModule([add(2), add(3)]);
+  const triple = generatedModule([add(4), add(5), add(6)]);
+  const arena = makeArena(testMemory(), { maxSlots: 3 });
+  const top = arena.publish(leaf, 1);
+  assert.equal(arena.release(top), true);
+  const spanning = arena.publish(triple, 3);
+  assert.equal(spanning.firstSlot, top.firstSlot);
+  assert.equal(arena.release(spanning), true);
+
+  const first = arena.publish(leaf, 1);
+  const second = arena.publish(pair, 2);
+  assert.equal(first.firstSlot, 1);
+  assert.equal(second.firstSlot, first.firstSlot + 1);
+  assert.equal(second.functionCount, 2);
+  assert.equal(arena.invoke(second, 1, 20n), 23n);
+  assert.throws(() => arena.publish(leaf, 1));
+  assert.equal(arena.release(first), true);
+  assert.throws(() => arena.publish(pair, 2));
+  assert.equal(arena.release(second), true);
+  const combined = arena.publish(triple, 3);
+  assert.equal(combined.firstSlot, first.firstSlot);
+  assert.equal(arena.invoke(combined, 2, 20n), 26n);
+  arena.close();
+
+  const bounded = makeArena(testMemory(), { maxBytes: leaf.byteLength });
+  const one = bounded.publish(leaf, 1);
+  assert.throws(() => bounded.publish(leaf, 1));
+  assert.equal(bounded.release(one), true);
+  assert.equal(bounded.publish(leaf, 1).firstSlot, one.firstSlot);
+  bounded.close();
+});
+
+test('cannot release or close while a helper is running and clears the active state on throw', () => {
+  const fault = new Error('helper failed');
+  let entry;
+  let other;
+  const probe = frame => {
+    assert.equal(arena.release(entry), false);
+    assert.equal(arena.release(other), false);
+    assert.throws(() => arena.close());
+    if (frame === 0n) throw fault;
+    return frame + 4n;
+  };
+  const arena = makeArena(testMemory(), { helpers: { probe } });
+  const callsProbe = generatedModule([[...local0, 0x10, 0]], { helpers: ['probe'] });
+  entry = arena.publish(callsProbe, 1);
+  other = arena.publish(generatedModule([add(1)]), 1);
+
+  assert.equal(arena.invoke(entry, 0, 9n), 13n);
+  assert.throws(() => arena.invoke(entry, 0, 0n), error => error === fault);
+  assert.equal(arena.release(entry), true);
+  assert.equal(arena.invoke(other, 0, 9n), 10n);
+  arena.close();
+  arena.close();
+  assert.equal(arena.release(other), false);
+  assert.throws(() => arena.invoke(other, 0, 9n));
+  assert.throws(() => arena.publish(callsProbe, 1));
+});

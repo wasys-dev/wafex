@@ -18,6 +18,7 @@ option(FEX_WASM_STANDALONE "Use the prototype FEXCore header subset" ${_fex_wasm
 option(FEX_WASM_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" OFF)
 option(FEX_WASM_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
 option(FEX_WASM_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
+option(FEX_WASM_PRIVATE_CODE_ARENA "Use the private per-Worker generated code arena" OFF)
 
 if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
   file(GENERATE
@@ -174,6 +175,15 @@ if(ARCHITECTURE_wasm64 OR FEX_WASM_BUILD_LINUX_RUNTIME)
     "-Wl,--export=__tls_base"
     "-Wl,--export=__wasm_user_poll_abi"
   )
+endif()
+
+if(FEX_WASM_PRIVATE_CODE_ARENA)
+  if(NOT ARCHITECTURE_wasm64)
+    message(FATAL_ERROR "FEX_WASM_PRIVATE_CODE_ARENA requires the wasm64 FEX target")
+  endif()
+  target_sources(FEXWasmCodeRuntime PRIVATE Source/Interface/Utils/GeneratedCodeTransport.cpp)
+  set_source_files_properties(Source/Interface/Utils/GeneratedCodeTransport.cpp
+    PROPERTIES COMPILE_OPTIONS "-fexceptions")
 endif()
 
 if(FEX_WASM_STANDALONE)
@@ -334,6 +344,16 @@ endif()
 
 add_library(FEXWasmBackendSources INTERFACE)
 function(fex_wasm_configure_runtime_sources Target)
+  if(FEX_WASM_PRIVATE_CODE_ARENA)
+    # These three translation units share the WasmThreadRuntime layout.
+    set_property(SOURCE
+      "${CMAKE_CURRENT_SOURCE_DIR}/Interface/Core/Core.cpp"
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Context/ContextRuntime.cpp"
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
+      TARGET_DIRECTORY ${Target}
+      APPEND PROPERTY COMPILE_DEFINITIONS
+        FEX_WASM_PRIVATE_CODE_ARENA=1 FEX_WASM_PRIVATE_CODE_ARENA_SLOTS=16384)
+  endif()
   set_source_files_properties(
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestProcMaps.cpp"
@@ -431,6 +451,20 @@ target_link_libraries(FEXWasmBackendSources INTERFACE
 )
 target_compile_definitions(FEXWasmBackendSources INTERFACE
   FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+if(FEX_WASM_PRIVATE_CODE_ARENA)
+  # V128 parameters and results must cross directly between Wasm modules.
+  # Export the typed helpers for the private Worker to bind when publishing.
+  set(_fex_wasm_arena_helpers
+    ResolveTailTarget ValidateCodeBytes MemoryLoad MemoryStore MemoryLoadVector
+    MemoryStoreVector MemoryAtomic MemoryCAS128 SSEFloat32 SSEFloat64 SSEHalfConvert
+    SSEFMA32 SSEFMA64 Thunk CPUID XGetBV CycleCounter ProcessorID
+    LoadSegmentDescriptor TelemetrySetValue Random InvalidateCode SoftFloatBinary
+    SoftFloatConvert SoftFloatFromInteger SoftFloatToInteger SoftFloatUnary SoftFloatCompare
+  )
+  foreach(_helper IN LISTS _fex_wasm_arena_helpers)
+    target_link_options(FEXWasmCodeRuntime INTERFACE "-Wl,--export-if-defined=FEXWasm${_helper}")
+  endforeach()
+endif()
 
 add_library(FEXWasmLinuxRuntimeSources INTERFACE)
 target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
