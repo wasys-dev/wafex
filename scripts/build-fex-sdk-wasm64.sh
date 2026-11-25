@@ -12,7 +12,7 @@ build_thunks=ON
 
 usage() {
   cat <<'EOF'
-Usage: build-fex-sdk-wasm64.sh --sdk-root PATH --host-thunkgen PATH \
+Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
                                [--source-dir PATH] [--build-dir PATH]
 
@@ -22,10 +22,9 @@ its startup sysroot and compiler materials. The page count is checked against
 the SDK's executable linker response file before being passed as
 FEX_WASM_MAX_MEMORY_PAGES. Builds are kept under /tmp.
 
-The native thunkgen path is passed to FEX's FEX_HOST_THUNKGEN option while
-BUILD_THUNKS is enabled by default. Use --build-thunks OFF for the core-only
-build phase when the SDK lacks optional thunk dependencies. No SDK or host
-tool is built by this script.
+The native thunkgen path is required when BUILD_THUNKS is enabled (the default).
+Use --build-thunks OFF to build the core without a native thunkgen or optional
+thunk dependencies. No SDK or host tool is built by this script.
 EOF
 }
 
@@ -100,7 +99,7 @@ if [[ -z $sdk_root ]]; then
   printf 'Linux64-ABI dynamic SDK is required; pass --sdk-root or set FEX_WASM64_SDK_ROOT\n' >&2
   exit 2
 fi
-if [[ -z $host_thunkgen ]]; then
+if [[ $build_thunks == ON && -z $host_thunkgen ]]; then
   printf 'native thunkgen is required; pass --host-thunkgen or set FEX_HOST_THUNKGEN\n' >&2
   exit 2
 fi
@@ -108,7 +107,7 @@ if [[ ! -d $sdk_root ]]; then
   printf 'Linux64-ABI dynamic SDK path does not exist or is not a directory: %s\n' "$sdk_root" >&2
   exit 2
 fi
-if [[ ! -f $host_thunkgen || ! -x $host_thunkgen ]]; then
+if [[ $build_thunks == ON && ( ! -f $host_thunkgen || ! -x $host_thunkgen ) ]]; then
   printf 'native host thunkgen path is missing or not executable: %s\n' "$host_thunkgen" >&2
   exit 2
 fi
@@ -136,8 +135,12 @@ command -v realpath >/dev/null || {
 
 sdk_root="$(realpath -e -- "$sdk_root")"
 source_dir="$(realpath -e -- "$source_dir")"
-host_thunkgen="$(realpath -e -- "$host_thunkgen")"
 build_dir="$(realpath -m -- "$build_dir")"
+thunkgen_option=()
+if [[ $build_thunks == ON ]]; then
+  host_thunkgen="$(realpath -e -- "$host_thunkgen")"
+  thunkgen_option+=("-DFEX_HOST_THUNKGEN:FILEPATH=$host_thunkgen")
+fi
 
 case "$build_dir/" in
 /tmp/*)
@@ -171,10 +174,6 @@ for tool in \
     exit 2
   fi
 done
-if [[ ! -x $host_thunkgen || -d $host_thunkgen ]]; then
-  printf 'native host thunkgen is missing or not executable: %s\n' "$host_thunkgen" >&2
-  exit 2
-fi
 for material in "$startup_sysroot" "$compiler_config" "$cxx_config" "$linker_response"; do
   if [[ ! -e $material ]]; then
     printf 'required Linux64-ABI SDK material is missing: %s\n' "$material" >&2
@@ -260,7 +259,9 @@ fi
 
 printf 'FEX source: %s\n' "$source_dir"
 printf 'Linux64-ABI SDK: %s\n' "$sdk_root"
-printf 'Host thunkgen: %s\n' "$host_thunkgen"
+if [[ $build_thunks == ON ]]; then
+  printf 'Host thunkgen: %s\n' "$host_thunkgen"
+fi
 printf 'Build FEX thunks: %s\n' "$build_thunks"
 printf 'SDK maximum memory: %s pages (%s bytes)\n' "$maximum_memory_pages" "$memory_bytes"
 printf 'Build output: %s\n' "$build_dir"
@@ -269,7 +270,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$source_dir/Data/CMake/toolchain_wasm64.cmake" \
   -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
   -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
-  -DFEX_HOST_THUNKGEN:FILEPATH="$host_thunkgen" \
+  "${thunkgen_option[@]}" \
   -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
   -DCMAKE_BUILD_TYPE:STRING=Release \
   -DCMAKE_INSTALL_PREFIX:PATH=/tmp/fex-wasm64-sdk-install \
