@@ -49,9 +49,14 @@ bool IsZeroTestBranchCondition(IR::CondClass Cond) {
   return Cond == IR::CondClass::EQ || Cond == IR::CondClass::NEQ;
 }
 
+bool IsSignTestBranchCondition(IR::CondClass Cond) {
+  return Cond == IR::CondClass::MI || Cond == IR::CondClass::PL;
+}
+
 bool FoldTestBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
                     IR::Ref CodeNode, IR::Ref TestNode) {
-  if (!IsZeroTestBranchCondition(Op->Cond)) {
+  const bool IsSignTest = IsSignTestBranchCondition(Op->Cond);
+  if (!IsSignTest && !IsZeroTestBranchCondition(Op->Cond)) {
     return false;
   }
 
@@ -103,30 +108,32 @@ bool FoldTestBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_C
   IREmit->SetWriteCursorBefore(TestNode);
 
   IR::Ref TestResult = Src1Node;
-  if (TestWidth >= 32 && !SameSSAValue) {
+  if (!SameSSAValue) {
     TestResult = IREmit->_And(CompareSize, Src1Node, Src2Node);
-  } else if (TestWidth < 32) {
-    if (!SameSSAValue) {
-      TestResult = IREmit->_And(IR::OpSize::i32Bit, Src1Node, Src2Node);
-    }
+  }
+  // A bit test can use the original sign bit directly even when the
+  // comparison register is wider. The zero test still masks the upper bits.
+  if (!IsSignTest && TestWidth < 32) {
     const uint64_t WidthMask = (uint64_t {1} << TestWidth) - 1;
     const IR::Ref Mask = IREmit->_InlineConstant(static_cast<int64_t>(WidthMask));
-    TestResult = IREmit->_And(IR::OpSize::i32Bit, TestResult, Mask);
+    TestResult = IREmit->_And(CompareSize, TestResult, Mask);
   }
-  const IR::Ref Zero = IREmit->_InlineConstant(0);
-  const IR::Ref LastInsertedNode = Zero;
+  const IR::Ref CompareValue = IREmit->_InlineConstant(IsSignTest ? TestWidth - 1 : 0);
 
   IREmit->SetWriteCursor(SavedWriteCursor);
   IREmit->ReplaceNodeArgument(CodeNode, 0, TestResult);
-  IREmit->ReplaceNodeArgument(CodeNode, 1, Zero);
+  IREmit->ReplaceNodeArgument(CodeNode, 1, CompareValue);
   Op->FromNZCV = false;
   Op->CompareSize = CompareSize;
+  if (IsSignTest) {
+    Op->Cond = Op->Cond == IR::CondClass::MI ? IR::CondClass::TSTNZ : IR::CondClass::TSTZ;
+  }
 
   // Preserve a producer with SSA uses. Normally TestNZ/TestZ have no result,
   // but keep malformed or extended IR safe in the same way as other DCE paths.
   if (TestNode->GetUses() == 0) {
     if (SavedWriteCursor == TestNode) {
-      IREmit->SetWriteCursor(LastInsertedNode);
+      IREmit->SetWriteCursor(CompareValue);
     }
     IREmit->Remove(TestNode);
   }
@@ -252,6 +259,42 @@ bool IsNode(IR::IRListView &CurrentIR, IR::OrderedNodeWrapper Value,
 bool IsZeroNode(IR::IRListView &CurrentIR, IR::OrderedNodeWrapper Value) {
   return !Value.IsInvalid() &&
          IsConstantNode(CurrentIR, CurrentIR.GetNode(Value), 0);
+}
+
+struct CarryNormalization {
+  IR::Ref Store;
+  IR::Ref Xor;
+  IR::Ref Constant;
+  IR::Ref Load;
+};
+
+IR::Ref PreviousNode(IR::IRListView& CurrentIR, IR::Ref Node) {
+  return Node == nullptr || Node->Header.Previous.IsInvalid() ? nullptr : CurrentIR.GetNode(Node->Header.Previous);
+}
+
+CarryNormalization MatchCarryNormalization(IR::IRListView& CurrentIR, IR::Ref Store) {
+  const auto Xor = PreviousNode(CurrentIR, Store);
+  const auto Constant = PreviousNode(CurrentIR, Xor);
+  const auto Load = PreviousNode(CurrentIR, Constant);
+  if (!Load || Load->GetUses() != 1 || Xor->GetUses() != 1 || Store->GetUses() != 0) {
+    return {};
+  }
+  const auto* StoreHeader = CurrentIR.GetOp<IR::IROp_Header>(Store);
+  const auto* XorHeader = CurrentIR.GetOp<IR::IROp_Header>(Xor);
+  const auto* LoadHeader = CurrentIR.GetOp<IR::IROp_Header>(Load);
+  if (StoreHeader->Size != IR::OpSize::i32Bit || XorHeader->Size != IR::OpSize::i32Bit ||
+      LoadHeader->Size != IR::OpSize::i32Bit || XorHeader->Op != IR::OP_XOR || LoadHeader->Op != IR::OP_LOADNZCV ||
+      !IsConstantNode(CurrentIR, Constant, 0x20000000)) {
+    return {};
+  }
+  const auto* StoreOp = CurrentIR.GetOp<IR::IROp_StoreNZCV>(Store);
+  const auto* XorOp = CurrentIR.GetOp<IR::IROp_Xor>(Xor);
+  if (!IsNode(CurrentIR, StoreOp->Value, Xor) ||
+      !((IsNode(CurrentIR, XorOp->Src1, Load) && IsNode(CurrentIR, XorOp->Src2, Constant)) ||
+        (IsNode(CurrentIR, XorOp->Src2, Load) && IsNode(CurrentIR, XorOp->Src1, Constant)))) {
+    return {};
+  }
+  return {Store, Xor, Constant, Load};
 }
 
 bool GetBlockExit(IR::IRListView &CurrentIR, IR::Ref BlockNode,
@@ -575,10 +618,10 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
 
 bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
                            IR::IROp_CondJump *Op, IR::Ref CodeNode) {
-  if (IREmit == nullptr || Op == nullptr || CodeNode == nullptr ||
+  if (IREmit == nullptr || Op == nullptr || CodeNode == nullptr || CurrentIR.PostRA() ||
       CurrentIR.GetOp<IR::IROp_Header>(CodeNode)->Op != IR::OP_CONDJUMP ||
       CurrentIR.GetOp<IR::IROp_CondJump>(CodeNode) != Op || !Op->FromNZCV ||
-      !IsIntegerCompareCondition(Op->Cond)) {
+      (!IsIntegerCompareCondition(Op->Cond) && !IsSignTestBranchCondition(Op->Cond))) {
     return false;
   }
 
@@ -592,30 +635,63 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
     return true;
   }
 
-  auto Prev = CurrentIR.GetOp<IR::IROp_Header>(PrevWrap);
-  while (IsFlagNeutralGap(Prev->Op)) {
-    PrevWrap = CurrentIR.GetNode(PrevWrap)->Header.Previous;
-    if (PrevWrap.IsInvalid()) {
+  const auto SkipFlagNeutral = [&](IR::Ref Node) {
+    while (Node != nullptr && IsFlagNeutralGap(CurrentIR.GetOp<IR::IROp_Header>(Node)->Op)) {
+      Node = PreviousNode(CurrentIR, Node);
+    }
+    return Node;
+  };
+
+  auto PrevNode = SkipFlagNeutral(CurrentIR.GetNode(PrevWrap));
+  CarryNormalization Carry {};
+  if (PrevNode && IsSignTestBranchCondition(Op->Cond) && CurrentIR.GetOp<IR::IROp_Header>(PrevNode)->Op == IR::OP_STORENZCV) {
+    // The common frontend can invert its carry representation before a
+    // branch. The exact one-use chain preserves the sign and writes only
+    // dead flags, so it can go with TEST once the direct bit test is built.
+    Carry = MatchCarryNormalization(CurrentIR, PrevNode);
+    if (!Carry.Store) {
       return false;
     }
-    Prev = CurrentIR.GetOp<IR::IROp_Header>(PrevWrap);
+    PrevNode = SkipFlagNeutral(PreviousNode(CurrentIR, Carry.Load));
   }
 
+  if (!PrevNode) {
+    return false;
+  }
+  auto* Prev = CurrentIR.GetOp<IR::IROp_Header>(PrevNode);
   if (Prev->Op == IR::OP_TESTNZ || Prev->Op == IR::OP_TESTZ) {
-    return FoldTestBranch(IREmit, CurrentIR, Op, CodeNode,
-                          CurrentIR.GetNode(PrevWrap));
+    if (!FoldTestBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode)) {
+      return false;
+    }
+    if (Carry.Store) {
+      const auto Cursor = IREmit->GetWriteCursor();
+      if (Cursor == Carry.Store || Cursor == Carry.Xor || Cursor == Carry.Constant || Cursor == Carry.Load) {
+        IREmit->SetWriteCursor(CodeNode);
+      }
+      IREmit->Remove(Carry.Store);
+      IREmit->Remove(Carry.Xor);
+      IREmit->Remove(Carry.Load);
+      if (Carry.Constant->GetUses() == 0) {
+        IREmit->Remove(Carry.Constant);
+      }
+    }
+    return true;
+  }
+
+  if (IsSignTestBranchCondition(Op->Cond)) {
+    return false;
   }
 
   if (Prev->Op == IR::OP_ADDNZCV) {
-    return FoldAddZeroBranch(IREmit, CurrentIR, Op, CodeNode, CurrentIR.GetNode(PrevWrap));
+    return FoldAddZeroBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode);
   }
 
   if (Prev->Op == IR::OP_ADDWITHFLAGS) {
-    return FoldAddWithFlagsZeroBranch(IREmit, CurrentIR, Op, CodeNode, CurrentIR.GetNode(PrevWrap));
+    return FoldAddWithFlagsZeroBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode);
   }
 
   if (Prev->Op == IR::OP_SUBWITHFLAGS) {
-    return FoldSubWithFlagsZeroBranch(IREmit, CurrentIR, Op, CodeNode, CurrentIR.GetNode(PrevWrap));
+    return FoldSubWithFlagsZeroBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode);
   }
 
   if (Prev->Op != IR::OP_SUBNZCV ||
@@ -623,7 +699,7 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
     return false;
   }
 
-  auto CompareNode = CurrentIR.GetNode(PrevWrap);
+  auto CompareNode = PrevNode;
   // SubNZCV has no SSA result. Refuse to unlink a malformed or extended IR op
   // if it has acquired a value use; its flag side effect is dead by contract.
   if (CompareNode->GetUses() != 0) {
