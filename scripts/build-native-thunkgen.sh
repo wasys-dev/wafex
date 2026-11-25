@@ -4,6 +4,7 @@ set -euo pipefail
 
 fex_source=""
 native_tooling=""
+host_openssl_crypto=""
 host_cc=""
 host_cxx=""
 build_dir="${FEX_NATIVE_THUNKGEN_BUILD_DIR:-/tmp/fex-native-thunkgen-wasm64-build}"
@@ -16,6 +17,7 @@ usage() {
   cat <<'EOF'
 Usage: build-native-thunkgen.sh --fex-source PATH --native-tooling PATH \
                                 [--host-cc PATH] [--host-cxx PATH] \
+                                [--host-openssl-crypto PATH] \
                                 [--host-cflags FLAGS] [--host-cxxflags FLAGS] \
                                 [--host-ldflags FLAGS] \
                                 [--build-dir PATH] [--jobs COUNT]
@@ -26,9 +28,10 @@ and shared libraries used by thunkgen's parser. By default, native Clang is
 selected from /usr/bin or PATH, falling back to the system cc/c++ pair; the
 tooling package's Clang is used for parser resources and libraries, not assumed
 to contain a native backend. --host-cc/--host-cxx can select other native Linux
-compilers without changing the parser package. GCC uses a small temporary CMake
-project that adds FEX's ThunkLibs/Generator directly because the full FEX
-project rejects GCC. Clang uses FEX's top-level CMake entry.
+compilers without changing the parser package. GCC and tooling with LLVM
+bundled into clang-cpp build the normal ThunkLibs/Generator subdirectory.
+Other Clang builds use FEX's top-level CMake entry. --host-openssl-crypto
+selects the OpenSSL Crypto library when it lives outside default host paths.
 Compiler and linker flags default to CFLAGS/CXXFLAGS/LDFLAGS and can be set
 explicitly with the corresponding --host-*flags options. This build-host
 toolchain is separate from the target Linux64-ABI wasm64 SDK used later by
@@ -52,7 +55,7 @@ absolute_lexical_path() {
 
 while (($#)); do
   case "$1" in
-  --fex-source | --native-tooling | --host-cc | --host-cxx | \
+  --fex-source | --native-tooling | --host-cc | --host-cxx | --host-openssl-crypto | \
   --host-cflags | --host-cxxflags | --host-ldflags | --build-dir | --jobs)
     (($# >= 2)) || {
       usage >&2
@@ -63,6 +66,7 @@ while (($#)); do
     --native-tooling) native_tooling="$2" ;;
     --host-cc) host_cc="$2" ;;
     --host-cxx) host_cxx="$2" ;;
+    --host-openssl-crypto) host_openssl_crypto="$2" ;;
     --host-cflags) host_cflags="$2" ;;
     --host-cxxflags) host_cxxflags="$2" ;;
     --host-ldflags) host_ldflags="$2" ;;
@@ -106,6 +110,13 @@ done
 fex_source="$(realpath -e -- "$fex_source")"
 native_tooling="$(realpath -e -- "$native_tooling")"
 build_dir="$(realpath -m -- "$build_dir")"
+if [[ -n $host_openssl_crypto ]]; then
+  host_openssl_crypto="$(realpath -e -- "$host_openssl_crypto")"
+  if [[ ! -f $host_openssl_crypto ]]; then
+    printf 'OpenSSL Crypto library is not a regular file: %s\n' "$host_openssl_crypto" >&2
+    exit 2
+  fi
+fi
 
 case "$build_dir/" in
 /tmp/*) [[ $build_dir != /tmp ]] || { printf 'build directory must be a subdirectory of /tmp\n' >&2; exit 2; } ;;
@@ -195,21 +206,48 @@ resolve_parser_library() {
   needed="$(awk -F '[][]' -v name="$name" '
     /\(NEEDED\)/ && ($2 == name ||
       (index($2, name ".") == 1 && substr($2, length(name) + 1) ~ /^\.[0-9.]+$/)) {
-      print $2
-      exit
+      if (!seen[$2]++) print $2
     }' <<<"$parser_dependencies")"
+  if [[ $needed == *$'\n'* ]]; then
+    printf 'parser libraries disagree on the required %s version:\n%s\n' "$name" "$needed" >&2
+    return 2
+  fi
   if [[ -n $needed && -f "$native_lib/$needed" ]]; then
     printf '%s\n' "$native_lib/$needed"
   elif [[ -f "$native_lib/$name" ]]; then
+    if [[ -n $needed && $(read_elf_soname "$native_lib/$name") != "$needed" ]]; then
+      printf 'parser library %s does not have required SONAME %s\n' "$native_lib/$name" "$needed" >&2
+      return 2
+    fi
     printf '%s\n' "$native_lib/$name"
-  else
-    printf 'native-tooling development library is missing under %s: %s\n' \
-      "$native_lib" "${needed:-$name}" >&2
+  elif [[ -n $needed ]]; then
+    printf 'required parser library is missing: %s/%s\n' "$native_lib" "$needed" >&2
     return 2
+  else
+    return 1
   fi
 }
-parser_clang_library="$(resolve_parser_library libclang-cpp.so)"
-parser_llvm_library="$(resolve_parser_library libLLVM.so)"
+
+read_elf_soname() {
+  readelf -dW -- "$1" | awk -F '[][]' '/\(SONAME\)/ {print $2}'
+}
+
+if ! parser_clang_library="$(resolve_parser_library libclang-cpp.so)"; then
+  printf 'native-tooling clang-cpp library is missing or incompatible: %s\n' "$native_lib" >&2
+  exit 2
+fi
+parser_dependencies+=$'\n'"$(readelf -dW -- "$parser_clang_library")"
+if parser_llvm_library="$(resolve_parser_library libLLVM.so)"; then
+  parser_layout=separate-llvm
+else
+  resolver_status=$?
+  if [[ $resolver_status != 1 ]]; then
+    exit "$resolver_status"
+  fi
+  # Missing a separate ELF is only a candidate for the bundled layout.
+  # CMake below checks the imported targets before building and linking.
+  parser_layout=llvm-in-clang-cpp
+fi
 
 read_elf_interpreter() {
   local elf="$1"
@@ -272,7 +310,11 @@ add_elf_runtime_paths() {
   done
 }
 
-for parser_elf in "$parser_clang" "$parser_clang_library" "$parser_llvm_library"; do
+parser_elfs=("$parser_clang" "$parser_clang_library")
+if [[ -n $parser_llvm_library ]]; then
+  parser_elfs+=("$parser_llvm_library")
+fi
+for parser_elf in "${parser_elfs[@]}"; do
   add_elf_runtime_paths "$parser_elf" || exit 2
 done
 if ((${#parser_runtime_paths[@]} == 0)); then
@@ -385,7 +427,12 @@ done
 rm -rf -- "$compiler_check_dir"
 trap - EXIT
 
-if [[ $cxx_kind == GNU ]]; then
+if [[ $parser_layout == llvm-in-clang-cpp ]]; then
+  build_mode=bundled-llvm-generator
+  cmake_source_dir="$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/native-thunkgen")"
+  cmake_build_dir="$build_dir/build"
+  thunkgen="$cmake_build_dir/Bin/thunkgen"
+elif [[ $cxx_kind == GNU ]]; then
   # The FEX top-level project intentionally rejects GCC. Build its exact
   # Generator subdirectory as a small native-only project instead; this keeps
   # the generator source and dependencies unchanged while allowing a host GCC.
@@ -439,6 +486,7 @@ fi
 
 printf 'FEX source: %s\n' "$fex_source"
 printf 'Native tooling: %s\n' "$native_tooling"
+printf 'Parser library layout: %s\n' "$parser_layout"
 printf 'Parser ELF interpreter: %s\n' "$parser_interpreter"
 printf 'Parser ELF runtime directories: %s\n' "$parser_runtime_colon"
 printf 'Native host C compiler: %s (%s, %s)\n' "$native_cc" "$cc_kind" "$cc_target"
@@ -481,6 +529,12 @@ fi
 if [[ $cxx_kind == Clang ]]; then
   cmake_args+=("-DCMAKE_CXX_COMPILER_TARGET:STRING=$host_triple")
 fi
+if [[ -n $host_openssl_crypto ]]; then
+  cmake_args+=("-DOPENSSL_CRYPTO_LIBRARY:FILEPATH=$host_openssl_crypto")
+fi
+if [[ $parser_layout == llvm-in-clang-cpp ]]; then
+  cmake_args+=("-DFEX_NATIVE_PARSER_LINK_PATH:STRING=$parser_runtime_colon")
+fi
 
 if [[ $build_mode == top-level ]]; then
   cmake_args+=(
@@ -499,6 +553,19 @@ if [[ $build_mode == top-level ]]; then
 fi
 
 cmake "${cmake_args[@]}"
+
+if [[ $parser_layout == llvm-in-clang-cpp ]]; then
+  mapfile -t cmake_parser_inputs <"$cmake_build_dir/native-parser-inputs.txt"
+  if [[ ${#cmake_parser_inputs[@]} != 2 ||
+        $(realpath -e -- "${cmake_parser_inputs[0]}") != "$(realpath -e -- "$parser_clang_library")" ]]; then
+    printf 'CMake clang-cpp target does not match the selected parser library: %s\n' "$parser_clang_library" >&2
+    exit 2
+  fi
+  if [[ -n $host_openssl_crypto && $(realpath -e -- "${cmake_parser_inputs[1]}") != "$host_openssl_crypto" ]]; then
+    printf 'CMake OpenSSL Crypto target does not match the requested library: %s\n' "$host_openssl_crypto" >&2
+    exit 2
+  fi
+fi
 
 cmake --build "$cmake_build_dir" --target thunkgen --parallel "$jobs"
 
@@ -539,11 +606,40 @@ for runtime_path in "${parser_runtime_paths[@]}"; do
   esac
 done
 
+thunkgen_cli=("$thunkgen")
+if [[ $parser_layout == llvm-in-clang-cpp ]]; then
+  clean_loader_env=(env -u LD_LIBRARY_PATH -u LD_PRELOAD -u LD_AUDIT)
+  thunkgen_cli=("${clean_loader_env[@]}" "$thunkgen")
+  loader_libraries="$("${clean_loader_env[@]}" "$parser_interpreter" --list "$thunkgen")"
+  if awk '
+    { name = $1; sub(/^.*\//, "", name) }
+    name ~ /^libLLVM.*\.so([.]|$)/ { found = 1 }
+    END { exit !found }
+  ' <<<"$loader_libraries"; then
+    printf 'bundled LLVM parser unexpectedly loads a separate LLVM DSO\n' >&2
+    exit 1
+  fi
+  for expected in "$parser_clang_library" "${cmake_parser_inputs[1]}"; do
+    # CMake may have linked Crypto statically. Shared inputs must be resolved
+    # to the exact same file by the parser's own runtime loader.
+    if [[ $expected == *.a ]]; then
+      continue
+    fi
+    soname="$(read_elf_soname "$expected")"
+    actual="$(awk -v name="$soname" '$1 == name && $2 == "=>" { print $3 }' <<<"$loader_libraries")"
+    if [[ -z $actual || $(realpath -e -- "$actual") != "$(realpath -e -- "$expected")" ]]; then
+      printf 'thunkgen loader did not resolve the CMake library: %s (%s)\n' \
+        "$expected" "${actual:-missing}" >&2
+      exit 1
+    fi
+  done
+fi
+
 # Reaching main verifies the binary loads its Clang/LLVM shared-library closure.
 # The no-argument path intentionally exits with usage status; no generator
 # output or header parse is claimed by this build-only check.
 usage_log="$cmake_build_dir/thunkgen-usage-check.log"
-if "$thunkgen" >"$usage_log" 2>&1; then
+if "${thunkgen_cli[@]}" >"$usage_log" 2>&1; then
   printf 'thunkgen unexpectedly accepted an empty argument list\n' >&2
   exit 1
 fi
