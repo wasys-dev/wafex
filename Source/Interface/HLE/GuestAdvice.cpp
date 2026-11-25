@@ -45,6 +45,7 @@ namespace {
   constexpr int LinuxMadvKeepOnFork = 19;
   constexpr int LinuxMadvPopulateRead = 22;
   constexpr int LinuxMadvPopulateWrite = 23;
+  constexpr int LinuxMadvDontneedLocked = 24;
 
   std::uint64_t ErrorResult(int Error) noexcept {
     return static_cast<std::uint64_t>(-Error);
@@ -65,9 +66,7 @@ namespace {
     case MADV_SEQUENTIAL:
     case MADV_WILLNEED:
     case MADV_DONTNEED:
-#ifdef MADV_DONTNEED_LOCKED
-    case MADV_DONTNEED_LOCKED:
-#endif
+    case LinuxMadvDontneedLocked:
     case LinuxMadvRemove:
     case LinuxMadvFree:
 #ifdef MADV_COLD
@@ -591,9 +590,12 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
   if (RoundedLength == 0) {
     return 0;
   }
+  // Linux only distinguishes these advice values for VM_LOCKED eligibility.
+  // The current software mappings cannot acquire VM_LOCKED.
+  const bool DontneedAdvice = Advice == MADV_DONTNEED || Advice == LinuxMadvDontneedLocked;
   const bool PopulateAdvice = IsPopulateAdvice(Advice);
   const bool ForkAdvice = Advice == LinuxMadvWipeOnFork || Advice == LinuxMadvKeepOnFork;
-  const bool NeedsAddressSpace = Advice == MADV_DONTNEED || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice || ForkAdvice;
+  const bool NeedsAddressSpace = DontneedAdvice || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice || ForkAdvice;
   if (!NeedsAddressSpace && !IsStatelessHint(Advice)) {
     return ErrorResult(EOPNOTSUPP);
   }
@@ -622,7 +624,7 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
 
-    if (Advice == MADV_DONTNEED || Advice == LinuxMadvFree || Advice == LinuxMadvRemove) {
+    if (DontneedAdvice || Advice == LinuxMadvFree || Advice == LinuxMadvRemove) {
       const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
       if (CaptureResult != 0) {
         return static_cast<std::uint64_t>(CaptureResult);
@@ -768,7 +770,7 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
         CodeInvalidations.insert(CodeInvalidations.end(), RequestCodeInvalidations.begin(), RequestCodeInvalidations.end());
         AnyChanged = true;
       }
-      if (Advice == MADV_DONTNEED || Advice == LinuxMadvFree) {
+      if (DontneedAdvice || Advice == LinuxMadvFree) {
         const bool FileBackedVMA = VMA.Resource != nullptr && !IsAnonymousVMA(VMA);
         if (Advice == LinuxMadvFree) {
           // MADV_FREE is valid only for private anonymous VMAs. The current
@@ -791,13 +793,13 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
           break;
         }
 
-        if (Advice == MADV_DONTNEED && VMA.Flags.Shared) {
+        if (DontneedAdvice && VMA.Flags.Shared) {
           // No overlay: preserve the shared backing and any EOF BusError
           // mappings, as a fault after Linux's PTE zap restores the same data.
         } else {
           std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Overlays;
           const int OverlayResult = BuildResetOverlays(CurrentMappings, RegionBegin, RegionEnd,
-                                                       Advice == MADV_DONTNEED && FileBackedVMA, Overlays);
+                                                       DontneedAdvice && FileBackedVMA, Overlays);
           if (OverlayResult != 0) {
             Result = static_cast<std::uint64_t>(OverlayResult);
             break;
