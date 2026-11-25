@@ -89,6 +89,48 @@ bool IsSignalingNaN(float Value) noexcept {
   return Bits > 0x7f800000U && Bits < 0x7fc00000U;
 }
 
+template<typename UInt, typename Float>
+Float GetNaNPayload(const Float* Value) noexcept {
+  constexpr UInt Infinity = std::bit_cast<UInt>(std::numeric_limits<Float>::infinity());
+  constexpr UInt QuietBit = UInt{1} << (std::numeric_limits<Float>::digits - 2);
+  constexpr UInt FractionMask = (QuietBit << 1) - 1;
+  const UInt Bits = std::bit_cast<UInt>(*Value);
+  if ((Bits & Infinity) != Infinity || (Bits & FractionMask) == 0) {
+    return -1;
+  }
+  // The payload is an exactly representable integer in this format.
+  return static_cast<Float>(static_cast<int64_t>(Bits & (QuietBit - 1)));
+}
+
+template<typename UInt, typename Float>
+int SetNaNPayload(Float* Destination, Float Payload, bool Signaling) noexcept {
+  constexpr unsigned FractionBits = std::numeric_limits<Float>::digits - 1;
+  constexpr UInt ExponentBias = std::numeric_limits<Float>::max_exponent - 1;
+  constexpr UInt ImplicitBit = UInt{1} << FractionBits;
+  constexpr UInt Infinity = std::bit_cast<UInt>(std::numeric_limits<Float>::infinity());
+  constexpr UInt QuietBit = ImplicitBit >> 1;
+  const UInt Bits = std::bit_cast<UInt>(Payload);
+  if (Bits == 0 && !Signaling) {
+    *Destination = std::bit_cast<Float>(Infinity | QuietBit);
+    return 0;
+  }
+
+  // Include the sign in this range check: the valid nonzero payloads are
+  // positive integers up to QuietBit - 1. Decode without comparing NaNs or
+  // converting fractional inputs so rejection leaves the FP environment alone.
+  const UInt BiasedExponent = Bits >> FractionBits;
+  if (BiasedExponent >= ExponentBias && BiasedExponent <= ExponentBias + FractionBits - 2) {
+    const unsigned Shift = FractionBits - (BiasedExponent - ExponentBias);
+    const UInt Significand = ImplicitBit | (Bits & (ImplicitBit - 1));
+    if ((Significand & ((UInt{1} << Shift) - 1)) == 0) {
+      *Destination = std::bit_cast<Float>(Infinity | (Signaling ? 0 : QuietBit) | (Significand >> Shift));
+      return 0;
+    }
+  }
+  *Destination = 0;
+  return 1;
+}
+
 // Guest SSE arithmetic quiets signaling NaNs and records invalid in MXCSR.
 double PropagateNaN(double Left, double Right) noexcept {
   __asm__ volatile("addsd %1, %0" : "+x"(Left) : "x"(Right));
@@ -437,6 +479,30 @@ int canonicalizef(float* Destination, const float* Source) noexcept {
   const float Value = *Source;
   *Destination = IsSignalingNaN(Value) ? PropagateNaN(Value, Value) : Value;
   return 0;
+}
+
+double getpayload(const double* Value) noexcept {
+  return GetNaNPayload<uint64_t>(Value);
+}
+
+float getpayloadf(const float* Value) noexcept {
+  return GetNaNPayload<uint32_t>(Value);
+}
+
+int setpayload(double* Destination, double Payload) noexcept {
+  return SetNaNPayload<uint64_t>(Destination, Payload, /*Signaling=*/false);
+}
+
+int setpayloadf(float* Destination, float Payload) noexcept {
+  return SetNaNPayload<uint32_t>(Destination, Payload, /*Signaling=*/false);
+}
+
+int setpayloadsig(double* Destination, double Payload) noexcept {
+  return SetNaNPayload<uint64_t>(Destination, Payload, /*Signaling=*/true);
+}
+
+int setpayloadsigf(float* Destination, float Payload) noexcept {
+  return SetNaNPayload<uint32_t>(Destination, Payload, /*Signaling=*/true);
 }
 
 int FEXLibMTotalOrderByPointer(const double* Left, const double* Right) noexcept {

@@ -130,6 +130,21 @@ __attribute__((visibility("default"))) int fegetexceptflag(fexcept_t* flag, int 
   return 0;
 }
 
+__attribute__((visibility("default"))) int fetestexceptflag(const fexcept_t* flag, int excepts) noexcept {
+  return static_cast<int>(static_cast<uint32_t>(*flag) & PublicExceptions & static_cast<uint32_t>(excepts));
+}
+
+__attribute__((visibility("default"))) int fesetexcept(int excepts) noexcept {
+  uint32_t mxcsr;
+  __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+  // Set sticky status without executing an arithmetic operation. In contrast
+  // to raising exceptions, LDMXCSR does not trap even with matching unmasked
+  // exceptions. Leave all x87 state and existing SSE flags/controls intact.
+  mxcsr |= static_cast<uint32_t>(excepts) & PublicExceptions;
+  __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+  return 0;
+}
+
 __attribute__((visibility("default"))) int fesetexceptflag(const fexcept_t* flag, int excepts) noexcept {
   const uint32_t mask = PublicExceptions & static_cast<uint32_t>(excepts);
   const uint32_t selected = static_cast<uint32_t>(*flag) & mask;
