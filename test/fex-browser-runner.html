@@ -1,0 +1,162 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>FEX browser runtime check</title>
+<pre id="result">RUNNING</pre>
+<pre id="progress"></pre>
+<script type="module">
+const result = document.querySelector("#result");
+const progress = document.querySelector("#progress");
+const pass = "::vm-test::pass";
+const fail = "::vm-test::fail";
+const expectedStage = new URL(location.href).searchParams.get("stage");
+const bootTimeout = 60_000;
+const runtimeTimeout = 60_000;
+const shutdownTimeout = 20_000;
+
+function bounded(promise, milliseconds, phase) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${phase} timed out`)), milliseconds);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function consoleSink(onLine, recordError) {
+  const decoder = new TextDecoder();
+  let fragment = "";
+  function consume(text) {
+    fragment += text;
+    const lines = fragment.split("\n");
+    fragment = lines.pop();
+    for (const line of lines) onLine(line.replace(/\r$/, ""));
+    if (fragment.length > 65_536) {
+      recordError(new Error("console line exceeded the fixture limit"));
+      fragment = "";
+    }
+  }
+  function flush() {
+    consume(decoder.decode());
+    if (fragment) onLine(fragment.replace(/\r$/, ""));
+  }
+  return new WritableStream({
+    write(chunk) { consume(decoder.decode(chunk, { stream: true })); },
+    close: flush,
+    abort(error) {
+      flush();
+      if (error !== undefined) recordError(error);
+    },
+  });
+}
+
+async function runRound(kernel, initcpio, round) {
+  const phase = `Round ${round}`;
+  const outcome = Promise.withResolvers();
+  void outcome.promise.catch(() => {});
+  let firstError;
+  let passes = 0;
+  let stages = 0;
+  let tail = "";
+
+  function recordError(error) {
+    if (firstError) return;
+    firstError = error instanceof Error ? error : new Error(String(error));
+    outcome.reject(firstError);
+  }
+
+  function observe(line, userConsole) {
+    tail = (tail + line + "\n").slice(-8192);
+    if (line === fail || line.startsWith(fail + ":") || line.includes("Kernel panic - not syncing")) {
+      recordError(new Error(line));
+    }
+    if (!userConsole) return;
+    if (line === expectedStage) {
+      if (++stages === 1) console.log(`${phase}: ${line}`);
+    }
+    if (line === pass) {
+      if (++passes !== 1 || (expectedStage !== null && stages !== 1)) {
+        recordError(new Error("unexpected pass marker or missing preceding stage"));
+      } else {
+        outcome.resolve();
+      }
+    }
+  }
+
+  const devices = [
+    kernel.consoleDevice(null, consoleSink((line) => observe(line, true), recordError)),
+    kernel.entropyDevice(),
+  ];
+  let startup;
+  let machine;
+  let bootConsole;
+  try {
+    startup = kernel.bootMachine({ cpus: 1, initcpio, plugins: devices });
+    machine = await bounded(startup, bootTimeout, `${phase} boot`);
+    bootConsole = machine.bootConsole
+      .pipeTo(consoleSink((line) => observe(line, false), recordError))
+      .catch(recordError);
+    const prematureClose = machine.closed.then(() => {
+      if (passes !== 1) throw new Error("machine closed before a pass marker");
+    });
+    await bounded(Promise.race([outcome.promise, prematureClose]), runtimeTimeout, `${phase} runtime`);
+  } catch (error) {
+    recordError(error);
+  } finally {
+    const closing = devices.map((device) => device.closed);
+    if (machine) {
+      closing.push(machine.closed, bootConsole);
+      try {
+        machine.close();
+      } catch (error) {
+        recordError(error);
+      }
+    } else {
+      for (const device of devices) closing.push(Promise.resolve().then(() => kernel.closeDevice(device)));
+      // A startup that missed the watchdog can still finish later. Close any
+      // resulting machine even after this round has already reported failure.
+      if (startup) {
+        closing.push(startup.then(async (lateMachine) => {
+          lateMachine.close();
+          await lateMachine.closed;
+        }, recordError));
+      }
+    }
+    try {
+      const results = await bounded(Promise.allSettled(closing), shutdownTimeout, `${phase} shutdown`);
+      for (const value of results) {
+        if (value.status === "rejected") recordError(value.reason);
+      }
+    } catch (error) {
+      recordError(error);
+    }
+  }
+
+  if (firstError) throw new Error(`${phase}: ${firstError.message}\n${tail}`, { cause: firstError });
+  if (passes !== 1 || (expectedStage !== null && stages !== 1)) {
+    throw new Error(`${phase}: incomplete or duplicate runtime markers\n${tail}`);
+  }
+  const message = `${phase}: observed ${pass}; machine.closed and both devices closed`;
+  progress.textContent += message + "\n";
+  console.log(message);
+}
+
+try {
+  if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");
+  if (expectedStage !== null && (!expectedStage || expectedStage.length > 4096 || /[\r\n]/.test(expectedStage))) {
+    throw new Error("stage must be one nonempty console line");
+  }
+  const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
+  const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });
+  if (!response.ok) throw new Error(`initramfs fetch failed: HTTP ${response.status}`);
+  const archive = new Uint8Array(await response.arrayBuffer());
+  await runRound(kernel, archive, 1);
+  await runRound(kernel, archive, 2);
+  result.textContent = "PASS";
+} catch (error) {
+  result.textContent = "FAIL: " + (error.stack ?? error);
+  console.error(error);
+}
+</script>
+</html>
