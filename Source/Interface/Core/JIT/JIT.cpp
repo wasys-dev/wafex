@@ -60,7 +60,10 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     .SSEFMA64 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA64"),
     .SSEHalfConvert = Manager.FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
   };
-  const Wasm64IRCompileResult Compilation = CompileWasm64IR(*IR, Entry, CheckTF, Manager.FindFunctionImport("env", "FEXWasmThunk"), SystemImports);
+  const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
+  const auto GuestAddressSize = GuestContext->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
+  const Wasm64IRCompileResult Compilation =
+    CompileWasm64IR(*IR, Entry, CheckTF, Manager.FindFunctionImport("env", "FEXWasmThunk"), SystemImports, GuestAddressSize);
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   const CodeHandle Handle = Manager.CreateFunction(Body, CodeEmitter::BlockABIType(), nullptr);
   if (!Handle.Valid() || !Manager.Flush() || !Manager.ResolveFunction(Handle).has_value()) {

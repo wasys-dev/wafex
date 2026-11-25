@@ -61,7 +61,8 @@ struct WasmSystemImports {
 
 [[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,
                                                     std::optional<uint32_t> ThunkImport = std::nullopt,
-                                                    const WasmSystemImports& SystemImports = {});
+                                                    const WasmSystemImports& SystemImports = {},
+                                                    IR::OpSize GuestAddressSize = IR::OpSize::i64Bit);
 
 namespace Wasm64 {
   // These checks guard unsupported IR and ABI boundaries in release builds too.
@@ -152,6 +153,7 @@ namespace Wasm64 {
     const SpillLocalMap* SpillLocals = nullptr;
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
+    IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
     void Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp);
@@ -256,9 +258,9 @@ namespace Wasm64 {
   void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP);
   // Emits operation-specific frame updates after generic fault materialization.
-  using GuestMemoryFaultEmitter = void (*)(CodeEmitter::FunctionEmitter&);
+  using GuestMemoryFaultEmitter = void (*)(LoweringContext&);
   // Address/value operands are already on the stack. These preserve all scratch locals.
-  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size);
+  void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size);
   void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size);

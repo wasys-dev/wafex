@@ -126,9 +126,11 @@ uint32_t LoweringContext::GetBlockIndex(IR::OrderedNodeWrapper Target, const cha
 
 namespace FEXCore::CPU {
 Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF, std::optional<uint32_t> ThunkImport,
-                                      const WasmSystemImports& SystemImports) {
+                                      const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize) {
   using namespace Wasm64;
   Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
+  Require(GuestAddressSize == IR::OpSize::i32Bit || GuestAddressSize == IR::OpSize::i64Bit,
+          "Wasm64 JIT requires a 32-bit or 64-bit guest address size");
   const uint32_t ExpectedBlockCount = IR.GetHeader()->BlockCount;
   Require(ExpectedBlockCount != 0, "Wasm64 JIT received no IR blocks");
 
@@ -232,6 +234,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SpillLocals = &SpillLocals;
     Context.SystemImports = &SystemImports;
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
+    Context.GuestAddressSize = GuestAddressSize;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);

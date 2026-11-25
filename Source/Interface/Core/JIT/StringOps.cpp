@@ -45,7 +45,8 @@ namespace {
   }
 
   template<bool HasPrefix>
-  void EmitRepStosFaultState(CodeEmitter::FunctionEmitter& Function) {
+  void EmitRepStosFaultState(LoweringContext& Context) {
+    auto& Function = Context.Function;
     // The loop advances these locals only after a successful store. Keep
     // the faulting element pending when execution resumes at REP STOS.
     constexpr uint32_t CountOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX]);
@@ -61,6 +62,40 @@ namespace {
       Function.I64Sub();
     }
     Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the faulting REP STOS destination");
+  }
+
+  void EmitRepMovsFaultState(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    constexpr auto Count = FEXCore::X86State::REG_RCX;
+    constexpr uint32_t GPROffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+
+    // The frontend flushes its register cache before each guest instruction.
+    // The fixed locals still hold its original architectural offsets, whereas
+    // the loop's moving addresses already include the source/dest segments.
+    Function.LocalGet(WasmFixedRegisterLocalBase + Count);
+    NormalizeIntegerTop(Function, Context.GuestAddressSize);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.I64Sub();
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Mul();
+    Function.LocalSet(WasmMemoryResultLocal);
+
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal2);
+    Require(Function.I64Store(GPROffset + Count * sizeof(uint64_t)), "Wasm64 could not store the remaining REP MOVS count");
+
+    // Store completion is the iteration's commit point. A fault at either
+    // the load or the store leaves the same element pending for retry.
+    for (const auto Register : {FEXCore::X86State::REG_RSI, FEXCore::X86State::REG_RDI}) {
+      Function.LocalGet(WasmStateParameter);
+      Function.LocalGet(WasmFixedRegisterLocalBase + Register);
+      Function.LocalGet(WasmMemoryResultLocal);
+      Function.I64Add();
+      // The frontend rejects address-size overrides. Compat offsets wrap at
+      // 32 bits and are zero-extended in the materialized guest frame.
+      NormalizeIntegerTop(Function, Context.GuestAddressSize);
+      Require(Function.I64Store(GPROffset + Register * sizeof(uint64_t)), "Wasm64 could not store a faulting REP MOVS offset");
+    }
   }
 
 } // namespace
@@ -124,16 +159,17 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitValue(Function, IR, Copy->Src, GuestEntry);
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Copy->Length, GuestEntry);
+    NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(WasmScratchLocal2);
     EmitStringStride(Function, IR, Copy->Direction, ScalarSize(Copy->Size), GuestEntry, WasmArithmeticResultLocal);
 
     EmitLoopBodyStart(Function, WasmScratchLocal2);
     Function.LocalGet(WasmScratchLocal1);
-    EmitGuestMemoryLoad(*this, Copy->Size);
+    EmitGuestMemoryLoad(*this, Copy->Size, EmitRepMovsFaultState);
     Function.LocalSet(WasmMemoryResultLocal);
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmMemoryResultLocal);
-    EmitGuestMemoryStore(*this, Copy->Size);
+    EmitGuestMemoryStore(*this, Copy->Size, EmitRepMovsFaultState);
 
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmArithmeticResultLocal);

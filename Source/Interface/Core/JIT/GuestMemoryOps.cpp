@@ -45,7 +45,7 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
     EmitPublishGuestRIP(Function);
   }
   if (EmitFaultState) {
-    EmitFaultState(Function);
+    EmitFaultState(Context);
   }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
   Function.Return();
@@ -59,7 +59,7 @@ void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestSt
   EmitMemoryFaultCheck(Context, MaterializeGuestState, nullptr);
 }
 
-void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size) {
+void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
   const uint32_t Width = ScalarSize(Size);
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoad, "guest scalar load");
 
@@ -69,7 +69,7 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size) {
   Context.Function.I32Const(static_cast<int32_t>(Width));
   Context.Function.Call(Import);
   Context.Function.LocalSet(WasmMemoryResultLocal);
-  EmitGuestMemoryFaultCheck(Context);
+  EmitMemoryFaultCheck(Context, true, EmitFaultState);
   Context.Function.LocalGet(WasmMemoryResultLocal);
 }
 
