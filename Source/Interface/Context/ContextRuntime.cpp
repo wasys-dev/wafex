@@ -92,6 +92,13 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   const bool SingleStep = Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
   if (SingleStep) {
     MaxInst = 1;
+  } else {
+    if (MaxInst == 0) {
+      MaxInst = Config.MaxInstPerBlock;
+    }
+    // Large cold Wasm blocks caused Python and Perl startup to time out.
+    constexpr uint64_t WasmMaxInstructionsPerBlock = 64;
+    MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
   }
   std::shared_ptr<WasmThreadRuntime> Runtime;
   {
