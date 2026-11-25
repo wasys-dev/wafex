@@ -108,15 +108,23 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
       const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
-      const auto Result = AddressSpace->CheckLocked(Address, Width, RequiredProtection, Guard);
-      if (Result.Kind != WasmGuestAddressSpace::CheckKind::None) {
-        if (Result.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
-          RecordBusError(Frame, Result.Address, IsWrite);
+      // A complete read translation proves that the whole range has passed
+      // the guest checks. CheckLocked uses an exclusive end, so preserve its
+      // wrap handling before trying the single-region shortcut.
+      const bool TranslateReadFirst = !IsWrite && Width != 0 && Width <= std::numeric_limits<uint64_t>::max() - Address;
+      const auto FirstSpan = TranslateReadFirst ? AddressSpace->TranslateLocked(Address, Width, RequiredProtection, Guard)
+                                               : WasmGuestAddressSpace::TranslationResult {};
+      if (!TranslateReadFirst || FirstSpan.Kind != WasmGuestAddressSpace::CheckKind::None || FirstSpan.Length != Width) {
+        const auto Result = AddressSpace->CheckLocked(Address, Width, RequiredProtection, Guard);
+        if (Result.Kind != WasmGuestAddressSpace::CheckKind::None) {
+          if (Result.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
+            RecordBusError(Frame, Result.Address, IsWrite);
+            return false;
+          }
+          const bool IsProtectionFault = Result.Kind == WasmGuestAddressSpace::CheckKind::Protection;
+          RecordPageFault(Frame, Result.Address, IsWrite, IsProtectionFault, Result.Protection);
           return false;
         }
-        const bool IsProtectionFault = Result.Kind == WasmGuestAddressSpace::CheckKind::Protection;
-        RecordPageFault(Frame, Result.Address, IsWrite, IsProtectionFault, Result.Protection);
-        return false;
       }
 
       // A mapped guest address is not necessarily its Wasm linear-memory
@@ -126,7 +134,9 @@ namespace {
       uint32_t TranslatedBytes = 0;
       while (TranslatedBytes < Width) {
         const uint32_t Remaining = Width - TranslatedBytes;
-        const auto Translation = AddressSpace->TranslateLocked(GuestCursor, Remaining, RequiredProtection, Guard);
+        const auto Translation = TranslatedBytes == 0 && TranslateReadFirst ? FirstSpan
+                                                                             : AddressSpace->TranslateLocked(GuestCursor, Remaining,
+                                                                                                             RequiredProtection, Guard);
         if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 || Translation.Length > Remaining) {
           if (Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
             RecordBusError(Frame, Translation.Address, IsWrite);

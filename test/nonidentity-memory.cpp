@@ -220,6 +220,25 @@ int main() {
     REQUIRE(Byte == 0x5a, 42, "faulting instruction fetch partially changed its destination buffer");
   }
 
+  Print("stage:read-fault-priority\n", sizeof("stage:read-fault-priority\n") - 1);
+  constexpr uint64_t MissingBacking = 1ULL << 62;
+  const std::array FaultMappings {
+    WasmGuestAddressSpace::Mapping {GuestBase, GuestPageSize, WasmGuestAddressSpace::Read, MissingBacking},
+    WasmGuestAddressSpace::Mapping {GuestBase + GuestPageSize, GuestPageSize, 0, BackingBase + GuestPageSize * 2},
+  };
+  REQUIRE(AddressSpace.ReplaceMappings(FaultMappings) == 0, 46, "could not publish read fault mappings");
+  REQUIRE(FEXWasmMemoryLoad(GuestPointer(GuestPageSize - 8), Frame, 8) == 0 &&
+              Frame->SynchronousFaultData.FaultToTopAndGeneratedException && Frame->SynchronousFaultData.Signal == SIGSEGV &&
+              Frame->SynchronousFaultData.TrapNo == 14 && Frame->SynchronousFaultData.si_code == SEGV_MAPERR &&
+              Frame->SynchronousFaultData.err_code == 4 && Frame->WasmMemoryFaultAddress == GuestPointer(GuestPageSize - 8),
+          47, "single-span read did not translate the missing backing fault to the guest address");
+  const auto FailedRead = FEXWasmMemoryLoadVector(GuestPointer(GuestPageSize - 8), Frame, 16);
+  REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(FailedRead) == std::array<uint8_t, 16> {}) &&
+              Frame->SynchronousFaultData.FaultToTopAndGeneratedException && Frame->SynchronousFaultData.Signal == SIGSEGV &&
+              Frame->SynchronousFaultData.TrapNo == 14 && Frame->SynchronousFaultData.si_code == SEGV_ACCERR &&
+              Frame->SynchronousFaultData.err_code == 4 && Frame->WasmMemoryFaultAddress == GuestPointer(GuestPageSize),
+          48, "cross-span read reported a backing fault before a guest protection fault");
+
   Print("::vm-test::pass\n", sizeof("::vm-test::pass\n") - 1);
   return 0;
 }
