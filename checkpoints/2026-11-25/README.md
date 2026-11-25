@@ -1851,3 +1851,37 @@ shared-memory launch therefore needs a separate child execution
 state and a publication path that preserves the suspended parent's
 module and slot ownership. The acceptance cases must include both
 successful shell exec and failed exec reported to the parent.
+
+## Byte shuffles, raw i386 nice, minimum IPv6 hop count and total order
+
+FEX `1f152ff90` and JIT `a5c2397` lower legacy MMX/XMM
+`PSHUFB` through a Wasm-specific IR node. The mask drops the ignored
+index bits while retaining bit 7. The Wasm swizzle then performs
+selection and produces zero for indices with bit 7 set. The isolated
+emitter case checks all 256 input indices at both widths. The two
+native x86 fixtures include memory operands and an aliased result.
+
+FEX `d9b30c33c` normalizes i386 raw `nice` success to zero while
+preserving the errno result. The priority update still uses the
+SDK libc path. JIT `e55ab8b` exposes `IPV6_MINHOPCOUNT` through
+the existing IPv6 socket adapter. The previous binary failed
+both fixtures. JIT `626b491` supplies the by-value and pointer ABIs
+of `totalorder` and `totalorderf` at `GLIBC_2.25` and `GLIBC_2.31`.
+The dynamic x86-64 consumer checks signed zeros and NaN encodings
+and confirms the floating-point environment stays intact.
+
+The five ELF fixtures matched reference output and exit status in
+Node and in two Chromium rounds each. Both rounds completed machine
+and device shutdown before the browser closed. Evidence is in
+`2026-11-26-byte-shuffle-capabilities`.
+
+## Unmodified GNU readelf with compressed DWARF
+
+The original Ubuntu x86-64 GNU readelf 2.42 binary ran
+`--debug-dump=info` on an ELF object whose debug information used
+zlib compression. The root filesystem used the matched x86 libz
+replacement and Wasm host library. The fixed target from the
+preceding checkpoint matched native stdout byte for byte, including
+the fixture's function DIE. Node and two Chromium boots exited zero
+and completed shutdown. The input, unchanged executable and logs
+are in `2026-11-26-original-readelf-dwarf`.
