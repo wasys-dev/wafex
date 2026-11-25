@@ -1656,3 +1656,31 @@ machine and all three devices. Chrome closed after round two.
 Four native fixtures passed for the allocation adapter. The target
 run exercised shared mapping growth and zeroing.
 See `2026-11-26-fallocate-wiring`.
+
+## Binding before an address is assigned
+
+`2848d69` forwards x86 `IP_FREEBIND` and `IPV6_FREEBIND`. The
+fixture checks option length semantics and uses the enabled options
+to bind IPv4 and IPv6 documentation addresses locally. The control
+returned EOPNOTSUPP. Node and two Chrome rounds matched native
+stdout and exit 0. Each browser round closed the machine and both
+devices, then Chrome closed. See `2026-11-26-ip-freebind`.
+
+## Versioned exp10 calls through the libm thunk
+
+`d305b1b` routes `exp10` and `exp10f` to the fixed SDK's musl.
+The x86 consumer binds both default and GLIBC_2.2.5 compatibility
+versions. It checks finite values, infinities, NaN, and errno near
+overflow and at adjacent single-precision underflow inputs. Node
+and two Chrome rounds matched the native result and expected exit 7.
+Both rounds closed the machine and devices, then Chrome closed.
+See `2026-11-26-libm-exp10`.
+
+## Loader dependency after changing the root directory
+
+The isolated positive x86-64 path test reached a subsequent JIT
+publication and failed at `dlopen("/proc/self/fd/4")` with ENOENT.
+The test root has no proc mount. The path conversion draft remains
+uncommitted. Root-changing operations need a generated-module
+loading path that uses the owned descriptor independently of the
+program's pathname root. See `2026-11-26-path-abi-probe`.
