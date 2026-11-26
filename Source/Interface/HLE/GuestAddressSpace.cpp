@@ -597,45 +597,67 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
   // reads below, after the guest-memory guard has been released.
   try {
     std::vector<ForkExcludedRange> Excluded;
-    bool HasAuxiliaryPages {};
+    uint64_t TotalAuxiliaryLength {};
     for (const auto& [Base, Region] : Current->Regions) {
       if (Region.DontFork) {
         Excluded.push_back({Base, Region.End - Base});
       } else if (Region.AuxiliaryReadBacking) {
-        HasAuxiliaryPages = true;
+        if (Region.End < Base) {
+          return -EINVAL;
+        }
+        const uint64_t Length = Region.End - Base;
+        if (Length == 0 || (Base & (GuestPageSize - 1)) != 0 || (Length & (GuestPageSize - 1)) != 0) {
+          return -EINVAL;
+        }
+        if (!Region.AuxiliaryReadBacking->Contains(Region.HostBase, Length)) {
+          return -EFAULT;
+        }
+        if (Length > std::numeric_limits<uint64_t>::max() - TotalAuxiliaryLength) {
+          return -EOVERFLOW;
+        }
+        TotalAuxiliaryLength += Length;
       }
     }
     PreparedMappings Candidate;
-    if (!Excluded.empty() || HasAuxiliaryPages) {
+    if (!Excluded.empty() || TotalAuxiliaryLength != 0) {
       auto Child = std::make_shared<Snapshot>(*Current);
       for (const auto& Range : Excluded) {
         Child->Regions.erase(Range.Base);
       }
 
+      std::shared_ptr<WasmGuestBacking> AuxiliaryCopy;
+      uint64_t CopyHostBase {};
+      if (TotalAuxiliaryLength != 0) {
+        if (TotalAuxiliaryLength > std::numeric_limits<std::size_t>::max()) {
+          return -ENOMEM;
+        }
+        AuxiliaryCopy = WasmGuestBacking::Allocate(TotalAuxiliaryLength);
+        if (!AuxiliaryCopy) {
+          const int Error = errno;
+          return Error > 0 ? -Error : -ENOMEM;
+        }
+        CopyHostBase = AuxiliaryCopy->HostBase();
+        const uint64_t MaximumAddress = std::numeric_limits<std::uintptr_t>::max();
+        if (TotalAuxiliaryLength > AuxiliaryCopy->Length() || CopyHostBase > MaximumAddress ||
+            TotalAuxiliaryLength > MaximumAddress - CopyHostBase) {
+          return -EOVERFLOW;
+        }
+      }
+
+      uint64_t Cursor {};
+      // Snapshot regions are ordered by guest address; page-sized lengths
+      // keep each copied range disjoint and guest-page aligned.
       for (const auto& [Base, Region] : Current->Regions) {
         if (Region.DontFork || !Region.AuxiliaryReadBacking) {
           continue;
         }
 
         const uint64_t Length = Region.End - Base;
-        if (Length == 0 || !Region.AuxiliaryReadBacking->Contains(Region.HostBase, Length)) {
-          return -EFAULT;
-        }
-        if (Length > std::numeric_limits<std::size_t>::max()) {
-          return -ENOMEM;
-        }
-
-        auto Backing = WasmGuestBacking::Allocate(Length);
-        if (!Backing) {
-          const int Error = errno;
-          return Error > 0 ? -Error : -ENOMEM;
-        }
-        const uint64_t HostBase = Backing->HostBase();
-        const uint64_t MaximumAddress = std::numeric_limits<std::uintptr_t>::max();
-        if (Length > Backing->Length() || HostBase > MaximumAddress || Length > MaximumAddress - HostBase) {
+        if ((Cursor & (GuestPageSize - 1)) != 0 || Cursor > TotalAuxiliaryLength || Length > TotalAuxiliaryLength - Cursor) {
           return -EOVERFLOW;
         }
 
+        const uint64_t HostBase = CopyHostBase + Cursor;
         auto* Destination = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(HostBase));
         const int ReadResult = Region.AuxiliaryReadBacking->Read(
           Region.HostBase, std::span<std::byte> {Destination, static_cast<std::size_t>(Length)});
@@ -648,8 +670,12 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
           return -EINVAL;
         }
         ChildRegion->second.HostBase = HostBase;
-        ChildRegion->second.BackingOwner = Backing;
+        ChildRegion->second.BackingOwner = AuxiliaryCopy;
         ChildRegion->second.AuxiliaryReadBacking.reset();
+        Cursor += Length;
+      }
+      if (Cursor != TotalAuxiliaryLength) {
+        return -EINVAL;
       }
 
       Candidate.Owner = this;
