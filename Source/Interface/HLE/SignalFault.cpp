@@ -19,6 +19,9 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestStackGrowth.h"
+#if FEX_WASM_SHARED_GUEST_VFORK
+#include "FEXWasm/GuestFork.h"
+#endif
 
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
@@ -201,6 +204,16 @@ bool SignalDelegator::HandleWasmGuestFault(FEXCore::Core::InternalThreadState* T
     // The generated load/store fault has been resolved by extending the
     // matching grow-down VMA. Clear it before restoring host signals, then let
     // the dispatcher retry the same guest instruction.
+    ClearFault.Clear();
+    ApplyHostSignalMask(PreviousHostMask);
+    return true;
+  }
+#endif
+
+#if FEX_WASM_SHARED_GUEST_VFORK
+  if (FEX::HLE::TryStopWasmBorrowedForkOnFault(Frame, Fault.Signal)) {
+    // A borrowed child must not enter handlers owned by its suspended parent.
+    // The dispatcher observes its stopped state after this safe boundary.
     ClearFault.Clear();
     ApplyHostSignalMask(PreviousHostMask);
     return true;

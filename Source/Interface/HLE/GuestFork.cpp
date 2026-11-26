@@ -11,6 +11,7 @@
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
 #include "FEXWasm/BorrowedExec.h"
 #include "FEXWasm/BorrowedExecSignals.h"
+#include "FEXWasm/BorrowedFaultExit.h"
 #include "FEXWasm/BorrowedForkTLS.h"
 #include "FEXWasm/BorrowedSignalAction.h"
 #include "FEXWasm/BorrowedSignalMask.h"
@@ -74,6 +75,7 @@ struct BorrowedChildLaunch {
   FEXWasmBorrowedForkTLS TLS {};
   BorrowedExec Exec {};
   BorrowedSignalActions SignalActions {};
+  int FatalSignal {};
 };
 
 struct BorrowedChildDispatch {
@@ -135,6 +137,9 @@ int RunBorrowedChild(void* Opaque) {
     }
     Handler->UninstallTLSState(Child);
     Handler->TM.DestroyThread(Child);
+    if (Launch.FatalSignal != 0) {
+      TerminateWasmBorrowedFault(Launch.FatalSignal);
+    }
     if (!PendingExec) {
       return Status;
     }
@@ -315,6 +320,16 @@ int RunForkChild(void* Opaque) {
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
 bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   return BorrowedChild && Frame == BorrowedChild->Thread.Thread->CurrentFrame;
+}
+
+bool TryStopWasmBorrowedForkOnFault(FEXCore::Core::CpuStateFrame* Frame, int Signal) noexcept {
+  if (!IsWasmBorrowedForkFrame(Frame)) {
+    return false;
+  }
+  // A synchronous fault terminates even when its signal was blocked or ignored.
+  BorrowedChild->Launch.FatalSignal = Signal;
+  BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
+  return true;
 }
 
 std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFrame* Frame, int DirFD, const char* Path,

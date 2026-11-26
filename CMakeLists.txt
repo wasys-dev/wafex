@@ -489,6 +489,7 @@ if(FEX_WASM_SHARED_GUEST_VFORK)
   target_sources(FEXWasmLinuxRuntimeSources INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExec.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExecSignals.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedFaultExit.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedSignalAction.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedSignalMask.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedTaskIdentity.cpp"
