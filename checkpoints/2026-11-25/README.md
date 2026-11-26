@@ -3127,6 +3127,29 @@ with machine and device shutdown. A native x86 reference matched the
 fixture output. The image and logs are stored under
 `~/.local/state/codex-private-recovery/20261126/fex-cmp-signed-order`.
 
+### Permission checks for named x86 ELF execution
+
+JIT `9909d28` and FEX `6c7d57182` pin the named x86 ELF used by the
+Wasm interpreter fallback. The Linux execute-access check and the
+interpreter handoff use the same inode. A borrowed child transfers its
+inherited descriptor to the deferred exec and closes it if that exec
+returns with an error.
+
+The old image failed the borrowed child's `EACCES` check for a
+mode-0644 ELF. The corrected image checks `EACCES` in ordinary and borrowed execution,
+`ELOOP` for a symlink with `AT_SYMLINK_NOFOLLOW`, and successful
+borrowed replacement with the expected arguments and environment.
+Native Linux, Node 24.18.0, and two Chromium 151.0.7922.34 rounds
+matched the expected output and exit status 7. Each browser round
+confirmed machine and device shutdown. The exact image also passed
+the high-descriptor `O_PATH` control in Node. The low-descriptor
+control reports descriptor 4 reused for `/proc` on both images, so
+that control cannot establish that descriptor 4 stays vacant after
+replacement.
+
+The exact images, input hashes, and logs are stored under
+`~/.local/state/codex-private-recovery/20261126/fex-named-exec-permissions`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
