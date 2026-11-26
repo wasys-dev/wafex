@@ -256,6 +256,88 @@ FloatingOrder CompareQuietly(float Left, float Right) noexcept {
   return DecodeFloatingOrder(Above, Below, Unordered);
 }
 
+FloatingOrder CompareNextToward(double From, const long double& Toward) noexcept {
+  bool Above, Below, Unordered;
+  __asm__ volatile("fldt %4\n\tfldl %3\n\tfucomip %%st(1), %%st\n\tfstp %%st(0)\n\tseta %0\n\tsetb %1\n\tsetp %2"
+                   : "=q"(Above), "=q"(Below), "=q"(Unordered) : "m"(From), "m"(Toward) : "st", "st(1)", "cc");
+  return DecodeFloatingOrder(Above, Below, Unordered);
+}
+
+FloatingOrder CompareNextToward(float From, const long double& Toward) noexcept {
+  bool Above, Below, Unordered;
+  __asm__ volatile("fldt %4\n\tflds %3\n\tfucomip %%st(1), %%st\n\tfstp %%st(0)\n\tseta %0\n\tsetb %1\n\tsetp %2"
+                   : "=q"(Above), "=q"(Below), "=q"(Unordered) : "m"(From), "m"(Toward) : "st", "st(1)", "cc");
+  return DecodeFloatingOrder(Above, Below, Unordered);
+}
+
+double PropagateNextTowardNaN(double From, const long double& Toward) noexcept {
+  double Result;
+  __asm__ volatile("fldl %1\n\tfldt %2\n\tfaddp\n\tfstpl %0" : "=m"(Result) : "m"(From), "m"(Toward) : "st", "st(1)");
+  return Result;
+}
+
+float PropagateNextTowardNaN(float From, const long double& Toward) noexcept {
+  float Result;
+  __asm__ volatile("fldt %2\n\tfadds %1\n\tfstps %0" : "=m"(Result) : "m"(From), "m"(Toward) : "st");
+  return Result;
+}
+
+void RaiseNextTowardRangeFlags(double Value, bool Overflow) noexcept {
+  if (Overflow) {
+    __asm__ volatile("addsd %0, %0" : "+x"(Value));
+  } else {
+    __asm__ volatile("mulsd %0, %0" : "+x"(Value));
+  }
+}
+
+void RaiseNextTowardRangeFlags(float Value, bool Overflow) noexcept {
+  if (Overflow) {
+    __asm__ volatile("addss %0, %0" : "+x"(Value));
+  } else {
+    __asm__ volatile("mulss %0, %0" : "+x"(Value));
+  }
+}
+
+template<typename UInt, typename Float>
+Float NextToward(Float From, const long double& Toward) noexcept {
+  constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
+  constexpr UInt Infinity = std::bit_cast<UInt>(std::numeric_limits<Float>::infinity());
+  const UInt FromBits = std::bit_cast<UInt>(From);
+  const UInt FromMagnitude = FromBits & ~SignBit;
+  const auto Target = ReadX87Encoding(Toward);
+  const UInt TargetSign = (Target.SignExponent & X87Sign) != 0 ? SignBit : 0;
+  if (FromMagnitude > Infinity || ((Target.SignExponent & X87Exponent) == X87Exponent &&
+                                   (Target.Significand & ~X87IntegerBit) != 0)) {
+    return PropagateNextTowardNaN(From, Toward);
+  }
+
+  // Comparing at the original x87 precision also observes its input flags.
+  // A cast of Toward to Float could round it to From and erase the direction.
+  const auto Order = CompareNextToward(From, Toward);
+  if (Order == FloatingOrder::Equal) {
+    return FromMagnitude == 0 ? std::bit_cast<Float>(TargetSign) : From;
+  }
+  if (FromMagnitude == 0) {
+    const Float Smallest = std::bit_cast<Float>(TargetSign | UInt{1});
+    RaiseNextTowardRangeFlags(Smallest, false);
+    return Smallest;
+  }
+
+  const bool FromNegative = (FromBits & SignBit) != 0;
+  // Noncanonical x87 inputs may compare unordered outside the NaN path.
+  // On that path glibc steps away from zero.
+  const bool Decrement = Order != FloatingOrder::Unordered && FromNegative != (Order == FloatingOrder::Greater);
+  const UInt Step = Decrement ? FromBits - 1 : FromBits + 1;
+  const UInt Exponent = Step & Infinity;
+  if (Exponent == 0 || Exponent == Infinity) {
+    // Match the x86 exception source and MXCSR behavior without changing
+    // the representable neighbor under FTZ, DAZ or a directed rounding mode.
+    RaiseNextTowardRangeFlags(From, Exponent == Infinity);
+    errno = ERANGE;
+  }
+  return std::bit_cast<Float>(Step);
+}
+
 template<typename UInt, typename Float>
 Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferNumber, bool Magnitude = false) noexcept {
   constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
@@ -370,6 +452,14 @@ long double fabsl(long double Value) noexcept {
 
 long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
+}
+
+double nexttoward(double From, long double Toward) noexcept {
+  return NextToward<uint64_t>(From, Toward);
+}
+
+float nexttowardf(float From, long double Toward) noexcept {
+  return NextToward<uint32_t>(From, Toward);
 }
 
 int __fpclassifyl(long double Value) noexcept {
