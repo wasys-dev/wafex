@@ -4450,3 +4450,19 @@ Node and two Chromium 153 rounds matched the native supervisor's
 output and exit status and closed the machine and devices. A host
 readback from the Node disk image confirmed that the copy persisted.
 See `2026-11-27/original-cp-sparse-ext4`.
+
+## ext4 file range shifts with existing mappings
+
+JIT `a28c079` refreshes mapped bytes after `FALLOC_FL_COLLAPSE_RANGE`
+and `FALLOC_FL_INSERT_RANGE`. The previous image returned stale shared
+bytes after a successful collapse. The x86-64 fixture checked shifted
+bytes, sparse insertion, collapse at offset zero, unaffected private
+COW pages, invalidation of affected COW pages, and `SIGBUS` beyond a
+new EOF. Node and two Chromium rounds matched native output and exit
+status and closed all devices. See `2026-11-27/fallocate-range-shift`.
+
+The verified path uses ordinary ext4 mappings. Managed insertion uses
+the broker write transaction and still rejects cases that need new
+leases for an existing faulting tail. Managed collapse remains gated on
+broker shrink support. Concurrent stores during the host shift and
+readback remain outside the verified scope.
