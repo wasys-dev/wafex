@@ -60,6 +60,15 @@ static_assert(TCP_WINDOW_CLAMP == 10);
 static_assert(TCP_FASTOPEN == 23);
 static_assert(TCP_SAVE_SYN == 27);
 static_assert(TCP_SAVED_SYN == 28);
+#ifdef TCP_RTO_MAX_MS
+static_assert(TCP_RTO_MAX_MS == 44);
+#endif
+#ifdef TCP_RTO_MIN_US
+static_assert(TCP_RTO_MIN_US == 45);
+#endif
+#ifdef TCP_DELACK_MAX_US
+static_assert(TCP_DELACK_MAX_US == 46);
+#endif
 
 // The raw x86-64 timestamp option numbers are part of the guest ABI. The
 // host's generic SO_TIMESTAMP macro may select either OLD or NEW at compile
@@ -68,6 +77,9 @@ enum : int {
   // New x86 Linux socket UAPI options may be newer than the SDK libc headers.
   GuestSOAttachBPF = 50,
   GuestSOTxTime = 61,
+  GuestTCPRtoMaxMS = 44,
+  GuestTCPRtoMinUS = 45,
+  GuestTCPDelackMaxUS = 46,
   GuestUDPCork = 1,
   GuestUDPSegment = 103,
   GuestUDPGRO = 104,
@@ -657,6 +669,9 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
     case GuestTCPInq:
+    case GuestTCPRtoMaxMS:
+    case GuestTCPRtoMinUS:
+    case GuestTCPDelackMaxUS:
     case TCP_SAVE_SYN: return ValueKind::Integer;
     default: return ValueKind::Unsupported;
     }
@@ -836,6 +851,9 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case TCP_NOTSENT_LOWAT:
     case TCP_QUICKACK:
     case GuestTCPInq:
+    case GuestTCPRtoMaxMS:
+    case GuestTCPRtoMinUS:
+    case GuestTCPDelackMaxUS:
     case TCP_SAVE_SYN: return ValueKind::Integer;
     case TCP_SAVED_SYN: return ValueKind::TCPSavedSyn;
     default: return ValueKind::Unsupported;
