@@ -672,6 +672,59 @@ int FinishSignalingComparison(bool RightAtLeastLeft, bool LeftAtLeastRight) noex
   }
   return RightAtLeastLeft && LeftAtLeastRight;
 }
+
+enum class X87IntegralRounding : uint8_t {
+  TowardZero,
+  Downward,
+  Upward,
+};
+
+long double RoundX87Integral(long double Value, X87IntegralRounding Rounding) noexcept {
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+
+  // Let x87 preserve/quiet NaNs and raise invalid for signaling NaNs and
+  // unsupported encodings. This leaves infinity and quiet NaNs unchanged.
+  if (Exponent == X87Exponent || (Exponent != 0 && (Raw.Significand & X87IntegerBit) == 0)) {
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
+    return Value;
+  }
+
+  if (Exponent == 0 && Raw.Significand == 0) {
+    return Value;
+  }
+
+  const int UnbiasedExponent = static_cast<int>(Exponent) - 0x3fff;
+  if (UnbiasedExponent < 0) {
+    const bool RoundAwayFromZero = (Rounding == X87IntegralRounding::Downward && Sign != 0) ||
+                                   (Rounding == X87IntegralRounding::Upward && Sign == 0);
+    const X87Encoding Result = RoundAwayFromZero ? X87Encoding {X87IntegerBit, 0x3fff} : X87Encoding {0, 0};
+    return WithX87Sign(Result, Sign);
+  }
+
+  if (UnbiasedExponent >= 63) {
+    return Value;
+  }
+
+  const uint64_t Unit = uint64_t {1} << (63 - UnbiasedExponent);
+  const uint64_t Fraction = Raw.Significand & (Unit - 1);
+  if (Fraction == 0) {
+    return Value;
+  }
+
+  Raw.Significand -= Fraction;
+  const bool RoundAwayFromZero = (Rounding == X87IntegralRounding::Downward && Sign != 0) ||
+                                 (Rounding == X87IntegralRounding::Upward && Sign == 0);
+  if (RoundAwayFromZero) {
+    Raw.Significand += Unit;
+    if (Raw.Significand == 0) {
+      Raw.Significand = X87IntegerBit;
+      Raw.SignExponent = static_cast<uint16_t>((Raw.SignExponent & X87Sign) | (Exponent + 1));
+    }
+  }
+  return WithX87Sign(Raw, Sign);
+}
 }
 
 extern "C" {
@@ -695,6 +748,10 @@ long double scalbnl(long double Value, int Exponent) noexcept {
 
 long double scalblnl(long double Value, long Exponent) noexcept {
   return ScaleX87(Value, Exponent);
+}
+
+long double ceill(long double Value) noexcept {
+  return RoundX87Integral(Value, X87IntegralRounding::Upward);
 }
 
 long double modfl(long double Value, long double* Integral) noexcept {
@@ -1083,6 +1140,10 @@ long double rintl(long double Value) noexcept {
   return Value;
 }
 
+long double floorl(long double Value) noexcept {
+  return RoundX87Integral(Value, X87IntegralRounding::Downward);
+}
+
 long double roundl(long double Value) noexcept {
   constexpr int Bias = 0x3fff;
   auto Raw = ReadX87Encoding(Value);
@@ -1162,6 +1223,10 @@ long double roundevenl(long double Value) noexcept {
     }
   }
   return WithX87Sign(Raw, Sign);
+}
+
+long double truncl(long double Value) noexcept {
+  return RoundX87Integral(Value, X87IntegralRounding::TowardZero);
 }
 
 double fmaximum(double Left, double Right) noexcept {
