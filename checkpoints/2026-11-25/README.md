@@ -3290,6 +3290,25 @@ and exit 0. Both browser rounds confirmed machine and device closure.
 The images and input digests are under
 `~/.local/state/codex-private-recovery/20261126/fex-libffi-qsort`.
 
+## Mapping inheritance across x86 fork
+
+JIT `4faa533` honors `MADV_DONTFORK` and `MADV_DOFORK` in private
+forks. The child omits excluded anonymous, private-file and shared-file
+mappings, and drops translated code for the omitted ranges. The parent
+keeps its original mappings. Canceling the exclusion restores inheritance
+and preserves an independent `MADV_WIPEONFORK` setting.
+
+The x86-64 fixture checked partial ranges, protection changes, file
+reload, fixed remap and growth. It also verified that a child could map
+an excluded address again, and that executing previously translated
+code at an excluded address faults with SIGSEGV while the parent can
+still execute it. The baseline rejected the advice with errno 95.
+Native Linux, Node and two Chromium 151.0.7922.34 rounds passed the
+fixture. Both browser rounds verified shutdown of the machine and its
+devices. The existing wipe-on-fork fixture passed again in Node.
+Images, logs and checksums are under
+`~/.local/state/codex-private-recovery/20261126/fex-madv-dontfork`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
