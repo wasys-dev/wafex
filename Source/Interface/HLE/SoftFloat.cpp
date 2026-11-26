@@ -183,15 +183,18 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   const GuestVector LHS = ToGuestVector(Left);
   const GuestVector RHS = ToGuestVector(Right);
   GuestVector Result {};
+  const auto BinaryOperation = static_cast<WasmSoftFloatBinary>(Operation);
 
-  switch (static_cast<WasmSoftFloatBinary>(Operation)) {
+  if ((BinaryOperation == WasmSoftFloatBinary::Add || BinaryOperation == WasmSoftFloatBinary::Subtract) &&
+      (FCW & 1) != 0 && (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right))) {
+    // Masked invalid on an unsupported x87 encoding returns the negative
+    // indefinite for both addition and subtraction.
+    Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+    return FromWords({0, 0xc000'0000u, 0xffff, 0});
+  }
+
+  switch (BinaryOperation) {
   case WasmSoftFloatBinary::Add:
-    if ((FCW & 1) != 0 && (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right))) {
-      // Masked invalid on an unsupported x87 encoding returns the negative
-      // indefinite, even when the other operand is a NaN.
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-      return FromWords({0, 0xc000'0000u, 0xffff, 0});
-    }
     Result = OpHandlers<IR::OP_F80ADD>::handle(FCW, LHS, RHS, Frame);
     break;
   case WasmSoftFloatBinary::Subtract: Result = OpHandlers<IR::OP_F80SUB>::handle(FCW, LHS, RHS, Frame); break;
