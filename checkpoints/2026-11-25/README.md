@@ -3212,6 +3212,22 @@ Exact images, checksums, reproduction inputs and logs are retained
 under `~/.local/state/codex-private-recovery/20261126/` in
 `fex-original-ffmpeg` and `fex-rsync-ext4-xattr`.
 
+### Read-only descriptor execution from a borrowed child
+
+JIT `8d1f437` accepts an ordinary `O_RDONLY` descriptor for an
+empty-path `fexecve` from a borrowed x86-64 child. The interpreter
+reopens the pinned inode with an independent file offset before
+checking the ELF and preparing the deferred replacement.
+
+The old Node image failed the access-denied check on a mode-0644
+file opened read-only. The new image matched native Linux for
+`EACCES` and successful replacement. Both branches preserved the
+parent's close-on-exec bit and nonzero file offset. Node verified
+all three modes (named, `O_PATH`, and `O_RDONLY`). Two Chromium
+151.0.7922.34 rounds verified `O_RDONLY` and confirmed the machine
+and both devices closed. The images and build inputs are recorded
+under `~/.local/state/codex-private-recovery/20261126/fex-borrowed-readonly-exec`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
