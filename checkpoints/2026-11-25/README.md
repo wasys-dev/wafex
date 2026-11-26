@@ -3150,6 +3150,23 @@ replacement.
 The exact images, input hashes, and logs are stored under
 `~/.local/state/codex-private-recovery/20261126/fex-named-exec-permissions`.
 
+### Descriptor execution from a borrowed child
+
+JIT `eb339d4` admits glibc `fexecve` on an `O_PATH` descriptor from
+the opt-in borrowed x86-64 child. It uses the existing pinned ELF
+permission check and deferred exec handoff. The x86 test checks
+`EACCES` for a mode-0644 target, successful image replacement with
+the intended argv and environment, and the parent's unchanged
+`FD_CLOEXEC` descriptor on both paths.
+
+The old Node image failed the descriptor access check. The new
+image matched the native reference in Node and two Chromium
+151.0.7922.34 rounds with machine and device closure. The existing
+named execution path passed again in Node. The descriptor path
+covers regular x86 ELFs with empty pathname and `AT_EMPTY_PATH`.
+Images, logs and build input digests are retained under
+`~/.local/state/codex-private-recovery/20261126/fex-borrowed-fexecve`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
