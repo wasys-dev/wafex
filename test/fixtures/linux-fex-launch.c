@@ -66,7 +66,8 @@ static size_t AppendEscapedBytes(char* Buffer, size_t Capacity, size_t Used, con
 
 static void WriteBinfmtRegistration(const char* RegistrationName, const char* RulePath, const uint8_t Magic[20], const uint8_t Mask[20]) {
   static const char PrefixFormat[] = ":%s:M::";
-  static const char InterpreterAndFlags[] = ":/FEX:OP\n";
+  // Match the installed interpreter's fixed file lifetime across chroot.
+  static const char InterpreterAndFlags[] = ":/FEX:OPF\n";
   char Registration[512];
   int PrefixLength = snprintf(Registration, sizeof(Registration), PrefixFormat, RegistrationName);
   if (PrefixLength < 0 || (size_t)PrefixLength >= sizeof(Registration)) {
