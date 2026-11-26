@@ -362,6 +362,10 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
   case FEX::HLE::x64::SYSCALL_x64_chdir:
   case FEX::HLE::x64::SYSCALL_x64_fchdir:
   case FEX::HLE::x64::SYSCALL_x64_setsid:
+  // The existing adapters copy the guest sched_param and let Linux enforce
+  // policy and permissions on the borrowed child task.
+  case FEX::HLE::x64::SYSCALL_x64_sched_setparam:
+  case FEX::HLE::x64::SYSCALL_x64_sched_setscheduler:
     return std::nullopt;
   case FEX::HLE::x64::SYSCALL_x64_fcntl:
     if (const auto Command = static_cast<int>(Arg1); Command == F_GETFD || Command == F_SETFD) {
