@@ -678,6 +678,39 @@ float roundevenf(float Value) noexcept {
   return Value;
 }
 
+long double roundevenl(long double Value) noexcept {
+  constexpr int Bias = 0x3fff;
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent == X87Exponent) {
+    // Let guest x87 arithmetic quiet signaling NaNs and record invalid.
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value));
+    return Value;
+  }
+
+  const int Unbiased = Exponent - Bias;
+  if (Unbiased < 0) {
+    const bool RoundToOne = Unbiased == -1 && Raw.Significand > X87IntegerBit;
+    Raw = RoundToOne ? X87Encoding {X87IntegerBit, Bias} : X87Encoding {0, 0};
+  } else if (Unbiased < 63) {
+    // Alter the encoded significand so finite rounding cannot raise inexact
+    // or depend on the guest x87 rounding or precision control.
+    const uint64_t Unit = uint64_t{1} << (63 - Unbiased);
+    const uint64_t Fraction = Raw.Significand & (Unit - 1);
+    const uint64_t Half = Unit >> 1;
+    Raw.Significand -= Fraction;
+    if (Fraction > Half || (Fraction == Half && (Raw.Significand & Unit) != 0)) {
+      Raw.Significand += Unit;
+      if (Raw.Significand == 0) {
+        ++Raw.SignExponent;
+        Raw.Significand = X87IntegerBit;
+      }
+    }
+  }
+  return WithX87Sign(Raw, Sign);
+}
+
 double fmaximum(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
 }

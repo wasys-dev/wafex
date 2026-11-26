@@ -62,7 +62,7 @@ GLIBC_2.25 {
   global: __iseqsig; __iseqsigf; canonicalize; canonicalizef; totalorder; totalorderf; totalordermag; totalordermagf;
           fesetexcept; fetestexceptflag;
           getpayload; getpayloadf; setpayload; setpayloadf; setpayloadsig; setpayloadsigf;
-          roundeven; roundevenf;
+          roundeven; roundevenf; roundevenl;
           totalorderl; totalordermagl;
 } GLIBC_2.2.5;
 
