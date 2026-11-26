@@ -2708,3 +2708,34 @@ test and the full libm consumer passed Node and two Chromium
 and devices, then closed the page and browser. The fixed images,
 baseline failure, and logs are in the private recovery directory
 under `~/.local/state/codex-private-recovery/20261126/libm-nexttoward`.
+
+## Original GnuPG dearmor
+
+The original Ubuntu x86-64 GnuPG 2.4.4 ran with its original library
+closure, including libgcrypt 1.10.3. It decoded a public deterministic
+ASCII armor fixture back to the exact binary bytes produced by native
+GnuPG. Node and two Chromium 151.0.7922.34 rounds checked the bytes
+and exit status. Chromium waited for machine and device shutdown
+and closed the page and browser. GnuPG reported insecure memory in
+the target. The fixture uses public input and exercises decoding
+without key handling. The image and evidence are under
+`~/.local/state/codex-private-recovery/20261126/original-gpg`.
+
+## x87 masked FADD and long double roundeven
+
+The full x86-64 libm client exposed FADD returning a positive quiet
+NaN with a payload for an unsupported x87 input encoding. Native
+x86 returned negative indefinite and set IE. JIT `34dd1bb` checks
+the explicit integer bit on both operands before masked FADD and
+returns those exact bits. The active case requires the invalid
+exception to be masked.
+
+JIT `9500dd2` exports roundevenl at GLIBC_2.25. Finite values are
+rounded in the original 80-bit encoding, retaining signed zero
+and avoiding changes to the guest precision, rounding control
+and inexact exception status. The fixture checks 480 combinations,
+including native NaN propagation and the unsupported input case.
+It passed Node and two Chromium rounds with machine, device,
+page and browser closure. The prior nexttoward client also
+passed against the rebuilt FEX in Node. The exact images and logs
+are under `~/.local/state/codex-private-recovery/20261126/libm-roundevenl`.
