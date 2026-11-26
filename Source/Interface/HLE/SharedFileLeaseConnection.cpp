@@ -53,18 +53,14 @@ WasmSharedFileLeaseConnection::WasmSharedFileLeaseConnection(WasmSharedFileLease
   , SocketFD {Socket_} {}
 
 WasmSharedFileLeaseConnection::~WasmSharedFileLeaseConnection() {
-  Close();
+  CloseSocket();
 }
 
-void WasmSharedFileLeaseConnection::Close() noexcept {
+void WasmSharedFileLeaseConnection::CloseSocket() noexcept {
   if (SocketFD >= 0) {
     const int Socket = SocketFD;
     SocketFD = -1;
     (void)::close(Socket);
-  }
-  if (Registry) {
-    Registry->ReleaseOwner(Owner);
-    Registry = nullptr;
   }
 }
 
@@ -72,9 +68,17 @@ int WasmSharedFileLeaseConnection::Socket() const noexcept {
   return SocketFD;
 }
 
+void WasmSharedFileLeaseConnection::ReclaimAfterOwnerExit() noexcept {
+  CloseSocket();
+  if (Registry) {
+    Registry->ReleaseOwner(Owner);
+  }
+  Registry = nullptr;
+}
+
 int WasmSharedFileLeaseConnection::ServeOne() noexcept {
   if (!Registry || SocketFD < 0) {
-    Close();
+    CloseSocket();
     return -ENOTCONN;
   }
 
@@ -83,15 +87,15 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
   const int ReceiveResult = ReceiveSharedFileRequest(SocketFD, Request, File);
   ReceivedFile Received {File};
   if (ReceiveResult == 0) {
-    Close();
+    CloseSocket();
     return 0;
   }
   if (ReceiveResult < 0) {
-    Close();
+    CloseSocket();
     return ReceiveResult;
   }
   if (ReceiveResult != 1) {
-    Close();
+    CloseSocket();
     return -EPROTO;
   }
 
@@ -133,7 +137,7 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
 
   const int SendResult = SendSharedFileReply(SocketFD, Reply);
   if (SendResult != 0) {
-    Close();
+    CloseSocket();
     return SendResult < 0 ? SendResult : -EPROTO;
   }
   return 1;
