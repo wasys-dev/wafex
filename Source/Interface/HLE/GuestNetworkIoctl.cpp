@@ -68,9 +68,14 @@ constexpr std::size_t EttoolLinkSettingsMaxSize = sizeof(struct ethtool_link_set
 constexpr std::size_t MaxEttoolFeatureWords = sizeof(std::uint64_t) / sizeof(std::uint32_t);
 constexpr std::size_t EttoolGFeaturesMaxSize = sizeof(struct ethtool_gfeatures) +
   MaxEttoolFeatureWords * sizeof(struct ethtool_get_features_block);
+constexpr std::size_t MaxEttoolFeatureStrings = MaxEttoolFeatureWords * 32;
+constexpr std::size_t EttoolSSetInfoMaxSize = sizeof(struct ethtool_sset_info) + 64 * sizeof(std::uint32_t);
+constexpr std::size_t EttoolGStringsMaxSize = sizeof(struct ethtool_gstrings) + MaxEttoolFeatureStrings * ETH_GSTRING_LEN;
+constexpr std::size_t EttoolQueryMaxSize = EttoolLinkSettingsMaxSize > EttoolGStringsMaxSize ?
+  EttoolLinkSettingsMaxSize : EttoolGStringsMaxSize;
 
 struct alignas(8) EttoolQueryBuffer {
-  std::array<std::byte, EttoolLinkSettingsMaxSize> Bytes {};
+  std::array<std::byte, EttoolQueryMaxSize> Bytes {};
 };
 
 static_assert(alignof(EttoolQueryBuffer) == 8);
@@ -83,6 +88,13 @@ static_assert(sizeof(struct ethtool_gfeatures) == 8);
 static_assert(sizeof(struct ethtool_get_features_block) == 16);
 static_assert(MaxEttoolFeatureWords == 2);
 static_assert(EttoolGFeaturesMaxSize <= EttoolLinkSettingsMaxSize);
+static_assert(sizeof(struct ethtool_sset_info) == 16);
+static_assert(offsetof(struct ethtool_sset_info, data) == sizeof(struct ethtool_sset_info));
+static_assert(sizeof(struct ethtool_gstrings) == 12);
+static_assert(offsetof(struct ethtool_gstrings, data) == sizeof(struct ethtool_gstrings));
+static_assert(ETH_GSTRING_LEN == 32);
+static_assert(EttoolSSetInfoMaxSize <= EttoolQueryMaxSize);
+static_assert(EttoolGStringsMaxSize <= EttoolQueryMaxSize);
 static_assert(sizeof(struct ethtool_value) == 8);
 static_assert(sizeof(struct ethtool_cmd) == 44);
 static_assert(sizeof(struct ethtool_drvinfo) == 196);
@@ -165,12 +177,44 @@ enum class EttoolQueryInitStatus {
   InvalidNestedPointer,
 };
 
+struct EttoolQueryInput {
+  std::int8_t RequestedLinkModeWords {};
+  std::uint32_t RequestedFeatureWords {};
+  std::uint64_t RequestedStringSetMask {};
+};
+
 EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_t GuestEttoolAddress,
                                              EttoolQueryBuffer& Buffer, std::size_t& Size,
-                                             std::int8_t& RequestedLinkModeWords,
-                                             std::uint32_t& RequestedFeatureWords) noexcept {
-  RequestedLinkModeWords = 0;
-  RequestedFeatureWords = 0;
+                                             EttoolQueryInput& Input) noexcept {
+  Input = {};
+  if (Command == ETHTOOL_GSSET_INFO) {
+    struct ethtool_sset_info Base {};
+    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+      return EttoolQueryInitStatus::InvalidNestedPointer;
+    }
+
+    Base.cmd = Command;
+    std::memcpy(Buffer.Bytes.data(), &Base, sizeof(Base));
+    Input.RequestedStringSetMask = Base.sset_mask;
+    Size = sizeof(Base);
+    return EttoolQueryInitStatus::Ready;
+  }
+
+  if (Command == ETHTOOL_GSTRINGS) {
+    struct ethtool_gstrings Base {};
+    if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
+      return EttoolQueryInitStatus::InvalidNestedPointer;
+    }
+    if (Base.string_set != ETH_SS_FEATURES) {
+      return EttoolQueryInitStatus::Unsupported;
+    }
+
+    Base.cmd = Command;
+    std::memcpy(Buffer.Bytes.data(), &Base, sizeof(Base));
+    Size = sizeof(Base);
+    return EttoolQueryInitStatus::Ready;
+  }
+
   if (Command == ETHTOOL_GFEATURES) {
     struct ethtool_gfeatures Base {};
     if (FEXWasmCopyFromUser(&Base, reinterpret_cast<const void*>(GuestEttoolAddress), sizeof(Base)) != 0) {
@@ -179,7 +223,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
 
     Base.cmd = Command;
     std::memcpy(Buffer.Bytes.data(), &Base, sizeof(Base));
-    RequestedFeatureWords = Base.size;
+    Input.RequestedFeatureWords = Base.size;
     Size = sizeof(Base);
     return EttoolQueryInitStatus::Ready;
   }
@@ -194,7 +238,7 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
     // (especially link_mode_masks_nwords) required by the two-phase handshake.
     Base.cmd = Command;
     std::memcpy(Buffer.Bytes.data(), &Base, sizeof(Base));
-    RequestedLinkModeWords = Base.link_mode_masks_nwords;
+    Input.RequestedLinkModeWords = Base.link_mode_masks_nwords;
     Size = sizeof(Base);
     return EttoolQueryInitStatus::Ready;
   }
@@ -214,8 +258,36 @@ EttoolQueryInitStatus InitializeEttoolQuery(std::uint32_t Command, std::uintptr_
 }
 
 bool FinalizeEttoolQuery(std::uint32_t Command, const EttoolQueryBuffer& Buffer,
-                         std::int8_t RequestedLinkModeWords, std::uint32_t RequestedFeatureWords,
-                         std::size_t& Size) noexcept {
+                         const EttoolQueryInput& Input, std::size_t& Size) noexcept {
+  if (Command == ETHTOOL_GSSET_INFO) {
+    struct ethtool_sset_info Base {};
+    std::memcpy(&Base, Buffer.Bytes.data(), sizeof(Base));
+    if (Input.RequestedStringSetMask == 0) {
+      // The kernel returns without copying anything when the input mask is zero.
+      Size = 0;
+      return true;
+    }
+    if (Base.cmd != ETHTOOL_GSSET_INFO || (Base.sset_mask & ~Input.RequestedStringSetMask) != 0) {
+      return false;
+    }
+
+    const auto SupportedSetCount = static_cast<std::size_t>(__builtin_popcountll(Base.sset_mask));
+    Size = sizeof(Base) + SupportedSetCount * sizeof(std::uint32_t);
+    return Size <= Buffer.Bytes.size();
+  }
+
+  if (Command == ETHTOOL_GSTRINGS) {
+    struct ethtool_gstrings Base {};
+    std::memcpy(&Base, Buffer.Bytes.data(), sizeof(Base));
+    if (Base.cmd != ETHTOOL_GSTRINGS || Base.string_set != ETH_SS_FEATURES ||
+        Base.len > MaxEttoolFeatureStrings) {
+      return false;
+    }
+
+    Size = sizeof(Base) + static_cast<std::size_t>(Base.len) * ETH_GSTRING_LEN;
+    return Size <= Buffer.Bytes.size();
+  }
+
   if (Command == ETHTOOL_GFEATURES) {
     struct ethtool_gfeatures Base {};
     std::memcpy(&Base, Buffer.Bytes.data(), sizeof(Base));
@@ -223,7 +295,7 @@ bool FinalizeEttoolQuery(std::uint32_t Command, const EttoolQueryBuffer& Buffer,
       return false;
     }
 
-    const std::uint32_t CopiedWords = RequestedFeatureWords < Base.size ? RequestedFeatureWords : Base.size;
+    const std::uint32_t CopiedWords = Input.RequestedFeatureWords < Base.size ? Input.RequestedFeatureWords : Base.size;
     const std::size_t FeaturePayloadBytes = static_cast<std::size_t>(CopiedWords) * sizeof(struct ethtool_get_features_block);
     Size = sizeof(Base) + FeaturePayloadBytes;
     return Size <= Buffer.Bytes.size();
@@ -249,7 +321,7 @@ bool FinalizeEttoolQuery(std::uint32_t Command, const EttoolQueryBuffer& Buffer,
     }
     const auto RequiredWords = static_cast<std::size_t>(-static_cast<int>(ReturnedLinkModeWords));
     if (RequiredWords == 0 || RequiredWords > MaxEttoolLinkModeWords ||
-        (RequestedLinkModeWords > 0 && RequiredWords == static_cast<std::size_t>(RequestedLinkModeWords))) {
+        (Input.RequestedLinkModeWords > 0 && RequiredWords == static_cast<std::size_t>(Input.RequestedLinkModeWords))) {
       return false;
     }
     Size = sizeof(struct ethtool_link_settings);
@@ -257,7 +329,7 @@ bool FinalizeEttoolQuery(std::uint32_t Command, const EttoolQueryBuffer& Buffer,
   }
 
   if (ReturnedLinkModeWords == 0 || ReturnedLinkModeWords > static_cast<int>(MaxEttoolLinkModeWords) ||
-      RequestedLinkModeWords <= 0 || ReturnedLinkModeWords != RequestedLinkModeWords) {
+      Input.RequestedLinkModeWords <= 0 || ReturnedLinkModeWords != Input.RequestedLinkModeWords) {
     return false;
   }
 
@@ -267,28 +339,37 @@ bool FinalizeEttoolQuery(std::uint32_t Command, const EttoolQueryBuffer& Buffer,
 
 int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddress,
                            const EttoolQueryBuffer& Buffer, std::size_t Size) noexcept {
-  if (Command != ETHTOOL_GFEATURES) {
+  std::size_t BaseSize = 0;
+  if (Command == ETHTOOL_GFEATURES) {
+    BaseSize = sizeof(struct ethtool_gfeatures);
+  } else if (Command == ETHTOOL_GSSET_INFO) {
+    BaseSize = sizeof(struct ethtool_sset_info);
+  } else if (Command == ETHTOOL_GSTRINGS) {
+    BaseSize = sizeof(struct ethtool_gstrings);
+  } else {
     return FEXWasmCopyToUser(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), Size);
   }
 
-  const std::size_t BaseSize = sizeof(struct ethtool_gfeatures);
+  if (Size == 0) {
+    return 0;
+  }
   if (Size < BaseSize) {
     return EFAULT;
   }
-  const std::size_t FeaturePayloadBytes = Size - BaseSize;
   if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), BaseSize) != 0) {
     return EFAULT;
   }
-  if (FeaturePayloadBytes == 0) {
+  const std::size_t PayloadBytes = Size - BaseSize;
+  if (PayloadBytes == 0) {
     return 0;
   }
 
   if (GuestEttoolAddress > std::numeric_limits<std::uintptr_t>::max() - BaseSize) {
     return EFAULT;
   }
-  auto* GuestFeatureAddress = reinterpret_cast<void*>(GuestEttoolAddress + BaseSize);
-  const auto* HostFeatureData = Buffer.Bytes.data() + BaseSize;
-  return FEXWasmCopyToUserPartial(GuestFeatureAddress, HostFeatureData, FeaturePayloadBytes) == 0 ? 0 : EFAULT;
+  auto* GuestPayloadAddress = reinterpret_cast<void*>(GuestEttoolAddress + BaseSize);
+  const auto* HostPayload = Buffer.Bytes.data() + BaseSize;
+  return FEXWasmCopyToUserPartial(GuestPayloadAddress, HostPayload, PayloadBytes) == 0 ? 0 : EFAULT;
 }
 
 long RawIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t Argument) noexcept {
@@ -389,8 +470,7 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   std::array<std::byte, sizeof(std::uint64_t)> OriginalEttoolPointer {};
   std::uint64_t GuestEttoolAddress = 0;
   std::uint32_t EttoolCommand = 0;
-  std::int8_t RequestedLinkModeWords = 0;
-  std::uint32_t RequestedFeatureWords = 0;
+  EttoolQueryInput EttoolInput {};
   std::size_t EttoolSize = 0;
   bool HasEttoolQuery = false;
   const bool IfreqWasCopied = HostArgument == &Ifreq;
@@ -401,7 +481,7 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
                             sizeof(EttoolCommand)) == 0) {
       const auto InitStatus = InitializeEttoolQuery(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
-                                                    EttoolBuffer, EttoolSize, RequestedLinkModeWords, RequestedFeatureWords);
+                                                    EttoolBuffer, EttoolSize, EttoolInput);
       if (InitStatus == EttoolQueryInitStatus::Unsupported) {
         return NegativeErrno(EOPNOTSUPP);
       }
@@ -426,9 +506,11 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   }
 
   if (HasEttoolQuery) {
-    if (!FinalizeEttoolQuery(EttoolCommand, EttoolBuffer, RequestedLinkModeWords, RequestedFeatureWords,
-                             EttoolSize)) {
+    if (!FinalizeEttoolQuery(EttoolCommand, EttoolBuffer, EttoolInput, EttoolSize)) {
       return NegativeErrno(EIO);
+    }
+    if (EttoolCommand == ETHTOOL_GSSET_INFO && EttoolSize == 0) {
+      return GuestResult;
     }
     const int EttoolCopyError = CopyEttoolQueryToGuest(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
                                                        EttoolBuffer, EttoolSize);
@@ -474,8 +556,7 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
 
   std::uint32_t GuestEttoolAddress = 0;
   std::uint32_t EttoolCommand = 0;
-  std::int8_t RequestedLinkModeWords = 0;
-  std::uint32_t RequestedFeatureWords = 0;
+  EttoolQueryInput EttoolInput {};
   EttoolQueryBuffer EttoolBuffer {};
   std::size_t EttoolSize = 0;
   bool HasEttoolQuery = false;
@@ -486,7 +567,7 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
     if (FEXWasmCopyFromUser(&EttoolCommand, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEttoolAddress)),
                             sizeof(EttoolCommand)) == 0) {
       const auto InitStatus = InitializeEttoolQuery(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
-                                                    EttoolBuffer, EttoolSize, RequestedLinkModeWords, RequestedFeatureWords);
+                                                    EttoolBuffer, EttoolSize, EttoolInput);
       if (InitStatus == EttoolQueryInitStatus::Unsupported) {
         return NegativeErrno(EOPNOTSUPP);
       }
@@ -511,9 +592,11 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   }
 
   if (HasEttoolQuery) {
-    if (!FinalizeEttoolQuery(EttoolCommand, EttoolBuffer, RequestedLinkModeWords, RequestedFeatureWords,
-                             EttoolSize)) {
+    if (!FinalizeEttoolQuery(EttoolCommand, EttoolBuffer, EttoolInput, EttoolSize)) {
       return NegativeErrno(EIO);
+    }
+    if (EttoolCommand == ETHTOOL_GSSET_INFO && EttoolSize == 0) {
+      return GuestResult;
     }
     const int EttoolCopyError = CopyEttoolQueryToGuest(EttoolCommand, static_cast<std::uintptr_t>(GuestEttoolAddress),
                                                        EttoolBuffer, EttoolSize);
