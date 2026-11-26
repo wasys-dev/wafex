@@ -3308,6 +3308,24 @@ and exit 0. Both browser rounds confirmed machine and device closure.
 The images and input digests are under
 `~/.local/state/codex-private-recovery/20261126/fex-libffi-qsort`.
 
+### Original CPython subprocess
+
+Ubuntu x86-64 CPython 3.12.3 ran its original subprocess module to
+launch Dash with a working directory, an environment, captured stdin
+and stdout, and a separately inherited pipe descriptor. It checked
+the parent's original descriptor flags, ENOENT for a failed exec,
+and a subsequent successful launch with exit status 37. The native
+trace captured vfork, close_range, and execve.
+
+The first Node and Chromium runs reached their respective 210- and
+200-second deadlines. The diagnostic Node run was still importing
+the standard library when its deadline expired. The identical workload
+passed with a 420-second Node watchdog and a 480-second Chromium
+per-round limit. Both Chromium 151.0.7922.34 rounds confirmed machine
+and device closure, followed by page and browser closure. The image,
+traces and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-original-python-subprocess`.
+
 ## Mapping inheritance across x86 fork
 
 JIT `4faa533` honors `MADV_DONTFORK` and `MADV_DOFORK` in private
@@ -3341,6 +3359,19 @@ The final image passed Node and both Chromium 151.0.7922.34 rounds.
 Both browser rounds verified the machine and devices closed, followed
 by page and browser closure. Evidence is under
 `~/.local/state/codex-private-recovery/20261126/fex-libm-nextlong`.
+
+## Masked x87 comparison of unsupported encodings
+
+JIT `51e0826` classifies extended values with a nonzero exponent
+and a clear explicit integer bit before comparing them in SoftFloat.
+With invalid masked, FUCOMPP sets IE and the unordered condition
+codes. The old Node image ordered some unnormal operands as numbers
+and left IE clear. The fixed image matched native x86 for both operand
+orders, with normal, subnormal and pseudo-NaN controls. Node and two
+Chromium rounds passed with full shutdown. The adjacent-value libm
+fixture also passed again in Node. The fix covers masked invalid.
+Evidence is under
+`~/.local/state/codex-private-recovery/20261126/fex-x87-unsupported-compare`.
 
 ## Extended precision exponent extraction
 
