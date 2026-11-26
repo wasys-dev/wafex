@@ -4410,3 +4410,20 @@ attempt reported a worker failure after `/init` without a specific
 cause. A retry of the same image passed two rounds with exact output,
 exit status and machine and device shutdown. Both logs and the image
 are retained under `2026-11-27/unix-stream-inq`.
+
+## Complex binary80 functions and socket policies
+
+JIT `1973215` provides `creall`, `cimagl`, `conjl` and `cprojl`
+at `GLIBC_2.2.5`. The previous library failed to resolve `cprojl`.
+The dynamic x86-64 consumer matched 18 native results for component
+bits, signed zeros, infinities, NaNs, denormals, x87 status and MXCSR.
+See `2026-11-27/libm-binary80-complex`.
+
+JIT `99c01ad` forwards `SO_BUF_LOCK` and `SO_TXREHASH`. The static
+x86-64 consumer read changes to send and receive buffer locks, set
+and reset the TCP rehash policy, and verified the fixed Linux kernel's
+errors for invalid settings and non-TCP sockets. The same checks
+passed directly on the Wasm kernel. See `2026-11-27/tcp-socket-policy`.
+
+Both x86-64 consumers matched expected output and exit status in Node
+and two Chromium 153 rounds. Each run closed the machine and devices.
