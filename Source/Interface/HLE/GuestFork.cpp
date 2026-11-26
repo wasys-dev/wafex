@@ -12,6 +12,7 @@
 #include "FEXWasm/BorrowedExec.h"
 #include "FEXWasm/BorrowedExecSignals.h"
 #include "FEXWasm/BorrowedForkTLS.h"
+#include "FEXWasm/BorrowedSignalAction.h"
 #include "FEXWasm/BorrowedSignalMask.h"
 #include "FEXWasm/BorrowedTaskIdentity.h"
 #include "LinuxSyscalls/x64/SyscallsEnum.h"
@@ -72,6 +73,7 @@ struct BorrowedChildLaunch {
   std::uint64_t ChildSignalMask {};
   FEXWasmBorrowedForkTLS TLS {};
   BorrowedExec Exec {};
+  BorrowedSignalActions SignalActions {};
 };
 
 struct BorrowedChildDispatch {
@@ -84,7 +86,7 @@ constexpr std::uint64_t BorrowedBlockedSignals = ~std::uint64_t {0};
 
 long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
   BorrowedExecSignals Actions;
-  int Error = Actions.ClearCaught();
+  int Error = Actions.ApplyForExec(Launch.SignalActions);
   long Result {};
   if (Error == 0) {
     if (SetSignalMask(Launch.ChildSignalMask) == 0) {
@@ -153,6 +155,14 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   }
 
   BorrowedChildLaunch Launch {.Parent = Parent, .StackPointer = GuestStackPointer, .ChildSignalMask = Parent->SignalInfo.CurrentSignalMask.Val};
+  auto& Delegator = *Handler->GetSignalDelegator();
+  for (int Signal = 1; Signal <= static_cast<int>(SignalDelegator::MAX_SIGNALS); ++Signal) {
+    GuestSigAction Action {};
+    if (Delegator.RegisterGuestSignalHandler(Signal, nullptr, &Action) == 0 &&
+        Action.sigaction_handler.handler == SIG_IGN) {
+      Launch.SignalActions.SetInheritedIgnore(Signal);
+    }
+  }
   WasmForkStack Stack {};
   if (PrepareWasmForkStack(Stack) != 0) {
     return ErrorResult(errno);
@@ -335,6 +345,8 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     return std::nullopt;
   case FEX::HLE::x64::SYSCALL_x64_rt_sigprocmask:
     return WasmBorrowedSignalMask(Frame, BorrowedChild->Launch.ChildSignalMask, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
+  case FEX::HLE::x64::SYSCALL_x64_rt_sigaction:
+    return BorrowedChild->Launch.SignalActions.Syscall(Frame, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
   case FEX::HLE::x64::SYSCALL_x64_exit:
   case FEX::HLE::x64::SYSCALL_x64_exit_group:
     BorrowedChild->Thread.StatusCode = static_cast<int>(Arg0 & 0xff);

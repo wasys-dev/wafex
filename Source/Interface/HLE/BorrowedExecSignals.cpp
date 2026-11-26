@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/BorrowedExecSignals.h"
 
+#include "FEXWasm/BorrowedSignalAction.h"
+
 #include <errno.h>
 
 namespace FEX::HLE {
@@ -11,10 +13,9 @@ bool IsVisibleAndCatchable(int Signal) noexcept {
 }
 } // namespace
 
-int BorrowedExecSignals::ClearCaught() noexcept {
-  struct sigaction Default {};
-  Default.sa_handler = SIG_DFL;
-  sigemptyset(&Default.sa_mask);
+int BorrowedExecSignals::ApplyForExec(const BorrowedSignalActions& Actions) noexcept {
+  struct sigaction Desired {};
+  sigemptyset(&Desired.sa_mask);
 
   for (int Signal = 1; Signal < NSIG; ++Signal) {
     if (!IsVisibleAndCatchable(Signal)) {
@@ -24,10 +25,11 @@ int BorrowedExecSignals::ClearCaught() noexcept {
     if (sigaction(Signal, nullptr, &Old) != 0) {
       return errno;
     }
-    if (Old.sa_handler == SIG_DFL || Old.sa_handler == SIG_IGN) {
+    Desired.sa_handler = Actions.IsIgnored(Signal) ? SIG_IGN : SIG_DFL;
+    if (Old.sa_handler == Desired.sa_handler) {
       continue;
     }
-    if (sigaction(Signal, &Default, nullptr) != 0) {
+    if (sigaction(Signal, &Desired, nullptr) != 0) {
       return errno;
     }
     Saved[Signal] = Old;
