@@ -84,10 +84,6 @@ namespace {
     constexpr uint64_t IntegerBit = uint64_t {1} << 63;
     constexpr int Bias = 0x3fff;
     constexpr int InfinityExponent = 0x7fff;
-    if ((Value.Top.Exponent == 0 && Value.Significand != 0) ||
-        (Scale.Top.Exponent == 0 && Scale.Significand != 0)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
-    }
     if (Value.Significand == 0) {
       return Value;
     }
@@ -119,6 +115,39 @@ namespace {
     }
     ScopedSoftFloatState State {Frame->State.FCW, Frame, true};
     return X80SoftFloat(extF80_mul(&State.State, Value, Factor));
+  }
+
+  GuestVector ScaleWithMaskedExceptions(GuestFrame* Frame, WasmSoftFloatVector Left, WasmSoftFloatVector Right) {
+    constexpr uint64_t IntegerBit = uint64_t {1} << 63;
+    constexpr uint16_t InfinityExponent = 0x7fff;
+    const X80SoftFloat Value {ToGuestVector(Left)};
+    const X80SoftFloat Scale {ToGuestVector(Right)};
+    const bool ValueInfinity = Value.Top.Exponent == InfinityExponent && Value.Significand == IntegerBit;
+    const bool ScaleInfinity = Scale.Top.Exponent == InfinityExponent && Scale.Significand == IntegerBit;
+    const bool ValueZero = Value.Top.Exponent == 0 && Value.Significand == 0;
+
+    if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right) ||
+        (ScaleInfinity && (Scale.Top.Sign ? ValueInfinity : ValueZero))) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return X80SoftFloat(1, InfinityExponent, IntegerBit | (IntegerBit >> 1));
+    }
+    if ((Value.Top.Exponent == InfinityExponent && !ValueInfinity) ||
+        (Scale.Top.Exponent == InfinityExponent && !ScaleInfinity)) {
+      // Use SoftFloat's x87 NaN propagation on the original operands.
+      ScopedSoftFloatState State {Frame->State.FCW, Frame, true};
+      return X80SoftFloat(extF80_mul(&State.State, Value, Scale));
+    }
+    if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    }
+    if (ScaleInfinity) {
+      return Scale.Top.Sign ? X80SoftFloat(Value.Top.Sign, 0, 0) :
+                             X80SoftFloat(Value.Top.Sign, InfinityExponent, IntegerBit);
+    }
+    if (ValueInfinity) {
+      return Value;
+    }
+    return ScaleFiniteExt80(Frame, Value, Scale);
   }
 
   double ToDouble(WasmSoftFloatVector Value) {
@@ -177,11 +206,8 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
     break;
   case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Scale: {
-    const X80SoftFloat Value {LHS};
-    const X80SoftFloat Scale {RHS};
-    if ((FCW & 0x3f) == 0x3f && Value.Top.Exponent != 0x7fff && Scale.Top.Exponent != 0x7fff &&
-        !IsUnsupportedExt80(Left) && !IsUnsupportedExt80(Right)) {
-      Result = ScaleFiniteExt80(Frame, Value, Scale);
+    if ((FCW & 0x3f) == 0x3f) {
+      Result = ScaleWithMaskedExceptions(Frame, Left, Right);
     } else {
       Result = OpHandlers<IR::OP_F80SCALE>::handle(FCW, LHS, RHS, Frame);
     }
