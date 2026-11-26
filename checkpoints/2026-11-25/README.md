@@ -1204,6 +1204,21 @@ and logs are in `2026-11-27/fex-shared-memory-access` in the recovery archive.
 This bridge can carry shared-page bytes once a file lease establishes slot
 identity and lifetime. No guest mapping uses it yet.
 
+Private change `2490f30` adds a broker and client for read-only page
+leases. The client passes an open file descriptor over `SCM_RIGHTS`.
+The broker holds a readable duplicate and uses its device, inode and
+file offset to identify a slot. The last lease releases the file pin.
+The broker retires a disconnected owner's leases, and a reused slot
+is initialized from the next file with its tail cleared. This grants
+offsets within the trusted auxiliary memory to the caller. Guest page
+publication, live file mutations and writeback still need integration.
+
+A fixed Wasm64 SDK consumer verified authorization of readable FDs,
+reuse of one pinned page by independently opened files after exec,
+owner-bound tokens, disconnect cleanup and zero-tail slot reuse.
+Node and two Chromium boots passed and closed the machine and devices.
+See `2026-11-27/fex-shared-file-leases` in the recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
