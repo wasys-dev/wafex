@@ -56,8 +56,12 @@ bool IsSignTestBranchCondition(IR::CondClass Cond) {
   return Cond == IR::CondClass::MI || Cond == IR::CondClass::PL;
 }
 
+bool IsSignedOrderingBranchCondition(IR::CondClass Cond) {
+  return Cond == IR::CondClass::SLT || Cond == IR::CondClass::SGE || Cond == IR::CondClass::SGT || Cond == IR::CondClass::SLE;
+}
+
 bool IsSMCCompareBranchCondition(IR::CondClass Cond) {
-  return IsZeroTestBranchCondition(Cond) || IsSignTestBranchCondition(Cond);
+  return IsZeroTestBranchCondition(Cond) || IsSignTestBranchCondition(Cond) || IsSignedOrderingBranchCondition(Cond);
 }
 
 bool FoldTestBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
@@ -539,7 +543,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
         IsZeroNode(CurrentIR, GuardOr->Src2)) ||
        (IsNode(CurrentIR, GuardOr->Src2, ValidateNode) &&
         IsZeroNode(CurrentIR, GuardOr->Src1)));
-  bool PreservesSignAndZero = HasNoNZCVMaterialization;
+  bool PreservesSignedComparisonFlags = HasNoNZCVMaterialization;
   if (HasCompleteNZCVMaterialization) {
     const auto *LoadNZCVHeader = CurrentIR.GetOp<IR::IROp_Header>(LoadNZCVNode);
     const auto *XorHeader = CurrentIR.GetOp<IR::IROp_Header>(XorNode);
@@ -549,17 +553,16 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     const auto *StoreNZCV = CurrentIR.GetOp<IR::IROp_StoreNZCV>(StoreNZCVNode);
     const IR::Ref XorSrc1 = CurrentIR.GetNode(Xor->Src1);
     const IR::Ref XorSrc2 = CurrentIR.GetNode(Xor->Src2);
-    PreservesSignAndZero = LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
-                        LoadNZCVHeader->Size == IR::OpSize::i32Bit &&
-                        XorHeader->Size == IR::OpSize::i32Bit &&
-                        StoreNZCVHeader->Size == IR::OpSize::i32Bit &&
-                        ((XorSrc1 == LoadNZCVNode &&
-                          IsConstantNode(CurrentIR, XorSrc2, 0x20000000)) ||
-                         (XorSrc2 == LoadNZCVNode &&
-                          IsConstantNode(CurrentIR, XorSrc1, 0x20000000))) &&
-                        IsNode(CurrentIR, StoreNZCV->Value, XorNode);
+    PreservesSignedComparisonFlags =
+      LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
+      LoadNZCVHeader->Size == IR::OpSize::i32Bit &&
+      XorHeader->Size == IR::OpSize::i32Bit &&
+      StoreNZCVHeader->Size == IR::OpSize::i32Bit &&
+      ((XorSrc1 == LoadNZCVNode && IsConstantNode(CurrentIR, XorSrc2, 0x20000000)) ||
+       (XorSrc2 == LoadNZCVNode && IsConstantNode(CurrentIR, XorSrc1, 0x20000000))) &&
+      IsNode(CurrentIR, StoreNZCV->Value, XorNode);
   }
-  if (!PreservesSignAndZero || !OrIsValidateResult || Validate->CodeLength == 0 ||
+  if (!PreservesSignedComparisonFlags || !OrIsValidateResult || Validate->CodeLength == 0 ||
       Guard->CompareSize != GuardOrHeader->Size ||
       !IsNode(CurrentIR, Guard->Cmp1, GuardOrNode)) {
     return false;
@@ -567,7 +570,8 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
 
   const auto *ProducerHeader = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
   const bool SignTest = IsSignTestBranchCondition(Op->Cond);
-  if (SignTest && ProducerHeader->Op != IR::OP_SUBNZCV && ProducerHeader->Op != IR::OP_SUBWITHFLAGS) {
+  const bool SignedOrdering = IsSignedOrderingBranchCondition(Op->Cond);
+  if ((SignTest || SignedOrdering) && ProducerHeader->Op != IR::OP_SUBNZCV && ProducerHeader->Op != IR::OP_SUBWITHFLAGS) {
     return false;
   }
   IR::Ref CompareLeft = ProducerNode;
@@ -579,6 +583,12 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     const auto *Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(ProducerNode);
     CompareLeft = CurrentIR.GetNode(Compare->Src1);
     CompareRight = CurrentIR.GetNode(Compare->Src2);
+  } else if (SignedOrdering) {
+    // Signed ordering uses both original operands. Comparing the wrapped
+    // result with zero would discard the role of subtraction overflow.
+    const auto* Sub = CurrentIR.GetOp<IR::IROp_SubWithFlags>(ProducerNode);
+    CompareLeft = CurrentIR.GetNode(Sub->Src1);
+    CompareRight = CurrentIR.GetNode(Sub->Src2);
   } else {
     const auto SavedWriteCursor = IREmit->GetWriteCursor();
     IREmit->SetWriteCursorBefore(CodeNode);

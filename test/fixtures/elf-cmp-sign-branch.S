@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# CMP followed by JS/JNS tests the subtraction sign bit, not signed-less
-# (SF xor OF). Dead-flags cases overwrite flags on both branch successors.
+# CMP followed by JS/JNS tests the subtraction sign bit. Signed ordering
+# also observes overflow. Both successors of each dead case overwrite flags.
 .section .text
 .global _start
 .type _start,@function
@@ -70,6 +70,18 @@ _start:
   dead_sign 64, 0, 1, js, 1
   dead_sign 64, 1, 0, jns, 1
   dead_sign 64, 7, 7, jns, 1
+
+  # Signed ordering at the same wraparound boundaries must account for OF.
+  dead_sign 32, 0x80000000, 1, jl, 1
+  dead_sign 32, 0x80000000, 1, jge, 0
+  dead_sign 32, 0x7fffffff, 0xffffffff, jg, 1
+  dead_sign 32, 0x7fffffff, 0xffffffff, jle, 0
+  dead_sign 64, 0x8000000000000000, 1, jl, 1
+  dead_sign 64, 0x8000000000000000, 1, jge, 0
+  dead_sign 64, 0x7fffffffffffffff, 0xffffffffffffffff, jg, 1
+  dead_sign 64, 0x7fffffffffffffff, 0xffffffffffffffff, jle, 0
+  dead_sign 32, 7, 7, jge, 1
+  dead_sign 64, 7, 7, jle, 1
 
   live_sign 32, 0x80000000, 1, 0x800, 0
   live_sign 64, 0x8000000000000000, 1, 0x800, 0
