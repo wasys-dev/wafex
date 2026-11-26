@@ -58,6 +58,13 @@ namespace {
     return Words[0] == 0 && Words[1] == 0 && (Words[2] & 0x7fff) == 0;
   }
 
+  GuestVector RoundX87ToInteger(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    ScopedSoftFloatState State {FCW, Frame, true};
+    // FRNDINT records #P when it changes a finite operand.
+    return X80SoftFloat(extF80_roundToInt(&State.State, X80SoftFloat {Source}, State.State.roundingMode, true));
+  }
+
   constexpr int SmallF2XM1Exponent = -24;
   float128_t SmallF2XM1(softfloat_state& State, float128_t Input) {
     // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
@@ -186,7 +193,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   const auto Kind = static_cast<WasmSoftFloatUnaryOperation>(Operation);
   switch (Kind) {
   case WasmSoftFloatUnaryOperation::Sqrt: Result = OpHandlers<IR::OP_F80SQRT>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::Round: Result = OpHandlers<IR::OP_F80ROUND>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::Round: Result = RoundX87ToInteger(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::F2XM1: Result = F2XM1(FCW, Source, Frame); break;
