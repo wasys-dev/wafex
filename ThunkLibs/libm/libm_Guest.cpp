@@ -513,6 +513,32 @@ long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
 }
 
+long double frexpl(long double Value, int* Exponent) noexcept {
+  constexpr int Bias = 0x3fff;
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t InputExponent = Raw.SignExponent & X87Exponent;
+  if (InputExponent == X87Exponent || (InputExponent == 0 && Raw.Significand == 0)) {
+    *Exponent = 0;
+    // Preserve the x87 signed zero and infinity; quiet an sNaN in x87.
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
+    return Value;
+  }
+
+  int ScaleExponent = 0;
+  if (InputExponent == 0) {
+    // Normalize true and pseudo-denormals with an exact power-of-two scale.
+    // Guest x87 observes DE and glibc's behavior under a lower precision control.
+    constexpr float Scale = 0x1p65f;
+    long double Normalized;
+    __asm__ volatile("fldt %1\n\tfmuls %2\n\tfstpt %0" : "=m"(Normalized) : "m"(Value), "m"(Scale) : "st", "memory");
+    Raw = ReadX87Encoding(Normalized);
+    ScaleExponent = 65;
+  }
+  *Exponent = (Raw.SignExponent & X87Exponent) - Bias + 1 - ScaleExponent;
+  return WithX87Sign({Raw.Significand, Bias - 1}, Sign);
+}
+
 long double sqrtl(long double Value) noexcept {
   const auto Raw = ReadX87Encoding(Value);
   CheckX87OperandForDomain(Value, Raw);

@@ -21,7 +21,7 @@ GLIBC_2.2.5 {
     fma; fmaf;
     fmax; fmaxf; fmin; fminf;
     fmod; fmodf; fmodl;
-    frexp; frexpf;
+    frexp; frexpf; frexpl;
     hypot; hypotf;
     ilogb; ilogbf;
     j0; j0f; j1; j1f; jn; jnf;
