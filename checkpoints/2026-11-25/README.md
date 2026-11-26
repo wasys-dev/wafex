@@ -2961,6 +2961,24 @@ rt_sigprocmask in the borrowed child. Ninja then requested setpgid.
 Make requested getuid and setresuid. These pre-exec operations are
 a separate increment.
 
+### Process setup for GNU Make
+
+FEX `750e6dfce` and JIT `77e5088` let the borrowed child preserve a
+logical x86 signal mask through exec and use host task-local process
+group, credential, descriptor and resource-limit operations. The host
+Worker keeps its physical signals blocked during translated setup.
+The child passes its requested mask to the replacement image. The
+parent retains its own mask and process group.
+
+The extended x86 fixture checked the child's process group and blocked
+signal after exec, both credential calls, and the prior EACCES recovery.
+Unmodified GNU Make 4.3 ran a two-job recipe through x86 Dash and returned
+the exact expected output. Both images passed in Node and in two Chromium
+rounds with shutdown. Evidence is under
+`~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-make`.
+The separate Ninja run advanced to its openat file action and still
+returned EOPNOTSUPP in this revision.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
