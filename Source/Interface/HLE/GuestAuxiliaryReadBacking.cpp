@@ -55,11 +55,12 @@ namespace {
   public:
     AuxiliaryReadBacking(std::shared_ptr<WasmSharedMemoryAccess> Memory,
                          std::shared_ptr<WasmSharedFileLeaseClient> Client, std::uint64_t Token,
-                         std::uint64_t SharedOffset) noexcept
+                         std::uint64_t SharedOffset, bool Writable) noexcept
       : Memory {std::move(Memory)}
       , Client {std::move(Client)}
       , Token {Token}
-      , SharedOffset {SharedOffset} {}
+      , SharedOffset {SharedOffset}
+      , Writable {Writable} {}
 
     ~AuxiliaryReadBacking() noexcept override {
       const int SavedErrno = errno;
@@ -91,24 +92,49 @@ namespace {
       return Memory->Read(Offset, Out);
     }
 
+    bool IsWritable() const noexcept override {
+      return Writable;
+    }
+
+    int Write(std::uint64_t Offset, std::span<const std::byte> In) const noexcept override {
+      if (!Writable) {
+        return -EACCES;
+      }
+      if (!Contains(Offset, static_cast<std::uint64_t>(In.size()))) {
+        return -EFAULT;
+      }
+      if (In.empty()) {
+        return 0;
+      }
+      return Memory->Write(Offset, In);
+    }
+
+    int Flush() const noexcept override {
+      if (!Writable) {
+        return -EOPNOTSUPP;
+      }
+      return Client->Flush(Token);
+    }
+
   private:
     std::shared_ptr<WasmSharedMemoryAccess> Memory;
     std::shared_ptr<WasmSharedFileLeaseClient> Client;
     std::uint64_t Token;
     std::uint64_t SharedOffset;
+    bool Writable;
   };
 } // namespace
 
 std::shared_ptr<const WasmGuestAuxiliaryReadBacking> WasmGuestAuxiliaryReadBacking::Acquire(
   std::shared_ptr<WasmSharedMemoryAccess> Memory, std::shared_ptr<WasmSharedFileLeaseClient> Client, int FD,
-  std::uint64_t FileOffset, std::uint64_t& SharedOffset) noexcept {
+  std::uint64_t FileOffset, std::uint64_t& SharedOffset, bool Writable) noexcept {
   if (!Memory || !Client) {
     errno = EINVAL;
     return {};
   }
 
   WasmSharedFileLeaseClient::Lease Lease {};
-  const int AcquireResult = Client->Acquire(FD, FileOffset, Lease);
+  const int AcquireResult = Writable ? Client->AcquireWritable(FD, FileOffset, Lease) : Client->Acquire(FD, FileOffset, Lease);
   if (AcquireResult != 0) {
     errno = ErrnoFromResult(AcquireResult);
     return {};
@@ -131,7 +157,7 @@ std::shared_ptr<const WasmGuestAuxiliaryReadBacking> WasmGuestAuxiliaryReadBacki
 
   std::shared_ptr<AuxiliaryReadBacking> Backing;
   try {
-    Backing = std::make_shared<AuxiliaryReadBacking>(Memory, Client, Lease.Token, Lease.SharedOffset);
+    Backing = std::make_shared<AuxiliaryReadBacking>(Memory, Client, Lease.Token, Lease.SharedOffset, Writable);
   } catch (const std::bad_alloc&) {
     errno = ENOMEM;
     return {};

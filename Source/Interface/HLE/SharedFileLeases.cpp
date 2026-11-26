@@ -77,6 +77,13 @@ void WasmSharedFileLeases::AdvanceToken() noexcept {
   }
 }
 
+int WasmSharedFileLeases::AcquireWritable(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept {
+  if (!ManagedFile) {
+    return -EOPNOTSUPP;
+  }
+  return Acquire(Owner, FD, FileOffset, Out);
+}
+
 int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept {
   if ((FileOffset & (GuestPageSize - 1)) != 0) {
     return -EINVAL;

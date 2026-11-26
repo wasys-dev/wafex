@@ -63,9 +63,9 @@ namespace {
     return !Left.owner_before(Right) && !Right.owner_before(Left);
   }
 
-  bool IsValidAuxiliaryReadMapping(
+  bool IsValidAuxiliaryMapping(
     const std::shared_ptr<const WasmGuestAuxiliaryReadBacking>& AuxiliaryReadBacking, bool HasExplicitBackingBase,
-    uint64_t BackingBase, uint64_t Length, uint32_t Protection, uint32_t MaximumProtection,
+    uint64_t BackingBase, uint64_t Length, uint32_t Protection, uint32_t MaximumProtection, bool Shared,
     const std::shared_ptr<void>& BackingOwner, bool BusError,
     const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState,
     const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk, bool GrowDown,
@@ -73,8 +73,10 @@ namespace {
     if (!AuxiliaryReadBacking) {
       return true;
     }
-    constexpr uint32_t NoWriteOrExecute = WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute;
-    return HasExplicitBackingBase && ((Protection | MaximumProtection) & NoWriteOrExecute) == 0 && !BackingOwner && !BusError &&
+    constexpr uint32_t NoExecute = WasmGuestAddressSpace::Execute;
+    const uint32_t RequestedWrite = (Protection | MaximumProtection) & WasmGuestAddressSpace::Write;
+    return HasExplicitBackingBase && ((Protection | MaximumProtection) & NoExecute) == 0 &&
+           (AuxiliaryReadBacking->IsWritable() ? Shared : RequestedWrite == 0) && !BackingOwner && !BusError &&
            !PrivateFileState && !SharedFileChunk && !GrowDown && !SharedAnonymousSource && !WipeOnFork &&
            AuxiliaryReadBacking->Contains(BackingBase, Length);
   }
@@ -256,8 +258,8 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
                                    PrivateFileState, SharedFileChunk, SharedAnonymousOffset)) {
     return -EINVAL;
   }
-  if (!IsValidAuxiliaryReadMapping(AuxiliaryReadBacking, HasExplicitBackingBase, HostBase, End - Base, Protection, MaximumProtection,
-                                   BackingOwner, BusError,
+  if (!IsValidAuxiliaryMapping(AuxiliaryReadBacking, HasExplicitBackingBase, HostBase, End - Base, Protection, MaximumProtection,
+                                   Shared, BackingOwner, BusError,
                                    PrivateFileState, SharedFileChunk, GrowDown, SharedAnonymousSource, WipeOnFork)) {
     return -EINVAL;
   }
@@ -602,6 +604,9 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
       if (Region.DontFork) {
         Excluded.push_back({Base, Region.End - Base});
       } else if (Region.AuxiliaryReadBacking) {
+        if (Region.AuxiliaryReadBacking->IsWritable()) {
+          return -EOPNOTSUPP;
+        }
         if (Region.End < Base) {
           return -EINVAL;
         }
@@ -713,8 +718,8 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
           !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
                                        Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
                                        Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset) ||
-          !IsValidAuxiliaryReadMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
-                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.BackingOwner, Mapping.BusError,
+          !IsValidAuxiliaryMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
+                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.Shared, Mapping.BackingOwner, Mapping.BusError,
                                       Mapping.PrivateFileState, Mapping.SharedFileChunk, Mapping.GrowDown,
                                       Mapping.SharedAnonymousSource, Mapping.WipeOnFork)) {
         return -EINVAL;
@@ -748,8 +753,8 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
           !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
                                        Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
                                        Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset) ||
-          !IsValidAuxiliaryReadMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
-                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.BackingOwner, Mapping.BusError,
+          !IsValidAuxiliaryMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
+                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.Shared, Mapping.BackingOwner, Mapping.BusError,
                                       Mapping.PrivateFileState, Mapping.SharedFileChunk, Mapping.GrowDown,
                                       Mapping.SharedAnonymousSource, Mapping.WipeOnFork)) {
         return -EINVAL;
@@ -855,8 +860,8 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
           !IsValidSharedAnonymousRange(Mapping.SharedAnonymousSource, Mapping.BackingOwner, HostBase, Mapping.Length, Mapping.Shared,
                                        Mapping.BusError, Mapping.GrowDown, Mapping.FileSource, Mapping.PrivateFileState,
                                        Mapping.SharedFileChunk, Mapping.SharedAnonymousOffset) ||
-          !IsValidAuxiliaryReadMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
-                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.BackingOwner, Mapping.BusError,
+          !IsValidAuxiliaryMapping(Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), HostBase, Mapping.Length,
+                                      Mapping.Protection, Mapping.MaximumProtection, Mapping.Shared, Mapping.BackingOwner, Mapping.BusError,
                                       Mapping.PrivateFileState, Mapping.SharedFileChunk, Mapping.GrowDown,
                                       Mapping.SharedAnonymousSource, Mapping.WipeOnFork)) {
         return -EINVAL;
@@ -1489,8 +1494,13 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateReadLoc
   return TranslateLockedInternal(GuestAddress, RequestedLength, Read, true, Guard);
 }
 
+WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateWriteLocked(
+  uint64_t GuestAddress, uint64_t RequestedLength, const WasmGuestMemoryGuard& Guard) const noexcept {
+  return TranslateLockedInternal(GuestAddress, RequestedLength, Write, true, Guard);
+}
+
 WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedInternal(
-  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, bool AllowAuxiliaryReadBacking,
+  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, bool AllowAuxiliaryBacking,
   const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
   if (RequestedLength == 0) {
@@ -1515,8 +1525,11 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
   if (RegionIt->second.BusError) {
     return {CheckKind::BusError, GuestAddress, 0, 0};
   }
-  if (RegionIt->second.AuxiliaryReadBacking && !AllowAuxiliaryReadBacking) {
-    return {CheckKind::Protection, GuestAddress, 0, 0, RegionIt->second.Protection};
+  if (RegionIt->second.AuxiliaryReadBacking) {
+    if (!AllowAuxiliaryBacking ||
+        ((RequiredProtection & Write) != 0 && (!RegionIt->second.Shared || !RegionIt->second.AuxiliaryReadBacking->IsWritable()))) {
+      return {CheckKind::Protection, GuestAddress, 0, 0, RegionIt->second.Protection};
+    }
   }
 
   const uint64_t HostAddress = RegionIt->second.HostBase + (GuestAddress - RegionIt->first);

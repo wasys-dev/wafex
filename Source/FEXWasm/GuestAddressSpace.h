@@ -72,7 +72,7 @@ public:
     // Permissions on the region when Kind is Protection.
     uint32_t Protection {};
     // Non-null only when HostAddress is an auxiliary byte offset rather than
-    // a primary-memory pointer returned by TranslateReadLocked.
+    // a primary-memory pointer returned by an auxiliary-aware translation.
     const WasmGuestAuxiliaryReadBacking* AuxiliaryReadBacking {};
   };
 
@@ -110,8 +110,8 @@ public:
     uint64_t SharedAnonymousOffset {};
     bool WipeOnFork {false};
     bool DontFork {false};
-    // Typed read-only auxiliary page owner. BackingBase is an auxiliary byte
-    // offset whenever this is set and must be explicitly provided.
+    // Typed auxiliary page owner. BackingBase is an auxiliary byte offset
+    // whenever this is set and must be explicitly provided.
     std::shared_ptr<const WasmGuestAuxiliaryReadBacking> AuxiliaryReadBacking {};
   };
 
@@ -248,6 +248,11 @@ public:
   // with the typed backing owner. Caller holds Guard.
   TranslationResult TranslateReadLocked(uint64_t GuestAddress, uint64_t RequestedLength,
                                         const WasmGuestMemoryGuard& Guard) const noexcept;
+  // Returns a contiguous writable backing span. Auxiliary translations are
+  // permitted only for writable shared backings; HostAddress is then an
+  // auxiliary byte offset paired with the typed backing owner.
+  TranslationResult TranslateWriteLocked(uint64_t GuestAddress, uint64_t RequestedLength,
+                                         const WasmGuestMemoryGuard& Guard) const noexcept;
 
   // Marks pages that have passed a real write access under Guard. This is
   // write-fault state, not a content comparison; callers must not use it for
@@ -301,7 +306,7 @@ private:
   static int ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection);
   static bool IsFullyMapped(const Snapshot& State, uint64_t Base, uint64_t End) noexcept;
   TranslationResult TranslateLockedInternal(uint64_t GuestAddress, uint64_t RequestedLength,
-                                            uint32_t RequiredProtection, bool AllowAuxiliaryReadBacking,
+                                            uint32_t RequiredProtection, bool AllowAuxiliaryBacking,
                                             const WasmGuestMemoryGuard& Guard) const noexcept;
 
   template<typename Mutator>

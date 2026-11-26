@@ -56,6 +56,15 @@ void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
 }
 
 int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
+  return AcquireTransaction(SharedFileAcquire, FD, AlignedFileOffset, Out);
+}
+
+int WasmSharedFileLeaseClient::AcquireWritable(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
+  return AcquireTransaction(SharedFileAcquireWritable, FD, AlignedFileOffset, Out);
+}
+
+int WasmSharedFileLeaseClient::AcquireTransaction(std::uint32_t Operation, int FD,
+                                                  std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
   if (::getpid() != OwnerPID) {
     return -ENOTCONN;
   }
@@ -70,7 +79,7 @@ int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, 
     return -EINVAL;
   }
 
-  const SharedFileRequest Request {SharedFileAcquire, 0, AlignedFileOffset};
+  const SharedFileRequest Request {Operation, 0, AlignedFileOffset};
   const int SendResult = SendSharedFileRequest(SocketFD, Request, FD);
   if (SendResult != 0) {
     CloseOnFailure();

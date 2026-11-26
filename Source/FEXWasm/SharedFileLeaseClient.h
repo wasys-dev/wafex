@@ -29,6 +29,7 @@ public:
   WasmSharedFileLeaseClient& operator=(WasmSharedFileLeaseClient&&) = delete;
 
   int Acquire(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept;
+  int AcquireWritable(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept;
   int Release(std::uint64_t Token) noexcept;
   int Flush(std::uint64_t Token) noexcept;
 
@@ -36,6 +37,7 @@ private:
   // Held across complete request/reply transactions and every SocketFD change.
   std::mutex Mutex;
   void CloseOnFailure() noexcept;
+  int AcquireTransaction(std::uint32_t Operation, int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept;
   int TokenTransaction(std::uint32_t Operation, std::uint64_t Token) noexcept;
 
   const pid_t OwnerPID;

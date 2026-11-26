@@ -23,7 +23,16 @@ namespace {
 
 #if defined(ARCHITECTURE_wasm64)
   constexpr uint32_t WasmPageShift = 16;
+  struct AuxiliaryWriteSpan {
+    const WasmGuestAuxiliaryReadBacking* Backing {};
+    uint64_t Offset {};
+    uint32_t GuestOffset {};
+    uint32_t Length {};
+  };
+#else
+  struct AuxiliaryWriteSpan {};
 #endif
+  using AuxiliaryWriteSpans = std::array<AuxiliaryWriteSpan, 16>;
 
   void RequireFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept {
     if (Frame == nullptr || Frame->Thread == nullptr) {
@@ -108,7 +117,11 @@ namespace {
 
   bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryGuard& Guard, uint64_t Address, uint32_t Width,
                               bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr,
-                              std::array<uint8_t, 16>* ReadScratch = nullptr) noexcept {
+                              std::array<uint8_t, 16>* ReadScratch = nullptr, AuxiliaryWriteSpans* AuxiliaryWrites = nullptr,
+                              uint32_t* AuxiliaryWriteCount = nullptr, bool MarkCow = true) noexcept {
+    if (AuxiliaryWriteCount != nullptr) {
+      *AuxiliaryWriteCount = 0;
+    }
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
       const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
@@ -141,6 +154,8 @@ namespace {
         WasmGuestAddressSpace::TranslationResult Translation {};
         if (TranslatedBytes == 0 && TranslateReadFirst) {
           Translation = FirstSpan;
+        } else if (IsWrite && AuxiliaryWrites != nullptr) {
+          Translation = AddressSpace->TranslateWriteLocked(GuestCursor, Remaining, Guard);
         } else if (IsWrite) {
           Translation = AddressSpace->TranslateLocked(GuestCursor, Remaining, RequiredProtection, Guard);
         } else {
@@ -158,22 +173,42 @@ namespace {
         }
 
         if (Translation.AuxiliaryReadBacking != nullptr) {
-          if (IsWrite || ReadScratch == nullptr) {
-            RecordBusError(Frame, GuestCursor, IsWrite);
-            return false;
-          }
-          auto* ScratchBytes = ReadScratch->data() + TranslatedBytes;
-          auto ScratchSpan = std::as_writable_bytes(std::span<uint8_t, 16> {*ReadScratch})
-                               .subspan(TranslatedBytes, static_cast<std::size_t>(Translation.Length));
-          if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, ScratchSpan) != 0) {
-            RecordBusError(Frame, GuestCursor, false);
-            return false;
-          }
-          if (Contiguous && TranslatedBytes == 0 && Translation.Length == Width) {
-            *Contiguous = ScratchBytes;
-          } else {
+          if (IsWrite) {
+            if (AuxiliaryWrites == nullptr || AuxiliaryWriteCount == nullptr ||
+                !Translation.AuxiliaryReadBacking->IsWritable() ||
+                !Translation.AuxiliaryReadBacking->Contains(Translation.HostAddress, Translation.Length) ||
+                *AuxiliaryWriteCount >= AuxiliaryWrites->size()) {
+              RecordBusError(Frame, GuestCursor, true);
+              return false;
+            }
+            (*AuxiliaryWrites)[*AuxiliaryWriteCount] = {
+              Translation.AuxiliaryReadBacking,
+              Translation.HostAddress,
+              TranslatedBytes,
+              static_cast<uint32_t>(Translation.Length),
+            };
+            ++*AuxiliaryWriteCount;
             for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
-              BytePointers[TranslatedBytes + Index] = ScratchBytes + Index;
+              BytePointers[TranslatedBytes + Index] = nullptr;
+            }
+          } else {
+            if (ReadScratch == nullptr) {
+              RecordBusError(Frame, GuestCursor, false);
+              return false;
+            }
+            auto* ScratchBytes = ReadScratch->data() + TranslatedBytes;
+            auto ScratchSpan = std::as_writable_bytes(std::span<uint8_t, 16> {*ReadScratch})
+                                 .subspan(TranslatedBytes, static_cast<std::size_t>(Translation.Length));
+            if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, ScratchSpan) != 0) {
+              RecordBusError(Frame, GuestCursor, false);
+              return false;
+            }
+            if (Contiguous && TranslatedBytes == 0 && Translation.Length == Width) {
+              *Contiguous = ScratchBytes;
+            } else {
+              for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
+                BytePointers[TranslatedBytes + Index] = ScratchBytes + Index;
+              }
             }
           }
           TranslatedBytes += static_cast<uint32_t>(Translation.Length);
@@ -200,7 +235,7 @@ namespace {
         TranslatedBytes += static_cast<uint32_t>(Translation.Length);
         GuestCursor += Translation.Length;
       }
-      if (IsWrite) {
+      if (IsWrite && MarkCow) {
         AddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
       }
       return true;
@@ -208,6 +243,9 @@ namespace {
 #else
     (void)Guard;
     (void)ReadScratch;
+    (void)AuxiliaryWrites;
+    (void)AuxiliaryWriteCount;
+    (void)MarkCow;
 #endif
 
     uint64_t FaultAddress {};
@@ -223,6 +261,27 @@ namespace {
         BytePointers[Index] = HostBytes + Index;
       }
     }
+    return true;
+  }
+
+  bool WriteAuxiliarySpans(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, const AuxiliaryWriteSpans& Spans,
+                           uint32_t SpanCount, const std::array<uint8_t, 16>& Bytes) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+    for (uint32_t Index = 0; Index < SpanCount; ++Index) {
+      const auto& Span = Spans[Index];
+      const auto BytesToWrite = std::as_bytes(std::span<const uint8_t> {Bytes.data() + Span.GuestOffset, Span.Length});
+      if (Span.Backing->Write(Span.Offset, BytesToWrite) != 0) {
+        RecordBusError(Frame, GuestAddress + Span.GuestOffset, true);
+        return false;
+      }
+    }
+#else
+    (void)Frame;
+    (void)GuestAddress;
+    (void)Spans;
+    (void)SpanCount;
+    (void)Bytes;
+#endif
     return true;
   }
 
@@ -360,18 +419,36 @@ bool FEXCore::CPU::AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value,
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers;
+  AuxiliaryWriteSpans AuxiliaryWrites {};
+  uint32_t AuxiliaryWriteCount {};
   uint8_t* Contiguous = nullptr;
   auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult)) {
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult, nullptr, &AuxiliaryWrites,
+                              &AuxiliaryWriteCount, false)) {
     return false;
   }
   if (!Write) {
     return true;
   }
-  if (Contiguous) {
+
+  std::array<uint8_t, 16> Bytes {};
+  for (uint32_t Index = 0; Index < Width; ++Index) {
+    Bytes[Index] = static_cast<uint8_t>(Value >> (Index * 8));
+  }
+  if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
+    return false;
+  }
+  if (Frame->WasmAddressSpace != nullptr) {
+    Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+  }
+  if (Contiguous && AuxiliaryWriteCount == 0) {
     WriteContiguousScalar(Contiguous, Value, Width);
   } else {
-    WriteLittleEndian(BytePointers, Value, Width);
+    for (uint32_t Index = 0; Index < Width; ++Index) {
+      if (BytePointers[Index] != nullptr) {
+        *BytePointers[Index] = Bytes[Index];
+      }
+    }
   }
   if (Frame->WasmAddressSpace != nullptr) {
     Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
@@ -414,12 +491,23 @@ FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore:
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+  AuxiliaryWriteSpans AuxiliaryWrites {};
+  uint32_t AuxiliaryWriteCount {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, nullptr, nullptr, &AuxiliaryWrites,
+                              &AuxiliaryWriteCount, false)) {
     return;
   }
   const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+  if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
+    return;
+  }
+  if (Frame->WasmAddressSpace != nullptr) {
+    Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+  }
   for (uint32_t Index = 0; Index < Width; ++Index) {
-    *BytePointers[Index] = Bytes[Index];
+    if (BytePointers[Index] != nullptr) {
+      *BytePointers[Index] = Bytes[Index];
+    }
   }
   if (Frame->WasmAddressSpace != nullptr) {
     Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);

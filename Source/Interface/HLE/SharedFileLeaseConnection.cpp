@@ -101,13 +101,15 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
 
   SharedFileReply Reply {};
   switch (Request.Operation) {
-  case SharedFileAcquire: {
+  case SharedFileAcquire:
+  case SharedFileAcquireWritable: {
     if (Received.Get() < 0) {
       Reply.Status = -EBADF;
       break;
     }
     WasmSharedFileLeases::Lease Lease {};
-    const int Result = Registry->Acquire(Owner, Received.Get(), Request.Value, Lease);
+    const int Result = Request.Operation == SharedFileAcquireWritable ? Registry->AcquireWritable(Owner, Received.Get(), Request.Value, Lease)
+                                                                     : Registry->Acquire(Owner, Received.Get(), Request.Value, Lease);
     // ReceiveSharedFileRequest transfers ownership of an acquired descriptor
     // to this connection handler. Close it after every registry result.
     Received.Close();
