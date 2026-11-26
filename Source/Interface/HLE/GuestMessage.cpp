@@ -5,7 +5,6 @@
 #include "FEXWasm/GuestMessage.h"
 #include "GuestMessageInternal.h"
 
-#include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
@@ -155,10 +154,11 @@ bool ValidateGuestWriteRangeABI(FEXCore::Core::CpuStateFrame* Frame, uint64_t Ad
   if (!IsNumericallyValidGuestRange(Address, Size, ABI)) {
     return false;
   }
-  if (ABI == GuestMessageABI::X86_32) {
-    return FEXWasmValidateGuestRange(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Write) == 0;
-  }
-  return ValidateGuestWriteRange(Frame, Address, Size);
+  // These ABI-aware checks preflight ranges whose results are copied through
+  // FEXWasmCopyToUser, which can write explicitly typed auxiliary mappings.
+  // Keep pointer-only validation strict for callers that hand guest addresses
+  // directly to a host syscall.
+  return FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Address, Size) == 0;
 }
 
 bool CopyFromGuest32(void* HostBuffer, std::uint32_t GuestAddress, std::size_t Size) noexcept {
@@ -322,14 +322,6 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
-}
-
-bool ValidateGuestWriteRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, std::size_t Size) noexcept {
-  if (Size == 0) {
-    return true;
-  }
-  return IsNumericallyValidRange(GuestAddress, Size) && GuestAddress <= UINTPTR_MAX &&
-         FEXWasmValidateGuestRange(Frame, GuestAddress, Size, FEXCore::CPU::WasmGuestAddressSpace::Write) == 0;
 }
 
 int ValidateSocketFD(int32_t FD) noexcept {

@@ -2,7 +2,6 @@
 #include "FEXWasm/GuestSocket.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -62,18 +61,25 @@ bool GetGuestIOAmount(uint64_t Length, std::size_t& Amount) noexcept {
   return true;
 }
 
-bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t Protection) noexcept {
+bool ValidateGuestReadRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept {
   if (Size == 0) {
     return true;
   }
-  return Address <= UINTPTR_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+  return Address <= UINTPTR_MAX && FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Size) == 0;
+}
+
+bool ValidateGuestWriteRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  return Address <= UINTPTR_MAX && FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Address, Size) == 0;
 }
 
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, void* HostBuffer, uint64_t GuestAddress, std::size_t Size) noexcept {
   if (Size == 0) {
     return true;
   }
-  if (!ValidateGuestRange(Frame, GuestAddress, Size, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+  if (!ValidateGuestReadRange(Frame, GuestAddress, Size)) {
     return false;
   }
   return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
@@ -83,7 +89,7 @@ bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, con
   if (Size == 0) {
     return true;
   }
-  if (!ValidateGuestRange(Frame, GuestAddress, Size, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+  if (!ValidateGuestWriteRange(Frame, GuestAddress, Size)) {
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
@@ -183,7 +189,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
     }
   }
 
-  if (Amount != 0 && !ValidateGuestRange(Frame, Buffer, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+  if (Amount != 0 && !ValidateGuestReadRange(Frame, Buffer, Amount)) {
     return ErrorResult(EFAULT);
   }
   HostPayloadBuffer Payload;
@@ -228,13 +234,13 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::C
     HasNegativeAddressCapacity = SignedAddressCapacity < 0;
     if (!HasNegativeAddressCapacity) {
       GuestAddressCapacity = static_cast<std::size_t>(SignedAddressCapacity);
-      if (!ValidateGuestRange(Frame, AddrlenPointer, sizeof(uint32_t), FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+      if (!ValidateGuestWriteRange(Frame, AddrlenPointer, sizeof(uint32_t))) {
         return ErrorResult(EFAULT);
       }
     }
   }
 
-  if (Amount != 0 && !ValidateGuestRange(Frame, Buffer, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+  if (Amount != 0 && !ValidateGuestWriteRange(Frame, Buffer, Amount)) {
     return ErrorResult(EFAULT);
   }
   HostPayloadBuffer Payload;

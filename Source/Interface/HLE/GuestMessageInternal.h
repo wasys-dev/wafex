@@ -156,7 +156,6 @@ int PrepareReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
 bool FinishReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, PreparedReceiveMessage& Prepared, std::uint64_t ReceivedLength,
                           std::int32_t Flags, int& Error) noexcept;
 
-bool ValidateGuestWriteRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size) noexcept;
 bool IsNumericallyValidGuestRange(std::uint64_t Address, std::uint64_t Length, GuestMessageABI ABI) noexcept;
 bool CopyFromGuestABI(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size, GuestMessageABI ABI) noexcept;
 bool CopyToGuestABI(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size, GuestMessageABI ABI) noexcept;
