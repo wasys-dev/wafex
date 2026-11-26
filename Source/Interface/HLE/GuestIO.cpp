@@ -266,7 +266,7 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   if (!GetGuestIOAmount(Count, Amount)) {
     return ErrorResult(EINVAL);
   }
-  if (Amount != 0 && (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write) != 0)) {
+  if (Amount != 0 && (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Address, Amount) != 0)) {
     if (Address > UINTPTR_MAX ||
         !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Write)) {
       return ErrorResult(EFAULT);

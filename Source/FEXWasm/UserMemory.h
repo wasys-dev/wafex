@@ -36,4 +36,8 @@ namespace FEXCore::CPU {
 // pointer-only validator, this accepts explicitly backed auxiliary read spans.
 [[nodiscard]] FEX_DEFAULT_VISIBILITY int ValidateWasmCopyFromGuestRange(
   FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept;
+// Validate a complete range for an actual copy to guest memory. This accepts
+// explicitly backed, writable auxiliary spans without exposing them as host pointers.
+[[nodiscard]] FEX_DEFAULT_VISIBILITY int ValidateWasmCopyToGuestRange(
+  FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept;
 } // namespace FEXCore::CPU

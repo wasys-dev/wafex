@@ -55,7 +55,7 @@ enum class GuestBufferDirection : uint8_t {
 
 bool ValidateMappedGuestRangeLocked(FEXCore::CPU::WasmGuestAddressSpace* AddressSpace, uint64_t Address, std::size_t Size,
                                     uint32_t RequiredProtection, const FEXCore::CPU::WasmGuestMemoryGuard& Guard,
-                                    bool AllowAuxiliaryRead) noexcept {
+                                    bool AllowAuxiliaryRead, bool AllowAuxiliaryWrite) noexcept {
   const uint64_t TotalSize = static_cast<uint64_t>(Size);
   const auto Check = AddressSpace->CheckLocked(Address, TotalSize, RequiredProtection, Guard);
   if (Check.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None) {
@@ -66,16 +66,23 @@ bool ValidateMappedGuestRangeLocked(FEXCore::CPU::WasmGuestAddressSpace* Address
   uint64_t Offset = 0;
   while (Offset < TotalSize) {
     const uint64_t Remaining = TotalSize - Offset;
-    const auto Translation = AllowAuxiliaryRead && RequiredProtection == FEXCore::CPU::WasmGuestAddressSpace::Read
+    const bool UseAuxiliaryRead = AllowAuxiliaryRead && RequiredProtection == FEXCore::CPU::WasmGuestAddressSpace::Read;
+    const bool UseAuxiliaryWrite = AllowAuxiliaryWrite && RequiredProtection == FEXCore::CPU::WasmGuestAddressSpace::Write;
+    const auto Translation = UseAuxiliaryRead
                                ? AddressSpace->TranslateReadLocked(Address + Offset, Remaining, Guard)
-                               : AddressSpace->TranslateLocked(Address + Offset, Remaining, RequiredProtection, Guard);
+                               : UseAuxiliaryWrite
+                                   ? AddressSpace->TranslateWriteLocked(Address + Offset, Remaining, Guard)
+                                   : AddressSpace->TranslateLocked(Address + Offset, Remaining, RequiredProtection, Guard);
     if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
         Translation.Length > Remaining || Translation.Length > SIZE_MAX) {
       return false;
     }
 
     if (Translation.AuxiliaryReadBacking) {
-      if (!AllowAuxiliaryRead || RequiredProtection != FEXCore::CPU::WasmGuestAddressSpace::Read ||
+      const bool ReadAllowed = UseAuxiliaryRead && RequiredProtection == FEXCore::CPU::WasmGuestAddressSpace::Read;
+      const bool WriteAllowed = UseAuxiliaryWrite && RequiredProtection == FEXCore::CPU::WasmGuestAddressSpace::Write &&
+                                Translation.AuxiliaryReadBacking->IsWritable();
+      if ((!ReadAllowed && !WriteAllowed) ||
           !Translation.AuxiliaryReadBacking->Contains(Translation.HostAddress, Translation.Length)) {
         return false;
       }
@@ -95,7 +102,7 @@ bool ValidateMappedGuestRangeLocked(FEXCore::CPU::WasmGuestAddressSpace* Address
 
 int ValidateGuestRangeLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size, uint32_t RequiredProtection,
                              const FEXCore::CPU::WasmGuestMemoryGuard& Guard, bool* UsesAddressSpace = nullptr,
-                             bool AllowAuxiliaryRead = false) noexcept {
+                             bool AllowAuxiliaryRead = false, bool AllowAuxiliaryWrite = false) noexcept {
   if (UsesAddressSpace) {
     *UsesAddressSpace = false;
   }
@@ -109,7 +116,7 @@ int ValidateGuestRangeLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addre
       *UsesAddressSpace = true;
     }
     return ValidateMappedGuestRangeLocked(Frame->WasmAddressSpace, Address, Size, RequiredProtection, Guard,
-                                          AllowAuxiliaryRead)
+                                          AllowAuxiliaryRead, AllowAuxiliaryWrite)
              ? 0
              : EFAULT;
   }
@@ -118,6 +125,7 @@ int ValidateGuestRangeLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addre
   (void)RequiredProtection;
   (void)Guard;
   (void)AllowAuxiliaryRead;
+  (void)AllowAuxiliaryWrite;
 #endif
 
   if (Address > UINTPTR_MAX) {
@@ -149,7 +157,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
       FEXCore::CPU::WasmGuestMemoryGuard Guard;
       bool UsesAddressSpace = false;
       const int GuestRangeError = ValidateGuestRangeLocked(Frame, GuestAddress, Size, RequiredProtection, Guard,
-                                                           &UsesAddressSpace, !IsWrite);
+                                                           &UsesAddressSpace, !IsWrite, IsWrite);
       if (GuestRangeError != 0) {
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
         if (UsesAddressSpace && Frame != nullptr && Frame->WasmAddressSpace != nullptr) {
@@ -184,7 +192,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         while (Copied < TotalSize) {
           const uint64_t Remaining = TotalSize - Copied;
           const auto Translation = IsWrite
-                                     ? AddressSpace->TranslateLocked(GuestAddress + Copied, Remaining, RequiredProtection, Guard)
+                                     ? AddressSpace->TranslateWriteLocked(GuestAddress + Copied, Remaining, Guard)
                                      : AddressSpace->TranslateReadLocked(GuestAddress + Copied, Remaining, Guard);
           const auto SpanSize = static_cast<std::size_t>(Translation.Length);
           if (!IsWrite && Translation.AuxiliaryReadBacking) {
@@ -192,17 +200,20 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
             if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, DestinationSpan) != 0) {
               return EFAULT;
             }
+          } else if (IsWrite && Translation.AuxiliaryReadBacking) {
+            const auto SourceSpan = std::as_bytes(std::span<const uint8_t> {HostSource + Copied, SpanSize});
+            if (Translation.AuxiliaryReadBacking->Write(Translation.HostAddress, SourceSpan) != 0) {
+              return EFAULT;
+            }
           } else if (IsWrite) {
             auto* Backing = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
             std::memcpy(Backing, HostSource + Copied, SpanSize);
+            AddressSpace->MarkSharedFileWriteLocked(GuestAddress + Copied, Translation.Length, Guard);
           } else {
             auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
             std::memcpy(HostDestination + Copied, Backing, SpanSize);
           }
           Copied += Translation.Length;
-        }
-        if (IsWrite) {
-          AddressSpace->MarkSharedFileWriteLocked(GuestAddress, TotalSize, Guard);
         }
         return 0;
       } else {
@@ -235,6 +246,15 @@ int ValidateWasmCopyFromGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t
 
   WasmGuestMemoryGuard Guard;
   return ValidateGuestRangeLocked(Frame, Address, Size, WasmGuestAddressSpace::Read, Guard, nullptr, true);
+}
+
+int ValidateWasmCopyToGuestRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return 0;
+  }
+
+  WasmGuestMemoryGuard Guard;
+  return ValidateGuestRangeLocked(Frame, Address, Size, WasmGuestAddressSpace::Write, Guard, nullptr, false, true);
 }
 } // namespace FEXCore::CPU
 
