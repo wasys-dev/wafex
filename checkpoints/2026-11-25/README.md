@@ -1508,14 +1508,41 @@ loaded on the default kernel and created and verified a WAL database on
 ext4. Node and two Chromium 153.0.8010.36 boots passed the setup stage
 and confirmed machine and device closure. The normal FEX build passed.
 
-The simultaneous WAL reader still returns SQLITE_PROTOCOL (15) before
+The simultaneous WAL reader still returned SQLITE_PROTOCOL (15) before
 the writer commits. The writer's live index had version 3007000 in the
 arena with the expected inode and 32 KiB size. Broker tracing confirmed
 both independent processes acquired all eight index pages, with matching
 file and shared-memory offsets. This localizes the remaining failure
-beyond selection and lease acquisition. The root cause of the locking
-protocol failure remains open. Inputs, artifacts and logs are in
+beyond selection and lease acquisition. Inputs, artifacts and logs are in
 `2026-11-27/fex-x86-sqlite-wal-peer` in the private recovery archive.
+
+### Concurrent SQLite WAL snapshots with POSIX locks
+
+Private `5c881a1` preserves existing guest POSIX record locks while the
+explicitly managed WAL index is prepared. The writable lease path
+captures file identity without retaining a local duplicate. The
+independent broker receives the file descriptor and owns the reference
+for the mapping. Positioned writes and truncation in the same trusted
+scope use the original descriptor through the existing mutation path.
+
+The failing trace showed SQLite taking its shared DMS lock on byte 128
+before eight positioned writes and the shared map. A third process
+observed that the DMS lock had been dropped even though locks taken
+after the map remained visible. The corrected target retained the
+writer's DMS lock through initialization and mapping.
+
+Two independent FEX processes used the original Ubuntu x86-64
+libsqlite3 on ext4. A reader saw 11 before the writer committed 23,
+continued to see 11 in its existing transaction after the commit,
+and saw 23 after ending that transaction. Both processes exited zero.
+Node and two Chromium 153.0.8010.36 boots passed, including machine
+and device shutdown. The regular FEX target built with the launcher
+fixture removed. Evidence is in `2026-11-27/fex-x86-sqlite-live-wal`.
+
+The fixture uses a trusted launcher, an independent broker, and one
+pre-sized 32 KiB WAL index. Automatic provisioning, broker descriptor
+isolation, generic lock preservation outside the managed path and
+concurrent descriptor replacement remain separate work.
 
 ## Unmodified Git reading packed history
 
