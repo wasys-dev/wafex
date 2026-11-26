@@ -867,72 +867,72 @@ public:
   // The memarg offset itself is a u64 LEB128 value. Alignment is the Wasm
   // natural-alignment exponent (log2(bytes)) and may be reduced, but never
   // increased beyond the operation's natural alignment.
-  bool I32Load(uint64_t Offset, uint32_t AlignLog2 = 2) {
-    return EmitMemoryAccess(Wasm::I32Load, Offset, AlignLog2, 2);
+  bool I32Load(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Load, Offset, AlignLog2, 2, MemoryIndex);
   }
-  bool I64Load(uint64_t Offset, uint32_t AlignLog2 = 3) {
-    return EmitMemoryAccess(Wasm::I64Load, Offset, AlignLog2, 3);
+  bool I64Load(uint64_t Offset, uint32_t AlignLog2 = 3, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load, Offset, AlignLog2, 3, MemoryIndex);
   }
-  bool I32Store(uint64_t Offset, uint32_t AlignLog2 = 2) {
-    return EmitMemoryAccess(Wasm::I32Store, Offset, AlignLog2, 2);
+  bool I32Store(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Store, Offset, AlignLog2, 2, MemoryIndex);
   }
-  bool I64Store(uint64_t Offset, uint32_t AlignLog2 = 3) {
-    return EmitMemoryAccess(Wasm::I64Store, Offset, AlignLog2, 3);
+  bool I64Store(uint64_t Offset, uint32_t AlignLog2 = 3, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Store, Offset, AlignLog2, 3, MemoryIndex);
   }
-  bool I32Load8S(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I32Load8S, Offset, AlignLog2, 0);
+  bool I32Load8S(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Load8S, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I32Load8U(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I32Load8U, Offset, AlignLog2, 0);
+  bool I32Load8U(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Load8U, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I32Load16S(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I32Load16S, Offset, AlignLog2, 1);
+  bool I32Load16S(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Load16S, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I32Load16U(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I32Load16U, Offset, AlignLog2, 1);
+  bool I32Load16U(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Load16U, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I64Load8S(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I64Load8S, Offset, AlignLog2, 0);
+  bool I64Load8S(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load8S, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I64Load8U(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I64Load8U, Offset, AlignLog2, 0);
+  bool I64Load8U(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load8U, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I64Load16S(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I64Load16S, Offset, AlignLog2, 1);
+  bool I64Load16S(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load16S, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I64Load16U(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I64Load16U, Offset, AlignLog2, 1);
+  bool I64Load16U(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load16U, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I64Load32S(uint64_t Offset, uint32_t AlignLog2 = 2) {
-    return EmitMemoryAccess(Wasm::I64Load32S, Offset, AlignLog2, 2);
+  bool I64Load32S(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load32S, Offset, AlignLog2, 2, MemoryIndex);
   }
-  bool I64Load32U(uint64_t Offset, uint32_t AlignLog2 = 2) {
-    return EmitMemoryAccess(Wasm::I64Load32U, Offset, AlignLog2, 2);
+  bool I64Load32U(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Load32U, Offset, AlignLog2, 2, MemoryIndex);
   }
-  bool I32Store8(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I32Store8, Offset, AlignLog2, 0);
+  bool I32Store8(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Store8, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I32Store16(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I32Store16, Offset, AlignLog2, 1);
+  bool I32Store16(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I32Store16, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I64Store8(uint64_t Offset, uint32_t AlignLog2 = 0) {
-    return EmitMemoryAccess(Wasm::I64Store8, Offset, AlignLog2, 0);
+  bool I64Store8(uint64_t Offset, uint32_t AlignLog2 = 0, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Store8, Offset, AlignLog2, 0, MemoryIndex);
   }
-  bool I64Store16(uint64_t Offset, uint32_t AlignLog2 = 1) {
-    return EmitMemoryAccess(Wasm::I64Store16, Offset, AlignLog2, 1);
+  bool I64Store16(uint64_t Offset, uint32_t AlignLog2 = 1, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Store16, Offset, AlignLog2, 1, MemoryIndex);
   }
-  bool I64Store32(uint64_t Offset, uint32_t AlignLog2 = 2) {
-    return EmitMemoryAccess(Wasm::I64Store32, Offset, AlignLog2, 2);
+  bool I64Store32(uint64_t Offset, uint32_t AlignLog2 = 2, uint32_t MemoryIndex = 0) {
+    return EmitMemoryAccess(Wasm::I64Store32, Offset, AlignLog2, 2, MemoryIndex);
   }
 
   // -- 128-bit SIMD memory access -------------------------------------------
   // These core SIMD operations use memory64's u64 memarg offsets. Alignment
   // may be reduced from the natural 16-byte alignment, but may not be raised.
-  bool V128Load(uint64_t Offset, uint32_t AlignLog2 = 4) {
-    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Load, Offset, AlignLog2, 4);
+  bool V128Load(uint64_t Offset, uint32_t AlignLog2 = 4, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Load, Offset, AlignLog2, 4, MemoryIndex);
   }
-  bool V128Store(uint64_t Offset, uint32_t AlignLog2 = 4) {
-    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Store, Offset, AlignLog2, 4);
+  bool V128Store(uint64_t Offset, uint32_t AlignLog2 = 4, uint32_t MemoryIndex = 0) {
+    return EmitSIMDMemoryAccess(Wasm::SIMD::V128Store, Offset, AlignLog2, 4, MemoryIndex);
   }
 
   // -- Sequentially consistent atomic synchronization ----------------------
@@ -949,119 +949,119 @@ public:
   // alignment is fixed to the operation's natural alignment; the effective
   // runtime address must also be naturally aligned or the instruction traps.
   // Memory64 addresses and memarg offsets are both i64/u64 respectively.
-  bool I64AtomicLoad8U(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad8U, Offset, 0);
+  bool I64AtomicLoad8U(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad8U, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicLoad16U(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad16U, Offset, 1);
+  bool I64AtomicLoad16U(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad16U, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicLoad32U(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad32U, Offset, 2);
+  bool I64AtomicLoad32U(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad32U, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicLoad(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad, Offset, 3);
+  bool I64AtomicLoad(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicLoad, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicStore8(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore8, Offset, 0);
+  bool I64AtomicStore8(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore8, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicStore16(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore16, Offset, 1);
+  bool I64AtomicStore16(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore16, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicStore32(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore32, Offset, 2);
+  bool I64AtomicStore32(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore32, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicStore(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore, Offset, 3);
+  bool I64AtomicStore(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicStore, Offset, 3, MemoryIndex);
   }
 
   // RMW operations consume an i64 address followed by an i64 operand and
   // leave the old memory value as an i64 (narrow operations zero-extend it).
   // The encoded alignment is the natural alignment; a misaligned effective
   // address traps at runtime.
-  bool I64AtomicRmw8AddU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8AddU, Offset, 0);
+  bool I64AtomicRmw8AddU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8AddU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16AddU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16AddU, Offset, 1);
+  bool I64AtomicRmw16AddU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16AddU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32AddU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32AddU, Offset, 2);
+  bool I64AtomicRmw32AddU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32AddU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwAdd(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwAdd, Offset, 3);
+  bool I64AtomicRmwAdd(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwAdd, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicRmw8SubU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8SubU, Offset, 0);
+  bool I64AtomicRmw8SubU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8SubU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16SubU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16SubU, Offset, 1);
+  bool I64AtomicRmw16SubU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16SubU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32SubU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32SubU, Offset, 2);
+  bool I64AtomicRmw32SubU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32SubU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwSub(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwSub, Offset, 3);
+  bool I64AtomicRmwSub(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwSub, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicRmw8AndU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8AndU, Offset, 0);
+  bool I64AtomicRmw8AndU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8AndU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16AndU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16AndU, Offset, 1);
+  bool I64AtomicRmw16AndU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16AndU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32AndU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32AndU, Offset, 2);
+  bool I64AtomicRmw32AndU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32AndU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwAnd(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwAnd, Offset, 3);
+  bool I64AtomicRmwAnd(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwAnd, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicRmw8OrU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8OrU, Offset, 0);
+  bool I64AtomicRmw8OrU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8OrU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16OrU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16OrU, Offset, 1);
+  bool I64AtomicRmw16OrU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16OrU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32OrU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32OrU, Offset, 2);
+  bool I64AtomicRmw32OrU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32OrU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwOr(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwOr, Offset, 3);
+  bool I64AtomicRmwOr(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwOr, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicRmw8XorU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8XorU, Offset, 0);
+  bool I64AtomicRmw8XorU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8XorU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16XorU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16XorU, Offset, 1);
+  bool I64AtomicRmw16XorU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16XorU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32XorU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32XorU, Offset, 2);
+  bool I64AtomicRmw32XorU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32XorU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwXor(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwXor, Offset, 3);
+  bool I64AtomicRmwXor(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwXor, Offset, 3, MemoryIndex);
   }
-  bool I64AtomicRmw8SwapU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8SwapU, Offset, 0);
+  bool I64AtomicRmw8SwapU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8SwapU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16SwapU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16SwapU, Offset, 1);
+  bool I64AtomicRmw16SwapU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16SwapU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32SwapU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32SwapU, Offset, 2);
+  bool I64AtomicRmw32SwapU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32SwapU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwSwap(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwSwap, Offset, 3);
+  bool I64AtomicRmwSwap(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwSwap, Offset, 3, MemoryIndex);
   }
   // Compare-exchange stack order is address, expected, replacement.
-  bool I64AtomicRmw8CmpxchgU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8CmpxchgU, Offset, 0);
+  bool I64AtomicRmw8CmpxchgU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw8CmpxchgU, Offset, 0, MemoryIndex);
   }
-  bool I64AtomicRmw16CmpxchgU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16CmpxchgU, Offset, 1);
+  bool I64AtomicRmw16CmpxchgU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw16CmpxchgU, Offset, 1, MemoryIndex);
   }
-  bool I64AtomicRmw32CmpxchgU(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32CmpxchgU, Offset, 2);
+  bool I64AtomicRmw32CmpxchgU(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmw32CmpxchgU, Offset, 2, MemoryIndex);
   }
-  bool I64AtomicRmwCmpxchg(uint64_t Offset) {
-    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwCmpxchg, Offset, 3);
+  bool I64AtomicRmwCmpxchg(uint64_t Offset, uint32_t MemoryIndex = 0) {
+    return EmitAtomicMemoryAccess(Wasm::Atomic::I64AtomicRmwCmpxchg, Offset, 3, MemoryIndex);
   }
 
   // -- Control flow ----------------------------------------------------------
@@ -1181,33 +1181,42 @@ private:
     return true;
   }
 
-  bool EmitMemoryAccess(uint8_t Opcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2) {
+  bool EmitMemoryAccess(uint8_t Opcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2, uint32_t MemoryIndex) {
     if (AlignLog2 > NaturalAlignLog2) {
       return false;
     }
     Body.Emit8(Opcode);
-    Body.EmitULEB128(AlignLog2);
-    Body.EmitULEB128(Offset);
+    EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     return true;
   }
 
-  bool EmitAtomicMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t NaturalAlignLog2) {
+  bool EmitAtomicMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t NaturalAlignLog2, uint32_t MemoryIndex) {
     Body.Emit8(Wasm::Atomic::Prefix);
     Body.EmitULEB128(Subopcode);
-    Body.EmitULEB128(NaturalAlignLog2);
-    Body.EmitULEB128(Offset);
+    EmitMemoryArgument(Offset, NaturalAlignLog2, MemoryIndex);
     return true;
   }
 
-  bool EmitSIMDMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2) {
+  bool EmitSIMDMemoryAccess(uint8_t Subopcode, uint64_t Offset, uint32_t AlignLog2, uint32_t NaturalAlignLog2,
+                            uint32_t MemoryIndex) {
     if (AlignLog2 > NaturalAlignLog2) {
       return false;
     }
     Body.Emit8(Wasm::SIMD::Prefix);
     Body.EmitULEB128(Subopcode);
-    Body.EmitULEB128(AlignLog2);
-    Body.EmitULEB128(Offset);
+    EmitMemoryArgument(Offset, AlignLog2, MemoryIndex);
     return true;
+  }
+
+  void EmitMemoryArgument(uint64_t Offset, uint32_t AlignLog2, uint32_t MemoryIndex) {
+    // Multi-memory sets bit 6 and inserts the memory index before the offset.
+    // Keep index 0 in the legacy form so existing memory0 bodies are unchanged.
+    constexpr uint32_t MemoryIndexPresentFlag = 0x40;
+    Body.EmitULEB128(AlignLog2 | (MemoryIndex == 0 ? 0 : MemoryIndexPresentFlag));
+    if (MemoryIndex != 0) {
+      Body.EmitULEB128(MemoryIndex);
+    }
+    Body.EmitULEB128(Offset);
   }
 
   CodeBuffer Body;
@@ -1396,6 +1405,30 @@ public:
   }
 
   /**
+   * @brief Imports a second host-owned shared memory64 at memory index 1.
+   * This is only valid after ImportSharedMemory64 has imported memory index 0;
+   * defined memories and duplicate second-memory imports are rejected.
+   */
+  bool ImportSecondSharedMemory64(const char* EnvModule, const char* Field, uint64_t MinPages, uint64_t MaxPages) {
+    constexpr uint64_t MaxMemory64Pages = uint64_t {1} << 48;
+    if (MemoryDefined || !MemoryImported || SecondMemoryImported || MinPages > MaxPages || MinPages > MaxMemory64Pages ||
+        MaxPages > MaxMemory64Pages) {
+      return false;
+    }
+    WasmName ModuleName {EnvModule};
+    WasmName FieldName {Field};
+    if (!ModuleName.IsValid() || !FieldName.IsValid()) {
+      return false;
+    }
+    SecondMemoryImported = true;
+    SecondMemoryImportModule = ModuleName;
+    SecondMemoryImportField = FieldName;
+    SecondMemoryMin = MinPages;
+    SecondMemoryMax = MaxPages;
+    return true;
+  }
+
+  /**
    * @brief Adds the standard `dylink.0` memory/table info subsection.
    * Values outside the ABI's varuint32 fields or target address widths are
    * rejected instead of truncating. Alignment fields are log2 exponents as
@@ -1506,9 +1539,10 @@ public:
     }
 
     // Import section (2).
-    if (!FunctionImports.empty() || TableImported || MemoryImported) {
+    if (!FunctionImports.empty() || TableImported || MemoryImported || SecondMemoryImported) {
       CodeBuffer Sec;
-      Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported));
+      Sec.EmitULEB128(FunctionImports.size() + static_cast<uint32_t>(TableImported) + static_cast<uint32_t>(MemoryImported) +
+                      static_cast<uint32_t>(SecondMemoryImported));
       for (const auto& Import : FunctionImports) {
         EmitName(Sec, Import.Module);
         EmitName(Sec, Import.Field);
@@ -1523,12 +1557,10 @@ public:
         EmitTableLimits(Sec);
       }
       if (MemoryImported) {
-        EmitName(Sec, MemoryImportModule);
-        EmitName(Sec, MemoryImportField);
-        Sec.Emit8(0x02); // kind: memory
-        Sec.Emit8(0x07); // limits: shared + memory64 + maximum
-        Sec.EmitULEB128(MemoryMin);
-        Sec.EmitULEB128(MemoryMax);
+        EmitSharedMemory64Import(Sec, MemoryImportModule, MemoryImportField, MemoryMin, MemoryMax);
+      }
+      if (SecondMemoryImported) {
+        EmitSharedMemory64Import(Sec, SecondMemoryImportModule, SecondMemoryImportField, SecondMemoryMin, SecondMemoryMax);
       }
       Out.Emit8(2);
       Out.EmitULEB128(Sec.Size());
@@ -1632,6 +1664,16 @@ private:
     Sec.Append(Name.Buf, Name.Size());
   }
 
+  void EmitSharedMemory64Import(CodeBuffer& Sec, const WasmName& Module, const WasmName& Field, uint64_t MinPages,
+                                uint64_t MaxPages) const {
+    EmitName(Sec, Module);
+    EmitName(Sec, Field);
+    Sec.Emit8(0x02); // kind: memory
+    Sec.Emit8(0x07); // limits: shared + memory64 + maximum
+    Sec.EmitULEB128(MinPages);
+    Sec.EmitULEB128(MaxPages);
+  }
+
   void EmitTableLimits(CodeBuffer& Sec) const {
     uint8_t Flags = Config.TableWidth == TableIndexWidth::I64 ? 0x04 : 0x00;
     if (TableHasMax) {
@@ -1660,10 +1702,15 @@ private:
   bool TableHasMax = false;
   bool MemoryDefined = false;
   bool MemoryImported = false;
+  bool SecondMemoryImported = false;
   uint64_t MemoryMin = 0;
   uint64_t MemoryMax = 0;
   WasmName MemoryImportModule;
   WasmName MemoryImportField;
+  uint64_t SecondMemoryMin = 0;
+  uint64_t SecondMemoryMax = 0;
+  WasmName SecondMemoryImportModule;
+  WasmName SecondMemoryImportField;
   DylinkInfo Dylink {};
   bool HasDylinkInfo = false;
   bool HasTailDispatchV1 = false;
