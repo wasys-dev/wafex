@@ -107,10 +107,12 @@ enum : int {
   GuestIPMSFilter = 41,
   GuestIPFreebind = 15,
   GuestIPBindAddressNoPort = 24,
+  GuestIPRecvFragSize = 25,
   GuestIPUnicastIf = 50,
   GuestIPLocalPortRange = 51,
   GuestSONetNSCookie = 71,
   GuestIPv6MTU = 24,
+  GuestIPv6RecvFragSize = 77,
   GuestIPv6ReceivePathMTU = 60,
   GuestIPv6PathMTU = 61,
   GuestIPv6DontFrag = 62,
@@ -186,6 +188,9 @@ static_assert(IP_FREEBIND == GuestIPFreebind);
 #ifdef IP_BIND_ADDRESS_NO_PORT
 static_assert(IP_BIND_ADDRESS_NO_PORT == GuestIPBindAddressNoPort);
 #endif
+#ifdef IP_RECVFRAGSIZE
+static_assert(IP_RECVFRAGSIZE == GuestIPRecvFragSize);
+#endif
 #ifdef IP_UNICAST_IF
 static_assert(IP_UNICAST_IF == GuestIPUnicastIf);
 #endif
@@ -194,6 +199,9 @@ static_assert(IP_LOCAL_PORT_RANGE == GuestIPLocalPortRange);
 #endif
 #ifdef IPV6_FREEBIND
 static_assert(IPV6_FREEBIND == GuestIPv6Freebind);
+#endif
+#ifdef IPV6_RECVFRAGSIZE
+static_assert(IPV6_RECVFRAGSIZE == GuestIPv6RecvFragSize);
 #endif
 #ifdef IPV6_TCLASS
 static_assert(IPV6_TCLASS == GuestIPv6TClass);
@@ -689,6 +697,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestIPBindAddressNoPort:
     case GuestIPUnicastIf:
     case GuestIPLocalPortRange:
+    case GuestIPRecvFragSize:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS: return ValueKind::IPv4Scalar;
     case IP_MULTICAST_TTL:
@@ -718,6 +727,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_UNICAST_HOPS:
     case IPV6_RECVHOPLIMIT:
     case IPV6_RECVERR:
+    case GuestIPv6RecvFragSize:
     case GuestIPv6Freebind:
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
@@ -872,6 +882,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestIPBindAddressNoPort:
     case GuestIPUnicastIf:
     case GuestIPLocalPortRange:
+    case GuestIPRecvFragSize:
     case IP_MTU_DISCOVER:
     case IP_RECVTOS:
     case IP_MTU: return ValueKind::Integer;
@@ -891,6 +902,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case IPV6_RECVHOPLIMIT:
     case IPV6_RECVERR:
     case GuestIPv6Freebind:
+    case GuestIPv6RecvFragSize:
     case IPV6_MTU_DISCOVER:
     case IPV6_RECVTCLASS:
     case GuestIPv6TClass:
@@ -915,13 +927,13 @@ bool IsIPv4OrIPv6ScalarGet(int32_t Level, int32_t Option) noexcept {
   if (Level == IPPROTO_IP) {
     return Option == IP_RECVERR || Option == IP_MTU_DISCOVER || Option == IP_RECVTOS || Option == IP_MTU ||
            Option == GuestIPFreebind || Option == GuestIPBindAddressNoPort ||
-           Option == GuestIPUnicastIf || Option == GuestIPLocalPortRange;
+           Option == GuestIPUnicastIf || Option == GuestIPLocalPortRange || Option == GuestIPRecvFragSize;
   }
   if (Level == IPPROTO_IPV6) {
     return Option == IPV6_RECVERR || Option == IPV6_MTU_DISCOVER || Option == IPV6_RECVTCLASS ||
            Option == GuestIPv6MTU || Option == GuestIPv6ReceivePathMTU || Option == GuestIPv6Freebind ||
            Option == GuestIPv6TClass || Option == GuestIPv6AutoFlowLabel || Option == GuestIPv6DontFrag ||
-           Option == GuestIPv6MinHopCount || Option == GuestIPv6UnicastIf;
+           Option == GuestIPv6MinHopCount || Option == GuestIPv6UnicastIf || Option == GuestIPv6RecvFragSize;
   }
   return false;
 }
@@ -1670,7 +1682,7 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   const bool DeferIPv6Length = Level == IPPROTO_IPV6 &&
                              (Option == IPV6_MULTICAST_IF || Option == IPV6_MULTICAST_HOPS ||
                               Option == GuestIPv6AutoFlowLabel || Option == GuestIPv6DontFrag ||
-                              Option == GuestIPv6UnicastIf);
+                              Option == GuestIPv6UnicastIf || Option == GuestIPv6RecvFragSize);
   const bool DeferMembershipLengthOrder = Kind == ValueKind::IPv4SourceMembership || Kind == ValueKind::GroupRequest ||
                                          Kind == ValueKind::GroupSourceRequest;
   // sk_setsockopt checks SO_TXTIME's exact wire size before reading its value.
