@@ -101,6 +101,16 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
 
   SharedFileReply Reply {};
   switch (Request.Operation) {
+  case SharedFileBeginFileWrite: {
+    if (Received.Get() < 0) {
+      Reply.Status = -EBADF;
+      break;
+    }
+    const int Result = Registry->BeginFileWrite(Owner, Received.Get());
+    Received.Close();
+    Reply.Status = ReplyStatus(Result);
+    break;
+  }
   case SharedFileFlushFile: {
     if (Received.Get() < 0) {
       Reply.Status = -EBADF;
@@ -140,6 +150,14 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
     }
     Reply.Status = ReplyStatus(Request.Operation == SharedFileFlush ? Registry->Flush(Owner, Request.Value)
                                                                     : Registry->Release(Owner, Request.Value));
+    break;
+  case SharedFileEndFileWrite:
+    if (Received.Get() >= 0) {
+      Received.Close();
+      Reply.Status = -EPROTO;
+      break;
+    }
+    Reply.Status = ReplyStatus(Registry->EndFileWrite(Owner));
     break;
   default:
     // The transport parser rejects unknown operations before returning a

@@ -33,6 +33,8 @@ public:
   int Release(std::uint64_t Token) noexcept;
   int Flush(std::uint64_t Token) noexcept;
   int FlushFile(int FD) noexcept;
+  int BeginFileWrite(int FD) noexcept;
+  int EndFileWrite() noexcept;
 
 private:
   // Held across complete request/reply transactions and every SocketFD change.
@@ -40,6 +42,7 @@ private:
   void CloseOnFailure() noexcept;
   int AcquireTransaction(std::uint32_t Operation, int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept;
   int TokenTransaction(std::uint32_t Operation, std::uint64_t Token) noexcept;
+  int StatusTransaction(std::uint32_t Operation, int FD) noexcept;
 
   const pid_t OwnerPID;
   int SocketFD {-1};

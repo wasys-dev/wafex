@@ -123,6 +123,18 @@ int WasmSharedFileLeaseClient::Flush(std::uint64_t Token) noexcept {
 }
 
 int WasmSharedFileLeaseClient::FlushFile(int FD) noexcept {
+  return StatusTransaction(SharedFileFlushFile, FD);
+}
+
+int WasmSharedFileLeaseClient::BeginFileWrite(int FD) noexcept {
+  return StatusTransaction(SharedFileBeginFileWrite, FD);
+}
+
+int WasmSharedFileLeaseClient::EndFileWrite() noexcept {
+  return StatusTransaction(SharedFileEndFileWrite, -1);
+}
+
+int WasmSharedFileLeaseClient::StatusTransaction(std::uint32_t Operation, int FD) noexcept {
   if (::getpid() != OwnerPID) {
     return -ENOTCONN;
   }
@@ -130,12 +142,17 @@ int WasmSharedFileLeaseClient::FlushFile(int FD) noexcept {
   if (SocketFD < 0) {
     return -ENOTCONN;
   }
-  if (FD < 0) {
-    return -EBADF;
+  const bool SendsFile = Operation == SharedFileFlushFile || Operation == SharedFileBeginFileWrite;
+  const bool EndsFileWrite = Operation == SharedFileEndFileWrite;
+  if (!SendsFile && !EndsFileWrite) {
+    return -EINVAL;
+  }
+  if ((SendsFile && FD < 0) || (EndsFileWrite && FD != -1)) {
+    return SendsFile ? -EBADF : -EINVAL;
   }
 
-  const SharedFileRequest Request {SharedFileFlushFile, 0, 0};
-  const int SendResult = SendSharedFileRequest(SocketFD, Request, FD);
+  const SharedFileRequest Request {Operation, 0, 0};
+  const int SendResult = SendSharedFileRequest(SocketFD, Request, SendsFile ? FD : -1);
   if (SendResult != 0) {
     CloseOnFailure();
     return SendResult < 0 ? SendResult : -EPROTO;

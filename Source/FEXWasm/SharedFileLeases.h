@@ -14,9 +14,11 @@ class WasmSharedMemoryAccess;
 // operations and keeps the memory alive for every lease. The default arena
 // admits verified immutable files. A managed arena admits one pinned writable
 // file; with live pages it accepts only growth that leaves every retained
-// page's valid span unchanged. While empty, it may rebase to the current size.
+// page's valid span unchanged outside a file-write transaction. EndFileWrite
+// may extend an already leased page's valid span after append and refreshes its
+// bytes from the pinned file. While empty, it may rebase to the current size.
 // Its owner must route mutations through the arena and synchronize page writes
-// with writeback and retirement.
+// with transaction boundaries and retirement.
 class WasmSharedFileLeases final {
 public:
   struct Lease {
@@ -34,6 +36,8 @@ public:
   [[nodiscard]] int AcquireWritable(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept;
   [[nodiscard]] int Flush(uint64_t Owner, uint64_t Token) noexcept;
   [[nodiscard]] int FlushFile(int FD) noexcept;
+  [[nodiscard]] int BeginFileWrite(uint64_t Owner, int FD) noexcept;
+  [[nodiscard]] int EndFileWrite(uint64_t Owner) noexcept;
   [[nodiscard]] int Release(uint64_t Owner, uint64_t Token) noexcept;
   void ReleaseOwner(uint64_t Owner) noexcept;
 
@@ -79,6 +83,8 @@ private:
   LeaseMap Leases;
   uint64_t NextToken {1};
   bool TokensExhausted {};
+  std::optional<uint64_t> ActiveFileWriteOwner;
+  bool WritebackFrozen {};
 };
 
 } // namespace FEXCore::CPU

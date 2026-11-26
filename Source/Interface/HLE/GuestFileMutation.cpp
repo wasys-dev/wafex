@@ -1740,6 +1740,14 @@ static bool IsRegularSendfileEndpoint(int FD, bool IsOutput) noexcept {
     ;
 }
 
+static bool MatchesManagedWritableFileSnapshot(int FD, const struct stat& Status) noexcept {
+  const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+  return Session != nullptr && Session->Writable && Session->ManagedFileIdentity &&
+         Session->ManagedFileIdentity->first == static_cast<std::uint64_t>(Status.st_dev) &&
+         Session->ManagedFileIdentity->second == static_cast<std::uint64_t>(Status.st_ino) &&
+         WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+}
+
 static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int DestinationFD, std::uint64_t Begin,
                                     std::uint64_t End, std::uint64_t PreviousSize,
                                     std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings,
@@ -1985,7 +1993,12 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
     return std::nullopt;
   }
 
-  const ScopedFileDescriptor Destination {::fcntl(OutFD, F_DUPFD_CLOEXEC, 0)};
+  const bool BorrowedManagedDestination = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(OutFD);
+  int StableDestinationFD = OutFD;
+  if (!BorrowedManagedDestination) {
+    StableDestinationFD = ::fcntl(OutFD, F_DUPFD_CLOEXEC, 0);
+  }
+  const ScopedFileDescriptor Destination {StableDestinationFD, !BorrowedManagedDestination};
   if (Destination.Get() < 0 || !IsRegularSendfileEndpoint(Destination.Get(), true)) {
     return std::nullopt;
   }
@@ -2005,6 +2018,117 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
     errno = ESTALE;
     return -1;
   }
+
+  if (BorrowedManagedDestination) {
+    using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
+    struct ManagedSendfileContext {
+      int SourceFD;
+      int DestinationFD;
+      bool BorrowedManagedSource;
+      std::int64_t* InputOffset;
+      std::uint64_t Count;
+      struct stat OutputStatus {};
+    } Context {Source.Get(), Destination.Get(), BorrowedManagedSource, InputOffset, Count};
+
+    const auto PrepareManagedSendfile = [](const std::vector<Mapping>& CurrentMappings, void* Opaque) noexcept -> int {
+      auto& Context = *static_cast<ManagedSendfileContext*>(Opaque);
+      struct stat OutputStatus {};
+      errno = 0;
+      if (::fstat(Context.DestinationFD, &OutputStatus) != 0) {
+        return errno != 0 ? errno : EIO;
+      }
+      if (!S_ISREG(OutputStatus.st_mode) || OutputStatus.st_size < 0 ||
+          !MatchesManagedWritableFileSnapshot(Context.DestinationFD, OutputStatus)) {
+        return ESTALE;
+      }
+      Context.OutputStatus = OutputStatus;
+
+      const bool HasBusErrorMapping = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const Mapping& Existing) {
+        return Existing.BusError && IsSameRegularFile(Existing, OutputStatus);
+      });
+      if (HasBusErrorMapping) {
+        const bool HasReadableFileSource = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const Mapping& Existing) {
+          if (!IsSameRegularFile(Existing, OutputStatus) || !Existing.FileSource ||
+              Existing.FileSource->GetFileDescriptor() < 0) {
+            return false;
+          }
+          return IsRegularSendfileEndpoint(Existing.FileSource->GetFileDescriptor(), false);
+        });
+        if (!HasReadableFileSource) {
+          // RefreshMappedFileLocked needs a mapping-owned read fd for bus-error
+          // aliases. Typed auxiliary pages alone cannot service that readback.
+          return EOPNOTSUPP;
+        }
+      }
+
+      struct stat InputStatus {};
+      errno = 0;
+      if (::fstat(Context.SourceFD, &InputStatus) != 0) {
+        return errno != 0 ? errno : EIO;
+      }
+      if (!S_ISREG(InputStatus.st_mode) || InputStatus.st_size < 0) {
+        return Context.BorrowedManagedSource ? ESTALE : EIO;
+      }
+      const std::uint64_t InputSize = static_cast<std::uint64_t>(InputStatus.st_size);
+      const std::uint64_t InputBegin = Context.InputOffset != nullptr ? static_cast<std::uint64_t>(*Context.InputOffset) : 0;
+      const std::uint64_t InputLength = Context.InputOffset == nullptr
+        ? InputSize
+        : (InputBegin >= InputSize ? 0 : std::min(Context.Count, InputSize - InputBegin));
+      return WriteBackFileTransferSource(CurrentMappings, Context.SourceFD, Context.BorrowedManagedSource, InputStatus,
+                                         InputBegin, InputLength);
+    };
+
+    const auto ManagedSendfileOperation = [](int OutputFD, void* Opaque) noexcept -> ssize_t {
+      const auto& Context = *static_cast<const ManagedSendfileContext*>(Opaque);
+      const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+      if (Session == nullptr || !Session->Writable || !Session->Client ||
+          !MatchesManagedWritableFileSnapshot(OutputFD, Context.OutputStatus)) {
+        errno = ESTALE;
+        return -1;
+      }
+      if (Context.BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Context.SourceFD)) {
+        errno = ESTALE;
+        return -1;
+      }
+
+      const auto Client = Session->Client;
+      const int BeginResult = Client->BeginFileWrite(OutputFD);
+      if (BeginResult != 0) {
+        errno = ErrorFromNegativeResult(BeginResult);
+        return -1;
+      }
+
+      long HostResult = -1;
+      int HostError {};
+      if (!MatchesManagedWritableFileSnapshot(OutputFD, Context.OutputStatus) ||
+          (Context.BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Context.SourceFD))) {
+        HostError = ESTALE;
+      } else {
+        HostResult = RawSendfile64(Context.SourceFD, OutputFD, Context.InputOffset, Context.Count);
+        HostError = errno;
+      }
+
+      const int EndResult = Client->EndFileWrite();
+      if (EndResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm sendfile managed output transaction could not be ended after Begin: result={}", EndResult);
+      }
+      errno = HostError;
+      return static_cast<ssize_t>(HostResult);
+    };
+
+    // The trusted scope keeps the borrowed output descriptor live through this
+    // transaction. UnpositionedWriteStableFile reads bytes through mapping-owned
+    // FileSource descriptors; it uses the borrowed fd only for metadata checks.
+    const long Result = static_cast<long>(UnpositionedWriteStableFile(Frame, Handler, Destination.Get(), Count,
+                                                                       ManagedSendfileOperation, &Context,
+                                                                       PrepareManagedSendfile));
+    if (Result < 0) {
+      errno = ErrorFromNegativeResult(static_cast<int>(Result));
+      return -1;
+    }
+    return Result;
+  }
+
   const auto CallHost = [&](int HostSourceFD, int HostDestinationFD) noexcept {
     if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD)) {
       errno = ESTALE;

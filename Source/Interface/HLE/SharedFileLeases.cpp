@@ -119,6 +119,12 @@ int WasmSharedFileLeases::RefreshManagedSize(std::optional<uint64_t> ObservedSiz
 }
 
 int WasmSharedFileLeases::AcquireWritable(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
   if (!ManagedFile) {
     return -EOPNOTSUPP;
   }
@@ -126,6 +132,12 @@ int WasmSharedFileLeases::AcquireWritable(uint64_t Owner, int FD, uint64_t FileO
 }
 
 int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
   if ((FileOffset & (GuestPageSize - 1)) != 0) {
     return -EINVAL;
   }
@@ -290,6 +302,9 @@ void WasmSharedFileLeases::ReleaseLease(LeaseMap::iterator It) noexcept {
 }
 
 int WasmSharedFileLeases::Release(uint64_t Owner, uint64_t Token) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
   const auto LeaseIt = Leases.find(Token);
   if (LeaseIt == Leases.end()) {
     return -ENOENT;
@@ -302,7 +317,10 @@ int WasmSharedFileLeases::Release(uint64_t Owner, uint64_t Token) noexcept {
     if (Page == PagesByKey.end()) {
       return -EIO;
     }
-    if (Page->second.LeaseCount == 1) {
+    // BeginFileWrite already flushed all existing shared bytes. During that
+    // transaction releases only retire metadata; writing an arena page back
+    // could overwrite newer file contents before EndFileWrite refreshes it.
+    if (!ActiveFileWriteOwner && Page->second.LeaseCount == 1) {
       if (const int Result = FlushPage(Page->first, Page->second); Result != 0) {
         return Result;
       }
@@ -347,6 +365,12 @@ int WasmSharedFileLeases::FlushPage(const PageKey& Key, const PageRecord& Page) 
 }
 
 int WasmSharedFileLeases::Flush(uint64_t Owner, uint64_t Token) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
   const auto Lease = Leases.find(Token);
   if (Lease == Leases.end()) {
     return -ENOENT;
@@ -362,6 +386,12 @@ int WasmSharedFileLeases::Flush(uint64_t Owner, uint64_t Token) noexcept {
 }
 
 int WasmSharedFileLeases::FlushFile(int FD) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
   if (!ManagedFile) {
     return -EOPNOTSUPP;
   }
@@ -413,7 +443,126 @@ int WasmSharedFileLeases::FlushFile(int FD) noexcept {
   return 0;
 }
 
+int WasmSharedFileLeases::BeginFileWrite(uint64_t Owner, int FD) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
+
+  // Flush all pre-transaction arena changes before host writes can mutate the
+  // managed file. Publish ActiveFileWriteOwner only after this succeeds.
+  if (const int Result = FlushFile(FD); Result != 0) {
+    return Result;
+  }
+  ActiveFileWriteOwner = Owner;
+  return 0;
+}
+
+int WasmSharedFileLeases::EndFileWrite(uint64_t Owner) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (!ActiveFileWriteOwner) {
+    return -EINVAL;
+  }
+  if (*ActiveFileWriteOwner != Owner) {
+    return -EPERM;
+  }
+  if (!ManagedFile || !ManagedSize) {
+    return -ESTALE;
+  }
+
+  const int StableFD = ManagedFile->GetFileDescriptor();
+  const auto CurrentSize = WritableFileSize(StableFD);
+  if (!CurrentSize || *CurrentSize < *ManagedSize) {
+    return -ESTALE;
+  }
+  if (PagesBySlot.size() != PagesByKey.size()) {
+    return -EIO;
+  }
+
+  // Validate every live record before changing any valid-byte metadata. An
+  // append may extend an already leased partial page; truncation, a page that
+  // is no longer present, or inconsistent registry state keeps the transaction
+  // active and retryable without publishing a partial size update.
+  for (const auto& [Key, Page] : PagesByKey) {
+    if (Page.LeaseCount == 0 || Key.Device != ManagedFile->GetDevice() ||
+        Key.Inode != ManagedFile->GetInode() || Key.FileOffset >= *CurrentSize) {
+      return -ESTALE;
+    }
+    const auto Slot = PagesBySlot.find(Page.Slot);
+    if (Slot == PagesBySlot.end() || Slot->second.Device != Key.Device ||
+        Slot->second.Inode != Key.Inode || Slot->second.FileOffset != Key.FileOffset) {
+      return -EIO;
+    }
+    const uint32_t NewValidBytes = static_cast<uint32_t>(
+      std::min<uint64_t>(GuestPageSize, *CurrentSize - Key.FileOffset));
+    if (NewValidBytes < Page.ValidBytes || NewValidBytes == 0) {
+      return -ESTALE;
+    }
+  }
+
+  // This update is non-allocating and occurs only after complete validation.
+  // If a subsequent file read or arena write fails, active ownership remains
+  // and a retry can safely repeat the entire file-to-arena refresh.
+  ManagedSize = *CurrentSize;
+  for (auto& [Key, Page] : PagesByKey) {
+    Page.ValidBytes = static_cast<uint32_t>(std::min<uint64_t>(GuestPageSize, *CurrentSize - Key.FileOffset));
+  }
+
+  // Refresh only pages that still have live leases. Each iteration reads from
+  // the registry's pinned managed descriptor and then publishes a full page,
+  // with the unread tail zero-filled by ReadFilePage. Do not use FlushPage:
+  // during this transaction the arena may contain bytes older than host writes.
+  for (const auto& [Key, Page] : PagesByKey) {
+    std::array<std::byte, GuestPageSize> Bytes {};
+    if (Page.LeaseCount == 0) {
+      continue;
+    }
+    if (!ReadFilePage(StableFD, Key.FileOffset, Page.ValidBytes, Bytes)) {
+      return ErrorFromErrno();
+    }
+    const int Result = Memory.Write(Page.Slot * GuestPageSize, std::span<const std::byte> {Bytes});
+    if (Result != 0) {
+      return Result;
+    }
+  }
+
+  ActiveFileWriteOwner.reset();
+  return 0;
+}
+
 void WasmSharedFileLeases::ReleaseOwner(uint64_t Owner) noexcept {
+  if (WritebackFrozen) {
+    return;
+  }
+
+  if (ActiveFileWriteOwner) {
+    if (*ActiveFileWriteOwner == Owner) {
+      // Owner-exit reclamation gets one final file-to-arena refresh attempt.
+      // If it still fails, keep the active registry state pinned and
+      // permanently reject operations so stale arena bytes cannot be flushed.
+      if (EndFileWrite(Owner) != 0) {
+        WritebackFrozen = true;
+        return;
+      }
+    }
+
+    // During a transaction, releasing another owner's leases (or the writer's
+    // leases after a successful End) is metadata-only; do not flush stale data.
+    for (auto It = Leases.begin(); It != Leases.end();) {
+      if (It->second.Owner == Owner) {
+        auto Releasing = It++;
+        ReleaseLease(Releasing);
+      } else {
+        ++It;
+      }
+    }
+    return;
+  }
+
   for (auto It = Leases.begin(); It != Leases.end();) {
     if (It->second.Owner == Owner) {
       const uint64_t Token = (It++)->first;
