@@ -245,14 +245,21 @@ struct ScopedExecFD {
   }
 };
 
-std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame, int OriginalFD, int Flags,
-                                             char* const* Argv, char* const* Envp, const char* NamedGuestPath = nullptr) {
+std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Frame, int OriginalFD, int Flags,
+                                            char* const* Argv, char* const* Envp, const char* NamedGuestPath = nullptr) {
   using namespace FEX::HLE;
   if (!(Flags & AT_EMPTY_PATH) || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))) {
     return std::nullopt;
   }
+  bool AllowReadOnlyFD = false;
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  AllowReadOnlyFD = !NamedGuestPath && IsWasmBorrowedForkFrame(Frame);
+#endif
+  const auto CanPin = [AllowReadOnlyFD](int OpenFlags) {
+    return (OpenFlags & O_PATH) || (AllowReadOnlyFD && (OpenFlags & O_ACCMODE) == O_RDONLY);
+  };
   const int OriginalFlags = fcntl(OriginalFD, F_GETFL);
-  if (OriginalFlags < 0 || !(OriginalFlags & O_PATH)) {
+  if (OriginalFlags < 0 || !CanPin(OriginalFlags)) {
     return std::nullopt;
   }
   ScopedExecFD Path {fcntl(OriginalFD, F_DUPFD_CLOEXEC, 3)};
@@ -263,7 +270,7 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
   if (PinnedFlags < 0) {
     return ErrorResult(errno);
   }
-  if (!(PinnedFlags & O_PATH)) {
+  if (!CanPin(PinnedFlags)) {
     return std::nullopt;
   }
 
@@ -282,6 +289,8 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
   // their existing route.
   const long Access = FEXWasm::HostSyscall(SYS_faccessat2, Path.FD, reinterpret_cast<long>(""), X_OK, AT_EMPTY_PATH | AT_EACCESS);
   const int AccessError = Access < 0 ? errno : 0;
+  // Reopen the pinned inode with its own file offset. A borrowed child's
+  // inherited read-only descriptor can share its offset with the parent.
   ScopedExecFD Readable {ReopenWasmExecutablePathFD(Path.FD)};
   if (Readable.FD < 0) {
     if (errno == EACCES || errno == EPERM) {
@@ -427,7 +436,7 @@ std::uint64_t FEXWasmExecNamedELF(FEXCore::Core::CpuStateFrame* Frame, const cha
     return ErrorResult(errno);
   }
   // The same opened file supplies the permission check and the new image.
-  return TryExecOPathELF(Frame, Path.FD, Flags | AT_EMPTY_PATH, Argv, Envp, GuestPath).value_or(ErrorResult(ENOEXEC));
+  return TryExecPinnedELF(Frame, Path.FD, Flags | AT_EMPTY_PATH, Argv, Envp, GuestPath).value_or(ErrorResult(ENOEXEC));
 }
 #endif
 
@@ -531,11 +540,11 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
       if (HostPath[0] != '\0' || Flags != AT_EMPTY_PATH) {
         return ErrorResult(EOPNOTSUPP);
       }
-      return TryExecOPathELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer).value_or(ErrorResult(EOPNOTSUPP));
+      return TryExecPinnedELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer).value_or(ErrorResult(EOPNOTSUPP));
     }
 #endif
     if (HostPath[0] == '\0') {
-      if (const auto Result = TryExecOPathELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer)) {
+      if (const auto Result = TryExecPinnedELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer)) {
         return *Result;
       }
     }

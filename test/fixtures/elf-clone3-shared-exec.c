@@ -147,6 +147,21 @@ static int WaitForExit(long Child) {
   return Result == Child && (Status & 0xff) == 0 ? Status >> 8 : -1;
 }
 
+static int OpenExecDescriptor(const char* Path, int Flags) {
+  const int FD = open(Path, Flags | O_CLOEXEC);
+  if (FD >= 0 && Flags == O_RDONLY && lseek(FD, 37, SEEK_SET) != 37) {
+    close(FD);
+    return -1;
+  }
+  return FD;
+}
+
+static int CloseUnchangedExecDescriptor(int Flags) {
+  const int Unchanged = fcntl(ChildExecFD, F_GETFD) == FD_CLOEXEC &&
+    (Flags != O_RDONLY || lseek(ChildExecFD, 0, SEEK_CUR) == 37);
+  return close(ChildExecFD) == 0 && Unchanged;
+}
+
 int main(int ArgCount, char** Args, char** Environment) {
   if (ArgCount == 2 && strcmp(Args[1], ReplacedArgument) == 0) {
     if (!Environment[0] || strcmp(Environment[0], ReplacedEnvironment) != 0 || Environment[1]) {
@@ -164,7 +179,9 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
 
   uint64_t ParentMask, CurrentMask;
-  const int UseFD = ArgCount > 3 && strcmp(Args[3], "--fd") == 0;
+  const int ReadFD = ArgCount > 3 && strcmp(Args[3], "--read-fd") == 0;
+  const int UseFD = ReadFD || (ArgCount > 3 && strcmp(Args[3], "--fd") == 0);
+  const int ExecOpenFlags = ReadFD ? O_RDONLY : O_PATH;
   if (ReadSignalMask(&ParentMask) != 0) {
     return 9;
   }
@@ -186,7 +203,7 @@ int main(int ArgCount, char** Args, char** Environment) {
       return 16;
     }
   }
-  if (UseFD && (ChildExecFD = open(NonExecutable, O_PATH | O_CLOEXEC)) < 0) {
+  if (UseFD && (ChildExecFD = OpenExecDescriptor(NonExecutable, ExecOpenFlags)) < 0) {
     return 17;
   }
   ChildObservation = 0;
@@ -201,8 +218,8 @@ int main(int ArgCount, char** Args, char** Environment) {
   if (AccessObservation != -EACCES) {
     return 3;
   }
-  if (UseFD && (fcntl(ChildExecFD, F_GETFD) != FD_CLOEXEC || close(ChildExecFD) != 0 ||
-                (ChildExecFD = open(Args[0], O_PATH | O_CLOEXEC)) < 0)) {
+  if (UseFD && (!CloseUnchangedExecDescriptor(ExecOpenFlags) ||
+                (ChildExecFD = OpenExecDescriptor(Args[0], ExecOpenFlags)) < 0)) {
     return 18;
   }
   if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
@@ -226,7 +243,7 @@ int main(int ArgCount, char** Args, char** Environment) {
   if (ExecObservation != EnteredExec || ChildObservation != EnteredExec) {
     return 6;
   }
-  if (UseFD && (fcntl(ChildExecFD, F_GETFD) != FD_CLOEXEC || close(ChildExecFD) != 0)) {
+  if (UseFD && !CloseUnchangedExecDescriptor(ExecOpenFlags)) {
     return 19;
   }
   if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
