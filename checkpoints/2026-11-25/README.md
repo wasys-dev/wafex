@@ -1191,6 +1191,19 @@ This proves delivery of a named memory object across Linux execution
 contexts. FEX still needs per-file authorization, page ownership and
 coherent mapping, syscall and writeback paths for SQLite.
 
+Private bridge `1a43dfc` copies bytes directly between primary memory and
+the granted auxiliary memory. Its C++ adapter owns the side-module handle,
+checks range arithmetic and natural atomic alignment, and supplies a
+64-bit atomic load and compare/exchange. The Wasm64 SDK built a consumer
+with both paths. In Node 24.18.0 and two Chromium 153.0.8010.36 boots, the
+consumer verified rejected ranges leave its destination unchanged and
+that an independent process followed by a pthread can read, copy and
+atomically update the same auxiliary resource. The host observed the final
+bytes and version, and the machine and devices closed. Source, initramfs,
+and logs are in `2026-11-27/fex-shared-memory-access` in the recovery archive.
+This bridge can carry shared-page bytes once a file lease establishes slot
+identity and lifetime. No guest mapping uses it yet.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
