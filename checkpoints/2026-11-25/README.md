@@ -1646,8 +1646,23 @@ then completed the WAL snapshot sequence. Node and both Chromium
 machine and all three devices. The initial browser run exposed
 interleaved console lines. The final fixture logs readiness before
 signaling the observer and checks the same lock stages exactly.
-Sendfile and splice input synchronization remain separate work.
 See `2026-11-27/fex-x86-wal-read-lock`.
+
+### Managed file-to-pipe transfers preserve the WAL writer's locks
+
+JIT `e6b3bc1` borrows the trusted source descriptor during input
+synchronization and the pipe transfer. The baseline completed a
+one-byte `sendfile` but lost the writer lock when an internal source
+duplicate closed. The updated x86-64 SQLite writer tested an explicit
+`sendfile` offset and implicit `splice` offset. It checked the bytes
+and offset updates while its reader held the old snapshot. An
+independent observer verified both POSIX locks after each transfer.
+
+Node and two Chromium 153.0.8010.36 rounds passed the transfer stages,
+completed the snapshot sequence and closed the machine and all three
+devices. This covers file-to-pipe transfer. The regular-destination
+sendfile path still needs its own managed-descriptor handling.
+See `2026-11-27/fex-x86-wal-transfer-lock`.
 
 ## Unmodified Git reading packed history
 
@@ -4020,6 +4035,16 @@ the getter. Node and two Chromium 153.0.8010.36 rounds per ABI passed,
 including machine and all three device closures. See
 `2026-11-27/ethtool-coalesce`.
 
+JIT `2dee054` implements the two-stage `ETHTOOL_GLINKSETTINGS` query
+in both x86 ABIs. It stages the 48-byte request base, copies only that
+base for a negative count and copies three masks for an accepted
+positive count. The probes checked both replies and adjacent bytes.
+They also placed the command in the final four readable bytes of a
+page and verified EFAULT for the inaccessible base tail. Both ABIs
+passed on virtio-net in Node and two Chromium 153.0.8010.36 rounds,
+including machine and device shutdown. See
+`2026-11-27/ethtool-link-settings`.
+
 ## Extended precision minimum and maximum
 
 JIT `ccb678d` exports x86-64 `fminl` and `fmaxl` at
@@ -4063,3 +4088,24 @@ passed a Node replay with the rebuilt FEX. Deferred traps for unmasked
 signaling operands remain outside this full-precision verification.
 The exact source pair, fixtures and results are in
 `2026-11-27/fucom-quiet-compare`.
+
+## Binary80 rounding and raising guest floating-point exceptions
+
+FEX `ab19c2847` retains full-precision rounding instructions for their
+status effects. JIT `22e6512` requests exact exception reporting from
+SoftFloat for FRNDINT. On the previous target rounding 1.25 returned
+without the precision flag. The fixed static x86-64 probe observes
+the flag even after discarding the rounded value and confirms that an
+exact integer does not set it.
+
+JIT `8798020` exports `feraiseexcept` at `GLIBC_2.2.5`. The
+dynamic probe checks individual and combined masks, separates x87
+and MXCSR flags, verifies the rounding mode and errno, and checks
+the signal codes for unmasked SSE invalid and x87 overflow.
+
+JIT `55b7bc2` exports `rintl` and `roundl` at the same version.
+The dynamic consumer matches native glibc for the four rounding
+modes, ties, signed zeros, an integer above 2^53, NaNs, and sticky
+exceptions. Each of the three probes passed in Node and two
+Chromium 153.0.8010.36 rounds, with machine and device shutdown.
+See `2026-11-27/libm-binary80-round`.
