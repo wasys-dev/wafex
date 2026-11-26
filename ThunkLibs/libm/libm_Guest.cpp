@@ -725,6 +725,105 @@ long double RoundX87Integral(long double Value, X87IntegralRounding Rounding) no
   }
   return WithX87Sign(Raw, Sign);
 }
+
+int64_t X87FistpToI64(const long double& Value) noexcept {
+  int64_t Result;
+  __asm__ volatile("fldt %1\n\tfistpq %0" : "=m"(Result) : "m"(Value) : "st", "memory");
+  return Result;
+}
+
+void RaiseSSEInvalid() noexcept {
+  double Zero = 0.0;
+  __asm__ volatile("divsd %0, %0" : "+x"(Zero) : : "memory");
+}
+
+int64_t RoundUnnormalX87ToI64(X87Encoding Raw, int UnbiasedExponent) noexcept {
+  const bool Negative = (Raw.SignExponent & X87Sign) != 0;
+  uint64_t Magnitude = 0;
+  if (UnbiasedExponent == -1) {
+    // The native x86-64 lroundl implementation assumes normalized inputs in
+    // this binade and rounds every value with exponent -1 away from zero.
+    Magnitude = 1;
+  } else if (UnbiasedExponent >= 0) {
+    const unsigned Shift = 63 - UnbiasedExponent;
+    const uint64_t Unit = uint64_t {1} << Shift;
+    Magnitude = Raw.Significand >> Shift;
+    const uint64_t Fraction = Raw.Significand & (Unit - 1);
+    if (Fraction >= (Unit >> 1)) {
+      ++Magnitude;
+    }
+  }
+
+  const uint64_t Bits = Negative ? uint64_t {0} - Magnitude : Magnitude;
+  return std::bit_cast<int64_t>(Bits);
+}
+
+long double RoundX87AwayFromZero(long double Value) noexcept {
+  constexpr int Bias = 0x3fff;
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent == X87Exponent) {
+    // Preserve infinities and quiet NaNs; x87 arithmetic quiets signaling
+    // NaNs and unsupported special encodings while recording invalid.
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
+    return Value;
+  }
+
+  const int Unbiased = Exponent - Bias;
+  if (Unbiased < 0) {
+    const bool RoundToOne = Unbiased == -1 && Raw.Significand >= X87IntegerBit;
+    Raw = RoundToOne ? X87Encoding {X87IntegerBit, Bias} : X87Encoding {0, 0};
+  } else if (Unbiased < 63) {
+    // Round the significand directly so finite values do not depend on x87
+    // rounding control or set PE. Round exact midpoints away from zero.
+    const uint64_t Unit = uint64_t{1} << (63 - Unbiased);
+    const uint64_t Fraction = Raw.Significand & (Unit - 1);
+    const uint64_t Half = Unit >> 1;
+    Raw.Significand -= Fraction;
+    if (Fraction >= Half) {
+      Raw.Significand += Unit;
+      if (Raw.Significand == 0) {
+        ++Raw.SignExponent;
+        Raw.Significand = X87IntegerBit;
+      }
+    }
+  }
+  return WithX87Sign(Raw, Sign);
+}
+
+int64_t RoundX87ToI64(long double Value) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(Value);
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  const int UnbiasedExponent = static_cast<int>(Exponent) - 0x3fff;
+
+  if (Exponent != 0 && Exponent != X87Exponent && (Raw.Significand & X87IntegerBit) == 0) {
+    if (UnbiasedExponent <= 62) {
+      return RoundUnnormalX87ToI64(Raw, UnbiasedExponent);
+    }
+    // For larger exponents native glibc falls back to x87 conversion. FISTP
+    // reports invalid for these unsupported encodings without changing RC.
+    return X87FistpToI64(Value);
+  }
+
+  if (Exponent == X87Exponent) {
+    // FISTP handles infinities, NaNs, and unsupported special encodings. In
+    // particular, FISTP records x87 invalid for signaling NaNs; delivery of
+    // an unmasked x87 exception may be deferred until a later waiting op.
+    return X87FistpToI64(Value);
+  }
+
+  const long double Rounded = RoundX87AwayFromZero(Value);
+  const X87Encoding RoundedRaw = ReadX87Encoding(Rounded);
+  if (UnbiasedExponent == 62 && (Raw.SignExponent & X87Sign) == 0 &&
+      (RoundedRaw.SignExponent & X87Exponent) == 0x403e) {
+    // Native glibc's software-rounded positive limit overflow raises invalid
+    // in SSE, unlike FISTP's x87 invalid path for values already out of range.
+    RaiseSSEInvalid();
+    return std::numeric_limits<int64_t>::min();
+  }
+  return X87FistpToI64(Rounded);
+}
 }
 
 extern "C" {
@@ -1145,37 +1244,15 @@ long double floorl(long double Value) noexcept {
 }
 
 long double roundl(long double Value) noexcept {
-  constexpr int Bias = 0x3fff;
-  auto Raw = ReadX87Encoding(Value);
-  const uint16_t Sign = Raw.SignExponent & X87Sign;
-  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
-  if (Exponent == X87Exponent) {
-    // Preserve infinities and quiet NaNs; x87 arithmetic quiets signaling
-    // NaNs and unsupported special encodings while recording invalid.
-    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value));
-    return Value;
-  }
+  return RoundX87AwayFromZero(Value);
+}
 
-  const int Unbiased = Exponent - Bias;
-  if (Unbiased < 0) {
-    const bool RoundToOne = Unbiased == -1 && Raw.Significand >= X87IntegerBit;
-    Raw = RoundToOne ? X87Encoding {X87IntegerBit, Bias} : X87Encoding {0, 0};
-  } else if (Unbiased < 63) {
-    // Round the significand directly so finite values do not depend on x87
-    // rounding control or set PE. Round exact midpoints away from zero.
-    const uint64_t Unit = uint64_t{1} << (63 - Unbiased);
-    const uint64_t Fraction = Raw.Significand & (Unit - 1);
-    const uint64_t Half = Unit >> 1;
-    Raw.Significand -= Fraction;
-    if (Fraction >= Half) {
-      Raw.Significand += Unit;
-      if (Raw.Significand == 0) {
-        ++Raw.SignExponent;
-        Raw.Significand = X87IntegerBit;
-      }
-    }
-  }
-  return WithX87Sign(Raw, Sign);
+long lroundl(long double Value) noexcept {
+  return static_cast<long>(RoundX87ToI64(Value));
+}
+
+long long llroundl(long double Value) noexcept {
+  return static_cast<long long>(RoundX87ToI64(Value));
 }
 
 long lrintl(long double Value) noexcept {

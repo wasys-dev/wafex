@@ -27,7 +27,7 @@ GLIBC_2.2.5 {
     j0; j0f; j1; j1f; jn; jnf;
     ldexp; ldexpf; ldexpl;
     lgamma; lgamma_r; lgammaf; lgammaf_r;
-    llrint; llrintf; llrintl; llround; llroundf; lrint; lrintf; lrintl; lround; lroundf;
+    llrint; llrintf; llrintl; llround; llroundf; llroundl; lrint; lrintf; lrintl; lround; lroundf; lroundl;
     log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logbl; logf;
     modf; modff; modfl;
     nan; nanf; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
