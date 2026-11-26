@@ -1144,6 +1144,17 @@ Both Node runs failed their expected-result gates. Sources, exact input
 images, binary hashes, native trace and Node logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-sqlite-wal-processes`.
 
+An engine-level experiment imported a private memory64 and a shared
+memory64 into each of two instances. Ordinary Wasm loads and stores saw
+the same bytes through the shared import across Workers, and atomic
+operations on that import saw the same version counter. Each instance
+kept a distinct value at offset zero of its private memory. Node 24.18.0
+passed and its worker exited normally. Chromium 153.0.8010.36 passed both
+rounds and closed. The experiment is archived under
+`~/.local/state/codex-private-recovery/20261126/shared-memory64-workers`.
+FEX still needs a shared backing lifetime, mapping and writeback policy,
+and a way for both generated code and syscall pointer paths to use it.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
