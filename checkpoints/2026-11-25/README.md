@@ -4358,3 +4358,21 @@ inputs, quiet and signaling encodings, errno and FP state. See
 
 All four consumers matched native output in Node and two Chromium
 rounds each. Machine and device shutdown completed in each run.
+
+## UDP receive queue drops and binary80 canonicalization
+
+JIT `9643d08` forwards the Linux `SO_RXQ_OVFL` socket option.
+The x86-64 consumer overflowed a bounded UDP queue on loopback,
+made room for a marker datagram, and received a positive kernel
+drop count as a 32-bit control message. It also checked the enabled
+and disabled states. The old target rejected the option before
+the datagrams were sent. See `2026-11-27/udp-queue-overflow`.
+
+JIT `09a5489` adds `canonicalizel` and `__iscanonicall` at
+`GLIBC_2.25`. The dynamic x86-64 consumer matched native canonical
+and pseudo encodings, destination preservation, in-place operations,
+and signaling NaN quieting with masked x87 invalid. See
+`2026-11-27/libm-binary80-canonical`.
+
+Both consumers verified exact output and target shutdown in Node
+and two Chromium rounds each.
