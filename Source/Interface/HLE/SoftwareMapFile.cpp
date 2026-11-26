@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "FEXWasm/GuestFileMappings.h"
+#include "FEXWasm/FileVerity.h"
 #include "FEXWasm/PrivateFileMapping.h"
 #include "FEXWasm/SoftwareMappings.h"
 
@@ -21,7 +22,6 @@
 #include <optional>
 #include <stdexcept>
 #include <sys/mman.h>
-#include <sys/ioctl.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -45,25 +45,7 @@ namespace {
   constexpr std::uint32_t LinuxMapSync = 0x80000;
   constexpr std::uint64_t GuestPageSize = 4096;
 
-  constexpr std::uint32_t IOC_FS_MEASURE_VERITY = 0xc0046686;
-  struct FsVerityDigestHeaderWire {
-    std::uint16_t DigestAlgorithm;
-    std::uint16_t DigestSize;
-  };
-  constexpr std::uint16_t FsVerityHashAlgSha256 = 1;
-  constexpr std::uint16_t FsVerityHashAlgSha512 = 2;
-  constexpr std::uint16_t FsVerityMaxDigestSize = 64;
-  struct FsVerityDigestBufferWire {
-    FsVerityDigestHeaderWire Header;
-    std::uint8_t Digest[FsVerityMaxDigestSize];
-  };
-
   static_assert(sizeof(off_t) == sizeof(std::int64_t));
-  static_assert(sizeof(FsVerityDigestHeaderWire) == 4);
-  static_assert(offsetof(FsVerityDigestHeaderWire, DigestSize) == 2);
-  static_assert(IOC_FS_MEASURE_VERITY == _IOWR('f', 134, FsVerityDigestHeaderWire));
-  static_assert(sizeof(FsVerityDigestBufferWire) == sizeof(FsVerityDigestHeaderWire) + FsVerityMaxDigestSize);
-  static_assert(offsetof(FsVerityDigestBufferWire, Digest) == sizeof(FsVerityDigestHeaderWire));
 
   std::uint64_t ErrorResult(int Error) noexcept {
     return static_cast<std::uint64_t>(-Error);
@@ -114,13 +96,7 @@ namespace {
     if (ReadOnly) {
       struct statvfs FileSystem {};
       if (::fstatvfs(FD, &FileSystem) == 0 && (FileSystem.f_flag & ST_NOEXEC) != 0) {
-        FsVerityDigestBufferWire Digest {};
-        Digest.Header.DigestSize = FsVerityMaxDigestSize;
-        errno = 0;
-        if (::ioctl(FD, IOC_FS_MEASURE_VERITY, &Digest) == 0) {
-          Eligible = (Digest.Header.DigestAlgorithm == FsVerityHashAlgSha256 && Digest.Header.DigestSize == 32) ||
-                     (Digest.Header.DigestAlgorithm == FsVerityHashAlgSha512 && Digest.Header.DigestSize == 64);
-        }
+        Eligible = FEXCore::CPU::HasWasmFileVerity(FD);
       }
     }
 #else

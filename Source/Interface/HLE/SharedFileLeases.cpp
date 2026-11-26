@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SharedFileLeases.h"
 
+#include "FEXWasm/FileVerity.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/SharedMemoryAccess.h"
 
@@ -9,6 +10,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <limits>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -77,10 +79,35 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
   if (!FileSource || !FileSource->IsRegularFile()) {
     return -EOPNOTSUPP;
   }
-  if (FileOffset >= FileInfo->FileSize) {
+
+  // Admission is checked against the retained descriptor before consulting
+  // the page cache or publishing a lease. Once enabled, fs-verity also makes
+  // the bytes immutable for the retained file source's lifetime.
+  const int StableFD = FileSource->GetFileDescriptor();
+  if (StableFD < 0) {
+    return -EBADF;
+  }
+  if (!HasWasmFileVerity(StableFD)) {
+    return -EOPNOTSUPP;
+  }
+
+  struct stat FileStatus {};
+  errno = 0;
+  if (::fstat(StableFD, &FileStatus) != 0) {
+    return ErrorFromErrno();
+  }
+  if (!S_ISREG(FileStatus.st_mode)) {
+    return -EOPNOTSUPP;
+  }
+  if (FileStatus.st_size < 0) {
+    return -EOVERFLOW;
+  }
+  const uint64_t FileSize = static_cast<uint64_t>(FileStatus.st_size);
+
+  if (FileOffset >= FileSize) {
     return -EFAULT;
   }
-  const uint64_t ValidLength = std::min<uint64_t>(GuestPageSize, FileInfo->FileSize - FileOffset);
+  const uint64_t ValidLength = std::min<uint64_t>(GuestPageSize, FileSize - FileOffset);
   if (ValidLength == 0 || ValidLength > std::numeric_limits<uint32_t>::max()) {
     return -EFAULT;
   }
@@ -123,7 +150,7 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
   }
 
   std::array<std::byte, GuestPageSize> Page {};
-  if (!ReadFilePage(FileSource->GetFileDescriptor(), FileOffset, ValidBytes, Page)) {
+  if (!ReadFilePage(StableFD, FileOffset, ValidBytes, Page)) {
     return ErrorFromErrno();
   }
   const uint64_t SharedOffset = Slot * GuestPageSize;

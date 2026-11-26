@@ -9,10 +9,11 @@ namespace FEXCore::CPU {
 class WasmGuestFileSource;
 class WasmSharedMemoryAccess;
 
-// Private broker-owned read-only staging leases for regular-file pages. This
-// loads data into auxiliary memory; it does not publish guest VMAs or integrate
-// with mmap. One registry owns the entire auxiliary memory. The caller must
-// serialize its operations and keep the memory alive for every lease.
+// Private broker-owned read-only staging leases for fs-verity-protected
+// regular-file pages. This loads data into auxiliary memory; it does not
+// publish guest VMAs or integrate with mmap. One registry owns the entire
+// auxiliary memory. The caller must serialize its operations and keep the
+// memory alive for every lease.
 class WasmSharedFileLeases final {
 public:
   struct Lease {
@@ -25,6 +26,7 @@ public:
   WasmSharedFileLeases(const WasmSharedFileLeases&) = delete;
   WasmSharedFileLeases& operator=(const WasmSharedFileLeases&) = delete;
 
+  // Admission requires successful fs-verity proof on the retained file source.
   [[nodiscard]] int Acquire(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept;
   [[nodiscard]] int Release(uint64_t Owner, uint64_t Token) noexcept;
   void ReleaseOwner(uint64_t Owner) noexcept;

@@ -6,6 +6,7 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/FileVerity.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
@@ -61,28 +62,12 @@ constexpr std::uint32_t IOC_WATCH_QUEUE_SET_FILTER = 0x5761;
 static_assert(IOC_WATCH_QUEUE_SET_SIZE == _IO('W', 0x60));
 static_assert(IOC_WATCH_QUEUE_SET_FILTER == _IO('W', 0x61));
 
-// x86-64 Linux UAPI: _IOWR('f', 134, struct fsverity_digest). Keep the
-// command and header local so this adapter does not depend on libc's fs-verity
-// header version or on the host target's pointer size.
-constexpr std::uint32_t IOC_FS_MEASURE_VERITY = 0xc0046686;
-struct FsVerityDigestHeaderWire {
-  std::uint16_t DigestAlgorithm;
-  std::uint16_t DigestSize;
-};
-static_assert(sizeof(FsVerityDigestHeaderWire) == 4);
-static_assert(offsetof(FsVerityDigestHeaderWire, DigestAlgorithm) == 0);
-static_assert(offsetof(FsVerityDigestHeaderWire, DigestSize) == 2);
-static_assert(IOC_FS_MEASURE_VERITY == _IOWR('f', 134, FsVerityDigestHeaderWire));
-
-constexpr std::uint16_t FsVerityHashAlgSha256 = 1;
-constexpr std::uint16_t FsVerityHashAlgSha512 = 2;
-constexpr std::uint16_t FsVerityMaxDigestSize = 64;
-struct FsVerityDigestBufferWire {
-  FsVerityDigestHeaderWire Header;
-  std::uint8_t Digest[FsVerityMaxDigestSize];
-};
-static_assert(sizeof(FsVerityDigestBufferWire) == sizeof(FsVerityDigestHeaderWire) + FsVerityMaxDigestSize);
-static_assert(offsetof(FsVerityDigestBufferWire, Digest) == sizeof(FsVerityDigestHeaderWire));
+using FEXCore::CPU::FsVerityDigestBufferWire;
+using FEXCore::CPU::FsVerityDigestHeaderWire;
+using FEXCore::CPU::FsVerityHashAlgSha256;
+using FEXCore::CPU::FsVerityHashAlgSha512;
+using FEXCore::CPU::FsVerityMaxDigestSize;
+using FEXCore::CPU::IOC_FS_MEASURE_VERITY;
 
 struct WatchNotificationFilterHeaderWire {
   std::uint32_t NumFilters;
