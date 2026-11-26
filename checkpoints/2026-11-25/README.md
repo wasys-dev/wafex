@@ -3994,6 +3994,14 @@ Each run verified the program's exact output and exit status and
 closed the machine and all three devices. The browser also closed
 the page and process. See `2026-11-27/ethtool-channels-ring`.
 
+JIT `de15cd4` also supports `ETHTOOL_GCOALESCE` through the same
+adapter. A virtio-net interface returned its receive and transmit
+coalescing settings. Both x86 ABIs checked the exact 92-byte output,
+canaries and the invalid nested pointer error. The baseline rejected
+the getter. Node and two Chromium 153.0.8010.36 rounds per ABI passed,
+including machine and all three device closures. See
+`2026-11-27/ethtool-coalesce`.
+
 ## Extended precision minimum and maximum
 
 JIT `ccb678d` exports x86-64 `fminl` and `fmaxl` at
