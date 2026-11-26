@@ -394,10 +394,13 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
 #ifdef O_PATH
   PathOnly = (FileFlags & O_PATH) != 0;
 #endif
-  if (!PathOnly && (FileFlags & O_ACCMODE) == O_WRONLY) {
+  const int FileAccessMode = FileFlags & O_ACCMODE;
+  if (!PathOnly && FileAccessMode == O_WRONLY) {
     return FileMappingFailure(EACCES);
   }
-  const bool WritableFD = !PathOnly && (FileFlags & O_ACCMODE) == O_RDWR;
+  const bool ReadableRegularPrivate = RegularFile && !Shared && !PathOnly &&
+                                     (FileAccessMode == O_RDONLY || FileAccessMode == O_RDWR);
+  const bool WritableFD = !PathOnly && FileAccessMode == O_RDWR;
   if (Shared && GuestRequestsWrite && !WritableFD && !PathOnly) {
     return FileMappingFailure(EACCES);
   }
@@ -459,6 +462,7 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
   const int MappingFlags = Shared ? MAP_SHARED : MAP_PRIVATE;
   bool HostWritable = !Shared || WritableFD;
   int HostProtection = Shared ? (PROT_READ | (HostWritable ? PROT_WRITE : 0)) : (PROT_READ | PROT_WRITE);
+  errno = 0;
   void* Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MappingFlags,
                          FileSource->GetFileDescriptor(), static_cast<off_t>(AlignedFileOffset));
   if (Mapping == MAP_FAILED && Shared && HostWritable && !GuestRequestsWrite) {
@@ -472,7 +476,53 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
                      static_cast<off_t>(AlignedFileOffset));
   }
   if (Mapping == MAP_FAILED) {
-    return std::nullopt;
+    const int MapError = errno != 0 ? errno : EIO;
+    const bool RetryWithPrivateCopy = ReadableRegularPrivate && MapError == EINVAL;
+    if (!RetryWithPrivateCopy) {
+      return FileMappingFailure(MapError);
+    }
+
+    // The default Wasm Linux profile omits CONFIG_WASM_FILE_MMAP, so its kernel
+    // can reject otherwise valid private regular-file mappings with EINVAL,
+    // including ranges entirely within EOF. Recreate the MAP_PRIVATE image in
+    // zero-filled anonymous memory; the guest mapping layer still reports the
+    // original beyond-EOF bus-error range.
+    errno = 0;
+    Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (Mapping == MAP_FAILED) {
+      return std::nullopt;
+    }
+
+    std::uint64_t BytesToRead {};
+    if (AlignedFileOffset < ObservedFileSize) {
+      BytesToRead = std::min(RoundedMappingLength, ObservedFileSize - AlignedFileOffset);
+    }
+    std::uint64_t BytesRead = 0;
+    const std::uint64_t MaxReadSize = static_cast<std::uint64_t>(std::numeric_limits<ssize_t>::max());
+    while (BytesRead < BytesToRead) {
+      const std::uint64_t ChunkLength = std::min(BytesToRead - BytesRead, MaxReadSize);
+      const auto ReadOffset = static_cast<off_t>(AlignedFileOffset + BytesRead);
+      const ssize_t ReadResult = ::pread(FileSource->GetFileDescriptor(), static_cast<char*>(Mapping) + BytesRead,
+                                         static_cast<std::size_t>(ChunkLength), ReadOffset);
+      if (ReadResult < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        const int ReadError = errno != 0 ? errno : EIO;
+        (void)::munmap(Mapping, static_cast<std::size_t>(RoundedMappingLength));
+        return FileMappingFailure(ReadError);
+      }
+      if (static_cast<std::uint64_t>(ReadResult) > ChunkLength) {
+        (void)::munmap(Mapping, static_cast<std::size_t>(RoundedMappingLength));
+        return FileMappingFailure(EIO);
+      }
+      if (ReadResult == 0) {
+        // The file may have shrunk since fstat; the anonymous mapping remains
+        // zero-filled after the bytes that were successfully read.
+        break;
+      }
+      BytesRead += static_cast<std::uint64_t>(ReadResult);
+    }
   }
 
   std::shared_ptr<WasmGuestPrivateFileState> PrivateFileState;
