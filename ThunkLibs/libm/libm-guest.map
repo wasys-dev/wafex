@@ -32,7 +32,7 @@ GLIBC_2.2.5 {
     modf; modff;
     nan; nanf; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
     pow; powf;
-    remainder; remainderf; remainderl; remquo; remquof;
+    remainder; remainderf; remainderl; remquo; remquof; remquol;
     rint; rintf; round; roundf;
     scalbln; scalblnf; scalbn; scalbnf;
     signgam;

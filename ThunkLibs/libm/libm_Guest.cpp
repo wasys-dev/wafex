@@ -84,6 +84,21 @@ void CheckX87RemainderOperand(const long double& Value, X87Encoding Raw) noexcep
 }
 
 template<bool Nearest>
+long double X87RemainderLoop(const long double& Left, const long double& Right, uint16_t& Status) noexcept {
+  long double Result;
+  // FSTSW is waiting. Keep its final condition codes for remquol before
+  // FSTP drops the divisor and leaves the 80-bit result in ST(0).
+  if constexpr (Nearest) {
+    __asm__ volatile("fldt %3\n\tfldt %2\n1:\n\tfprem1\n\tfstsw %1\n\ttestw $0x0400, %1\n\tjnz 1b\n\tfstp %%st(1)"
+                     : "=t"(Result), "=&a"(Status) : "m"(Left), "m"(Right) : "st(1)", "cc");
+  } else {
+    __asm__ volatile("fldt %3\n\tfldt %2\n1:\n\tfprem\n\tfstsw %1\n\ttestw $0x0400, %1\n\tjnz 1b\n\tfstp %%st(1)"
+                     : "=t"(Result), "=&a"(Status) : "m"(Left), "m"(Right) : "st(1)", "cc");
+  }
+  return Result;
+}
+
+template<bool Nearest>
 long double X87Remainder(const long double& Left, const long double& Right) noexcept {
   const auto LHS = ReadX87Encoding(Left);
   const auto RHS = ReadX87Encoding(Right);
@@ -105,18 +120,8 @@ long double X87Remainder(const long double& Left, const long double& Right) noex
     return WithX87Sign({X87IntegerBit | X87QuietBit, X87Exponent}, X87Sign);
   }
 
-  long double Result;
-  // Each partial iteration reduces the exponent gap. FSTSW is waiting and
-  // C2 is the instruction's completion bit. FSTP then drops the divisor
-  // while retaining the full 80-bit result in ST(0) for the guest ABI.
-  if constexpr (Nearest) {
-    __asm__ volatile("fldt %2\n\tfldt %1\n1:\n\tfprem1\n\tfstsw %%ax\n\ttestw $0x0400, %%ax\n\tjnz 1b\n\tfstp %%st(1)"
-                     : "=t"(Result) : "m"(Left), "m"(Right) : "ax", "st(1)", "cc");
-  } else {
-    __asm__ volatile("fldt %2\n\tfldt %1\n1:\n\tfprem\n\tfstsw %%ax\n\ttestw $0x0400, %%ax\n\tjnz 1b\n\tfstp %%st(1)"
-                     : "=t"(Result) : "m"(Left), "m"(Right) : "ax", "st(1)", "cc");
-  }
-  return Result;
+  uint16_t Status;
+  return X87RemainderLoop<Nearest>(Left, Right, Status);
 }
 
 template<typename UInt>
@@ -515,6 +520,33 @@ long double fmodl(long double Left, long double Right) noexcept {
 
 long double remainderl(long double Left, long double Right) noexcept {
   return X87Remainder<true>(Left, Right);
+}
+
+long double remquol(long double Left, long double Right, int* Quotient) noexcept {
+  const auto LHS = ReadX87Encoding(Left);
+  const auto RHS = ReadX87Encoding(Right);
+  const uint16_t LeftExponent = LHS.SignExponent & X87Exponent;
+  const uint16_t RightExponent = RHS.SignExponent & X87Exponent;
+  if (LeftExponent == X87Exponent || (RightExponent == 0 && RHS.Significand == 0) ||
+      X87RemainderUnordered(LHS) || X87RemainderUnordered(RHS)) {
+    // glibc performs (x*y)/(x*y) on invalid input, preserving the
+    // caller's quotient storage and errno, including for NaN operands.
+    long double Result;
+    __asm__ volatile("fldt %1\n\tfldt %2\n\tfmulp\n\tfdiv %%st(0), %%st" : "=t"(Result) : "m"(Left), "m"(Right) : "st(1)");
+    return Result;
+  }
+  if (RightExponent == X87Exponent) {
+    CheckX87RemainderOperand(Left, LHS);
+    *Quotient = 0;
+    return WithX87Sign(LHS, LHS.SignExponent & X87Sign);
+  }
+
+  uint16_t Status;
+  const long double Result = X87RemainderLoop<true>(Left, Right, Status);
+  // C0:C3:C1 holds the magnitude of the completed quotient modulo eight.
+  const int Magnitude = ((Status >> 6) & 4) | ((Status >> 13) & 2) | ((Status >> 9) & 1);
+  *Quotient = ((LHS.SignExponent ^ RHS.SignExponent) & X87Sign) != 0 ? -Magnitude : Magnitude;
+  return Result;
 }
 
 double nexttoward(double From, long double Toward) noexcept {
