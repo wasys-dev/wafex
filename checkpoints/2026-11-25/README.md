@@ -1369,6 +1369,27 @@ broker also passed its Node regression. See the recovery archive
 `2026-11-27/fex-managed-file-writeback`. Ordinary x86 writable mappings
 still need store, atomic operation, synchronization and syscall integration.
 
+### Writable shared pages in FEX store callbacks
+
+Private `1959a6a` adds an explicit writable lease request for pinned-file
+arenas and typed write translation for shared FEX mappings. Scalar and
+vector callbacks validate the full destination before writing. Permission
+checks alone leave the backing unchanged. A writable auxiliary mapping
+cannot be inherited by fork until the child's lease lifecycle is supported.
+
+The normal Wasm64 FEX build linked successfully. A separate Wasm64 callback
+fixture ran on Node and on Chromium 153.0.8010.36 in two independent rounds.
+The broker saw the independent writer's scalar and vector stores before
+flush. The fixture also checked protection, a store across an unmapped gap,
+and explicit and final-release writeback without extending EOF. Node
+confirmed machine shutdown. Both browser rounds confirmed machine and
+device shutdown. The sources, input hashes, images and logs are in the
+private recovery archive at `2026-11-27/fex-managed-guest-stores`.
+
+The fixture installs typed mappings directly and invokes the FEX callbacks.
+Ordinary x86 mmap selection, syscall output buffers, atomic operations and
+msync still require integration with the broker-managed route.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
