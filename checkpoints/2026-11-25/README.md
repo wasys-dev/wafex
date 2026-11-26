@@ -2668,7 +2668,18 @@ Node and two Chromium 151.0.7922.34 rounds each. The browser
 waited for the machine and both devices before closing the page
 and browser. The libz consumer checked exact output and exit status.
 The independent FEXServer relink exposed a guest stack growth
-dependency and needs separate verification. This exec result
-applies to fixed binfmt_misc registration. The private recovery
-directory under `~/.local/state/codex-private-recovery/20261126/chroot-exec-allocator`
+dependency. JIT `73b63c3` and FEX `9d964c0e7` remove the direct
+dependency from Core and install the existing growth operation
+through a private LinuxEmulation service for active x86 threads.
+FEX and FEXServer both relinked with the fixed SDK. The proc-free
+pathname exec and libz stream copy passed again with both rebuilt
+executables. The timerfd regression also passed. It checks that an
+invalid fd leaves the mapping intact and that a valid gettime
+copies the result across the boundary into a grown guest stack.
+All three passed Node and two Chromium rounds with machine and
+device shutdown followed by page and browser closure.
+
+The pathname exec result applies to fixed binfmt_misc registration.
+The private recovery directory under
+`~/.local/state/codex-private-recovery/20261126/chroot-exec-allocator`
 contains the fixtures, images and logs.
