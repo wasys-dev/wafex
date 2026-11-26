@@ -277,6 +277,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
   }
 
   int StableInFD = -1;
+  bool BorrowedStableInFD = false;
   std::optional<long> PipeToFileResult;
   if (!OutOffsetCopyFailed && !InOffsetCopyFailed) {
     if (GuestInOffset == 0) {
@@ -286,21 +287,26 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSplice64(FEXCore::Co
     if (!PipeToFileResult) {
       const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareSpliceInputSync(
         Frame, FEX::HLE::_SyscallHandler, InFD, OutFD, GuestInOffset != 0 ? &InOffset : nullptr, GuestOutOffset != 0, Length,
-        StableInFD);
+        StableInFD, BorrowedStableInFD);
       if (SyncResult != 0) {
         return SyncResult;
       }
     }
   }
-  ScopedStableDescriptor StableSource {StableInFD};
+  ScopedStableDescriptor StableSource {BorrowedStableInFD ? -1 : StableInFD};
 
   long Result;
   if (PipeToFileResult) {
     Result = *PipeToFileResult;
   } else {
-    errno = 0;
-    Result = ::syscall(static_cast<long>(SYS_splice), static_cast<long>(StableInFD >= 0 ? StableInFD : InFD), HostInOffset,
-                       static_cast<long>(OutFD), HostOutOffset, static_cast<long>(Length), static_cast<long>(Flags));
+    if (BorrowedStableInFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(StableInFD)) {
+      errno = ESTALE;
+      Result = -1;
+    } else {
+      errno = 0;
+      Result = ::syscall(static_cast<long>(SYS_splice), static_cast<long>(StableInFD >= 0 ? StableInFD : InFD), HostInOffset,
+                         static_cast<long>(OutFD), HostOutOffset, static_cast<long>(Length), static_cast<long>(Flags));
+    }
   }
   if (Result < 0) {
     return SyscallResult(Result);

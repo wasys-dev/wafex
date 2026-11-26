@@ -275,8 +275,9 @@ std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, 
 
 std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
                                               std::int32_t InFD, const std::int64_t* InputOffset, std::uint64_t Count,
-                                              int& StableInFD) noexcept {
+                                              int& StableInFD, bool& Borrowed) noexcept {
   StableInFD = -1;
+  Borrowed = false;
   if (Count == 0 || Frame == nullptr || Handler == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr) {
     return 0;
   }
@@ -290,22 +291,27 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     return 0;
   }
 
-  // Keep the source object stable across preflight, writeback, and transfer.
-  // The output descriptor is intentionally left on the original syscall path;
-  // it can still be concurrently reused between preflight and transfer.
-  errno = 0;
-  const int DuplicatedFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
-  if (DuplicatedFD < 0) {
-    // Descriptor pressure from the internal pin must not replace sendfile's
-    // own result. Fall back to its original descriptor path; this rare path
-    // cannot provide the extra shared-mapping writeback.
-    return 0;
+  // Keep ordinary sources stable with a duplicate. A managed writable source
+  // borrows its original descriptor so closing an internal duplicate cannot
+  // release process-owned POSIX locks.
+  const bool BorrowOriginalFD = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(InFD);
+  int DuplicatedFD = -1;
+  int ReadFD = InFD;
+  if (!BorrowOriginalFD) {
+    errno = 0;
+    DuplicatedFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
+    if (DuplicatedFD < 0) {
+      // Descriptor pressure from the internal pin must not replace sendfile's
+      // own result. Fall back to its original descriptor path.
+      return 0;
+    }
+    ReadFD = DuplicatedFD;
   }
   ScopedFileDescriptor StableSource {DuplicatedFD};
 
   // A closed output number can be allocated by the source pin. Drop the pin
   // and let sendfile check the actual descriptors and original byte count.
-  if (DuplicatedFD == OutFD) {
+  if (DuplicatedFD >= 0 && DuplicatedFD == OutFD) {
     return 0;
   }
 
@@ -318,7 +324,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     ProbeOffset = *InputOffset;
     ProbeOffsetPointer = &ProbeOffset;
   }
-  const long ProbeResult = RawSendfile64(OutFD, DuplicatedFD, ProbeOffsetPointer, 0);
+  const long ProbeResult = RawSendfile64(OutFD, ReadFD, ProbeOffsetPointer, 0);
   if (ProbeResult < 0) {
     return ErrorResult(HostError());
   }
@@ -337,11 +343,25 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
 
     struct stat FileStatus {};
     errno = 0;
-    if (::fstat(DuplicatedFD, &FileStatus) != 0 || !S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+    if (::fstat(ReadFD, &FileStatus) != 0) {
       // Non-regular files and unusual fstat failures remain on sendfile's real
       // path. The preflight already established the ordinary descriptor checks.
+      if (!BorrowOriginalFD) {
+        StableInFD = StableSource.Release();
+      }
+      return 0;
+    }
+    if (!S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+      if (BorrowOriginalFD) {
+        return ErrorResult(ESTALE);
+      }
       StableInFD = StableSource.Release();
       return 0;
+    }
+
+    const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+    if (BorrowOriginalFD && ManagedSession == nullptr) {
+      return ErrorResult(ESTALE);
     }
 
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
@@ -359,9 +379,8 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     }
 
     if (SyncLength != 0) {
-      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
       if (ManagedSession != nullptr) {
-        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, ReadFD);
         if (FlushResult != 0) {
           return FlushResult;
         }
@@ -378,14 +397,20 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     }
   }
 
-  StableInFD = StableSource.Release();
+  if (BorrowOriginalFD) {
+    StableInFD = InFD;
+    Borrowed = true;
+  } else {
+    StableInFD = StableSource.Release();
+  }
   return 0;
 }
 
 std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t InFD,
                                             std::int32_t OutFD, const std::int64_t* InputOffset, bool OutputOffsetPresent,
-                                            std::uint64_t Length, int& StableInFD) noexcept {
+                                            std::uint64_t Length, int& StableInFD, bool& Borrowed) noexcept {
   StableInFD = -1;
+  Borrowed = false;
   if (Length == 0 || OutputOffsetPresent || (InputOffset != nullptr && *InputOffset < 0) || Frame == nullptr || Handler == nullptr ||
       Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr) {
     return 0;
@@ -400,17 +425,23 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     return 0;
   }
 
-  // Pin only the regular-file source. If the pin fails, leave all descriptor
-  // and transfer errors to the original splice syscall.
-  errno = 0;
-  const int DuplicatedFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
-  if (DuplicatedFD < 0) {
-    return 0;
+  // Pin ordinary sources. Borrow a managed source so an internal close cannot
+  // release process-owned POSIX locks.
+  const bool BorrowOriginalFD = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(InFD);
+  int DuplicatedFD = -1;
+  int ReadFD = InFD;
+  if (!BorrowOriginalFD) {
+    errno = 0;
+    DuplicatedFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
+    if (DuplicatedFD < 0) {
+      return 0;
+    }
+    ReadFD = DuplicatedFD;
   }
   ScopedFileDescriptor StableSource {DuplicatedFD};
 
   errno = 0;
-  const int InputFlags = ::fcntl(DuplicatedFD, F_GETFL);
+  const int InputFlags = ::fcntl(ReadFD, F_GETFL);
   if (InputFlags < 0) {
     return 0;
   }
@@ -423,8 +454,15 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
   }
 
   struct stat InitialInputStatus {};
-  if (::fstat(DuplicatedFD, &InitialInputStatus) != 0 || !S_ISREG(InitialInputStatus.st_mode)) {
+  if (::fstat(ReadFD, &InitialInputStatus) != 0) {
     return 0;
+  }
+  if (!S_ISREG(InitialInputStatus.st_mode) || InitialInputStatus.st_size < 0) {
+    if (!BorrowOriginalFD) {
+      return 0;
+    }
+    // Defer managed-source identity failure until after destination
+    // validation, then confirm it from the locked fstat snapshot below.
   }
 
   struct stat OutputStatus {};
@@ -455,11 +493,25 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
 
     struct stat FileStatus {};
     errno = 0;
-    if (::fstat(DuplicatedFD, &FileStatus) != 0 || !S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
-      // Preserve the real syscall path for unusual or concurrently changing
-      // files. The stable descriptor still names the original source object.
+    if (::fstat(ReadFD, &FileStatus) != 0) {
+      // Preserve the real syscall path for unusual fstat failures. An ordinary
+      // source retains its duplicate so the later transfer uses the same file.
+      if (!BorrowOriginalFD) {
+        StableInFD = StableSource.Release();
+      }
+      return 0;
+    }
+    if (!S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+      if (BorrowOriginalFD) {
+        return ErrorResult(ESTALE);
+      }
       StableInFD = StableSource.Release();
       return 0;
+    }
+
+    const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+    if (BorrowOriginalFD && ManagedSession == nullptr) {
+      return ErrorResult(ESTALE);
     }
 
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
@@ -477,9 +529,8 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     }
 
     if (SyncLength != 0) {
-      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
       if (ManagedSession != nullptr) {
-        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, ReadFD);
         if (FlushResult != 0) {
           return FlushResult;
         }
@@ -493,7 +544,12 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     }
   }
 
-  StableInFD = StableSource.Release();
+  if (BorrowOriginalFD) {
+    StableInFD = InFD;
+    Borrowed = true;
+  } else {
+    StableInFD = StableSource.Release();
+  }
   return 0;
 }
 } // namespace FEX::HLE

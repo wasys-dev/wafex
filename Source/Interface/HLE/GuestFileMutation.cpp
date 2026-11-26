@@ -1988,14 +1988,19 @@ long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
   // Pipes and sockets keep their source-only synchronization. Their transfer
   // can block while a peer changes a mapping, so run it outside the VMA lock.
   int StableInFD = -1;
+  bool BorrowedStableInFD = false;
   const std::uint64_t PrepareResult = FEXWasmPrepareSendfileInputSync(Frame, Handler, OutFD, InFD, InputOffset, Count,
-                                                                     StableInFD);
+                                                                     StableInFD, BorrowedStableInFD);
   if (PrepareResult != 0) {
     const int Error = static_cast<int>(-static_cast<std::int64_t>(PrepareResult));
     errno = Error > 0 ? Error : EIO;
     return -1;
   }
-  const ScopedFileDescriptor Source {StableInFD};
+  const ScopedFileDescriptor Source {BorrowedStableInFD ? -1 : StableInFD};
+  if (BorrowedStableInFD && FEXWasmBorrowedReadFDIsStale(StableInFD)) {
+    errno = ESTALE;
+    return -1;
+  }
   return RawSendfile64(StableInFD >= 0 ? StableInFD : InFD, OutFD, InputOffset, Count);
 }
 
