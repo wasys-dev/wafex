@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMappingSync.h"
 
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/HostSyscall.h"
@@ -404,7 +405,18 @@ FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, 
     // mlock and VM_LOCKED from this guest kernel, so the software map has no
     // possible locked range to reject here.
     if ((Flags & MS_SYNC) != 0 && Mapping.Shared && Mapping.FileSource && !Mapping.BusError) {
-      if (Mapping.SharedFileChunk) {
+      if (Mapping.AuxiliaryReadBacking && Mapping.AuxiliaryReadBacking->IsWritable()) {
+        // Writable broker leases have their own durable flush operation. The
+        // captured mapping copy retains the lease, and this socket operation
+        // runs outside WasmGuestMemoryGuard.
+        const int FlushResult = Mapping.AuxiliaryReadBacking->Flush();
+        if (FlushResult != 0) {
+          if (FlushResult < 0) {
+            return static_cast<std::uint64_t>(static_cast<std::int64_t>(FlushResult));
+          }
+          return ErrorResult(EIO);
+        }
+      } else if (Mapping.SharedFileChunk) {
         const std::uint64_t MappingOffset = Cursor - Mapping.Base;
         if (MappingOffset > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset ||
             Cursor > std::numeric_limits<std::uint64_t>::max() - (std::min(End, MappingEnd) - Cursor)) {
