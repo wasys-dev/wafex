@@ -2807,3 +2807,23 @@ The browser checks awaited machine and device shutdown in each round
 and closed the page and browser. Images and logs are under
 `~/.local/state/codex-private-recovery/20261126/libm-sqrtl` and
 `~/.local/state/codex-private-recovery/20261126/original-gawk`.
+
+## Extended precision frexp and original GNU xargs
+
+JIT `e42fe0a` exports `frexpl@GLIBC_2.2.5`. It splits the input into
+the exact signed extended-precision fraction and exponent at the default
+x87 precision. Normalization of exponent-zero inputs uses the x87
+multiply path and observes the precision control and exception flags.
+The dynamic x86 consumer checked 121 fixed cases, including the smallest
+subnormal, payloads, exponent output width and control-word preservation.
+
+Ubuntu's original GNU xargs ran `-0 -a items -P 2 -n 1` with the original
+GNU basename. Six NUL-separated arguments included whitespace, a newline
+and quoting characters. All six child invocations produced the expected
+line and xargs returned success.
+
+Both workloads passed Node and two Chromium 151.0.7922.34 rounds.
+Each browser round awaited machine and device shutdown before page and
+browser closure. Images and logs are under
+`~/.local/state/codex-private-recovery/20261126/libm-frexpl` and
+`~/.local/state/codex-private-recovery/20261126/original-xargs`.
