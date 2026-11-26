@@ -2911,6 +2911,31 @@ device, page and browser closure. Evidence is under
 `~/.local/state/codex-private-recovery/20261126/borrowed-fork-tls-helper`.
 FEX child registration and guest signal state remain separate integration work.
 
+## Translated clone3 child with borrowed address space
+
+FEX `82c70721d` and JIT `548a697` add the opt-in
+`FEX_WASM_SHARED_GUEST_VFORK` configuration. It requires software
+mappings, the private Worker code arena and the SDK's matching musl
+source. The callback installs independent host TLS before creating a
+child FEX frame and JIT runtime. The child uses the parent's x86 address
+space, starts at the supplied x86 stack top and releases its runtime
+before returning an exit status.
+
+The same static x86 ELF passed on native Linux and on the fixed Wasm64
+SDK in Node 24.18.0 and two Chromium 151.0.7922.34 rounds. The parent
+observes the child's shared write before calling wait4, then checks the
+returned PID and exit status 37. The launcher checks the program's exact
+output and exit status 7. The Node runner awaits shutdown. Both Chromium
+rounds confirmed machine and device closure before the page and browser
+closed. The exact image, input hashes and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-shared-clone3`.
+
+This profile handles one x86-64 clone3 flag combination with a supplied
+stack and a sole tracked parent. It blocks child signals and allows exit
+and process identity syscalls. Child exec, signal semantics, cleanup after
+abnormal child termination and unmodified posix_spawn consumers remain
+pending.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
