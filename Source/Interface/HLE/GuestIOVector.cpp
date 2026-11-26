@@ -408,14 +408,13 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     PayloadOffset += Entry.SelectedLength;
   }
 
-  const uint32_t RequiredProtection = IsRead ? FEXCore::CPU::WasmGuestAddressSpace::Write : FEXCore::CPU::WasmGuestAddressSpace::Read;
   if (IsRead) {
     // Do not hold the mapping guard over a potentially blocking host syscall.
     // Preflight every selected guest destination before reading host data.
     for (uint32_t Index = 0; Index < VectorCount; ++Index) {
       const auto& Entry = Entries.get()[Index];
       if (Entry.SelectedLength != 0 &&
-          FEXWasmValidateGuestRange(Frame, Entry.Base, Entry.SelectedLength, RequiredProtection) != 0) {
+          FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Entry.Base, Entry.SelectedLength) != 0) {
         return ErrorResult(EFAULT);
       }
     }
