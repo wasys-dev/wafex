@@ -2882,6 +2882,21 @@ its original handler and code arena. The browser checked the exact TLS
 stage, pass and machine, device, page and browser closure. Evidence is
 under `~/.local/state/codex-private-recovery/20261126/shared-vfork-host-state`.
 
+JIT `8f8a794` verifies separate host TLS storage in the same callback
+profile. The private probe uses the pinned musl `d485dfd` internal
+headers and static startup archive. It prepares a distinct libc TLS
+record and compiler TLS block. The child installs its kernel thread
+pointer with `set_thread_area`, initializes compiler TLS from its
+template and checks that both addresses differ from the parent's.
+The parent retains its thread record, errno and TLS contents, reaps
+the child with status 73 and releases the three child mappings.
+The exact image passed Node and two Chromium rounds with full closure.
+The executable SHA-256, source and logs are under
+`~/.local/state/codex-private-recovery/20261126/shared-vfork-isolated-tls`.
+The probe covers the startup image's compiler TLS and the libc thread
+record. Allocator state, FEX thread registration, dynamic TLS and
+exec-time cleanup still require integration checks.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
