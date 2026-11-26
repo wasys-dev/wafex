@@ -12,9 +12,11 @@ class WasmSharedMemoryAccess;
 
 // One registry owns the entire auxiliary memory. The caller serializes its
 // operations and keeps the memory alive for every lease. The default arena
-// admits verified immutable files. A managed arena admits one pinned,
-// fixed-size writable file. Its owner must route mutations through the arena
-// and synchronize page writes with writeback and retirement.
+// admits verified immutable files. A managed arena admits one pinned writable
+// file and keeps its observed size fixed while any lease or page slot is live;
+// the broker may refresh that size only while the arena is empty. Its owner
+// must route mutations through the arena and synchronize page writes with
+// writeback and retirement.
 class WasmSharedFileLeases final {
 public:
   struct Lease {
@@ -64,6 +66,7 @@ private:
 
   using LeaseMap = std::map<uint64_t, LeaseRecord>;
 
+  [[nodiscard]] int RefreshManagedSizeIfIdle(uint64_t ObservedSize) noexcept;
   int FlushPage(const PageKey& Key, const PageRecord& Page) noexcept;
   void ReleaseLease(LeaseMap::iterator It) noexcept;
   void AdvanceToken() noexcept;

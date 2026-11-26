@@ -77,6 +77,27 @@ void WasmSharedFileLeases::AdvanceToken() noexcept {
   }
 }
 
+int WasmSharedFileLeases::RefreshManagedSizeIfIdle(uint64_t ObservedSize) noexcept {
+  if (!ManagedFile || !ManagedSize) {
+    return -EACCES;
+  }
+  const auto PinnedFileSize = WritableFileSize(ManagedFile->GetFileDescriptor());
+  if (!PinnedFileSize || *PinnedFileSize != ObservedSize) {
+    return -ESTALE;
+  }
+  if (*ManagedSize == ObservedSize) {
+    return 0;
+  }
+  if (!Leases.empty() || !PagesByKey.empty() || !PagesBySlot.empty()) {
+    return -ESTALE;
+  }
+
+  // The managed file may grow or shrink before its first lease, or after all
+  // leases and page slots have retired. Never rebase while a view is live.
+  ManagedSize = ObservedSize;
+  return 0;
+}
+
 int WasmSharedFileLeases::AcquireWritable(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept {
   if (!ManagedFile) {
     return -EOPNOTSUPP;
@@ -116,9 +137,6 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
         FileSource->GetInode() != ManagedFile->GetInode()) {
       return -EACCES;
     }
-    if (WritableFileSize(ManagedFile->GetFileDescriptor()) != ManagedSize) {
-      return -ESTALE;
-    }
   } else if (!HasWasmFileVerity(StableFD)) {
     return -EOPNOTSUPP;
   }
@@ -135,8 +153,10 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
     return -EOVERFLOW;
   }
   const uint64_t FileSize = static_cast<uint64_t>(FileStatus.st_size);
-  if (ManagedFile && FileSize != *ManagedSize) {
-    return -ESTALE;
+  if (ManagedFile) {
+    if (const int RefreshResult = RefreshManagedSizeIfIdle(FileSize); RefreshResult != 0) {
+      return RefreshResult;
+    }
   }
 
   if (FileOffset >= FileSize) {
@@ -348,8 +368,9 @@ int WasmSharedFileLeases::FlushFile(int FD) noexcept {
       static_cast<uint64_t>(Status.st_ino) != ManagedFile->GetInode()) {
     return -EACCES;
   }
-  if (static_cast<uint64_t>(Status.st_size) != *ManagedSize) {
-    return -ESTALE;
+  const uint64_t FileSize = static_cast<uint64_t>(Status.st_size);
+  if (const int RefreshResult = RefreshManagedSizeIfIdle(FileSize); RefreshResult != 0) {
+    return RefreshResult;
   }
 
   for (const auto& [Key, Page] : PagesByKey) {
