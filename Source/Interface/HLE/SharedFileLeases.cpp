@@ -9,15 +9,29 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <fcntl.h>
 #include <limits>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <utility>
 
 namespace FEXCore::CPU {
 namespace {
   int ErrorFromErrno() noexcept {
     return -(errno != 0 ? errno : EIO);
+  }
+
+  std::optional<uint64_t> WritableFileSize(int FD) noexcept {
+    const int Flags = ::fcntl(FD, F_GETFL);
+    if (Flags < 0 || (Flags & O_ACCMODE) != O_RDWR || (Flags & (O_APPEND | O_DIRECT))) {
+      return {};
+    }
+    struct stat Status {};
+    if (::fstat(FD, &Status) != 0 || !S_ISREG(Status.st_mode) || Status.st_size < 0) {
+      return {};
+    }
+    return static_cast<uint64_t>(Status.st_size);
   }
 
   bool ReadFilePage(int FD, uint64_t FileOffset, uint32_t ValidBytes,
@@ -49,8 +63,11 @@ namespace {
   }
 } // namespace
 
-WasmSharedFileLeases::WasmSharedFileLeases(WasmSharedMemoryAccess& Memory_) noexcept
-  : Memory {Memory_} {}
+WasmSharedFileLeases::WasmSharedFileLeases(WasmSharedMemoryAccess& Memory_,
+                                         std::shared_ptr<const WasmGuestFileSource> ManagedFile_) noexcept
+  : Memory {Memory_}
+  , ManagedFile {std::move(ManagedFile_)}
+  , ManagedSize {ManagedFile ? WritableFileSize(ManagedFile->GetFileDescriptor()) : std::nullopt} {}
 
 void WasmSharedFileLeases::AdvanceToken() noexcept {
   if (NextToken == std::numeric_limits<uint64_t>::max()) {
@@ -71,7 +88,7 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
     return -EOVERFLOW;
   }
 
-  auto FileInfo = WasmGuestBacking::OpenFileSource(FD, true, false);
+  auto FileInfo = WasmGuestBacking::OpenFileSource(FD, true, ManagedFile != nullptr);
   if (!FileInfo) {
     return ErrorFromErrno();
   }
@@ -87,7 +104,15 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
   if (StableFD < 0) {
     return -EBADF;
   }
-  if (!HasWasmFileVerity(StableFD)) {
+  if (ManagedFile) {
+    if (!ManagedSize || FileSource->GetDevice() != ManagedFile->GetDevice() ||
+        FileSource->GetInode() != ManagedFile->GetInode()) {
+      return -EACCES;
+    }
+    if (WritableFileSize(ManagedFile->GetFileDescriptor()) != ManagedSize) {
+      return -ESTALE;
+    }
+  } else if (!HasWasmFileVerity(StableFD)) {
     return -EOPNOTSUPP;
   }
 
@@ -103,6 +128,9 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
     return -EOVERFLOW;
   }
   const uint64_t FileSize = static_cast<uint64_t>(FileStatus.st_size);
+  if (ManagedFile && FileSize != *ManagedSize) {
+    return -ESTALE;
+  }
 
   if (FileOffset >= FileSize) {
     return -EFAULT;
@@ -150,7 +178,8 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
   }
 
   std::array<std::byte, GuestPageSize> Page {};
-  if (!ReadFilePage(StableFD, FileOffset, ValidBytes, Page)) {
+  const auto& BackingFile = ManagedFile ? ManagedFile : FileSource;
+  if (!ReadFilePage(BackingFile->GetFileDescriptor(), FileOffset, ValidBytes, Page)) {
     return ErrorFromErrno();
   }
   const uint64_t SharedOffset = Slot * GuestPageSize;
@@ -159,7 +188,7 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
     return WriteResult;
   }
 
-  const PageRecord Record {Slot, 1, ValidBytes, FileSource};
+  const PageRecord Record {Slot, 1, ValidBytes, BackingFile};
   try {
     const auto [PageIt, PageInserted] = PagesByKey.emplace(Key, Record);
     if (!PageInserted) {
@@ -221,16 +250,71 @@ int WasmSharedFileLeases::Release(uint64_t Owner, uint64_t Token) noexcept {
   if (LeaseIt->second.Owner != Owner) {
     return -EPERM;
   }
+  if (ManagedFile) {
+    const auto Page = PagesByKey.find(LeaseIt->second.Key);
+    if (Page == PagesByKey.end()) {
+      return -EIO;
+    }
+    if (Page->second.LeaseCount == 1) {
+      if (const int Result = FlushPage(Page->first, Page->second); Result != 0) {
+        return Result;
+      }
+    }
+  }
 
   ReleaseLease(LeaseIt);
   return 0;
 }
 
+int WasmSharedFileLeases::FlushPage(const PageKey& Key, const PageRecord& Page) noexcept {
+  const int FD = ManagedFile->GetFileDescriptor();
+  if (!ManagedSize || WritableFileSize(FD) != ManagedSize || Key.FileOffset > *ManagedSize ||
+      Page.ValidBytes > *ManagedSize - Key.FileOffset) {
+    return -ESTALE;
+  }
+  std::array<std::byte, GuestPageSize> Bytes {};
+  if (const int Result = Memory.Read(Page.Slot * GuestPageSize, std::span {Bytes}.first(Page.ValidBytes)); Result != 0) {
+    return Result;
+  }
+  for (std::size_t Written = 0; Written < Page.ValidBytes;) {
+    const auto Result = ::pwrite(FD, Bytes.data() + Written, Page.ValidBytes - Written, static_cast<off_t>(Key.FileOffset + Written));
+    if (Result < 0 && errno == EINTR) {
+      continue;
+    }
+    if (Result <= 0 || static_cast<std::size_t>(Result) > Page.ValidBytes - Written) {
+      return Result < 0 ? ErrorFromErrno() : -EIO;
+    }
+    Written += static_cast<std::size_t>(Result);
+  }
+  int Result;
+  do {
+    Result = ::fdatasync(FD);
+  } while (Result < 0 && errno == EINTR);
+  return Result < 0 ? ErrorFromErrno() : 0;
+}
+
+int WasmSharedFileLeases::Flush(uint64_t Owner, uint64_t Token) noexcept {
+  const auto Lease = Leases.find(Token);
+  if (Lease == Leases.end()) {
+    return -ENOENT;
+  }
+  if (Lease->second.Owner != Owner) {
+    return -EPERM;
+  }
+  if (!ManagedFile) {
+    return -EOPNOTSUPP;
+  }
+  const auto Page = PagesByKey.find(Lease->second.Key);
+  return Page != PagesByKey.end() ? FlushPage(Page->first, Page->second) : -EIO;
+}
+
 void WasmSharedFileLeases::ReleaseOwner(uint64_t Owner) noexcept {
   for (auto It = Leases.begin(); It != Leases.end();) {
     if (It->second.Owner == Owner) {
-      auto Current = It++;
-      ReleaseLease(Current);
+      const uint64_t Token = (It++)->first;
+      // Failed managed writeback keeps the lease pinned for an explicit
+      // retry by the broker rather than recycling the page.
+      (void)Release(Owner, Token);
     } else {
       ++It;
     }

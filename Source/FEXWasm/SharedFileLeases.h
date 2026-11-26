@@ -4,16 +4,17 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace FEXCore::CPU {
 class WasmGuestFileSource;
 class WasmSharedMemoryAccess;
 
-// Private broker-owned read-only staging leases for fs-verity-protected
-// regular-file pages. This loads data into auxiliary memory; it does not
-// publish guest VMAs or integrate with mmap. One registry owns the entire
-// auxiliary memory. The caller must serialize its operations and keep the
-// memory alive for every lease.
+// One registry owns the entire auxiliary memory. The caller serializes its
+// operations and keeps the memory alive for every lease. The default arena
+// admits verified immutable files. A managed arena admits one pinned,
+// fixed-size writable file. Its owner must route mutations through the arena
+// and synchronize page writes with writeback and retirement.
 class WasmSharedFileLeases final {
 public:
   struct Lease {
@@ -22,12 +23,13 @@ public:
     uint32_t ValidBytes {};
   };
 
-  explicit WasmSharedFileLeases(WasmSharedMemoryAccess& Memory) noexcept;
+  explicit WasmSharedFileLeases(WasmSharedMemoryAccess& Memory,
+                               std::shared_ptr<const WasmGuestFileSource> ManagedFile = {}) noexcept;
   WasmSharedFileLeases(const WasmSharedFileLeases&) = delete;
   WasmSharedFileLeases& operator=(const WasmSharedFileLeases&) = delete;
 
-  // Admission requires successful fs-verity proof on the retained file source.
   [[nodiscard]] int Acquire(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept;
+  [[nodiscard]] int Flush(uint64_t Owner, uint64_t Token) noexcept;
   [[nodiscard]] int Release(uint64_t Owner, uint64_t Token) noexcept;
   void ReleaseOwner(uint64_t Owner) noexcept;
 
@@ -60,10 +62,13 @@ private:
 
   using LeaseMap = std::map<uint64_t, LeaseRecord>;
 
+  int FlushPage(const PageKey& Key, const PageRecord& Page) noexcept;
   void ReleaseLease(LeaseMap::iterator It) noexcept;
   void AdvanceToken() noexcept;
 
   WasmSharedMemoryAccess& Memory;
+  std::shared_ptr<const WasmGuestFileSource> ManagedFile;
+  std::optional<uint64_t> ManagedSize;
   std::map<PageKey, PageRecord> PagesByKey;
   std::map<uint64_t, PageKey> PagesBySlot;
   LeaseMap Leases;

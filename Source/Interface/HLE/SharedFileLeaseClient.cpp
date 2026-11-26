@@ -45,7 +45,7 @@ WasmSharedFileLeaseClient::~WasmSharedFileLeaseClient() {
 }
 
 void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
-  // Acquire and Release hold Mutex for their full send/receive transaction.
+  // Acquire and token transactions hold Mutex across the complete request/reply.
   if (SocketFD < 0) {
     return;
   }
@@ -106,6 +106,14 @@ int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, 
 }
 
 int WasmSharedFileLeaseClient::Release(std::uint64_t Token) noexcept {
+  return TokenTransaction(SharedFileRelease, Token);
+}
+
+int WasmSharedFileLeaseClient::Flush(std::uint64_t Token) noexcept {
+  return TokenTransaction(SharedFileFlush, Token);
+}
+
+int WasmSharedFileLeaseClient::TokenTransaction(std::uint32_t Operation, std::uint64_t Token) noexcept {
   if (::getpid() != OwnerPID) {
     return -ENOTCONN;
   }
@@ -117,7 +125,7 @@ int WasmSharedFileLeaseClient::Release(std::uint64_t Token) noexcept {
     return -EINVAL;
   }
 
-  const SharedFileRequest Request {SharedFileRelease, 0, Token};
+  const SharedFileRequest Request {Operation, 0, Token};
   const int SendResult = SendSharedFileRequest(SocketFD, Request);
   if (SendResult != 0) {
     CloseOnFailure();

@@ -10,6 +10,7 @@ namespace FEXCore::CPU {
 
 inline constexpr std::uint32_t SharedFileAcquire = 1;
 inline constexpr std::uint32_t SharedFileRelease = 2;
+inline constexpr std::uint32_t SharedFileFlush = 3;
 
 struct SharedFileRequest {
   std::uint32_t Operation;

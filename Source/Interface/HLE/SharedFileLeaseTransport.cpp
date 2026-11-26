@@ -176,10 +176,11 @@ int ValidatePacket(const ReceivedPacket& Packet, std::size_t ExpectedSize) noexc
 } // namespace
 
 int SendSharedFileRequest(int Socket, const SharedFileRequest& Request, int File) noexcept {
-  if (Request.Reserved != 0 || (Request.Operation != SharedFileAcquire && Request.Operation != SharedFileRelease))
+  const bool IsAcquire = Request.Operation == SharedFileAcquire;
+  const bool IsDescriptorFree = Request.Operation == SharedFileRelease || Request.Operation == SharedFileFlush;
+  if (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree))
     return -EINVAL;
-  if ((Request.Operation == SharedFileAcquire && File < 0) ||
-      (Request.Operation == SharedFileRelease && File != -1))
+  if ((IsAcquire && File < 0) || (IsDescriptorFree && File != -1))
     return -EINVAL;
   return SendPacket(Socket, &Request, sizeof(Request), File);
 }
@@ -197,12 +198,12 @@ int ReceiveSharedFileRequest(int Socket, SharedFileRequest& Request, int& File) 
 
   int Validation = ValidatePacket(Packet, sizeof(Request));
   const bool IsAcquire = Request.Operation == SharedFileAcquire;
-  const bool IsRelease = Request.Operation == SharedFileRelease;
-  if (!Validation && (Request.Reserved != 0 || (!IsAcquire && !IsRelease))) Validation = -EPROTO;
+  const bool IsDescriptorFree = Request.Operation == SharedFileRelease || Request.Operation == SharedFileFlush;
+  if (!Validation && (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree))) Validation = -EPROTO;
   if (!Validation) {
     const auto& Ancillary = Packet.Ancillary;
     const bool HasExpectedRights = IsAcquire && Ancillary.RightsMessageCount == 1 && Ancillary.FileCount == 1;
-    const bool HasNoRights = IsRelease && !Ancillary.HasControl && Ancillary.FileCount == 0;
+    const bool HasNoRights = IsDescriptorFree && !Ancillary.HasControl && Ancillary.FileCount == 0;
     if ((!HasExpectedRights && !HasNoRights) || Ancillary.HasUnexpectedControl) Validation = -EPROTO;
   }
 

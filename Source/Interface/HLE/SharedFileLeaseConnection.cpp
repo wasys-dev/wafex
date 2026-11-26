@@ -120,12 +120,14 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
     break;
   }
   case SharedFileRelease:
+  case SharedFileFlush:
     if (Received.Get() >= 0) {
       Received.Close();
       Reply.Status = -EPROTO;
       break;
     }
-    Reply.Status = ReplyStatus(Registry->Release(Owner, Request.Value));
+    Reply.Status = ReplyStatus(Request.Operation == SharedFileFlush ? Registry->Flush(Owner, Request.Value)
+                                                                    : Registry->Release(Owner, Request.Value));
     break;
   default:
     // The transport parser rejects unknown operations before returning a
