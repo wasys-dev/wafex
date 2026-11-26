@@ -1076,6 +1076,47 @@ float roundevenf(float Value) noexcept {
   return Value;
 }
 
+long double rintl(long double Value) noexcept {
+  // FRNDINT uses the guest x87 rounding mode, sets PE for inexact results,
+  // and leaves the control word and existing sticky flags intact.
+  __asm__ volatile("frndint" : "+t"(Value));
+  return Value;
+}
+
+long double roundl(long double Value) noexcept {
+  constexpr int Bias = 0x3fff;
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent == X87Exponent) {
+    // Preserve infinities and quiet NaNs; x87 arithmetic quiets signaling
+    // NaNs and unsupported special encodings while recording invalid.
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value));
+    return Value;
+  }
+
+  const int Unbiased = Exponent - Bias;
+  if (Unbiased < 0) {
+    const bool RoundToOne = Unbiased == -1 && Raw.Significand >= X87IntegerBit;
+    Raw = RoundToOne ? X87Encoding {X87IntegerBit, Bias} : X87Encoding {0, 0};
+  } else if (Unbiased < 63) {
+    // Round the significand directly so finite values do not depend on x87
+    // rounding control or set PE. Round exact midpoints away from zero.
+    const uint64_t Unit = uint64_t{1} << (63 - Unbiased);
+    const uint64_t Fraction = Raw.Significand & (Unit - 1);
+    const uint64_t Half = Unit >> 1;
+    Raw.Significand -= Fraction;
+    if (Fraction >= Half) {
+      Raw.Significand += Unit;
+      if (Raw.Significand == 0) {
+        ++Raw.SignExponent;
+        Raw.Significand = X87IntegerBit;
+      }
+    }
+  }
+  return WithX87Sign(Raw, Sign);
+}
+
 long double roundevenl(long double Value) noexcept {
   constexpr int Bias = 0x3fff;
   auto Raw = ReadX87Encoding(Value);
