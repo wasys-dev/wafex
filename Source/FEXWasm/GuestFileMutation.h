@@ -93,8 +93,8 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
                                       GuestFileMutationRangeResolver ResolveCacheRange = nullptr);
 
 // Refreshes mapped bytes after ext4 FALLOC_FL_COLLAPSE_RANGE/INSERT_RANGE.
-// Managed INSERT_RANGE uses the active broker write transaction; managed
-// COLLAPSE_RANGE is rejected because the broker cannot retire/rekey leases.
+// Managed INSERT_RANGE uses the broker write transaction. Managed
+// COLLAPSE_RANGE requires all current lease spans to survive the shrink.
 std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
                                           std::uint64_t Offset, std::uint64_t Length, bool Collapse,
                                           bool BorrowedManagedFD, GuestFileMutationOperation Operation, void* Opaque);

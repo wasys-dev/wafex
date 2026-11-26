@@ -101,6 +101,16 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
 
   SharedFileReply Reply {};
   switch (Request.Operation) {
+  case SharedFileBeginFileShrink: {
+    if (Received.Get() < 0) {
+      Reply.Status = -EBADF;
+      break;
+    }
+    const int Result = Registry->BeginFileShrink(Owner, Received.Get(), Request.Value);
+    Received.Close();
+    Reply.Status = ReplyStatus(Result);
+    break;
+  }
   case SharedFileBeginFileWrite: {
     if (Received.Get() < 0) {
       Reply.Status = -EBADF;

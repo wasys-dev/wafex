@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -181,10 +182,13 @@ int SendSharedFileRequest(int Socket, const SharedFileRequest& Request, int File
                                 Request.Operation == SharedFileEndFileWrite;
   const bool IsFileFlush = Request.Operation == SharedFileFlushFile;
   const bool IsBeginWrite = Request.Operation == SharedFileBeginFileWrite;
-  if (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree && !IsFileFlush && !IsBeginWrite) ||
+  const bool IsBeginShrink = Request.Operation == SharedFileBeginFileShrink;
+  if (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree && !IsFileFlush && !IsBeginWrite && !IsBeginShrink) ||
       ((IsFileFlush || IsBeginWrite || Request.Operation == SharedFileEndFileWrite) && Request.Value != 0))
     return -EINVAL;
-  if (((IsAcquire || IsFileFlush || IsBeginWrite) && File < 0) || (IsDescriptorFree && File != -1))
+  if (IsBeginShrink && (Request.Value == 0 || Request.Value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))
+    return -EINVAL;
+  if (((IsAcquire || IsFileFlush || IsBeginWrite || IsBeginShrink) && File < 0) || (IsDescriptorFree && File != -1))
     return -EINVAL;
   return SendPacket(Socket, &Request, sizeof(Request), File);
 }
@@ -206,12 +210,16 @@ int ReceiveSharedFileRequest(int Socket, SharedFileRequest& Request, int& File) 
                                 Request.Operation == SharedFileEndFileWrite;
   const bool IsFileFlush = Request.Operation == SharedFileFlushFile;
   const bool IsBeginWrite = Request.Operation == SharedFileBeginFileWrite;
-  if (!Validation && (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree && !IsFileFlush && !IsBeginWrite) ||
+  const bool IsBeginShrink = Request.Operation == SharedFileBeginFileShrink;
+  if (!Validation && (Request.Reserved != 0 || (!IsAcquire && !IsDescriptorFree && !IsFileFlush && !IsBeginWrite && !IsBeginShrink) ||
                       ((IsFileFlush || IsBeginWrite || Request.Operation == SharedFileEndFileWrite) && Request.Value != 0)))
+    Validation = -EPROTO;
+  if (!Validation && IsBeginShrink &&
+      (Request.Value == 0 || Request.Value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))
     Validation = -EPROTO;
   if (!Validation) {
     const auto& Ancillary = Packet.Ancillary;
-    const bool HasExpectedRights = (IsAcquire || IsFileFlush || IsBeginWrite) && Ancillary.RightsMessageCount == 1 &&
+    const bool HasExpectedRights = (IsAcquire || IsFileFlush || IsBeginWrite || IsBeginShrink) && Ancillary.RightsMessageCount == 1 &&
                                    Ancillary.FileCount == 1;
     const bool HasNoRights = IsDescriptorFree && !Ancillary.HasControl && Ancillary.FileCount == 0;
     if ((!HasExpectedRights && !HasNoRights) || Ancillary.HasUnexpectedControl) Validation = -EPROTO;
@@ -223,7 +231,7 @@ int ReceiveSharedFileRequest(int Socket, SharedFileRequest& Request, int& File) 
     return Validation;
   }
 
-  if (IsAcquire || IsFileFlush || IsBeginWrite) RetainSingleReceivedFile(Packet.Ancillary, File);
+  if (IsAcquire || IsFileFlush || IsBeginWrite || IsBeginShrink) RetainSingleReceivedFile(Packet.Ancillary, File);
   return 1;
 }
 

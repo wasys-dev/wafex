@@ -16,7 +16,10 @@ class WasmSharedMemoryAccess;
 // file; with live pages it accepts only growth that leaves every retained
 // page's valid span unchanged outside a file-write transaction. EndFileWrite
 // may extend an already leased page's valid span after append and refreshes its
-// bytes from the pinned file. While empty, it may rebase to the current size.
+// bytes from the pinned file. A shrink transaction is accepted only if every
+// live page keeps the same valid span, and refreshes those slots from the
+// pinned file before publishing the new size. While empty, it may rebase to the
+// current size.
 // Its owner must route mutations through the arena and synchronize page writes
 // with transaction boundaries and retirement.
 class WasmSharedFileLeases final {
@@ -37,6 +40,7 @@ public:
   [[nodiscard]] int Flush(uint64_t Owner, uint64_t Token) noexcept;
   [[nodiscard]] int FlushFile(int FD) noexcept;
   [[nodiscard]] int BeginFileWrite(uint64_t Owner, int FD) noexcept;
+  [[nodiscard]] int BeginFileShrink(uint64_t Owner, int FD, uint64_t ExpectedSize) noexcept;
   [[nodiscard]] int EndFileWrite(uint64_t Owner) noexcept;
   [[nodiscard]] int Release(uint64_t Owner, uint64_t Token) noexcept;
   void ReleaseOwner(uint64_t Owner) noexcept;
@@ -68,6 +72,11 @@ private:
     PageKey Key;
   };
 
+  struct FileShrinkPlan {
+    uint64_t OriginalSize {};
+    uint64_t ExpectedSize {};
+  };
+
   using LeaseMap = std::map<uint64_t, LeaseRecord>;
 
   [[nodiscard]] int RefreshManagedSize(std::optional<uint64_t> ObservedSize) noexcept;
@@ -84,6 +93,7 @@ private:
   uint64_t NextToken {1};
   bool TokensExhausted {};
   std::optional<uint64_t> ActiveFileWriteOwner;
+  std::optional<FileShrinkPlan> ActiveFileShrink;
   bool WritebackFrozen {};
 };
 

@@ -22,6 +22,51 @@ namespace {
     return -(errno != 0 ? errno : EIO);
   }
 
+  struct WritableFileInfo {
+    uint64_t Device {};
+    uint64_t Inode {};
+    uint64_t Size {};
+  };
+
+  std::optional<WritableFileInfo> InspectWritableFile(int FD) noexcept {
+    if (FD < 0) {
+      errno = EBADF;
+      return {};
+    }
+
+    errno = 0;
+    const int Flags = ::fcntl(FD, F_GETFL);
+    if (Flags < 0) {
+      return {};
+    }
+#ifdef O_PATH
+    if ((Flags & O_PATH) != 0) {
+      errno = EBADF;
+      return {};
+    }
+#endif
+    if ((Flags & O_ACCMODE) != O_RDWR || (Flags & (O_APPEND | O_DIRECT)) != 0) {
+      errno = EACCES;
+      return {};
+    }
+
+    struct stat Status {};
+    errno = 0;
+    if (::fstat(FD, &Status) != 0) {
+      return {};
+    }
+    if (!S_ISREG(Status.st_mode)) {
+      errno = EOPNOTSUPP;
+      return {};
+    }
+    if (Status.st_size < 0) {
+      errno = EOVERFLOW;
+      return {};
+    }
+    return WritableFileInfo {static_cast<uint64_t>(Status.st_dev), static_cast<uint64_t>(Status.st_ino),
+                             static_cast<uint64_t>(Status.st_size)};
+  }
+
   std::optional<uint64_t> WritableFileSize(int FD) noexcept {
     const int Flags = ::fcntl(FD, F_GETFL);
     if (Flags < 0 || (Flags & O_ACCMODE) != O_RDWR || (Flags & (O_APPEND | O_DIRECT))) {
@@ -456,6 +501,79 @@ int WasmSharedFileLeases::BeginFileWrite(uint64_t Owner, int FD) noexcept {
   if (const int Result = FlushFile(FD); Result != 0) {
     return Result;
   }
+  ActiveFileShrink.reset();
+  ActiveFileWriteOwner = Owner;
+  return 0;
+}
+
+int WasmSharedFileLeases::BeginFileShrink(uint64_t Owner, int FD, uint64_t ExpectedSize) noexcept {
+  if (WritebackFrozen) {
+    return -EIO;
+  }
+  if (ActiveFileWriteOwner) {
+    return -EBUSY;
+  }
+  if (!ManagedFile || !ManagedSize || !ManagedFile->IsWritable()) {
+    return -EOPNOTSUPP;
+  }
+
+  const auto RequestFile = InspectWritableFile(FD);
+  if (!RequestFile) {
+    return ErrorFromErrno();
+  }
+  if (RequestFile->Device != ManagedFile->GetDevice() || RequestFile->Inode != ManagedFile->GetInode()) {
+    return -EACCES;
+  }
+
+  const int StableFD = ManagedFile->GetFileDescriptor();
+  const auto PinnedFile = InspectWritableFile(StableFD);
+  if (!PinnedFile) {
+    return ErrorFromErrno();
+  }
+  if (PinnedFile->Device != ManagedFile->GetDevice() || PinnedFile->Inode != ManagedFile->GetInode() ||
+      PinnedFile->Device != RequestFile->Device || PinnedFile->Inode != RequestFile->Inode ||
+      PinnedFile->Size != RequestFile->Size || PinnedFile->Size != *ManagedSize) {
+    return -ESTALE;
+  }
+  const uint64_t OriginalSize = PinnedFile->Size;
+  if (ExpectedSize == 0 || ExpectedSize >= OriginalSize) {
+    return -EINVAL;
+  }
+
+  if (PagesBySlot.size() != PagesByKey.size()) {
+    return -EIO;
+  }
+  for (const auto& [Key, Page] : PagesByKey) {
+    if (Page.LeaseCount == 0 || Key.Device != ManagedFile->GetDevice() || Key.Inode != ManagedFile->GetInode() ||
+        Page.ValidBytes == 0 || Page.ValidBytes > GuestPageSize ||
+        Key.FileOffset > std::numeric_limits<uint64_t>::max() - Page.ValidBytes) {
+      return -EIO;
+    }
+    const auto Slot = PagesBySlot.find(Page.Slot);
+    if (Slot == PagesBySlot.end() || Slot->second.Device != Key.Device || Slot->second.Inode != Key.Inode ||
+        Slot->second.FileOffset != Key.FileOffset) {
+      return -EIO;
+    }
+    if (Key.FileOffset >= ExpectedSize ||
+        std::min<uint64_t>(GuestPageSize, ExpectedSize - Key.FileOffset) != Page.ValidBytes) {
+      // The caller must retire or unmap any page whose readable lease span
+      // would change; this transaction preserves every live lease as-is.
+      return -EOPNOTSUPP;
+    }
+  }
+
+  // Flush all pre-transaction arena changes before the host performs the
+  // shrink. All shape and identity checks above are read-only, so a rejected
+  // shrink never changes registry state.
+  if (const int Result = FlushFile(FD); Result != 0) {
+    return Result;
+  }
+  // FlushFile may refresh ManagedSize if an uncoordinated size change raced
+  // the preflight. Do not attach this shrink plan to a different old size.
+  if (!ManagedSize || *ManagedSize != OriginalSize) {
+    return -ESTALE;
+  }
+  ActiveFileShrink = FileShrinkPlan {OriginalSize, ExpectedSize};
   ActiveFileWriteOwner = Owner;
   return 0;
 }
@@ -475,6 +593,63 @@ int WasmSharedFileLeases::EndFileWrite(uint64_t Owner) noexcept {
   }
 
   const int StableFD = ManagedFile->GetFileDescriptor();
+  if (ActiveFileShrink) {
+    const auto CurrentFile = InspectWritableFile(StableFD);
+    if (!CurrentFile) {
+      return ErrorFromErrno();
+    }
+    if (CurrentFile->Device != ManagedFile->GetDevice() || CurrentFile->Inode != ManagedFile->GetInode()) {
+      return -ESTALE;
+    }
+    const auto Plan = *ActiveFileShrink;
+    if (CurrentFile->Size != Plan.ExpectedSize && CurrentFile->Size != Plan.OriginalSize) {
+      return -ESTALE;
+    }
+    if (PagesBySlot.size() != PagesByKey.size()) {
+      return -EIO;
+    }
+
+    // Validate every retained mapping before publishing any refreshed bytes.
+    // A failed or canceled host shrink is safe only if the old page spans are
+    // still present; a successful shrink must preserve those same spans.
+    for (const auto& [Key, Page] : PagesByKey) {
+      if (Page.LeaseCount == 0 || Key.Device != ManagedFile->GetDevice() || Key.Inode != ManagedFile->GetInode() ||
+          Page.ValidBytes == 0 || Page.ValidBytes > GuestPageSize ||
+          Key.FileOffset > std::numeric_limits<uint64_t>::max() - Page.ValidBytes || Key.FileOffset >= CurrentFile->Size) {
+        return -ESTALE;
+      }
+      const auto Slot = PagesBySlot.find(Page.Slot);
+      if (Slot == PagesBySlot.end() || Slot->second.Device != Key.Device || Slot->second.Inode != Key.Inode ||
+          Slot->second.FileOffset != Key.FileOffset) {
+        return -EIO;
+      }
+      const uint32_t CurrentValidBytes = static_cast<uint32_t>(
+        std::min<uint64_t>(GuestPageSize, CurrentFile->Size - Key.FileOffset));
+      if (CurrentValidBytes != Page.ValidBytes) {
+        return -ESTALE;
+      }
+    }
+
+    // Re-read from the pinned file, never from the arena. On a read or arena
+    // write failure, ownership and the shrink plan remain active; retrying
+    // repeats this refresh without allowing stale arena bytes to be flushed.
+    for (const auto& [Key, Page] : PagesByKey) {
+      std::array<std::byte, GuestPageSize> Bytes {};
+      if (!ReadFilePage(StableFD, Key.FileOffset, Page.ValidBytes, Bytes)) {
+        return ErrorFromErrno();
+      }
+      const int Result = Memory.Write(Page.Slot * GuestPageSize, std::span<const std::byte> {Bytes});
+      if (Result != 0) {
+        return Result;
+      }
+    }
+
+    ManagedSize = CurrentFile->Size;
+    ActiveFileShrink.reset();
+    ActiveFileWriteOwner.reset();
+    return 0;
+  }
+
   const auto CurrentSize = WritableFileSize(StableFD);
   if (!CurrentSize || *CurrentSize < *ManagedSize) {
     return -ESTALE;

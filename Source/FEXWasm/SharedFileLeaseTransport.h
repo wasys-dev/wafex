@@ -15,6 +15,7 @@ inline constexpr std::uint32_t SharedFileAcquireWritable = 4;
 inline constexpr std::uint32_t SharedFileFlushFile = 5;
 inline constexpr std::uint32_t SharedFileBeginFileWrite = 6;
 inline constexpr std::uint32_t SharedFileEndFileWrite = 7;
+inline constexpr std::uint32_t SharedFileBeginFileShrink = 8;
 
 struct SharedFileRequest {
   std::uint32_t Operation;

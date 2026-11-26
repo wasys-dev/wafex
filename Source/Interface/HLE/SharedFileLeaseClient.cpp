@@ -4,6 +4,7 @@
 #include "FEXWasm/SharedFileLeaseTransport.h"
 
 #include <cerrno>
+#include <limits>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -130,11 +131,15 @@ int WasmSharedFileLeaseClient::BeginFileWrite(int FD) noexcept {
   return StatusTransaction(SharedFileBeginFileWrite, FD);
 }
 
+int WasmSharedFileLeaseClient::BeginFileShrink(int FD, std::uint64_t ExpectedSize) noexcept {
+  return StatusTransaction(SharedFileBeginFileShrink, FD, ExpectedSize);
+}
+
 int WasmSharedFileLeaseClient::EndFileWrite() noexcept {
   return StatusTransaction(SharedFileEndFileWrite, -1);
 }
 
-int WasmSharedFileLeaseClient::StatusTransaction(std::uint32_t Operation, int FD) noexcept {
+int WasmSharedFileLeaseClient::StatusTransaction(std::uint32_t Operation, int FD, std::uint64_t Value) noexcept {
   if (::getpid() != OwnerPID) {
     return -ENOTCONN;
   }
@@ -143,16 +148,24 @@ int WasmSharedFileLeaseClient::StatusTransaction(std::uint32_t Operation, int FD
     return -ENOTCONN;
   }
   const bool SendsFile = Operation == SharedFileFlushFile || Operation == SharedFileBeginFileWrite;
+  const bool BeginsFileShrink = Operation == SharedFileBeginFileShrink;
   const bool EndsFileWrite = Operation == SharedFileEndFileWrite;
-  if (!SendsFile && !EndsFileWrite) {
+  if (!SendsFile && !BeginsFileShrink && !EndsFileWrite) {
     return -EINVAL;
   }
-  if ((SendsFile && FD < 0) || (EndsFileWrite && FD != -1)) {
-    return SendsFile ? -EBADF : -EINVAL;
+  if ((SendsFile || BeginsFileShrink) && FD < 0) {
+    return -EBADF;
+  }
+  if (EndsFileWrite && FD != -1) {
+    return -EINVAL;
+  }
+  if (BeginsFileShrink &&
+      (Value == 0 || Value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))) {
+    return -EINVAL;
   }
 
-  const SharedFileRequest Request {Operation, 0, 0};
-  const int SendResult = SendSharedFileRequest(SocketFD, Request, SendsFile ? FD : -1);
+  const SharedFileRequest Request {Operation, 0, Value};
+  const int SendResult = SendSharedFileRequest(SocketFD, Request, (SendsFile || BeginsFileShrink) ? FD : -1);
   if (SendResult != 0) {
     CloseOnFailure();
     return SendResult < 0 ? SendResult : -EPROTO;

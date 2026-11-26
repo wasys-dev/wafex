@@ -283,7 +283,7 @@ namespace {
     std::vector<PartialPageTail>& PartialPageTails, FEXCore::CPU::WasmGuestSharedFileBacking& SharedFileBacking,
     std::vector<CowPageRange>& CowRangesToClear,
     std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestPrivateFileState>>& StatesToSync,
-    bool ZeroNewlyExposedBytes) {
+    bool ZeroNewlyExposedBytes, bool PreserveWritableAuxiliaryOnShrink = false) {
     using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
     if (FileStatus.st_size < 0) {
       return -EOPNOTSUPP;
@@ -323,18 +323,19 @@ namespace {
           return -EOPNOTSUPP;
         }
         const bool ExpectedBusError = Existing.FileOffset >= RoundedOldSize;
-        const bool PreserveWritableAuxiliaryOnGrowth =
-          NewSize > OldSize && !Existing.BusError && FileEnd <= OldSize && Existing.AuxiliaryReadBacking &&
+        const bool PreserveWritableAuxiliary =
+          (NewSize > OldSize || PreserveWritableAuxiliaryOnShrink) && !Existing.BusError &&
+          FileEnd <= std::min(OldSize, NewSize) && Existing.AuxiliaryReadBacking &&
           Existing.AuxiliaryReadBacking->IsWritable() && !Existing.BackingOwner && !Existing.SharedFileChunk;
         if (Existing.BusError != ExpectedBusError ||
             (!Existing.BusError && !HasSameOwner(Existing.BackingOwner, Existing.SharedFileChunk) &&
-             !PreserveWritableAuxiliaryOnGrowth) ||
+             !PreserveWritableAuxiliary) ||
             (Existing.BusError && Existing.SharedFileChunk)) {
           return -EOPNOTSUPP;
         }
-        if (PreserveWritableAuxiliaryOnGrowth) {
-          // This auxiliary view ends at or before the old EOF, so growth does
-          // not change its valid span or backing. Keep it published as-is.
+        if (PreserveWritableAuxiliary) {
+          // The broker can refresh this view in place because the resize
+          // keeps its entire valid span in the file.
           continue;
         }
 
@@ -2048,7 +2049,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
   }
 
   auto* AddressSpace = Frame->WasmAddressSpace;
-  const auto RunHostOperation = [&](const struct stat& ExpectedStatus) noexcept -> std::uint64_t {
+  const auto RunHostOperation = [&](const struct stat& ExpectedStatus, std::optional<std::uint64_t> ShrinkSize) noexcept -> std::uint64_t {
     if (!BorrowedManagedFD) {
       return Operation(StableFD, Opaque);
     }
@@ -2057,24 +2058,27 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
         !MatchesManagedWritableFileSnapshot(StableFD, ExpectedStatus)) {
       return ErrorResult(ESTALE);
     }
-    if (Collapse) {
+    if (Collapse && !ShrinkSize) {
       return ErrorResult(EOPNOTSUPP);
     }
-    const int BeginResult = Session->Client->BeginFileWrite(StableFD);
+    const int BeginResult = ShrinkSize ? Session->Client->BeginFileShrink(StableFD, *ShrinkSize)
+                                       : Session->Client->BeginFileWrite(StableFD);
     if (BeginResult != 0) {
       return ErrorResult(ErrorFromNegativeResult(BeginResult));
     }
-    if (!MatchesManagedWritableFileSnapshot(StableFD, ExpectedStatus)) {
+    struct stat CurrentStatus {};
+    if (::fstat(StableFD, &CurrentStatus) != 0 || CurrentStatus.st_size != ExpectedStatus.st_size ||
+        !MatchesManagedWritableFileSnapshot(StableFD, CurrentStatus)) {
       const int EndResult = Session->Client->EndFileWrite();
       if (EndResult != 0) {
-        ERROR_AND_DIE_FMT("Wasm managed file range insertion could not end its broker transaction: result={}", EndResult);
+        ERROR_AND_DIE_FMT("Wasm managed file range shift could not end its broker transaction: result={}", EndResult);
       }
       return ErrorResult(ESTALE);
     }
     const std::uint64_t HostResult = Operation(StableFD, Opaque);
     const int EndResult = Session->Client->EndFileWrite();
     if (EndResult != 0) {
-      ERROR_AND_DIE_FMT("Wasm managed file range insertion could not end its broker transaction: result={}", EndResult);
+      ERROR_AND_DIE_FMT("Wasm managed file range shift could not end its broker transaction: result={}", EndResult);
     }
     return HostResult;
   };
@@ -2144,7 +2148,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
       if (HasMatchingMappings) {
         return ErrorResult(EOPNOTSUPP);
       }
-      return RunHostOperation(FileStatus);
+      return RunHostOperation(FileStatus, std::nullopt);
     }
 
     const auto FilesystemBlockSize = static_cast<std::uint64_t>(FilesystemStatus.f_bsize);
@@ -2153,11 +2157,8 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
       return Operation(StableFD, Opaque);
     }
 
-    if (Collapse && BorrowedManagedFD) {
-      // The broker has no transaction to retire page leases after a shrink.
-      return ErrorResult(EOPNOTSUPP);
-    }
     NewSize = Collapse ? OldSize - Length : OldSize + Length;
+    const auto ShrinkSize = Collapse ? std::optional {NewSize} : std::nullopt;
     InvalidationBegin = Offset & ~GuestPageMask;
     MutationEnd = Collapse ? OldSize : NewSize;
     if (!RoundGuestFileSize(OldSize, RoundedOldSize) || !RoundGuestFileSize(NewSize, RoundedNewSize)) {
@@ -2200,7 +2201,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
     }
 
     if (!HasMatchingFileMappings) {
-      return RunHostOperation(FileStatus);
+      return RunHostOperation(FileStatus, ShrinkSize);
     }
 
     const std::uint64_t FlushLength = OldSize > InvalidationBegin ? OldSize - InvalidationBegin : 0;
@@ -2221,7 +2222,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
       }
       const int PrepareResult = PrepareFileSizeMappings(FileStatus, NewSize, CurrentMappings, Overlays, MappingInvalidations,
                                                         PartialPageTails, AddressSpace->GetSharedFileBacking(), CowRangesToClear,
-                                                        StatesToSync, ZeroNewlyExposedBytes);
+                                                        StatesToSync, ZeroNewlyExposedBytes, Collapse && BorrowedManagedFD);
       if (PrepareResult != 0) {
         return ErrorResult(ErrorFromNegativeResult(PrepareResult));
       }
@@ -2292,7 +2293,7 @@ std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, S
       }
     }
 
-    Result = RunHostOperation(FileStatus);
+    Result = RunHostOperation(FileStatus, ShrinkSize);
     if (static_cast<std::int64_t>(Result) < 0) {
       return Result;
     }
