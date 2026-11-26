@@ -34,6 +34,10 @@ std::optional<std::uint64_t> TryBorrowedTaskIdentitySyscall(std::uint64_t Number
     // is still shared with the parent.
     Result = HostSyscall(SYS_close, static_cast<std::int32_t>(Arg0));
     break;
+  case x64::SYSCALL_x64_close_range:
+    Result = HostSyscall(SYS_close_range, static_cast<std::uint32_t>(Arg0), static_cast<std::uint32_t>(Arg1),
+                         static_cast<std::uint32_t>(Arg2));
+    break;
   case x64::SYSCALL_x64_dup2:
     Result = ::dup2(static_cast<std::int32_t>(Arg0), static_cast<std::int32_t>(Arg1));
     break;
