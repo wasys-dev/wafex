@@ -56,6 +56,10 @@ bool IsSignTestBranchCondition(IR::CondClass Cond) {
   return Cond == IR::CondClass::MI || Cond == IR::CondClass::PL;
 }
 
+bool IsSMCCompareBranchCondition(IR::CondClass Cond) {
+  return IsZeroTestBranchCondition(Cond) || IsSignTestBranchCondition(Cond);
+}
+
 bool FoldTestBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
                     IR::Ref CodeNode, IR::Ref TestNode) {
   const bool IsSignTest = IsSignTestBranchCondition(Op->Cond);
@@ -214,9 +218,10 @@ bool FoldAddWithFlagsZeroBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR
   return true;
 }
 
-bool FoldSubWithFlagsZeroBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
-                                IR::Ref CodeNode, IR::Ref SubNode) {
-  if (!IsZeroTestBranchCondition(Op->Cond)) {
+bool FoldSubWithFlagsBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IROp_CondJump* Op,
+                            IR::Ref CodeNode, IR::Ref SubNode) {
+  const bool SignTest = IsSignTestBranchCondition(Op->Cond);
+  if (!SignTest && !IsZeroTestBranchCondition(Op->Cond)) {
     return false;
   }
 
@@ -225,17 +230,19 @@ bool FoldSubWithFlagsZeroBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR
     return false;
   }
 
-  // Keep the live SSA result used by StoreRegister and compare that exact
-  // truncated subtraction result. Only the now-dead NZCV write is removed.
+  // Keep every use of the exact truncated subtraction result.
   const auto SavedWriteCursor = IREmit->GetWriteCursor();
   IREmit->SetWriteCursorBefore(SubNode);
-  const IR::Ref Zero = IREmit->_InlineConstant(0);
+  const IR::Ref TestOperand = IREmit->_InlineConstant(SignTest ? IR::OpSizeAsBits(SubHeader->Size) - 1 : 0);
   IREmit->SetWriteCursor(SavedWriteCursor);
 
   IREmit->ReplaceNodeArgument(CodeNode, 0, SubNode);
-  IREmit->ReplaceNodeArgument(CodeNode, 1, Zero);
+  IREmit->ReplaceNodeArgument(CodeNode, 1, TestOperand);
   Op->FromNZCV = false;
   Op->CompareSize = SubHeader->Size;
+  if (SignTest) {
+    Op->Cond = Op->Cond == IR::CondClass::MI ? IR::CondClass::TSTNZ : IR::CondClass::TSTZ;
+  }
 
   // The size and SSA fields are statically checked above. Preserve the result
   // node's identity and every existing use while dropping only dead flags.
@@ -389,7 +396,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
                                     IR::IRListView &CurrentIR,
                                     IR::IROp_CondJump *Op, IR::Ref CodeNode,
                                     IR::Ref TargetBlockNode, IR::Ref SourceBlockNode) {
-  if (!Op->FromNZCV || !IsZeroTestBranchCondition(Op->Cond) || SourceBlockNode == nullptr ||
+  if (!Op->FromNZCV || !IsSMCCompareBranchCondition(Op->Cond) || SourceBlockNode == nullptr ||
       !IsSMCFlagResultBlock(CurrentIR, TargetBlockNode, CodeNode)) {
     return false;
   }
@@ -532,7 +539,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
         IsZeroNode(CurrentIR, GuardOr->Src2)) ||
        (IsNode(CurrentIR, GuardOr->Src2, ValidateNode) &&
         IsZeroNode(CurrentIR, GuardOr->Src1)));
-  bool PreservesZeroFlag = HasNoNZCVMaterialization;
+  bool PreservesSignAndZero = HasNoNZCVMaterialization;
   if (HasCompleteNZCVMaterialization) {
     const auto *LoadNZCVHeader = CurrentIR.GetOp<IR::IROp_Header>(LoadNZCVNode);
     const auto *XorHeader = CurrentIR.GetOp<IR::IROp_Header>(XorNode);
@@ -542,7 +549,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     const auto *StoreNZCV = CurrentIR.GetOp<IR::IROp_StoreNZCV>(StoreNZCVNode);
     const IR::Ref XorSrc1 = CurrentIR.GetNode(Xor->Src1);
     const IR::Ref XorSrc2 = CurrentIR.GetNode(Xor->Src2);
-    PreservesZeroFlag = LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
+    PreservesSignAndZero = LoadNZCVHeader->Op == IR::OP_LOADNZCV &&
                         LoadNZCVHeader->Size == IR::OpSize::i32Bit &&
                         XorHeader->Size == IR::OpSize::i32Bit &&
                         StoreNZCVHeader->Size == IR::OpSize::i32Bit &&
@@ -552,13 +559,17 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
                           IsConstantNode(CurrentIR, XorSrc1, 0x20000000))) &&
                         IsNode(CurrentIR, StoreNZCV->Value, XorNode);
   }
-  if (!PreservesZeroFlag || !OrIsValidateResult || Validate->CodeLength == 0 ||
+  if (!PreservesSignAndZero || !OrIsValidateResult || Validate->CodeLength == 0 ||
       Guard->CompareSize != GuardOrHeader->Size ||
       !IsNode(CurrentIR, Guard->Cmp1, GuardOrNode)) {
     return false;
   }
 
   const auto *ProducerHeader = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
+  const bool SignTest = IsSignTestBranchCondition(Op->Cond);
+  if (SignTest && ProducerHeader->Op != IR::OP_SUBNZCV && ProducerHeader->Op != IR::OP_SUBWITHFLAGS) {
+    return false;
+  }
   IR::Ref CompareLeft = ProducerNode;
   IR::Ref CompareRight = nullptr;
   if (ProducerHeader->Op == IR::OP_SUBNZCV) {
@@ -571,7 +582,7 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   } else {
     const auto SavedWriteCursor = IREmit->GetWriteCursor();
     IREmit->SetWriteCursorBefore(CodeNode);
-    CompareRight = IREmit->_InlineConstant(0);
+    CompareRight = IREmit->_InlineConstant(SignTest ? IR::OpSizeAsBits(ProducerHeader->Size) - 1 : 0);
     IREmit->SetWriteCursor(SavedWriteCursor);
   }
 
@@ -579,6 +590,9 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   IREmit->ReplaceNodeArgument(CodeNode, 1, CompareRight);
   Op->FromNZCV = false;
   Op->CompareSize = ProducerHeader->Size;
+  if (SignTest && ProducerHeader->Op == IR::OP_SUBWITHFLAGS) {
+    Op->Cond = Op->Cond == IR::CondClass::MI ? IR::CondClass::TSTNZ : IR::CondClass::TSTZ;
+  }
   return true;
 }
 } // namespace
@@ -608,7 +622,7 @@ void NormalizeWasmSMCBranches(IR::IREmitter *IREmit) {
     }
 
     auto *Branch = CurrentIR.GetOp<IR::IROp_CondJump>(ExitNode);
-    if (!Branch->FromNZCV || !IsZeroTestBranchCondition(Branch->Cond) ||
+    if (!Branch->FromNZCV || !IsSMCCompareBranchCondition(Branch->Cond) ||
         !IsSMCFlagResultBlock(CurrentIR, BlockNode, ExitNode)) {
       continue;
     }
@@ -641,7 +655,7 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
     return false;
   }
 
-  if (CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op == IR::OP_BEGINBLOCK && IsZeroTestBranchCondition(Op->Cond)) {
+  if (CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op == IR::OP_BEGINBLOCK && IsSMCCompareBranchCondition(Op->Cond)) {
     const auto *Begin = CurrentIR.GetOp<IR::IROp_BeginBlock>(PrevWrap);
     if (!Begin->BlockHeader.IsInvalid()) {
       const auto Target = CurrentIR.GetNode(Begin->BlockHeader);
@@ -697,7 +711,9 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
     return true;
   }
 
-  if (IsSignTestBranchCondition(Op->Cond)) {
+  // Only TEST consumes the matched carry-normalization chain above. A
+  // direct dead subtraction can instead use the ordinary subtraction sign test.
+  if (Carry.Store || (IsSignTestBranchCondition(Op->Cond) && Prev->Op != IR::OP_SUBNZCV && Prev->Op != IR::OP_SUBWITHFLAGS)) {
     return false;
   }
 
@@ -710,7 +726,7 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   }
 
   if (Prev->Op == IR::OP_SUBWITHFLAGS) {
-    return FoldSubWithFlagsZeroBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode);
+    return FoldSubWithFlagsBranch(IREmit, CurrentIR, Op, CodeNode, PrevNode);
   }
 
   if (Prev->Op != IR::OP_SUBNZCV ||
