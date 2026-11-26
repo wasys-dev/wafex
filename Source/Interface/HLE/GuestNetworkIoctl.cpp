@@ -67,9 +67,11 @@ static_assert(offsetof(EttoolQueryBuffer, Bytes) == 0);
 static_assert(sizeof(struct ethtool_value) == 8);
 static_assert(sizeof(struct ethtool_cmd) == 44);
 static_assert(sizeof(struct ethtool_drvinfo) == 196);
+static_assert(sizeof(struct ethtool_coalesce) == 23 * sizeof(std::uint32_t));
 static_assert(sizeof(struct ethtool_ringparam) == 9 * sizeof(std::uint32_t));
 static_assert(sizeof(struct ethtool_channels) == 9 * sizeof(std::uint32_t));
 static_assert(sizeof(struct ethtool_ts_info) == 44);
+static_assert(sizeof(struct ethtool_coalesce) <= sizeof(EttoolQueryBuffer::Bytes));
 static_assert(sizeof(struct ethtool_ringparam) <= sizeof(EttoolQueryBuffer::Bytes));
 static_assert(sizeof(struct ethtool_channels) <= sizeof(EttoolQueryBuffer::Bytes));
 
@@ -139,6 +141,7 @@ bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std
   case ETHTOOL_GDRVINFO: Size = sizeof(struct ethtool_drvinfo); break;
   case ETHTOOL_GSET: Size = sizeof(struct ethtool_cmd); break;
   case ETHTOOL_GLINK: Size = sizeof(struct ethtool_value); break;
+  case ETHTOOL_GCOALESCE: Size = sizeof(struct ethtool_coalesce); break;
   case ETHTOOL_GRINGPARAM: Size = sizeof(struct ethtool_ringparam); break;
   case ETHTOOL_GCHANNELS: Size = sizeof(struct ethtool_channels); break;
   case ETHTOOL_GET_TS_INFO: Size = sizeof(struct ethtool_ts_info); break;
