@@ -2897,6 +2897,20 @@ The probe covers the startup image's compiler TLS and the libc thread
 record. Allocator state, FEX thread registration, dynamic TLS and
 exec-time cleanup still require integration checks.
 
+The private CMake target `FEXWasmBorrowedForkTLS` now contains the
+reusable TLS owner. Set `FEX_WASM_BORROWED_FORK_MUSL_SOURCE` to the
+musl source used by the SDK, and build `FEXWasmSharedVForkIsolatedTLS`
+to link the probe with that owner. The helper allocates independent
+libc TLS and zeroed key storage, initializes compiler TLS in the child
+and reclaims both mappings after the child stops using them. The probe
+uses stock allocation and pthread key access in the child and checks
+the parent's retained key value and TLS. It covers normal exit, a
+successful exec and ENOENT returned to the parent through shared memory.
+The CMake-built image passed Node and two Chromium rounds with machine,
+device, page and browser closure. Evidence is under
+`~/.local/state/codex-private-recovery/20261126/borrowed-fork-tls-helper`.
+FEX child registration and guest signal state remain separate integration work.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
