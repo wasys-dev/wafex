@@ -4395,3 +4395,18 @@ resolution. See `2026-11-27/libm-binary80-iseqsig`.
 Both consumers matched expected output and exit status in Node
 and in two Chromium 153 rounds each. The machine and devices
 closed in each run.
+
+## Unix stream receive queue size
+
+JIT `002238e` forwards `SO_INQ` for x86 Linux. The x86-64 consumer
+queued five bytes, read the first two with `recvmsg`, and verified
+that `SCM_INQ` reported three bytes. It also verified the disabled
+state, the exact integer size and the option's boolean argument.
+The fixture reached the same behavior directly on the Wasm kernel.
+The preceding FEX image rejected the option with `EOPNOTSUPP`.
+
+Node passed and closed the machine and devices. The first Chromium
+attempt reported a worker failure after `/init` without a specific
+cause. A retry of the same image passed two rounds with exact output,
+exit status and machine and device shutdown. Both logs and the image
+are retained under `2026-11-27/unix-stream-inq`.
