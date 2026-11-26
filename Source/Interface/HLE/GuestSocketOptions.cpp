@@ -72,6 +72,7 @@ enum : int {
   GuestUDPSegment = 103,
   GuestUDPGRO = 104,
   GuestTCPInq = 36,
+  GuestSOPeerName = 28,
   GuestSOPassPIDFD = 76,
   GuestSOPassRights = 83,
   GuestSOPeerPIDFD = 77,
@@ -135,6 +136,9 @@ static_assert(TCP_CM_INQ == GuestTCPInq);
 #endif
 #ifdef SO_BINDTOIFINDEX
 static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
+#endif
+#ifdef SO_PEERNAME
+static_assert(SO_PEERNAME == GuestSOPeerName);
 #endif
 #ifdef SO_PASSRIGHTS
 static_assert(SO_PASSRIGHTS == GuestSOPassRights);
@@ -2002,6 +2006,36 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   const int SocketError = ValidateSocketFD(FD);
   if (SocketError != 0) {
     return ErrorResult(SocketError);
+  }
+
+  if (Level == SOL_SOCKET && Option == GuestSOPeerName) {
+    uint32_t RawGuestLength {};
+    if (!CopyFromGuest(&RawGuestLength, GuestOptlenPointer, sizeof(RawGuestLength))) {
+      return ErrorResult(EFAULT);
+    }
+    const int32_t GuestLengthSigned = std::bit_cast<int32_t>(RawGuestLength);
+    if (GuestLengthSigned < 0) {
+      return ErrorResult(EINVAL);
+    }
+
+    struct sockaddr_storage Address {};
+    socklen_t HostLength = static_cast<socklen_t>(RawGuestLength);
+    if (::getsockopt(FD, SOL_SOCKET, GuestSOPeerName, &Address, &HostLength) < 0) {
+      return ErrorResult(errno);
+    }
+    // SO_PEERNAME copies exactly the requested prefix before writing optlen.
+    // Oversized requests are rejected by the host before touching Address.
+    if (RawGuestLength > sizeof(Address)) {
+      return ErrorResult(EOVERFLOW);
+    }
+    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOptval)), &Address,
+                                 RawGuestLength) != 0) {
+      return ErrorResult(EFAULT);
+    }
+    if (!CopyToGuest(GuestOptlenPointer, &RawGuestLength, sizeof(RawGuestLength))) {
+      return ErrorResult(EFAULT);
+    }
+    return 0;
   }
 
   const bool IsGroupFilter = Option == GuestMcastMSFilter &&
