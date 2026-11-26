@@ -3187,6 +3187,31 @@ This was a local initramfs copy and did not check xattr preservation.
 The exact images and logs are retained under
 `~/.local/state/codex-private-recovery/20261126/fex-original-rsync`.
 
+### FFmpeg audio resampling and rsync on writable ext4
+
+The fixed image used JIT `37f9145` and FEX `6c7d57182`. The
+unmodified Ubuntu FFmpeg 6.1.1 generated a 997 Hz tone at 48 kHz
+and resampled it to 16 kHz signed 16-bit PCM. Its SHA-256 output
+and exit 0 matched native Linux in Node and two Chromium
+151.0.7922.34 rounds. Both browser rounds confirmed machine and
+device shutdown. The first staging attempt omitted the OpenCL
+loader from the search path. The verified dependency tree passed
+the same command in an isolated native root.
+
+The unmodified Ubuntu rsync 3.2.7 preserved a file's data and
+`user.test` extended attribute, a symbolic link, and a hard link
+on a writable ext4 disk. The x86 launcher created the source
+inside the running system, checked the destination and called
+`syncfs`. Node and two Chromium rounds passed with the expected
+output and exit 7. Both browser rounds confirmed machine and all
+three device closures. An offline read of the Node disk confirmed
+the exact attribute bytes after shutdown. The initramfs root
+filesystem returned `EOPNOTSUPP` when asked to create the attribute.
+
+Exact images, checksums, reproduction inputs and logs are retained
+under `~/.local/state/codex-private-recovery/20261126/` in
+`fex-original-ffmpeg` and `fex-rsync-ext4-xattr`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
