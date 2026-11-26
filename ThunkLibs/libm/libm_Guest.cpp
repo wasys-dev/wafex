@@ -1503,6 +1503,18 @@ int __iseqsigf(float Left, float Right) noexcept {
   return FinishSignalingComparison(RightAtLeastLeft, LeftAtLeastRight);
 }
 
+int __iseqsigl(long double Left, long double Right) noexcept {
+  bool RightAtLeastLeft, LeftAtLeastRight;
+  // FCOMI signals for quiet and signaling NaNs, as required by this comparison.
+  __asm__ volatile("fldt %[left]\n\tfldt %[right]\n\tfcomi %%st(1), %%st\n\t"
+                   "fxch %%st(1)\n\tsetae %0\n\tfcomip %%st(1), %%st\n\t"
+                   "fstp %%st(0)\n\tsetae %1"
+                   : "=q"(RightAtLeastLeft), "=q"(LeftAtLeastRight)
+                   : [left] "m"(Left), [right] "m"(Right)
+                   : "st", "st(1)", "cc");
+  return FinishSignalingComparison(RightAtLeastLeft, LeftAtLeastRight);
+}
+
 int canonicalize(double* Destination, const double* Source) noexcept {
   const double Value = *Source;
   *Destination = IsSignalingNaN(Value) ? PropagateNaN(Value, Value) : Value;

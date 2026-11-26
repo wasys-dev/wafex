@@ -59,7 +59,7 @@ GLIBC_2.24 {
 } GLIBC_2.2.5;
 
 GLIBC_2.25 {
-  global: __iseqsig; __iseqsigf; __iscanonicall; canonicalize; canonicalizef; canonicalizel;
+  global: __iseqsig; __iseqsigf; __iseqsigl; __iscanonicall; canonicalize; canonicalizef; canonicalizel;
           totalorder; totalorderf; totalordermag; totalordermagf;
           fesetexcept; fetestexceptflag;
           getpayload; getpayloadf; getpayloadl;
