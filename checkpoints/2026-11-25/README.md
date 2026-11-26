@@ -1584,6 +1584,37 @@ all three devices, the page and the browser. This covers mode zero
 within the existing extent. Exact images and logs are in
 `2026-11-27/fex-x86-wal-fallocate-lock`.
 
+### SQLite grows a live WAL index to the second region
+
+JIT `9874742` keeps existing writable auxiliary views when append
+growth leaves their entire file span valid. The broker checks the
+observed size against the pinned descriptor and admits the new pages
+without moving the old arena slots. A flush or last release can accept
+the same growth before any new page is acquired.
+
+The baseline writer failed at commit. Updating the broker alone still
+returned `SQLITE_IOERR_SHMSIZE` with host `EOPNOTSUPP` before the
+broker saw a second-region request. The FEX file-resize path had
+assumed every live shared mapping used the local page cache.
+
+With the fixed path, the original x86-64 SQLite library expanded the
+pinned index from 32 KiB to 64 KiB during a two-process WAL workload.
+The coordinator verified the original inode and actual writes in the
+second shared arena region. The reader retained value 11 and zero
+bulk rows, then saw value 23, all 4,400 new rows and a verified
+400-byte blob after advancing its snapshot. Both processes exited
+successfully. The native registry check also covered stable slots,
+release before the next acquisition, active shrink, partial-page
+growth rejection and wrong-inode rejection.
+
+Node and two Chromium 153.0.8010.36 rounds completed the target
+stages and shut down. Both browser runs closed the machine and all
+three devices before closing the page and browser. This uses an
+explicitly provisioned trusted broker. Active shrink, growth changing
+a retained partial page and restoration of earlier beyond-EOF
+mappings are outside this result. Exact inputs and logs are in
+`2026-11-27/fex-x86-sqlite-growing-wal`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
