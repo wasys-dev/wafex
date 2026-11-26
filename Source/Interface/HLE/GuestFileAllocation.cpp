@@ -25,6 +25,8 @@ namespace FEX::HLE {
 namespace {
   constexpr std::uint64_t PunchHoleKeepSize = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
   constexpr std::uint64_t ZeroRangeKeepSize = FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE;
+  constexpr std::uint64_t CollapseRange = FALLOC_FL_COLLAPSE_RANGE;
+  constexpr std::uint64_t InsertRange = FALLOC_FL_INSERT_RANGE;
 
   std::uint64_t ErrorResult(int Error) noexcept {
     return static_cast<std::uint64_t>(-Error);
@@ -180,7 +182,10 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   const bool IsPunchHole = static_cast<std::uint32_t>(Mode) == PunchHoleKeepSize;
   const bool IsZeroRange = static_cast<std::uint32_t>(Mode) == FALLOC_FL_ZERO_RANGE;
   const bool IsZeroRangeKeepSize = static_cast<std::uint32_t>(Mode) == ZeroRangeKeepSize;
-  const bool IsCacheSynchronizedMode = IsAllocation || IsPunchHole || IsZeroRange || IsZeroRangeKeepSize;
+  const bool IsCollapseRange = static_cast<std::uint32_t>(Mode) == CollapseRange;
+  const bool IsInsertRange = static_cast<std::uint32_t>(Mode) == InsertRange;
+  const bool IsCacheSynchronizedMode = IsAllocation || IsPunchHole || IsZeroRange || IsZeroRangeKeepSize || IsCollapseRange ||
+                                      IsInsertRange;
 
   // Other fallocate modes keep their host behavior. Their effects on already
   // populated shared aliases are not synchronized by this helper.
@@ -194,7 +199,8 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
     return CallHostFallocate(FD, Mode, Offset, Length);
   }
 
-  const bool BorrowOriginalFD = IsAllocation && WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+  const bool BorrowOriginalFD = (IsAllocation || IsCollapseRange || IsInsertRange) &&
+                                WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
   int DuplicateFD {-1};
   int StableDescriptor = FD;
   if (!BorrowOriginalFD) {
@@ -243,6 +249,11 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   const std::uint64_t RequestedBegin = static_cast<std::uint64_t>(Offset);
   const std::uint64_t RequestedEnd = RequestedBegin + static_cast<std::uint64_t>(Length);
   FallocateOperationContext OperationContext {Mode, Offset, Length, BorrowOriginalFD};
+  if (IsCollapseRange || IsInsertRange) {
+    return FEXWasmShiftFileRangeStable(Frame, Handler, StableDescriptor, RequestedBegin,
+                                       static_cast<std::uint64_t>(Length), IsCollapseRange, BorrowOriginalFD,
+                                       RunFallocateOperation, &OperationContext);
+  }
   if (IsAllocation) {
     // Plain allocation can expose pages past the current EOF. Existing
     // bytes in the requested range, including dirty aliases, stay intact.

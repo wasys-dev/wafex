@@ -92,6 +92,13 @@ std::uint64_t FEXWasmMutateStableFile(FEXCore::Core::CpuStateFrame* Frame, Sysca
                                       std::uint64_t ZeroEnd, GuestFileMutationOperation Operation, void* Opaque,
                                       GuestFileMutationRangeResolver ResolveCacheRange = nullptr);
 
+// Refreshes mapped bytes after ext4 FALLOC_FL_COLLAPSE_RANGE/INSERT_RANGE.
+// Managed INSERT_RANGE uses the active broker write transaction; managed
+// COLLAPSE_RANGE is rejected because the broker cannot retire/rekey leases.
+std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+                                          std::uint64_t Offset, std::uint64_t Length, bool Collapse,
+                                          bool BorrowedManagedFD, GuestFileMutationOperation Operation, void* Opaque);
+
 // Performs one positioned host write while serializing file-backed mapping
 // growth and alias updates. Source is supplied by the caller and remains valid
 // through the call. Append and unknown-offset operations preserve host

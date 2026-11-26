@@ -2030,6 +2030,345 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
   InvalidateMappedFileRefresh(Handler, Frame->Thread, Refresh);
 }
 
+std::uint64_t FEXWasmShiftFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int StableFD,
+                                          std::uint64_t Offset, std::uint64_t Length, bool Collapse,
+                                          bool BorrowedManagedFD, GuestFileMutationOperation Operation, void* Opaque) {
+  constexpr std::uint64_t MaxFileSize = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  if (Handler == nullptr || Frame->Thread == nullptr || StableFD < 0 || Operation == nullptr) {
+    return ErrorResult(EINVAL);
+  }
+  if (Length == 0 || Offset > MaxFileSize || Length > MaxFileSize - Offset) {
+    return Operation(StableFD, Opaque);
+  }
+  if (Frame->WasmAddressSpace == nullptr) {
+    return Operation(StableFD, Opaque);
+  }
+
+  auto* AddressSpace = Frame->WasmAddressSpace;
+  const auto RunHostOperation = [&](const struct stat& ExpectedStatus) noexcept -> std::uint64_t {
+    if (!BorrowedManagedFD) {
+      return Operation(StableFD, Opaque);
+    }
+    const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+    if (Session == nullptr || !Session->Writable || !Session->Client ||
+        !MatchesManagedWritableFileSnapshot(StableFD, ExpectedStatus)) {
+      return ErrorResult(ESTALE);
+    }
+    if (Collapse) {
+      return ErrorResult(EOPNOTSUPP);
+    }
+    const int BeginResult = Session->Client->BeginFileWrite(StableFD);
+    if (BeginResult != 0) {
+      return ErrorResult(ErrorFromNegativeResult(BeginResult));
+    }
+    if (!MatchesManagedWritableFileSnapshot(StableFD, ExpectedStatus)) {
+      const int EndResult = Session->Client->EndFileWrite();
+      if (EndResult != 0) {
+        ERROR_AND_DIE_FMT("Wasm managed file range insertion could not end its broker transaction: result={}", EndResult);
+      }
+      return ErrorResult(ESTALE);
+    }
+    const std::uint64_t HostResult = Operation(StableFD, Opaque);
+    const int EndResult = Session->Client->EndFileWrite();
+    if (EndResult != 0) {
+      ERROR_AND_DIE_FMT("Wasm managed file range insertion could not end its broker transaction: result={}", EndResult);
+    }
+    return HostResult;
+  };
+
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings;
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Overlays;
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> MutationMappings;
+  std::vector<GuestInvalidationRange> MappingInvalidations;
+  std::vector<PartialPageTail> PartialPageTails;
+  std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> SharedFileChunks;
+  std::vector<CowPageRange> CowRangesToClear;
+  std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestPrivateFileState>> StatesToSync;
+  std::vector<FileTransferRange> ReadbackRanges;
+  GuestFileByteMutationPlan ByteMutationPlan;
+  std::shared_ptr<const FEXCore::CPU::WasmGuestFileSource> ReadbackSource;
+  std::shared_ptr<const void> RetiredSnapshot;
+  FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+  PreparedGrowthCacheRollback GrowthCacheRollback;
+  std::uint64_t OldSize {};
+  std::uint64_t NewSize {};
+  std::uint64_t RoundedOldSize {};
+  std::uint64_t RoundedNewSize {};
+  std::uint64_t InvalidationBegin {};
+  std::uint64_t MutationEnd {};
+  bool HasMatchingSharedMappings {};
+  bool HasPreparedOverlays {};
+  std::uint64_t Result {};
+
+  {
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+    struct stat FileStatus {};
+    errno = 0;
+    if (::fstat(StableFD, &FileStatus) != 0) {
+      return HostErrorResult();
+    }
+    if (!S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+      return Operation(StableFD, Opaque);
+    }
+    if (BorrowedManagedFD && !MatchesManagedWritableFileSnapshot(StableFD, FileStatus)) {
+      return ErrorResult(ESTALE);
+    }
+    OldSize = static_cast<std::uint64_t>(FileStatus.st_size);
+
+    const bool InvalidRange = Collapse ? (Offset > OldSize || Length >= OldSize - Offset)
+                                       : (Offset >= OldSize || Length > MaxFileSize - OldSize);
+    if (InvalidRange) {
+      // These range conditions are rejected by Linux before filesystem
+      // mutation. Preserve the host's error selection and ordering.
+      return Operation(StableFD, Opaque);
+    }
+
+    struct statfs FilesystemStatus {};
+    errno = 0;
+    if (::fstatfs(StableFD, &FilesystemStatus) != 0) {
+      return HostErrorResult();
+    }
+    const bool IsExt4 = static_cast<unsigned long>(FilesystemStatus.f_type) ==
+                        static_cast<unsigned long>(EXT4_SUPER_MAGIC);
+    if (!IsExt4) {
+      const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
+      if (CaptureResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(CaptureResult));
+      }
+      const bool HasMatchingMappings = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const auto& Mapping) {
+        return IsSameRegularFile(Mapping, FileStatus);
+      });
+      if (HasMatchingMappings) {
+        return ErrorResult(EOPNOTSUPP);
+      }
+      return RunHostOperation(FileStatus);
+    }
+
+    const auto FilesystemBlockSize = static_cast<std::uint64_t>(FilesystemStatus.f_bsize);
+    if (FilesystemBlockSize == 0 || Offset % FilesystemBlockSize != 0 || Length % FilesystemBlockSize != 0) {
+      // Let ext4 preserve its native argument validation and errno ordering.
+      return Operation(StableFD, Opaque);
+    }
+
+    if (Collapse && BorrowedManagedFD) {
+      // The broker has no transaction to retire page leases after a shrink.
+      return ErrorResult(EOPNOTSUPP);
+    }
+    NewSize = Collapse ? OldSize - Length : OldSize + Length;
+    InvalidationBegin = Offset & ~GuestPageMask;
+    MutationEnd = Collapse ? OldSize : NewSize;
+    if (!RoundGuestFileSize(OldSize, RoundedOldSize) || !RoundGuestFileSize(NewSize, RoundedNewSize)) {
+      return ErrorResult(EOVERFLOW);
+    }
+
+    try {
+      const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
+      if (CaptureResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(CaptureResult));
+      }
+      if (CurrentMappings.size() > std::numeric_limits<std::size_t>::max() / 2) {
+        return ErrorResult(ENOMEM);
+      }
+      Overlays.reserve(CurrentMappings.size());
+      MappingInvalidations.reserve(CurrentMappings.size() * 2);
+      PartialPageTails.reserve(CurrentMappings.size());
+      CowRangesToClear.reserve(CurrentMappings.size() * 2);
+      StatesToSync.reserve(CurrentMappings.size());
+      MutationMappings.reserve(CurrentMappings.size() * 2);
+      ReadbackRanges.reserve(CurrentMappings.size() * 2);
+    } catch (const std::bad_alloc&) {
+      return ErrorResult(ENOMEM);
+    } catch (const std::length_error&) {
+      return ErrorResult(ENOMEM);
+    }
+
+    const bool HasMatchingFileMappings = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const auto& Mapping) {
+      return IsSameRegularFile(Mapping, FileStatus);
+    });
+    if (BorrowedManagedFD && !Collapse) {
+      const bool HasBusErrorMapping = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const auto& Mapping) {
+        return Mapping.BusError && IsSameRegularFile(Mapping, FileStatus);
+      });
+      if (HasBusErrorMapping) {
+        // Insert can grow the file, but the broker API cannot grant new page
+        // leases needed to replace existing bus-error tail mappings.
+        return ErrorResult(EOPNOTSUPP);
+      }
+    }
+
+    if (!HasMatchingFileMappings) {
+      return RunHostOperation(FileStatus);
+    }
+
+    const std::uint64_t FlushLength = OldSize > InvalidationBegin ? OldSize - InvalidationBegin : 0;
+    if (FlushLength != 0) {
+      const auto FlushResult = FEXWasmWriteBackSharedFileRange(
+        CurrentMappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino),
+        InvalidationBegin, FlushLength, false);
+      if (FlushResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(FlushResult))));
+      }
+    }
+
+    const bool ZeroNewlyExposedBytes = true;
+    try {
+      if (NewSize > OldSize) {
+        GrowthCacheRollback.Arm(AddressSpace->GetSharedFileBacking(), static_cast<std::uint64_t>(FileStatus.st_dev),
+                                static_cast<std::uint64_t>(FileStatus.st_ino), RoundedOldSize, RoundedNewSize);
+      }
+      const int PrepareResult = PrepareFileSizeMappings(FileStatus, NewSize, CurrentMappings, Overlays, MappingInvalidations,
+                                                        PartialPageTails, AddressSpace->GetSharedFileBacking(), CowRangesToClear,
+                                                        StatesToSync, ZeroNewlyExposedBytes);
+      if (PrepareResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(PrepareResult));
+      }
+      MutationMappings.insert(MutationMappings.end(), CurrentMappings.begin(), CurrentMappings.end());
+      MutationMappings.insert(MutationMappings.end(), Overlays.begin(), Overlays.end());
+    } catch (const std::bad_alloc&) {
+      return ErrorResult(ENOMEM);
+    } catch (const std::length_error&) {
+      return ErrorResult(ENOMEM);
+    }
+
+    HasPreparedOverlays = !Overlays.empty();
+    if (HasPreparedOverlays) {
+      const int PrepareResult = NewSize > OldSize
+                                  ? AddressSpace->PrepareCurrentFileGrowthOverlays(
+                                      Overlays, static_cast<std::uint64_t>(FileStatus.st_dev),
+                                      static_cast<std::uint64_t>(FileStatus.st_ino), RoundedOldSize, RoundedNewSize, Prepared)
+                                  : AddressSpace->PrepareCurrentOverlays(Overlays, false, Prepared);
+      if (PrepareResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(PrepareResult));
+      }
+    }
+
+    const int PlanResult = FEXWasmPrepareFileByteMutationPlan(
+      MutationMappings, FileStatus, InvalidationBegin, MutationEnd - InvalidationBegin, false, ByteMutationPlan);
+    if (PlanResult != 0) {
+      return ErrorResult(ErrorFromNegativeResult(PlanResult));
+    }
+
+    for (const auto& Mapping : MutationMappings) {
+      if (!IsSameRegularFile(Mapping, FileStatus) || Mapping.BusError ||
+          (BorrowedManagedFD && IsManagedWritableAuxiliaryFileMapping(Mapping, FileStatus))) {
+        continue;
+      }
+      if (Mapping.Length == 0 || Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
+        return ErrorResult(EOPNOTSUPP);
+      }
+      const std::uint64_t MappingEnd = Mapping.FileOffset + Mapping.Length;
+      const std::uint64_t ReadBegin = std::max(InvalidationBegin, Mapping.FileOffset);
+      const std::uint64_t ReadEnd = std::min(NewSize, MappingEnd);
+      if (ReadBegin < ReadEnd) {
+        ReadbackRanges.push_back({ReadBegin, ReadEnd});
+      }
+    }
+    MergeFileTransferRanges(ReadbackRanges);
+
+    if (!ReadbackRanges.empty()) {
+      for (const auto& Mapping : MutationMappings) {
+        if (IsSameRegularFile(Mapping, FileStatus) && Mapping.FileSource &&
+            IsRegularSendfileEndpoint(Mapping.FileSource->GetFileDescriptor(), false)) {
+          ReadbackSource = Mapping.FileSource;
+          break;
+        }
+      }
+      if (!ReadbackSource) {
+        return ErrorResult(EOPNOTSUPP);
+      }
+    }
+
+    HasMatchingSharedMappings = std::any_of(CurrentMappings.begin(), CurrentMappings.end(), [&](const auto& Mapping) {
+      return Mapping.Shared && IsSameRegularFile(Mapping, FileStatus);
+    });
+    if (HasMatchingSharedMappings) {
+      const int CollectResult = AddressSpace->GetSharedFileBacking().CollectFileChunks(
+        static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), SharedFileChunks);
+      if (CollectResult != 0) {
+        return ErrorResult(ErrorFromNegativeResult(CollectResult));
+      }
+    }
+
+    Result = RunHostOperation(FileStatus);
+    if (static_cast<std::int64_t>(Result) < 0) {
+      return Result;
+    }
+
+    struct stat LatestStatus {};
+    errno = 0;
+    if (::fstat(StableFD, &LatestStatus) != 0 || LatestStatus.st_size < 0 ||
+        static_cast<std::uint64_t>(LatestStatus.st_size) != NewSize) {
+      ERROR_AND_DIE_FMT("Wasm fallocate range shift committed but file size did not match its prepared result");
+    }
+
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+      // ext4 invalidates private COW pages from the page containing Offset
+      // through the surviving file image. Clear those bits before repopulating
+      // the backing so both ordinary and prepared private overlays get the
+      // shifted file bytes.
+      for (const CowPageRange& Range : CowRangesToClear) {
+        Range.PrivateFileState->ClearCowRange(Range.ImageOffset, Range.Length);
+      }
+      for (const auto& Mapping : MutationMappings) {
+        if (Mapping.Shared || Mapping.BusError || !Mapping.PrivateFileState || !IsSameRegularFile(Mapping, FileStatus)) {
+          continue;
+        }
+        const std::uint64_t MappingEnd = Mapping.FileOffset + Mapping.Length;
+        const std::uint64_t ClearBegin = std::max(InvalidationBegin, Mapping.FileOffset);
+        const std::uint64_t ClearEnd = std::min(NewSize, MappingEnd);
+        if (ClearBegin < ClearEnd) {
+          Mapping.PrivateFileState->ClearCowRange(Mapping.PrivateFileImageOffset + (ClearBegin - Mapping.FileOffset),
+                                                  ClearEnd - ClearBegin);
+        }
+      }
+      for (const PartialPageTail& Tail : PartialPageTails) {
+        if (!Tail.PrivateFileState->IsCowPage(Tail.PrivateFileImageOffset)) {
+          std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Tail.HostAddress)), 0,
+                      static_cast<std::size_t>(Tail.Length));
+        }
+      }
+      if (HasMatchingSharedMappings) {
+        AddressSpace->GetSharedFileBacking().CommitFileSizeChange(SharedFileChunks, OldSize, NewSize, RoundedNewSize,
+                                                                  ZeroNewlyExposedBytes);
+      }
+    }
+
+    if (!ReadbackRanges.empty()) {
+      ReadBackMappedFileBytes(AddressSpace, ReadbackSource->GetFileDescriptor(), ReadbackRanges, NewSize, SharedFileChunks,
+                              ByteMutationPlan, "fallocate range shift");
+    }
+
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+      for (const auto& State : StatesToSync) {
+        State->SetObservedFileSize(NewSize);
+      }
+      if (HasPreparedOverlays &&
+          AddressSpace->PublishMappingsLocked(std::move(Prepared), RetiredSnapshot, MemoryGuard) != 0) {
+        ERROR_AND_DIE_FMT("Wasm fallocate range shift lost its prepared address-space owner");
+      }
+      if (NewSize > OldSize) {
+        GrowthCacheRollback.ResetSuffix(RoundedNewSize, MemoryGuard);
+      }
+    }
+
+  }
+
+  const auto CodeLength = MutationEnd - InvalidationBegin;
+  if (CodeLength != 0) {
+    InvalidateSharedFileCodeRanges(Handler, Frame->Thread, ByteMutationPlan.CodeInvalidations, CodeLength);
+  }
+  for (const auto& Range : MappingInvalidations) {
+    Handler->InvalidateCodeRangeIfNecessary(Frame->Thread, Range.Base, Range.Length, false);
+  }
+
+  return Result;
+}
+
 std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
                                                 int OutFD, std::int64_t* OutputOffset, std::uint64_t Length,
                                                 std::uint32_t Flags) noexcept {
