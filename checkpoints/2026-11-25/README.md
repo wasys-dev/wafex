@@ -3266,6 +3266,24 @@ The earlier read-only descriptor path passed again in Node.
 The exact images and logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-borrowed-duplicate-fds`.
 
+### Native x86 libffi callback execution
+
+With FEX `6c7d57182` and JIT `998539f`, a dynamically linked
+x86-64 program used the original Ubuntu libffi 3.4.6 to prepare,
+invoke through glibc `qsort`, and free 36 closures. Each closure
+received its own context, and the program verified ascending and
+descending orders. Native Linux, Node and two Chromium 151 rounds
+matched the expected output and exit 0. Both browser rounds
+confirmed machine and device closure.
+
+The larger CPython 3.12 `ctypes` workload exceeded its Node limit.
+The stage-logged replay reached the Python script and began
+`import ctypes`, then reached its 210-second watchdog before the
+first sort. The direct libffi result verifies translated x86
+closures through the original C library, with Python's import
+and callback path still to be verified. The images and logs are
+under `~/.local/state/codex-private-recovery/20261126/fex-libffi-qsort`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
