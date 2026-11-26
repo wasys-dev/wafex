@@ -20,7 +20,7 @@ GLIBC_2.2.5 {
     finitel; floor; floorf;
     fma; fmaf;
     fmax; fmaxf; fmin; fminf;
-    fmod; fmodf;
+    fmod; fmodf; fmodl;
     frexp; frexpf;
     hypot; hypotf;
     ilogb; ilogbf;
@@ -32,7 +32,7 @@ GLIBC_2.2.5 {
     modf; modff;
     nan; nanf; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
     pow; powf;
-    remainder; remainderf; remquo; remquof;
+    remainder; remainderf; remainderl; remquo; remquof;
     rint; rintf; round; roundf;
     scalbln; scalblnf; scalbn; scalbnf;
     signgam;

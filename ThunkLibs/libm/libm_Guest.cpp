@@ -64,6 +64,61 @@ bool X87BeforeOrEqual(X87Encoding Left, X87Encoding Right) noexcept {
   return LeftNegative ? X87MagnitudeBeforeOrEqual(Right, Left) : X87MagnitudeBeforeOrEqual(Left, Right);
 }
 
+bool X87RemainderUnordered(X87Encoding Value) noexcept {
+  const uint16_t Exponent = Value.SignExponent & X87Exponent;
+  return (Exponent != 0 && (Value.Significand & X87IntegerBit) == 0) ||
+         (Exponent == X87Exponent && Value.Significand != X87IntegerBit);
+}
+
+void CheckX87RemainderOperand(const long double& Value, X87Encoding Raw) noexcept {
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  const bool Denormal = Exponent == 0 && Raw.Significand != 0;
+  const bool Unsupported = Exponent != 0 && (Raw.Significand & X87IntegerBit) == 0;
+  const bool Signaling = Exponent == X87Exponent && Raw.Significand != X87IntegerBit &&
+                         (Raw.Significand & X87QuietBit) == 0;
+  if (Denormal || Unsupported || Signaling) {
+    // glibc's quiet domain checks can observe DE even when the actual
+    // remainder propagates a NaN and does not check the finite operand.
+    __asm__ volatile("fldt %0\n\tfldz\n\tfucompp" : : "m"(Value) : "st", "st(1)");
+  }
+}
+
+template<bool Nearest>
+long double X87Remainder(const long double& Left, const long double& Right) noexcept {
+  const auto LHS = ReadX87Encoding(Left);
+  const auto RHS = ReadX87Encoding(Right);
+  if constexpr (Nearest) {
+    CheckX87RemainderOperand(Right, RHS);
+    CheckX87RemainderOperand(Left, LHS);
+  } else {
+    CheckX87RemainderOperand(Left, LHS);
+    CheckX87RemainderOperand(Right, RHS);
+  }
+  const bool LeftInfinite = (LHS.SignExponent & X87Exponent) == X87Exponent && LHS.Significand == X87IntegerBit;
+  const bool RightZero = (RHS.SignExponent & X87Exponent) == 0 && RHS.Significand == 0;
+  if ((LeftInfinite || RightZero) && !X87RemainderUnordered(LHS) && !X87RemainderUnordered(RHS)) {
+    // The default glibc math mode handles these domain cases without doing
+    // the invalid FPREM operation. Invalid is raised in SSE before EDOM.
+    double Zero = 0;
+    __asm__ volatile("divsd %0, %0" : "+x"(Zero));
+    errno = EDOM;
+    return WithX87Sign({X87IntegerBit | X87QuietBit, X87Exponent}, X87Sign);
+  }
+
+  long double Result;
+  // Each partial iteration reduces the exponent gap. FSTSW is waiting and
+  // C2 is the instruction's completion bit. FSTP then drops the divisor
+  // while retaining the full 80-bit result in ST(0) for the guest ABI.
+  if constexpr (Nearest) {
+    __asm__ volatile("fldt %2\n\tfldt %1\n1:\n\tfprem1\n\tfstsw %%ax\n\ttestw $0x0400, %%ax\n\tjnz 1b\n\tfstp %%st(1)"
+                     : "=t"(Result) : "m"(Left), "m"(Right) : "ax", "st(1)", "cc");
+  } else {
+    __asm__ volatile("fldt %2\n\tfldt %1\n1:\n\tfprem\n\tfstsw %%ax\n\ttestw $0x0400, %%ax\n\tjnz 1b\n\tfstp %%st(1)"
+                     : "=t"(Result) : "m"(Left), "m"(Right) : "ax", "st(1)", "cc");
+  }
+  return Result;
+}
+
 template<typename UInt>
 UInt TotalOrderKey(UInt Bits) noexcept {
   // Reverse the encoding order for negatives and put positives after them.
@@ -452,6 +507,14 @@ long double fabsl(long double Value) noexcept {
 
 long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
+}
+
+long double fmodl(long double Left, long double Right) noexcept {
+  return X87Remainder<false>(Left, Right);
+}
+
+long double remainderl(long double Left, long double Right) noexcept {
+  return X87Remainder<true>(Left, Right);
 }
 
 double nexttoward(double From, long double Toward) noexcept {
