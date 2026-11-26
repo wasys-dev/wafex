@@ -4336,3 +4336,25 @@ The broker serializes operations on the managed file for the
 duration of the splice, including time spent waiting on the pipe.
 If a readable pipe descriptor cannot be pinned for managed output,
 the syscall route returns that pin error before transferring data.
+
+## x87 multiply and divide, peer addresses, and binary80 payloads
+
+JIT `1e845d3` extends the masked-invalid handling of unsupported
+binary80 operands to FMUL and FDIV. The direct x86 consumers checked
+negative indefinite and sticky invalid for unsupported encodings in
+either operand, plus quiet NaN, finite and pseudo-denormal controls.
+See `2026-11-27/x87-muldiv-unsupported`.
+
+JIT `43ecfbd` forwards `SO_PEERNAME` to Linux. A real abstract
+AF_UNIX peer exercised exact and short address prefixes, zero
+length, oversized and unconnected errors, and the writable prefix
+before a cross-page EFAULT. See `2026-11-27/unix-peername`.
+
+JIT `468e2bb` exports `getpayloadl`, `setpayloadl` and
+`setpayloadsigl` at `GLIBC_2.25`. The dynamic x86-64 consumer
+matched 22 native results, including the maximum payload, invalid
+inputs, quiet and signaling encodings, errno and FP state. See
+`2026-11-27/libm-binary80-payload`.
+
+All four consumers matched native output in Node and two Chromium
+rounds each. Machine and device shutdown completed in each run.
