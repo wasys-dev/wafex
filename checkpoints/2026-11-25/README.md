@@ -4314,3 +4314,25 @@ errno and preserved floating-point control state. See
 
 Both x86 consumers passed in Node and two Chromium rounds, including
 exact output, exit status and machine and device shutdown.
+
+## Managed pipe output through splice
+
+JIT `8f4b5ec` borrows the trusted managed destination descriptor
+and runs the host pipe-to-file splice inside the broker write
+transaction. The VMA lock is released before that syscall. The
+broker refreshes its leased pages, and the existing refresh path
+handles ordinary aliases and executable invalidations.
+
+The SQLite WAL consumer used an empty pipe to check `EAGAIN`
+and unchanged offsets, then transferred one byte in an eight-byte
+request. Explicit and implicit destination positions both passed.
+The native descriptor and active mapping agreed on the new byte,
+the nearby mapped byte and the writer's record locks survived,
+and the reader retained and advanced its snapshot. Node and two
+Chromium rounds completed the stages and shutdown. See
+`2026-11-27/fex-x86-wal-managed-splice`.
+
+The broker serializes operations on the managed file for the
+duration of the splice, including time spent waiting on the pipe.
+If a readable pipe descriptor cannot be pinned for managed output,
+the syscall route returns that pin error before transferring data.
