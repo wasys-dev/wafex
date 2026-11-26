@@ -13,6 +13,7 @@
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/SharedFileCodeInvalidation.h"
 #include "FEXWasm/SharedFileBacking.h"
+#include "FEXWasm/SharedFileLeaseClient.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -1629,16 +1630,42 @@ std::uint64_t FEXWasmUnpositionedWriteStableFile(
   return UnpositionedWriteStableFile(Frame, Handler, StableFD, Length, Operation, Opaque);
 }
 
+static int WriteBackFileTransferSource(
+  const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, int FD, bool BorrowedManagedSource,
+  const struct stat& Status, std::uint64_t Begin, std::uint64_t Length) noexcept {
+  if (BorrowedManagedSource) {
+    const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+    if (!Session || !Session->ManagedFileIdentity ||
+        *Session->ManagedFileIdentity != std::pair {static_cast<std::uint64_t>(Status.st_dev),
+                                                   static_cast<std::uint64_t>(Status.st_ino)} ||
+        !WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD)) {
+      return ESTALE;
+    }
+    if (Length != 0) {
+      // The broker also owns leased pages without an alias in this process.
+      const int Result = Session->Client->FlushFile(FD);
+      if (Result != 0) {
+        return ErrorFromNegativeResult(Result);
+      }
+    }
+  }
+  const auto Result = FEXWasmWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(Status.st_dev),
+    static_cast<std::uint64_t>(Status.st_ino), Begin, Length, false);
+  return Result != 0 ? ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(Result))) : 0;
+}
+
 template<typename Transfer>
 static long TransferToImplicitFilePosition(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int SourceFD,
-                                           int DestinationFD, bool DestinationIsPinned, const std::int64_t* InputOffset,
+                                           int DestinationFD, bool DestinationIsPinned, bool BorrowedManagedSource,
+                                           const std::int64_t* InputOffset,
                                            std::uint64_t Length, const Transfer& CallHost) noexcept {
   struct TransferContext {
     const Transfer& Operation;
     int SourceFD;
+    bool BorrowedManagedSource;
     const std::int64_t* InputOffset;
     std::uint64_t Length;
-  } Context {CallHost, SourceFD, InputOffset, Length};
+  } Context {CallHost, SourceFD, BorrowedManagedSource, InputOffset, Length};
   using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
   const auto PrepareSource = [](const std::vector<Mapping>& CurrentMappings, void* Opaque) noexcept -> int {
     const auto& Context = *static_cast<const TransferContext*>(Opaque);
@@ -1651,10 +1678,8 @@ static long TransferToImplicitFilePosition(FEXCore::Core::CpuStateFrame* Frame, 
     const std::uint64_t InputLength = Context.InputOffset == nullptr
       ? InputSize
       : (InputBegin >= InputSize ? 0 : std::min(Context.Length, InputSize - InputBegin));
-    const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
-      CurrentMappings, static_cast<std::uint64_t>(SourceStatus.st_dev), static_cast<std::uint64_t>(SourceStatus.st_ino),
-      InputBegin, InputLength, false);
-    return SyncResult != 0 ? ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(SyncResult))) : 0;
+    return WriteBackFileTransferSource(CurrentMappings, Context.SourceFD, Context.BorrowedManagedSource, SourceStatus,
+                                       InputBegin, InputLength);
   };
 
   if (!DestinationIsPinned) {
@@ -1990,7 +2015,8 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
   // A borrowed managed source avoids closing an internal duplicate, which
   // would release this process's POSIX locks on the inode. The destination
   // remains pinned as before so staging and readback stay bound to its inode.
-  return TransferToImplicitFilePosition(Frame, Handler, Source.Get(), Destination.Get(), true, InputOffset, Count, CallHost);
+  return TransferToImplicitFilePosition(Frame, Handler, Source.Get(), Destination.Get(), true, BorrowedManagedSource,
+                                        InputOffset, Count, CallHost);
 }
 
 long FEXWasmSendfileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
@@ -2069,16 +2095,19 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       return CallHost(InFD, OutFD);
     }
 
-    errno = 0;
-    const int DuplicatedInFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
-    if (DuplicatedInFD < 0) {
-      // Preserve the original syscall under descriptor pressure. This fallback
-      // cannot synchronize the source mapping because it has no stable pin.
-      return CallHost(InFD, OutFD);
+    const bool BorrowedManagedSource = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(InFD);
+    int SourceFD = InFD;
+    if (!BorrowedManagedSource) {
+      errno = 0;
+      SourceFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
+      if (SourceFD < 0) {
+        // Preserve the original syscall under descriptor pressure. This fallback
+        // cannot synchronize the source mapping because it has no stable pin.
+        return CallHost(InFD, OutFD);
+      }
     }
-    ScopedFileDescriptor StableInFD {DuplicatedInFD};
-    const int SourceFD = StableInFD.Get();
-    if (SourceFD == OutFD) {
+    ScopedFileDescriptor StableInFD {SourceFD, !BorrowedManagedSource};
+    if (!BorrowedManagedSource && SourceFD == OutFD) {
       // The caller's destination closed after the check. Our source pin is
       // occupying its old descriptor number and cannot serve as destination.
       return CallHost(SourceFD, -1);
@@ -2101,7 +2130,6 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
     ) {
       return CallHost(SourceFD, OutFD);
     }
-
     errno = 0;
     const ScopedFileDescriptor StableOutFD {::fcntl(OutFD, F_DUPFD_CLOEXEC, 0)};
     const int DestinationFD = StableOutFD.Get() >= 0 ? StableOutFD.Get() : OutFD;
@@ -2122,8 +2150,15 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       return CallHost(SourceFD, DestinationFD);
     }
 
-    return TransferToImplicitFilePosition(Frame, Handler, SourceFD, DestinationFD, StableOutFD.Get() >= 0, InputOffset,
-                                          Length, CallHost);
+    const auto CallManagedSourceHost = [&](int HostSourceFD, int HostDestinationFD) noexcept {
+      if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD)) {
+        errno = ESTALE;
+        return -1L;
+      }
+      return CallHost(HostSourceFD, HostDestinationFD);
+    };
+    return TransferToImplicitFilePosition(Frame, Handler, SourceFD, DestinationFD, StableOutFD.Get() >= 0,
+                                          BorrowedManagedSource, InputOffset, Length, CallManagedSourceHost);
   }
 
   const std::uint64_t OutputBegin = static_cast<std::uint64_t>(*OutputOffset);
@@ -2167,18 +2202,21 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       return CallHost(InFD, OutFD);
     }
 
-    // Pin the source before any source identity/classification checks or dirty
-    // writeback. The same open file description must feed the eventual host
-    // copy, even if the guest closes and reuses InFD concurrently.
-    errno = 0;
-    const int DuplicatedInFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
-    if (DuplicatedInFD < 0) {
-      // Preserve the preexisting resource-pressure fallback: the kernel owns
-      // this one copy attempt, but this path cannot synchronize mapped bytes.
-      return CallHost(InFD, OutFD);
+    // Pin ordinary sources before classification. Borrow a trusted managed
+    // source so closing an internal duplicate cannot release process POSIX
+    // locks on its inode.
+    const bool BorrowedManagedSource = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(InFD);
+    int SourceFD = InFD;
+    if (!BorrowedManagedSource) {
+      errno = 0;
+      SourceFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
+      if (SourceFD < 0) {
+        // Preserve the preexisting resource-pressure fallback: the kernel owns
+        // this one copy attempt, but this path cannot synchronize mapped bytes.
+        return CallHost(InFD, OutFD);
+      }
     }
-    ScopedFileDescriptor StableInFD {DuplicatedInFD};
-    const int SourceFD = StableInFD.Get();
+    ScopedFileDescriptor StableInFD {SourceFD, !BorrowedManagedSource};
 
     // Only stage the mapping-aware path for ordinary readable-source and
     // writable-destination files. Leave descriptor-mode and file-type errors
@@ -2252,12 +2290,10 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       const std::uint64_t InputLength = InputOffset == nullptr
         ? InputSize
         : (InputBegin >= InputSize ? 0 : std::min(Length, InputSize - InputBegin));
-      const std::uint64_t SyncResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
-        CurrentMappings, static_cast<std::uint64_t>(InputStatus.st_dev), static_cast<std::uint64_t>(InputStatus.st_ino), InputBegin,
-        InputLength, false);
-      if (SyncResult != 0) {
-        const int SignedSyncResult = static_cast<int>(static_cast<std::int64_t>(SyncResult));
-        errno = ErrorFromNegativeResult(SignedSyncResult);
+      const int SyncError = WriteBackFileTransferSource(CurrentMappings, SourceFD, BorrowedManagedSource, InputStatus,
+                                                       InputBegin, InputLength);
+      if (SyncError != 0) {
+        errno = SyncError;
         return -1;
       }
     }
@@ -2447,6 +2483,10 @@ long FEXWasmCopyFileRangeStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHand
       }
     }
 
+    if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(SourceFD)) {
+      errno = ESTALE;
+      return -1;
+    }
     HostResult = CallHost(SourceFD, StableOutFD.Get());
     if (HostResult <= 0) {
       return HostResult;
