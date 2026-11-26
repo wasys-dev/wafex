@@ -1615,6 +1615,22 @@ a retained partial page and restoration of earlier beyond-EOF
 mappings are outside this result. Exact inputs and logs are in
 `2026-11-27/fex-x86-sqlite-growing-wal`.
 
+### Positioned vectored writes preserve the WAL writer's locks
+
+JIT `b545d4d` keeps the original descriptor for positioned
+`pwritev` and `pwritev2` on a trusted broker-managed writable inode.
+The host write rechecks file identity and keeps the existing mapping
+and offset synchronization. The baseline completed its write but
+lost the writer's byte 120 lock when a duplicate descriptor closed.
+
+The x86-64 SQLite test writes an unchanged, unused index byte. An
+independent process verifies the writer and dead-man switch locks
+after each syscall, then both connections complete their snapshot
+sequence. Node and both Chromium 153.0.8010.36 rounds passed and closed
+the machine and all three devices. This check uses known offsets and
+zero flags. The unpositioned, implicit-offset and append paths are
+outside this result. See `2026-11-27/fex-x86-wal-pwritev-lock`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
@@ -3962,3 +3978,38 @@ word at delivery. Both passed the exact output and exit checks in Node
 and two Chromium 151.0.7922.34 rounds each. The browser awaited machine
 and device shutdown and closed each page and browser. Evidence is under
 `~/.local/state/codex-private-recovery/20261126/libm-ext80-exponent`.
+
+## virtio-net channel and ring queries
+
+JIT `2e91184` forwards fixed-size `ETHTOOL_GCHANNELS` and
+`ETHTOOL_GRINGPARAM` through the existing nested `SIOCETHTOOL`
+adapter for i386 and x86-64. The kernel supplies the channel counts
+and queue sizes. Both static ELF probes queried a real virtio-net
+interface, checked bounds, preserved the bytes around the output
+structures and verified `EFAULT` and `ENODEV`. The baseline rejected
+the first query in both ABIs.
+
+Each ABI passed in Node and two Chromium 153.0.8010.36 rounds.
+Each run verified the program's exact output and exit status and
+closed the machine and all three devices. The browser also closed
+the page and process. See `2026-11-27/ethtool-channels-ring`.
+
+## Extended precision minimum and maximum
+
+JIT `ccb678d` exports x86-64 `fminl` and `fmaxl` at
+`GLIBC_2.2.5`. The guest thunk operates on binary80 values and
+preserves signed-zero tie selection. It classifies a quiet NaN before
+comparing with a number. The first target build used the generic x87
+compare for that case and set invalid on unordered input. The thunk
+uses x87 arithmetic for signaling NaN propagation and retains the
+numeric comparison path.
+
+The old dynamic library failed symbol resolution. The updated build
+matched native glibc on all 24 cases, including adjacent binary80
+values, signed zeros, both operand orders, quiet and signaling NaNs,
+infinities, exception flags and errno. Node and two Chromium
+153.0.8010.36 rounds verified exact output and exit status. Both
+browser rounds closed the machine, both devices, the page and the
+browser. The generic FUCOMI quiet-NaN behavior is separate work.
+See `2026-11-27/libm-binary80-minmax` for the source, exact images
+and logs.
