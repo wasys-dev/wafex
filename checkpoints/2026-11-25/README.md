@@ -4220,3 +4220,44 @@ rounding modes, including subnormals, signed zero, NaNs and range
 edges, and checked sticky x87 flags, control word, MXCSR and errno.
 It matched native output in Node and two Chromium rounds with
 machine and device shutdown. See `2026-11-27/libm-binary80-integral`.
+
+## Managed file output through sendfile
+
+JIT `df66cfa` borrows the managed destination descriptor from the
+trusted file-mapping scope and wraps the host sendfile in a broker
+transaction. The broker flushes leased pages before the host call
+and reads the pinned file back into the live arena afterward. The
+ordinary mapping refresh stays in the existing write path. Bus-error
+aliases still require a readable mapping-owned descriptor.
+
+The SQLite WAL consumer requested eight bytes with one byte left at
+the source EOF. It checked the short count, both offsets, the file
+byte and live mapped byte, neighboring dirty data, and the original
+writer locks. The reader kept its old snapshot and then advanced to
+the committed value. Node and two Chromium rounds completed these
+stages and closed the machine and devices. See
+`2026-11-27/fex-x86-wal-managed-output`.
+
+## Binary80 integer rounding
+
+JIT `192a8a0` provides `lroundl` and `llroundl` at
+`GLIBC_2.2.5`. The x86-64 consumer matched 100 native output rows
+across four rounding modes, including binary80 ties, NaNs, integer
+limits, errno, and the source of invalid in the x87 status word or
+MXCSR. Node and two Chromium rounds matched the exact expected output
+and exit status and confirmed shutdown. See
+`2026-11-27/libm-binary80-lround`.
+
+## Block device size for x86 and i386
+
+FEX `f022209ce` routes the two x86 request encodings for
+`BLKBSZGET`. JIT `6adbb76` returns the configured block size for
+x86-64 and the logical sector size for i386, matching Linux native
+and compat handling. A 4 KiB ext4 filesystem on a 512-byte-sector
+virtio disk exposed the difference. The preceding i386 build
+returned 4096 where Linux compat requires 512.
+
+Both x86 ABIs passed the corrected consumer in Node and two Chromium
+rounds each. It verified the four-byte output, adjacent canaries,
+EBADF, EFAULT, ENOTTY, unmount, and target shutdown. See
+`2026-11-27/block-device-size-compat`.
