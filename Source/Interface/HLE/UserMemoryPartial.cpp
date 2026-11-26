@@ -2,6 +2,7 @@
 #include "FEXWasm/UserMemory.h"
 
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/UserCopyStackGrowth.h"
 #include "FEXWasm/GuestMemory.h"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
 
 namespace {
 constexpr uint32_t WasmPageShift = 16;
@@ -73,20 +75,34 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
         auto* AddressSpace = Frame->WasmAddressSpace;
         while (Copied < Size) {
           const uint64_t Remaining = static_cast<uint64_t>(Size - Copied);
-          const auto Translation = AddressSpace->TranslateLocked(GuestAddress + Copied, Remaining,
-                                                                  FEXCore::CPU::WasmGuestAddressSpace::Write, Guard);
+          const auto Translation = AddressSpace->TranslateWriteLocked(GuestAddress + Copied, Remaining, Guard);
           if (Translation.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped) {
             NeedsGrowth = true;
             FaultAddress = Translation.Address;
             break;
           }
           if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
-              Translation.Length > Remaining || Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
-              Translation.Length > std::numeric_limits<std::size_t>::max()) {
+              Translation.Length > Remaining || Translation.Length > std::numeric_limits<std::size_t>::max()) {
             return Size - Copied;
           }
 
           const std::size_t SpanSize = static_cast<std::size_t>(Translation.Length);
+          if (Translation.AuxiliaryReadBacking != nullptr) {
+            if (!Translation.AuxiliaryReadBacking->IsWritable() ||
+                !Translation.AuxiliaryReadBacking->Contains(Translation.HostAddress, Translation.Length)) {
+              return Size - Copied;
+            }
+            const auto SourceSpan = std::as_bytes(std::span<const uint8_t> {HostSource + Copied, SpanSize});
+            if (Translation.AuxiliaryReadBacking->Write(Translation.HostAddress, SourceSpan) != 0) {
+              return Size - Copied;
+            }
+            Copied += SpanSize;
+            continue;
+          }
+
+          if (Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max()) {
+            return Size - Copied;
+          }
           const std::size_t CopySize = std::min(SpanSize, LinearMemoryBytesAvailable(Translation.HostAddress));
           if (CopySize == 0) {
             return Size - Copied;
