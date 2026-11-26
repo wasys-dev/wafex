@@ -21,6 +21,8 @@ struct WasmAuxiliaryFileMappingSession {
   std::shared_ptr<FEXCore::CPU::WasmSharedMemoryAccess> Memory;
   std::shared_ptr<FEXCore::CPU::WasmSharedFileLeaseClient> Client;
   bool Writable {false};
+  // Ordinary mmap opts into writable leases only for this trusted (dev, ino).
+  std::optional<std::pair<std::uint64_t, std::uint64_t>> ManagedFileIdentity {};
 };
 
 // Prepares a regular file-backed MAP_PRIVATE or MAP_SHARED mapping. Guest pages after the

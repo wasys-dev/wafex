@@ -24,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -83,7 +84,7 @@ namespace {
 
   bool IsEligibleForAuxiliaryMapping(std::int32_t FD, bool Shared, int Protection,
                                     const WasmAuxiliaryFileMappingSession* Auxiliary) noexcept {
-    if (!Shared || Auxiliary == nullptr || !Auxiliary->Memory || !Auxiliary->Client ||
+    if (!Shared || Auxiliary == nullptr || Auxiliary->Writable || !Auxiliary->Memory || !Auxiliary->Client ||
         (Protection & (PROT_WRITE | PROT_EXEC)) != 0) {
       return false;
     }
@@ -109,6 +110,22 @@ namespace {
     (void)ReadOnly;
 #endif
 
+    errno = SavedErrno;
+    return Eligible;
+  }
+
+  bool IsEligibleForWritableAuxiliaryMapping(std::int32_t FD, bool Shared, int Protection,
+                                             const WasmAuxiliaryFileMappingSession* Auxiliary) noexcept {
+    if (!Shared || Auxiliary == nullptr || !Auxiliary->Writable || !Auxiliary->ManagedFileIdentity || !Auxiliary->Memory ||
+        !Auxiliary->Client || (Protection & PROT_EXEC) != 0) {
+      return false;
+    }
+
+    const int SavedErrno = errno;
+    struct stat FileStatus {};
+    const bool Eligible = ::fstat(FD, &FileStatus) == 0 && S_ISREG(FileStatus.st_mode) &&
+                          static_cast<std::uint64_t>(FileStatus.st_dev) == Auxiliary->ManagedFileIdentity->first &&
+                          static_cast<std::uint64_t>(FileStatus.st_ino) == Auxiliary->ManagedFileIdentity->second;
     errno = SavedErrno;
     return Eligible;
   }
@@ -198,9 +215,12 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   if (Auxiliary == nullptr) {
     Auxiliary = WasmAuxiliaryFileMappingScope::Current();
   }
-  const auto* EligibleAuxiliary = IsEligibleForAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary)
-                                    ? Auxiliary
-                                    : nullptr;
+  const bool WritableAuxiliarySelected =
+    IsEligibleForWritableAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary);
+  const auto* EligibleAuxiliary =
+    WritableAuxiliarySelected
+      ? Auxiliary
+      : (IsEligibleForAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary) ? Auxiliary : nullptr);
 
   std::optional<WasmAnonymousMapping> Mapping;
   std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> LateMetadata;
@@ -229,7 +249,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
                                             Offset, Shared, PlacementAddressLimit, ExistingVMARanges, EligibleAuxiliary);
     if (!Mapping) {
       const int AuxiliaryError = errno != 0 ? errno : ENOMEM;
-      if (EligibleAuxiliary != nullptr && IsAuxiliaryBrokerUnavailable(AuxiliaryError)) {
+      if (EligibleAuxiliary != nullptr && !WritableAuxiliarySelected && IsAuxiliaryBrokerUnavailable(AuxiliaryError)) {
         // Auxiliary preparation is transactional and has not published the
         // guest map. Retry through the ordinary shared-file backing with the
         // same stable descriptor and placement snapshot.
