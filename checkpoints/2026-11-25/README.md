@@ -4437,3 +4437,16 @@ the divide-by-zero flag. Pseudo-denormal operands follow native x86
 behavior. The x86-64 reproducer matched 13 native status and result
 records in Node and two Chromium rounds with clean shutdown.
 See `2026-11-27/x87-masked-basic-denormal`.
+
+## GNU cp on writable ext4
+
+The original Ubuntu x86-64 GNU `cp` ran `-a --sparse=always
+--reflink=never` on a directory tree through FEX. The x86 supervisor
+checked the exact four MiB of source and destination bytes, sparse
+allocation, hard-link identity, symlink target, mode, mtime, and a
+`user.*` xattr, then synchronized the mounted filesystem.
+
+Node and two Chromium 153 rounds matched the native supervisor's
+output and exit status and closed the machine and devices. A host
+readback from the Node disk image confirmed that the copy persisted.
+See `2026-11-27/original-cp-sparse-ext4`.
