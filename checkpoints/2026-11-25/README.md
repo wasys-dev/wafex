@@ -1491,6 +1491,32 @@ also built. See the recovery archive `2026-11-27/fex-x86-writable-lease-peer`.
 Ordinary descriptor writes into the pinned file, launcher endpoint
 isolation, dynamically sized files, and live SQLite WAL are still open.
 
+### Private ELF mappings on the default kernel
+
+Private `dfcda78` builds a private anonymous image with positioned reads
+when the default Wasm kernel rejects a validated regular-file MAP_PRIVATE
+mapping with EINVAL. FEX keeps the mapping's guest protections, accessible
+file range and private copy-on-write state. The original descriptor
+offset remains unchanged. Shared mappings and permission errors keep
+their existing paths.
+
+The default kernel and runtime returned EINVAL for a standalone Wasm64
+probe across five aligned lengths on a readable regular file. The
+opt-in streaming kernel accepted the representative 1,507,328-byte
+mapping. With the FEX change, the original Ubuntu x86-64 libsqlite3
+loaded on the default kernel and created and verified a WAL database on
+ext4. Node and two Chromium 153.0.8010.36 boots passed the setup stage
+and confirmed machine and device closure. The normal FEX build passed.
+
+The simultaneous WAL reader still returns SQLITE_PROTOCOL (15) before
+the writer commits. The writer's live index had version 3007000 in the
+arena with the expected inode and 32 KiB size. Broker tracing confirmed
+both independent processes acquired all eight index pages, with matching
+file and shared-memory offsets. This localizes the remaining failure
+beyond selection and lease acquisition. The root cause of the locking
+protocol failure remains open. Inputs, artifacts and logs are in
+`2026-11-27/fex-x86-sqlite-wal-peer` in the private recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
