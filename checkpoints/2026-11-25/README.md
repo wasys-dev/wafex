@@ -3422,6 +3422,23 @@ in Node. Unmasked exceptions remain outside this target result.
 Evidence is under
 `~/.local/state/codex-private-recovery/20261126/fex-x87-scale-special`.
 
+## Mapped file growth after plain fallocate
+
+JIT `668f646` publishes mapping growth after a successful mode-zero
+`fallocate`. It uses the existing file resize transaction and preserves
+all existing bytes in the allocated range. The old x86-64 ext4 probe
+received SIGBUS when it accessed the enlarged file through an existing
+mapping. The corrected build exposed the new pages, preserved shared
+dirty data and private copy-on-write data, and wrote back through
+`msync` with the original descriptor.
+
+The native reference, Node and two Chromium rounds passed. Both
+browser rounds confirmed closure of the machine and all three devices,
+including the writable ext4 disk. The fixed target's memfd control
+returned host `EOPNOTSUPP` for mode-zero allocation. The images and
+logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-fallocate-mapped-growth`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
