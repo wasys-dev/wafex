@@ -1544,6 +1544,28 @@ pre-sized 32 KiB WAL index. Automatic provisioning, broker descriptor
 isolation, generic lock preservation outside the managed path and
 concurrent descriptor replacement remain separate work.
 
+### SQLite creates its WAL index from an empty file
+
+Private `b21940b` lets the broker refresh the observed size of its
+pinned writable file when the registry owns no leases or page slots.
+Both the incoming file and the pinned descriptor must agree on inode
+identity and size. A size change while leases are live still returns
+ESTALE, and the existing lease can be retried after restoring the
+size. The native registry probe also verified a new size after the
+last lease and rejection of an unrelated inode.
+
+The trusted launcher now pins a zero-byte WAL index. The original
+x86-64 SQLite library expands it to 32 KiB and maps it. The previous
+broker failed at the writer's initial transaction with SQLITE_IOERR.
+The updated Node run and two Chromium 153.0.8010.36 rounds passed
+the initial expansion, retained writer lock, and dual-process
+snapshot checks, and completed machine and device shutdown.
+See `2026-11-27/fex-x86-sqlite-empty-wal` in the private recovery archive.
+
+The launcher still creates and pins the empty inode. File size changes
+during active leases and automatic endpoint and inode provisioning
+remain separate work.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
