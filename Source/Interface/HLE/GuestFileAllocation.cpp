@@ -171,10 +171,11 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   }
   FEXCore::CPU::WasmGuestExecutionScope ExecutionScope {Frame};
 
+  const bool IsAllocation = Mode == 0;
   const bool IsPunchHole = static_cast<std::uint32_t>(Mode) == PunchHoleKeepSize;
   const bool IsZeroRange = static_cast<std::uint32_t>(Mode) == FALLOC_FL_ZERO_RANGE;
   const bool IsZeroRangeKeepSize = static_cast<std::uint32_t>(Mode) == ZeroRangeKeepSize;
-  const bool IsCacheSynchronizedMode = IsPunchHole || IsZeroRange || IsZeroRangeKeepSize;
+  const bool IsCacheSynchronizedMode = IsAllocation || IsPunchHole || IsZeroRange || IsZeroRangeKeepSize;
 
   // Other fallocate modes keep their host behavior. Their effects on already
   // populated shared aliases are not synchronized by this helper.
@@ -223,6 +224,12 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   const std::uint64_t RequestedBegin = static_cast<std::uint64_t>(Offset);
   const std::uint64_t RequestedEnd = RequestedBegin + static_cast<std::uint64_t>(Length);
   FallocateOperationContext OperationContext {Mode, Offset, Length};
+  if (IsAllocation) {
+    // Plain allocation can expose pages past the current EOF. Existing
+    // bytes in the requested range, including dirty aliases, stay intact.
+    return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
+                                   0, 0, RunFallocateOperation, &OperationContext);
+  }
   if (IsZeroRange) {
     return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
                                    RequestedBegin, RequestedEnd, RunFallocateOperation, &OperationContext);
