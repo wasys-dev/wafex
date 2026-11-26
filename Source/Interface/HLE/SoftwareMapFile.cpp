@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "FEXWasm/GuestFileMappings.h"
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/FileVerity.h"
 #include "FEXWasm/PrivateFileMapping.h"
 #include "FEXWasm/SoftwareMappings.h"
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -49,6 +51,10 @@ namespace {
 
   std::uint64_t ErrorResult(int Error) noexcept {
     return static_cast<std::uint64_t>(-Error);
+  }
+
+  bool IsAuxiliaryBrokerUnavailable(int Error) noexcept {
+    return Error == ENOSPC || Error == ENOTCONN || Error == ECONNRESET || Error == EPIPE;
   }
 
   class ScopedFileDescriptor final {
@@ -189,6 +195,9 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     return ErrorResult(errno != 0 ? errno : EBADF);
   }
   ScopedFileDescriptor StableFD {DuplicatedFD};
+  if (Auxiliary == nullptr) {
+    Auxiliary = WasmAuxiliaryFileMappingScope::Current();
+  }
   const auto* EligibleAuxiliary = IsEligibleForAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary)
                                     ? Auxiliary
                                     : nullptr;
@@ -196,6 +205,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   std::optional<WasmAnonymousMapping> Mapping;
   std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> LateMetadata;
   std::optional<FEXCore::ExecutableFileSectionInfo> CachedSection;
+  std::shared_ptr<const void> RetiredSnapshot;
   bool PendingResourceDeletion {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
@@ -218,7 +228,18 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace, StableFD.Get(),
                                             Offset, Shared, PlacementAddressLimit, ExistingVMARanges, EligibleAuxiliary);
     if (!Mapping) {
-      return ErrorResult(errno != 0 ? errno : ENOMEM);
+      const int AuxiliaryError = errno != 0 ? errno : ENOMEM;
+      if (EligibleAuxiliary != nullptr && IsAuxiliaryBrokerUnavailable(AuxiliaryError)) {
+        // Auxiliary preparation is transactional and has not published the
+        // guest map. Retry through the ordinary shared-file backing with the
+        // same stable descriptor and placement snapshot.
+        errno = 0;
+        Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace,
+                                                StableFD.Get(), Offset, Shared, PlacementAddressLimit, ExistingVMARanges, nullptr);
+      }
+      if (!Mapping) {
+        return ErrorResult(errno != 0 ? errno : ENOMEM);
+      }
     }
 
     if (Mapping->GuestBase >= SyscallHandler::TASK_MAX_64BIT || Mapping->Length > SyscallHandler::TASK_MAX_64BIT - Mapping->GuestBase) {
@@ -231,12 +252,19 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     LateMetadata =
       Handler->TrackMmap(Thread, Mapping->GuestBase, Length, Protection, Flags, StableFD.Get(), static_cast<off_t>(Offset), CachedSection);
     PendingResourceDeletion = Handler->VMATracking.HasPendingResourceDeletions();
-    const int PublishResult = AddressSpace->PublishMappings(std::move(Mapping->Prepared));
+    int PublishResult {};
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+      PublishResult = AddressSpace->PublishMappingsLocked(std::move(Mapping->Prepared), RetiredSnapshot, MemoryGuard);
+    }
     if (PublishResult != 0) {
       ERROR_AND_DIE_FMT("Wasm file mapping lost its prepared address-space owner");
     }
   }
 
+  // Releasing the previous snapshot may drop auxiliary backing leases and do
+  // blocking IPC. Keep that work outside both the memory guard and VMA lock.
+  RetiredSnapshot.reset();
   Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
   if (LateMetadata) {
     auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);

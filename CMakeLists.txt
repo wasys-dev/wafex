@@ -626,6 +626,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapLifecycle.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SoftwareMapRemap.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/PrivateFileMapping.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/AuxiliaryFileMappingScope.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAuxiliaryReadBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedMemoryAccess.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedFileLeaseClient.cpp"
