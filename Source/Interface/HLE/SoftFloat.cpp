@@ -62,6 +62,11 @@ namespace {
     return (Words[2] & 0x7fff) == 0 && (Words[0] | Words[1]) != 0;
   }
 
+  bool IsZeroExt80(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return (Words[2] & 0x7fff) == 0 && (Words[0] | Words[1]) == 0;
+  }
+
   bool IsOrderedExt80(WasmSoftFloatVector Value) {
     const auto Words = ToWords(Value);
     const bool NaN = (Words[2] & 0x7fff) == 0x7fff && ((Words[1] & 0x7fff'ffffu) | Words[0]) != 0;
@@ -201,12 +206,6 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   case WasmSoftFloatBinary::Subtract: Result = OpHandlers<IR::OP_F80SUB>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Multiply:
     Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame);
-    // Masked DE from either numeric operand is sticky, including for an
-    // infinite product. NaNs and unsupported encodings take precedence.
-    if ((FCW & 2) != 0 && (IsDenormalExt80(Left) || IsDenormalExt80(Right)) &&
-        IsOrderedExt80(Left) && IsOrderedExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
-    }
     break;
   case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Scale: {
@@ -230,6 +229,22 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   case WasmSoftFloatBinary::ReducedFyl2xp1:
     return FromDouble(OpHandlers<IR::OP_F64FYL2XP1>::handle(ToDouble(Left), ToDouble(Right), Frame));
   default: UnknownOperation("x87 binary", Operation);
+  }
+
+  // The four basic arithmetic operations raise masked DE for either denormal
+  // operand when both inputs are ordered. Infinity still qualifies; NaNs and
+  // unsupported encodings take precedence. FDIV consumes Left as numerator
+  // and Right as denominator; a denormal numerator divided by zero reports
+  // ZE without DE.
+  const bool BasicArithmetic = BinaryOperation == WasmSoftFloatBinary::Add ||
+                               BinaryOperation == WasmSoftFloatBinary::Subtract ||
+                               BinaryOperation == WasmSoftFloatBinary::Multiply ||
+                               BinaryOperation == WasmSoftFloatBinary::Divide;
+  const bool DivideByZeroPrecedence = BinaryOperation == WasmSoftFloatBinary::Divide &&
+                                      IsDenormalExt80(Left) && IsZeroExt80(Right);
+  if (BasicArithmetic && (FCW & 2) != 0 && !DivideByZeroPrecedence &&
+      (IsDenormalExt80(Left) || IsDenormalExt80(Right)) && IsOrderedExt80(Left) && IsOrderedExt80(Right)) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
   }
 
   return ToWasmVector(Result);
