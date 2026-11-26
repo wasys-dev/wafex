@@ -1326,6 +1326,8 @@ struct MappedFileRefresh {
   std::shared_ptr<const void> RetiredSnapshot;
   GuestFileByteMutationPlan Plan;
   std::uint64_t CoveredLength {};
+  std::vector<SharedFileCodeInvalidationRange> ManagedFileCodeInvalidations;
+  std::uint64_t ManagedFileCoveredLength {};
 };
 
 // The caller holds the VMA lock and supplies the current mappings. Refresh
@@ -1333,11 +1335,17 @@ struct MappedFileRefresh {
 static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int DestinationFD, std::uint64_t Begin,
                                     std::uint64_t End, std::uint64_t PreviousSize,
                                     std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings,
-                                    MappedFileRefresh& Refresh, const char* Operation);
+                                    MappedFileRefresh& Refresh, const char* Operation,
+                                    bool SkipManagedAuxiliaryReadback = false);
+static bool IsManagedWritableAuxiliaryFileMapping(
+    const FEXCore::CPU::WasmGuestAddressSpace::Mapping& Mapping,
+    const struct stat& FileStatus) noexcept;
 
 static void InvalidateMappedFileRefresh(SyscallHandler* Handler, FEXCore::Core::InternalThreadState* Thread,
                                        const MappedFileRefresh& Refresh) {
   InvalidateSharedFileCodeRanges(Handler, Thread, Refresh.Plan.CodeInvalidations, Refresh.CoveredLength);
+  InvalidateSharedFileCodeRanges(Handler, Thread, Refresh.ManagedFileCodeInvalidations,
+                                 Refresh.ManagedFileCoveredLength);
   for (const auto& Overlay : Refresh.Overlays) {
     Handler->InvalidateCodeRangeIfNecessary(Thread, Overlay.Base, Overlay.Length, false);
   }
@@ -1858,7 +1866,8 @@ static bool IsManagedWritableAuxiliaryFileMapping(
 static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int DestinationFD, std::uint64_t Begin,
                                     std::uint64_t End, std::uint64_t PreviousSize,
                                     std::span<const FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings,
-                                    MappedFileRefresh& Refresh, const char* Operation) {
+                                    MappedFileRefresh& Refresh, const char* Operation,
+                                    bool SkipManagedAuxiliaryReadback) {
   auto* AddressSpace = Frame->WasmAddressSpace;
   std::vector<CowPageRange> CowRangesToClear;
   std::vector<FileTransferRange> ReadbackRanges;
@@ -1879,6 +1888,7 @@ static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int Des
     ReadbackRanges.reserve(Mappings.size());
     for (const auto& Mapping : Mappings) {
       if (!IsSameRegularFile(Mapping, FileStatus) ||
+          (SkipManagedAuxiliaryReadback && IsManagedWritableAuxiliaryFileMapping(Mapping, FileStatus)) ||
           Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
         continue;
       }
@@ -1926,6 +1936,16 @@ static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int Des
     ERROR_AND_DIE_FMT("Wasm {} committed bytes but destination range allocation failed", Operation);
   } catch (const std::length_error&) {
     ERROR_AND_DIE_FMT("Wasm {} committed bytes but destination range count overflowed", Operation);
+  }
+  if (SkipManagedAuxiliaryReadback && Begin < End) {
+    const int InvalidationResult = CollectSharedFileCodeInvalidationRanges(
+      Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), Begin,
+      End - Begin, Refresh.ManagedFileCodeInvalidations);
+    if (InvalidationResult != 0) {
+      ERROR_AND_DIE_FMT("Wasm {} committed bytes but executable alias invalidation could not be prepared: errno={}",
+                        Operation, -InvalidationResult);
+    }
+    Refresh.ManagedFileCoveredLength = End - Begin;
   }
   if (Refresh.Overlays.empty() && ReadbackRanges.empty()) {
     return;
@@ -1993,7 +2013,8 @@ static void RefreshMappedFileLocked(FEXCore::Core::CpuStateFrame* Frame, int Des
 }
 
 static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int DestinationFD,
-                                     std::uint64_t Begin, std::uint64_t End, std::uint64_t PreSpliceSize) {
+                                     std::uint64_t Begin, std::uint64_t End, std::uint64_t PreSpliceSize,
+                                     bool SkipManagedAuxiliaryReadback) {
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
   MappedFileRefresh Refresh;
   {
@@ -2003,7 +2024,8 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
     if (CaptureResult != 0) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but destination mappings could not be captured: errno={}", -CaptureResult);
     }
-    RefreshMappedFileLocked(Frame, DestinationFD, Begin, End, PreSpliceSize, Mappings, Refresh, "splice");
+    RefreshMappedFileLocked(Frame, DestinationFD, Begin, End, PreSpliceSize, Mappings, Refresh, "splice",
+                            SkipManagedAuxiliaryReadback);
   }
   InvalidateMappedFileRefresh(Handler, Frame->Thread, Refresh);
 }
@@ -2011,12 +2033,42 @@ static void RefreshSpliceDestination(FEXCore::Core::CpuStateFrame* Frame, Syscal
 std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, int InFD,
                                                 int OutFD, std::int64_t* OutputOffset, std::uint64_t Length,
                                                 std::uint32_t Flags) noexcept {
+  constexpr std::uint32_t SupportedFlags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT;
   if (Handler == nullptr || Frame->Thread == nullptr || !IsSoftwareAddressSpaceEnabled(Frame) ||
-      (OutputOffset && *OutputOffset < 0) || !IsRegularSendfileEndpoint(OutFD, true)) {
+      (OutputOffset && *OutputOffset < 0) || (Flags & ~SupportedFlags) != 0 ||
+      !IsRegularSendfileEndpoint(OutFD, true)) {
     return std::nullopt;
   }
+  struct stat CandidateOutputStatus {};
+  if (::fstat(OutFD, &CandidateOutputStatus) != 0 || !S_ISREG(CandidateOutputStatus.st_mode) ||
+      CandidateOutputStatus.st_size < 0) {
+    return std::nullopt;
+  }
+  const bool BorrowedManagedDestination = MatchesManagedWritableFileSnapshot(OutFD, CandidateOutputStatus);
+
   const ScopedFileDescriptor Source {::fcntl(InFD, F_DUPFD_CLOEXEC, 0)};
-  if (Source.Get() < 0 || Source.Get() == OutFD) {
+  if (Source.Get() < 0) {
+    const int PinError = errno;
+    if (BorrowedManagedDestination) {
+      struct stat InputCandidateStatus {};
+      const int InputCandidateFlags = ::fcntl(InFD, F_GETFL);
+      if (::fstat(InFD, &InputCandidateStatus) == 0 && S_ISFIFO(InputCandidateStatus.st_mode) &&
+          InputCandidateFlags >= 0 && (InputCandidateFlags & O_ACCMODE) != O_WRONLY
+#ifdef O_PATH
+          && (InputCandidateFlags & O_PATH) == 0
+#endif
+      ) {
+        errno = PinError;
+        return -1;
+      }
+    }
+    return std::nullopt;
+  }
+  if (Source.Get() == OutFD) {
+    if (BorrowedManagedDestination) {
+      errno = ESTALE;
+      return -1;
+    }
     return std::nullopt;
   }
   struct stat InputStatus {};
@@ -2028,31 +2080,53 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
       ::fstat(Source.Get(), &InputStatus) != 0 || !S_ISFIFO(InputStatus.st_mode)) {
     return std::nullopt;
   }
-  const ScopedFileDescriptor Destination {::fcntl(OutFD, F_DUPFD_CLOEXEC, 0)};
-  if (Destination.Get() < 0 || !IsRegularSendfileEndpoint(Destination.Get(), true)) {
+  const int DestinationNumber = BorrowedManagedDestination ? OutFD : ::fcntl(OutFD, F_DUPFD_CLOEXEC, 0);
+  const ScopedFileDescriptor Destination {DestinationNumber, !BorrowedManagedDestination};
+  if (Destination.Get() < 0) {
+    return std::nullopt;
+  }
+  if (!IsRegularSendfileEndpoint(Destination.Get(), true)) {
+    if (BorrowedManagedDestination) {
+      errno = ESTALE;
+      return -1;
+    }
     return std::nullopt;
   }
 
   const auto Begin = OutputOffset ? static_cast<std::uint64_t>(*OutputOffset) : 0;
   std::uint64_t PreSpliceSize {};
+  struct stat DestinationStatus {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-    struct stat FileStatus {};
-    if (::fstat(Destination.Get(), &FileStatus) != 0 || FileStatus.st_size < 0) {
+    if (::fstat(Destination.Get(), &DestinationStatus) != 0 || DestinationStatus.st_size < 0 ||
+        (BorrowedManagedDestination && !MatchesManagedWritableFileSnapshot(Destination.Get(), CandidateOutputStatus))) {
+      if (BorrowedManagedDestination) {
+        errno = ESTALE;
+        return -1;
+      }
       return std::nullopt;
     }
-    const auto FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
+    const auto FileSize = static_cast<std::uint64_t>(DestinationStatus.st_size);
     PreSpliceSize = FileSize;
     const auto FlushLength = OutputOffset ? (Begin < FileSize ? std::min(Length, FileSize - Begin) : 0) : FileSize;
-    if (FlushLength != 0) {
-      std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+    if (FlushLength != 0 || (BorrowedManagedDestination && Length != 0)) {
       const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings);
       if (CaptureResult != 0) {
         errno = ErrorFromNegativeResult(CaptureResult);
         return -1;
       }
-      const auto FlushResult = FEXWasmWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(FileStatus.st_dev),
-        static_cast<std::uint64_t>(FileStatus.st_ino), Begin, FlushLength, false);
+      if (BorrowedManagedDestination && Length != 0) {
+        const int ReadbackError = ValidateManagedFileWriteReadback(Mappings, DestinationStatus);
+        if (ReadbackError != 0) {
+          errno = ReadbackError;
+          return -1;
+        }
+      }
+    }
+    if (FlushLength != 0) {
+      const auto FlushResult = FEXWasmWriteBackSharedFileRange(Mappings, static_cast<std::uint64_t>(DestinationStatus.st_dev),
+        static_cast<std::uint64_t>(DestinationStatus.st_ino), Begin, FlushLength, false);
       if (FlushResult != 0) {
         errno = ErrorFromNegativeResult(static_cast<int>(static_cast<std::int64_t>(FlushResult)));
         return -1;
@@ -2061,9 +2135,31 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
   }
 
   // Neither mapping nor memory synchronization may span a pipe operation.
-  errno = 0;
-  const long Result = FEXWasm::HostSyscall(SYS_splice, Source.Get(), 0L, Destination.Get(),
-    static_cast<long>(reinterpret_cast<std::uintptr_t>(OutputOffset)), static_cast<long>(Length), static_cast<long>(Flags));
+  const auto CallHost = [&]() noexcept -> ssize_t {
+    errno = 0;
+    return static_cast<ssize_t>(FEXWasm::HostSyscall(SYS_splice, Source.Get(), 0L, Destination.Get(),
+      static_cast<long>(reinterpret_cast<std::uintptr_t>(OutputOffset)), static_cast<long>(Length), static_cast<long>(Flags)));
+  };
+  long Result {};
+  if (BorrowedManagedDestination && Length != 0) {
+    const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+    if (Session == nullptr || !Session->Writable || !Session->Client ||
+        !MatchesManagedWritableFileSnapshot(Destination.Get(), DestinationStatus)) {
+      errno = ESTALE;
+      return -1;
+    }
+    // BeginFileWrite keeps peer broker writes serialized while splice may
+    // block on its pipe. No VMA or guest-memory lock is held across this call.
+    Result = static_cast<long>(RunManagedFileWriteTransaction(Session->Client, Destination.Get(), [&]() noexcept -> ssize_t {
+      if (!MatchesManagedWritableFileSnapshot(Destination.Get(), DestinationStatus)) {
+        errno = ESTALE;
+        return -1;
+      }
+      return CallHost();
+    }));
+  } else {
+    Result = static_cast<long>(CallHost());
+  }
   const int HostError = errno;
   if (Result > 0) {
     // Explicit offsets report the actual positive prefix. For a shared f_pos
@@ -2072,7 +2168,8 @@ std::optional<long> FEXWasmSplicePipeToFileStable(FEXCore::Core::CpuStateFrame* 
     if (OutputOffset && (End < Begin || End - Begin != static_cast<std::uint64_t>(Result))) {
       ERROR_AND_DIE_FMT("Wasm splice committed bytes but returned an inconsistent destination offset");
     }
-    RefreshSpliceDestination(Frame, Handler, Destination.Get(), Begin, End, PreSpliceSize);
+    RefreshSpliceDestination(Frame, Handler, Destination.Get(), Begin, End, PreSpliceSize,
+                             BorrowedManagedDestination && Length != 0);
   }
   errno = HostError;
   return Result;
