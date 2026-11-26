@@ -1312,6 +1312,22 @@ The launcher injection, sources and evidence are in
 rebuilt. Installation from a deployed launcher still needs an endpoint the
 x86 process cannot accidentally close or replace.
 
+Private `c82ff7e` materializes inherited verity-backed auxiliary pages
+in the child snapshot before a private fork. Child mappings keep their
+guest addresses, protections and file identity. The child reads from
+its own primary memory and does not service the parent's lease tokens.
+The existing `MADV_DONTFORK` exclusions still apply.
+
+An x86-64 test mapped a verified ext4 file and called ordinary `fork`.
+The parent unmapped the original file, reused its broker slot for a
+second verified file, and then let the child read the original bytes.
+The child exited normally and the parent reaped it. An independent
+broker process verified release of both parent tokens. The host observed
+the second file in the reused slot. Node and two Chromium rounds passed
+with machine and device closure. The test launcher patches, source,
+and evidence are in `2026-11-27/fex-fork-inherited-lease`. The regular
+FEX build was rebuilt after restoring the test launcher changes.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
