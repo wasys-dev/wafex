@@ -29,6 +29,8 @@ static_assert(sizeof(unsigned int) == 4);
 static_assert(BLKROSET == 0x125D);
 static_assert(BLKROGET == 0x125E);
 static_assert(BLKGETSIZE == 0x1260);
+static_assert(BLKRAGET == 0x1263);
+static_assert(BLKFRAGET == 0x1265);
 static_assert(BLKSSZGET == 0x1268);
 static_assert(BLKGETSIZE64 == 0x80081272);
 static_assert(BLKDISCARD == 0x1277);
@@ -37,6 +39,7 @@ static_assert(BLKIOOPT == 0x1279);
 static_assert(BLKALIGNOFF == 0x127A);
 static_assert(BLKPBSZGET == 0x127B);
 static_assert(BLKROTATIONAL == 0x127E);
+static_assert(BLKDISCARDZEROES == 0x127C);
 static_assert(BLKZEROOUT == 0x127F);
 static_assert(BLKGETDISKSEQ == 0x80081280);
 
@@ -174,17 +177,18 @@ std::uint64_t RunRangeMutation(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
   return static_cast<std::uint64_t>(Result);
 }
 
-template<typename Value>
+template<typename Value, typename GuestValue = Value>
 std::uint64_t RunQuery(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                        std::uint64_t GuestArgument) noexcept {
   Value Output {};
-  const long Result = RunBlockIoctl(FD, Command, &Output);
+  // The read-ahead queries specifically return EINVAL for a null pointer.
+  const long Result = RunBlockIoctl(FD, Command, GuestArgument == 0 ? nullptr : &Output);
   if (Result == -1) {
     return ErrorResult(errno);
   }
 
-  if (GuestArgument > UINTPTR_MAX ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Output, sizeof(Output)) != 0) {
+  const GuestValue GuestOutput = static_cast<GuestValue>(Output);
+  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput, sizeof(GuestOutput)) != 0) {
     return ErrorResult(EFAULT);
   }
   (void)Frame;
@@ -219,11 +223,14 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   case BLKGETDISKSEQ: return RunQuery<std::uint64_t>(Frame, FD, Command, GuestArgument);
   case BLKROTATIONAL: return RunQuery<std::uint16_t>(Frame, FD, Command, GuestArgument);
   // On the x86-64 ABI BLKGETSIZE writes an unsigned long, which is 8 bytes.
-  case BLKGETSIZE: return RunQuery<unsigned long>(Frame, FD, Command, GuestArgument);
+  case BLKGETSIZE:
+  case BLKRAGET:
+  case BLKFRAGET: return RunQuery<unsigned long>(Frame, FD, Command, GuestArgument);
   case BLKSSZGET:
   case BLKALIGNOFF:
   case BLKROGET: return RunQuery<int>(Frame, FD, Command, GuestArgument);
   case BLKPBSZGET:
+  case BLKDISCARDZEROES:
   case BLKIOMIN:
   case BLKIOOPT: return RunQuery<unsigned int>(Frame, FD, Command, GuestArgument);
   default: return ErrorResult(ENOTTY);
@@ -233,17 +240,7 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
 template<typename Value>
 std::uint64_t RunQuery32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t HostCommand,
                          std::uint32_t GuestArgument) noexcept {
-  Value Output {};
-  const long Result = RunBlockIoctl(FD, HostCommand, &Output);
-  if (Result == -1) {
-    return ErrorResult(errno);
-  }
-
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Output, sizeof(Output)) != 0) {
-    return ErrorResult(EFAULT);
-  }
-  (void)Frame;
-  return static_cast<std::uint64_t>(Result);
+  return RunQuery<Value>(Frame, FD, HostCommand, GuestArgument);
 }
 
 std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
@@ -293,8 +290,11 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case BLKROGET:
   case BLKSSZGET:
   case BLKALIGNOFF: return RunQuery32<int>(Frame, FD, Command, GuestArgument);
+  case BLKRAGET:
+  case BLKFRAGET: return RunQuery<unsigned long, std::uint32_t>(Frame, FD, Command, GuestArgument);
   case BLKIOMIN:
   case BLKIOOPT:
+  case BLKDISCARDZEROES:
   case BLKPBSZGET: return RunQuery32<unsigned int>(Frame, FD, Command, GuestArgument);
   default: return ErrorResult(ENOTTY);
   }
