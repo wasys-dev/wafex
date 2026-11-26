@@ -126,6 +126,10 @@ public:
   // The source retains the descriptor; FileSize is the fstat snapshot taken
   // while that descriptor is stable.
   static std::optional<WasmGuestFileSourceInfo> OpenFileSource(std::int32_t FD, bool Shared, bool GuestRequestsWrite) noexcept;
+  // Inspects a broker-owned readable/writable regular-file descriptor without
+  // duplicating or closing it. The returned metadata source has no local FD;
+  // the broker owns the lifetime pin for the file object.
+  static std::optional<WasmGuestFileSourceInfo> InspectBrokeredWritableFile(std::int32_t FD) noexcept;
   // Maps a stable duplicate of an aligned guest file range with MAP_PRIVATE
   // or MAP_SHARED. For a shared mapping, GuestRequestsWrite prevents retrying
   // a failed writable mapping as read-only when the guest requested writes.

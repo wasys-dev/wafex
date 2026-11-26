@@ -19,6 +19,10 @@ public:
   // Borrowed for the lifetime of the current scope on its owner thread.
   [[nodiscard]] static const WasmAuxiliaryFileMappingSession* Current() noexcept;
 
+  // Classify a borrowed descriptor without creating a local reference whose
+  // eventual close would discard guest POSIX record locks on this inode.
+  [[nodiscard]] static bool IsCurrentWritableFile(int FD) noexcept;
+
 private:
   WasmAuxiliaryFileMappingSession Session;
   const WasmAuxiliaryFileMappingScope* Previous;

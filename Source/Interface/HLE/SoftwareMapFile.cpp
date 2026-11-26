@@ -206,21 +206,26 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     return ErrorResult(ENOMEM);
   }
 
-  errno = 0;
-  const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
-  if (DuplicatedFD < 0) {
-    return ErrorResult(errno != 0 ? errno : EBADF);
-  }
-  ScopedFileDescriptor StableFD {DuplicatedFD};
   if (Auxiliary == nullptr) {
     Auxiliary = WasmAuxiliaryFileMappingScope::Current();
   }
   const bool WritableAuxiliarySelected =
-    IsEligibleForWritableAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary);
+    IsEligibleForWritableAuxiliaryMapping(FD, Shared, Protection, Auxiliary);
+  std::optional<ScopedFileDescriptor> StableFDOwner;
+  int StableFD = FD;
+  if (!WritableAuxiliarySelected) {
+    errno = 0;
+    const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+    if (DuplicatedFD < 0) {
+      return ErrorResult(errno != 0 ? errno : EBADF);
+    }
+    StableFDOwner.emplace(DuplicatedFD);
+    StableFD = DuplicatedFD;
+  }
   const auto* EligibleAuxiliary =
     WritableAuxiliarySelected
       ? Auxiliary
-      : (IsEligibleForAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary) ? Auxiliary : nullptr);
+      : (IsEligibleForAuxiliaryMapping(StableFD, Shared, Protection, Auxiliary) ? Auxiliary : nullptr);
 
   std::optional<WasmAnonymousMapping> Mapping;
   std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> LateMetadata;
@@ -245,7 +250,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     }
 
     errno = 0;
-    Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace, StableFD.Get(),
+    Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace, StableFD,
                                             Offset, Shared, PlacementAddressLimit, ExistingVMARanges, EligibleAuxiliary);
     if (!Mapping) {
       const int AuxiliaryError = errno != 0 ? errno : ENOMEM;
@@ -255,7 +260,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
         // same stable descriptor and placement snapshot.
         errno = 0;
         Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace,
-                                                StableFD.Get(), Offset, Shared, PlacementAddressLimit, ExistingVMARanges, nullptr);
+                                                StableFD, Offset, Shared, PlacementAddressLimit, ExistingVMARanges, nullptr);
       }
       if (!Mapping) {
         return ErrorResult(errno != 0 ? errno : ENOMEM);
@@ -269,8 +274,21 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
       return ErrorResult(ENOMEM);
     }
 
+    if (WritableAuxiliarySelected) {
+      struct stat CurrentFileStatus {};
+      errno = 0;
+      if (::fstat(FD, &CurrentFileStatus) != 0) {
+        return ErrorResult(errno != 0 ? errno : EBADF);
+      }
+      if (!S_ISREG(CurrentFileStatus.st_mode) ||
+          static_cast<std::uint64_t>(CurrentFileStatus.st_dev) != Auxiliary->ManagedFileIdentity->first ||
+          static_cast<std::uint64_t>(CurrentFileStatus.st_ino) != Auxiliary->ManagedFileIdentity->second) {
+        return ErrorResult(ESTALE);
+      }
+    }
+
     LateMetadata =
-      Handler->TrackMmap(Thread, Mapping->GuestBase, Length, Protection, Flags, StableFD.Get(), static_cast<off_t>(Offset), CachedSection);
+      Handler->TrackMmap(Thread, Mapping->GuestBase, Length, Protection, Flags, StableFD, static_cast<off_t>(Offset), CachedSection);
     PendingResourceDeletion = Handler->VMATracking.HasPendingResourceDeletions();
     int PublishResult {};
     {

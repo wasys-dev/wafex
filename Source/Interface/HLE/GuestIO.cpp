@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestIO.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestFileReadSync.h"
@@ -510,20 +511,32 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   }
 
   const int GuestDescriptor = HostFD(FD);
-  const int DuplicatedFD = DuplicateHostFD(GuestDescriptor);
-  if (DuplicatedFD < 0) {
-    return ErrorResult(errno != 0 ? errno : EIO);
+  const bool BorrowOriginalFD = FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor);
+  int DuplicatedFD = -1;
+  int StableDescriptor = GuestDescriptor;
+  if (!BorrowOriginalFD) {
+    DuplicatedFD = DuplicateHostFD(GuestDescriptor);
+    if (DuplicatedFD < 0) {
+      return ErrorResult(errno != 0 ? errno : EIO);
+    }
+    StableDescriptor = DuplicatedFD;
   }
   ScopedHostFD StableFD {DuplicatedFD};
 
   struct stat FileInfo {};
   errno = 0;
-  if (::fstat(StableFD.Get(), &FileInfo) != 0) {
+  if (::fstat(StableDescriptor, &FileInfo) != 0) {
     return ErrorResult(errno != 0 ? errno : EIO);
   }
+  if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor)) {
+    return ErrorResult(ESTALE);
+  }
   if (!S_ISREG(FileInfo.st_mode)) {
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
     // Do not hold the VMA mutex over a potentially long non-regular write.
-    return GuestWrite(Frame, static_cast<uint64_t>(StableFD.Get()), Address, Count, HostWriteOperation);
+    return GuestWrite(Frame, static_cast<uint64_t>(StableDescriptor), Address, Count, HostWriteOperation);
   }
 
   if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
@@ -539,6 +552,9 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
     return ErrorResult(EFAULT);
   }
+  if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor)) {
+    return ErrorResult(ESTALE);
+  }
 
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Handler == nullptr) {
@@ -549,16 +565,21 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     std::remove_reference_t<HostWrite>* HostOperation;
     const std::byte* Buffer;
     std::size_t Amount;
-  } Context {&HostWriteOperation, Buffer, Amount};
+    bool BorrowOriginalFD;
+  } Context {&HostWriteOperation, Buffer, Amount, BorrowOriginalFD};
   const auto InvokeWrite = [](int HostFDValue, void* Opaque) noexcept -> ssize_t {
     auto* Context = static_cast<WriteContext*>(Opaque);
+    if (Context->BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostFDValue)) {
+      errno = ESTALE;
+      return -1;
+    }
     return (*Context->HostOperation)(HostFDValue, Context->Buffer, Context->Amount);
   };
   const FEX::HLE::GuestFilePositionedWrite Write {
     Offset >= 0 ? static_cast<std::uint64_t>(Offset) : 0, Amount, std::span<const std::byte> {Buffer, Amount}, Offset >= 0,
     false, false,
   };
-  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableFD.Get(), Write, InvokeWrite, &Context);
+  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, InvokeWrite, &Context);
 }
 } // namespace
 

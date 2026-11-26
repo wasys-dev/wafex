@@ -78,13 +78,19 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
   std::optional<FEXCore::CPU::WasmGuestFileSourceInfo> FileSourceInfo;
   if (Shared) {
     const bool AuxiliaryWritable = Auxiliary != nullptr && Auxiliary->Writable;
-    const bool GuestRequestsWrite = AuxiliaryWritable || (Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0;
-    FileSourceInfo = FEXCore::CPU::WasmGuestBacking::OpenFileSource(FD, true, GuestRequestsWrite);
+    const bool GuestRequestsWrite = (Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0;
+    FileSourceInfo = AuxiliaryWritable ? FEXCore::CPU::WasmGuestBacking::InspectBrokeredWritableFile(FD) :
+                                         FEXCore::CPU::WasmGuestBacking::OpenFileSource(FD, true, GuestRequestsWrite);
     if (!FileSourceInfo) {
       return std::nullopt;
     }
     if (Auxiliary != nullptr && !FileSourceInfo->FileSource->IsRegularFile()) {
       return Fail(EOPNOTSUPP);
+    }
+    if (AuxiliaryWritable && Auxiliary->ManagedFileIdentity &&
+        (FileSourceInfo->FileSource->GetDevice() != Auxiliary->ManagedFileIdentity->first ||
+         FileSourceInfo->FileSource->GetInode() != Auxiliary->ManagedFileIdentity->second)) {
+      return Fail(EACCES);
     }
 
     if (FileSourceInfo->FileSource->IsRegularFile()) {
@@ -143,9 +149,9 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
 
           if (Auxiliary != nullptr) {
             std::uint64_t AuxiliaryOffset {};
+            const std::int32_t LeaseFD = AuxiliaryWritable ? FD : FileSourceInfo->FileSource->GetFileDescriptor();
             auto AuxiliaryPage = FEXCore::CPU::WasmGuestAuxiliaryReadBacking::Acquire(
-              Auxiliary->Memory, Auxiliary->Client, FileSourceInfo->FileSource->GetFileDescriptor(), PageFileOffset,
-              AuxiliaryOffset, AuxiliaryWritable);
+              Auxiliary->Memory, Auxiliary->Client, LeaseFD, PageFileOffset, AuxiliaryOffset, AuxiliaryWritable);
             if (!AuxiliaryPage) {
               return std::nullopt;
             }

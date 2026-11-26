@@ -361,6 +361,65 @@ std::optional<WasmGuestFileSourceInfo> WasmGuestBacking::OpenFileSource(std::int
   }
 }
 
+std::optional<WasmGuestFileSourceInfo> WasmGuestBacking::InspectBrokeredWritableFile(std::int32_t FD) noexcept {
+  if (FD < 0) {
+    errno = EBADF;
+    return std::nullopt;
+  }
+
+  struct stat FileStatus {};
+  if (::fstat(FD, &FileStatus) != 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EIO;
+    return std::nullopt;
+  }
+  if (!S_ISREG(FileStatus.st_mode)) {
+    errno = EOPNOTSUPP;
+    return std::nullopt;
+  }
+  if (FileStatus.st_size < 0) {
+    errno = EIO;
+    return std::nullopt;
+  }
+
+  errno = 0;
+  const int FileFlags = ::fcntl(FD, F_GETFL);
+  if (FileFlags < 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EIO;
+    return std::nullopt;
+  }
+  bool PathOnly {};
+#ifdef O_PATH
+  PathOnly = (FileFlags & O_PATH) != 0;
+#endif
+  if (PathOnly) {
+    errno = EBADF;
+    return std::nullopt;
+  }
+  if ((FileFlags & O_ACCMODE) != O_RDWR) {
+    errno = EACCES;
+    return std::nullopt;
+  }
+
+  static_assert(sizeof(FileStatus.st_dev) <= sizeof(std::uint64_t));
+  static_assert(sizeof(FileStatus.st_ino) <= sizeof(std::uint64_t));
+  auto* RawFileSource = new (std::nothrow) WasmGuestFileSource {-1, static_cast<std::uint64_t>(FileStatus.st_dev),
+                                                                static_cast<std::uint64_t>(FileStatus.st_ino), true, false, true};
+  if (RawFileSource == nullptr) {
+    errno = ENOMEM;
+    return std::nullopt;
+  }
+
+  try {
+    std::shared_ptr<const WasmGuestFileSource> FileSource {RawFileSource};
+    return WasmGuestFileSourceInfo {std::move(FileSource), static_cast<std::uint64_t>(FileStatus.st_size)};
+  } catch (const std::bad_alloc&) {
+    errno = ENOMEM;
+    return std::nullopt;
+  }
+}
+
 std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<const WasmGuestFileSource> FileSource, std::uint64_t FileOffset,
                                                               std::uint64_t GuestLength, bool Shared, bool GuestRequestsWrite) noexcept {
   static_assert(sizeof(off_t) == sizeof(std::int64_t));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFileMutation.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
@@ -57,12 +58,13 @@ namespace {
 
   class ScopedFileDescriptor final {
   public:
-    explicit ScopedFileDescriptor(int FD) noexcept
-      : FD {FD} {}
+    explicit ScopedFileDescriptor(int FD, bool OwnsFD = true) noexcept
+      : FD {FD}
+      , OwnsFD {OwnsFD} {}
 
     ~ScopedFileDescriptor() noexcept {
       const int SavedErrno = errno;
-      if (FD >= 0) {
+      if (FD >= 0 && OwnsFD) {
         (void)::close(FD);
       }
       errno = SavedErrno;
@@ -77,6 +79,7 @@ namespace {
 
   private:
     int FD;
+    bool OwnsFD {true};
   };
 
   uint64_t CallHostFtruncate(int FD, int64_t Length) noexcept {
@@ -575,14 +578,19 @@ namespace {
       return ErrorResult(EINVAL);
     }
 
-    // Duplicate first so the object inspected below is the same object passed
-    // to the host operation, even if another guest thread closes and reuses FD.
-    errno = 0;
-    const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
-    if (DuplicatedFD < 0) {
-      return HostErrorResult();
+    const bool BorrowedManagedFD =
+      !IsPathDescriptor && WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+    int StableFDNumber = FD;
+    if (!BorrowedManagedFD) {
+      // Duplicate first so the object inspected below is the same object passed
+      // to the host operation, even if another guest thread closes and reuses FD.
+      errno = 0;
+      StableFDNumber = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+      if (StableFDNumber < 0) {
+        return HostErrorResult();
+      }
     }
-    ScopedFileDescriptor StableFD {DuplicatedFD};
+    ScopedFileDescriptor StableFD {StableFDNumber, !BorrowedManagedFD};
 
     if (Length < 0) {
       return Operation(StableFD.Get(), Length);
@@ -609,15 +617,23 @@ namespace {
     if (!S_ISREG(InitialFileStatus.st_mode) || !HasWriteMode) {
       // Preserve the corresponding host syscall's descriptor/type error before
       // doing any address-space preparation.
+      if (BorrowedManagedFD && !WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(StableFD.Get())) {
+        return ErrorResult(ESTALE);
+      }
       return Operation(StableFD.Get(), Length);
     }
 
     struct OperationContext {
       std::remove_reference_t<HostOperation>* Operation;
       std::int64_t Length;
-    } Context {&Operation, Length};
+      bool RequireManagedFileIdentity;
+    } Context {&Operation, Length, BorrowedManagedFD};
     const auto CallOperation = [](int StableFD, void* Opaque) noexcept -> std::uint64_t {
       auto* OperationContext = static_cast<struct OperationContext*>(Opaque);
+      if (OperationContext->RequireManagedFileIdentity &&
+          !WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(StableFD)) {
+        return ErrorResult(ESTALE);
+      }
       return (*OperationContext->Operation)(StableFD, OperationContext->Length);
     };
     return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), static_cast<std::uint64_t>(Length), GuestFileSizePolicy::SetExact,
