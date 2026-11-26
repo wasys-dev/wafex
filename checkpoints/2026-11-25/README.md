@@ -4461,7 +4461,7 @@ COW pages, invalidation of affected COW pages, and `SIGBUS` beyond a
 new EOF. Node and two Chromium rounds matched native output and exit
 status and closed all devices. See `2026-11-27/fallocate-range-shift`.
 
-The verified path uses ordinary ext4 mappings. Managed insertion uses
+At `a28c079` the verified path uses ordinary ext4 mappings. Managed insertion uses
 the broker write transaction and still rejects cases that need new
 leases for an existing faulting tail. Managed collapse remains gated on
 broker shrink support. Concurrent stores during the host shift and
@@ -4489,3 +4489,20 @@ kernel tick rounding, rejection without state changes, and restoration
 of the original timer values. The fixed Wasm kernel also passed the
 direct probe. Node and two Chromium 153 rounds verified expected output,
 exit status, and closure. See `2026-11-27/tcp-rto-options`.
+
+## Managed ext4 range shifts across x86 processes
+
+JIT `a8c2fcf` lets the private broker prepare a shrink when every live
+page lease retains its valid span. It checks the planned size before
+making the host call and refreshes the retained pages before publishing
+the new size. In the x86 writer/peer fixture, both processes observed
+the shifted data after a collapse and the zero page after insertion.
+The writer then unmapped its last page and attempted a further collapse.
+The broker refused because the peer still held that page. The file size
+and contents matched the pre-call state.
+
+The fixture uses a private launcher to attach the broker. Node and two
+Chromium 153 rounds verified all five stages and machine and device
+closure. Cross-process lease revocation and concurrent writes during the
+shift remain outside this verified scope. The fixture and logs are in
+`2026-11-27/fallocate-managed-range-shift`.
