@@ -37,7 +37,7 @@ GLIBC_2.2.5 {
     scalbln; scalblnf; scalbn; scalbnf;
     signgam;
     sin; sincos; sincosf; sinf; sinh; sinhf;
-    sqrt; sqrtf;
+    sqrt; sqrtf; sqrtl;
     tan; tanf; tanh; tanhf;
     tgamma; tgammaf;
     trunc; truncf;

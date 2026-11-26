@@ -64,21 +64,20 @@ bool X87BeforeOrEqual(X87Encoding Left, X87Encoding Right) noexcept {
   return LeftNegative ? X87MagnitudeBeforeOrEqual(Right, Left) : X87MagnitudeBeforeOrEqual(Left, Right);
 }
 
-bool X87RemainderUnordered(X87Encoding Value) noexcept {
+bool X87OperandUnordered(X87Encoding Value) noexcept {
   const uint16_t Exponent = Value.SignExponent & X87Exponent;
   return (Exponent != 0 && (Value.Significand & X87IntegerBit) == 0) ||
          (Exponent == X87Exponent && Value.Significand != X87IntegerBit);
 }
 
-void CheckX87RemainderOperand(const long double& Value, X87Encoding Raw) noexcept {
+void CheckX87OperandForDomain(const long double& Value, X87Encoding Raw) noexcept {
   const uint16_t Exponent = Raw.SignExponent & X87Exponent;
   const bool Denormal = Exponent == 0 && Raw.Significand != 0;
   const bool Unsupported = Exponent != 0 && (Raw.Significand & X87IntegerBit) == 0;
   const bool Signaling = Exponent == X87Exponent && Raw.Significand != X87IntegerBit &&
                          (Raw.Significand & X87QuietBit) == 0;
   if (Denormal || Unsupported || Signaling) {
-    // glibc's quiet domain checks can observe DE even when the actual
-    // remainder propagates a NaN and does not check the finite operand.
+    // A quiet domain comparison can record DE or IE before the arithmetic.
     __asm__ volatile("fldt %0\n\tfldz\n\tfucompp" : : "m"(Value) : "st", "st(1)");
   }
 }
@@ -103,15 +102,15 @@ long double X87Remainder(const long double& Left, const long double& Right) noex
   const auto LHS = ReadX87Encoding(Left);
   const auto RHS = ReadX87Encoding(Right);
   if constexpr (Nearest) {
-    CheckX87RemainderOperand(Right, RHS);
-    CheckX87RemainderOperand(Left, LHS);
+    CheckX87OperandForDomain(Right, RHS);
+    CheckX87OperandForDomain(Left, LHS);
   } else {
-    CheckX87RemainderOperand(Left, LHS);
-    CheckX87RemainderOperand(Right, RHS);
+    CheckX87OperandForDomain(Left, LHS);
+    CheckX87OperandForDomain(Right, RHS);
   }
   const bool LeftInfinite = (LHS.SignExponent & X87Exponent) == X87Exponent && LHS.Significand == X87IntegerBit;
   const bool RightZero = (RHS.SignExponent & X87Exponent) == 0 && RHS.Significand == 0;
-  if ((LeftInfinite || RightZero) && !X87RemainderUnordered(LHS) && !X87RemainderUnordered(RHS)) {
+  if ((LeftInfinite || RightZero) && !X87OperandUnordered(LHS) && !X87OperandUnordered(RHS)) {
     // The default glibc math mode handles these domain cases without doing
     // the invalid FPREM operation. Invalid is raised in SSE before EDOM.
     double Zero = 0;
@@ -514,6 +513,20 @@ long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
 }
 
+long double sqrtl(long double Value) noexcept {
+  const auto Raw = ReadX87Encoding(Value);
+  CheckX87OperandForDomain(Value, Raw);
+  if ((Raw.SignExponent & X87Sign) != 0 && Raw.Significand != 0 && !X87OperandUnordered(Raw)) {
+    // glibc's default domain path raises SSE invalid before setting errno.
+    double Zero = 0;
+    __asm__ volatile("divsd %0, %0" : "+x"(Zero));
+    errno = EDOM;
+    return WithX87Sign({X87IntegerBit | X87QuietBit, X87Exponent}, X87Sign);
+  }
+  __asm__ volatile("fsqrt" : "+t"(Value));
+  return Value;
+}
+
 long double fmodl(long double Left, long double Right) noexcept {
   return X87Remainder<false>(Left, Right);
 }
@@ -528,7 +541,7 @@ long double remquol(long double Left, long double Right, int* Quotient) noexcept
   const uint16_t LeftExponent = LHS.SignExponent & X87Exponent;
   const uint16_t RightExponent = RHS.SignExponent & X87Exponent;
   if (LeftExponent == X87Exponent || (RightExponent == 0 && RHS.Significand == 0) ||
-      X87RemainderUnordered(LHS) || X87RemainderUnordered(RHS)) {
+      X87OperandUnordered(LHS) || X87OperandUnordered(RHS)) {
     // glibc performs (x*y)/(x*y) on invalid input, preserving the
     // caller's quotient storage and errno, including for NaN operands.
     long double Result;
@@ -536,7 +549,7 @@ long double remquol(long double Left, long double Right, int* Quotient) noexcept
     return Result;
   }
   if (RightExponent == X87Exponent) {
-    CheckX87RemainderOperand(Left, LHS);
+    CheckX87OperandForDomain(Left, LHS);
     *Quotient = 0;
     return WithX87Sign(LHS, LHS.SignExponent & X87Sign);
   }
