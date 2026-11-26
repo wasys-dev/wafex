@@ -3047,6 +3047,27 @@ closure. The baseline, fixed image and logs are stored under
 Forced termination outside this dispatcher boundary still needs its
 own cleanup path.
 
+### POSIX spawn directory and session actions
+
+JIT `5a60679` reuses ordinary x86 syscall dispatch for a borrowed
+child's chdir, fchdir, setsid and fcntl descriptor flags. The host
+callback clone has its own filesystem context and descriptor table.
+Both fixtures call glibc posix_spawn and perform a real image
+replacement.
+
+The first fixture executes a relative name after a chdir action,
+uses fchdir to set the replacement image's working directory, and
+checks ENOENT for a missing directory. The second starts a new
+session and uses same-descriptor dup2 to carry a CLOEXEC pipe through
+exec. The new image verifies the pipe bytes. The parent retains its
+directory, session and original descriptor flags.
+
+Both probes passed native Linux and returned EOPNOTSUPP on the previous
+Wasm build. The fixed build passed Node. Each image also passed two
+Chromium rounds with machine and device closure. Exact images and
+input hashes are kept under
+`~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-actions`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
