@@ -1664,6 +1664,17 @@ devices. This covers file-to-pipe transfer. The regular-destination
 sendfile path still needs its own managed-descriptor handling.
 See `2026-11-27/fex-x86-wal-transfer-lock`.
 
+JIT `615cec1` also preserves locks when the managed file supplies input
+to a regular-file destination. SQLite's writer copied a reserved byte
+with an explicit source position while the reader retained its snapshot.
+The test checked the destination bytes and offset, the unchanged source
+descriptor position and all three locks from an independent observer.
+In the baseline, that observer found the writer lock at byte 120 gone.
+Node and two Chromium 153.0.8010.36 rounds passed and closed the
+machine and devices. See `2026-11-27/fex-x86-wal-regular-transfer`.
+Transfers into managed writable auxiliary mappings still need a stable
+readback path for the broker-backed mapping after the write.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
@@ -4109,3 +4120,52 @@ modes, ties, signed zeros, an integer above 2^53, NaNs, and sticky
 exceptions. Each of the three probes passed in Node and two
 Chromium 153.0.8010.36 rounds, with machine and device shutdown.
 See `2026-11-27/libm-binary80-round`.
+
+JIT `1a2f9d8` provides `lrintl` and `llrintl` at `GLIBC_2.2.5`
+using the existing full-precision x87 integer store. The dynamic
+x86-64 consumer matched 72 native glibc output lines across four
+rounding modes. Its inputs include values one binary80 unit from one,
+signed integer limits, NaNs, unsupported encodings and subnormals.
+The checks include x87 status and control, MXCSR and errno. Node and
+two Chromium rounds passed exact output, exit and shutdown checks.
+See `2026-11-27/libm-binary80-to-int`.
+
+## Feature, terminal and block-device queries
+
+JIT `9391765` forwards `ETHTOOL_GFEATURES` for both x86 ABIs.
+On virtio-net, the probe requested zero, one and more than the
+supported number of blocks. It also checked a cross-page payload
+whose second half was protected. The header and writable payload
+prefix were copied before the ioctl returned EFAULT.
+See `2026-11-27/ethtool-gfeatures`.
+
+JIT `8e70f15` and FEX through `98baca266` provide
+`TIOCGDEV`, `TIOCGSOFTCAR` and `TIOCSSOFTCAR`. The FEX
+route also uses the existing Wasm PTY number and lock path for i386.
+The target checked the same device number on the PTY master and peer,
+lock state before and after unlocking, CLOCAL set, clear and restore,
+four-byte copy widths and kernel EBADF/EFAULT precedence.
+The x86-64 terminal case labels were misplaced in the intermediate
+FEX commit `52b78382f` and corrected in `98baca266`, the verified
+revision. See `2026-11-27/terminal-device-softcar`.
+
+JIT `6772725` and FEX `98baca266` forward `BLKRAGET`,
+`BLKFRAGET` and `BLKDISCARDZEROES`. On the real virtio block
+device, the x86-64 and i386 probes checked native-width read-ahead
+values, zero discard-zeroes, null-pointer errors, ENOTTY on a
+regular file and untouched canaries. See `2026-11-27/block-read-ahead`.
+
+Each of the three ioctl probes passed exact stdout and exit in
+Node and two Chromium 153.0.8010.36 rounds per ABI. All target runs
+closed the machine and attached devices.
+
+## zlib inflateUndermine
+
+JIT `2b4a6ba` routes versioned `inflateUndermine` calls through
+the active inflate session to zlib 1.3.1. The dynamic x86-64
+consumer resolved `ZLIB_1.2.3.3`, matched native errors for null
+and uninitialized streams, and received the default host build's
+Z_DATA_ERROR for a valid stream. It checked errno and visible stream
+state, then inflated the original bytes and ended the stream successfully.
+Node and two Chromium rounds passed exact output, exit and shutdown.
+See `2026-11-27/libz-inflate-undermine`.
