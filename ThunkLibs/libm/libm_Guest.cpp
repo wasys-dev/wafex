@@ -500,6 +500,17 @@ bool HasInfiniteMagnitude(float Value) noexcept {
   return Infinite;
 }
 
+bool HasInfiniteMagnitude(long double Value) noexcept {
+  const long double Maximum = std::numeric_limits<long double>::max();
+  bool Infinite;
+  __asm__ volatile("fldt %[value]\n\tfabs\n\tfldt %[maximum]\n\tfxch %%st(1)\n\t"
+                   "fucomip %%st(1), %%st\n\tseta %[infinite]\n\tfstp %%st(0)"
+                   : [infinite] "=q"(Infinite)
+                   : [value] "m"(Value), [maximum] "m"(Maximum)
+                   : "st", "st(1)", "cc");
+  return Infinite;
+}
+
 template<typename UInt, typename Float>
 Float StepToAdjacentValue(Float Value, bool Down) noexcept {
   constexpr UInt Sign = UInt{1} << (sizeof(UInt) * 8 - 1);
@@ -1223,6 +1234,20 @@ __complex__ float cprojf(__complex__ float Value) noexcept {
   return Value;
 }
 
+__complex__ long double cprojl(__complex__ long double Value) noexcept {
+  if (HasInfiniteMagnitude(__real__ Value) || HasInfiniteMagnitude(__imag__ Value)) {
+    uint16_t Status;
+    __asm__ volatile("fldt %1\n\tfxam\n\tfnstsw %0\n\tfstp %%st(0)"
+                     : "=am"(Status) : "m"(__imag__ Value) : "st");
+    const X87Encoding Real {X87IntegerBit, X87Exponent};
+    const X87Encoding Imaginary {0, static_cast<uint16_t>((Status & 0x0200) != 0 ? X87Sign : 0)};
+    auto* Components = reinterpret_cast<unsigned char*>(&Value);
+    __builtin_memcpy(Components, &Real, sizeof(Real));
+    __builtin_memcpy(Components + sizeof(long double), &Imaginary, sizeof(Imaginary));
+  }
+  return Value;
+}
+
 double creal(__complex__ double Value) noexcept {
   return __real__ Value;
 }
@@ -1239,6 +1264,14 @@ float cimagf(__complex__ float Value) noexcept {
   return __imag__ Value;
 }
 
+long double creall(__complex__ long double Value) noexcept {
+  return __real__ Value;
+}
+
+long double cimagl(__complex__ long double Value) noexcept {
+  return __imag__ Value;
+}
+
 __complex__ double conj(__complex__ double Value) noexcept {
   const auto Imaginary = std::bit_cast<uint64_t>(__imag__ Value);
   __imag__ Value = std::bit_cast<double>(Imaginary ^ 0x8000000000000000ULL);
@@ -1248,6 +1281,13 @@ __complex__ double conj(__complex__ double Value) noexcept {
 __complex__ float conjf(__complex__ float Value) noexcept {
   const auto Imaginary = std::bit_cast<uint32_t>(__imag__ Value);
   __imag__ Value = std::bit_cast<float>(Imaginary ^ 0x80000000U);
+  return Value;
+}
+
+__complex__ long double conjl(__complex__ long double Value) noexcept {
+  const X87Encoding Imaginary = ReadX87Encoding(__imag__ Value);
+  const uint16_t Sign = (Imaginary.SignExponent & X87Sign) ^ X87Sign;
+  __imag__ Value = WithX87Sign(Imaginary, Sign);
   return Value;
 }
 

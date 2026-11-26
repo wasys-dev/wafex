@@ -6,9 +6,9 @@ GLIBC_2.2.5 {
     asin; asinf; asinh; asinhf;
     atan; atan2; atan2f; atanf; atanh; atanhf;
     cabs; cabsf; carg; cargf; cbrt; cbrtf;
-    ceil; ceilf; ceill; cimag; cimagf; conj; conjf;
+    ceil; ceilf; ceill; cimag; cimagf; cimagl; conj; conjf; conjl;
     copysign; copysignf; copysignl;
-    cproj; cprojf; creal; crealf;
+    cproj; cprojf; cprojl; creal; crealf; creall;
     cos; cosf; cosh; coshf;
     erf; erfc; erfcf; erff;
     exp; exp10; exp10f; exp2; exp2f; expf;
