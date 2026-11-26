@@ -4295,3 +4295,22 @@ console output from the controller and writer. Publishing the exact
 stage before releasing the writer preserved the stage gate. Node and
 two Chromium rounds then completed all stages and closed the machine
 and devices. See `2026-11-27/fex-x86-wal-managed-copy-range`.
+
+## Unix descriptor transfer control and binary80 NaN construction
+
+JIT `20c2c10` forwards the standard Linux `SO_PASSRIGHTS` option.
+The x86-64 consumer disabled descriptor passing on an AF_UNIX
+receiver, observed EPERM and an empty receive queue, then reenabled
+it and read from the transferred pipe descriptor. It checked the
+close-on-exec flag and the non-Unix rejection. The same workload
+first passed directly on Linux/Wasm. The prior x86 build rejected
+the initial getter. See `2026-11-27/unix-passrights`.
+
+JIT `a59d089` exports `nanl` at `GLIBC_2.2.5`. A dynamic x86-64
+consumer resolved the symbol and matched native binary80 NaN bits
+in 15 cases, including payload boundaries, malformed tags, overflow
+errno and preserved floating-point control state. See
+`2026-11-27/libm-binary80-nan`.
+
+Both x86 consumers passed in Node and two Chromium rounds, including
+exact output, exit status and machine and device shutdown.
