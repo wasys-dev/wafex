@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/SharedFileLeaseClient.h"
+
+#include "FEXWasm/SharedFileLeaseTransport.h"
+
+#include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace FEXCore::CPU {
+namespace {
+  constexpr std::uint32_t GuestPageSize = 4096;
+
+  bool HasLeaseFields(const SharedFileReply& Reply) noexcept {
+    return Reply.ValidBytes != 0 || Reply.Token != 0 || Reply.SharedOffset != 0;
+  }
+
+  int ReceiveReply(int Socket, SharedFileReply& Reply) noexcept {
+    const int Result = ReceiveSharedFileReply(Socket, Reply);
+    if (Result == 1) {
+      return 0;
+    }
+    return Result < 0 ? Result : -ECONNRESET;
+  }
+} // namespace
+
+WasmSharedFileLeaseClient::WasmSharedFileLeaseClient(int Socket) noexcept
+  : SocketFD {Socket} {}
+
+WasmSharedFileLeaseClient::~WasmSharedFileLeaseClient() {
+  if (SocketFD >= 0) {
+    (void)::close(SocketFD);
+  }
+}
+
+void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
+  if (SocketFD < 0) {
+    return;
+  }
+  const int Socket = SocketFD;
+  SocketFD = -1;
+  (void)::shutdown(Socket, SHUT_RDWR);
+  (void)::close(Socket);
+}
+
+int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
+  if (SocketFD < 0) {
+    return -ENOTCONN;
+  }
+  if (FD < 0) {
+    return -EBADF;
+  }
+  if ((AlignedFileOffset & (GuestPageSize - 1)) != 0) {
+    return -EINVAL;
+  }
+
+  const SharedFileRequest Request {SharedFileAcquire, 0, AlignedFileOffset};
+  const int SendResult = SendSharedFileRequest(SocketFD, Request, FD);
+  if (SendResult != 0) {
+    CloseOnFailure();
+    return SendResult < 0 ? SendResult : -EPROTO;
+  }
+
+  SharedFileReply Reply {};
+  const int ReceiveResult = ReceiveReply(SocketFD, Reply);
+  if (ReceiveResult != 0) {
+    CloseOnFailure();
+    return ReceiveResult;
+  }
+  if (Reply.Status > 0) {
+    CloseOnFailure();
+    return -EPROTO;
+  }
+  if (Reply.Status < 0) {
+    if (HasLeaseFields(Reply)) {
+      CloseOnFailure();
+      return -EPROTO;
+    }
+    return Reply.Status;
+  }
+  if (Reply.ValidBytes == 0 || Reply.ValidBytes > GuestPageSize || Reply.Token == 0 ||
+      (Reply.SharedOffset & (GuestPageSize - 1)) != 0) {
+    CloseOnFailure();
+    return -EPROTO;
+  }
+
+  const Lease Acquired {Reply.Token, Reply.SharedOffset, Reply.ValidBytes};
+  Out = Acquired;
+  return 0;
+}
+
+int WasmSharedFileLeaseClient::Release(std::uint64_t Token) noexcept {
+  if (SocketFD < 0) {
+    return -ENOTCONN;
+  }
+  if (Token == 0) {
+    return -EINVAL;
+  }
+
+  const SharedFileRequest Request {SharedFileRelease, 0, Token};
+  const int SendResult = SendSharedFileRequest(SocketFD, Request);
+  if (SendResult != 0) {
+    CloseOnFailure();
+    return SendResult < 0 ? SendResult : -EPROTO;
+  }
+
+  SharedFileReply Reply {};
+  const int ReceiveResult = ReceiveReply(SocketFD, Reply);
+  if (ReceiveResult != 0) {
+    CloseOnFailure();
+    return ReceiveResult;
+  }
+  if (Reply.Status > 0 || HasLeaseFields(Reply)) {
+    CloseOnFailure();
+    return -EPROTO;
+  }
+  return Reply.Status;
+}
+
+} // namespace FEXCore::CPU
