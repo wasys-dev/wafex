@@ -1124,6 +1124,26 @@ the browser closed. This workload uses one SQLite connection at a
 time on the in-memory root filesystem. The image and evidence are
 stored under `2026-11-25-ordinary-sqlite` in the recovery archive.
 
+### Two independent SQLite WAL connections on ext4
+
+The original Ubuntu x86-64 libsqlite3 3.45.1 passed a native two-process
+WAL test. A reader kept value 11 while the writer committed value 23,
+then read 23 in its next transaction. In the Wasm64 Node run the reader
+failed before that commit with `SQLITE_PROTOCOL` (15).
+
+A separate static x86-64 probe created independent `MAP_SHARED` mappings
+of the same ext4 file after `fork`. In Node the reader observed the writer's
+POSIX lock and `pread` observed `0xa5` after the writer's `msync`. The reader's
+mapping still returned `0x00` both before and after `msync`. Native Linux
+returned `0xa5` from both mapped reads. The software file backing cache is
+owned by a guest address space; independent mappings do not acquire the same
+resident bytes across processes. Fixing this requires coherent shared backing
+for ordinary mapped loads and stores, including synchronization operations.
+
+Both Node runs failed their expected-result gates. Sources, exact input
+images, binary hashes, native trace and Node logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-sqlite-wal-processes`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
