@@ -3167,6 +3167,26 @@ covers regular x86 ELFs with empty pathname and `AT_EMPTY_PATH`.
 Images, logs and build input digests are retained under
 `~/.local/state/codex-private-recovery/20261126/fex-borrowed-fexecve`.
 
+### Unmodified rsync and guarded subtraction
+
+The original Ubuntu x86-64 rsync 3.2.7 failed with SIGSEGV before
+copying any files. The version command also failed while OpenSSL
+initialized its algorithm list. A private trace resolved the
+faulting read of address `0x18` to libcrypto at offset `0x221887`.
+Rebuilding with the pre-`0332277` branch pass completed the copy.
+Disabling only the guarded signed-order rewrite for `SubWithFlags`
+also completed it.
+
+JIT `37f9145` reads the saved flags after a flag-setting subtraction
+with a result and retains direct signed comparisons for `SubNZCV`.
+The ordinary rsync local copy matched native itemized output for a
+nested file, a symbolic link and a hard link, and exited 0 in Node
+and two Chromium 151.0.7922.34 rounds. Both rounds confirmed machine
+and device shutdown. The signed CMP fixture passed in Node again.
+This was a local initramfs copy and did not check xattr preservation.
+The exact images and logs are retained under
+`~/.local/state/codex-private-recovery/20261126/fex-original-rsync`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
