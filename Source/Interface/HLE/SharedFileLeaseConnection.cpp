@@ -101,6 +101,16 @@ int WasmSharedFileLeaseConnection::ServeOne() noexcept {
 
   SharedFileReply Reply {};
   switch (Request.Operation) {
+  case SharedFileFlushFile: {
+    if (Received.Get() < 0) {
+      Reply.Status = -EBADF;
+      break;
+    }
+    const int Result = Registry->FlushFile(Received.Get());
+    Received.Close();
+    Reply.Status = ReplyStatus(Result);
+    break;
+  }
   case SharedFileAcquire:
   case SharedFileAcquireWritable: {
     if (Received.Get() < 0) {

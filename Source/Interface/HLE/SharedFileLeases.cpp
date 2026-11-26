@@ -315,6 +315,57 @@ int WasmSharedFileLeases::Flush(uint64_t Owner, uint64_t Token) noexcept {
   return Page != PagesByKey.end() ? FlushPage(Page->first, Page->second) : -EIO;
 }
 
+int WasmSharedFileLeases::FlushFile(int FD) noexcept {
+  if (!ManagedFile) {
+    return -EOPNOTSUPP;
+  }
+  if (!ManagedSize) {
+    return -EACCES;
+  }
+
+  errno = 0;
+  const int Flags = ::fcntl(FD, F_GETFL);
+  if (Flags < 0) {
+    return ErrorFromErrno();
+  }
+  const int AccessMode = Flags & O_ACCMODE;
+  if ((Flags & O_PATH) != 0 || (AccessMode != O_RDONLY && AccessMode != O_WRONLY && AccessMode != O_RDWR)) {
+    return -EBADF;
+  }
+
+  struct stat Status {};
+  errno = 0;
+  if (::fstat(FD, &Status) != 0) {
+    return ErrorFromErrno();
+  }
+  if (!S_ISREG(Status.st_mode)) {
+    return -EOPNOTSUPP;
+  }
+  if (Status.st_size < 0) {
+    return -EOVERFLOW;
+  }
+  if (static_cast<uint64_t>(Status.st_dev) != ManagedFile->GetDevice() ||
+      static_cast<uint64_t>(Status.st_ino) != ManagedFile->GetInode()) {
+    return -EACCES;
+  }
+  if (static_cast<uint64_t>(Status.st_size) != *ManagedSize) {
+    return -ESTALE;
+  }
+
+  for (const auto& [Key, Page] : PagesByKey) {
+    if (Page.LeaseCount == 0 || Key.Device != ManagedFile->GetDevice() || Key.Inode != ManagedFile->GetInode()) {
+      continue;
+    }
+    // FlushPage copies and writes a full lease page's valid file bytes and
+    // calls fdatasync. On failure the page and all leases remain registered
+    // so a later FlushFile, Flush, or Release can retry writeback.
+    if (const int Result = FlushPage(Key, Page); Result != 0) {
+      return Result;
+    }
+  }
+  return 0;
+}
+
 void WasmSharedFileLeases::ReleaseOwner(uint64_t Owner) noexcept {
   for (auto It = Leases.begin(); It != Leases.end();) {
     if (It->second.Owner == Owner) {

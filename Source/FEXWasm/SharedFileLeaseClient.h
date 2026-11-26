@@ -32,6 +32,7 @@ public:
   int AcquireWritable(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept;
   int Release(std::uint64_t Token) noexcept;
   int Flush(std::uint64_t Token) noexcept;
+  int FlushFile(int FD) noexcept;
 
 private:
   // Held across complete request/reply transactions and every SocketFD change.

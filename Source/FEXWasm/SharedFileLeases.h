@@ -31,6 +31,7 @@ public:
   [[nodiscard]] int Acquire(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept;
   [[nodiscard]] int AcquireWritable(uint64_t Owner, int FD, uint64_t FileOffset, Lease& Out) noexcept;
   [[nodiscard]] int Flush(uint64_t Owner, uint64_t Token) noexcept;
+  [[nodiscard]] int FlushFile(int FD) noexcept;
   [[nodiscard]] int Release(uint64_t Owner, uint64_t Token) noexcept;
   void ReleaseOwner(uint64_t Owner) noexcept;
 

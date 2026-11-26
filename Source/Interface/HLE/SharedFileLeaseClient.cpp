@@ -122,6 +122,38 @@ int WasmSharedFileLeaseClient::Flush(std::uint64_t Token) noexcept {
   return TokenTransaction(SharedFileFlush, Token);
 }
 
+int WasmSharedFileLeaseClient::FlushFile(int FD) noexcept {
+  if (::getpid() != OwnerPID) {
+    return -ENOTCONN;
+  }
+  std::lock_guard Lock {Mutex};
+  if (SocketFD < 0) {
+    return -ENOTCONN;
+  }
+  if (FD < 0) {
+    return -EBADF;
+  }
+
+  const SharedFileRequest Request {SharedFileFlushFile, 0, 0};
+  const int SendResult = SendSharedFileRequest(SocketFD, Request, FD);
+  if (SendResult != 0) {
+    CloseOnFailure();
+    return SendResult < 0 ? SendResult : -EPROTO;
+  }
+
+  SharedFileReply Reply {};
+  const int ReceiveResult = ReceiveReply(SocketFD, Reply);
+  if (ReceiveResult != 0) {
+    CloseOnFailure();
+    return ReceiveResult;
+  }
+  if (Reply.Status > 0 || HasLeaseFields(Reply)) {
+    CloseOnFailure();
+    return -EPROTO;
+  }
+  return Reply.Status;
+}
+
 int WasmSharedFileLeaseClient::TokenTransaction(std::uint32_t Operation, std::uint64_t Token) noexcept {
   if (::getpid() != OwnerPID) {
     return -ENOTCONN;
