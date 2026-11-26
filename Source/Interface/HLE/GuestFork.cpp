@@ -358,6 +358,16 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
   case FEX::HLE::x64::SYSCALL_x64_openat:
   case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
     return std::nullopt;
+  // The host callback clone does not share fs_struct or the descriptor table.
+  case FEX::HLE::x64::SYSCALL_x64_chdir:
+  case FEX::HLE::x64::SYSCALL_x64_fchdir:
+  case FEX::HLE::x64::SYSCALL_x64_setsid:
+    return std::nullopt;
+  case FEX::HLE::x64::SYSCALL_x64_fcntl:
+    if (const auto Command = static_cast<int>(Arg1); Command == F_GETFD || Command == F_SETFD) {
+      return std::nullopt;
+    }
+    return ErrorResult(EOPNOTSUPP);
   case FEX::HLE::x64::SYSCALL_x64_rt_sigprocmask:
     return WasmBorrowedSignalMask(Frame, BorrowedChild->Launch.ChildSignalMask, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
   case FEX::HLE::x64::SYSCALL_x64_rt_sigaction:
