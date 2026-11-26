@@ -57,6 +57,17 @@ namespace {
     return (Words[2] & 0x7fff) != 0 && (Words[1] & 0x8000'0000u) == 0;
   }
 
+  bool IsDenormalExt80(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return (Words[2] & 0x7fff) == 0 && (Words[0] | Words[1]) != 0;
+  }
+
+  bool IsOrderedExt80(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    const bool NaN = (Words[2] & 0x7fff) == 0x7fff && ((Words[1] & 0x7fff'ffffu) | Words[0]) != 0;
+    return !NaN && !IsUnsupportedExt80(Value);
+  }
+
   double ToDouble(WasmSoftFloatVector Value) {
     const auto Words = ToWords(Value);
     const uint64_t Bits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
@@ -102,7 +113,15 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
     Result = OpHandlers<IR::OP_F80ADD>::handle(FCW, LHS, RHS, Frame);
     break;
   case WasmSoftFloatBinary::Subtract: Result = OpHandlers<IR::OP_F80SUB>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Multiply: Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Multiply:
+    Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame);
+    // Masked DE from either numeric operand is sticky, including for an
+    // infinite product. NaNs and unsupported encodings take precedence.
+    if ((FCW & 2) != 0 && (IsDenormalExt80(Left) || IsDenormalExt80(Right)) &&
+        IsOrderedExt80(Left) && IsOrderedExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    }
+    break;
   case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Scale: Result = OpHandlers<IR::OP_F80SCALE>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Fyl2x: Result = OpHandlers<IR::OP_F80FYL2X>::handle(FCW, LHS, RHS, Frame); break;
