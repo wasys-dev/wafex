@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "FEXWasm/GuestFileMappings.h"
 #include "FEXWasm/PrivateFileMapping.h"
 #include "FEXWasm/SoftwareMappings.h"
@@ -10,6 +13,7 @@
 #include <FEXCore/Utils/LogManager.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <limits>
@@ -17,6 +21,8 @@
 #include <optional>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <utility>
@@ -39,7 +45,25 @@ namespace {
   constexpr std::uint32_t LinuxMapSync = 0x80000;
   constexpr std::uint64_t GuestPageSize = 4096;
 
+  constexpr std::uint32_t IOC_FS_MEASURE_VERITY = 0xc0046686;
+  struct FsVerityDigestHeaderWire {
+    std::uint16_t DigestAlgorithm;
+    std::uint16_t DigestSize;
+  };
+  constexpr std::uint16_t FsVerityHashAlgSha256 = 1;
+  constexpr std::uint16_t FsVerityHashAlgSha512 = 2;
+  constexpr std::uint16_t FsVerityMaxDigestSize = 64;
+  struct FsVerityDigestBufferWire {
+    FsVerityDigestHeaderWire Header;
+    std::uint8_t Digest[FsVerityMaxDigestSize];
+  };
+
   static_assert(sizeof(off_t) == sizeof(std::int64_t));
+  static_assert(sizeof(FsVerityDigestHeaderWire) == 4);
+  static_assert(offsetof(FsVerityDigestHeaderWire, DigestSize) == 2);
+  static_assert(IOC_FS_MEASURE_VERITY == _IOWR('f', 134, FsVerityDigestHeaderWire));
+  static_assert(sizeof(FsVerityDigestBufferWire) == sizeof(FsVerityDigestHeaderWire) + FsVerityMaxDigestSize);
+  static_assert(offsetof(FsVerityDigestBufferWire, Digest) == sizeof(FsVerityDigestHeaderWire));
 
   std::uint64_t ErrorResult(int Error) noexcept {
     return static_cast<std::uint64_t>(-Error);
@@ -68,11 +92,51 @@ namespace {
   private:
     int FD;
   };
+
+  bool IsEligibleForAuxiliaryMapping(std::int32_t FD, bool Shared, int Protection,
+                                    const WasmAuxiliaryFileMappingSession* Auxiliary) noexcept {
+    if (!Shared || Auxiliary == nullptr || !Auxiliary->Memory || !Auxiliary->Client ||
+        (Protection & (PROT_WRITE | PROT_EXEC)) != 0) {
+      return false;
+    }
+
+    const int SavedErrno = errno;
+    bool Eligible = false;
+    const int FileFlags = ::fcntl(FD, F_GETFL);
+    bool ReadOnly = FileFlags >= 0 && (FileFlags & O_ACCMODE) == O_RDONLY;
+#ifdef O_PATH
+    if (FileFlags >= 0 && (FileFlags & O_PATH) != 0) {
+      ReadOnly = false;
+    }
+#endif
+
+#if defined(ST_NOEXEC)
+    if (ReadOnly) {
+      struct statvfs FileSystem {};
+      if (::fstatvfs(FD, &FileSystem) == 0 && (FileSystem.f_flag & ST_NOEXEC) != 0) {
+        FsVerityDigestBufferWire Digest {};
+        Digest.Header.DigestSize = FsVerityMaxDigestSize;
+        errno = 0;
+        if (::ioctl(FD, IOC_FS_MEASURE_VERITY, &Digest) == 0) {
+          Eligible = (Digest.Header.DigestAlgorithm == FsVerityHashAlgSha256 && Digest.Header.DigestSize == 32) ||
+                     (Digest.Header.DigestAlgorithm == FsVerityHashAlgSha512 && Digest.Header.DigestSize == 64);
+        }
+      }
+    }
+#else
+    (void)ReadOnly;
+#endif
+
+    errno = SavedErrno;
+    return Eligible;
+  }
 } // namespace
 
 std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, SyscallHandler* Handler,
                                       FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address, std::uint64_t Length,
-                                      int Protection, int Flags, std::int32_t FD, std::int64_t Offset, std::uint64_t GuestAddressLimit) {
+                                      int Protection, int Flags, std::int32_t FD, std::int64_t Offset,
+                                      std::uint64_t GuestAddressLimit,
+                                      const WasmAuxiliaryFileMappingSession* Auxiliary) {
   if (Context == nullptr || Handler == nullptr) {
     return ErrorResult(EINVAL);
   }
@@ -149,6 +213,9 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
     return ErrorResult(errno != 0 ? errno : EBADF);
   }
   ScopedFileDescriptor StableFD {DuplicatedFD};
+  const auto* EligibleAuxiliary = IsEligibleForAuxiliaryMapping(StableFD.Get(), Shared, Protection, Auxiliary)
+                                    ? Auxiliary
+                                    : nullptr;
 
   std::optional<WasmAnonymousMapping> Mapping;
   std::optional<SyscallHandler::LateApplyExtendedVolatileMetadata> LateMetadata;
@@ -173,7 +240,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
 
     errno = 0;
     Mapping = PrepareWasmPrivateFileMapping(*AddressSpace, Address, Length, AddressSpaceProtection, Fixed, NoReplace, StableFD.Get(),
-                                            Offset, Shared, PlacementAddressLimit, ExistingVMARanges);
+                                            Offset, Shared, PlacementAddressLimit, ExistingVMARanges, EligibleAuxiliary);
     if (!Mapping) {
       return ErrorResult(errno != 0 ? errno : ENOMEM);
     }

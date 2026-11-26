@@ -11,10 +11,13 @@ struct InternalThreadState;
 }
 namespace FEX::HLE {
 class SyscallHandler;
+struct WasmAuxiliaryFileMappingSession;
 
-// Maps an experimental MAP_PRIVATE regular-file backing at a guest address.
-// Shared mappings, anonymous mappings, and unsupported mmap flags are rejected.
+// Maps a file-backed private or shared guest VMA. A trusted caller can supply
+// an immutable-file lease session whose owner covers every user of the
+// resulting mappings, including any children that inherit them.
 std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, SyscallHandler* Handler,
                                       FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address, std::uint64_t Length,
-                                      int Protection, int Flags, std::int32_t FD, std::int64_t Offset, std::uint64_t GuestAddressLimit = 0);
+                                      int Protection, int Flags, std::int32_t FD, std::int64_t Offset, std::uint64_t GuestAddressLimit = 0,
+                                      const WasmAuxiliaryFileMappingSession* Auxiliary = nullptr);
 } // namespace FEX::HLE
