@@ -32,7 +32,7 @@ GuestVector ToGuestVector(WasmVector Value) {
   return std::bit_cast<GuestVector>(Value);
 }
 
-enum class Ext80CompareClass { Ordered, Denormal, Unordered };
+enum class Ext80CompareClass { Ordered, Denormal, NaN, Unsupported };
 
 Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
   const uint32_t Exponent = Value[2] & 0x7fffu;
@@ -43,8 +43,11 @@ Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
     return (High | Low) != 0 ? Ext80CompareClass::Denormal : Ext80CompareClass::Ordered;
   }
   constexpr uint32_t IntegerBit = 0x8000'0000u;
-  if ((High & IntegerBit) == 0 || (Exponent == 0x7fffu && (High != IntegerBit || Low != 0))) {
-    return Ext80CompareClass::Unordered;
+  if ((High & IntegerBit) == 0) {
+    return Ext80CompareClass::Unsupported;
+  }
+  if (Exponent == 0x7fffu && (High != IntegerBit || Low != 0)) {
+    return Ext80CompareClass::NaN;
   }
   return Ext80CompareClass::Ordered;
 }
@@ -55,17 +58,24 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, WasmVector Left, WasmVector Right) {
   RequireValidFrame(Frame);
 
   const uint16_t FCW = Frame->State.FCW;
+  constexpr uint64_t Unordered = uint64_t{1} << FEXCore::IR::FCMP_FLAG_UNORDERED;
+  const auto LeftClass = ClassifyExt80CompareOperand(Left);
+  const auto RightClass = ClassifyExt80CompareOperand(Right);
+  const bool Unsupported = LeftClass == Ext80CompareClass::Unsupported || RightClass == Ext80CompareClass::Unsupported;
+  if ((FCW & 1) != 0 && Unsupported) {
+    // SoftFloat can order unnormal encodings as numbers. With invalid
+    // masked, x87 produces unordered and records IE, even for FUCOM.
+    Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+    return Unordered;
+  }
+
   const auto Result = FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CMP>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
   // SoftFloat does not report DE. A masked x87 comparison records it only
   // when both operands are ordered. Leave result and other flags untouched.
-  constexpr uint64_t Unordered = uint64_t{1} << FEXCore::IR::FCMP_FLAG_UNORDERED;
-  if ((FCW & 2) != 0 && (Result & Unordered) == 0) {
-    const auto LeftClass = ClassifyExt80CompareOperand(Left);
-    const auto RightClass = ClassifyExt80CompareOperand(Right);
-    if (LeftClass != Ext80CompareClass::Unordered && RightClass != Ext80CompareClass::Unordered &&
-        (LeftClass == Ext80CompareClass::Denormal || RightClass == Ext80CompareClass::Denormal)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
-    }
+  if ((FCW & 2) != 0 && !Unsupported && (Result & Unordered) == 0 &&
+      LeftClass != Ext80CompareClass::NaN && RightClass != Ext80CompareClass::NaN &&
+      (LeftClass == Ext80CompareClass::Denormal || RightClass == Ext80CompareClass::Denormal)) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
   }
   return Result;
 }
