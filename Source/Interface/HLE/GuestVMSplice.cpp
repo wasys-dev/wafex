@@ -193,8 +193,17 @@ void MarkCapturedSharedFileWrites(const std::vector<FEXCore::CPU::WasmGuestAddre
 
     while (SegmentRemaining != 0) {
       const auto* Mapping = FindMapping(Mappings, GuestCursor);
-      if (Mapping == nullptr || Mapping->BusError || GuestCursor < Mapping->Base ||
-          Mapping->Length > std::numeric_limits<std::uint64_t>::max() - Mapping->Base ||
+      if (Mapping == nullptr || Mapping->BusError) {
+        // Stop at the first non-submitted span. This excludes the synthetic
+        // host fault vector and any guest iovec suffix after it.
+        return;
+      }
+      if (Mapping->AuxiliaryReadBacking) {
+        // Auxiliary backing bases are offsets, not host pointers, and are
+        // never dirtied through this host-address path.
+        return;
+      }
+      if (GuestCursor < Mapping->Base || Mapping->Length > std::numeric_limits<std::uint64_t>::max() - Mapping->Base ||
           !FEXCore::CPU::WasmGuestAddressSpace::HasEffectiveProtection(Mapping->Protection, RequiredProtection)) {
         // Stop at the first non-submitted span. This excludes the synthetic
         // host fault vector and any guest iovec suffix after it.
@@ -262,6 +271,11 @@ int AppendTranslatedRange(const std::vector<FEXCore::CPU::WasmGuestAddressSpace:
       if (Mapping == nullptr || Mapping->BusError ||
           !FEXCore::CPU::WasmGuestAddressSpace::HasEffectiveProtection(Mapping->Protection, RequiredProtection)) {
         return AppendFaultSuffix();
+      }
+      if (Mapping->AuxiliaryReadBacking) {
+        // Auxiliary backing bases are offsets, not primary-memory pointers.
+        // This readable source cannot be represented by vmsplice's host iovec.
+        return EOPNOTSUPP;
       }
 
       const std::uint64_t MappingEnd = Mapping->Base + Mapping->Length;

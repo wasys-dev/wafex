@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestMemory.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>
@@ -13,6 +14,7 @@
 #include <csignal>
 #include <cstring>
 #include <limits>
+#include <span>
 
 namespace FEXCore::CPU {
 namespace {
@@ -105,7 +107,8 @@ namespace {
   }
 
   bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryGuard& Guard, uint64_t Address, uint32_t Width,
-                              bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr) noexcept {
+                              bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr,
+                              std::array<uint8_t, 16>* ReadScratch = nullptr) noexcept {
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
       const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
@@ -113,8 +116,8 @@ namespace {
       // the guest checks. CheckLocked uses an exclusive end, so preserve its
       // wrap handling before trying the single-region shortcut.
       const bool TranslateReadFirst = !IsWrite && Width != 0 && Width <= std::numeric_limits<uint64_t>::max() - Address;
-      const auto FirstSpan = TranslateReadFirst ? AddressSpace->TranslateLocked(Address, Width, RequiredProtection, Guard)
-                                               : WasmGuestAddressSpace::TranslationResult {};
+      const auto FirstSpan = TranslateReadFirst ? AddressSpace->TranslateReadLocked(Address, Width, Guard)
+                                                : WasmGuestAddressSpace::TranslationResult {};
       if (!TranslateReadFirst || FirstSpan.Kind != WasmGuestAddressSpace::CheckKind::None || FirstSpan.Length != Width) {
         const auto Result = AddressSpace->CheckLocked(Address, Width, RequiredProtection, Guard);
         if (Result.Kind != WasmGuestAddressSpace::CheckKind::None) {
@@ -135,9 +138,14 @@ namespace {
       uint32_t TranslatedBytes = 0;
       while (TranslatedBytes < Width) {
         const uint32_t Remaining = Width - TranslatedBytes;
-        const auto Translation = TranslatedBytes == 0 && TranslateReadFirst ? FirstSpan
-                                                                             : AddressSpace->TranslateLocked(GuestCursor, Remaining,
-                                                                                                             RequiredProtection, Guard);
+        WasmGuestAddressSpace::TranslationResult Translation {};
+        if (TranslatedBytes == 0 && TranslateReadFirst) {
+          Translation = FirstSpan;
+        } else if (IsWrite) {
+          Translation = AddressSpace->TranslateLocked(GuestCursor, Remaining, RequiredProtection, Guard);
+        } else {
+          Translation = AddressSpace->TranslateReadLocked(GuestCursor, Remaining, Guard);
+        }
         if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 || Translation.Length > Remaining) {
           if (Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
             RecordBusError(Frame, Translation.Address, IsWrite);
@@ -147,6 +155,30 @@ namespace {
           const uint64_t FaultAddress = Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? GuestCursor : Translation.Address;
           RecordPageFault(Frame, FaultAddress, IsWrite, IsProtectionFault, Translation.Protection);
           return false;
+        }
+
+        if (Translation.AuxiliaryReadBacking != nullptr) {
+          if (IsWrite || ReadScratch == nullptr) {
+            RecordBusError(Frame, GuestCursor, IsWrite);
+            return false;
+          }
+          auto* ScratchBytes = ReadScratch->data() + TranslatedBytes;
+          auto ScratchSpan = std::as_writable_bytes(std::span<uint8_t, 16> {*ReadScratch})
+                               .subspan(TranslatedBytes, static_cast<std::size_t>(Translation.Length));
+          if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, ScratchSpan) != 0) {
+            RecordBusError(Frame, GuestCursor, false);
+            return false;
+          }
+          if (Contiguous && TranslatedBytes == 0 && Translation.Length == Width) {
+            *Contiguous = ScratchBytes;
+          } else {
+            for (uint32_t Index = 0; Index < Translation.Length; ++Index) {
+              BytePointers[TranslatedBytes + Index] = ScratchBytes + Index;
+            }
+          }
+          TranslatedBytes += static_cast<uint32_t>(Translation.Length);
+          GuestCursor += Translation.Length;
+          continue;
         }
 
         uint64_t HostFaultAddress {};
@@ -175,6 +207,7 @@ namespace {
     }
 #else
     (void)Guard;
+    (void)ReadScratch;
 #endif
 
     uint64_t FaultAddress {};
@@ -308,9 +341,10 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, F
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers;
+  std::array<uint8_t, 16> ReadScratch;
   uint8_t* Contiguous = nullptr;
   auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers, ContiguousResult)) {
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers, ContiguousResult, &ReadScratch)) {
     return 0;
   }
   return Contiguous ? ReadContiguousScalar(Contiguous, Width) : ReadLittleEndian(BytePointers, Width);
@@ -359,7 +393,8 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers)) {
+  std::array<uint8_t, 16> ReadScratch;
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, false, BytePointers, nullptr, &ReadScratch)) {
     return WasmGuestMemoryVector {};
   }
   std::array<uint8_t, 16> Bytes {};

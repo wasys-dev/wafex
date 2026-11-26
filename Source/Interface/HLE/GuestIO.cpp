@@ -414,7 +414,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   if (!GetGuestIOAmount(Count, Amount)) {
     return ErrorResult(EINVAL);
   }
-  if (Amount != 0 && (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0)) {
+  if (Amount != 0 && (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0)) {
     if (Address > UINTPTR_MAX ||
         !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
       return ErrorResult(EFAULT);
@@ -526,7 +526,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     return GuestWrite(Frame, static_cast<uint64_t>(StableFD.Get()), Address, Count, HostWriteOperation);
   }
 
-  if (Address > UINTPTR_MAX || FEXWasmValidateGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
+  if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
     return ErrorResult(EFAULT);
   }
 

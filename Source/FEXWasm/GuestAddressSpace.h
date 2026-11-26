@@ -16,6 +16,7 @@ class WasmGuestPrivateFileState;
 class WasmGuestSharedAnonymousSource;
 class WasmGuestSharedFileBacking;
 class WasmGuestSharedFileChunk;
+class WasmGuestAuxiliaryReadBacking;
 
 class FEX_DEFAULT_VISIBILITY WasmGuestAddressSpace final {
   struct Snapshot;
@@ -70,13 +71,18 @@ public:
     uint64_t Length;
     // Permissions on the region when Kind is Protection.
     uint32_t Protection {};
+    // Non-null only when HostAddress is an auxiliary byte offset rather than
+    // a primary-memory pointer returned by TranslateReadLocked.
+    const WasmGuestAuxiliaryReadBacking* AuxiliaryReadBacking {};
   };
 
   struct Mapping {
     uint64_t Base;
     uint64_t Length;
     uint32_t Protection;
-    // Omitted backing addresses use identity guest-to-backing mapping.
+    // Omitted backing addresses use identity guest-to-backing mapping. If an
+    // auxiliary read backing is set, this must be present; zero is a valid
+    // auxiliary byte offset.
     std::optional<uint64_t> BackingBase {};
     // Keeps a non-identity backing allocation alive through snapshots/readers.
     std::shared_ptr<void> BackingOwner {};
@@ -104,6 +110,9 @@ public:
     uint64_t SharedAnonymousOffset {};
     bool WipeOnFork {false};
     bool DontFork {false};
+    // Typed read-only auxiliary page owner. BackingBase is an auxiliary byte
+    // offset whenever this is set and must be explicitly provided.
+    std::shared_ptr<const WasmGuestAuxiliaryReadBacking> AuxiliaryReadBacking {};
   };
 
   struct ForkWipeRange {
@@ -230,6 +239,11 @@ public:
   // returns only the contiguous backing span within the current region.
   TranslationResult TranslateLocked(uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection,
                                     const WasmGuestMemoryGuard& Guard) const noexcept;
+  // Returns a contiguous readable backing span. Primary mappings return a
+  // primary-memory pointer; auxiliary mappings return a byte offset paired
+  // with the typed backing owner. Caller holds Guard.
+  TranslationResult TranslateReadLocked(uint64_t GuestAddress, uint64_t RequestedLength,
+                                        const WasmGuestMemoryGuard& Guard) const noexcept;
 
   // Marks pages that have passed a real write access under Guard. This is
   // write-fault state, not a content comparison; callers must not use it for
@@ -259,6 +273,8 @@ private:
     uint64_t SharedAnonymousOffset {};
     bool WipeOnFork {false};
     bool DontFork {false};
+    // Typed read-only auxiliary page owner. HostBase is an auxiliary byte offset.
+    std::shared_ptr<const WasmGuestAuxiliaryReadBacking> AuxiliaryReadBacking {};
   };
 
   struct Snapshot {
@@ -273,11 +289,16 @@ private:
                          const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState = {}, uint64_t PrivateFileImageOffset = 0,
                          const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk = {}, bool GrowDown = false,
                          const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource = {},
-                         uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false);
+                         uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false,
+                         const std::shared_ptr<const WasmGuestAuxiliaryReadBacking>& AuxiliaryReadBacking = {},
+                         bool HasExplicitBackingBase = false);
   int SetForkPolicy(uint64_t Base, uint64_t Length, bool Enabled, bool Region::*Policy) noexcept;
   static int UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_t End);
   static int ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection);
   static bool IsFullyMapped(const Snapshot& State, uint64_t Base, uint64_t End) noexcept;
+  TranslationResult TranslateLockedInternal(uint64_t GuestAddress, uint64_t RequestedLength,
+                                            uint32_t RequiredProtection, bool AllowAuxiliaryReadBacking,
+                                            const WasmGuestMemoryGuard& Guard) const noexcept;
 
   template<typename Mutator>
   int Mutate(Mutator&& Mutation) noexcept;

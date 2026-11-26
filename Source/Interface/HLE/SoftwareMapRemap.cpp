@@ -580,6 +580,14 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     if (CaptureResult != 0) {
       return static_cast<std::uint64_t>(CaptureResult);
     }
+    if (std::ranges::any_of(CurrentMappings, [&](const auto& Mapping) {
+          return Mapping.AuxiliaryReadBacking && Mapping.Base < SourceRangeEnd &&
+                 OldAddress < Mapping.Base + Mapping.Length;
+        })) {
+      // These remap paths treat backing offsets as primary-memory pointers.
+      // A leased page can only move once its typed owner is carried through.
+      return ErrorResult(EOPNOTSUPP);
+    }
     const std::uint32_t SourceProtection = ProtectionBits(VMA);
     bool SourceWipeOnFork {};
     bool SourceDontFork {};

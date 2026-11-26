@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/PrivateFileMapping.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/SharedFileBacking.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 namespace FEX::HLE {
 namespace {
   constexpr std::uint64_t GuestPageSize = 4096;
+  constexpr std::uint64_t DefaultGuestAddressLimit = 1ULL << 48;
   constexpr std::uint32_t ValidProtectionMask =
     FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write | FEXCore::CPU::WasmGuestAddressSpace::Execute;
 
@@ -31,8 +33,15 @@ namespace {
 std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
   FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, std::uint64_t Address, std::uint64_t Length, std::uint32_t Protection, bool Fixed,
   bool NoReplace, std::int32_t FD, std::int64_t Offset, bool Shared, std::uint64_t GuestAddressLimit,
-  std::span<const std::pair<std::uint64_t, std::uint64_t>> AdditionalOccupiedRanges) noexcept {
+  std::span<const std::pair<std::uint64_t, std::uint64_t>> AdditionalOccupiedRanges,
+  const WasmAuxiliaryFileMappingSession* Auxiliary) noexcept {
   if (Length == 0 || (Protection & ~ValidProtectionMask) != 0 || Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0) {
+    return Fail(EINVAL);
+  }
+  if (Auxiliary != nullptr && (!Shared || (Protection != 0 && Protection != FEXCore::CPU::WasmGuestAddressSpace::Read))) {
+    return Fail(EOPNOTSUPP);
+  }
+  if (Auxiliary != nullptr && (!Auxiliary->Memory || !Auxiliary->Client)) {
     return Fail(EINVAL);
   }
   if (Length > std::numeric_limits<std::uint64_t>::max() - (GuestPageSize - 1)) {
@@ -41,7 +50,7 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
 
   const std::uint64_t GuestLength = (Length + GuestPageSize - 1) & ~(GuestPageSize - 1);
   const bool ExactAddress = Fixed || NoReplace;
-  const bool NeedsGuestPlacement = GuestAddressLimit != 0 && !ExactAddress;
+  const bool NeedsGuestPlacement = (GuestAddressLimit != 0 || Auxiliary != nullptr) && !ExactAddress;
   if (ExactAddress && ((Address & (GuestPageSize - 1)) != 0 || GuestLength > std::numeric_limits<std::uint64_t>::max() - Address)) {
     return Fail(EINVAL);
   }
@@ -51,7 +60,8 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
 
   std::optional<std::uint64_t> SelectedGuestAddress;
   if (NeedsGuestPlacement) {
-    SelectedGuestAddress = FindFreeWasmGuestRange(AddressSpace, Address, GuestLength, GuestAddressLimit, AdditionalOccupiedRanges);
+    const std::uint64_t PlacementLimit = GuestAddressLimit != 0 ? GuestAddressLimit : DefaultGuestAddressLimit;
+    SelectedGuestAddress = FindFreeWasmGuestRange(AddressSpace, Address, GuestLength, PlacementLimit, AdditionalOccupiedRanges);
     if (!SelectedGuestAddress) {
       return std::nullopt;
     }
@@ -64,6 +74,9 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
     FileSourceInfo = FEXCore::CPU::WasmGuestBacking::OpenFileSource(FD, true, (Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0);
     if (!FileSourceInfo) {
       return std::nullopt;
+    }
+    if (Auxiliary != nullptr && !FileSourceInfo->FileSource->IsRegularFile()) {
+      return Fail(EOPNOTSUPP);
     }
 
     if (FileSourceInfo->FileSource->IsRegularFile()) {
@@ -81,8 +94,11 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
       const bool Replace = Fixed && !NoReplace;
       std::uint64_t GuestBase = ExactAddress ? Address : NeedsGuestPlacement ? *SelectedGuestAddress : 0;
       const bool GuestBaseFromBacking = !ExactAddress && !NeedsGuestPlacement;
-      const std::uint32_t MaximumProtection = FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Execute |
-                                              (FileSourceInfo->FileSource->IsWritable() ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0);
+      const std::uint32_t MaximumProtection =
+        Auxiliary != nullptr
+          ? FEXCore::CPU::WasmGuestAddressSpace::Read
+          : FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Execute |
+              (FileSourceInfo->FileSource->IsWritable() ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0);
 
       // If the range is entirely beyond rounded EOF, no page backing exists
       // from which to choose the direct-map hint. Select a normal free guest
@@ -90,7 +106,6 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
       if (FileAccessibleLength == 0 && GuestBaseFromBacking) {
         // The default x86-64 user range is TASK_MAX_64BIT (1 << 48); callers
         // with an explicit guest limit pass that narrower bound here.
-        constexpr std::uint64_t DefaultGuestAddressLimit = 1ULL << 48;
         const std::uint64_t PlacementLimit = GuestAddressLimit != 0 ? GuestAddressLimit : DefaultGuestAddressLimit;
         SelectedGuestAddress = FindFreeWasmGuestRange(AddressSpace, Address, GuestLength, PlacementLimit, AdditionalOccupiedRanges);
         if (!SelectedGuestAddress) {
@@ -116,6 +131,29 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
           const std::uint64_t PageFileOffset = FileOffset + OffsetInMapping;
           const std::uint64_t ValidBytes =
             PageFileOffset < FileSourceInfo->FileSize ? std::min<std::uint64_t>(GuestPageSize, FileSourceInfo->FileSize - PageFileOffset) : 0;
+
+          if (Auxiliary != nullptr) {
+            std::uint64_t AuxiliaryOffset {};
+            auto AuxiliaryPage = FEXCore::CPU::WasmGuestAuxiliaryReadBacking::Acquire(
+              Auxiliary->Memory, Auxiliary->Client, FileSourceInfo->FileSource->GetFileDescriptor(), PageFileOffset, AuxiliaryOffset);
+            if (!AuxiliaryPage) {
+              return std::nullopt;
+            }
+            Overlays.push_back(Mapping {
+              .Base = GuestBase + OffsetInMapping,
+              .Length = GuestPageSize,
+              .Protection = Protection,
+              .BackingBase = AuxiliaryOffset,
+              .BusError = false,
+              .MaximumProtection = MaximumProtection,
+              .Shared = true,
+              .FileSource = FileSourceInfo->FileSource,
+              .FileOffset = PageFileOffset,
+              .AuxiliaryReadBacking = std::move(AuxiliaryPage),
+            });
+            continue;
+          }
+
           auto Page = AddressSpace.GetSharedFileBacking().AcquirePage(FileSourceInfo->FileSource, PageFileOffset,
                                                                       static_cast<std::uint32_t>(ValidBytes));
           if (!Page) {
