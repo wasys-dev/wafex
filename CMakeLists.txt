@@ -27,6 +27,7 @@ if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
 endif()
 set(FEX_WASM64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 set(FEX_WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
+set(FEX_WASM_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
 if(NOT DEFINED FEX_WASM_FEXCORE_INCLUDE_DIRS)
   set(FEX_WASM_FEXCORE_INCLUDE_DIRS "" CACHE STRING "Real FEXCore include roots for embedded builds")
 endif()
@@ -611,6 +612,33 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileMutation.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAltStack.cpp"
 )
+
+if(FEX_WASM_BORROWED_FORK_MUSL_SOURCE)
+  if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+    message(FATAL_ERROR "FEX_WASM_BORROWED_FORK_MUSL_SOURCE requires the wasm64 toolchain")
+  endif()
+
+  set(_fex_borrowed_fork_musl_includes)
+  foreach(_fex_musl_dir IN ITEMS arch/wasm32 arch/generic src/include src/internal)
+    set(_fex_musl_include "${FEX_WASM_BORROWED_FORK_MUSL_SOURCE}/${_fex_musl_dir}")
+    if(NOT IS_DIRECTORY "${_fex_musl_include}")
+      message(FATAL_ERROR "FEX_WASM_BORROWED_FORK_MUSL_SOURCE is missing ${_fex_musl_dir}")
+    endif()
+    list(APPEND _fex_borrowed_fork_musl_includes "${_fex_musl_include}")
+  endforeach()
+
+  add_library(FEXWasmBorrowedForkTLS STATIC EXCLUDE_FROM_ALL Source/Interface/HLE/BorrowedForkTLS.c)
+  target_compile_features(FEXWasmBorrowedForkTLS PRIVATE c_std_11)
+  target_include_directories(FEXWasmBorrowedForkTLS
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Source>
+  )
+  target_include_directories(FEXWasmBorrowedForkTLS SYSTEM PRIVATE ${_fex_borrowed_fork_musl_includes})
+
+  add_executable(FEXWasmSharedVForkIsolatedTLS EXCLUDE_FROM_ALL test/fixtures/wasm-shared-vfork-isolated-tls.c)
+  target_compile_features(FEXWasmSharedVForkIsolatedTLS PRIVATE c_std_11)
+  target_link_libraries(FEXWasmSharedVForkIsolatedTLS PRIVATE FEXWasmBorrowedForkTLS)
+  set_target_properties(FEXWasmSharedVForkIsolatedTLS PROPERTIES OUTPUT_NAME wasm-shared-vfork-isolated-tls SUFFIX .wasm)
+endif()
 
 if(FEX_WASM_BUILD_LINUX_RUNTIME)
   fex_wasm_profile_memory_bytes(FEX_WASM64_MAX_MEMORY_PAGES _fex_wasm_runtime_max_memory_bytes)
