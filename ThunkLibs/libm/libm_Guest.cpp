@@ -408,6 +408,56 @@ int SetNaNPayload(Float* Destination, Float Payload, bool Signaling) noexcept {
   return 1;
 }
 
+long double GetNaNPayloadl(const long double* Value) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(*Value);
+  if ((Raw.SignExponent & X87Exponent) != X87Exponent ||
+      (Raw.Significand & (X87IntegerBit - 1)) == 0) {
+    return WithX87Sign({X87IntegerBit, 0x3fff}, X87Sign);
+  }
+
+  const uint64_t Payload = Raw.Significand & (X87QuietBit - 1);
+  if (Payload == 0) {
+    return WithX87Sign({0, 0}, 0);
+  }
+  const unsigned MostSignificantBit = 63 - std::countl_zero(Payload);
+  return WithX87Sign({Payload << (63 - MostSignificantBit),
+                      static_cast<uint16_t>(0x3fff + MostSignificantBit)}, 0);
+}
+
+int SetNaNPayloadl(long double* Destination, long double Payload, bool Signaling) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(Payload);
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  const bool Negative = (Raw.SignExponent & X87Sign) != 0;
+  uint64_t PayloadBits = 0;
+  bool Valid = !Negative;
+
+  if (Valid && Exponent == 0 && Raw.Significand == 0) {
+    Valid = !Signaling;
+  } else if (Valid && Exponent >= 0x3fff && Exponent <= 0x403c &&
+             (Raw.Significand & X87IntegerBit) != 0) {
+    const unsigned Shift = 0x403e - Exponent;
+    const uint64_t FractionMask = (uint64_t{1} << Shift) - 1;
+    Valid = (Raw.Significand & FractionMask) == 0;
+    if (Valid) {
+      PayloadBits = Raw.Significand >> Shift;
+      Valid = PayloadBits != 0 || !Signaling;
+    }
+  } else {
+    Valid = false;
+  }
+
+  if (!Valid) {
+    __builtin_memset(Destination, 0, sizeof(*Destination));
+    return 1;
+  }
+
+  const X87Encoding Result {X87IntegerBit | (Signaling ? 0 : X87QuietBit) | PayloadBits,
+                            X87Exponent};
+  __builtin_memset(Destination, 0, sizeof(*Destination));
+  __builtin_memcpy(Destination, &Result, sizeof(Result));
+  return 0;
+}
+
 // Guest SSE arithmetic quiets signaling NaNs and records invalid in MXCSR.
 double PropagateNaN(double Left, double Right) noexcept {
   __asm__ volatile("addsd %1, %0" : "+x"(Left) : "x"(Right));
@@ -1458,6 +1508,10 @@ float getpayloadf(const float* Value) noexcept {
   return GetNaNPayload<uint32_t>(Value);
 }
 
+long double getpayloadl(const long double* Value) noexcept {
+  return GetNaNPayloadl(Value);
+}
+
 int setpayload(double* Destination, double Payload) noexcept {
   return SetNaNPayload<uint64_t>(Destination, Payload, /*Signaling=*/false);
 }
@@ -1466,12 +1520,20 @@ int setpayloadf(float* Destination, float Payload) noexcept {
   return SetNaNPayload<uint32_t>(Destination, Payload, /*Signaling=*/false);
 }
 
+int setpayloadl(long double* Destination, long double Payload) noexcept {
+  return SetNaNPayloadl(Destination, Payload, /*Signaling=*/false);
+}
+
 int setpayloadsig(double* Destination, double Payload) noexcept {
   return SetNaNPayload<uint64_t>(Destination, Payload, /*Signaling=*/true);
 }
 
 int setpayloadsigf(float* Destination, float Payload) noexcept {
   return SetNaNPayload<uint32_t>(Destination, Payload, /*Signaling=*/true);
+}
+
+int setpayloadsigl(long double* Destination, long double Payload) noexcept {
+  return SetNaNPayloadl(Destination, Payload, /*Signaling=*/true);
 }
 
 int FEXLibMTotalOrderByPointer(const double* Left, const double* Right) noexcept {
