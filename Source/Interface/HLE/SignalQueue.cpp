@@ -2,6 +2,7 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
+#include "FEXWasm/SignalActionLock.h"
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -130,6 +131,23 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   const bool Async = GeneratedSynchronousFault ? false : IsWasmAsyncSignal(Info, Signal);
   const bool GuestMasked = (Thread->SignalInfo.CurrentSignalMask.Val & Bit) != 0;
   const bool MustDefer = Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0;
+  SignalHandler& Handler = HostHandlers[Signal];
+  GuestSigAction GuestAction;
+  kernel_sigaction OldAction;
+  bool ResetToDefault;
+  {
+    WasmSignalActionLock Lock {GuestDelegatorMutex};
+    GuestAction = Handler.GuestAction;
+    OldAction = Handler.OldAction;
+    ResetToDefault = Handler.WasmResetToDefault;
+    const auto Disposition = GuestAction.sigaction_handler.handler;
+    const bool DeliverUserHandler = Disposition != SIG_DFL && Disposition != SIG_IGN &&
+      !(!Async && GuestMasked) && !(Async && (MustDefer || GuestMasked)) && Handler.GuestHandler;
+    if (DeliverUserHandler && (GuestAction.sa_flags & SA_RESETHAND)) {
+      Handler.GuestAction.sigaction_handler.handler = SIG_DFL;
+      Handler.WasmResetToDefault = true;
+    }
+  }
 
   if (Async && (MustDefer || GuestMasked)) {
     auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
@@ -149,8 +167,9 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
       Thread->SignalInfo.PendingSignals |= Bit;
     }
 
+    const uint64_t ActionMask = GuestAction.sa_mask.Val | ((GuestAction.sa_flags & SA_NODEFER) ? 0 : Bit);
     const uint64_t ResumeGuestMask =
-      MustDefer ? (Thread->SignalInfo.CurrentSignalMask.Val | GetNewSigMask(Signal)) : Thread->SignalInfo.CurrentSignalMask.Val;
+      MustDefer ? (Thread->SignalInfo.CurrentSignalMask.Val | ActionMask) : Thread->SignalInfo.CurrentSignalMask.Val;
     SetContextSignalMask(Context, GetWasmHostSignalMask(ResumeGuestMask));
     return;
   }
@@ -159,8 +178,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     Thread->SignalInfo.PendingSignals &= ~Bit;
   }
 
-  SignalHandler& Handler = HostHandlers[Signal];
-  const auto GuestDisposition = Handler.GuestAction.sigaction_handler.handler;
+  const auto GuestDisposition = GuestAction.sigaction_handler.handler;
   const bool ForceDefaultForSynchronousFault =
     !Async && (GuestMasked || GuestDisposition == SIG_IGN || GuestDisposition == SIG_DFL);
   if (GuestDisposition == SIG_IGN && !ForceDefaultForSynchronousFault) {
@@ -175,7 +193,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
 
   if (GuestDisposition != SIG_DFL && !ForceDefaultForSynchronousFault) {
     if (Handler.GuestHandler &&
-        Handler.GuestHandler(Thread->Thread, Signal, Info, Context, &Handler.GuestAction, &Thread->SignalInfo.GuestAltStack)) {
+        Handler.GuestHandler(Thread->Thread, Signal, Info, Context, &GuestAction, &Thread->SignalInfo.GuestAltStack)) {
       // The Wasm delivery callback updates the ucontext mask itself. Do not
       // overwrite it here with a mask derived from the pre-handler state.
       return;
@@ -184,9 +202,12 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   }
 
   auto TerminateWithDefaultDisposition = [&] {
-    CTX->FlushAndCloseCodeMap();
-    SaveTelemetry();
-    FEX::HLE::_SyscallHandler->TM.CleanupForExit();
+    const bool DefaultStop = Signal == SIGTSTP || Signal == SIGTTIN || Signal == SIGTTOU;
+    if (!DefaultStop) {
+      CTX->FlushAndCloseCodeMap();
+      SaveTelemetry();
+      FEX::HLE::_SyscallHandler->TM.CleanupForExit();
+    }
 
     kernel_sigaction DefaultAction {};
     DefaultAction.handler = SIG_DFL;
@@ -228,21 +249,22 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
 
   // The guest has SIG_DFL for this signal. Let the previous host action see
   // it where one exists, but never invoke a null SIG_DFL function pointer.
-  const auto OldDisposition = Handler.OldAction.handler;
+  const auto OldDisposition = OldAction.handler;
   if (!ForceDefaultForSynchronousFault &&
-      (OldDisposition == SIG_IGN || (OldDisposition == SIG_DFL && Handler.DefaultBehaviour == DEFAULT_IGNORE))) {
+      ((ResetToDefault && Handler.DefaultBehaviour == DEFAULT_IGNORE) ||
+       (!ResetToDefault && (OldDisposition == SIG_IGN || (OldDisposition == SIG_DFL && Handler.DefaultBehaviour == DEFAULT_IGNORE))))) {
     if (!HasKernelFrame) {
       SetContextSignalMask(Context, GetWasmHostSignalMask(Thread->SignalInfo.CurrentSignalMask.Val));
     }
     return;
   }
 
-  if (ForceDefaultForSynchronousFault || OldDisposition == SIG_DFL) {
+  if (ForceDefaultForSynchronousFault || ResetToDefault || OldDisposition == SIG_DFL) {
     TerminateWithDefaultDisposition();
-  } else if (Handler.OldAction.sa_flags & SA_SIGINFO) {
-    Handler.OldAction.sigaction(Signal, Info, Context);
+  } else if (OldAction.sa_flags & SA_SIGINFO) {
+    OldAction.sigaction(Signal, Info, Context);
   } else {
-    Handler.OldAction.handler(Signal);
+    OldAction.handler(Signal);
   }
 }
 
