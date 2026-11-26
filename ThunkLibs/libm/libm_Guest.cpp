@@ -129,6 +129,21 @@ bool X87IsQuietNaN(X87Encoding Value) noexcept {
          (Value.Significand & X87QuietBit) != 0;
 }
 
+bool X87IsCanonical(X87Encoding Value) noexcept {
+  const uint16_t Exponent = Value.SignExponent & X87Exponent;
+  const bool IntegerBit = (Value.Significand & X87IntegerBit) != 0;
+  // The explicit integer bit is clear only in canonical zero/subnormal values.
+  return Exponent == 0 ? !IntegerBit : IntegerBit;
+}
+
+bool X87IsSignalingNaN(X87Encoding Value) noexcept {
+  const uint16_t Exponent = Value.SignExponent & X87Exponent;
+  return Exponent == X87Exponent &&
+         (Value.Significand & X87IntegerBit) != 0 &&
+         (Value.Significand & X87QuietBit) == 0 &&
+         Value.Significand != X87IntegerBit;
+}
+
 template<bool Maximum>
 long double X87FloatingExtremum(const long double& Left, const long double& Right) noexcept {
   const auto LeftRaw = ReadX87Encoding(Left);
@@ -1497,6 +1512,28 @@ int canonicalize(double* Destination, const double* Source) noexcept {
 int canonicalizef(float* Destination, const float* Source) noexcept {
   const float Value = *Source;
   *Destination = IsSignalingNaN(Value) ? PropagateNaN(Value, Value) : Value;
+  return 0;
+}
+
+int __iscanonicall(long double Value) noexcept {
+  return X87IsCanonical(ReadX87Encoding(Value));
+}
+
+int canonicalizel(long double* Destination, const long double* Source) noexcept {
+  const X87Encoding Raw = ReadX87Encoding(*Source);
+  if (!X87IsCanonical(Raw)) {
+    return 1;
+  }
+
+  if (X87IsSignalingNaN(Raw)) {
+    X87Encoding Quieted;
+    // Let x87 quiet the NaN, preserving its payload and setting its invalid flag.
+    __asm__ volatile("fldt %1\n\tfadd %%st(0), %%st(0)\n\tfstpt %0"
+                     : "=m"(Quieted) : "m"(*Source) : "st");
+    __builtin_memcpy(Destination, &Quieted, sizeof(Quieted));
+  } else {
+    __builtin_memcpy(Destination, &Raw, sizeof(Raw));
+  }
   return 0;
 }
 
