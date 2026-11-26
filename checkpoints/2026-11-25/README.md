@@ -2599,3 +2599,26 @@ mode waited for the machine and devices, and the page and browser
 closed. JIT `b32adb9` records the fixtures. Images, versions and
 logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-environment`.
+
+## i386 legacy signal registration and delivery
+
+FEX `6d3b3a0be` gives i386 syscall 48 the Linux one-shot and
+nondeferred flags and returns registration errors. JIT `9a34233`
+consumes an installed one-shot action at delivery, using a snapshot
+of the original action for that invocation. Registration and action
+selection share a lock. Host signals are blocked before taking it
+and restored after release. The lock is released before dispatching
+the handler, so it can query its disposition or register a new one.
+
+The original candidate executable returned success for an invalid
+signal in the registration probe. The fixed build matched native
+i386 for registration errors, action flags, and prior handler
+returns. A second consumer sent itself SIGUSR1. Inside the legacy
+handler it observed SIG_DFL and an unblocked SIGUSR1. After
+sigreturn it checked the interrupted registers and stack.
+
+Both consumers passed Node and two Chromium 151.0.7922.34 rounds.
+Both browser runs awaited the machine and devices, and closed the
+page and browser. Node also passed the x86-64 POSIX timer and glibc
+overflow-signal controls. Exact images, patches and logs are at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/legacy-i386-signal`.
