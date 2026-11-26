@@ -2,6 +2,7 @@
 #include "IRCompiler.h"
 
 #include <cstdint>
+#include <signal.h>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
@@ -39,28 +40,48 @@ namespace {
     Context.Function.LocalSet(WasmScratchLocal0);
   }
 
+  void EmitAlignmentCheck(LoweringContext& Context, uint32_t Alignment) {
+    auto& Function = Context.Function;
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(Alignment - 1);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    EmitGuestFaultExit(Context,
+                       IR::BreakDefinition {
+                         .ErrorRegister = 0,
+                         .Signal = SIGSEGV,
+                         .TrapNumber = FEXCore::X86State::X86_TRAPNO_GP,
+                         .si_code = SI_KERNEL,
+                       },
+                       true);
+    Function.End();
+  }
+
   void EmitSingleStore(LoweringContext& Context, const IR::IROp_Header* IROp, const IR::IROp_VStoreNonTemporal* Op) {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VStoreNonTemporal supports only i128 stores; i256 requires a split pair");
-    Require(static_cast<int32_t>(Op->Offset) % 16 == 0, "Wasm64 VStoreNonTemporal offset must be 16-byte aligned");
     RequireGPRAddress(Context.IR, Op->Addr, Operation);
     RequireVector128(Context.IR, Op->Value, Operation);
 
     EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
+    EmitAlignmentCheck(Context, 16);
     Context.Function.LocalGet(WasmScratchLocal0);
     EmitFPRValue(Context.Function, Context.IR, Op->Value);
     EmitGuestMemoryVectorStore(Context, IROp->Size);
   }
 
   void EmitPairStore(LoweringContext& Context, const IR::IROp_VStoreNonTemporalPair* Op) {
-    Require(static_cast<int32_t>(Op->Offset) % 16 == 0, "Wasm64 VStoreNonTemporalPair offset must be 16-byte aligned");
     RequireGPRAddress(Context.IR, Op->Addr, "VStoreNonTemporalPair");
     RequireVector128(Context.IR, Op->ValueLow, "VStoreNonTemporalPair");
     RequireVector128(Context.IR, Op->ValueHigh, "VStoreNonTemporalPair");
 
     // Capture the effective base and both source vectors before the first
     // write. The dedicated system vector local temporarily holds the high
-    // half while the low half is stored.
+    // half while the low half is stored. The full 256-bit instruction
+    // requires 32-byte alignment before either half is written.
     EmitEffectiveAddress(Context, Op->Addr, Op->Offset);
+    EmitAlignmentCheck(Context, 32);
     Context.Function.LocalGet(WasmScratchLocal0);
     EmitFPRValue(Context.Function, Context.IR, Op->ValueLow);
     EmitFPRValue(Context.Function, Context.IR, Op->ValueHigh);
