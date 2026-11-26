@@ -1390,6 +1390,31 @@ The fixture installs typed mappings directly and invokes the FEX callbacks.
 Ordinary x86 mmap selection, syscall output buffers, atomic operations and
 msync still require integration with the broker-managed route.
 
+### Aligned atomic operations and staged syscall copies
+
+Private `122a0f7` runs naturally aligned 1-, 2-, 4- and 8-byte atomic
+operations within one writable lease using Wasm atomics. Compare-and-swap
+returns the actual observed value. Other operations retry against the
+observed value after contention. Unaligned and 128-bit operations on
+auxiliary leases remain unsupported.
+
+Private `1f03df4` adds typed writes to staged syscall output copies and
+wires the bounce-buffer read path to the corresponding range check.
+Pointer-only validation retains its existing semantics. `396c856`
+prepares shared mappings through explicitly requested managed leases.
+`1c49fc0` routes MS_SYNC to the writable lease's durable broker flush
+outside the guest-memory guard.
+
+The normal Wasm64 FEX build passed with all four changes. A separate
+Wasm64 test used the mapping preparation entry and FEX callbacks. It
+checked EOF and protection faults, staged copies, the four atomic widths,
+and 12,000 increments apiece from two processes with no lost updates.
+Node and two Chromium 153.0.8010.36 rounds passed and verified shutdown.
+The test invokes lease flush directly. The ordinary x86 mmap, read and
+msync chain still needs a launcher-selected route and runtime acceptance.
+Evidence is in the private recovery archive at
+`2026-11-27/fex-managed-guest-rmw`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
