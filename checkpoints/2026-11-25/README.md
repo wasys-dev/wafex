@@ -2575,3 +2575,27 @@ with the privileges needed for mount and root changes. The fd-based
 loader had previously needed /proc after a root change. Exact images,
 the build patch and logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/root-change`.
+
+## x87 environment restores and original glibc feupdateenv
+
+FEX `95179357b` derives x87 ES and B from the sticky exception bits
+and the restored exception masks in the Wasm frontend. FNSTENV saves
+the old state and masks live exceptions after the last successful
+store. The native instruction probe covers FLDENV, FNSTENV, FLDCW,
+FRSTOR and FXRSTOR. Before the fix, the exact target output showed
+missing ES/B for an unmasked overflow and stale ES/B with all
+exceptions masked.
+
+The original x86-64 glibc libm uses FNSTENV, FLDENV and FWAIT when
+feupdateenv raises overflow, underflow or inexact again. The old FEX
+executable returned from the unmasked overflow call without a signal.
+The fixed executable delivered SIGFPE at FWAIT with the expected
+si_code, restored rounding and masks, and matching x87/MXCSR state.
+The masked case preserved the expected sticky flags and returned normally.
+
+The instruction probe and all four glibc modes passed in Node and
+twice each in Chromium 151.0.7922.34. Both browser rounds for each
+mode waited for the machine and devices, and the page and browser
+closed. JIT `b32adb9` records the fixtures. Images, versions and
+logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-environment`.
