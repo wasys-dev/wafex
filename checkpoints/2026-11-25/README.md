@@ -2548,3 +2548,30 @@ separately passed the prior-pending FISTP regression. Both browser
 rounds verified machine and device closure before closing Chromium.
 The exact images, output and logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/x87-integer-store`.
+
+## Pathname translation for chroot and pivot_root
+
+FEX `634810dd6` connects both x86 syscall tables to the existing JIT
+pathname helpers on wasm64. The helpers copy the x86 process's paths
+into host-readable memory, apply the existing FileManager path policy and
+invoke the standard Linux syscalls. The previous executable, using the
+same private code-arena runtime, returned EFAULT from the valid chroot
+call. The new executable successfully changed root and read and removed
+a marker there.
+
+The x86-64 pivot_root program mounted independent temporary roots,
+changed into a proc-free root, pivoted to the new mount and verified its
+device and inode. A function first called after the pivot verified both
+root markers, detached the old root and confirmed the new root stayed
+usable. This passed in Node and in two Chromium 151.0.7922.34 rounds.
+The x86-64 and i386 chroot programs passed the same runtime matrix.
+The static i386 program additionally checked EFAULT for a null
+path and ENOENT for a missing path or a path outside its new root.
+Each browser round waited for the machine and both devices, and the
+page and browser closed.
+
+This evidence covers the private code-arena build and disposable machines
+with the privileges needed for mount and root changes. The fd-based
+loader had previously needed /proc after a root change. Exact images,
+the build patch and logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/root-change`.
