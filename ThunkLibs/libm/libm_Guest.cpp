@@ -513,6 +513,45 @@ long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
 }
 
+long double modfl(long double Value, long double* Integral) noexcept {
+  const auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  const int UnbiasedExponent = Exponent - 0x3fff;
+  if (UnbiasedExponent < 0) {
+    *Integral = WithX87Sign({0, 0}, Sign);
+    return Value;
+  }
+
+  const bool Unsupported = (Raw.Significand & X87IntegerBit) == 0;
+  if (UnbiasedExponent >= 63) {
+    if (Exponent == X87Exponent || (UnbiasedExponent > 63 && Unsupported)) {
+      // Quiet signaling NaNs and handle unsupported encodings in guest x87.
+      __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
+    }
+    *Integral = Value;
+    if (Exponent == X87Exponent && (Raw.Significand & ~X87IntegerBit) != 0) {
+      return Value;
+    }
+    return WithX87Sign({0, 0}, Sign);
+  }
+
+  const uint64_t FractionMask = (uint64_t{1} << (63 - UnbiasedExponent)) - 1;
+  const uint64_t Fraction = Raw.Significand & FractionMask;
+  *Integral = WithX87Sign({Raw.Significand & ~FractionMask, Exponent}, Sign);
+  if (Fraction == 0) {
+    return WithX87Sign({0, 0}, Sign);
+  }
+  if (Unsupported) {
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
+    return Value;
+  }
+
+  // Normalize the remaining bits exactly, independent of x87 precision and rounding.
+  const int Shift = std::countl_zero(Fraction);
+  return WithX87Sign({Fraction << Shift, static_cast<uint16_t>(Exponent - Shift)}, Sign);
+}
+
 long double frexpl(long double Value, int* Exponent) noexcept {
   constexpr int Bias = 0x3fff;
   auto Raw = ReadX87Encoding(Value);
