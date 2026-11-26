@@ -20,6 +20,7 @@ struct BorrowedExec::State {
   std::vector<char*> EnvironmentPointers;
   bool NullArguments {};
   bool NullEnvironment {};
+  int InheritedChildFD {-1};
 };
 
 namespace {
@@ -43,7 +44,7 @@ void CopyVector(char* const* Source, std::vector<std::string>& Strings, std::vec
 BorrowedExec::BorrowedExec() noexcept = default;
 BorrowedExec::~BorrowedExec() = default;
 
-int BorrowedExec::Capture(const char* Path, char* const* Argv, char* const* Envp) noexcept {
+int BorrowedExec::Capture(const char* Path, char* const* Argv, char* const* Envp, int InheritedChildFD) noexcept {
   if (Pending) {
     return EBUSY;
   }
@@ -55,6 +56,7 @@ int BorrowedExec::Capture(const char* Path, char* const* Argv, char* const* Envp
     Next->Path = Path;
     Next->NullArguments = !Argv;
     Next->NullEnvironment = !Envp;
+    Next->InheritedChildFD = InheritedChildFD;
     CopyVector(Argv, Next->Arguments, Next->ArgumentPointers);
     CopyVector(Envp, Next->Environment, Next->EnvironmentPointers);
     Pending = std::move(Next);
@@ -83,7 +85,10 @@ long BorrowedExec::Execute() const noexcept {
   return RawResult;
 }
 
-void BorrowedExec::Reset() noexcept {
+void BorrowedExec::ResetAfterFailedExec() noexcept {
+  if (Pending && Pending->InheritedChildFD >= 0) {
+    ::close(Pending->InheritedChildFD);
+  }
   Pending.reset();
 }
 

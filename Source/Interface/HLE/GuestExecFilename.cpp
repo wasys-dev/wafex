@@ -24,13 +24,7 @@ constexpr std::string_view FDExecFrameMarker = "/__fex_wasm_fd_exec_v1__/";
 std::string ProcExePath;
 
 bool ValidFDExecName(std::string_view Name) noexcept {
-  if (!Name.starts_with("/dev/fd/")) {
-    return false;
-  }
-  Name.remove_prefix(sizeof("/dev/fd/") - 1);
-  int FD {};
-  const auto [End, Error] = std::from_chars(Name.data(), Name.data() + Name.size(), FD);
-  return Error == std::errc {} && End == Name.data() + Name.size() && FD >= 0;
+  return !Name.empty() && Name.size() < PATH_MAX && !Name.ends_with('/') && Name.find('\0') == std::string_view::npos;
 }
 } // namespace
 

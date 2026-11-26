@@ -15,11 +15,12 @@ public:
   BorrowedExec& operator=(const BorrowedExec&) = delete;
 
   // Zero or a positive errno. Failure leaves the existing state unchanged.
-  int Capture(const char* Path, char* const* Argv, char* const* Envp) noexcept;
+  // The inherited descriptor belongs to the child's separate fd table.
+  int Capture(const char* Path, char* const* Argv, char* const* Envp, int InheritedChildFD) noexcept;
   bool Ready() const noexcept;
   // Linux raw result; a successful exec normally does not return.
   long Execute() const noexcept;
-  void Reset() noexcept;
+  void ResetAfterFailedExec() noexcept;
 
 private:
   struct State;

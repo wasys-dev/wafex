@@ -147,7 +147,7 @@ int RunBorrowedChild(void* Opaque) {
     // At this point the only exec inputs live in the parent's launch owner.
     // The x86 dispatcher, child code arena and signal TLS have unwound.
     const long Result = ExecuteBorrowedChildExec(Launch);
-    Launch.Exec.Reset();
+    Launch.Exec.ResetAfterFailedExec();
     State.gregs[FEXCore::X86State::REG_RAX] = static_cast<std::uint64_t>(Result);
   }
 }
@@ -333,14 +333,14 @@ bool TryStopWasmBorrowedForkOnFault(FEXCore::Core::CpuStateFrame* Frame, int Sig
 }
 
 std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFrame* Frame, int DirFD, const char* Path,
-                                                   char* const* Argv, char* const* Envp, int Flags) noexcept {
+                                                   char* const* Argv, char* const* Envp, int Flags, int InheritedChildFD) noexcept {
   if (!IsWasmBorrowedForkFrame(Frame)) {
     return std::nullopt;
   }
   if (DirFD != AT_FDCWD || Flags != 0) {
     return ErrorResult(EOPNOTSUPP);
   }
-  const int Error = BorrowedChild->Launch.Exec.Capture(Path, Argv, Envp);
+  const int Error = BorrowedChild->Launch.Exec.Capture(Path, Argv, Envp, InheritedChildFD);
   if (Error != 0) {
     return ErrorResult(Error);
   }

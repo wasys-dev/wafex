@@ -12,6 +12,7 @@
 #include "CodeLoader.h"
 #include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/GuestFork.h"
 #include "Linux/Utils/ELFContainer.h"
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Debug/InternalThreadState.h>
@@ -245,7 +246,7 @@ struct ScopedExecFD {
 };
 
 std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame, int OriginalFD, int Flags,
-                                             char* const* Argv, char* const* Envp) {
+                                             char* const* Argv, char* const* Envp, const char* NamedGuestPath = nullptr) {
   using namespace FEX::HLE;
   if (!(Flags & AT_EMPTY_PATH) || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))) {
     return std::nullopt;
@@ -271,6 +272,9 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
     return ErrorResult(errno);
   }
   if (!S_ISREG(Held.st_mode)) {
+    if (NamedGuestPath) {
+      return ErrorResult(S_ISLNK(Held.st_mode) ? ELOOP : EACCES);
+    }
     return std::nullopt;
   }
   // Check execution against the pinned mount and effective credentials.
@@ -313,7 +317,8 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
   }
 
   std::string GuestName;
-  if (const int Error = BuildWasmGuestExecFilename(OriginalFD, "", GuestName); Error != 0) {
+  if (const int Error = BuildWasmGuestExecFilename(NamedGuestPath ? AT_FDCWD : OriginalFD, NamedGuestPath ? NamedGuestPath : "", GuestName);
+      Error != 0) {
     return ErrorResult(Error);
   }
   auto* Handler = _SyscallHandler;
@@ -328,7 +333,7 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
     return ErrorResult(ENAMETOOLONG);
   }
   fextl::string ProcessPath {ProcLink.data(), static_cast<std::size_t>(LinkSize)};
-  if (ProcessPath.starts_with("/memfd:") && ProcessPath.ends_with(" (deleted)")) {
+  if (!NamedGuestPath && ProcessPath.starts_with("/memfd:") && ProcessPath.ends_with(" (deleted)")) {
     // Keep the existing anonymous file path outside this named-file handoff.
     return std::nullopt;
   }
@@ -351,7 +356,13 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
   }
   Arguments.emplace_back(nullptr);
 
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (!IsWasmBorrowedForkFrame(Frame)) {
+    Frame->Thread->CTX->FlushAndCloseCodeMap();
+  }
+#else
   Frame->Thread->CTX->FlushAndCloseCodeMap();
+#endif
   const auto Serialized = Handler->SeccompEmulator.SerializeFilters(Frame);
   ScopedExecFD Seccomp {Serialized.value_or(-1)};
   if (Serialized && Seccomp.FD < 0) {
@@ -384,12 +395,41 @@ std::optional<std::uint64_t> TryExecOPathELF(FEXCore::Core::CpuStateFrame* Frame
   }
   Environment.emplace_back(nullptr);
 
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (IsWasmBorrowedForkFrame(Frame)) {
+    if (Seccomp.FD >= 0) {
+      return ErrorResult(EOPNOTSUPP);
+    }
+    const auto Queued = TryQueueWasmBorrowedExec(Frame, AT_FDCWD, "/proc/self/exe",
+      const_cast<char* const*>(Arguments.data()), const_cast<char* const*>(Environment.data()), 0, Inherited.FD);
+    if (Queued && *Queued == 0) {
+      Inherited.FD = -1;
+    }
+    return Queued.value_or(ErrorResult(EIO));
+  }
+#endif
   const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>("/proc/self/exe"),
                                             reinterpret_cast<long>(Arguments.data()), reinterpret_cast<long>(Environment.data()), 0);
   return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
 }
 #endif
 } // namespace
+
+#if defined(ARCHITECTURE_wasm64)
+std::uint64_t FEXWasmExecNamedELF(FEXCore::Core::CpuStateFrame* Frame, const char* ResolvedPath,
+                                 const char* GuestPath, char* const* Argv, char* const* Envp, int Flags) {
+  if (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
+    return ErrorResult(EINVAL);
+  }
+  const int OpenFlags = O_PATH | O_CLOEXEC | ((Flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
+  const ScopedExecFD Path {open(ResolvedPath, OpenFlags)};
+  if (Path.FD < 0) {
+    return ErrorResult(errno);
+  }
+  // The same opened file supplies the permission check and the new image.
+  return TryExecOPathELF(Frame, Path.FD, Flags | AT_EMPTY_PATH, Argv, Envp, GuestPath).value_or(ErrorResult(ENOEXEC));
+}
+#endif
 
 static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestArgv,
                                      std::uint64_t GuestEnvp, std::int32_t DirFD, std::int32_t Flags, std::uint32_t GuestPointerSize) {

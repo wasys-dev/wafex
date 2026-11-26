@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 
 _Static_assert(SYS_clone3 == 435 && SYS_exit_group == 231, "x86-64 syscall numbers");
 _Static_assert(sizeof(struct clone_args) == 88, "clone3 argument layout");
@@ -159,7 +162,20 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
 
   char DefaultPath[] = "/blocked-exec.elf";
-  long Child = Launch(TryNonExecutable, ArgCount > 1 ? Args[1] : DefaultPath);
+  char* NonExecutable = ArgCount > 1 ? Args[1] : DefaultPath;
+  if (TryNonExecutable(NonExecutable) != AccessDeniedStatus || ChildObservation != -EACCES) {
+    return 15;
+  }
+  if (ArgCount > 2) {
+    char* Link = Args[2];
+    char* LinkArgs[] = {Link, 0};
+    char* LinkEnv[] = {0};
+    if (execveat(AT_FDCWD, Link, LinkArgs, LinkEnv, AT_SYMLINK_NOFOLLOW) != -1 || errno != ELOOP) {
+      return 16;
+    }
+  }
+  ChildObservation = 0;
+  long Child = Launch(TryNonExecutable, NonExecutable);
   if (Child < 0) {
     return Child == -ENOSYS ? 77 : 1;
   }
