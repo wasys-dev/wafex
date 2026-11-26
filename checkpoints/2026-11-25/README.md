@@ -2739,3 +2739,15 @@ It passed Node and two Chromium rounds with machine, device,
 page and browser closure. The prior nexttoward client also
 passed against the rebuilt FEX in Node. The exact images and logs
 are under `~/.local/state/codex-private-recovery/20261126/libm-roundevenl`.
+
+## Original Zstd with two compression workers
+
+The original Ubuntu x86-64 Zstd and its installed dependencies
+compressed a deterministic 5.7 MiB file at level 5 with `-T2`.
+The original native executable produced the expected archive.
+Native Zstd decompressed that archive back to the exact input.
+The FEX target matched the archive bytes and exit status in Node
+and two Chromium 151.0.7922.34 rounds with two virtual CPUs.
+Chromium awaited machine and device shutdown before closing the
+page and browser. The exact image, package versions and logs are
+under `~/.local/state/codex-private-recovery/20261126/original-zstd`.
