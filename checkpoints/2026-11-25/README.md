@@ -4277,3 +4277,21 @@ x86-64 consumer checked exact binary80 outputs, x87 flags, MXCSR,
 control word and errno across four rounding modes. Both consumers
 passed in Node and twice in Chromium, with machine and device
 shutdown. See `2026-11-27/libm-binary80-fdim`.
+
+## Managed file output through copy_file_range
+
+JIT `edbe8cb` uses the broker write transaction for same-filesystem
+regular-file copies to a managed destination. It keeps the original
+destination descriptor open and refreshes broker-owned pages through
+the transaction, including copies with explicit destination offsets.
+Ordinary and private aliases use their mapping-owned readback path.
+
+The SQLite WAL writer checked implicit and explicit output offsets,
+a one-byte short copy, the preserved neighboring mapped byte and
+all three record locks. A separate observer read the same value from
+the file and the arena in both cases. The reader retained its snapshot
+and advanced after commit. The first Chromium check saw interleaved
+console output from the controller and writer. Publishing the exact
+stage before releasing the writer preserved the stage gate. Node and
+two Chromium rounds then completed all stages and closed the machine
+and devices. See `2026-11-27/fex-x86-wal-managed-copy-range`.
