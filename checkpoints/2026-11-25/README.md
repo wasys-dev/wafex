@@ -1437,6 +1437,37 @@ The test uses one pinned fixed-size inode with controlled file mutations.
 Deployment still needs an isolated broker endpoint, coherent ordinary
 file I/O, and an independent-process workload such as SQLite WAL.
 
+### Descriptor sync and staged I/O through the pinned mapping
+
+Private `e31c2e3` flushes matching writable leases before descriptor
+reads and file synchronization when the caller maps the file.
+The captured mapping pins the lease across the flush. The broker
+writes back intersecting leases at page granularity and performs
+fdatasync. `6b93ae0` gives readv and preadv the same destination
+preflight as their staged copy.
+
+A static x86-64 ELF used readv to put pipe bytes into the mapping.
+It verified the bytes through pread before any explicit mapping sync.
+The broker saw successive page updates flushed by pread, fsync and
+msync, then saw the lease released. The preceding build failed at
+readv. The updated build verified exact output and exit status zero
+in Node and two Chromium runs with complete shutdown. Evidence is in
+`2026-11-27/fex-x86-managed-file-io`.
+
+Private `d58cdec` enables checked partial copyout to writable leases.
+`1a81d40` applies typed preflight to staged socket payload and message
+buffers. Another static x86-64 ELF verified that getrandom copied
+exactly the four accessible bytes before an unmapped page, then
+exercised sendto, recvfrom and a two-iovec recvmsg. The broker and
+engine host verified the payloads. The preceding build rejected the
+getrandom buffer. Node and two Chromium rounds verified exact output,
+status zero and shutdown. The normal FEX build also passed. See
+`2026-11-27/fex-x86-managed-socket-output`.
+
+Coverage remains limited to the trusted fixed-size file. Coherence
+with descriptor writers, readers in a separate process without a
+local mapping, and the SQLite WAL workload remain open.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
