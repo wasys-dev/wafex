@@ -595,6 +595,9 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
   try {
     std::vector<ForkExcludedRange> Excluded;
     for (const auto& [Base, Region] : Current->Regions) {
+      if (Region.AuxiliaryReadBacking && !Region.DontFork) {
+        return -EOPNOTSUPP;
+      }
       if (Region.DontFork) {
         Excluded.push_back({Base, Region.End - Base});
       }

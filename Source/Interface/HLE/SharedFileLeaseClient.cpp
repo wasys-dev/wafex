@@ -25,9 +25,17 @@ namespace {
 } // namespace
 
 WasmSharedFileLeaseClient::WasmSharedFileLeaseClient(int Socket) noexcept
-  : SocketFD {Socket} {}
+  : OwnerPID {::getpid()}
+  , SocketFD {Socket} {}
 
 WasmSharedFileLeaseClient::~WasmSharedFileLeaseClient() {
+  if (::getpid() != OwnerPID) {
+    // Do not lock or touch an inherited descriptor: it may have been recycled
+    // in a copied table or may be shared by CLONE_FILES. The child launcher
+    // handles descriptor-table cleanup; process exit closes untouched copies.
+    return;
+  }
+
   std::lock_guard Lock {Mutex};
   if (SocketFD >= 0) {
     const int Socket = SocketFD;
@@ -48,6 +56,9 @@ void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
 }
 
 int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
+  if (::getpid() != OwnerPID) {
+    return -ENOTCONN;
+  }
   std::lock_guard Lock {Mutex};
   if (SocketFD < 0) {
     return -ENOTCONN;
@@ -95,6 +106,9 @@ int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, 
 }
 
 int WasmSharedFileLeaseClient::Release(std::uint64_t Token) noexcept {
+  if (::getpid() != OwnerPID) {
+    return -ENOTCONN;
+  }
   std::lock_guard Lock {Mutex};
   if (SocketFD < 0) {
     return -ENOTCONN;

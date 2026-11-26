@@ -3,9 +3,15 @@
 
 #include <cstdint>
 #include <mutex>
+#include <sys/types.h>
 
 namespace FEXCore::CPU {
 
+// Process-owned endpoint: fork children cannot transact on or shut down the
+// owner's connection. A CLONE_VM borrower may use the owner-held shared_ptr
+// but must not destroy the shared object from the borrowed process. Child
+// launch code owns inherited-descriptor cleanup; this object leaves the
+// foreign process's descriptor table untouched.
 class WasmSharedFileLeaseClient final {
 public:
   struct Lease {
@@ -30,6 +36,7 @@ private:
   std::mutex Mutex;
   void CloseOnFailure() noexcept;
 
+  const pid_t OwnerPID;
   int SocketFD {-1};
 };
 
