@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFileAllocation.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFileMutation.h"
@@ -137,10 +138,14 @@ namespace {
     int Mode;
     std::int64_t Offset;
     std::int64_t Length;
+    bool BorrowOriginalFD;
   };
 
   std::uint64_t RunFallocateOperation(int StableFD, void* Opaque) noexcept {
     const auto* Context = static_cast<const FallocateOperationContext*>(Opaque);
+    if (Context->BorrowOriginalFD && !WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(StableFD)) {
+      return ErrorResult(ESTALE);
+    }
     return CallHostFallocate(StableFD, Context->Mode, Context->Offset, Context->Length);
   }
 
@@ -189,26 +194,40 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
     return CallHostFallocate(FD, Mode, Offset, Length);
   }
 
+  const bool BorrowOriginalFD = IsAllocation && WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
   int DuplicateFD {-1};
-  const int DuplicateResult = DuplicateHostFD(FD, DuplicateFD);
-  if (DuplicateResult != 0) {
-    return ErrorResult(-DuplicateResult);
+  int StableDescriptor = FD;
+  if (!BorrowOriginalFD) {
+    const int DuplicateResult = DuplicateHostFD(FD, DuplicateFD);
+    if (DuplicateResult != 0) {
+      return ErrorResult(-DuplicateResult);
+    }
+    StableDescriptor = DuplicateFD;
   }
   ScopedHostFD StableFD {DuplicateFD};
 
   struct stat FileStatus {};
   errno = 0;
-  if (::fstat(StableFD.Get(), &FileStatus) != 0) {
+  if (::fstat(StableDescriptor, &FileStatus) != 0) {
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
     return HostErrorResult();
   }
+  if (BorrowOriginalFD && !WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD)) {
+    return ErrorResult(ESTALE);
+  }
   if (!S_ISREG(FileStatus.st_mode)) {
-    return CallHostFallocate(StableFD.Get(), Mode, Offset, Length);
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
+    return CallHostFallocate(StableDescriptor, Mode, Offset, Length);
   }
 
   if (IsZeroRange || IsZeroRangeKeepSize) {
     struct statfs FilesystemStatus {};
     errno = 0;
-    if (::fstatfs(StableFD.Get(), &FilesystemStatus) == 0) {
+    if (::fstatfs(StableDescriptor, &FilesystemStatus) == 0) {
       const auto FilesystemType = static_cast<unsigned long>(FilesystemStatus.f_type);
       // The pinned shmem implementation accepts only KEEP_SIZE and
       // PUNCH_HOLE. The NOMMU ramfs file operations have no fallocate method.
@@ -216,29 +235,29 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
       // failures changing that result.
       if (FilesystemType == static_cast<unsigned long>(TMPFS_MAGIC) ||
           FilesystemType == static_cast<unsigned long>(RAMFS_MAGIC)) {
-        return CallHostFallocate(StableFD.Get(), Mode, Offset, Length);
+        return CallHostFallocate(StableDescriptor, Mode, Offset, Length);
       }
     }
   }
 
   const std::uint64_t RequestedBegin = static_cast<std::uint64_t>(Offset);
   const std::uint64_t RequestedEnd = RequestedBegin + static_cast<std::uint64_t>(Length);
-  FallocateOperationContext OperationContext {Mode, Offset, Length};
+  FallocateOperationContext OperationContext {Mode, Offset, Length, BorrowOriginalFD};
   if (IsAllocation) {
     // Plain allocation can expose pages past the current EOF. Existing
     // bytes in the requested range, including dirty aliases, stay intact.
-    return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
+    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
                                    0, 0, RunFallocateOperation, &OperationContext);
   }
   if (IsZeroRange) {
-    return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
+    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, RequestedEnd, GuestFileSizePolicy::GrowAtLeast,
                                    RequestedBegin, RequestedEnd, RunFallocateOperation, &OperationContext);
   }
   if (IsPunchHole) {
-    return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
+    return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
                                    RequestedEnd, RunFallocateOperation, &OperationContext, ResolveFallocateCacheRange);
   }
-  return FEXWasmMutateStableFile(Frame, Handler, StableFD.Get(), 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
+  return FEXWasmMutateStableFile(Frame, Handler, StableDescriptor, 0, GuestFileSizePolicy::PreserveCurrent, RequestedBegin,
                                  RequestedEnd, RunFallocateOperation, &OperationContext);
 }
 } // namespace FEX::HLE
