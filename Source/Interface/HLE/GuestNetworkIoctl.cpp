@@ -62,10 +62,16 @@ struct alignas(8) EttoolQueryBuffer {
   std::array<std::byte, sizeof(struct ethtool_drvinfo)> Bytes {};
 };
 
+static_assert(alignof(EttoolQueryBuffer) == 8);
+static_assert(offsetof(EttoolQueryBuffer, Bytes) == 0);
 static_assert(sizeof(struct ethtool_value) == 8);
 static_assert(sizeof(struct ethtool_cmd) == 44);
 static_assert(sizeof(struct ethtool_drvinfo) == 196);
+static_assert(sizeof(struct ethtool_ringparam) == 9 * sizeof(std::uint32_t));
+static_assert(sizeof(struct ethtool_channels) == 9 * sizeof(std::uint32_t));
 static_assert(sizeof(struct ethtool_ts_info) == 44);
+static_assert(sizeof(struct ethtool_ringparam) <= sizeof(EttoolQueryBuffer::Bytes));
+static_assert(sizeof(struct ethtool_channels) <= sizeof(EttoolQueryBuffer::Bytes));
 
 #if !defined(SYS_ioctl)
 #error "Wasm64 network interface ioctl support requires SYS_ioctl"
@@ -133,6 +139,8 @@ bool InitializeEttoolQuery(std::uint32_t Command, EttoolQueryBuffer& Buffer, std
   case ETHTOOL_GDRVINFO: Size = sizeof(struct ethtool_drvinfo); break;
   case ETHTOOL_GSET: Size = sizeof(struct ethtool_cmd); break;
   case ETHTOOL_GLINK: Size = sizeof(struct ethtool_value); break;
+  case ETHTOOL_GRINGPARAM: Size = sizeof(struct ethtool_ringparam); break;
+  case ETHTOOL_GCHANNELS: Size = sizeof(struct ethtool_channels); break;
   case ETHTOOL_GET_TS_INFO: Size = sizeof(struct ethtool_ts_info); break;
   default: return false;
   }
