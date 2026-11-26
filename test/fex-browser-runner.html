@@ -17,7 +17,8 @@ const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
 const diskMode = params.get("disk");
 const bootTimeout = 60_000;
-const runtimeTimeout = 60_000;
+const runtimeArgument = params.get("runtimeSeconds") ?? "60";
+const runtimeSeconds = Number(runtimeArgument);
 const shutdownTimeout = 20_000;
 const maximumDiskBytes = 64 * 1024 * 1024;
 
@@ -157,7 +158,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
     const prematureClose = machine.closed.then(() => {
       if (passes !== 1) throw new Error("machine closed before a pass marker");
     });
-    await bounded(Promise.race([outcome.promise, prematureClose]), runtimeTimeout, `${phase} runtime`);
+    await bounded(Promise.race([outcome.promise, prematureClose]), runtimeSeconds * 1000, `${phase} runtime`);
   } catch (error) {
     recordError(error);
   } finally {
@@ -210,6 +211,10 @@ try {
   }
   if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4") {
     throw new Error("disk mode must be snapshot or data-ext4");
+  }
+  if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
+      runtimeSeconds < 1 || runtimeSeconds > 600) {
+    throw new Error("runtimeSeconds must be a decimal integer from 1 through 600");
   }
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
   const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });

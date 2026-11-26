@@ -145,11 +145,17 @@ def main():
     disk_options.add_argument("--disk-image", type=Path, help="Read-only snapshot image, up to 64 MiB.")
     disk_options.add_argument("--data-ext4", type=Path, help="Ext4 source for fresh writable copies, up to 64 MiB.")
     parser.add_argument("--expected-stage", metavar="LINE", help="Exact user console line before each pass.")
+    parser.add_argument(
+        "--runtime-timeout-seconds", type=int, default=60, metavar="SECONDS",
+        help="Per-round execution limit after boot, between 1 and 600 seconds (default: 60).",
+    )
     parser.add_argument("--cpus", type=parse_cpu_count, default=1, help="Requested CPU count (default: 1).")
     parser.add_argument("--port", type=int, default=0, help="Local port (default: choose a free port).")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
+    if not 1 <= args.runtime_timeout_seconds <= 600:
+        parser.error("--runtime-timeout-seconds must be between 1 and 600")
     if args.expected_stage is not None and (
         not args.expected_stage or len(args.expected_stage) > 4096 or
         "\n" in args.expected_stage or "\r" in args.expected_stage
@@ -160,6 +166,8 @@ def main():
         query["cpus"] = args.cpus
     if args.expected_stage:
         query["stage"] = args.expected_stage
+    if args.runtime_timeout_seconds != 60:
+        query["runtimeSeconds"] = args.runtime_timeout_seconds
     inputs = (args.initramfs, args.vmlinux, args.kernel_dist, args.bytes_module)
     disk_input = args.disk_image if args.disk_image is not None else args.data_ext4
     disk_mode = "snapshot" if args.disk_image is not None else "data-ext4"
