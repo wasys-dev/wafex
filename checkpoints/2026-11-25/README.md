@@ -4522,3 +4522,27 @@ updated runtime matched native output and exit status in Node and
 two Chromium 153 rounds. Each run verified machine and device
 shutdown, and Chromium closed the page and browser. The fixture,
 source snapshot, and logs are in `2026-11-27/ip-recvfragsize`.
+
+## Legacy glibc magnitude extrema
+
+JIT `203bfab` exports the six `fmaxmag*` and `fminmag*` entries at
+`GLIBC_2.25`. The previous thunk failed to resolve `fmaxmag`. The
+new entries preserve the legacy signed-zero ties, NaN payload and
+exception rules for float, double, and x87 long double.
+
+A dynamic x86-64 consumer compared 456 result records against native
+glibc, including the C23 counterparts as controls. The check compared
+raw encodings, errno, MXCSR, and x87 sticky exceptions. Node and two
+Chromium 153 rounds matched the native output and exited cleanly, with
+machine and device shutdown in each run. See
+`2026-11-27/libm-legacy-magnitude`.
+
+## Original Perl pipe and process wait
+
+Unmodified x86-64 Perl 5.38.2 ran with its original loader, libraries,
+and the standard `strict` and `warnings` modules. A Perl script forked,
+transferred 4096 bytes through a pipe, verified the exact payload and
+EOF, and reaped the child with exit status 37. Node and two Chromium
+153 rounds matched native output and verified machine and device
+shutdown. Chromium also closed the page and browser. See
+`2026-11-27/perl-pipe-fork`.
