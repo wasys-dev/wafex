@@ -1176,6 +1176,21 @@ passed on Node and in two Chromium boots with machine and device shutdown.
 The geometry fault was injected in the native test only. See
 `2026-11-26/fex-file-geometry-retry` in the recovery archive.
 
+The host binding is now wired through Linux process startup, ordinary
+`dlopen` and Worker replay in distro `c618112`. A target Wasm64 executable
+rejected a modified module, loaded the authorized image, and verified
+shared ordinary and atomic access after `posix_spawn`/`exec` and after
+`pthread_create`. The separately executed process retained distinct
+primary memory. Node 24.18.0 and two Chromium 153.0.8010.36 boots
+completed all phases. The host observed the final bytes and atomic counter,
+and the runners closed the machine and devices. The initial probe ran
+spawn after creating a pthread and hit the existing spawn admission
+limit. The accepted fixture runs spawn before creating the thread.
+See `2026-11-26/dylink-granted-machine` in the recovery archive.
+This proves delivery of a named memory object across Linux execution
+contexts. FEX still needs per-file authorization, page ownership and
+coherent mapping, syscall and writeback paths for SQLite.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
