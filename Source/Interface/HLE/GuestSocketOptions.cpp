@@ -73,6 +73,7 @@ enum : int {
   GuestUDPGRO = 104,
   GuestTCPInq = 36,
   GuestSOPassPIDFD = 76,
+  GuestSOPassRights = 83,
   GuestSOPeerPIDFD = 77,
   GuestSOPeerGroups = 59,
   GuestSOMemInfo = 55,
@@ -134,6 +135,9 @@ static_assert(TCP_CM_INQ == GuestTCPInq);
 #endif
 #ifdef SO_BINDTOIFINDEX
 static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
+#endif
+#ifdef SO_PASSRIGHTS
+static_assert(SO_PASSRIGHTS == GuestSOPassRights);
 #endif
 #ifdef SO_PEEK_OFF
 static_assert(SO_PEEK_OFF == GuestSOPeekOff);
@@ -569,6 +573,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
 #ifdef SO_PASSCRED
     case SO_PASSCRED:
 #endif
+    case GuestSOPassRights:
     case GuestSOPassPIDFD:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
@@ -738,6 +743,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 #ifdef SO_PASSCRED
     case SO_PASSCRED:
 #endif
+    case GuestSOPassRights:
     case GuestSOPassPIDFD:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
