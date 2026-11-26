@@ -2766,3 +2766,25 @@ bits, errno and floating-point exception flags in Node and two Chromium
 rounds. Both browser rounds awaited machine and device shutdown, and the
 page and browser closed. Runtime images and logs are archived under
 `~/.local/state/codex-private-recovery/20261126/x87-remainder`.
+
+## Long double remquo and original GNU find
+
+JIT `0b9ab93` records a masked denormal operand on x87 multiplication.
+The original remainder candidate exposed the missing flag for infinity
+times the smallest subnormal. JIT `5668f3e` exports `remquol` at
+`GLIBC_2.2.5`. The dynamic x86 consumer checks exact remainder bits,
+signed quotient modulo eight, exception flags, errno and quotient
+storage. Some glibc inputs return eight or negative eight where this
+implementation returns zero, all of which have the required low bits.
+
+The original Ubuntu x86-64 `find` located both aliases of a hard-linked
+file, reported each with a link count of two, and used `-exec` to run
+the original `basename` and collect its output. The test supplies
+ordered starting paths so directory enumeration order does not affect
+the native output oracle. Both programs ran with the normal libraries.
+
+Both workloads passed Node and two Chromium 151.0.7922.34 runs. Each
+browser case awaited machine and device shutdown, then closed its page
+and browser. Images and logs are under
+`~/.local/state/codex-private-recovery/20261126/libm-remquol` and
+`~/.local/state/codex-private-recovery/20261126/original-find`.
