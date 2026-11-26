@@ -122,6 +122,78 @@ bool X87OperandUnordered(X87Encoding Value) noexcept {
          (Exponent == X87Exponent && Value.Significand != X87IntegerBit);
 }
 
+bool X87IsQuietNaN(X87Encoding Value) noexcept {
+  return (Value.SignExponent & X87Exponent) == X87Exponent &&
+         (Value.Significand & X87IntegerBit) != 0 &&
+         (Value.Significand & ~X87IntegerBit) != 0 &&
+         (Value.Significand & X87QuietBit) != 0;
+}
+
+template<bool Maximum>
+long double X87FloatingExtremum(const long double& Left, const long double& Right) noexcept {
+  const auto LeftRaw = ReadX87Encoding(Left);
+  const auto RightRaw = ReadX87Encoding(Right);
+  const bool LeftUnordered = X87OperandUnordered(LeftRaw);
+  const bool RightUnordered = X87OperandUnordered(RightRaw);
+  const bool LeftQuietNaN = X87IsQuietNaN(LeftRaw);
+  const bool RightQuietNaN = X87IsQuietNaN(RightRaw);
+
+  // FEX's current FUCOMI path treats an unordered comparison as invalid.
+  // glibc returns the numeric operand for exactly one quiet NaN, so classify
+  // that case from the binary80 encoding before emitting a guest compare.
+  if (LeftQuietNaN && !RightUnordered) {
+    CheckX87OperandForDomain(Right, RightRaw);
+    return WithX87Sign(RightRaw, RightRaw.SignExponent & X87Sign);
+  }
+  if (RightQuietNaN && !LeftUnordered) {
+    CheckX87OperandForDomain(Left, LeftRaw);
+    return WithX87Sign(LeftRaw, LeftRaw.SignExponent & X87Sign);
+  }
+
+  if (!LeftUnordered && !RightUnordered) {
+    bool LeftBelowRight;
+    bool LeftAboveRight;
+    // Numeric operands compare at guest x87 precision, retaining denormal
+    // operand flags and the caller's masked or unmasked exception behavior.
+    __asm__ volatile("fldt %[right]\n\tfldt %[left]\n\tfucomi %%st(1), %%st\n\t"
+                     "setb %0\n\tseta %1\n\t"
+                     "fstp %%st(0)\n\tfstp %%st(0)"
+                     : "=q"(LeftBelowRight), "=q"(LeftAboveRight)
+                     : [left] "m"(Left), [right] "m"(Right)
+                     : "st", "st(1)", "cc");
+    if (LeftBelowRight) {
+      const auto& Selected = Maximum ? RightRaw : LeftRaw;
+      return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+    }
+    if (LeftAboveRight) {
+      const auto& Selected = Maximum ? LeftRaw : RightRaw;
+      return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+    }
+    // glibc's x87 implementation retains the left operand for fminl ties
+    // and the right operand for fmaxl ties, including opposite signed zeros.
+    const auto& Tie = Maximum ? RightRaw : LeftRaw;
+    return WithX87Sign(Tie, Tie.SignExponent & X87Sign);
+  }
+
+  // glibc quiets a signaling NaN, and chooses the payload when both operands
+  // are NaNs, with x87 FADDP. It swaps when the right operand compares
+  // unordered; preserve that operand order so payload/sign propagation and
+  // invalid flags match the native implementation.
+  long double Result;
+  if (RightUnordered) {
+    __asm__ volatile("fldt %1\n\tfldt %2\n\tfxch %%st(1)\n\tfaddp"
+                     : "=t"(Result)
+                     : "m"(Left), "m"(Right)
+                     : "st(1)", "memory");
+  } else {
+    __asm__ volatile("fldt %1\n\tfldt %2\n\tfaddp"
+                     : "=t"(Result)
+                     : "m"(Left), "m"(Right)
+                     : "st(1)", "memory");
+  }
+  return Result;
+}
+
 long double ScaleX87(long double Value, long Exponent) noexcept {
   auto Input = ReadX87Encoding(Value);
   const uint16_t InputExponent = Input.SignExponent & X87Exponent;
@@ -1042,12 +1114,20 @@ double fmaximum(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
 }
 
+long double fmaxl(long double Left, long double Right) noexcept {
+  return X87FloatingExtremum<true>(Left, Right);
+}
+
 float fmaximumf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
 }
 
 double fminimum(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
+}
+
+long double fminl(long double Left, long double Right) noexcept {
+  return X87FloatingExtremum<false>(Left, Right);
 }
 
 float fminimumf(float Left, float Right) noexcept {

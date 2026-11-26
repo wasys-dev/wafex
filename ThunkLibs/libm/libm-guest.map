@@ -19,7 +19,7 @@ GLIBC_2.2.5 {
     feholdexcept; fesetenv; fesetexceptflag; fesetround; fetestexcept;
     finitel; floor; floorf;
     fma; fmaf;
-    fmax; fmaxf; fmin; fminf;
+    fmax; fmaxf; fmaxl; fmin; fminf; fminl;
     fmod; fmodf; fmodl;
     frexp; frexpf; frexpl;
     hypot; hypotf;
