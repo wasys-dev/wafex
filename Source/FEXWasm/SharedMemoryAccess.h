@@ -26,6 +26,9 @@ public:
   [[nodiscard]] int LoadU64(uint64_t Address, uint64_t& Value) const noexcept;
   [[nodiscard]] int CompareExchangeU64(uint64_t Address, uint64_t Expected, uint64_t Replacement,
                                        uint64_t& Previous) const noexcept;
+  [[nodiscard]] int LoadAtomic(uint64_t Address, uint32_t Width, uint64_t& Value) const noexcept;
+  [[nodiscard]] int CompareExchangeAtomic(uint64_t Address, uint32_t Width, uint64_t Expected,
+                                          uint64_t Replacement, uint64_t& Previous) const noexcept;
   [[nodiscard]] uint64_t Capacity() const noexcept;
 
 private:
@@ -33,16 +36,22 @@ private:
   using WriteFunction = void (*)(uint64_t SharedDestination, uint64_t PrimarySource, uint64_t Length);
   using LoadU64Function = uint64_t (*)(uint64_t Address);
   using CompareExchangeU64Function = uint64_t (*)(uint64_t Address, uint64_t Expected, uint64_t Replacement);
+  using AtomicLoadFunction = uint64_t (*)(uint64_t Address, uint32_t Width);
+  using CompareExchangeAtomicFunction = uint64_t (*)(uint64_t Address, uint32_t Width, uint64_t Expected,
+                                                      uint64_t Replacement);
   using CapacityFunction = uint64_t (*)();
 
   WasmSharedMemoryAccess(void* Handle, ReadFunction Read, WriteFunction Write, LoadU64Function LoadU64,
-                         CompareExchangeU64Function CompareExchangeU64, CapacityFunction Capacity) noexcept;
+                         CompareExchangeU64Function CompareExchangeU64, AtomicLoadFunction AtomicLoad,
+                         CompareExchangeAtomicFunction CompareExchangeAtomic, CapacityFunction Capacity) noexcept;
 
   void* Handle {};
   ReadFunction ReadFunctionPtr {};
   WriteFunction WriteFunctionPtr {};
   LoadU64Function LoadU64FunctionPtr {};
   CompareExchangeU64Function CompareExchangeU64FunctionPtr {};
+  AtomicLoadFunction AtomicLoadFunctionPtr {};
+  CompareExchangeAtomicFunction CompareExchangeAtomicFunctionPtr {};
   CapacityFunction CapacityFunctionPtr {};
 };
 

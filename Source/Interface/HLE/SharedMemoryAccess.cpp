@@ -16,6 +16,14 @@ namespace {
     return Offset + Length <= Capacity ? 0 : -EFAULT;
   }
 
+  bool IsAtomicWidth(uint32_t Width) noexcept {
+    return Width == 1 || Width == 2 || Width == 4 || Width == 8;
+  }
+
+  uint64_t WidthMask(uint32_t Width) noexcept {
+    return Width == 8 ? std::numeric_limits<uint64_t>::max() : (uint64_t {1} << (Width * 8)) - 1;
+  }
+
   bool CloseHandle(void* Handle) noexcept {
     dlerror();
     if (dlclose(Handle) == 0) {
@@ -36,12 +44,16 @@ namespace {
 WasmSharedMemoryAccess::WasmSharedMemoryAccess(void* Handle_, ReadFunction Read, WriteFunction Write,
                                                LoadU64Function LoadU64,
                                                CompareExchangeU64Function CompareExchangeU64,
+                                               AtomicLoadFunction AtomicLoad,
+                                               CompareExchangeAtomicFunction CompareExchangeAtomic,
                                                CapacityFunction Capacity) noexcept
   : Handle {Handle_}
   , ReadFunctionPtr {Read}
   , WriteFunctionPtr {Write}
   , LoadU64FunctionPtr {LoadU64}
   , CompareExchangeU64FunctionPtr {CompareExchangeU64}
+  , AtomicLoadFunctionPtr {AtomicLoad}
+  , CompareExchangeAtomicFunctionPtr {CompareExchangeAtomic}
   , CapacityFunctionPtr {Capacity} {}
 
 WasmSharedMemoryAccess::~WasmSharedMemoryAccess() noexcept {
@@ -85,6 +97,8 @@ std::unique_ptr<WasmSharedMemoryAccess> WasmSharedMemoryAccess::Open(const char*
   void* WriteAddress = Lookup("fex_shared_write");
   void* LoadU64Address = Lookup("fex_shared_load_u64");
   void* CompareExchangeU64Address = Lookup("fex_shared_cmpxchg_u64");
+  void* AtomicLoadAddress = Lookup("fex_shared_atomic_load");
+  void* CompareExchangeAtomicAddress = Lookup("fex_shared_atomic_cmpxchg");
   void* CapacityAddress = Lookup("fex_shared_capacity");
   if (ReadAddress == nullptr || WriteAddress == nullptr || LoadU64Address == nullptr ||
       CompareExchangeU64Address == nullptr || CapacityAddress == nullptr) {
@@ -95,6 +109,8 @@ std::unique_ptr<WasmSharedMemoryAccess> WasmSharedMemoryAccess::Open(const char*
     Handle, reinterpret_cast<ReadFunction>(ReadAddress), reinterpret_cast<WriteFunction>(WriteAddress),
     reinterpret_cast<LoadU64Function>(LoadU64Address),
     reinterpret_cast<CompareExchangeU64Function>(CompareExchangeU64Address),
+    reinterpret_cast<AtomicLoadFunction>(AtomicLoadAddress),
+    reinterpret_cast<CompareExchangeAtomicFunction>(CompareExchangeAtomicAddress),
     reinterpret_cast<CapacityFunction>(CapacityAddress));
   if (Access == nullptr) {
     return FailBeforePublication(ENOMEM);
@@ -155,6 +171,58 @@ int WasmSharedMemoryAccess::CompareExchangeU64(uint64_t Address, uint64_t Expect
   }
 
   Previous = CompareExchangeU64FunctionPtr(Address, Expected, Replacement);
+  return 0;
+}
+
+int WasmSharedMemoryAccess::LoadAtomic(uint64_t Address, uint32_t Width, uint64_t& Value) const noexcept {
+  if (!IsAtomicWidth(Width) || Address % Width != 0) {
+    return -EINVAL;
+  }
+  const int RangeError = CheckRange(Address, Width, Capacity());
+  if (RangeError != 0) {
+    return RangeError;
+  }
+
+  uint64_t Loaded {};
+  if (AtomicLoadFunctionPtr != nullptr) {
+    Loaded = AtomicLoadFunctionPtr(Address, Width);
+  } else if (Width == sizeof(uint64_t)) {
+    const int Result = LoadU64(Address, Loaded);
+    if (Result != 0) {
+      return Result;
+    }
+  } else {
+    return -EOPNOTSUPP;
+  }
+
+  Value = Loaded & WidthMask(Width);
+  return 0;
+}
+
+int WasmSharedMemoryAccess::CompareExchangeAtomic(uint64_t Address, uint32_t Width, uint64_t Expected,
+                                                   uint64_t Replacement, uint64_t& Previous) const noexcept {
+  if (!IsAtomicWidth(Width) || Address % Width != 0) {
+    return -EINVAL;
+  }
+  const int RangeError = CheckRange(Address, Width, Capacity());
+  if (RangeError != 0) {
+    return RangeError;
+  }
+
+  const uint64_t Mask = WidthMask(Width);
+  uint64_t Observed {};
+  if (CompareExchangeAtomicFunctionPtr != nullptr) {
+    Observed = CompareExchangeAtomicFunctionPtr(Address, Width, Expected & Mask, Replacement & Mask);
+  } else if (Width == sizeof(uint64_t)) {
+    const int Result = CompareExchangeU64(Address, Expected, Replacement, Observed);
+    if (Result != 0) {
+      return Result;
+    }
+  } else {
+    return -EOPNOTSUPP;
+  }
+
+  Previous = Observed & Mask;
   return 0;
 }
 

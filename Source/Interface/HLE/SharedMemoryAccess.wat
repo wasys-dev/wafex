@@ -36,6 +36,89 @@
     i64.atomic.rmw.cmpxchg 1
   )
 
+  (func (export "fex_shared_atomic_load")
+    (param $address i64) (param $width i32) (result i64)
+    local.get $width
+    i32.const 1
+    i32.eq
+    if
+      local.get $address
+      i64.atomic.load8_u 1
+      return
+    end
+    local.get $width
+    i32.const 2
+    i32.eq
+    if
+      local.get $address
+      i64.atomic.load16_u 1
+      return
+    end
+    local.get $width
+    i32.const 4
+    i32.eq
+    if
+      local.get $address
+      i64.atomic.load32_u 1
+      return
+    end
+    local.get $width
+    i32.const 8
+    i32.eq
+    if
+      local.get $address
+      i64.atomic.load 1
+      return
+    end
+    unreachable
+  )
+
+  (func (export "fex_shared_atomic_cmpxchg")
+    (param $address i64) (param $width i32) (param $expected i64) (param $replacement i64)
+    (result i64)
+    local.get $width
+    i32.const 1
+    i32.eq
+    if
+      local.get $address
+      local.get $expected
+      local.get $replacement
+      i64.atomic.rmw8.cmpxchg_u 1
+      return
+    end
+    local.get $width
+    i32.const 2
+    i32.eq
+    if
+      local.get $address
+      local.get $expected
+      local.get $replacement
+      i64.atomic.rmw16.cmpxchg_u 1
+      return
+    end
+    local.get $width
+    i32.const 4
+    i32.eq
+    if
+      local.get $address
+      local.get $expected
+      local.get $replacement
+      i64.atomic.rmw32.cmpxchg_u 1
+      return
+    end
+    local.get $width
+    i32.const 8
+    i32.eq
+    if
+      local.get $address
+      local.get $expected
+      local.get $replacement
+      i64.atomic.rmw.cmpxchg 1
+      return
+    end
+    unreachable
+  )
+
   (func (export "fex_shared_capacity") (result i64)
     memory.size 1
     i64.const 65536
