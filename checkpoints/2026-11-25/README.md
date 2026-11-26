@@ -3408,6 +3408,20 @@ with machine and device shutdown. This verifies the fully masked
 finite path. Images and logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-x87-scale-finite`.
 
+### FSCALE special operands
+
+JIT `361825d` handles special operands when x87 exceptions are masked.
+An infinite scale produces the corresponding signed limit, invalid
+combinations return x87 indefinite, and NaNs preserve the native
+propagation and invalid-exception behavior. The static x86-64 probe
+matched native for 81 ordered pairs covering infinities, NaNs,
+unsupported encodings, signed zero, and subnormal operands.
+Node and both Chromium rounds passed with machine and device
+shutdown. The earlier finite and rounding-mode fixture passed again
+in Node. Unmasked exceptions remain outside this target result.
+Evidence is under
+`~/.local/state/codex-private-recovery/20261126/fex-x87-scale-special`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
