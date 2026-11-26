@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFileReadSync.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestMappingSync.h"
+#include "FEXWasm/PrivateFileMapping.h"
+#include "FEXWasm/SharedFileLeaseClient.h"
 
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -74,6 +77,28 @@ int ErrorFromLinuxResult(std::uint64_t Result) noexcept {
   }
   const auto Error = -SignedResult;
   return Error <= std::numeric_limits<int>::max() ? static_cast<int>(Error) : EIO;
+}
+
+const WasmAuxiliaryFileMappingSession* MatchingWritableManagedFileSession(const struct stat& FileStatus) noexcept {
+  const auto* Session = WasmAuxiliaryFileMappingScope::Current();
+  if (Session == nullptr || !Session->Writable || !Session->Client || !Session->ManagedFileIdentity) {
+    return nullptr;
+  }
+
+  const auto [Device, Inode] = *Session->ManagedFileIdentity;
+  if (Device != static_cast<std::uint64_t>(FileStatus.st_dev) || Inode != static_cast<std::uint64_t>(FileStatus.st_ino)) {
+    return nullptr;
+  }
+  return Session;
+}
+
+std::uint64_t FlushManagedFileSession(const WasmAuxiliaryFileMappingSession& Session, int StableFD) noexcept {
+  const int FlushResult = Session.Client->FlushFile(StableFD);
+  if (FlushResult == 0) {
+    return 0;
+  }
+  const int Error = FlushResult < 0 ? ErrorFromLinuxResult(static_cast<std::uint64_t>(static_cast<std::int64_t>(FlushResult))) : EIO;
+  return ErrorResult(Error);
 }
 
 std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
@@ -149,9 +174,16 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
       SyncLength = std::min(Count, FileSize - FileOffset);
     }
     if (SyncLength != 0) {
+      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+      if (ManagedSession != nullptr) {
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        if (FlushResult != 0) {
+          return FlushResult;
+        }
+      }
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
-        SyncLength, false, true);
+        SyncLength, false, ManagedSession == nullptr);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }
@@ -259,12 +291,19 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     }
 
     if (SyncLength != 0) {
+      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+      if (ManagedSession != nullptr) {
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        if (FlushResult != 0) {
+          return FlushResult;
+        }
+      }
       // Later checks that depend on the requested byte count still belong to
       // the one real sendfile syscall. If one of those checks fails, this
       // buffered source writeback remains visible, as it cannot be rolled back.
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
-        SyncLength, false, true);
+        SyncLength, false, ManagedSession == nullptr);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }
@@ -370,9 +409,16 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     }
 
     if (SyncLength != 0) {
+      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+      if (ManagedSession != nullptr) {
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        if (FlushResult != 0) {
+          return FlushResult;
+        }
+      }
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset, SyncLength,
-        false, true);
+        false, ManagedSession == nullptr);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }
