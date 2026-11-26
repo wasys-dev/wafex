@@ -200,13 +200,15 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
 
 std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
   const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, std::uint64_t Device, std::uint64_t Inode,
-  std::uint64_t FileOffset, std::uint64_t Length, bool Durable) noexcept {
+  std::uint64_t FileOffset, std::uint64_t Length, bool Durable, bool IncludeWritableAuxiliary) noexcept {
   if (Length == 0 || Length > std::numeric_limits<std::uint64_t>::max() - FileOffset) {
     return Length == 0 ? 0 : ErrorResult(EOVERFLOW);
   }
   const std::uint64_t End = FileOffset + Length;
   for (const auto& Mapping : Mappings) {
-    if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
+    const bool HasWritableAuxiliary = IncludeWritableAuxiliary && Mapping.AuxiliaryReadBacking &&
+                                       Mapping.AuxiliaryReadBacking->IsWritable();
+    if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || (!Mapping.SharedFileChunk && !HasWritableAuxiliary) ||
         Mapping.FileSource->GetDevice() != Device || Mapping.FileSource->GetInode() != Inode ||
         Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
       continue;
@@ -214,13 +216,29 @@ std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
     const std::uint64_t MappingEnd = Mapping.FileOffset + Mapping.Length;
     const std::uint64_t Begin = std::max(FileOffset, Mapping.FileOffset);
     const std::uint64_t RangeEnd = std::min(End, MappingEnd);
-    if (Begin >= RangeEnd || Begin - Mapping.FileOffset > std::numeric_limits<std::uint64_t>::max() - Mapping.Base) {
+    if (Begin >= RangeEnd) {
       continue;
     }
-    const std::uint64_t GuestStart = Mapping.Base + (Begin - Mapping.FileOffset);
-    const std::uint64_t Result = WriteBackSharedMappingRange(Mapping, GuestStart, Begin, RangeEnd - Begin, Durable);
-    if (Result != 0) {
-      return Result;
+    if (Mapping.SharedFileChunk) {
+      if (Begin - Mapping.FileOffset > std::numeric_limits<std::uint64_t>::max() - Mapping.Base) {
+        continue;
+      }
+      const std::uint64_t GuestStart = Mapping.Base + (Begin - Mapping.FileOffset);
+      const std::uint64_t Result = WriteBackSharedMappingRange(Mapping, GuestStart, Begin, RangeEnd - Begin, Durable);
+      if (Result != 0) {
+        return Result;
+      }
+    }
+    if (HasWritableAuxiliary) {
+      // Each typed lease represents one 4 KiB page. Flush that whole lease;
+      // the broker performs fdatasync before replying.
+      const int FlushResult = Mapping.AuxiliaryReadBacking->Flush();
+      if (FlushResult != 0) {
+        if (FlushResult < 0) {
+          return static_cast<std::uint64_t>(static_cast<std::int64_t>(FlushResult));
+        }
+        return ErrorResult(EIO);
+      }
     }
   }
   return 0;
@@ -305,7 +323,7 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
     return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
   }
   const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
-    Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false);
+    Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false, true);
   if (WritebackResult != 0) {
     return WritebackResult;
   }

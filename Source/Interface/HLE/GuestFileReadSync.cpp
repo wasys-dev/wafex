@@ -151,7 +151,7 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     if (SyncLength != 0) {
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
-        SyncLength, false);
+        SyncLength, false, true);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }
@@ -264,7 +264,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
       // buffered source writeback remains visible, as it cannot be rolled back.
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset,
-        SyncLength, false);
+        SyncLength, false, true);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }
@@ -372,7 +372,7 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     if (SyncLength != 0) {
       const std::uint64_t SyncResult = FEXWasmWriteBackSharedFileRange(
         Mappings, static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), FileOffset, SyncLength,
-        false);
+        false, true);
       if (SyncResult != 0) {
         return ErrorResult(ErrorFromLinuxResult(SyncResult));
       }

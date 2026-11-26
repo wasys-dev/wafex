@@ -25,8 +25,11 @@ namespace FEX::HLE {
 // Flush guest-dirty bytes in mappings matching one regular-file range. The
 // caller serializes VMA/file mutation; this routine never holds the guest
 // memory guard while doing host I/O. Durable controls the final fsync and is
-// false for buffered file-copy synchronization.
+// false for buffered file-copy synchronization. IncludeWritableAuxiliary also
+// flushes intersecting writable broker leases; each flush covers its complete
+// 4 KiB lease and the broker performs fdatasync. It defaults to false so file
+// mutation callers retain their existing chunk-only behavior.
 std::uint64_t FEXWasmWriteBackSharedFileRange(
   const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Mappings, std::uint64_t Device, std::uint64_t Inode,
-  std::uint64_t FileOffset, std::uint64_t Length, bool Durable) noexcept;
+  std::uint64_t FileOffset, std::uint64_t Length, bool Durable, bool IncludeWritableAuxiliary = false) noexcept;
 } // namespace FEX::HLE
