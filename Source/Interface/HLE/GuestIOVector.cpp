@@ -4,6 +4,7 @@
 #endif
 #include "FEXWasm/GuestIOVector.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestFileReadSync.h"
@@ -226,24 +227,41 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
   }
 
-  const int DuplicatedFD = DuplicateHostFD(HostDescriptor);
-  if (DuplicatedFD < 0) {
-    const int HostError = errno;
-    return ErrorResult(HostError == 0 ? EIO : HostError);
+  // Closing a temporary duplicate would discard the process's POSIX locks
+  // on this inode. The trusted writable mapping scope keeps the original fd.
+  const bool BorrowOriginalFD = FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostDescriptor);
+  int DuplicatedFD = -1;
+  int StableDescriptor = HostDescriptor;
+  if (!BorrowOriginalFD) {
+    DuplicatedFD = DuplicateHostFD(HostDescriptor);
+    if (DuplicatedFD < 0) {
+      const int HostError = errno;
+      return ErrorResult(HostError == 0 ? EIO : HostError);
+    }
+    StableDescriptor = DuplicatedFD;
   }
   ScopedHostFD StableFD {DuplicatedFD};
 
   struct stat FileInfo {};
   errno = 0;
-  if (::fstat(StableFD.Get(), &FileInfo) != 0) {
+  if (::fstat(StableDescriptor, &FileInfo) != 0) {
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
   }
+  if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostDescriptor)) {
+    return ErrorResult(ESTALE);
+  }
   if (!S_ISREG(FileInfo.st_mode)) {
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
     // Non-regular writes retain the original single host call and never hold
     // the VMA lock across a potentially blocking operation.
     errno = 0;
-    const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+    const ssize_t Result = HostVectorIO(StableDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                         Offset, IsV2, Flags);
     if (Result < 0) {
       const int HostError = errno;
@@ -254,8 +272,11 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
 
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Handler == nullptr) {
+    if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostDescriptor)) {
+      return ErrorResult(ESTALE);
+    }
     errno = 0;
-    const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+    const ssize_t Result = HostVectorIO(StableDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                         Offset, IsV2, Flags);
     if (Result < 0) {
       const int HostError = errno;
@@ -270,9 +291,14 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     int64_t Offset;
     bool IsV2;
     uint32_t Flags;
-  } Context {HostVectors, static_cast<int>(VectorCount), Offset, IsV2, Flags};
+    bool BorrowOriginalFD;
+  } Context {HostVectors, static_cast<int>(VectorCount), Offset, IsV2, Flags, BorrowOriginalFD};
   const auto Invoke = [](int FD, void* Opaque) noexcept -> ssize_t {
     auto* Context = static_cast<VectorWriteContext*>(Opaque);
+    if (Context->BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD)) {
+      errno = ESTALE;
+      return -1;
+    }
     return HostVectorIO(FD, Context->Vectors, Context->Count, false, true, Context->Offset, Context->IsV2,
                         Context->Flags);
   };
@@ -281,7 +307,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     std::span<const std::byte> {Payload, static_cast<std::size_t>(SelectedTotal)}, true,
     IsV2 && (Flags & RWFAppendFlag) != 0, IsV2 && (Flags & RWFNoAppendFlag) != 0,
   };
-  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableFD.Get(), Write, Invoke, &Context);
+  return FEX::HLE::FEXWasmPositionedWriteStableFile(Frame, Handler, StableDescriptor, Write, Invoke, &Context);
 }
 
 bool DecodeGuestIovec(const std::byte* Descriptor, uint32_t GuestWordBits, uint64_t& Base, uint64_t& Length) noexcept {
