@@ -3068,6 +3068,19 @@ Chromium rounds with machine and device closure. Exact images and
 input hashes are kept under
 `~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-actions`.
 
+### POSIX spawn descriptor range actions
+
+JIT `2328799` forwards the borrowed child's x86 `close_range` to
+the host kernel using the child descriptor table. The glibc
+`posix_spawn_file_actions_addclosefrom_np` fixture confirmed that
+descriptors 100 and 110 were closed in the replacement process,
+descriptor 90 remained readable, and all three parent descriptors
+remained usable. The prior Wasm build returned EOPNOTSUPP.
+
+The fixture passed native Linux, Node and two Chromium rounds with
+machine and device shutdown. The image and logs are stored under
+`~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-closefrom`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
