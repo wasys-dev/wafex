@@ -25,7 +25,7 @@ GLIBC_2.2.5 {
     hypot; hypotf;
     ilogb; ilogbf; ilogbl;
     j0; j0f; j1; j1f; jn; jnf;
-    ldexp; ldexpf;
+    ldexp; ldexpf; ldexpl;
     lgamma; lgamma_r; lgammaf; lgammaf_r;
     llrint; llrintf; llround; llroundf; lrint; lrintf; lround; lroundf;
     log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logbl; logf;
@@ -34,7 +34,7 @@ GLIBC_2.2.5 {
     pow; powf;
     remainder; remainderf; remainderl; remquo; remquof; remquol;
     rint; rintf; round; roundf;
-    scalbln; scalblnf; scalbn; scalbnf;
+    scalbln; scalblnf; scalblnl; scalbn; scalbnf; scalbnl;
     signgam;
     sin; sincos; sincosf; sinf; sinh; sinhf;
     sqrt; sqrtf; sqrtl;

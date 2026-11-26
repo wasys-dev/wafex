@@ -122,6 +122,55 @@ bool X87OperandUnordered(X87Encoding Value) noexcept {
          (Exponent == X87Exponent && Value.Significand != X87IntegerBit);
 }
 
+long double ScaleX87(long double Value, long Exponent) noexcept {
+  auto Input = ReadX87Encoding(Value);
+  const uint16_t InputExponent = Input.SignExponent & X87Exponent;
+  if (InputExponent == X87Exponent || (InputExponent == 0 && Input.Significand == 0) ||
+      X87OperandUnordered(Input)) {
+    __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value));
+    return Value;
+  }
+
+  constexpr int ExtremeScale = 65536;
+  const uint16_t Sign = Input.SignExponent & X87Sign;
+  int Biased = InputExponent == 0 ? 1 : InputExponent;
+  if (InputExponent == 0) {
+    CheckX87OperandForDomain(Value, Input);
+    const int Shift = std::countl_zero(Input.Significand);
+    Input.Significand <<= Shift;
+    Biased -= Shift;
+  }
+  Biased += Exponent > ExtremeScale ? ExtremeScale :
+            Exponent < -ExtremeScale ? -ExtremeScale : static_cast<int>(Exponent);
+  if (Biased > 0 && Biased < X87Exponent) {
+    return WithX87Sign({Input.Significand, static_cast<uint16_t>(Biased)}, Sign);
+  }
+
+  // Form each operand inside the normal range, then let one x87
+  // multiplication round the final result and record its exceptions.
+  long double Left;
+  long double Factor;
+  if (Biased >= X87Exponent) {
+    Left = WithX87Sign({X87IntegerBit, X87Exponent - 1}, Sign);
+    Factor = 2.0L;
+  } else if (Biased <= -64) {
+    Left = WithX87Sign({X87IntegerBit, 1}, Sign);
+    Factor = LDBL_MIN;
+  } else {
+    Left = WithX87Sign({Input.Significand, static_cast<uint16_t>(Biased + 64)}, Sign);
+    Factor = 0x1p-64L;
+  }
+  long double Result;
+  __asm__ volatile("fldt %1\n\tfldt %2\n\tfmulp" : "=t"(Result) : "m"(Left), "m"(Factor) : "st(1)");
+  const auto Output = ReadX87Encoding(Result);
+  const uint16_t OutputExponent = Output.SignExponent & X87Exponent;
+  if ((OutputExponent == X87Exponent && Output.Significand == X87IntegerBit) ||
+      (OutputExponent == 0 && Output.Significand == 0)) {
+    errno = ERANGE;
+  }
+  return Result;
+}
+
 void CheckX87OperandForDomain(const long double& Value, X87Encoding Raw) noexcept {
   const uint16_t Exponent = Raw.SignExponent & X87Exponent;
   const bool Denormal = Exponent == 0 && Raw.Significand != 0;
@@ -563,6 +612,18 @@ long double fabsl(long double Value) noexcept {
 
 long double copysignl(long double Value, long double Sign) noexcept {
   return WithX87Sign(ReadX87Encoding(Value), ReadX87Encoding(Sign).SignExponent & X87Sign);
+}
+
+long double ldexpl(long double Value, int Exponent) noexcept {
+  return ScaleX87(Value, Exponent);
+}
+
+long double scalbnl(long double Value, int Exponent) noexcept {
+  return ScaleX87(Value, Exponent);
+}
+
+long double scalblnl(long double Value, long Exponent) noexcept {
+  return ScaleX87(Value, Exponent);
 }
 
 long double modfl(long double Value, long double* Integral) noexcept {
