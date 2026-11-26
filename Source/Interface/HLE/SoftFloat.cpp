@@ -63,6 +63,16 @@ namespace {
     return FromWords({static_cast<uint32_t>(Bits), static_cast<uint32_t>(Bits >> 32), 0, 0});
   }
 
+  void RecordDenormalLoad(GuestFrame* Frame, uint16_t FCW) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    // FLD still pushes its converted value when DM is clear; a later waiting
+    // instruction delivers the pending exception through the normal gate.
+    if ((FCW & 2) == 0) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
+      Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
+    }
+  }
+
   [[noreturn]] void UnknownOperation(const char* Kind, uint32_t Operation) {
     ERROR_AND_DIE_FMT("Unknown Wasm {} operation {}", Kind, Operation);
   }
@@ -105,18 +115,30 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FE
   RequireValidFrame(Frame, "FEXWasmSoftFloatConvert");
   const uint16_t FCW = Frame->State.FCW;
 
-  switch (static_cast<WasmSoftFloatConversion>(Operation)) {
+  const auto Conversion = static_cast<WasmSoftFloatConversion>(Operation);
+  switch (Conversion) {
+  case WasmSoftFloatConversion::FLDFromFloat32:
   case WasmSoftFloatConversion::FromFloat32: {
     const uint32_t InputBits = ToWords(Value)[0];
     const float Input = std::bit_cast<float>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle4(FCW, Input, Frame);
+    if (Conversion == WasmSoftFloatConversion::FLDFromFloat32 &&
+        (InputBits & 0x7f800000u) == 0 && (InputBits & 0x007fffffu) != 0) {
+      RecordDenormalLoad(Frame, FCW);
+    }
     return ToWasmVector(Result);
   }
+  case WasmSoftFloatConversion::FLDFromFloat64:
   case WasmSoftFloatConversion::FromFloat64: {
     const auto Words = ToWords(Value);
     const uint64_t InputBits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const double Input = std::bit_cast<double>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle8(FCW, Input, Frame);
+    if (Conversion == WasmSoftFloatConversion::FLDFromFloat64 &&
+        (InputBits & UINT64_C(0x7ff0000000000000)) == 0 &&
+        (InputBits & UINT64_C(0x000fffffffffffff)) != 0) {
+      RecordDenormalLoad(Frame, FCW);
+    }
     return ToWasmVector(Result);
   }
   case WasmSoftFloatConversion::ToFloat32: {

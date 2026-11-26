@@ -52,18 +52,21 @@ namespace {
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Name));
   }
 
-  void EmitSoftFloatConvertTo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-    constexpr const char* Operation = "F80CVTTo";
+  void EmitSoftFloatConvertTo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, bool IsFLD = false) {
+    const char* Operation = IsFLD ? "WasmX87LoadNarrow" : "F80CVTTo";
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} must produce a 128-bit x87 value", Operation);
     RequireSoftFloatConvertImport(Context.SystemImports);
-    const auto* Op = Context.IR.GetOp<IR::IROp_F80CVTTo>(CodeNode);
+    const auto SourceSize = IsFLD ? Context.IR.GetOp<IR::IROp_WasmX87LoadNarrow>(CodeNode)->SrcSize
+                                 : Context.IR.GetOp<IR::IROp_F80CVTTo>(CodeNode)->SrcSize;
+    const auto Source = IsFLD ? Context.IR.GetOp<IR::IROp_WasmX87LoadNarrow>(CodeNode)->X80Src
+                             : Context.IR.GetOp<IR::IROp_F80CVTTo>(CodeNode)->X80Src;
 
     WasmSoftFloatConversion Conversion;
-    switch (Op->SrcSize) {
-    case IR::OpSize::i32Bit: Conversion = WasmSoftFloatConversion::FromFloat32; break;
-    case IR::OpSize::i64Bit: Conversion = WasmSoftFloatConversion::FromFloat64; break;
+    switch (SourceSize) {
+    case IR::OpSize::i32Bit: Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat32 : WasmSoftFloatConversion::FromFloat32; break;
+    case IR::OpSize::i64Bit: Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat64 : WasmSoftFloatConversion::FromFloat64; break;
     default:
-      Require(false, "Wasm64 {} supports only f32/f64 sources (got {} bits)", Operation, static_cast<uint8_t>(Op->SrcSize) * 8);
+      Require(false, "Wasm64 {} supports only f32/f64 sources (got {} bits)", Operation, static_cast<uint8_t>(SourceSize) * 8);
       return;
     }
 
@@ -72,7 +75,7 @@ namespace {
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Conversion));
-    EmitFPRValue(Context.Function, Context.IR, Op->X80Src);
+    EmitFPRValue(Context.Function, Context.IR, Source);
     Context.Function.Call(*Context.SystemImports->SoftFloatConvert);
     Context.Function.LocalSet(WasmSystemVectorLocal);
     EmitFinishForeignCall(Context.Function);
@@ -131,6 +134,7 @@ void EmitSoftFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_He
     EmitSoftFloatBinary<IR::IROp_F80FPREM1>(Context, CodeNode, IROp, WasmSoftFloatBinary::Fprem1, "F80Fprem1");
     return;
   case IR::IROps::OP_F80CVTTO: EmitSoftFloatConvertTo(Context, CodeNode, IROp); return;
+  case IR::IROps::OP_WASMX87LOADNARROW: EmitSoftFloatConvertTo(Context, CodeNode, IROp, true); return;
   case IR::IROps::OP_F80CVT: EmitSoftFloatConvertFrom(Context, CodeNode, IROp); return;
   default: EmitUnsupported(IROp); return;
   }

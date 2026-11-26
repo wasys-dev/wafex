@@ -538,7 +538,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_F80FPREM:
       case IR::IROps::OP_F80FPREM1:
       case IR::IROps::OP_F80CVT:
-      case IR::IROps::OP_F80CVTTO: EmitSoftFloat(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_F80CVTTO:
+      case IR::IROps::OP_WASMX87LOADNARROW: EmitSoftFloat(Context, CodeNode, IROp); break;
       case IR::IROps::OP_F80CVTTOINT:
       case IR::IROps::OP_F80CVTINT: EmitSoftFloatInteger(Context, CodeNode, IROp); break;
       case IR::IROps::OP_F80SQRT:

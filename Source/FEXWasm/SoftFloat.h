@@ -36,6 +36,10 @@ enum class WasmSoftFloatConversion : uint32_t {
   FromFloat64,
   ToFloat32,
   ToFloat64,
+  // FLD memory conversion commits a push even for an unmasked denormal.
+  // Keep generic widening (arithmetic/restore/conversion uses) independent.
+  FLDFromFloat32,
+  FLDFromFloat64,
 };
 } // namespace FEXCore::CPU
 
