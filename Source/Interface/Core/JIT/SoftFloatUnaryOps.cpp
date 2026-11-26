@@ -82,10 +82,16 @@ namespace {
 void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_WASMX87EXTRACT:
+  case IR::IROps::OP_WASMX87REMAINDER:
   case IR::IROps::OP_WASMX87WAIT:
   case IR::IROps::OP_WASMX87INTEGERSTORE:
   case IR::IROps::OP_WASMX87EXAMINE: {
     auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
+    if (IROp->Op == IR::IROps::OP_WASMX87REMAINDER) {
+      Operation = Context.IR.GetOp<IR::IROp_WasmX87Remainder>(CodeNode)->Nearest
+                    ? WasmSoftFloatUnaryOperation::RemainderNearestStack
+                    : WasmSoftFloatUnaryOperation::RemainderStack;
+    }
     if (IROp->Op == IR::IROps::OP_WASMX87EXAMINE) {
       Operation = Context.IR.GetOp<IR::IROp_WasmX87Examine>(CodeNode)->Reduced
                     ? WasmSoftFloatUnaryOperation::ExamineReducedStack

@@ -27,6 +27,8 @@ enum class WasmSoftFloatUnaryOperation : uint32_t {
   ExamineReducedStack,
   WaitStack,
   IntegerStore,
+  RemainderStack,
+  RemainderNearestStack,
 };
 } // namespace FEXCore::CPU
 

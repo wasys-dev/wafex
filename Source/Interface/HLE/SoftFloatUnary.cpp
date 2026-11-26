@@ -3,6 +3,7 @@
 #include "X87Examine.h"
 #include "X87ExtractState.h"
 #include "X87IntegerStoreState.h"
+#include "X87RemainderState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -224,6 +225,10 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
     return {};
   case WasmSoftFloatUnaryOperation::XtractStack:
     CommitX87Extract(Frame->State);
+    return {};
+  case WasmSoftFloatUnaryOperation::RemainderStack:
+  case WasmSoftFloatUnaryOperation::RemainderNearestStack:
+    CommitX87Remainder(Frame->State, Kind == WasmSoftFloatUnaryOperation::RemainderNearestStack);
     return {};
   case WasmSoftFloatUnaryOperation::IntegerStore: {
     const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Value);

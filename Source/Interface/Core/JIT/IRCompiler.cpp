@@ -546,6 +546,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_F80XTRACT_EXP:
       case IR::IROps::OP_F80XTRACT_SIG:
       case IR::IROps::OP_WASMX87EXTRACT:
+      case IR::IROps::OP_WASMX87REMAINDER:
       case IR::IROps::OP_WASMX87EXAMINE:
       case IR::IROps::OP_WASMX87WAIT:
       case IR::IROps::OP_WASMX87INTEGERSTORE:
