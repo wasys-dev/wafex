@@ -3028,6 +3028,25 @@ Native Linux, Node and two Chromium rounds passed with shutdown.
 Both images, fixed input hashes and logs are preserved under
 `~/.local/state/codex-private-recovery/20261126/fex-borrowed-sigaction-fwait`.
 
+### Fatal synchronous fault in a borrowed child
+
+JIT `e4fc997` stops the borrowed child at the dispatcher boundary after
+an unhandled synchronous fault. It releases the translated thread,
+generated code and alternate signal stack, then delivers the fault
+using the child's own Linux default disposition. The caller gets
+the ordinary signaled wait status.
+
+An x86 child executed UD2 while the suspended parent had a caught
+SIGILL disposition. The parent reaped the child with SIGILL, launched
+another borrowed child, reaped exit 37, and checked that its own
+handler was intact. The previous target build failed at the second
+child check after reporting the first SIGILL. The fixed image passed
+native Linux, Node and two Chromium rounds with machine and device
+closure. The baseline, fixed image and logs are stored under
+`~/.local/state/codex-private-recovery/20261126/fex-borrowed-fault`.
+Forced termination outside this dispatcher boundary still needs its
+own cleanup path.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
