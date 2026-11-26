@@ -252,16 +252,16 @@ int RunForkChild(void* Opaque) {
     std::_Exit(EXIT_FAILURE);
   }
   ReleaseWasmForkStack(PreviousStack);
-  if (!Launch.ExcludedRanges.empty()) {
-    {
-      auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-      if (Frame->WasmAddressSpace->PublishMappings(std::move(Launch.ChildMappings)) != 0) {
-        std::_Exit(EXIT_FAILURE);
-      }
-      for (const auto& Range : Launch.ExcludedRanges) {
-        Handler->TrackMunmap(Frame->Thread, reinterpret_cast<void*>(static_cast<std::uintptr_t>(Range.Base)), Range.Length);
-      }
+  if (Launch.ChildMappings) {
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+    if (Frame->WasmAddressSpace->PublishMappings(std::move(Launch.ChildMappings)) != 0) {
+      std::_Exit(EXIT_FAILURE);
     }
+    for (const auto& Range : Launch.ExcludedRanges) {
+      Handler->TrackMunmap(Frame->Thread, reinterpret_cast<void*>(static_cast<std::uintptr_t>(Range.Base)), Range.Length);
+    }
+  }
+  if (!Launch.ExcludedRanges.empty()) {
     // A forked child can still hold copied lookup metadata even when SMC
     // checks are disabled, so invalidate the removed ranges unconditionally.
     for (const auto& Range : Launch.ExcludedRanges) {

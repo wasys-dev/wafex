@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -592,22 +593,65 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
     WasmGuestMemoryGuard Guard;
     Current = State;
   }
+  // Keep the immutable parent snapshot pinned while performing auxiliary
+  // reads below, after the guest-memory guard has been released.
   try {
     std::vector<ForkExcludedRange> Excluded;
+    bool HasAuxiliaryPages {};
     for (const auto& [Base, Region] : Current->Regions) {
-      if (Region.AuxiliaryReadBacking && !Region.DontFork) {
-        return -EOPNOTSUPP;
-      }
       if (Region.DontFork) {
         Excluded.push_back({Base, Region.End - Base});
+      } else if (Region.AuxiliaryReadBacking) {
+        HasAuxiliaryPages = true;
       }
     }
     PreparedMappings Candidate;
-    if (!Excluded.empty()) {
+    if (!Excluded.empty() || HasAuxiliaryPages) {
       auto Child = std::make_shared<Snapshot>(*Current);
       for (const auto& Range : Excluded) {
         Child->Regions.erase(Range.Base);
       }
+
+      for (const auto& [Base, Region] : Current->Regions) {
+        if (Region.DontFork || !Region.AuxiliaryReadBacking) {
+          continue;
+        }
+
+        const uint64_t Length = Region.End - Base;
+        if (Length == 0 || !Region.AuxiliaryReadBacking->Contains(Region.HostBase, Length)) {
+          return -EFAULT;
+        }
+        if (Length > std::numeric_limits<std::size_t>::max()) {
+          return -ENOMEM;
+        }
+
+        auto Backing = WasmGuestBacking::Allocate(Length);
+        if (!Backing) {
+          const int Error = errno;
+          return Error > 0 ? -Error : -ENOMEM;
+        }
+        const uint64_t HostBase = Backing->HostBase();
+        const uint64_t MaximumAddress = std::numeric_limits<std::uintptr_t>::max();
+        if (Length > Backing->Length() || HostBase > MaximumAddress || Length > MaximumAddress - HostBase) {
+          return -EOVERFLOW;
+        }
+
+        auto* Destination = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(HostBase));
+        const int ReadResult = Region.AuxiliaryReadBacking->Read(
+          Region.HostBase, std::span<std::byte> {Destination, static_cast<std::size_t>(Length)});
+        if (ReadResult != 0) {
+          return ReadResult < 0 ? ReadResult : -EIO;
+        }
+
+        auto ChildRegion = Child->Regions.find(Base);
+        if (ChildRegion == Child->Regions.end()) {
+          return -EINVAL;
+        }
+        ChildRegion->second.HostBase = HostBase;
+        ChildRegion->second.BackingOwner = Backing;
+        ChildRegion->second.AuxiliaryReadBacking.reset();
+      }
+
       Candidate.Owner = this;
       Candidate.OwnerIdentity = Identity;
       Candidate.State = std::move(Child);

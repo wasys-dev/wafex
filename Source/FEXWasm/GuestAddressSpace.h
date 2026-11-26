@@ -135,6 +135,10 @@ public:
     PreparedMappings& operator=(const PreparedMappings&) = delete;
     ~PreparedMappings() = default;
 
+    [[nodiscard]] explicit operator bool() const noexcept {
+      return static_cast<bool>(State);
+    }
+
   private:
     friend class WasmGuestAddressSpace;
     const WasmGuestAddressSpace* Owner {};
