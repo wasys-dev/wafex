@@ -4376,3 +4376,22 @@ and signaling NaN quieting with masked x87 invalid. See
 
 Both consumers verified exact output and target shutdown in Node
 and two Chromium rounds each.
+
+## UDP receive priority and binary80 signaling equality
+
+JIT `f291077` forwards `SO_RCVPRIORITY`. A static x86-64 consumer
+set a sender priority on loopback and read the resulting 32-bit
+`SO_PRIORITY` control message. It verified that disabling the
+receiver option suppresses the control message.
+See `2026-11-27/udp-receive-priority`.
+
+JIT `2202bba` provides `__iseqsigl` at `GLIBC_2.25`. The dynamic
+x86-64 consumer matched 28 native results for both operand orders,
+including signed zeros, denormals, NaNs and unsupported binary80
+encodings. It checked x87 status, MXCSR and errno, and cleared x87
+sticky flags between cases. The previous library failed symbol
+resolution. See `2026-11-27/libm-binary80-iseqsig`.
+
+Both consumers matched expected output and exit status in Node
+and in two Chromium 153 rounds each. The machine and devices
+closed in each run.
