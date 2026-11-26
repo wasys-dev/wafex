@@ -1631,6 +1631,24 @@ the machine and all three devices. This check uses known offsets and
 zero flags. The unpositioned, implicit-offset and append paths are
 outside this result. See `2026-11-27/fex-x86-wal-pwritev-lock`.
 
+### Managed reads preserve the WAL writer's locks
+
+JIT `e0aa8d6` borrows the original descriptor for read synchronization
+on a trusted managed inode. The adapter keeps the broker flush and
+rechecks identity before the real read. Closing a temporary duplicate
+had dropped the writer's process-associated POSIX locks.
+
+The x86-64 SQLite writer read a reserved zero byte using `pread`,
+`read`, `preadv` and `readv`. An independent observer verified the
+writer and dead-man switch locks after each operation. Both processes
+then completed the WAL snapshot sequence. Node and both Chromium
+153.0.8010.36 rounds passed the four lock stages and shut down the
+machine and all three devices. The initial browser run exposed
+interleaved console lines. The final fixture logs readiness before
+signaling the observer and checks the same lock stages exactly.
+Sendfile and splice input synchronization remain separate work.
+See `2026-11-27/fex-x86-wal-read-lock`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
@@ -4018,6 +4036,30 @@ values, signed zeros, both operand orders, quiet and signaling NaNs,
 infinities, exception flags and errno. Node and two Chromium
 153.0.8010.36 rounds verified exact output and exit status. Both
 browser rounds closed the machine, both devices, the page and the
-browser. The generic FUCOMI quiet-NaN behavior is separate work.
+browser. At this revision the generic FUCOMI quiet-NaN issue still
+affected callers outside the thunk.
 See `2026-11-27/libm-binary80-minmax` for the source, exact images
 and logs.
+
+## Quiet full-precision x87 comparisons
+
+FEX `c813aa501` carries the quiet mode from x87 decode through stack
+optimization into the compare IR. JIT `ddd1db5` passes that mode to
+the runtime helper. For a quiet NaN with neither signaling NaN nor
+unsupported operand, the comparison reports unordered and preserves
+the existing sticky invalid bit. The compare's side-effect marker
+keeps it live when subsequent instructions overwrite its condition
+flags. [Intel x86 instruction reference](https://cdrdv2-public.intel.com/774492/325383-sdm-vol-2abcd.pdf)
+
+A static x86-64 ELF exercised FUCOM, FUCOMP, FUCOMPP, FUCOMI and
+FUCOMIP, with signaling FCOM variants as controls. It also checked
+masked signaling NaN and unsupported encodings, prior sticky invalid,
+numeric order, stack pops and quiet NaN with invalid unmasked. The
+baseline failed six cases. The patched target matched all 22 native
+output lines and exit status in Node and two Chromium 153.0.8010.36
+rounds. Both browser runs closed the machine, devices, page and
+browser. The earlier binary80 minimum and maximum consumer also
+passed a Node replay with the rebuilt FEX. Deferred traps for unmasked
+signaling operands remain outside this full-precision verification.
+The exact source pair, fixtures and results are in
+`2026-11-27/fucom-quiet-compare`.

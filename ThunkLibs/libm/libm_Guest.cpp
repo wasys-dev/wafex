@@ -138,9 +138,8 @@ long double X87FloatingExtremum(const long double& Left, const long double& Righ
   const bool LeftQuietNaN = X87IsQuietNaN(LeftRaw);
   const bool RightQuietNaN = X87IsQuietNaN(RightRaw);
 
-  // FEX's current FUCOMI path treats an unordered comparison as invalid.
-  // glibc returns the numeric operand for exactly one quiet NaN, so classify
-  // that case from the binary80 encoding before emitting a guest compare.
+  // glibc selects the numeric operand when the other is a quiet NaN.
+  // The binary80 encoding identifies this case before comparison.
   if (LeftQuietNaN && !RightUnordered) {
     CheckX87OperandForDomain(Right, RightRaw);
     return WithX87Sign(RightRaw, RightRaw.SignExponent & X87Sign);
