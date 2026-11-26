@@ -3391,6 +3391,23 @@ verified machine and device shutdown. The exact image, native
 reference and logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-libm-scalelong`.
 
+## Finite FSCALE instruction
+
+JIT `1ccd136` handles finite x87 operands with exceptions masked by
+truncating the scale operand directly and applying it to the value's
+binary exponent. Normal results remain exact. At the range boundaries
+one SoftFloat multiplication applies the guest rounding mode and
+records exceptions. Operand denormal status remains sticky.
+
+The static x86-64 fixture executed FSCALE directly and checked 52
+encodings and exception states, including fractional scales, signed
+zero, subnormal operands, and scales that would separately overflow
+or underflow. The old image disagreed with native x86. The fixed
+image matched native in Node and two Chromium 151.0.7922.34 rounds
+with machine and device shutdown. This verifies the fully masked
+finite path. Images and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-x87-scale-finite`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
