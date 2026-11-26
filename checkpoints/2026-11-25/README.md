@@ -3327,6 +3327,21 @@ devices. The existing wipe-on-fork fixture passed again in Node.
 Images, logs and checksums are under
 `~/.local/state/codex-private-recovery/20261126/fex-madv-dontfork`.
 
+## Extended precision adjacent values
+
+JIT `1b7b1d0` adds the x86-64 libm symbols `nextupl` and `nextdownl`
+at `GLIBC_2.24`. The guest steps the 80-bit encoding and preserves
+the signed zero, subnormal, normal, and infinity boundaries without a
+conversion to binary64. It uses x87 operations for NaN and operand
+exception behavior. The dynamic test matched native glibc for 136
+results, including raw encodings, NaN payloads, exception flags, and
+unchanged errno in two rounding modes.
+
+The final image passed Node and both Chromium 151.0.7922.34 rounds.
+Both browser rounds verified the machine and devices closed, followed
+by page and browser closure. Evidence is under
+`~/.local/state/codex-private-recovery/20261126/fex-libm-nextlong`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
