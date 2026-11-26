@@ -1256,6 +1256,31 @@ filesystem and invalid-descriptor errors and completed shutdown. A successful
 digest through the adapter and immutable-file selection in ordinary x86 mmap
 remain pending. See `2026-11-27/fsverity-standard-ioctls` in the recovery archive.
 
+Linux `1394685a7` passed the Wasm64 ext4 enable, digest and verified-read
+probe in Node. FEX-Wasm `310df239f` adds Wasm-only dispatch to the existing
+digest adapter for both x86 ABIs. Before registration, the x86-64 ELF passed
+its pointer through to the host and got `EFAULT` for a valid small buffer.
+After registration it saw `EOVERFLOW` for the small buffer, `EFAULT` for
+null, and the correct SHA-256 digest length with the unused response bytes
+untouched. The full FEX target built, Node passed, and two Chromium boots
+passed with complete machine and device shutdown. The runtime coverage is
+x86-64. See `2026-11-27/fsverity-standard-ioctls`.
+
+Private `4e636dc` retains outstanding broker leases on socket loss until
+the launcher confirms that the execution owner has exited. With a still
+live mapping and a disconnected socket, an independently spawned process
+continued reading its original file bytes. The broker acquired a different
+file in another slot and reused the original slot only after reaping the
+process. Node and both Chromium rounds passed and closed. See
+`2026-11-27/fex-live-mapping-disconnect`.
+
+Private `e6c6cfd` drops retired unmap snapshots after leaving both mapping
+locks. `766d190` allows the syscall adapter to use an explicit lease
+session for read-only shared mappings after a successful verity query
+on a stable FD from a no-exec mount. A launcher still needs to connect a
+session to the ordinary FEX entry point and restrict its broker to verified
+files. The actual x86 mmap path with a live lease still awaits verification.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
