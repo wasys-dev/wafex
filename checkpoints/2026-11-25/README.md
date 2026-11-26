@@ -3081,6 +3081,23 @@ The fixture passed native Linux, Node and two Chromium rounds with
 machine and device shutdown. The image and logs are stored under
 `~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-closefrom`.
 
+### Direct compare sign branches
+
+JIT `be7b6c8` lowers x86 CMP followed by JS or JNS to a subtraction
+sign test. The default tracked code-byte check leaves the branch on
+the guard's successful edge. It can test the existing subtraction
+result's sign bit while the producer retains the x86 flags needed
+by the guard's exit and later instructions.
+
+The target trace observed ten 32-bit and ten 64-bit guarded rewrites
+with actual SubWithFlags producers. The fixture checked arithmetic
+wraparound and verified that PUSHFQ still observed the original
+carry, sign and overflow flags. The existing compare/zero/carry
+fixture passed as a control. Both production images passed Node
+and two Chromium rounds with machine and device shutdown. Images,
+hashes and diagnostics are kept under
+`~/.local/state/codex-private-recovery/20261126/fex-cmp-sign-branch`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
