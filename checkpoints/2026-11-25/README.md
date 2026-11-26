@@ -1219,6 +1219,26 @@ owner-bound tokens, disconnect cleanup and zero-tail slot reuse.
 Node and two Chromium boots passed and closed the machine and devices.
 See `2026-11-27/fex-shared-file-leases` in the recovery archive.
 
+Private change `83b9153` adds an explicit immutable-file lease option to
+file-mapping preparation. Mappings retain the lease and carry a typed
+auxiliary-memory offset. Scalar and vector loads and staged syscall input
+copies can read those pages. Pointer-only paths retain their primary-memory
+requirement. The option still requires an explicit session. Ordinary x86
+`mmap` does not select it yet, and shared writeback is pending.
+
+The full FEX target linked with the fixed Wasm64 SDK. An x86 ELF regression
+exercised file allocation and mapping growth on ext4 through this FEX build
+in Node, verified exact output and exit status, and completed runner
+shutdown. A separate fixture ran
+the real mapping preparation and memory callbacks inside Linux on Wasm.
+It used independent processes and a lease at auxiliary offset 4096. It
+verified scalar, vector and syscall input reads, a read-only store fault,
+SIGBUS beyond EOF, a boundary-crossing copy that left its destination
+unchanged, and release and reuse of the slot. Node 24.18.0 and two Chromium
+153.0.8010.36 boots passed and closed the machine and devices. The fixture
+calls the FEX callbacks directly. Its source, image and logs are in
+`2026-11-27/fex-auxiliary-read-route` in the recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
