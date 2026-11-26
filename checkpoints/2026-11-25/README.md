@@ -2443,6 +2443,24 @@ tree. Both browser rounds waited for machine and device closure.
 Images and logs are in
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/original-git-repack`.
 
+### Local clone and upload-pack transport
+
+Unmodified Ubuntu x86-64 Git 2.43.0 cloned the packed repository with
+`--local --no-hardlinks`. The clone matched native Linux for the commit
+ID and checked-out file content, passed `fsck`, and had a clean working
+tree. The previous mapping-inheritance build (JIT `4faa533`, FEX
+`6c7d57182`) passed this workload in Node and two Chromium 151.0.7922.34
+rounds. Both rounds verified machine and device shutdown, and the page
+and browser closed.
+
+With `--no-local` and protocol v2, Git launched the normal upload-pack
+process. Native Git then started its sideband decoder thread before
+forking index-pack. On the same Wasm build, that fork returned
+`EOPNOTSUPP` and Git exited 128. The host callback clone rejects snapshots
+when another task shares the address space. Protocol-based clone remains
+open. The two images, scripts, native syscall trace, and target logs are
+under `~/.local/state/codex-private-recovery/20261126/fex-git-clone`.
+
 ## Transactional FXTRACT and x86-64 signal return
 
 FEX `c61d6c07e` and JIT `9c557d6` execute full-precision FXTRACT with
