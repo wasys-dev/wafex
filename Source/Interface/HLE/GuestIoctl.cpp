@@ -45,6 +45,10 @@ static_assert(TCGETS == 0x5401);
 static_assert(TCSETS == 0x5402);
 static_assert(TCSETSW == 0x5403);
 static_assert(TCSETSF == 0x5404);
+static_assert(TCGETA == 0x5405);
+static_assert(TCSETA == 0x5406);
+static_assert(TCSETAW == 0x5407);
+static_assert(TCSETAF == 0x5408);
 static_assert(TCGETS2 == 0x802C542A);
 static_assert(TCSETS2 == 0x402C542B);
 static_assert(TCSETSW2 == 0x402C542C);
@@ -146,6 +150,27 @@ static_assert(offsetof(X64KernelTermios2, Line) == 16);
 static_assert(offsetof(X64KernelTermios2, Control) == 17);
 static_assert(offsetof(X64KernelTermios2, InputSpeed) == 36);
 static_assert(offsetof(X64KernelTermios2, OutputSpeed) == 40);
+
+// x86-64 and i386 Linux share the legacy termio ioctl wire format: four
+// u16 flags, one line byte, eight control bytes, and the ABI's trailing pad.
+// Keep the final byte explicit so this remains an 18-byte syscall buffer.
+struct X86KernelTermio {
+  std::uint16_t IFlag;
+  std::uint16_t OFlag;
+  std::uint16_t CFlag;
+  std::uint16_t LFlag;
+  std::uint8_t Line;
+  std::uint8_t Control[8];
+  std::uint8_t Padding;
+};
+static_assert(sizeof(X86KernelTermio) == 18);
+static_assert(offsetof(X86KernelTermio, IFlag) == 0);
+static_assert(offsetof(X86KernelTermio, OFlag) == 2);
+static_assert(offsetof(X86KernelTermio, CFlag) == 4);
+static_assert(offsetof(X86KernelTermio, LFlag) == 6);
+static_assert(offsetof(X86KernelTermio, Line) == 8);
+static_assert(offsetof(X86KernelTermio, Control) == 9);
+static_assert(offsetof(X86KernelTermio, Padding) == 17);
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
@@ -422,6 +447,31 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
     if (CopyFromGuest(Frame, GuestArgument, &Termios, sizeof(Termios))) {
       Argument = &Termios;
+    }
+    errno = 0;
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
+    return IoctlSyscallResult(Result);
+  }
+  case TCGETA: {
+    X86KernelTermio Termio {};
+    errno = 0;
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(&Termio));
+    if (Result == -1) {
+      return ErrorResult(errno);
+    }
+    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
+                                 sizeof(Termio)) != 0) {
+      return ErrorResult(EFAULT);
+    }
+    return static_cast<std::uint64_t>(Result);
+  }
+  case TCSETA:
+  case TCSETAW:
+  case TCSETAF: {
+    X86KernelTermio Termio {};
+    const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
+    if (CopyFromGuest(Frame, GuestArgument, &Termio, sizeof(Termio))) {
+      Argument = &Termio;
     }
     errno = 0;
     const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), HostPointerWord(Argument));
