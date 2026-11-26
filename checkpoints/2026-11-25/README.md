@@ -1239,6 +1239,23 @@ unchanged, and release and reuse of the slot. Node 24.18.0 and two Chromium
 calls the FEX callbacks directly. Its source, image and logs are in
 `2026-11-27/fex-auxiliary-read-route` in the recovery archive.
 
+Private change `8b08fb7` serializes each lease request and reply on its
+client socket. Two threads in the same independently spawned Linux process
+requested distinct file pages and released their own tokens. The complete
+mapping fixture passed in Node and twice in Chromium and closed each machine.
+See `2026-11-27/concurrent-file-lease-client` in the recovery archive.
+
+Upstream fs-verity gives the mapper a way to identify files whose contents
+cannot change. The existing Wasm64 kernel returns `EOPNOTSUPP` on an ext4
+volume with the verity feature. Linux candidate `1394685a7` enables fs-verity
+for ext4 under the Wasm defconfigs. Its successful enable, digest measurement,
+and verified reads still need target execution. Private change `e32d551`
+forwards the standard digest query with a staged buffer and one host ioctl.
+The full FEX build and a real x86-64 ELF in Node verified the existing kernel's
+filesystem and invalid-descriptor errors and completed shutdown. A successful
+digest through the adapter and immutable-file selection in ordinary x86 mmap
+remain pending. See `2026-11-27/fsverity-standard-ioctls` in the recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
