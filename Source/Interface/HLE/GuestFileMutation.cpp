@@ -1946,14 +1946,20 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
     return std::nullopt;
   }
 
-  const ScopedFileDescriptor Source {::fcntl(InFD, F_DUPFD_CLOEXEC, 0)};
-  if (Source.Get() == OutFD && Source.Get() >= 0) {
+  const bool BorrowedManagedSource = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(InFD);
+  int StableSourceFD = InFD;
+  if (!BorrowedManagedSource) {
+    StableSourceFD = ::fcntl(InFD, F_DUPFD_CLOEXEC, 0);
+  }
+  const ScopedFileDescriptor Source {StableSourceFD, !BorrowedManagedSource};
+  if (!BorrowedManagedSource && Source.Get() == OutFD && Source.Get() >= 0) {
     // The original destination closed before the source pin acquired its number.
     return RawSendfile64(Source.Get(), -1, InputOffset, Count);
   }
   if (Source.Get() < 0 || !IsRegularSendfileEndpoint(Source.Get(), false)) {
     return std::nullopt;
   }
+
   const ScopedFileDescriptor Destination {::fcntl(OutFD, F_DUPFD_CLOEXEC, 0)};
   if (Destination.Get() < 0 || !IsRegularSendfileEndpoint(Destination.Get(), true)) {
     return std::nullopt;
@@ -1970,9 +1976,20 @@ static std::optional<long> TrySendfileToRegularFile(FEXCore::Core::CpuStateFrame
     errno = EIO;
     return -1;
   }
-  const auto CallHost = [&](int SourceFD, int DestinationFD) noexcept {
-    return RawSendfile64(SourceFD, DestinationFD, InputOffset, Count);
+  if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(Source.Get())) {
+    errno = ESTALE;
+    return -1;
+  }
+  const auto CallHost = [&](int HostSourceFD, int HostDestinationFD) noexcept {
+    if (BorrowedManagedSource && FEXWasmBorrowedReadFDIsStale(HostSourceFD)) {
+      errno = ESTALE;
+      return -1L;
+    }
+    return RawSendfile64(HostSourceFD, HostDestinationFD, InputOffset, Count);
   };
+  // A borrowed managed source avoids closing an internal duplicate, which
+  // would release this process's POSIX locks on the inode. The destination
+  // remains pinned as before so staging and readback stay bound to its inode.
   return TransferToImplicitFilePosition(Frame, Handler, Source.Get(), Destination.Get(), true, InputOffset, Count, CallHost);
 }
 
