@@ -47,6 +47,58 @@ long double WithX87Sign(X87Encoding Raw, uint16_t Sign) noexcept {
   return Result;
 }
 
+void CheckX87OperandForDomain(const long double& Value, X87Encoding Raw) noexcept;
+
+long double StepX87Adjacent(long double Value, bool TowardNegative) noexcept {
+  auto Raw = ReadX87Encoding(Value);
+  const uint16_t Sign = Raw.SignExponent & X87Sign;
+  uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  if (Exponent == X87Exponent && (Raw.Significand & ~X87IntegerBit) != 0) {
+    // Step down reflects through zero. The reflection also negates the
+    // indefinite NaN returned by x87 for an unsupported encoding.
+    if (TowardNegative) {
+      __asm__ volatile("fchs\n\tfadd %%st(0), %%st\n\tfchs" : "+t"(Value));
+    } else {
+      __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value));
+    }
+    return Value;
+  }
+  if (Exponent == 0 && Raw.Significand == 0) {
+    return WithX87Sign({1, 0}, TowardNegative ? X87Sign : 0);
+  }
+
+  const bool AwayFromZero = (Sign != 0) == TowardNegative;
+  if (AwayFromZero) {
+    // glibc's infinity comparison may raise x87 operand exceptions even
+    // when the raw encoding is not infinity.
+    if (Exponent != 0 && (Raw.Significand & X87IntegerBit) == 0) {
+      __asm__ volatile("fldt %0\n\tfadd %%st(0), %%st\n\tfstp %%st(0)" : : "m"(Value) : "st");
+    } else {
+      CheckX87OperandForDomain(Value, Raw);
+    }
+    if (Exponent == X87Exponent && Raw.Significand == X87IntegerBit) {
+      return Value;
+    }
+    ++Raw.Significand;
+    if (Raw.Significand == 0 || (Exponent == 0 && Raw.Significand == X87IntegerBit)) {
+      ++Exponent;
+      Raw.Significand = X87IntegerBit;
+    }
+  } else {
+    const bool PreviousBinade = Exponent != 0 && Raw.Significand <= X87IntegerBit &&
+                                static_cast<uint32_t>(Raw.Significand) == 0;
+    --Raw.Significand;
+    if (PreviousBinade) {
+      --Exponent;
+      if (Exponent != 0) {
+        Raw.Significand |= X87IntegerBit;
+      }
+    }
+  }
+  Raw.SignExponent = Exponent;
+  return WithX87Sign(Raw, Sign);
+}
+
 bool X87MagnitudeBeforeOrEqual(X87Encoding Left, X87Encoding Right) noexcept {
   const uint16_t LeftExponent = Left.SignExponent & X87Exponent;
   const uint16_t RightExponent = Right.SignExponent & X87Exponent;
@@ -870,6 +922,14 @@ double nextdown(double Value) noexcept {
 
 float nextdownf(float Value) noexcept {
   return StepToAdjacentValue<uint32_t>(Value, true);
+}
+
+long double nextupl(long double Value) noexcept {
+  return StepX87Adjacent(Value, false);
+}
+
+long double nextdownl(long double Value) noexcept {
+  return StepX87Adjacent(Value, true);
 }
 
 double roundeven(double Value) noexcept {

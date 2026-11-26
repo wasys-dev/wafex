@@ -55,7 +55,7 @@ GLIBC_2.23 {
 } GLIBC_2.2.5;
 
 GLIBC_2.24 {
-  global: nextup; nextupf; nextdown; nextdownf;
+  global: nextup; nextupf; nextupl; nextdown; nextdownf; nextdownl;
 } GLIBC_2.2.5;
 
 GLIBC_2.25 {
