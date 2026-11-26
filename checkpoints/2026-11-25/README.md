@@ -2751,3 +2751,18 @@ and two Chromium 151.0.7922.34 rounds with two virtual CPUs.
 Chromium awaited machine and device shutdown before closing the
 page and browser. The exact image, package versions and logs are
 under `~/.local/state/codex-private-recovery/20261126/original-zstd`.
+
+## x87 FPREM, FPREM1 and long double remainder
+
+JIT `4e3ad4d` and FEX `1b5780d07` route full-precision Wasm x87
+remainder through the exact 80-bit implementation. A standalone x86
+fixture verified quotient flags, partial completion, the final value
+and an unmasked denormal exception in Node and two Chromium rounds.
+
+JIT `5971d8e` preserves the masked denormal flag during quiet x87
+comparisons. JIT `a803493` exports `fmodl` and `remainderl` at
+`GLIBC_2.2.5`. The dynamically linked x86 consumer verified exact result
+bits, errno and floating-point exception flags in Node and two Chromium
+rounds. Both browser rounds awaited machine and device shutdown, and the
+page and browser closed. Runtime images and logs are archived under
+`~/.local/state/codex-private-recovery/20261126/x87-remainder`.
