@@ -38,8 +38,14 @@ std::optional<std::uint64_t> TryBorrowedTaskIdentitySyscall(std::uint64_t Number
     Result = HostSyscall(SYS_close_range, static_cast<std::uint32_t>(Arg0), static_cast<std::uint32_t>(Arg1),
                          static_cast<std::uint32_t>(Arg2));
     break;
+  case x64::SYSCALL_x64_dup:
+    Result = HostSyscall(SYS_dup, static_cast<std::int32_t>(Arg0));
+    break;
   case x64::SYSCALL_x64_dup2:
     Result = ::dup2(static_cast<std::int32_t>(Arg0), static_cast<std::int32_t>(Arg1));
+    break;
+  case x64::SYSCALL_x64_dup3:
+    Result = HostSyscall(SYS_dup3, static_cast<std::int32_t>(Arg0), static_cast<std::int32_t>(Arg1), static_cast<std::int32_t>(Arg2));
     break;
   default: return std::nullopt;
   }

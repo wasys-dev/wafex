@@ -39,6 +39,7 @@ static const char ReplacedEnvironment[] = "CLONE3_SHARED_EXEC=verified";
 static _Alignas(4096) unsigned char ChildStack[32768];
 static volatile long ChildObservation;
 static int ChildExecFD = -1;
+static int DuplicateExecFD;
 
 enum {
   AccessDeniedStatus = 29,
@@ -56,6 +57,8 @@ enum {
   ChildSetGIDFailed = 51,
   ReplacedBadGroup = 52,
   ReplacedBadMask = 53,
+  DuplicateSetupFailed = 54,
+  DuplicateTargetFD = 110,
 };
 
 static const uint64_t UserSignalMask = UINT64_C(1) << (SIGUSR1 - 1);
@@ -84,6 +87,27 @@ static int TryNonExecutable(void* Data) {
   }
   ChildObservation = Result;
   return Result == -EACCES ? AccessDeniedStatus : 40;
+}
+
+static int DuplicateDescriptorForExec(int Source) {
+  int FD = dup(Source);
+  if (FD < 0 || fcntl(FD, F_GETFD) != 0 || close(FD) != 0) {
+    return -1;
+  }
+  FD = fcntl(Source, F_DUPFD, 90);
+  if (FD < 90 || fcntl(FD, F_GETFD) != 0 || close(FD) != 0) {
+    return -1;
+  }
+  FD = fcntl(Source, F_DUPFD_CLOEXEC, 100);
+  if (FD < 100 || fcntl(FD, F_GETFD) != FD_CLOEXEC || close(FD) != 0) {
+    return -1;
+  }
+  if (dup3(Source, Source, O_CLOEXEC) != -1 || errno != EINVAL ||
+      dup3(Source, DuplicateTargetFD, O_CLOEXEC) != DuplicateTargetFD ||
+      fcntl(DuplicateTargetFD, F_GETFD) != FD_CLOEXEC || close(Source) != 0) {
+    return -1;
+  }
+  return DuplicateTargetFD;
 }
 
 static int ReplaceImage(void* Data) {
@@ -122,7 +146,12 @@ static int ReplaceImage(void* Data) {
   if (ChildExecFD < 0) {
     ChildObservation = RawSyscall(SYS_execve, (uintptr_t)Path, (uintptr_t)Arguments, (uintptr_t)Environment, 0);
   } else {
-    fexecve(ChildExecFD, (char* const*)Arguments, (char* const*)Environment);
+    const int FD = DuplicateExecFD ? DuplicateDescriptorForExec(ChildExecFD) : ChildExecFD;
+    if (FD < 0) {
+      ChildObservation = -errno;
+      return DuplicateSetupFailed;
+    }
+    fexecve(FD, (char* const*)Arguments, (char* const*)Environment);
     ChildObservation = -errno;
   }
   return ReturnedFromExec;
@@ -179,7 +208,8 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
 
   uint64_t ParentMask, CurrentMask;
-  const int ReadFD = ArgCount > 3 && strcmp(Args[3], "--read-fd") == 0;
+  DuplicateExecFD = ArgCount > 3 && strcmp(Args[3], "--dup-fd") == 0;
+  const int ReadFD = DuplicateExecFD || (ArgCount > 3 && strcmp(Args[3], "--read-fd") == 0);
   const int UseFD = ReadFD || (ArgCount > 3 && strcmp(Args[3], "--fd") == 0);
   const int ExecOpenFlags = ReadFD ? O_RDONLY : O_PATH;
   if (ReadSignalMask(&ParentMask) != 0) {
@@ -230,6 +260,9 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
 
   ChildObservation = 0;
+  if (DuplicateExecFD && (fcntl(DuplicateTargetFD, F_GETFD) != -1 || errno != EBADF)) {
+    return 20;
+  }
   Child = Launch(ReplaceImage, Args[0]);
   if (Child < 0) {
     return 4;
@@ -238,13 +271,16 @@ int main(int ArgCount, char** Args, char** Environment) {
   const int Status = WaitForExit(Child);
   if (Status != ReplacedStatus) {
     // Keep a child setup failure distinguishable from exec or wait failure.
-    return Status == ReplacedBadEnvironment || (Status >= ReturnedFromExec && Status <= ReplacedBadMask) ? Status : 5;
+    return Status == ReplacedBadEnvironment || (Status >= ReturnedFromExec && Status <= DuplicateSetupFailed) ? Status : 5;
   }
   if (ExecObservation != EnteredExec || ChildObservation != EnteredExec) {
     return 6;
   }
   if (UseFD && !CloseUnchangedExecDescriptor(ExecOpenFlags)) {
     return 19;
+  }
+  if (DuplicateExecFD && (fcntl(DuplicateTargetFD, F_GETFD) != -1 || errno != EBADF)) {
+    return 21;
   }
   if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
     return 13;

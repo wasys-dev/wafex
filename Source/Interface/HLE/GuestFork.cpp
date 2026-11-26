@@ -369,7 +369,8 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
   case FEX::HLE::x64::SYSCALL_x64_sched_setscheduler:
     return std::nullopt;
   case FEX::HLE::x64::SYSCALL_x64_fcntl:
-    if (const auto Command = static_cast<int>(Arg1); Command == F_GETFD || Command == F_SETFD) {
+    if (const auto Command = static_cast<int>(Arg1);
+        Command == F_GETFD || Command == F_SETFD || Command == F_DUPFD || Command == F_DUPFD_CLOEXEC) {
       return std::nullopt;
     }
     return ErrorResult(EOPNOTSUPP);
