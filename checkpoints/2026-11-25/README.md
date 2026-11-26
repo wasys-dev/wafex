@@ -3276,13 +3276,19 @@ descending orders. Native Linux, Node and two Chromium 151 rounds
 matched the expected output and exit 0. Both browser rounds
 confirmed machine and device closure.
 
-The larger CPython 3.12 `ctypes` workload exceeded its Node limit.
-The stage-logged replay reached the Python script and began
-`import ctypes`, then reached its 210-second watchdog before the
-first sort. The direct libffi result verifies translated x86
-closures through the original C library, with Python's import
-and callback path still to be verified. The images and logs are
-under `~/.local/state/codex-private-recovery/20261126/fex-libffi-qsort`.
+The first CPython 3.12 `ctypes` replays exceeded the Node watchdog
+before the first sort. An isolated probe reached and loaded the
+`_ctypes` extension. The initial rootfs copy had excluded the
+installed standard-library bytecode. With those original files
+retained, the measured `encodings` import fell from about 52 to 11
+seconds in the sampled Node runs.
+
+Unmodified Ubuntu CPython 3.12.3 then ran 36 `ctypes.CFUNCTYPE`
+closures through glibc `qsort`. The isolated native reference, Node,
+and two Chromium 151.0.7922.34 rounds matched the expected output
+and exit 0. Both browser rounds confirmed machine and device closure.
+The images and input digests are under
+`~/.local/state/codex-private-recovery/20261126/fex-libffi-qsort`.
 
 ## Extended precision exponent extraction
 
