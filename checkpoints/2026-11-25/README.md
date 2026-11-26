@@ -3373,6 +3373,24 @@ fixture also passed again in Node. The fix covers masked invalid.
 Evidence is under
 `~/.local/state/codex-private-recovery/20261126/fex-x87-unsupported-compare`.
 
+## Extended precision power-of-two scaling
+
+JIT `42ef17b` adds `ldexpl`, `scalbnl` and `scalblnl` at
+`GLIBC_2.2.5`. A trial using the existing FSCALE fallback returned
+zero without underflow flags for an extreme negative scale and
+lost directed rounding for an extreme positive scale. That
+fallback computes a separate scale factor before multiplication.
+
+The libm implementation shifts the binary80 exponent directly for
+exact normal results. A single guest x87 multiplication handles
+rounding and exception status at the range boundaries. The dynamic
+consumer matched glibc's 144 result encodings, errno values and
+floating-point exception flags across all four rounding modes.
+Node and two Chromium 151.0.7922.34 rounds passed. Both browser runs
+verified machine and device shutdown. The exact image, native
+reference and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-libm-scalelong`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
