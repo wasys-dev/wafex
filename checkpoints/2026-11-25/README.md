@@ -2869,3 +2869,27 @@ This establishes a per-Worker generated-code path using the existing
 adapter. The x86 launch still needs independent emulator CPU and signal
 state, defined host TLS ownership, and agreed cleanup at child exec or
 exit. Existing shared loader restrictions remain in effect.
+
+## Host TLS and signal dispositions during shared vfork
+
+JIT `cf1cbe7` extends the generated-code probe to report the host
+TLS addresses. In Node and two Chromium rounds, the parent's and
+child's `errno` addresses matched, as did the addresses of an ordinary
+compiler-generated TLS variable. A temporary child write was visible
+through the parent's address and was restored before exit. A child
+`SIGUSR1` disposition change stayed in the child. The parent preserved
+its original handler and code arena. The browser checked the exact TLS
+stage, pass and machine, device, page and browser closure. Evidence is
+under `~/.local/state/codex-private-recovery/20261126/shared-vfork-host-state`.
+
+## Extended precision exponent extraction
+
+JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
+instructions to handle the extended encodings and preserve the expected
+exception order. The dynamically linked consumer compared finite and
+exceptional values in 120 cases. A separate x86 binary verified seven
+unmasked x87 and SSE traps, including the `si_code`, errno and status
+word at delivery. Both passed the exact output and exit checks in Node
+and two Chromium 151.0.7922.34 rounds each. The browser awaited machine
+and device shutdown and closed each page and browser. Evidence is under
+`~/.local/state/codex-private-recovery/20261126/libm-ext80-exponent`.
