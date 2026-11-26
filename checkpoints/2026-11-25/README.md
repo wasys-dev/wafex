@@ -1281,6 +1281,17 @@ on a stable FD from a no-exec mount. A launcher still needs to connect a
 session to the ordinary FEX entry point and restrict its broker to verified
 files. The actual x86 mmap path with a live lease still awaits verification.
 
+Private `832a82c` uses one Linux verity digest definition for the ioctl,
+mapper, and broker. The broker independently requires successful kernel
+verification on its retained descriptor and reads the size after verification.
+A real ext4 test rejected an ordinary file opened read-only before publishing
+any slot. Another process mapped a verified file and read its bytes after
+disconnect. The broker reused its slot only after the process was reaped.
+Node and two Chromium rounds passed and confirmed machine and device closure.
+See `2026-11-27/fex-broker-verified-pages` in the recovery archive. The fixture
+uses the mapping preparation and FEX load callback directly. The ordinary
+x86 syscall still needs a launcher-owned session.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
