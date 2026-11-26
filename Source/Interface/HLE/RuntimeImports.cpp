@@ -59,6 +59,6 @@ void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatUnary"},
                                     {{ValType::I64, ValType::I32, ValType::V128}, {ValType::V128}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmSoftFloatCompare"},
-                                    {{ValType::I64, ValType::V128, ValType::V128}, {ValType::I64}}});
+                                    {{ValType::I64, ValType::I32, ValType::V128, ValType::V128}, {ValType::I64}}});
 }
 } // namespace FEXCore::CPU

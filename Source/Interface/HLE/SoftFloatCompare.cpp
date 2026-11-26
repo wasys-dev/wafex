@@ -32,7 +32,7 @@ GuestVector ToGuestVector(WasmVector Value) {
   return std::bit_cast<GuestVector>(Value);
 }
 
-enum class Ext80CompareClass { Ordered, Denormal, NaN, Unsupported };
+enum class Ext80CompareClass { Ordered, Denormal, QuietNaN, SignalingNaN, Unsupported };
 
 Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
   const uint32_t Exponent = Value[2] & 0x7fffu;
@@ -47,14 +47,15 @@ Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
     return Ext80CompareClass::Unsupported;
   }
   if (Exponent == 0x7fffu && (High != IntegerBit || Low != 0)) {
-    return Ext80CompareClass::NaN;
+    constexpr uint32_t QuietBit = 0x4000'0000u;
+    return (High & QuietBit) != 0 ? Ext80CompareClass::QuietNaN : Ext80CompareClass::SignalingNaN;
   }
   return Ext80CompareClass::Ordered;
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmSoftFloatCompare(GuestFrame* Frame, WasmVector Left, WasmVector Right) {
+FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, WasmVector Right) {
   RequireValidFrame(Frame);
 
   const uint16_t FCW = Frame->State.FCW;
@@ -62,6 +63,12 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, WasmVector Left, WasmVector Right) {
   const auto LeftClass = ClassifyExt80CompareOperand(Left);
   const auto RightClass = ClassifyExt80CompareOperand(Right);
   const bool Unsupported = LeftClass == Ext80CompareClass::Unsupported || RightClass == Ext80CompareClass::Unsupported;
+  const bool Signaling = LeftClass == Ext80CompareClass::SignalingNaN || RightClass == Ext80CompareClass::SignalingNaN;
+  const bool QuietNaN = LeftClass == Ext80CompareClass::QuietNaN || RightClass == Ext80CompareClass::QuietNaN;
+  if (Quiet != 0 && QuietNaN && !Signaling && !Unsupported) {
+    // Quiet x87 stack compares report unordered qNaNs without changing sticky state.
+    return Unordered;
+  }
   if ((FCW & 1) != 0 && Unsupported) {
     // SoftFloat can order unnormal encodings as numbers. With invalid
     // masked, x87 produces unordered and records IE, even for FUCOM.
@@ -73,7 +80,7 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, WasmVector Left, WasmVector Right) {
   // SoftFloat does not report DE. A masked x87 comparison records it only
   // when both operands are ordered. Leave result and other flags untouched.
   if ((FCW & 2) != 0 && !Unsupported && (Result & Unordered) == 0 &&
-      LeftClass != Ext80CompareClass::NaN && RightClass != Ext80CompareClass::NaN &&
+      !QuietNaN && !Signaling &&
       (LeftClass == Ext80CompareClass::Denormal || RightClass == Ext80CompareClass::Denormal)) {
     Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
   }

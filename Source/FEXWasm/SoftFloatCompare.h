@@ -6,5 +6,5 @@
 #include <cstdint>
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
-FEXWasmSoftFloatCompare(FEXCore::Core::CpuStateFrame* Frame, FEXCore::CPU::WasmSoftFloatVector Left,
-                        FEXCore::CPU::WasmSoftFloatVector Right);
+FEXWasmSoftFloatCompare(FEXCore::Core::CpuStateFrame* Frame, uint32_t Quiet,
+                        FEXCore::CPU::WasmSoftFloatVector Left, FEXCore::CPU::WasmSoftFloatVector Right);

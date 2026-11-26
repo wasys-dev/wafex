@@ -32,6 +32,7 @@ void EmitSoftFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::
   EmitPublishGuestRIP(Context.Function);
   EmitBeginForeignCall(Context.Function);
   Context.Function.LocalGet(WasmStateParameter);
+  Context.Function.I32Const(static_cast<int32_t>(Op->Quiet));
   EmitFPRValue(Context.Function, Context.IR, Op->X80Src1);
   EmitFPRValue(Context.Function, Context.IR, Op->X80Src2);
   Context.Function.Call(*Context.SystemImports->SoftFloatCompare);
