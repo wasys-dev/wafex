@@ -3459,6 +3459,27 @@ returned host `EOPNOTSUPP` for mode-zero allocation. The images and
 logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-fallocate-mapped-growth`.
 
+## Aligned vector streaming stores and network timestamp queries
+
+JIT `9dfe969` checks the effective address of a non-temporal vector store
+before any write. The 128-bit form requires 16-byte alignment and the
+256-bit pair requires 32-byte alignment. A failed check produces #GP(0)
+at the store instruction. A static x86-64 ELF verified the signal frame,
+absence of a partial write, continuation after the handler and successful
+aligned stores. The preceding target failed the SSE fault assertion.
+
+JIT `34993b6` sends `ETHTOOL_GET_TS_INFO` through the existing
+`SIOCETHTOOL` translation for both x86 user ABIs. Freestanding i386 and
+x86-64 ELFs verified the loopback reply, exact payload bounds and EFAULT
+for an invalid nested pointer. Both preceding target runs rejected the
+query. The host Linux kernel supplies the timestamp capability fields.
+
+All three ELFs matched their native output and exit status in Node. Each
+candidate image also completed two Chromium 153.0.8010.36 boots with exact
+output and exit status, followed by machine, device and browser shutdown.
+The images, input hashes and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-movnt-ethtool`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
