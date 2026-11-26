@@ -1117,6 +1117,20 @@ long double roundl(long double Value) noexcept {
   return WithX87Sign(Raw, Sign);
 }
 
+long lrintl(long double Value) noexcept {
+  long Result;
+  // FISTP rounds the original binary80 value using the guest x87 RC and
+  // reports invalid/inexact through the x87 status word.
+  __asm__ volatile("fldt %1\n\tfistpq %0" : "=m"(Result) : "m"(Value) : "st", "memory");
+  return Result;
+}
+
+long long llrintl(long double Value) noexcept {
+  long long Result;
+  __asm__ volatile("fldt %1\n\tfistpq %0" : "=m"(Result) : "m"(Value) : "st", "memory");
+  return Result;
+}
+
 long double roundevenl(long double Value) noexcept {
   constexpr int Bias = 0x3fff;
   auto Raw = ReadX87Encoding(Value);
