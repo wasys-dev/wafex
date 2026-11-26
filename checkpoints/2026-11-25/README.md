@@ -1342,6 +1342,18 @@ preserved. The independent broker and host checked slot reuse and release.
 Node and both Chromium rounds passed with machine and device closure.
 See `2026-11-27/fex-fork-batched-leases` in the recovery archive.
 
+Private `6745318` adds naturally aligned atomic loads and compare-exchanges
+at one, two, four, and eight bytes on the shared-memory bridge. Older bridge
+modules retain their existing eight-byte operations.
+A Wasm64 Linux process, an independently exec'd process, and a pthread
+exchanged subword values. The probe verified failed comparisons and range
+errors leave data and outputs unchanged, narrow writes preserve neighboring
+bytes, and the host observes the final values. Node and two Chromium rounds
+passed and completed shutdown. The normal FEX build linked against the
+updated adapter. See `2026-11-27/fex-shared-subword-atomics` in the recovery
+archive. Mutable mappings still need coherent page publication and writeback
+before the two-process SQLite WAL workload can use this bridge.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
