@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMappingSync.h"
 
+#include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/SharedFileLeaseClient.h"
 #include "FEXWasm/SharedFileBacking.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -297,6 +299,13 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   }
 
   const auto FileSize = static_cast<std::uint64_t>(Status.st_size);
+  const auto* Auxiliary = FEX::HLE::WasmAuxiliaryFileMappingScope::Current();
+  const bool IsWholeFileSync = Request.Number == SYS_fsync || Request.Number == SYS_fdatasync;
+  const bool FlushManagedFileThroughBroker =
+    IsWholeFileSync && Auxiliary != nullptr && Auxiliary->Writable && Auxiliary->Client != nullptr &&
+    Auxiliary->ManagedFileIdentity.has_value() &&
+    Auxiliary->ManagedFileIdentity->first == static_cast<std::uint64_t>(Status.st_dev) &&
+    Auxiliary->ManagedFileIdentity->second == static_cast<std::uint64_t>(Status.st_ino);
   const auto Offset = static_cast<std::uint64_t>(Request.Offset);
   const auto Length = static_cast<std::uint64_t>(Request.Length);
   const std::uint64_t Begin = Offset & ~GuestPageMask;
@@ -323,9 +332,19 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
     return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
   }
   const auto WritebackResult = FEX::HLE::FEXWasmWriteBackSharedFileRange(
-    Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false, true);
+    Mappings, static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Begin, End - Begin, false,
+    !FlushManagedFileThroughBroker);
   if (WritebackResult != 0) {
     return WritebackResult;
+  }
+  if (FlushManagedFileThroughBroker) {
+    const int FlushResult = Auxiliary->Client->FlushFile(StableFD);
+    if (FlushResult != 0) {
+      if (FlushResult < 0) {
+        return static_cast<std::uint64_t>(static_cast<std::int64_t>(FlushResult));
+      }
+      return ErrorResult(EIO);
+    }
   }
   return Request.Call(StableFD);
 }
