@@ -1566,6 +1566,24 @@ The launcher still creates and pins the empty inode. File size changes
 during active leases and automatic endpoint and inode provisioning
 remain separate work.
 
+### Plain fallocate preserves the WAL writer's locks
+
+JIT `22e7526` uses the original descriptor for mode-zero `fallocate`
+on a trusted broker-managed writable file. Closing a temporary duplicate
+had released SQLite's process-associated locks even though allocation
+returned success. The operation checks file identity before the host
+call and uses the existing file-resize path.
+
+An independently running observer used `F_GETLK` after the writer
+allocated its existing index extent. The baseline lost the writer lock
+at byte 120 and dead-man switch lock at byte 128. Both remained owned
+by the writer with the fix. The unmodified SQLite library then
+completed its two-process WAL snapshot sequence in Node and two
+Chromium 153.0.8010.36 rounds. Both browser runs closed the machine,
+all three devices, the page and the browser. This covers mode zero
+within the existing extent. Exact images and logs are in
+`2026-11-27/fex-x86-wal-fallocate-lock`.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
