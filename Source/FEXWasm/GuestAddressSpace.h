@@ -103,11 +103,17 @@ public:
     std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource {};
     uint64_t SharedAnonymousOffset {};
     bool WipeOnFork {false};
+    bool DontFork {false};
   };
 
   struct ForkWipeRange {
     uint64_t GuestBase;
     uint64_t BackingBase;
+    uint64_t Length;
+  };
+
+  struct ForkExcludedRange {
+    uint64_t Base;
     uint64_t Length;
   };
 
@@ -150,8 +156,10 @@ public:
   int Unmap(uint64_t Base, uint64_t Length) noexcept;
   int Protect(uint64_t Base, uint64_t Length, uint32_t Protection) noexcept;
   int SetWipeOnFork(uint64_t Base, uint64_t Length, bool Wipe) noexcept;
+  int SetDontFork(uint64_t Base, uint64_t Length, bool Exclude) noexcept;
   // Caller holds the VMA serialization lock until the private fork snapshot.
   int CaptureForkWipeRanges(std::vector<ForkWipeRange>& Output) const noexcept;
+  int PrepareForkExclusions(std::vector<ForkExcludedRange>& Output, PreparedMappings& Prepared) const noexcept;
   // Callers serialize VMA lifecycle changes across prepare, host operation,
   // and publish; the prepared full snapshot does not merge intervening changes.
   int PrepareMappings(std::span<const Mapping> Mappings, PreparedMappings& Prepared) const noexcept;
@@ -190,7 +198,7 @@ public:
                         PreparedMappings& Prepared, std::shared_ptr<void> BackingOwner = {},
                         uint32_t MaximumProtection = Read | Write | Execute, bool Shared = false, bool GrowDown = false,
                         std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource = {},
-                        uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false) const noexcept;
+                        uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false) const noexcept;
   int PrepareUnmap(uint64_t Base, uint64_t Length, PreparedMappings& Prepared) const noexcept;
   int PublishMappings(PreparedMappings&& Prepared) noexcept;
   // Same publication under a caller-held memory guard. RetiredSnapshot must
@@ -250,6 +258,7 @@ private:
     std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource {};
     uint64_t SharedAnonymousOffset {};
     bool WipeOnFork {false};
+    bool DontFork {false};
   };
 
   struct Snapshot {
@@ -264,7 +273,8 @@ private:
                          const std::shared_ptr<WasmGuestPrivateFileState>& PrivateFileState = {}, uint64_t PrivateFileImageOffset = 0,
                          const std::shared_ptr<WasmGuestSharedFileChunk>& SharedFileChunk = {}, bool GrowDown = false,
                          const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource = {},
-                         uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false);
+                         uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false);
+  int SetForkPolicy(uint64_t Base, uint64_t Length, bool Enabled, bool Region::*Policy) noexcept;
   static int UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_t End);
   static int ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection);
   static bool IsFullyMapped(const Snapshot& State, uint64_t Base, uint64_t End) noexcept;

@@ -41,6 +41,8 @@ namespace {
   // libc's older mman.h does not declare them.
   constexpr int LinuxMadvFree = 8;
   constexpr int LinuxMadvRemove = 9;
+  constexpr int LinuxMadvDontFork = 10;
+  constexpr int LinuxMadvDoFork = 11;
   constexpr int LinuxMadvWipeOnFork = 18;
   constexpr int LinuxMadvKeepOnFork = 19;
   constexpr int LinuxMadvPopulateRead = 22;
@@ -77,12 +79,8 @@ namespace {
 #endif
     case LinuxMadvPopulateRead:
     case LinuxMadvPopulateWrite:
-#ifdef MADV_DOFORK
-    case MADV_DOFORK:
-#endif
-#ifdef MADV_DONTFORK
-    case MADV_DONTFORK:
-#endif
+    case LinuxMadvDoFork:
+    case LinuxMadvDontFork:
 #ifdef MADV_MERGEABLE
     case MADV_MERGEABLE:
 #endif
@@ -381,8 +379,10 @@ namespace {
         const std::uint64_t FileAccessibleLength = FileBacking->FileAccessibleLength;
 
         if (FileAccessibleLength != 0) {
-          Overlays.push_back({SliceBegin, FileAccessibleLength, Mapping.Protection, HostBase, BackingOwner, false,
-                              Mapping.MaximumProtection, false, Mapping.FileSource, FileOffset, PrivateFileState, 0});
+          Overlays.push_back({.Base = SliceBegin, .Length = FileAccessibleLength, .Protection = Mapping.Protection,
+                              .BackingBase = HostBase, .BackingOwner = BackingOwner, .MaximumProtection = Mapping.MaximumProtection,
+                              .FileSource = Mapping.FileSource, .FileOffset = FileOffset, .PrivateFileState = PrivateFileState,
+                              .DontFork = Mapping.DontFork});
         }
         const std::uint64_t BusErrorLength = SliceLength - FileAccessibleLength;
         if (BusErrorLength != 0) {
@@ -391,9 +391,11 @@ namespace {
               FileOffset > std::numeric_limits<std::uint64_t>::max() - FileAccessibleLength) {
             return -EOVERFLOW;
           }
-          Overlays.push_back({SliceBegin + FileAccessibleLength, BusErrorLength, Mapping.Protection, HostBase + FileAccessibleLength,
-                              BackingOwner, true, Mapping.MaximumProtection, false, Mapping.FileSource, FileOffset + FileAccessibleLength,
-                              PrivateFileState, FileAccessibleLength});
+          Overlays.push_back({.Base = SliceBegin + FileAccessibleLength, .Length = BusErrorLength, .Protection = Mapping.Protection,
+                              .BackingBase = HostBase + FileAccessibleLength, .BackingOwner = BackingOwner, .BusError = true,
+                              .MaximumProtection = Mapping.MaximumProtection, .FileSource = Mapping.FileSource,
+                              .FileOffset = FileOffset + FileAccessibleLength, .PrivateFileState = PrivateFileState,
+                              .PrivateFileImageOffset = FileAccessibleLength, .DontFork = Mapping.DontFork});
         }
       } else {
         const std::uint64_t BackingOffset = SliceBegin - Begin;
@@ -403,7 +405,7 @@ namespace {
         Overlays.push_back({.Base = SliceBegin, .Length = SliceLength, .Protection = Mapping.Protection,
                             .BackingBase = AnonymousHostBase + BackingOffset, .BackingOwner = AnonymousBacking,
                             .MaximumProtection = Mapping.MaximumProtection, .GrowDown = Mapping.GrowDown,
-                            .WipeOnFork = Mapping.WipeOnFork});
+                            .WipeOnFork = Mapping.WipeOnFork, .DontFork = Mapping.DontFork});
       }
       Cursor = SliceEnd;
       if (Cursor == End) {
@@ -594,7 +596,9 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
   // The current software mappings cannot acquire VM_LOCKED.
   const bool DontneedAdvice = Advice == MADV_DONTNEED || Advice == LinuxMadvDontneedLocked;
   const bool PopulateAdvice = IsPopulateAdvice(Advice);
-  const bool ForkAdvice = Advice == LinuxMadvWipeOnFork || Advice == LinuxMadvKeepOnFork;
+  const bool ForkWipeAdvice = Advice == LinuxMadvWipeOnFork || Advice == LinuxMadvKeepOnFork;
+  const bool ForkInheritanceAdvice = Advice == LinuxMadvDontFork || Advice == LinuxMadvDoFork;
+  const bool ForkAdvice = ForkWipeAdvice || ForkInheritanceAdvice;
   const bool NeedsAddressSpace = DontneedAdvice || Advice == LinuxMadvFree || Advice == LinuxMadvRemove || PopulateAdvice || ForkAdvice;
   if (!NeedsAddressSpace && !IsStatelessHint(Advice)) {
     return ErrorResult(EOPNOTSUPP);
@@ -686,7 +690,9 @@ std::uint64_t WasmAdviseGuestMemory(FEXCore::Context::Context* Context, SyscallH
           Result = ErrorResult(EINVAL);
           break;
         }
-        const int PolicyResult = AddressSpace->SetWipeOnFork(RegionBegin, RegionEnd - RegionBegin, Wipe);
+        const int PolicyResult = ForkWipeAdvice
+          ? AddressSpace->SetWipeOnFork(RegionBegin, RegionEnd - RegionBegin, Wipe)
+          : AddressSpace->SetDontFork(RegionBegin, RegionEnd - RegionBegin, Advice == LinuxMadvDontFork);
         if (PolicyResult != 0) {
           Result = static_cast<std::uint64_t>(PolicyResult);
           break;

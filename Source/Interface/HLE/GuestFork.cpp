@@ -22,6 +22,7 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/SignalScopeGuards.h>
 
 #include <atomic>
 #include <cerrno>
@@ -51,6 +52,8 @@ struct ChildLaunch {
   std::uint64_t SignalMask {};
   int VForkPipe[2] {-1, -1};
   std::vector<ForkWipeRange> WipeRanges;
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::ForkExcludedRange> ExcludedRanges;
+  FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings ChildMappings;
 };
 
 constinit thread_local WasmForkStack ActiveForkStack {};
@@ -249,6 +252,24 @@ int RunForkChild(void* Opaque) {
     std::_Exit(EXIT_FAILURE);
   }
   ReleaseWasmForkStack(PreviousStack);
+  if (!Launch.ExcludedRanges.empty()) {
+    {
+      auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+      if (Frame->WasmAddressSpace->PublishMappings(std::move(Launch.ChildMappings)) != 0) {
+        std::_Exit(EXIT_FAILURE);
+      }
+      for (const auto& Range : Launch.ExcludedRanges) {
+        Handler->TrackMunmap(Frame->Thread, reinterpret_cast<void*>(static_cast<std::uintptr_t>(Range.Base)), Range.Length);
+      }
+    }
+    // A forked child can still hold copied lookup metadata even when SMC
+    // checks are disabled, so invalidate the removed ranges unconditionally.
+    for (const auto& Range : Launch.ExcludedRanges) {
+      Handler->TM.InvalidateGuestCodeRange(Frame->Thread, Range.Base, Range.Length);
+    }
+    auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+    Handler->VMATracking.FlushPendingResourceDeletions();
+  }
   {
     // The kernel admitted a private copy with no other user of this mm.
     // Zero backing directly, including guest pages protected with PROT_NONE.
@@ -490,11 +511,12 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
 
   Handler->LockBeforeFork(Frame->Thread);
   if (!SharesMemory && Frame->WasmAddressSpace) {
-    const int WipeError = PrepareForkWipeRanges(*Frame->WasmAddressSpace, Launch.WipeRanges);
-    if (WipeError != 0) {
+    const int Exclusions = Frame->WasmAddressSpace->PrepareForkExclusions(Launch.ExcludedRanges, Launch.ChildMappings);
+    const int PrepareError = Exclusions == 0 ? PrepareForkWipeRanges(*Frame->WasmAddressSpace, Launch.WipeRanges) : -Exclusions;
+    if (PrepareError != 0) {
       Handler->UnlockAfterFork(Frame->Thread, false);
       (void)SetSignalMask(Launch.SignalMask);
-      return FailSetup(WipeError);
+      return FailSetup(PrepareError);
     }
   }
   // Each side unlocks its private copy. For CLONE_VFORK without CLONE_VM,
