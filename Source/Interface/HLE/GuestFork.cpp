@@ -355,6 +355,7 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
   }
   switch (Number) {
   case FEX::HLE::x64::SYSCALL_x64_execve:
+  case FEX::HLE::x64::SYSCALL_x64_execveat:
   case FEX::HLE::x64::SYSCALL_x64_openat:
   case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
     return std::nullopt;

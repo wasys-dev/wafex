@@ -38,6 +38,7 @@ static const char ReplacedArgument[] = "--clone3-shared-replaced";
 static const char ReplacedEnvironment[] = "CLONE3_SHARED_EXEC=verified";
 static _Alignas(4096) unsigned char ChildStack[32768];
 static volatile long ChildObservation;
+static int ChildExecFD = -1;
 
 enum {
   AccessDeniedStatus = 29,
@@ -74,7 +75,13 @@ static int TryNonExecutable(void* Data) {
   const char* Path = Data;
   const char* Arguments[] = {Path, 0};
   const char* Environment[] = {0};
-  const long Result = RawSyscall(SYS_execve, (uintptr_t)Path, (uintptr_t)Arguments, (uintptr_t)Environment, 0);
+  long Result;
+  if (ChildExecFD < 0) {
+    Result = RawSyscall(SYS_execve, (uintptr_t)Path, (uintptr_t)Arguments, (uintptr_t)Environment, 0);
+  } else {
+    fexecve(ChildExecFD, (char* const*)Arguments, (char* const*)Environment);
+    Result = -errno;
+  }
   ChildObservation = Result;
   return Result == -EACCES ? AccessDeniedStatus : 40;
 }
@@ -112,8 +119,12 @@ static int ReplaceImage(void* Data) {
   const char* Arguments[] = {Path, ReplacedArgument, 0};
   const char* Environment[] = {ReplacedEnvironment, 0};
   ChildObservation = EnteredExec;
-  (void)RawSyscall(SYS_execve, (uintptr_t)Path, (uintptr_t)Arguments, (uintptr_t)Environment, 0);
-  ChildObservation = ReturnedFromExec;
+  if (ChildExecFD < 0) {
+    ChildObservation = RawSyscall(SYS_execve, (uintptr_t)Path, (uintptr_t)Arguments, (uintptr_t)Environment, 0);
+  } else {
+    fexecve(ChildExecFD, (char* const*)Arguments, (char* const*)Environment);
+    ChildObservation = -errno;
+  }
   return ReturnedFromExec;
 }
 
@@ -153,6 +164,7 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
 
   uint64_t ParentMask, CurrentMask;
+  const int UseFD = ArgCount > 3 && strcmp(Args[3], "--fd") == 0;
   if (ReadSignalMask(&ParentMask) != 0) {
     return 9;
   }
@@ -174,6 +186,9 @@ int main(int ArgCount, char** Args, char** Environment) {
       return 16;
     }
   }
+  if (UseFD && (ChildExecFD = open(NonExecutable, O_PATH | O_CLOEXEC)) < 0) {
+    return 17;
+  }
   ChildObservation = 0;
   long Child = Launch(TryNonExecutable, NonExecutable);
   if (Child < 0) {
@@ -185,6 +200,10 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
   if (AccessObservation != -EACCES) {
     return 3;
+  }
+  if (UseFD && (fcntl(ChildExecFD, F_GETFD) != FD_CLOEXEC || close(ChildExecFD) != 0 ||
+                (ChildExecFD = open(Args[0], O_PATH | O_CLOEXEC)) < 0)) {
+    return 18;
   }
   if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
     return 11;
@@ -206,6 +225,9 @@ int main(int ArgCount, char** Args, char** Environment) {
   }
   if (ExecObservation != EnteredExec || ChildObservation != EnteredExec) {
     return 6;
+  }
+  if (UseFD && (fcntl(ChildExecFD, F_GETFD) != FD_CLOEXEC || close(ChildExecFD) != 0)) {
+    return 19;
   }
   if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
     return 13;

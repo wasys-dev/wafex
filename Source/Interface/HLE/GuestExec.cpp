@@ -524,6 +524,16 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
 
     auto* HostPath = StringStorage.data() + PathOffset;
 #if defined(ARCHITECTURE_wasm64)
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+    if (FEX::HLE::IsWasmBorrowedForkFrame(Frame) && (DirFD != AT_FDCWD || Flags != 0)) {
+      // Borrowed execution can hand off a verified x86 ELF descriptor.
+      // Keep other execveat forms outside the generic host exec fallback.
+      if (HostPath[0] != '\0' || Flags != AT_EMPTY_PATH) {
+        return ErrorResult(EOPNOTSUPP);
+      }
+      return TryExecOPathELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer).value_or(ErrorResult(EOPNOTSUPP));
+    }
+#endif
     if (HostPath[0] == '\0') {
       if (const auto Result = TryExecOPathELF(Frame, DirFD, Flags, HostArgvPointer, HostEnvpPointer)) {
         return *Result;
