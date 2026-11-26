@@ -23,12 +23,12 @@ GLIBC_2.2.5 {
     fmod; fmodf; fmodl;
     frexp; frexpf; frexpl;
     hypot; hypotf;
-    ilogb; ilogbf;
+    ilogb; ilogbf; ilogbl;
     j0; j0f; j1; j1f; jn; jnf;
     ldexp; ldexpf;
     lgamma; lgamma_r; lgammaf; lgammaf_r;
     llrint; llrintf; llround; llroundf; lrint; lrintf; lround; lroundf;
-    log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logf;
+    log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logbl; logf;
     modf; modff; modfl;
     nan; nanf; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
     pow; powf;

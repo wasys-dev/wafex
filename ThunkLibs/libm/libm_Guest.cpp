@@ -578,6 +578,39 @@ long double frexpl(long double Value, int* Exponent) noexcept {
   return WithX87Sign({Raw.Significand, Bias - 1}, Sign);
 }
 
+int ilogbl(long double Value) noexcept {
+  const auto Raw = ReadX87Encoding(Value);
+  const uint16_t Exponent = Raw.SignExponent & X87Exponent;
+  constexpr int Lowest = std::numeric_limits<int>::min();
+  constexpr int Highest = std::numeric_limits<int>::max();
+
+  int Result;
+  if (Exponent == 0 && Raw.Significand == 0) {
+    Result = Lowest;
+  } else if (Exponent == X87Exponent && Raw.Significand == X87IntegerBit) {
+    Result = Highest;
+  } else {
+    // An invalid x87 conversion of a NaN produces INT_MIN. Wait before
+    // setting errno so an unmasked x87 exception is delivered first.
+    __asm__ volatile("fldt %1\n\tfxtract\n\tfstp %%st(0)\n\tfistpl %0\n\tfwait"
+                     : "=m"(Result) : "m"(Value) : "st", "st(1)");
+  }
+  if (Result == Lowest || Result == Highest) {
+    errno = EDOM;
+    double Zero = 0;
+    __asm__ volatile("divsd %0, %0" : "+x"(Zero) : : "memory");
+  }
+  return Result;
+}
+
+long double logbl(long double Value) noexcept {
+  long double Result;
+  // FXTRACT leaves the exact exponent beneath the significand in guest x87.
+  __asm__ volatile("fldt %1\n\tfxtract\n\tfstp %%st(0)"
+                   : "=t"(Result) : "m"(Value) : "st(1)");
+  return Result;
+}
+
 long double sqrtl(long double Value) noexcept {
   const auto Raw = ReadX87Encoding(Value);
   CheckX87OperandForDomain(Value, Raw);
