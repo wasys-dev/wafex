@@ -15,6 +15,10 @@ namespace FEXCore::CPU {
 namespace {
   constexpr std::uint64_t GuestPageSize = 4096;
 
+  bool IsSupportedAtomicWidth(std::uint32_t Width) noexcept {
+    return Width == 1 || Width == 2 || Width == 4 || Width == 8;
+  }
+
   int ErrnoFromResult(int Result) noexcept {
     if (Result >= 0) {
       return EIO;
@@ -107,6 +111,47 @@ namespace {
         return 0;
       }
       return Memory->Write(Offset, In);
+    }
+
+    int LoadAtomic(std::uint64_t Offset, std::uint32_t Width, std::uint64_t& Value) const noexcept override {
+      if (!Writable) {
+        return -EACCES;
+      }
+      if (!IsSupportedAtomicWidth(Width) || Offset % Width != 0) {
+        return -EINVAL;
+      }
+      if (!Contains(Offset, Width)) {
+        return -EFAULT;
+      }
+
+      std::uint64_t Loaded {};
+      const int Result = Memory->LoadAtomic(Offset, Width, Loaded);
+      if (Result != 0) {
+        return Result;
+      }
+      Value = Loaded;
+      return 0;
+    }
+
+    int CompareExchangeAtomic(std::uint64_t Offset, std::uint32_t Width, std::uint64_t Expected,
+                              std::uint64_t Desired, std::uint64_t& Observed) const noexcept override {
+      if (!Writable) {
+        return -EACCES;
+      }
+      if (!IsSupportedAtomicWidth(Width) || Offset % Width != 0) {
+        return -EINVAL;
+      }
+      if (!Contains(Offset, Width)) {
+        return -EFAULT;
+      }
+
+      std::uint64_t Previous {};
+      const int Result = Memory->CompareExchangeAtomic(Offset, Width, Expected, Desired, Previous);
+      if (Result != 0) {
+        return Result;
+      }
+      Observed = Previous;
+      return 0;
     }
 
     int Flush() const noexcept override {

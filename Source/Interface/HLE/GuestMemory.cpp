@@ -524,9 +524,47 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers)) {
+  AuxiliaryWriteSpans AuxiliaryWrites {};
+  uint32_t AuxiliaryWriteCount {};
+  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, nullptr, nullptr, &AuxiliaryWrites,
+                              &AuxiliaryWriteCount)) {
     return 0;
   }
+#if defined(ARCHITECTURE_wasm64)
+  if (AuxiliaryWriteCount != 0) {
+    const auto& Span = AuxiliaryWrites.front();
+    if (AuxiliaryWriteCount != 1 || Span.Length != Width || Address % Width != 0) {
+      RecordBusError(Frame, Address, true);
+      return 0;
+    }
+
+    uint64_t Observed {};
+    if (Operation == static_cast<uint32_t>(WasmGuestAtomicOperation::CompareExchange)) {
+      const uint64_t Mask = WidthMask(Width);
+      if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Expected & Mask, Value & Mask, Observed) != 0) {
+        RecordBusError(Frame, Address, true);
+        return 0;
+      }
+      return Observed;
+    }
+
+    if (Span.Backing->LoadAtomic(Span.Offset, Width, Observed) != 0) {
+      RecordBusError(Frame, Address, true);
+      return 0;
+    }
+    for (;;) {
+      const uint64_t Old = Observed;
+      const uint64_t New = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
+      if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Old, New, Observed) != 0) {
+        RecordBusError(Frame, Address, true);
+        return 0;
+      }
+      if (Observed == Old) {
+        return Old;
+      }
+    }
+  }
+#endif
   const uint64_t Old = ReadLittleEndian(BytePointers, Width);
   if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
     const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);

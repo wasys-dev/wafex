@@ -18,7 +18,8 @@ class WasmSharedMemoryAccess;
 // file's ValidBytes is readable through the end of that page. These methods
 // may run while WasmGuestMemoryGuard is held, so they must not allocate, block,
 // acquire that guard, or reenter guest/syscall execution. Their memory bridge
-// may only query the auxiliary memory size and copy bytes.
+// may only query the auxiliary memory size, copy bytes, or perform typed
+// atomics on the auxiliary memory.
 class FEX_DEFAULT_VISIBILITY WasmGuestAuxiliaryReadBacking {
 public:
   virtual ~WasmGuestAuxiliaryReadBacking() noexcept = default;
@@ -32,6 +33,21 @@ public:
     (void)Offset;
     (void)In;
     return -EACCES;
+  }
+  [[nodiscard]] virtual int LoadAtomic(std::uint64_t Offset, std::uint32_t Width, std::uint64_t& Value) const noexcept {
+    (void)Offset;
+    (void)Width;
+    (void)Value;
+    return -EOPNOTSUPP;
+  }
+  [[nodiscard]] virtual int CompareExchangeAtomic(std::uint64_t Offset, std::uint32_t Width, std::uint64_t Expected,
+                                                  std::uint64_t Desired, std::uint64_t& Observed) const noexcept {
+    (void)Offset;
+    (void)Width;
+    (void)Expected;
+    (void)Desired;
+    (void)Observed;
+    return -EOPNOTSUPP;
   }
   // Flush may block on the broker socket and must be called outside
   // WasmGuestMemoryGuard.
