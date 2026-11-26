@@ -125,6 +125,33 @@ __attribute__((visibility("default"))) int fetestexcept(int excepts) noexcept {
   return static_cast<int>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
 }
 
+__attribute__((visibility("default"))) int feraiseexcept(int excepts) noexcept {
+  const uint32_t mask = static_cast<uint32_t>(excepts) & PublicExceptions;
+  const float zero = 0.0f;
+  if (mask & FE_INVALID) {
+    float dividend = 0.0f;
+    __asm__ volatile("divss %1, %0" : "+x"(dividend) : "x"(zero));
+  }
+  if (mask & FE_DIVBYZERO) {
+    float dividend = 1.0f;
+    __asm__ volatile("divss %1, %0" : "+x"(dividend) : "x"(zero));
+  }
+
+  // Setting these x87 status bits avoids the incidental inexact flag from
+  // forcing an arithmetic overflow or underflow. FWAIT delivers any
+  // unmasked exception before the next requested flag is raised.
+  constexpr uint32_t x87_flags[] = {FE_OVERFLOW, FE_UNDERFLOW, FE_INEXACT};
+  for (const uint32_t flag : x87_flags) {
+    if (mask & flag) {
+      X87Environment environment;
+      __asm__ volatile("fnstenv %0" : "=m"(environment) : : "memory");
+      environment.Status = static_cast<uint16_t>(environment.Status | flag);
+      __asm__ volatile("fldenv %0\n\tfwait" : : "m"(environment) : "memory");
+    }
+  }
+  return 0;
+}
+
 __attribute__((visibility("default"))) int fegetexceptflag(fexcept_t* flag, int excepts) noexcept {
   *flag = static_cast<fexcept_t>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
   return 0;
