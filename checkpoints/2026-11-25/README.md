@@ -1328,6 +1328,20 @@ with machine and device closure. The test launcher patches, source,
 and evidence are in `2026-11-27/fex-fork-inherited-lease`. The regular
 FEX build was rebuilt after restoring the test launcher changes.
 
+Private `c096869` packs inherited auxiliary pages into disjoint offsets in
+one primary backing allocation. Kernel allocation rounds up to the host
+page size. For three inherited 4 KiB pages on a 64 KiB Wasm kernel this
+uses one 64 KiB backing where the previous per-region allocation used
+three. The backing is retained until the last child mapping drops it.
+
+A real x86-64 ELF mapped four verified ext4 pages and marked the second
+page `MADV_DONTFORK`. The parent replaced all four broker slots with other
+file contents. The child verified the excluded page was unmapped, that the
+other three held the original bytes, and that the final zero tail was
+preserved. The independent broker and host checked slot reuse and release.
+Node and both Chromium rounds passed with machine and device closure.
+See `2026-11-27/fex-fork-batched-leases` in the recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
