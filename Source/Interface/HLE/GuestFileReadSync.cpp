@@ -92,6 +92,32 @@ const WasmAuxiliaryFileMappingSession* MatchingWritableManagedFileSession(const 
   return Session;
 }
 
+enum class BorrowedReadFDStatus : std::uint8_t {
+  Valid,
+  DelegateToHost,
+  Stale,
+};
+
+BorrowedReadFDStatus CheckBorrowedReadFD(int FD) noexcept {
+  const int SavedErrno = errno;
+  BorrowedReadFDStatus Status = BorrowedReadFDStatus::DelegateToHost;
+  errno = 0;
+  const int FileFlags = ::fcntl(FD, F_GETFL);
+  if (FileFlags >= 0) {
+#ifdef O_PATH
+    const bool IsPathOnly = (FileFlags & O_PATH) != 0;
+#else
+    constexpr bool IsPathOnly = false;
+#endif
+    if (!IsPathOnly && (FileFlags & O_ACCMODE) != O_WRONLY) {
+      Status = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD) ? BorrowedReadFDStatus::Valid
+                                                                       : BorrowedReadFDStatus::Stale;
+    }
+  }
+  errno = SavedErrno;
+  return Status;
+}
+
 std::uint64_t FlushManagedFileSession(const WasmAuxiliaryFileMappingSession& Session, int StableFD) noexcept {
   const int FlushResult = Session.Client->FlushFile(StableFD);
   if (FlushResult == 0) {
@@ -102,8 +128,10 @@ std::uint64_t FlushManagedFileSession(const WasmAuxiliaryFileMappingSession& Ses
 }
 
 std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                              bool WholeFile, std::int64_t Offset, std::uint64_t Count, int& StableFD) noexcept {
+                                              bool WholeFile, std::int64_t Offset, std::uint64_t Count, int& StableFD,
+                                              bool& Borrowed) noexcept {
   StableFD = -1;
+  Borrowed = false;
   if (Count == 0 || (!WholeFile && Offset < 0) || Frame == nullptr || Handler == nullptr || Frame->Thread == nullptr ||
       Frame->WasmAddressSpace == nullptr) {
     return 0;
@@ -118,18 +146,24 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     return 0;
   }
 
-  // Pin only descriptors that can be classified as readable regular files.
-  // Resource pressure or classification failure must leave the real read
-  // responsible for its ordinary descriptor errors.
-  errno = 0;
-  const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
-  if (DuplicatedFD < 0) {
-    return 0;
+  const bool BorrowOriginalFD = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+  int DuplicatedFD = -1;
+  int ReadFD = FD;
+  if (!BorrowOriginalFD) {
+    // Pin only descriptors that can be classified as readable regular files.
+    // Resource pressure or classification failure must leave the real read
+    // responsible for its ordinary descriptor errors.
+    errno = 0;
+    DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
+    if (DuplicatedFD < 0) {
+      return 0;
+    }
+    ReadFD = DuplicatedFD;
   }
   ScopedFileDescriptor StableSource {DuplicatedFD};
 
   errno = 0;
-  const int FileFlags = ::fcntl(DuplicatedFD, F_GETFL);
+  const int FileFlags = ::fcntl(ReadFD, F_GETFL);
   if (FileFlags < 0) {
     return 0;
   }
@@ -143,8 +177,17 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
   }
 
   struct stat InitialFileStatus {};
-  if (::fstat(DuplicatedFD, &InitialFileStatus) != 0 || !S_ISREG(InitialFileStatus.st_mode)) {
+  if (::fstat(ReadFD, &InitialFileStatus) != 0) {
     return 0;
+  }
+  if (!S_ISREG(InitialFileStatus.st_mode) || InitialFileStatus.st_size < 0) {
+    if (BorrowOriginalFD) {
+      return ErrorResult(ESTALE);
+    }
+    return 0;
+  }
+  if (BorrowOriginalFD && MatchingWritableManagedFileSession(InitialFileStatus) == nullptr) {
+    return ErrorResult(ESTALE);
   }
 
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
@@ -158,11 +201,28 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
 
     struct stat FileStatus {};
     errno = 0;
-    if (::fstat(DuplicatedFD, &FileStatus) != 0 || !S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+    if (::fstat(ReadFD, &FileStatus) != 0) {
+      if (BorrowOriginalFD) {
+        return 0;
+      }
       // Preserve the real read path if the stable descriptor cannot be
       // classified after acquiring the mapping transaction.
       StableFD = StableSource.Release();
       return 0;
+    }
+    if (!S_ISREG(FileStatus.st_mode) || FileStatus.st_size < 0) {
+      if (BorrowOriginalFD) {
+        return ErrorResult(ESTALE);
+      }
+      // Preserve the real read path if the stable descriptor cannot be
+      // classified after acquiring the mapping transaction.
+      StableFD = StableSource.Release();
+      return 0;
+    }
+
+    const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
+    if (BorrowOriginalFD && ManagedSession == nullptr) {
+      return ErrorResult(ESTALE);
     }
 
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
@@ -174,9 +234,8 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
       SyncLength = std::min(Count, FileSize - FileOffset);
     }
     if (SyncLength != 0) {
-      const auto* ManagedSession = MatchingWritableManagedFileSession(FileStatus);
       if (ManagedSession != nullptr) {
-        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, DuplicatedFD);
+        const std::uint64_t FlushResult = FlushManagedFileSession(*ManagedSession, ReadFD);
         if (FlushResult != 0) {
           return FlushResult;
         }
@@ -190,19 +249,28 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     }
   }
 
-  StableFD = StableSource.Release();
+  if (BorrowOriginalFD) {
+    StableFD = FD;
+    Borrowed = true;
+  } else {
+    StableFD = StableSource.Release();
+  }
   return 0;
 }
 } // namespace
 
+bool FEXWasmBorrowedReadFDIsStale(int FD) noexcept {
+  return CheckBorrowedReadFD(FD) == BorrowedReadFDStatus::Stale;
+}
+
 std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                               std::uint64_t Count, int& StableFD) noexcept {
-  return PrepareRegularFileReadInputSync(Frame, Handler, FD, true, 0, Count, StableFD);
+                                               std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept {
+  return PrepareRegularFileReadInputSync(Frame, Handler, FD, true, 0, Count, StableFD, Borrowed);
 }
 
 std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                           std::int64_t Offset, std::uint64_t Count, int& StableFD) noexcept {
-  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD);
+                                           std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept {
+  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed);
 }
 
 std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,

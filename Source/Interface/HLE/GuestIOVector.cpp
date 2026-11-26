@@ -466,22 +466,27 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
 
   int StableFD = -1;
+  bool BorrowedStableFD = false;
   if (SelectedTotal != 0 && (!IsPositioned || (IsV2 && Offset == -1 && Flags == 0))) {
     const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
-      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD);
+      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD, BorrowedStableFD);
     if (SyncResult != 0) {
       return SyncResult;
     }
   } else if (SelectedTotal != 0 && IsPositioned && Offset >= 0 && (!IsV2 || Flags == 0)) {
     const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
-      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, Offset, SelectedTotal, StableFD);
+      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, Offset, SelectedTotal, StableFD, BorrowedStableFD);
     if (SyncResult != 0) {
       return SyncResult;
     }
   }
-  ScopedHostFD StableSource {StableFD};
+  ScopedHostFD StableSource {BorrowedStableFD ? -1 : StableFD};
 
-  const ssize_t HostResult = HostVectorIO(StableFD >= 0 ? StableFD : HostDescriptor, HostVectors.get(),
+  const int ReadFD = StableFD >= 0 ? StableFD : HostDescriptor;
+  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+    return ErrorResult(ESTALE);
+  }
+  const ssize_t HostResult = HostVectorIO(ReadFD, HostVectors.get(),
                                           static_cast<int>(VectorCount), true, IsPositioned, Offset, IsV2, Flags);
   if (HostResult < 0) {
     const int HostError = errno;

@@ -289,19 +289,24 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   }
 
   int StableFD = -1;
+  bool BorrowedStableFD = false;
   if (SynchronizeRegularFileSource) {
     const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
-      Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD);
+      Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD);
     if (SyncResult != 0) {
       return SyncResult;
     }
   }
-  ScopedHostFD StableSource {StableFD};
+  ScopedHostFD StableSource {BorrowedStableFD ? -1 : StableFD};
 
   // No memory-map guard is held while read can block. A concurrent remap can
   // invalidate this preflight before the later copy, in which case read bytes
   // may already have been consumed when FEXWasmCopyToUser reports EFAULT.
-  const ssize_t Result = HostReadOperation(StableFD >= 0 ? StableFD : HostFD(FD), Buffer, Amount);
+  const int ReadFD = StableFD >= 0 ? StableFD : HostFD(FD);
+  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+    return ErrorResult(ESTALE);
+  }
+  const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
     return ErrorResult(errno);
   }
@@ -351,17 +356,22 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   }
 
   int StableFD = -1;
+  bool BorrowedStableFD = false;
   const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
-    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD);
+    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD);
   if (SyncResult != 0) {
     return SyncResult;
   }
-  ScopedHostFD StableSource {StableFD};
+  ScopedHostFD StableSource {BorrowedStableFD ? -1 : StableFD};
 
   // pread does not change the open file description offset. Let it determine
   // EOF, short reads, and FD/offset errors before checking a possibly partial
   // guest output range.
-  const ssize_t Result = HostReadOperation(StableFD >= 0 ? StableFD : Descriptor, Buffer, Amount);
+  const int ReadFD = StableFD >= 0 ? StableFD : Descriptor;
+  if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
+    return ErrorResult(ESTALE);
+  }
+  const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
     return ErrorResult(errno);
   }
