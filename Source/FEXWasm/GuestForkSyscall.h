@@ -19,6 +19,9 @@ struct WasmForkStack {
 // with errno set. The callback clone syscall enforces the single-user-mm gate.
 int PrepareWasmForkStack(WasmForkStack& Stack) noexcept;
 int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bool SuspendParent, int* PIDFD = nullptr) noexcept;
+// Shared-memory callback clone; the parent remains suspended until child exit
+// or exec. The caller owns separate child TLS and the callback stack lifetime.
+int CloneWasmSharedVFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg) noexcept;
 void ReleaseWasmForkStack(WasmForkStack& Stack) noexcept;
 
 } // namespace FEX::HLE

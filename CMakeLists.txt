@@ -19,6 +19,7 @@ option(FEX_WASM_BUILD_LINUX_RUNTIME "Build the SDK-linked wasm64 Linux runtime" 
 option(FEX_WASM_SOFTWARE_MAPPINGS "Enable the experimental owned guest mapping backend" OFF)
 option(FEX_WASM_EXPERIMENTAL_AVX "Expose the private split-AVX experiment to guest feature detection" OFF)
 option(FEX_WASM_PRIVATE_CODE_ARENA "Use the private per-Worker generated code arena" OFF)
+option(FEX_WASM_SHARED_GUEST_VFORK "Enable the private shared guest vfork execution path" OFF)
 
 if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
   file(GENERATE
@@ -470,6 +471,22 @@ endif()
 add_library(FEXWasmLinuxRuntimeSources INTERFACE)
 target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE
   FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+if(FEX_WASM_SHARED_GUEST_VFORK)
+  if(NOT ARCHITECTURE_wasm64 OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires the wasm64 FEX target")
+  endif()
+  if(NOT FEX_WASM_SOFTWARE_MAPPINGS)
+    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_SOFTWARE_MAPPINGS")
+  endif()
+  if(NOT FEX_WASM_PRIVATE_CODE_ARENA)
+    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_PRIVATE_CODE_ARENA")
+  endif()
+  if(NOT FEX_WASM_BORROWED_FORK_MUSL_SOURCE)
+    message(FATAL_ERROR "FEX_WASM_SHARED_GUEST_VFORK requires FEX_WASM_BORROWED_FORK_MUSL_SOURCE")
+  endif()
+  target_link_libraries(FEXWasmLinuxRuntimeSources INTERFACE FEXWasmBorrowedForkTLS)
+  target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE FEX_WASM_SHARED_GUEST_VFORK=1)
+endif()
 if(ARCHITECTURE_wasm64)
   # The first byte beyond the selected host memory must remain inaccessible
   # after any successful memory.grow.

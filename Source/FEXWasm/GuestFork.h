@@ -16,4 +16,9 @@ struct clone3_args;
 // An engaged result has Linux syscall return semantics, including failures.
 // A disengaged result leaves an unsupported profile to the caller.
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Frame, const clone3_args& Clone);
+
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame,
+                                                                          std::uint64_t Number, std::uint64_t Arg0);
+#endif
 } // namespace FEX::HLE

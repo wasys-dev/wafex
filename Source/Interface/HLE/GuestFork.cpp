@@ -8,6 +8,10 @@
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#include "FEXWasm/BorrowedForkTLS.h"
+#include "LinuxSyscalls/x64/SyscallsEnum.h"
+#endif
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>
@@ -55,6 +59,79 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
                    static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
                    static_cast<long>(sizeof(Mask)), 0L, 0L);
 }
+
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+struct BorrowedChildLaunch {
+  ThreadStateObject* Parent;
+  std::uint64_t StackPointer;
+  FEXWasmBorrowedForkTLS TLS {};
+};
+
+constinit thread_local ThreadStateObject* BorrowedChild {};
+
+int RunBorrowedChild(void* Opaque) {
+  auto& Launch = *static_cast<BorrowedChildLaunch*>(Opaque);
+  if (FEXWasmInstallBorrowedForkTLS(&Launch.TLS) != 0) {
+    return 125;
+  }
+
+  auto* Handler = _SyscallHandler;
+  auto* ParentFrame = Launch.Parent->Thread->CurrentFrame;
+  auto* Child = Handler->TM.CreateThread(&ParentFrame->State, Launch.Parent->ThreadInfo.TID, Launch.Parent);
+  auto* Frame = Child->Thread->CurrentFrame;
+  Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
+  Frame->State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
+  Frame->State.rip += 2;
+  Child->ThreadInfo.WasmRobustListWordSize = sizeof(std::uint64_t);
+
+  // Allocate this worker's JIT and signal state in the child. The parent is
+  // suspended in clone. Keep signals blocked for this restricted profile.
+  Handler->RegisterTLSState(Child);
+  Handler->TM.TrackThread(Child);
+  Child->StatusCode = 125;
+  BorrowedChild = Child;
+  Child->Thread->CTX->ExecuteThread(Child->Thread);
+  BorrowedChild = nullptr;
+  const int Status = Child->StatusCode;
+  Handler->UninstallTLSState(Child);
+  Handler->TM.DestroyThread(Child);
+  return Status;
+}
+
+std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer) {
+  auto* Handler = _SyscallHandler;
+  auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (BorrowedChild || !Handler->TM.IsOnlyWasmThread(Parent) || Handler->SeccompEmulator.HasFilter(Frame)) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+
+  BorrowedChildLaunch Launch {Parent, GuestStackPointer};
+  WasmForkStack Stack {};
+  if (PrepareWasmForkStack(Stack) != 0) {
+    return ErrorResult(errno);
+  }
+  int Error = FEXWasmPrepareBorrowedForkTLS(&Launch.TLS);
+  int PID = -1;
+  bool SignalsBlocked = false;
+  std::uint64_t PreviousMask {};
+  if (Error == 0) {
+    const std::uint64_t Blocked = ~std::uint64_t {0};
+    if (SetSignalMask(Blocked, &PreviousMask) != 0) {
+      Error = errno;
+    } else {
+      SignalsBlocked = true;
+      PID = CloneWasmSharedVFork(Stack, RunBorrowedChild, &Launch);
+      Error = errno;
+    }
+  }
+  (void)FEXWasmReleaseBorrowedForkTLS(&Launch.TLS);
+  ReleaseWasmForkStack(Stack);
+  if (SignalsBlocked) {
+    (void)SetSignalMask(PreviousMask);
+  }
+  return PID < 0 ? ErrorResult(Error) : static_cast<std::uint64_t>(PID);
+}
+#endif
 
 void ClearGuestSignalHandlers(SignalDelegator& Delegator) {
   for (int Signal = 1; Signal <= static_cast<int>(SignalDelegator::MAX_SIGNALS); ++Signal) {
@@ -180,6 +257,24 @@ int RunForkChild(void* Opaque) {
 
 } // namespace
 
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Number, std::uint64_t Arg0) {
+  if (!BorrowedChild || Frame != BorrowedChild->Thread->CurrentFrame) {
+    return std::nullopt;
+  }
+  switch (Number) {
+  case FEX::HLE::x64::SYSCALL_x64_exit:
+  case FEX::HLE::x64::SYSCALL_x64_exit_group:
+    BorrowedChild->StatusCode = static_cast<int>(Arg0 & 0xff);
+    BorrowedChild->SignalReason.store(SignalEvent::Stop, std::memory_order_release);
+    return 0;
+  case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->ThreadInfo.PID;
+  case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->ThreadInfo.TID;
+  default: return ErrorResult(EOPNOTSUPP);
+  }
+}
+#endif
+
 std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Frame, const clone3_args& Clone) {
   const auto& Args = Clone.args;
   const auto Flags = Args.flags;
@@ -197,6 +292,24 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (CreatePIDFD && (Flags & CLONE_PARENT_SETTID) && PIDFDAddress == Args.parent_tid) {
     return ErrorResult(EINVAL);
   }
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (Is64Bit && Clone.Type == TYPE_CLONE3 && Args.exit_signal == SIGCHLD &&
+      Flags == (static_cast<std::uint64_t>(CLONE_VM | CLONE_VFORK) | CLONE_CLEAR_SIGHAND) &&
+      !Args.set_tid && !Args.set_tid_size) {
+    if (!Args.stack || !Args.stack_size || Args.stack > SyscallHandler::TASK_MAX_64BIT ||
+        Args.stack_size > SyscallHandler::TASK_MAX_64BIT - Args.stack) {
+      return ErrorResult(EINVAL);
+    }
+    if (!Frame || !Frame->Thread || !Frame->WasmAddressSpace) {
+      return ErrorResult(EFAULT);
+    }
+    if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth ||
+        ThreadManager::GetStateObjectFromCPUState(Frame)->ExecutionThread) {
+      return ErrorResult(EOPNOTSUPP);
+    }
+    return LaunchBorrowedChild(Frame, Args.stack + Args.stack_size);
+  }
+#endif
   if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
       Args.set_tid || Args.set_tid_size || (Flags & ~AllowedFlags) || (SharesMemory && !IsVFork) ||
       (ClearSighand && (Clone.Type != TYPE_CLONE3 || SharesMemory)) || (CreatePIDFD && SharesMemory)) {

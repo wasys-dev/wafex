@@ -86,6 +86,15 @@ int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bo
   return ::clone(Entry, StackTop, Flags, Arg);
 }
 
+int CloneWasmSharedVFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg) noexcept {
+  if (!Stack.Base || !Entry) {
+    errno = EINVAL;
+    return -1;
+  }
+  auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
+  return ::clone(Entry, StackTop, SIGCHLD | CLONE_VM | CLONE_VFORK, Arg);
+}
+
 void ReleaseWasmForkStack(WasmForkStack& Stack) noexcept {
   if (!Stack.Base) {
     return;
