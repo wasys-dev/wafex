@@ -72,6 +72,7 @@ enum : int {
   GuestUDPSegment = 103,
   GuestUDPGRO = 104,
   GuestTCPInq = 36,
+  GuestSOInq = 84,
   GuestSOPeerName = 28,
   GuestSORcvPriority = 82,
   GuestSOPassPIDFD = 76,
@@ -140,6 +141,9 @@ static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
 #endif
 #ifdef SO_PEERNAME
 static_assert(SO_PEERNAME == GuestSOPeerName);
+#endif
+#ifdef SO_INQ
+static_assert(SO_INQ == GuestSOInq);
 #endif
 #ifdef SO_RCVPRIORITY
 static_assert(SO_RCVPRIORITY == GuestSORcvPriority);
@@ -587,6 +591,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestSOPassRights:
     case GuestSOPassPIDFD:
     case GuestSORcvPriority:
+    case GuestSOInq:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
 #ifdef SO_RXQ_OVFL
@@ -1600,6 +1605,11 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
 
   const int32_t Optlen = std::bit_cast<int32_t>(RawOptlen);
   if (Optlen < 0) {
+    return ErrorResult(EINVAL);
+  }
+
+  // SO_INQ accepts exactly one int. Check the length before reading guest memory.
+  if (Level == SOL_SOCKET && Option == GuestSOInq && Optlen != static_cast<int32_t>(sizeof(int32_t))) {
     return ErrorResult(EINVAL);
   }
 
