@@ -143,6 +143,9 @@ static_assert(SO_PEERNAME == GuestSOPeerName);
 #ifdef SO_PASSRIGHTS
 static_assert(SO_PASSRIGHTS == GuestSOPassRights);
 #endif
+#ifdef SO_RXQ_OVFL
+static_assert(SO_RXQ_OVFL == 40);
+#endif
 #ifdef SO_PEEK_OFF
 static_assert(SO_PEEK_OFF == GuestSOPeekOff);
 #endif
@@ -581,6 +584,11 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestSOPassPIDFD:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
+#ifdef SO_RXQ_OVFL
+    case SO_RXQ_OVFL:
+#else
+    case 40: // SO_RXQ_OVFL
+#endif
     case GuestSOTimestampOld:
     case GuestSOTimestampNSOld:
     case GuestSOTimestampNew:
@@ -751,6 +759,11 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case GuestSOPassPIDFD:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
+#ifdef SO_RXQ_OVFL
+    case SO_RXQ_OVFL:
+#else
+    case 40: // SO_RXQ_OVFL
+#endif
     case GuestSOTimestampOld:
     case GuestSOTimestampNSOld:
     case GuestSOTimestampNew:
