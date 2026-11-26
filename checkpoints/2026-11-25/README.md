@@ -1415,6 +1415,28 @@ msync chain still needs a launcher-selected route and runtime acceptance.
 Evidence is in the private recovery archive at
 `2026-11-27/fex-managed-guest-rmw`.
 
+### Ordinary x86 shared mmap with a pinned lease
+
+Private `0a409a5` allows a trusted launcher to opt one regular file into
+the writable broker route by its device and inode. The mmap path checks
+the stable descriptor and selects only shared, non-executable mappings.
+Once selected, a failed broker acquisition returns its error and cannot
+publish a separate process-local backing for that mapping.
+
+A static x86-64 ELF used ordinary mmap, a locked xadd, pipe read into the
+mapping, MS_SYNC, pread and munmap. The broker independently confirmed
+acquisition, durable flush and lease release. The engine host observed
+both final values in the shared memory object. Node verified exact
+stdout and exit status zero. Two Chromium 153.0.8010.36 rounds repeated
+the same checks and confirmed closure of the machine and all devices.
+The regular FEX target was rebuilt after restoring the test launcher
+sources. The test launcher, exact inputs and logs are in
+`2026-11-27/fex-x86-managed-mmap`.
+
+The test uses one pinned fixed-size inode with controlled file mutations.
+Deployment still needs an isolated broker endpoint, coherent ordinary
+file I/O, and an independent-process workload such as SQLite WAL.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
