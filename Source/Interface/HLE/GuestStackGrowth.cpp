@@ -9,6 +9,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
 
@@ -191,7 +192,12 @@ bool WasmTryGrowGuestStack(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
 
 bool WasmTryGrowGuestStackForCopy(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t FaultAddress,
                                  bool IsWrite) noexcept {
-  if (Frame == nullptr || Frame->Thread == nullptr || _SyscallHandler == nullptr) {
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CurrentFrame != Frame ||
+      Frame->Thread->CTX == nullptr || _SyscallHandler == nullptr) {
+    return false;
+  }
+  const auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
+  if (Context->SyscallHandler != _SyscallHandler) {
     return false;
   }
 

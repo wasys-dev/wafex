@@ -2,14 +2,32 @@
 #include "FEXWasm/UserMemory.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestStackGrowth.h"
+#include "FEXWasm/UserCopyStackGrowth.h"
 #include "FEXWasm/GuestMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+
+namespace FEXCore::CPU {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+namespace {
+  constinit std::atomic<WasmUserCopyStackGrowthFunction> UserCopyStackGrowthFunction {};
+}
+
+void SetWasmUserCopyStackGrowthFunction(WasmUserCopyStackGrowthFunction Function) noexcept {
+  UserCopyStackGrowthFunction.store(Function, std::memory_order_release);
+}
+
+bool TryGrowWasmUserCopyStack(Core::CpuStateFrame* Frame, uint64_t FaultAddress, bool IsWrite) noexcept {
+  const auto Function = UserCopyStackGrowthFunction.load(std::memory_order_acquire);
+  return Frame != nullptr && Function != nullptr && Function(Frame, FaultAddress, IsWrite);
+}
+#endif
+} // namespace FEXCore::CPU
 
 namespace {
 constexpr unsigned int WasmPageShift = 16;
@@ -170,7 +188,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
     }
 
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
-    if (!NeedsGrowth || !FEX::HLE::WasmTryGrowGuestStackForCopy(Frame, FaultAddress, IsWrite)) {
+    if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(Frame, FaultAddress, IsWrite)) {
       return EFAULT;
     }
 #else
@@ -221,7 +239,7 @@ FEXWasmPrepareGuestRangeForIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addr
       FaultAddress = Check.Address;
     }
 
-    if (!NeedsGrowth || !FEX::HLE::WasmTryGrowGuestStackForCopy(
+    if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(
                           Frame, FaultAddress, (RequiredProtection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0)) {
       return EFAULT;
     }

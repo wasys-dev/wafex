@@ -20,9 +20,9 @@ bool WasmTryGrowGuestStack(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* 
                            FEXCore::Core::InternalThreadState* Thread, std::uint64_t FaultAddress,
                            std::uint16_t FaultErrorCode) noexcept;
 
-// Resolve an actual usercopy miss through the active guest frame. Callers
-// invoke this only after releasing the guest-memory guard and only for an
-// Unmapped result.
+// LinuxEmulation provider for the optional Core usercopy growth service.
+// Resolve an actual usercopy miss through its owning active guest frame,
+// after releasing the guest-memory guard and only for an Unmapped result.
 FEX_DEFAULT_VISIBILITY bool WasmTryGrowGuestStackForCopy(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t FaultAddress,
                                  bool IsWrite) noexcept;
 #endif

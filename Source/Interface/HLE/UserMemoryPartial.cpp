@@ -3,7 +3,7 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestStackGrowth.h"
+#include "FEXWasm/UserCopyStackGrowth.h"
 #include "FEXWasm/GuestMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -116,7 +116,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
     }
 
 #if FEX_WASM_SOFTWARE_MAPPINGS
-    if (!NeedsGrowth || !FEX::HLE::WasmTryGrowGuestStackForCopy(Frame, FaultAddress, true)) {
+    if (!NeedsGrowth || !FEXCore::CPU::TryGrowWasmUserCopyStack(Frame, FaultAddress, true)) {
       return Size - Copied;
     }
 #else
