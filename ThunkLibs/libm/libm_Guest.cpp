@@ -208,6 +208,92 @@ long double X87FloatingExtremum(const long double& Left, const long double& Righ
   return Result;
 }
 
+struct X87Comparison {
+  bool Less;
+  bool Greater;
+};
+
+X87Comparison CompareX87(const long double& Left, const long double& Right, bool Magnitude) noexcept {
+  bool Less;
+  bool Greater;
+  if (Magnitude) {
+    __asm__ volatile("fldt %[right]\n\tfabs\n\tfldt %[left]\n\tfabs\n\t"
+                     "fucomi %%st(1), %%st\n\tsetb %0\n\tseta %1\n\t"
+                     "fstp %%st(0)\n\tfstp %%st(0)"
+                     : "=q"(Less), "=q"(Greater)
+                     : [left] "m"(Left), [right] "m"(Right)
+                     : "st", "st(1)", "cc");
+  } else {
+    __asm__ volatile("fldt %[right]\n\tfldt %[left]\n\tfucomi %%st(1), %%st\n\t"
+                     "setb %0\n\tseta %1\n\tfstp %%st(0)\n\tfstp %%st(0)"
+                     : "=q"(Less), "=q"(Greater)
+                     : [left] "m"(Left), [right] "m"(Right)
+                     : "st", "st(1)", "cc");
+  }
+  return {Less, Greater};
+}
+
+template<bool Maximum, bool PreferNumber, bool Magnitude>
+long double X87C23FloatingExtremum(const long double& Left, const long double& Right) noexcept {
+  const X87Encoding LeftRaw = ReadX87Encoding(Left);
+  const X87Encoding RightRaw = ReadX87Encoding(Right);
+  const bool LeftUnordered = X87OperandUnordered(LeftRaw);
+  const bool RightUnordered = X87OperandUnordered(RightRaw);
+  const X87Comparison Order = CompareX87(Left, Right, Magnitude);
+
+  if (LeftUnordered || RightUnordered) {
+    if constexpr (PreferNumber) {
+      if (LeftUnordered != RightUnordered) {
+        const long double& Number = LeftUnordered ? Right : Left;
+        const X87Encoding& NumberRaw = LeftUnordered ? RightRaw : LeftRaw;
+        CheckX87OperandForDomain(Number, NumberRaw);
+        return WithX87Sign(NumberRaw, NumberRaw.SignExponent & X87Sign);
+      }
+    }
+
+    long double Result;
+    if (RightUnordered) {
+      __asm__ volatile("fldt %1\n\tfldt %2\n\tfxch %%st(1)\n\tfaddp"
+                       : "=t"(Result) : "m"(Left), "m"(Right) : "st(1)", "memory");
+    } else {
+      __asm__ volatile("fldt %1\n\tfldt %2\n\tfaddp"
+                       : "=t"(Result) : "m"(Left), "m"(Right) : "st(1)", "memory");
+    }
+    return Result;
+  }
+
+  if (Order.Less) {
+    const X87Encoding& Selected = Maximum ? RightRaw : LeftRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+  if (Order.Greater) {
+    const X87Encoding& Selected = Maximum ? LeftRaw : RightRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+
+  if constexpr (Magnitude) {
+    const X87Comparison NumericOrder = CompareX87(Left, Right, /*Magnitude=*/false);
+    if (NumericOrder.Less) {
+      const X87Encoding& Selected = Maximum ? RightRaw : LeftRaw;
+      return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+    }
+    if (NumericOrder.Greater) {
+      const X87Encoding& Selected = Maximum ? LeftRaw : RightRaw;
+      return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+    }
+  }
+
+  const bool LeftZero = (LeftRaw.SignExponent & X87Exponent) == 0 && LeftRaw.Significand == 0;
+  const bool RightZero = (RightRaw.SignExponent & X87Exponent) == 0 && RightRaw.Significand == 0;
+  if (LeftZero && RightZero &&
+      (LeftRaw.SignExponent & X87Sign) != (RightRaw.SignExponent & X87Sign)) {
+    const bool WantNegative = !Maximum;
+    const X87Encoding& Selected = ((LeftRaw.SignExponent & X87Sign) != 0) == WantNegative ? LeftRaw : RightRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+  return WithX87Sign(LeftRaw, LeftRaw.SignExponent & X87Sign);
+}
+
 long double ScaleX87(long double Value, long Exponent) noexcept {
   auto Input = ReadX87Encoding(Value);
   const uint16_t InputExponent = Input.SignExponent & X87Exponent;
@@ -1428,6 +1514,10 @@ float fmaximumf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false);
 }
 
+long double fmaximuml(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<true, false, false>(Left, Right);
+}
+
 double fminimum(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
 }
@@ -1473,12 +1563,20 @@ float fminimumf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
 }
 
+long double fminimuml(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<false, false, false>(Left, Right);
+}
+
 double fmaximum_num(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true);
 }
 
 float fmaximum_numf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true);
+}
+
+long double fmaximum_numl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<true, true, false>(Left, Right);
 }
 
 double fminimum_num(double Left, double Right) noexcept {
@@ -1489,12 +1587,20 @@ float fminimum_numf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true);
 }
 
+long double fminimum_numl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<false, true, false>(Left, Right);
+}
+
 double fmaximum_mag(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false, /*Magnitude=*/true);
 }
 
 float fmaximum_magf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/false, /*Magnitude=*/true);
+}
+
+long double fmaximum_magl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<true, false, true>(Left, Right);
 }
 
 double fminimum_mag(double Left, double Right) noexcept {
@@ -1505,6 +1611,10 @@ float fminimum_magf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false, /*Magnitude=*/true);
 }
 
+long double fminimum_magl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<false, false, true>(Left, Right);
+}
+
 double fmaximum_mag_num(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true, /*Magnitude=*/true);
 }
@@ -1513,12 +1623,20 @@ float fmaximum_mag_numf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/true, /*PreferNumber=*/true, /*Magnitude=*/true);
 }
 
+long double fmaximum_mag_numl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<true, true, true>(Left, Right);
+}
+
 double fminimum_mag_num(double Left, double Right) noexcept {
   return SelectFloatingExtremum<uint64_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true, /*Magnitude=*/true);
 }
 
 float fminimum_mag_numf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/true, /*Magnitude=*/true);
+}
+
+long double fminimum_mag_numl(long double Left, long double Right) noexcept {
+  return X87C23FloatingExtremum<false, true, true>(Left, Right);
 }
 
 int __issignaling(double Value) noexcept {

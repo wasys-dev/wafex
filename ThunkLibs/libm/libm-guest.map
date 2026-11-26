@@ -86,10 +86,10 @@ GLIBC_2.32 {
 } GLIBC_2.2.5;
 
 GLIBC_2.35 {
-  global: fmaximum; fmaximumf; fmaximum_num; fmaximum_numf;
-          fminimum; fminimumf; fminimum_num; fminimum_numf;
-          fmaximum_mag; fmaximum_magf; fmaximum_mag_num; fmaximum_mag_numf;
-          fminimum_mag; fminimum_magf; fminimum_mag_num; fminimum_mag_numf; hypot; hypotf;
+  global: fmaximum; fmaximumf; fmaximuml; fmaximum_num; fmaximum_numf; fmaximum_numl;
+          fminimum; fminimumf; fminimuml; fminimum_num; fminimum_numf; fminimum_numl;
+          fmaximum_mag; fmaximum_magf; fmaximum_magl; fmaximum_mag_num; fmaximum_mag_numf; fmaximum_mag_numl;
+          fminimum_mag; fminimum_magf; fminimum_magl; fminimum_mag_num; fminimum_mag_numf; fminimum_mag_numl; hypot; hypotf;
 } GLIBC_2.2.5;
 
 GLIBC_2.38 {
