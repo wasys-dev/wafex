@@ -23,6 +23,7 @@ FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEX
                                                                           const char* Path, char* const* Argv,
                                                                           char* const* Envp, int Flags) noexcept;
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame,
-                                                                          std::uint64_t Number, std::uint64_t Arg0);
+                                                                          std::uint64_t Number, std::uint64_t Arg0,
+                                                                          std::uint64_t Arg1, std::uint64_t Arg2, std::uint64_t Arg3);
 #endif
 } // namespace FEX::HLE

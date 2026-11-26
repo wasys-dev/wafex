@@ -12,6 +12,8 @@
 #include "FEXWasm/BorrowedExec.h"
 #include "FEXWasm/BorrowedExecSignals.h"
 #include "FEXWasm/BorrowedForkTLS.h"
+#include "FEXWasm/BorrowedSignalMask.h"
+#include "FEXWasm/BorrowedTaskIdentity.h"
 #include "LinuxSyscalls/x64/SyscallsEnum.h"
 #endif
 
@@ -67,13 +69,14 @@ struct BorrowedChildLaunch {
   ThreadStateObject* Parent;
   std::uint64_t StackPointer;
   std::uint64_t SignalMask {};
+  std::uint64_t ChildSignalMask {};
   FEXWasmBorrowedForkTLS TLS {};
   BorrowedExec Exec {};
 };
 
 struct BorrowedChildDispatch {
   ThreadStateObject& Thread;
-  BorrowedExec& Exec;
+  BorrowedChildLaunch& Launch;
 };
 
 constinit thread_local BorrowedChildDispatch* BorrowedChild {};
@@ -84,7 +87,7 @@ long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
   int Error = Actions.ClearCaught();
   long Result {};
   if (Error == 0) {
-    if (SetSignalMask(Launch.SignalMask) == 0) {
+    if (SetSignalMask(Launch.ChildSignalMask) == 0) {
       Result = Launch.Exec.Execute();
       if (SetSignalMask(BorrowedBlockedSignals) != 0) {
         std::_Exit(125);
@@ -119,7 +122,7 @@ int RunBorrowedChild(void* Opaque) {
     Handler->RegisterTLSState(Child);
     Handler->TM.TrackThread(Child);
     Child->StatusCode = 125;
-    BorrowedChildDispatch Dispatch {*Child, Launch.Exec};
+    BorrowedChildDispatch Dispatch {*Child, Launch};
     BorrowedChild = &Dispatch;
     Child->Thread->CTX->ExecuteThread(Child->Thread);
     BorrowedChild = nullptr;
@@ -149,7 +152,7 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
     return ErrorResult(EOPNOTSUPP);
   }
 
-  BorrowedChildLaunch Launch {Parent, GuestStackPointer};
+  BorrowedChildLaunch Launch {.Parent = Parent, .StackPointer = GuestStackPointer, .ChildSignalMask = Parent->SignalInfo.CurrentSignalMask.Val};
   WasmForkStack Stack {};
   if (PrepareWasmForkStack(Stack) != 0) {
     return ErrorResult(errno);
@@ -312,7 +315,7 @@ std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFra
   if (DirFD != AT_FDCWD || Flags != 0) {
     return ErrorResult(EOPNOTSUPP);
   }
-  const int Error = BorrowedChild->Exec.Capture(Path, Argv, Envp);
+  const int Error = BorrowedChild->Launch.Exec.Capture(Path, Argv, Envp);
   if (Error != 0) {
     return ErrorResult(Error);
   }
@@ -320,13 +323,17 @@ std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFra
   return 0;
 }
 
-std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Number, std::uint64_t Arg0) {
+std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Number, std::uint64_t Arg0,
+                                                     std::uint64_t Arg1, std::uint64_t Arg2, std::uint64_t Arg3) {
   if (!IsWasmBorrowedForkFrame(Frame)) {
     return std::nullopt;
   }
   switch (Number) {
   case FEX::HLE::x64::SYSCALL_x64_execve:
+  case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
     return std::nullopt;
+  case FEX::HLE::x64::SYSCALL_x64_rt_sigprocmask:
+    return WasmBorrowedSignalMask(Frame, BorrowedChild->Launch.ChildSignalMask, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
   case FEX::HLE::x64::SYSCALL_x64_exit:
   case FEX::HLE::x64::SYSCALL_x64_exit_group:
     BorrowedChild->Thread.StatusCode = static_cast<int>(Arg0 & 0xff);
@@ -334,7 +341,11 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     return 0;
   case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->Thread.ThreadInfo.PID;
   case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->Thread.ThreadInfo.TID;
-  default: return ErrorResult(EOPNOTSUPP);
+  default:
+    if (const auto Result = TryBorrowedTaskIdentitySyscall(Number, Arg0, Arg1, Arg2)) {
+      return *Result;
+    }
+    return ErrorResult(EOPNOTSUPP);
   }
 }
 #endif

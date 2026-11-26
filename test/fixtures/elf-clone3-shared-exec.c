@@ -36,13 +36,35 @@ static const char ReplacedEnvironment[] = "CLONE3_SHARED_EXEC=verified";
 static _Alignas(4096) unsigned char ChildStack[32768];
 static volatile long ChildObservation;
 
-enum { AccessDeniedStatus = 29, ReplacedStatus = 37, EnteredExec = 42, ReturnedFromExec = 43 };
+enum {
+  AccessDeniedStatus = 29,
+  ReplacedStatus = 37,
+  ReplacedBadEnvironment = 38,
+  EnteredExec = 42,
+  ReturnedFromExec = 43,
+  ChildReadMaskFailed = 44,
+  ChildBlockSignalFailed = 45,
+  ChildCheckMaskFailed = 46,
+  ChildSetGroupFailed = 47,
+  ChildGetUIDFailed = 48,
+  ChildGetGIDFailed = 49,
+  ChildSetUIDFailed = 50,
+  ChildSetGIDFailed = 51,
+  ReplacedBadGroup = 52,
+  ReplacedBadMask = 53,
+};
+
+static const uint64_t UserSignalMask = UINT64_C(1) << (SIGUSR1 - 1);
 
 static long RawSyscall(long Number, uintptr_t Arg1, uintptr_t Arg2, uintptr_t Arg3, uintptr_t Arg4) {
   register uintptr_t R10 __asm__("r10") = Arg4;
   long Result;
   __asm__ volatile("syscall" : "=a"(Result) : "a"(Number), "D"(Arg1), "S"(Arg2), "d"(Arg3), "r"(R10) : "rcx", "r11", "cc", "memory");
   return Result;
+}
+
+static long ReadSignalMask(uint64_t* Mask) {
+  return RawSyscall(SYS_rt_sigprocmask, SIG_SETMASK, 0, (uintptr_t)Mask, sizeof(*Mask));
 }
 
 static int TryNonExecutable(void* Data) {
@@ -55,6 +77,34 @@ static int TryNonExecutable(void* Data) {
 }
 
 static int ReplaceImage(void* Data) {
+  uint64_t InitialMask, ChildMask;
+  if (ReadSignalMask(&InitialMask) != 0) {
+    return ChildReadMaskFailed;
+  }
+  if (RawSyscall(SYS_rt_sigprocmask, SIG_BLOCK, (uintptr_t)&UserSignalMask, 0, sizeof(UserSignalMask)) != 0) {
+    return ChildBlockSignalFailed;
+  }
+  if (ReadSignalMask(&ChildMask) != 0 || ChildMask != (InitialMask | UserSignalMask)) {
+    return ChildCheckMaskFailed;
+  }
+  if (RawSyscall(SYS_setpgid, 0, 0, 0, 0) != 0) {
+    return ChildSetGroupFailed;
+  }
+  const long UID = RawSyscall(SYS_getuid, 0, 0, 0, 0);
+  if (UID < 0) {
+    return ChildGetUIDFailed;
+  }
+  const long GID = RawSyscall(SYS_getgid, 0, 0, 0, 0);
+  if (GID < 0) {
+    return ChildGetGIDFailed;
+  }
+  if (RawSyscall(SYS_setresuid, UINTPTR_MAX, (uintptr_t)UID, UINTPTR_MAX, 0) != 0) {
+    return ChildSetUIDFailed;
+  }
+  if (RawSyscall(SYS_setresgid, UINTPTR_MAX, (uintptr_t)GID, UINTPTR_MAX, 0) != 0) {
+    return ChildSetGIDFailed;
+  }
+
   const char* Path = Data;
   const char* Arguments[] = {Path, ReplacedArgument, 0};
   const char* Environment[] = {ReplacedEnvironment, 0};
@@ -74,18 +124,38 @@ static long Launch(int (*Entry)(void*), char* Path) {
   return SharedClone3(&Args, sizeof(Args), Entry, Path);
 }
 
-static int Reap(long Child, int ExpectedStatus) {
+static int WaitForExit(long Child) {
   int Status = -1;
   long Result;
   do {
     Result = RawSyscall(SYS_wait4, Child, (uintptr_t)&Status, 0, 0);
   } while (Result == -EINTR);
-  return Result == Child && Status == (ExpectedStatus << 8);
+  return Result == Child && (Status & 0xff) == 0 ? Status >> 8 : -1;
 }
 
 int main(int ArgCount, char** Args, char** Environment) {
   if (ArgCount == 2 && strcmp(Args[1], ReplacedArgument) == 0) {
-    return Environment[0] && strcmp(Environment[0], ReplacedEnvironment) == 0 && !Environment[1] ? ReplacedStatus : 38;
+    if (!Environment[0] || strcmp(Environment[0], ReplacedEnvironment) != 0 || Environment[1]) {
+      return ReplacedBadEnvironment;
+    }
+    const long PID = RawSyscall(SYS_getpid, 0, 0, 0, 0);
+    if (PID <= 0 || RawSyscall(SYS_getpgid, 0, 0, 0, 0) != PID) {
+      return ReplacedBadGroup;
+    }
+    uint64_t Mask;
+    if (ReadSignalMask(&Mask) != 0 || !(Mask & UserSignalMask)) {
+      return ReplacedBadMask;
+    }
+    return ReplacedStatus;
+  }
+
+  uint64_t ParentMask, CurrentMask;
+  if (ReadSignalMask(&ParentMask) != 0) {
+    return 9;
+  }
+  const long ParentGroup = RawSyscall(SYS_getpgid, 0, 0, 0, 0);
+  if (ParentGroup < 0) {
+    return 10;
   }
 
   char DefaultPath[] = "/blocked-exec.elf";
@@ -94,11 +164,17 @@ int main(int ArgCount, char** Args, char** Environment) {
     return Child == -ENOSYS ? 77 : 1;
   }
   const long AccessObservation = ChildObservation;
-  if (!Reap(Child, AccessDeniedStatus)) {
+  if (WaitForExit(Child) != AccessDeniedStatus) {
     return 2;
   }
   if (AccessObservation != -EACCES) {
     return 3;
+  }
+  if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
+    return 11;
+  }
+  if (RawSyscall(SYS_getpgid, 0, 0, 0, 0) != ParentGroup) {
+    return 12;
   }
 
   ChildObservation = 0;
@@ -107,11 +183,19 @@ int main(int ArgCount, char** Args, char** Environment) {
     return 4;
   }
   const long ExecObservation = ChildObservation;
-  if (!Reap(Child, ReplacedStatus)) {
-    return 5;
+  const int Status = WaitForExit(Child);
+  if (Status != ReplacedStatus) {
+    // Keep a child setup failure distinguishable from exec or wait failure.
+    return Status == ReplacedBadEnvironment || (Status >= ReturnedFromExec && Status <= ReplacedBadMask) ? Status : 5;
   }
   if (ExecObservation != EnteredExec || ChildObservation != EnteredExec) {
     return 6;
+  }
+  if (ReadSignalMask(&CurrentMask) != 0 || CurrentMask != ParentMask) {
+    return 13;
+  }
+  if (RawSyscall(SYS_getpgid, 0, 0, 0, 0) != ParentGroup) {
+    return 14;
   }
 
   static const char Success[] = "CLONE3_SHARED_EXEC_OK\n";
