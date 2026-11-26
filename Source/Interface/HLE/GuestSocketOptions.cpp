@@ -73,6 +73,7 @@ enum : int {
   GuestUDPGRO = 104,
   GuestTCPInq = 36,
   GuestSOPeerName = 28,
+  GuestSORcvPriority = 82,
   GuestSOPassPIDFD = 76,
   GuestSOPassRights = 83,
   GuestSOPeerPIDFD = 77,
@@ -139,6 +140,9 @@ static_assert(SO_BINDTOIFINDEX == GuestSOBindToIfIndex);
 #endif
 #ifdef SO_PEERNAME
 static_assert(SO_PEERNAME == GuestSOPeerName);
+#endif
+#ifdef SO_RCVPRIORITY
+static_assert(SO_RCVPRIORITY == GuestSORcvPriority);
 #endif
 #ifdef SO_PASSRIGHTS
 static_assert(SO_PASSRIGHTS == GuestSOPassRights);
@@ -582,6 +586,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case GuestSOPassRights:
     case GuestSOPassPIDFD:
+    case GuestSORcvPriority:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
 #ifdef SO_RXQ_OVFL
@@ -757,6 +762,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case GuestSOPassRights:
     case GuestSOPassPIDFD:
+    case GuestSORcvPriority:
     case SO_RCVLOWAT:
     case SO_SNDLOWAT:
 #ifdef SO_RXQ_OVFL
