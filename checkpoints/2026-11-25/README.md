@@ -4480,3 +4480,12 @@ x86-64 consumer matched 200 native result records for value encodings,
 errno, x87 sticky exceptions, the control word, and MXCSR in Node and
 two Chromium rounds. The machines and devices closed in each run.
 See `2026-11-27/libm-binary80-c23-extrema`.
+
+## Per-socket TCP timers
+
+JIT `10811ed` forwards `TCP_RTO_MAX_MS`, `TCP_RTO_MIN_US`, and
+`TCP_DELACK_MAX_US`. The x86-64 consumer verified integer round trips,
+kernel tick rounding, rejection without state changes, and restoration
+of the original timer values. The fixed Wasm kernel also passed the
+direct probe. Node and two Chromium 153 rounds verified expected output,
+exit status, and closure. See `2026-11-27/tcp-rto-options`.
