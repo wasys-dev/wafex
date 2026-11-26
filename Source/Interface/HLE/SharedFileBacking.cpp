@@ -215,12 +215,15 @@ std::optional<WasmGuestSharedFileBacking::PageView> WasmGuestSharedFileBacking::
         SetError(Error != 0 ? Error : EINVAL);
         return std::nullopt;
       }
-      HostPageSize = static_cast<std::uint64_t>(RawHostPageSize);
-      if (HostPageSize < GuestPageSize || (HostPageSize % GuestPageSize) != 0 ||
-          HostPageSize / GuestPageSize > std::numeric_limits<std::size_t>::max()) {
+      const std::uint64_t CandidateHostPageSize = static_cast<std::uint64_t>(RawHostPageSize);
+      if (CandidateHostPageSize < GuestPageSize || (CandidateHostPageSize % GuestPageSize) != 0 ||
+          CandidateHostPageSize / GuestPageSize > std::numeric_limits<std::size_t>::max()) {
         SetError(EOPNOTSUPP);
         return std::nullopt;
       }
+      // Do not publish unusable geometry. If sysconf reports an unsupported
+      // size, a later acquisition must repeat the lookup and validation.
+      HostPageSize = CandidateHostPageSize;
     }
     CurrentHostPageSize = HostPageSize;
     ChunkFileOffset = FileOffset - (FileOffset % CurrentHostPageSize);
