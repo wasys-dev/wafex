@@ -2643,7 +2643,32 @@ for the machine and devices on each round before closing the page
 and browser. The remaining proc-free failure is before execution
 of the replacement x86 program.
 
-The OPF rule and trace code were isolated experiments. The current
-private launcher retains its existing registration. Fixed images,
-comparison sources, patches and logs are archived at
+The first OPF rule and trace code were isolated experiments. Those
+images, comparison sources, patches and logs are archived at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/chroot-exec`.
+
+The follow-up isolated the failure to the optional bundled glibc
+jemalloc interposer. Its probe of /proc/sys/vm/overcommit_memory
+falls back to a PROT_NONE reservation with procfs absent. The
+replacement FEX failed its first guest address-space allocation
+after the platform rejected that reservation. A standalone SDK C++
+consumer passed its malloc, realloc, calloc, new and mmap checks in
+all four combinations of direct launch and chroot plus exec,
+with and without procfs.
+
+FEX `d3c45c284` defaults the wasm64 profile to SDK musl allocation
+and keeps the internal FEX allocator enabled. JIT `64f66a2` adds
+the x86-64 regression and uses a fixed interpreter for the test
+launcher's opt-in binfmt_misc mode, matching the installed rule's
+file lifetime across a root change.
+
+With the rebuilt FEX and the previous FEXServer, the proc-free
+pathname exec and the libz custom-allocator stream copy passed
+Node and two Chromium 151.0.7922.34 rounds each. The browser
+waited for the machine and both devices before closing the page
+and browser. The libz consumer checked exact output and exit status.
+The independent FEXServer relink exposed a guest stack growth
+dependency and needs separate verification. This exec result
+applies to fixed binfmt_misc registration. The private recovery
+directory under `~/.local/state/codex-private-recovery/20261126/chroot-exec-allocator`
+contains the fixtures, images and logs.
