@@ -45,6 +45,7 @@ ZLIB_1.2.3.3 {
     gzopen64;
     gzseek64;
     gztell64;
+    inflateUndermine;
 } ZLIB_1.2.2.4;
 ZLIB_1.2.3.4 {
   global:

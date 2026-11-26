@@ -903,6 +903,11 @@ int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept {
                                    [Check](z_stream& Stream) { return ::inflateValidate(&Stream, Check); });
 }
 
+int InflateStreamUndermine(uint64_t GuestStream, int Subvert) noexcept {
+  return WithInflateControlSession(GuestStream, Z_STREAM_ERROR,
+                                   [Subvert](z_stream& Stream) { return ::inflateUndermine(&Stream, Subvert); });
+}
+
 uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noexcept {
   return WithInflateControlSession(GuestStream, std::numeric_limits<uint64_t>::max(),
                                    [](z_stream& Stream) {

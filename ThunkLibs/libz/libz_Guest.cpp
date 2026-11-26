@@ -46,6 +46,7 @@ __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateSyncBrid
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateSyncPointBridge(uint64_t);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflatePrimeBridge(uint64_t, int, int);
 __attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateValidateBridge(uint64_t, int);
+__attribute__((visibility("hidden"))) int fexfn_pack_FEXWasmInflateUndermineBridge(uint64_t, int);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateCodesUsedBridge(uint64_t);
 __attribute__((visibility("hidden"))) int64_t fexfn_pack_FEXWasmInflateMarkBridge(uint64_t);
 __attribute__((visibility("hidden"))) uint64_t fexfn_pack_FEXWasmInflateEndBridge(uint64_t);
@@ -418,6 +419,10 @@ extern "C" int ZEXPORT inflatePrime(z_streamp Stream, int Bits, int Value) {
 
 extern "C" int ZEXPORT inflateValidate(z_streamp Stream, int Check) {
   return fexfn_pack_FEXWasmInflateValidateBridge(GuestAddress(Stream), Check);
+}
+
+extern "C" int ZEXPORT inflateUndermine(z_streamp Stream, int Subvert) {
+  return fexfn_pack_FEXWasmInflateUndermineBridge(GuestAddress(Stream), Subvert);
 }
 
 extern "C" uLong ZEXPORT inflateCodesUsed(z_streamp Stream) {

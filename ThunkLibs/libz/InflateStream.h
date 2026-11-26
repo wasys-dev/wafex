@@ -123,6 +123,7 @@ FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamSyncResult(uint64_t GuestStream) noe
 FEXWASM_LIBZ_INTERNAL int InflateStreamSyncPointResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL int InflateStreamPrimeResult(uint64_t GuestStream, int Bits, int Value) noexcept;
 FEXWASM_LIBZ_INTERNAL int InflateStreamValidate(uint64_t GuestStream, int Check) noexcept;
+FEXWASM_LIBZ_INTERNAL int InflateStreamUndermine(uint64_t GuestStream, int Subvert) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamCodesUsed(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL int64_t InflateStreamMarkResult(uint64_t GuestStream) noexcept;
 FEXWASM_LIBZ_INTERNAL uint64_t InflateStreamEndResult(uint64_t GuestStream) noexcept;
