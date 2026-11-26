@@ -1292,6 +1292,26 @@ See `2026-11-27/fex-broker-verified-pages` in the recovery archive. The fixture
 uses the mapping preparation and FEX load callback directly. The ordinary
 x86 syscall still needs a launcher-owned session.
 
+Private `d65162c` prevents fork copies from transacting on the original
+process's client. A copied process with an inherited auxiliary mapping that
+lacks `MADV_DONTFORK` is rejected until it can acquire independent leases.
+Private `340c56b` adds a trusted launcher scope and uses it in ordinary mmap.
+The scope is thread-local and applies only to its creating process. On the
+selected broker capacity and connection errors, mapping can retry with
+ordinary backing before publication. Replaced snapshots retire outside the
+mapping locks.
+
+A private test launcher installed the scope after FEXServer startup and
+before x86 execution. A static x86-64 ELF opened a verity file on ext4,
+called `mmap(MAP_SHARED)`, closed its descriptor, checked mapped bytes and
+called `munmap`. The broker observed acquisition and release and no longer
+found the lease token. The host observed the copied bytes in the auxiliary
+memory. Node and two Chromium boots passed with machine and device closure.
+The launcher injection, sources and evidence are in
+`2026-11-27/fex-ordinary-mmap-lease`. The normal build entry was restored and
+rebuilt. Installation from a deployed launcher still needs an endpoint the
+x86 process cannot accidentally close or replace.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
