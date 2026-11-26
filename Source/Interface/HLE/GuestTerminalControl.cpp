@@ -32,6 +32,9 @@ static_assert(TCFLSH == 0x540B);
 static_assert(TCXONC == 0x540A);
 static_assert(TCSBRK == 0x5409);
 static_assert(TCSBRKP == 0x5425);
+static_assert(TIOCGSOFTCAR == 0x5419);
+static_assert(TIOCSSOFTCAR == 0x541A);
+static_assert(TIOCGDEV == 0x80045432);
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
@@ -61,9 +64,13 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
   case TIOCGPGRP:
   case TIOCGSID:
   case TIOCGETD:
+  case TIOCGSOFTCAR:
+  case TIOCGDEV:
   case TIOCGPKT:
   case TIOCGEXCL: {
-    std::int32_t Value {};
+    // All these kernel outputs are four-byte words; copy the raw bits so
+    // unsigned device numbers and signed tty values retain their ABI bytes.
+    std::uint32_t Value {};
     const long Result = HostIoctl(FD, Command, static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value)));
     if (Result == -1) {
       return SyscallResult(Result);
@@ -75,8 +82,9 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
   }
   case TIOCSPGRP:
   case TIOCSETD:
-  case TIOCPKT: {
-    std::int32_t Value {};
+  case TIOCPKT:
+  case TIOCSSOFTCAR: {
+    std::uint32_t Value {};
     unsigned long HostArgument = static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value));
     if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
       // The kernel performs tty state checks before reading these words. Keep
