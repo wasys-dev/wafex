@@ -3228,6 +3228,26 @@ all three modes (named, `O_PATH`, and `O_RDONLY`). Two Chromium
 and both devices closed. The images and build inputs are recorded
 under `~/.local/state/codex-private-recovery/20261126/fex-borrowed-readonly-exec`.
 
+### Original curl over loopback HTTP and TLS 1.3
+
+The unmodified Ubuntu x86-64 curl 8.5.0 read a chunked HTTP
+response over TCP loopback. The same client also completed a
+TLS 1.3 request, validating the fixture certificate for 127.0.0.1
+and returning the exact dechunked body. The matching native and
+Wasm runs used FEX `6c7d57182` and JIT `8d1f437` for the Wasm side.
+Node and two Chromium 151.0.7922.34 rounds per protocol passed,
+with machine and device closure in each browser round.
+
+The short TLS fixture deadlines led to a handshake failure in
+Node and a curl timeout in Chromium. The passing profiles used
+30 seconds for the Node client and 120 seconds for the Chromium
+client. JIT `7e4b6d7` lets the private browser harness configure
+its per-round execution limit independently of boot and shutdown.
+The TLS browser profile used `--runtime-timeout-seconds 150`.
+These are loopback and explicit trust-root checks. The exact
+images and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-curl-loopback`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
