@@ -2788,3 +2788,22 @@ browser case awaited machine and device shutdown, then closed its page
 and browser. Images and logs are under
 `~/.local/state/codex-private-recovery/20261126/libm-remquol` and
 `~/.local/state/codex-private-recovery/20261126/original-find`.
+
+## Extended precision square root and original GNU awk
+
+JIT `065cd4b` exports `sqrtl@GLIBC_2.2.5`. The x86 shim uses FSQRT
+for extended precision and reproduces the native glibc negative-domain
+result, errno and SSE invalid flag. A dynamically linked x86 client
+checked 56 cases across four x87 rounding modes, with independent SSE
+rounding control, exact result bits and floating-point flags.
+
+The original Ubuntu GNU awk loaded the original `ordchr` and `filefuncs`
+shared libraries. The program used one extension to read the input file's
+metadata and the other to convert characters, then sorted and printed
+the grouped data. The result matched native output byte for byte.
+
+Both workloads passed Node and two Chromium 151.0.7922.34 rounds.
+The browser checks awaited machine and device shutdown in each round
+and closed the page and browser. Images and logs are under
+`~/.local/state/codex-private-recovery/20261126/libm-sqrtl` and
+`~/.local/state/codex-private-recovery/20261126/original-gawk`.
