@@ -14,7 +14,7 @@ GLIBC_2.2.5 {
     exp; exp10; exp10f; exp2; exp2f; expf;
     expm1; expm1f;
     fabs; fabsf; fabsl;
-    fdim; fdimf;
+    fdim; fdimf; fdiml;
     feclearexcept; fedisableexcept; feenableexcept; fegetenv; fegetexcept; fegetexceptflag; fegetround;
     feholdexcept; feraiseexcept; fesetenv; fesetexceptflag; fesetround; fetestexcept;
     finitel; floor; floorf; floorl;

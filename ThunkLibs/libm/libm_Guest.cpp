@@ -1326,6 +1326,39 @@ long double fminl(long double Left, long double Right) noexcept {
   return X87FloatingExtremum<false>(Left, Right);
 }
 
+long double fdiml(long double Left, long double Right) noexcept {
+  bool LeftAboveRight;
+  bool Unordered;
+  __asm__ volatile("fldt %[right]\n\tfldt %[left]\n\tfucomi %%st(1), %%st\n\tseta %0\n\tsetp %1\n\tfstp %%st(0)\n\tfstp %%st(0)"
+                   : "=q"(LeftAboveRight), "=q"(Unordered)
+                   : [left] "m"(Left), [right] "m"(Right)
+                   : "st", "st(1)", "cc");
+
+  if (!LeftAboveRight && !Unordered) {
+    long double Zero;
+    __asm__ volatile("fldz" : "=t"(Zero));
+    return Zero;
+  }
+
+  long double Result;
+  __asm__ volatile("fldt %[right]\n\tfldt %[left]\n\tfsub %%st(1), %%st(0)\n\tfstpt %[result]\n\tfstp %%st(0)"
+                   : [result] "=m"(Result)
+                   : [left] "m"(Left), [right] "m"(Right)
+                   : "st", "st(1)", "memory");
+
+  const X87Encoding LeftRaw = ReadX87Encoding(Left);
+  const X87Encoding RightRaw = ReadX87Encoding(Right);
+  const X87Encoding ResultRaw = ReadX87Encoding(Result);
+  const bool FiniteInputs = (LeftRaw.SignExponent & X87Exponent) != X87Exponent &&
+                            (RightRaw.SignExponent & X87Exponent) != X87Exponent;
+  const bool InfiniteResult = (ResultRaw.SignExponent & X87Exponent) == X87Exponent &&
+                              ResultRaw.Significand == X87IntegerBit;
+  if (FiniteInputs && InfiniteResult) {
+    errno = ERANGE;
+  }
+  return Result;
+}
+
 float fminimumf(float Left, float Right) noexcept {
   return SelectFloatingExtremum<uint32_t>(Left, Right, /*Maximum=*/false, /*PreferNumber=*/false);
 }
