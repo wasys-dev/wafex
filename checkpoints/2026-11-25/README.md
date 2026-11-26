@@ -3098,6 +3098,35 @@ and two Chromium rounds with machine and device shutdown. Images,
 hashes and diagnostics are kept under
 `~/.local/state/codex-private-recovery/20261126/fex-cmp-sign-branch`.
 
+### POSIX spawn scheduling attributes
+
+JIT `af2a58a` routes the borrowed child's sched_setscheduler and
+sched_setparam through the existing guest-copy adapters. A real glibc
+posix_spawn changed an inherited SCHED_BATCH policy to SCHED_OTHER
+when requested and retained SCHED_BATCH for a parameter-only action.
+The parent retained its policy. An invalid priority returned EINVAL
+through posix_spawn. The old target rejected the first operation with
+EOPNOTSUPP.
+
+Native Linux, Node and two Chromium rounds passed. Both browser rounds
+confirmed machine and device shutdown. The exact image and logs are
+stored under
+`~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-scheduler`.
+
+### Direct signed ordering through a code-byte guard
+
+JIT `0332277` gives guarded x86 CMP followed by JL, JGE, JG or JLE
+direct Wasm signed comparisons over the original subtraction operands.
+The guard and later flag consumers still see the ordinary flag producer.
+The fixture covers both widths, equality, and operands where the wrapped
+subtraction sign alone would give the wrong ordering.
+
+The target diagnostic observed all four conditions at both widths.
+The exact uninstrumented image passed Node and two Chromium rounds
+with machine and device shutdown. A native x86 reference matched the
+fixture output. The image and logs are stored under
+`~/.local/state/codex-private-recovery/20261126/fex-cmp-signed-order`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
