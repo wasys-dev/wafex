@@ -4169,3 +4169,54 @@ Z_DATA_ERROR for a valid stream. It checked errno and visible stream
 state, then inflated the original bytes and ended the stream successfully.
 Node and two Chromium rounds passed exact output, exit and shutdown.
 See `2026-11-27/libz-inflate-undermine`.
+
+## Managed file source copies and mapped output reproduction
+
+JIT `db195f3` retains the original managed source descriptor for
+`copy_file_range`. Regular-file transfers flush the broker's leased
+source bytes before the host call, including pages other participants
+hold. This reuses the existing broker file flush and keeps the
+kernel's explicit-offset and file-position handling.
+
+The x86-64 SQLite writer dirtied a mapped source byte before each
+copy without reading it back through the descriptor or calling msync.
+The baseline reached the explicit copy but failed its data and offset
+assertions. The fixed run checked new bytes, explicit offsets and
+implicit descriptor positions. It also repeated a regular-destination
+`sendfile` with a newly dirtied source byte. The observer found all three
+writer locks after both copy stages and the SQLite reader kept its snapshot.
+Node and two Chromium 153.0.8010.36 rounds passed with machine and device
+shutdown. See `2026-11-27/fex-x86-wal-copy-range`.
+
+The separate managed-output reproducer transferred one byte into a
+live mapping. The native file already contained 77, while the writer
+and broker mapping still read zero and the native observer found the
+write lock released. The tested source changes cover regular destinations
+outside the managed inode. Managed output needs both lock preservation
+and publication of the written bytes into the live broker pages.
+See `2026-11-27/fex-x86-wal-managed-output`.
+
+## Feature strings, legacy terminal controls and binary80 rounding
+
+JIT `c76c99c` returns the kernel's supported mask and compact
+counts for `ETHTOOL_GSSET_INFO` and the fixed feature string table for
+`ETHTOOL_GSTRINGS`. The virtio-net probes checked a mixed supported
+and unknown mask, valid counts and names, preserved canaries, and a
+guard-page EFAULT after the writable response prefix. GSTRINGS
+support here covers the feature table.
+See `2026-11-27/ethtool-feature-strings`.
+
+JIT `387df59` and FEX `37b397782` support the 18-byte legacy
+`TCGETA`, `TCSETA`, `TCSETAW` and `TCSETAF` controls. The PTY
+probes verified state changes, input flushing, the writable prefix
+before a guard-page fault, and EBADF/EFAULT ordering.
+Both ioctl probes passed in Node and two Chromium rounds per x86 ABI
+with exact output, exit status and shutdown.
+See `2026-11-27/termio-legacy-ioctl`.
+
+JIT `83f3ef6` adds `truncl`, `floorl` and `ceill` at
+`GLIBC_2.2.5`. The dynamic x86-64 consumer exercised all four
+rounding modes, including subnormals, signed zero, NaNs and range
+edges, and checked sticky x87 flags, control word, MXCSR and errno.
+It matched native output in Node and two Chromium rounds with
+machine and device shutdown. See `2026-11-27/libm-binary80-integral`.
