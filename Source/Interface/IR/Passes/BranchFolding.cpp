@@ -571,7 +571,14 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
   const auto *ProducerHeader = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
   const bool SignTest = IsSignTestBranchCondition(Op->Cond);
   const bool SignedOrdering = IsSignedOrderingBranchCondition(Op->Cond);
-  if ((SignTest || SignedOrdering) && ProducerHeader->Op != IR::OP_SUBNZCV && ProducerHeader->Op != IR::OP_SUBWITHFLAGS) {
+  // A flag-setting subtraction can write its result to the guest register
+  // that supplied an input. Keep signed ordering on the saved NZCV across
+  // the guard until original operands can be carried independently of that
+  // writeback. A compare has no result to write back.
+  if (SignedOrdering && ProducerHeader->Op != IR::OP_SUBNZCV) {
+    return false;
+  }
+  if (SignTest && ProducerHeader->Op != IR::OP_SUBNZCV && ProducerHeader->Op != IR::OP_SUBWITHFLAGS) {
     return false;
   }
   IR::Ref CompareLeft = ProducerNode;
@@ -583,12 +590,6 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     const auto *Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(ProducerNode);
     CompareLeft = CurrentIR.GetNode(Compare->Src1);
     CompareRight = CurrentIR.GetNode(Compare->Src2);
-  } else if (SignedOrdering) {
-    // Signed ordering uses both original operands. Comparing the wrapped
-    // result with zero would discard the role of subtraction overflow.
-    const auto* Sub = CurrentIR.GetOp<IR::IROp_SubWithFlags>(ProducerNode);
-    CompareLeft = CurrentIR.GetNode(Sub->Src1);
-    CompareRight = CurrentIR.GetNode(Sub->Src2);
   } else {
     const auto SavedWriteCursor = IREmit->GetWriteCursor();
     IREmit->SetWriteCursorBefore(CodeNode);
