@@ -274,8 +274,9 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case I386_BLKGETSIZE64:
     return RunQuery32<std::uint64_t>(Frame, FD, BLKGETSIZE64, GuestArgument);
   case I386_BLKBSZGET:
-    // Translate the compat request to the host's native command; both write an int.
-    return RunQuery32<int>(Frame, FD, BLKBSZGET, GuestArgument);
+    // Linux compat BLKBSZGET_32 returns the logical block size, like BLKSSZGET;
+    // use that host command to preserve the 4-byte compat copyout.
+    return RunQuery32<int>(Frame, FD, BLKSSZGET, GuestArgument);
   case BLKGETDISKSEQ: return RunQuery32<std::uint64_t>(Frame, FD, Command, GuestArgument);
   case BLKROTATIONAL: return RunQuery32<std::uint16_t>(Frame, FD, Command, GuestArgument);
   case BLKGETSIZE: {
