@@ -28,12 +28,16 @@ WasmSharedFileLeaseClient::WasmSharedFileLeaseClient(int Socket) noexcept
   : SocketFD {Socket} {}
 
 WasmSharedFileLeaseClient::~WasmSharedFileLeaseClient() {
+  std::lock_guard Lock {Mutex};
   if (SocketFD >= 0) {
-    (void)::close(SocketFD);
+    const int Socket = SocketFD;
+    SocketFD = -1;
+    (void)::close(Socket);
   }
 }
 
 void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
+  // Acquire and Release hold Mutex for their full send/receive transaction.
   if (SocketFD < 0) {
     return;
   }
@@ -44,6 +48,7 @@ void WasmSharedFileLeaseClient::CloseOnFailure() noexcept {
 }
 
 int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, Lease& Out) noexcept {
+  std::lock_guard Lock {Mutex};
   if (SocketFD < 0) {
     return -ENOTCONN;
   }
@@ -90,6 +95,7 @@ int WasmSharedFileLeaseClient::Acquire(int FD, std::uint64_t AlignedFileOffset, 
 }
 
 int WasmSharedFileLeaseClient::Release(std::uint64_t Token) noexcept {
+  std::lock_guard Lock {Mutex};
   if (SocketFD < 0) {
     return -ENOTCONN;
   }

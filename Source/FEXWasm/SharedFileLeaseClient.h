@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 
 namespace FEXCore::CPU {
 
@@ -25,6 +26,8 @@ public:
   int Release(std::uint64_t Token) noexcept;
 
 private:
+  // Held across complete request/reply transactions and every SocketFD change.
+  std::mutex Mutex;
   void CloseOnFailure() noexcept;
 
   int SocketFD {-1};
