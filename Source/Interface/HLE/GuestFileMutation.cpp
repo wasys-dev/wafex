@@ -3,6 +3,7 @@
 
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFileReadSync.h"
@@ -321,9 +322,19 @@ namespace {
           return -EOPNOTSUPP;
         }
         const bool ExpectedBusError = Existing.FileOffset >= RoundedOldSize;
-        if (Existing.BusError != ExpectedBusError || (!Existing.BusError && !HasSameOwner(Existing.BackingOwner, Existing.SharedFileChunk)) ||
+        const bool PreserveWritableAuxiliaryOnGrowth =
+          NewSize > OldSize && !Existing.BusError && FileEnd <= OldSize && Existing.AuxiliaryReadBacking &&
+          Existing.AuxiliaryReadBacking->IsWritable() && !Existing.BackingOwner && !Existing.SharedFileChunk;
+        if (Existing.BusError != ExpectedBusError ||
+            (!Existing.BusError && !HasSameOwner(Existing.BackingOwner, Existing.SharedFileChunk) &&
+             !PreserveWritableAuxiliaryOnGrowth) ||
             (Existing.BusError && Existing.SharedFileChunk)) {
           return -EOPNOTSUPP;
+        }
+        if (PreserveWritableAuxiliaryOnGrowth) {
+          // This auxiliary view ends at or before the old EOF, so growth does
+          // not change its valid span or backing. Keep it published as-is.
+          continue;
         }
 
         if (NewSize > OldSize) {

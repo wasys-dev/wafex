@@ -77,24 +77,44 @@ void WasmSharedFileLeases::AdvanceToken() noexcept {
   }
 }
 
-int WasmSharedFileLeases::RefreshManagedSizeIfIdle(uint64_t ObservedSize) noexcept {
+int WasmSharedFileLeases::RefreshManagedSize(std::optional<uint64_t> ObservedSize) noexcept {
   if (!ManagedFile || !ManagedSize) {
     return -EACCES;
   }
+
   const auto PinnedFileSize = WritableFileSize(ManagedFile->GetFileDescriptor());
-  if (!PinnedFileSize || *PinnedFileSize != ObservedSize) {
+  if (!PinnedFileSize || (ObservedSize && *PinnedFileSize != *ObservedSize)) {
     return -ESTALE;
   }
-  if (*ManagedSize == ObservedSize) {
+  const uint64_t CurrentSize = *PinnedFileSize;
+  if (*ManagedSize == CurrentSize) {
     return 0;
   }
-  if (!Leases.empty() || !PagesByKey.empty() || !PagesBySlot.empty()) {
+  const bool IsIdle = Leases.empty() && PagesByKey.empty() && PagesBySlot.empty();
+  if (IsIdle) {
+    ManagedSize = CurrentSize;
+    return 0;
+  }
+  if (CurrentSize < *ManagedSize) {
     return -ESTALE;
   }
 
-  // The managed file may grow or shrink before its first lease, or after all
-  // leases and page slots have retired. Never rebase while a view is live.
-  ManagedSize = ObservedSize;
+  // Active mappings may coexist with monotonic growth only when every retained
+  // page still exposes the same valid file-byte span it did at acquisition.
+  if (PagesByKey.empty() || PagesBySlot.size() != PagesByKey.size()) {
+    return -EIO;
+  }
+  for (const auto& [Key, Page] : PagesByKey) {
+    if (Page.LeaseCount == 0) {
+      return -EIO;
+    }
+    if (Key.FileOffset >= CurrentSize ||
+        std::min<uint64_t>(GuestPageSize, CurrentSize - Key.FileOffset) != Page.ValidBytes) {
+      return -ESTALE;
+    }
+  }
+
+  ManagedSize = CurrentSize;
   return 0;
 }
 
@@ -154,7 +174,7 @@ int WasmSharedFileLeases::Acquire(uint64_t Owner, int FD, uint64_t FileOffset, L
   }
   const uint64_t FileSize = static_cast<uint64_t>(FileStatus.st_size);
   if (ManagedFile) {
-    if (const int RefreshResult = RefreshManagedSizeIfIdle(FileSize); RefreshResult != 0) {
+    if (const int RefreshResult = RefreshManagedSize(FileSize); RefreshResult != 0) {
       return RefreshResult;
     }
   }
@@ -294,8 +314,14 @@ int WasmSharedFileLeases::Release(uint64_t Owner, uint64_t Token) noexcept {
 }
 
 int WasmSharedFileLeases::FlushPage(const PageKey& Key, const PageRecord& Page) noexcept {
+  if (!ManagedFile || !ManagedSize) {
+    return -ESTALE;
+  }
   const int FD = ManagedFile->GetFileDescriptor();
-  if (!ManagedSize || WritableFileSize(FD) != ManagedSize || Key.FileOffset > *ManagedSize ||
+  if (const int RefreshResult = RefreshManagedSize(std::nullopt); RefreshResult != 0) {
+    return RefreshResult;
+  }
+  if (!ManagedSize || Key.FileOffset > *ManagedSize ||
       Page.ValidBytes > *ManagedSize - Key.FileOffset) {
     return -ESTALE;
   }
@@ -369,7 +395,7 @@ int WasmSharedFileLeases::FlushFile(int FD) noexcept {
     return -EACCES;
   }
   const uint64_t FileSize = static_cast<uint64_t>(Status.st_size);
-  if (const int RefreshResult = RefreshManagedSizeIfIdle(FileSize); RefreshResult != 0) {
+  if (const int RefreshResult = RefreshManagedSize(FileSize); RefreshResult != 0) {
     return RefreshResult;
   }
 
