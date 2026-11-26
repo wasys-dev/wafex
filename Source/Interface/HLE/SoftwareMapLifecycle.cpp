@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <sys/mman.h>
 #include <utility>
 #include <vector>
@@ -154,6 +155,7 @@ std::uint64_t WasmUnmapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
   auto* ContextImpl = static_cast<FEXCore::Context::ContextImpl*>(Context);
   auto& AddressSpace = ContextImpl->GetWasmAddressSpace();
   FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+  std::shared_ptr<const void> RetiredSnapshot;
   bool PendingResourceDeletion {};
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Thread);
@@ -164,12 +166,19 @@ std::uint64_t WasmUnmapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
 
     Handler->TrackMunmap(Thread, reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), RoundedLength);
     PendingResourceDeletion = Handler->VMATracking.HasPendingResourceDeletions();
-    const int PublishResult = AddressSpace.PublishMappings(std::move(Prepared));
+    int PublishResult {};
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+      PublishResult = AddressSpace.PublishMappingsLocked(std::move(Prepared), RetiredSnapshot, MemoryGuard);
+    }
     if (PublishResult != 0) {
       ERROR_AND_DIE_FMT("Wasm unmap lost its prepared address-space owner");
     }
   }
 
+  // Releasing the old snapshot may drop auxiliary backing leases and perform
+  // blocking IPC. Do so after both the memory guard and VMA lock have left.
+  RetiredSnapshot.reset();
   Handler->InvalidateCodeRangeIfNecessary(Thread, Address, RoundedLength, PendingResourceDeletion);
   return 0;
 }
