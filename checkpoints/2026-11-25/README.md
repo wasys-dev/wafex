@@ -1155,6 +1155,27 @@ rounds and closed. The experiment is archived under
 FEX still needs a shared backing lifetime, mapping and writeback policy,
 and a way for both generated code and syscall pointer paths to use it.
 
+JIT `8ea2e7a` can now emit a second shared memory64 import and indexed
+scalar, SIMD and atomic memory operations. An in-development dynamic
+linker binding supplies a named auxiliary memory alongside each process's
+ordinary memory. The emitted module ran through the linker in Node 24.18.0
+and in two Chromium 153.0.8010.36 runs. The workers shared scalar bytes and
+an atomic version counter, and SIMD wrote only to the expected memory.
+The Node check also rejected unsuitable descriptors and verified that a
+caller changing its resource map during linking could not replace a
+validated resource. See `2026-11-26/shared-mapping-linker` in the recovery
+archive. An actual process and Worker still need an explicit resource grant,
+file identity and lifetime management, and shared-page access in both the
+memory translator and syscall copy paths. The SQLite workload remains open.
+
+JIT `bc84fb0` validates the backing page size before publishing it in
+the cache. An injected host test showed that the preceding implementation
+failed a retry after an unsupported page size, while the fix read the
+correct byte. The existing regular-file mapping and growth workload
+passed on Node and in two Chromium boots with machine and device shutdown.
+The geometry fault was injected in the native test only. See
+`2026-11-26/fex-file-geometry-retry` in the recovery archive.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
