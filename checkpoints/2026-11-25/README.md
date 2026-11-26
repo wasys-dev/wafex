@@ -4427,3 +4427,13 @@ passed directly on the Wasm kernel. See `2026-11-27/tcp-socket-policy`.
 
 Both x86-64 consumers matched expected output and exit status in Node
 and two Chromium 153 rounds. Each run closed the machine and devices.
+
+## Masked denormal operands in x87 arithmetic
+
+JIT `15b55a8` records the masked denormal-operand flag for x87 add,
+subtract and divide, alongside the existing multiply path. Quiet NaNs
+suppress this flag, and a denormal numerator divided by zero reports
+the divide-by-zero flag. Pseudo-denormal operands follow native x86
+behavior. The x86-64 reproducer matched 13 native status and result
+records in Node and two Chromium rounds with clean shutdown.
+See `2026-11-27/x87-masked-basic-denormal`.
