@@ -2683,3 +2683,28 @@ The pathname exec result applies to fixed binfmt_misc registration.
 The private recovery directory under
 `~/.local/state/codex-private-recovery/20261126/chroot-exec-allocator`
 contains the fixtures, images and logs.
+
+## Narrow x87 loads and nexttoward
+
+The first x86-64 libm consumer failed on a subnormal operand.
+The x87 conversion helper widened the value without setting the
+denormal flag for FLD. JIT `0f44487` and FEX `fbec84d5e` give
+narrow FLD its own Wasm IR operation and conversion tag. The helper
+checks the original bits, sets DE, and sets ES/B when the exception
+is unmasked. FLD still pushes the widened value. The existing
+waiting-instruction path handles pending exceptions. Other users
+of the generic floating-point conversion keep their existing path.
+
+JIT `63014c7` exports x86-64 nexttoward and nexttowardf at
+GLIBC_2.2.5. It compares the direction at x87 extended precision
+and preserves the return bits and guest floating-point exceptions.
+The linked consumer checks fifteen cases for both widths under
+four rounding modes, including signed zero, NaNs, underflow and
+overflow. It compares errno, MXCSR and the x87 status word.
+
+FEX and FEXServer rebuilt together. The independent FLD instruction
+test and the full libm consumer passed Node and two Chromium
+151.0.7922.34 rounds apiece. Both browser runs waited for the machine
+and devices, then closed the page and browser. The fixed images,
+baseline failure, and logs are in the private recovery directory
+under `~/.local/state/codex-private-recovery/20261126/libm-nexttoward`.
