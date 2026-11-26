@@ -1354,6 +1354,21 @@ updated adapter. See `2026-11-27/fex-shared-subword-atomics` in the recovery
 archive. Mutable mappings still need coherent page publication and writeback
 before the two-process SQLite WAL workload can use this bridge.
 
+Private `02bec6c` adds an arena for one explicitly pinned writable file
+whose size and external mutations are controlled by its broker. Independent
+clients acquire the same shared page slots. Flush checks ownership and
+persists only the in-file portion through the pinned descriptor. Final
+release also persists before recycling. A writeback error retains the token
+and slot so the broker can retry.
+
+A Wasm64 ext4 fixture passed in Node and in two Chromium rounds. Both
+processes saw the shared modification ahead of file writeback. The fixture
+checked wrong-file and wrong-owner rejection, explicit flush, EOF bounds,
+and successful retry after a test-injected size mismatch. The default verity
+broker also passed its Node regression. See the recovery archive
+`2026-11-27/fex-managed-file-writeback`. Ordinary x86 writable mappings
+still need store, atomic operation, synchronization and syscall integration.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
