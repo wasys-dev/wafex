@@ -2622,3 +2622,28 @@ Both browser runs awaited the machine and devices, and closed the
 page and browser. Node also passed the x86-64 POSIX timer and glibc
 overflow-signal controls. Exact images, patches and logs are at
 `/mnt/s/codex-recovery/linux-wasm-private-20261126/legacy-i386-signal`.
+
+## Pathname exec after changing root
+
+A static x86-64 consumer copies itself into a new root and calls
+execve on /leaf. The replacement checks its custom argv[0], an
+argument with spaces, the environment and AT_EXECFN. With the
+existing plain launcher or the OP binfmt_misc registration, a
+proc-free root returned ENOENT from execve. The isolated OPF
+registration let the kernel start the replacement FEX image.
+
+In the proc-free case, the replacement FEX loaded the target ELF
+and reached thread creation. The last startup trace is entry to
+GetWasmAddressSpace, after which the caller caught std::bad_alloc.
+Adding /tmp alone reproduced the same error. The equivalent exec
+without changing root reached the x86 entry and passed. With a proc
+mount in the new root, the restored production FEX binary passed
+in Node and in two Chromium 151.0.7922.34 rounds. Chromium waited
+for the machine and devices on each round before closing the page
+and browser. The remaining proc-free failure is before execution
+of the replacement x86 program.
+
+The OPF rule and trace code were isolated experiments. The current
+private launcher retains its existing registration. Fixed images,
+comparison sources, patches and logs are archived at
+`/mnt/s/codex-recovery/linux-wasm-private-20261126/chroot-exec`.
