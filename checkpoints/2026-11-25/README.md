@@ -4466,3 +4466,17 @@ the broker write transaction and still rejects cases that need new
 leases for an existing faulting tail. Managed collapse remains gated on
 broker shrink support. Concurrent stores during the host shift and
 readback remain outside the verified scope.
+
+## C23 binary80 extrema and pseudo-denormal comparisons
+
+JIT `e3ac79c` compares a pseudo-denormal at its equivalent exponent-one
+value and retains the original encoding for exception classification.
+The initial target library resolved the new symbols but differed from
+native x86 in eight results involving equivalent binary80 encodings.
+
+JIT `304046e` adds all eight C23 long-double extrema at `GLIBC_2.35`,
+including numeric-preference and magnitude variants. The dynamic
+x86-64 consumer matched 200 native result records for value encodings,
+errno, x87 sticky exceptions, the control word, and MXCSR in Node and
+two Chromium rounds. The machines and devices closed in each run.
+See `2026-11-27/libm-binary80-c23-extrema`.
