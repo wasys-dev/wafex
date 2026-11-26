@@ -1196,6 +1196,11 @@ float nanf(const char* Tag) noexcept {
   return std::bit_cast<float>(0x7fc00000U | Payload);
 }
 
+long double nanl(const char* Tag) noexcept {
+  const uint64_t Payload = ParseNaNTag(Tag) & (X87IntegerBit - 1);
+  return WithX87Sign({X87IntegerBit | X87QuietBit | Payload, X87Exponent}, 0);
+}
+
 double nextup(double Value) noexcept {
   return StepToAdjacentValue<uint64_t>(Value, false);
 }

@@ -30,7 +30,7 @@ GLIBC_2.2.5 {
     llrint; llrintf; llrintl; llround; llroundf; llroundl; lrint; lrintf; lrintl; lround; lroundf; lroundl;
     log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logbl; logf;
     modf; modff; modfl;
-    nan; nanf; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
+    nan; nanf; nanl; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
     pow; powf;
     remainder; remainderf; remainderl; remquo; remquof; remquol;
     rint; rintf; rintl; round; roundf; roundl;
