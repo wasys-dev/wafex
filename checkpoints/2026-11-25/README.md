@@ -2848,3 +2848,24 @@ a separate child stack, the same required contract as GNU Make.
 Acceptance needs both the successful shell launch and the original
 exec error when the child cannot start. The immutable reproduction and
 logs are under `~/.local/state/codex-private-recovery/20261126/original-ninja-spawn`.
+
+## Generated code in a borrowed-address-space callback
+
+JIT `518b83a` exercises the existing standard shared callback clone
+through Linux, using the private generated-code import adapter. The
+parent creates an arena and publishes a block. A child using a separate
+callback stack creates its own arena and publishes a different block,
+using the same numeric arena ID, slot and generation. The child calls
+its block, destroys its arena, publishes the result to shared memory
+and exits 73. The parent sees that result when clone returns, reaps the
+child and calls and releases its original block successfully.
+
+Node and two Chromium 151.0.7922.34 rounds verified these stages. Both
+browser rounds observed machine and device shutdown, then page and
+browser closure. Inputs, exact runtime source revision and logs are
+under `~/.local/state/codex-private-recovery/20261126/shared-vfork-generated-code`.
+
+This establishes a per-Worker generated-code path using the existing
+adapter. The x86 launch still needs independent emulator CPU and signal
+state, defined host TLS ownership, and agreed cleanup at child exec or
+exit. Existing shared loader restrictions remain in effect.
