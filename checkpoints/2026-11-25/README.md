@@ -2827,3 +2827,24 @@ Each browser round awaited machine and device shutdown before page and
 browser closure. Images and logs are under
 `~/.local/state/codex-private-recovery/20261126/libm-frexpl` and
 `~/.local/state/codex-private-recovery/20261126/original-xargs`.
+
+## Extended precision modf and the original Ninja spawn failure
+
+JIT `1e4f6b5` exports `modfl@GLIBC_2.2.5`. The dynamically linked
+x86 consumer checks the exact integral and fractional encodings,
+signed zero, NaN payloads, exception flags and guarded output storage
+across four rounding modes. At explicitly reduced x87 precision, the
+implementation preserves finite extended values even in the cases where
+the native glibc reference rounds `LDBL_MAX` to infinity. Node and two
+Chromium 151.0.7922.34 rounds passed, including machine and device
+shutdown and page and browser closure. Evidence is under
+`~/.local/state/codex-private-recovery/20261126/libm-modfl`.
+
+The original Ninja 1.13.2 build completed two independent file targets
+and a dependent shell command on native Linux. On Wasm the same build
+stops at the first `posix_spawn` with `EOPNOTSUPP`. The native trace
+identified `clone3(CLONE_VM | CLONE_VFORK | CLONE_CLEAR_SIGHAND)` with
+a separate child stack, the same required contract as GNU Make.
+Acceptance needs both the successful shell launch and the original
+exec error when the child cannot start. The immutable reproduction and
+logs are under `~/.local/state/codex-private-recovery/20261126/original-ninja-spawn`.
