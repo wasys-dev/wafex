@@ -4261,3 +4261,19 @@ Both x86 ABIs passed the corrected consumer in Node and two Chromium
 rounds each. It verified the four-byte output, adjacent canaries,
 EBADF, EFAULT, ENOTTY, unmount, and target shutdown. See
 `2026-11-27/block-device-size-compat`.
+
+## Binary80 positive difference
+
+The first `fdiml` candidate reached an x87 subtraction bug. The
+old target set invalid for an unsupported unnormal operand and
+returned a numeric result. JIT `5521192` returns negative
+indefinite with invalid set for masked FSUB, using the existing
+FADD classification. The direct instruction consumer checked the
+unsupported encoding on either side, quiet NaN, ordinary inputs
+and a pseudo-denormal.
+
+JIT `d38ad68` provides `fdiml` at `GLIBC_2.2.5`. The dynamic
+x86-64 consumer checked exact binary80 outputs, x87 flags, MXCSR,
+control word and errno across four rounding modes. Both consumers
+passed in Node and twice in Chromium, with machine and device
+shutdown. See `2026-11-27/libm-binary80-fdim`.
