@@ -4506,3 +4506,19 @@ Chromium 153 rounds verified all five stages and machine and device
 closure. Cross-process lease revocation and concurrent writes during the
 shift remain outside this verified scope. The fixture and logs are in
 `2026-11-27/fallocate-managed-range-shift`.
+
+## UDP fragment-size notifications
+
+JIT `68c7d17` forwards `IP_RECVFRAGSIZE` and `IPV6_RECVFRAGSIZE`
+through the socket option bridge. With a loopback MTU of 1280, an
+x86-64 program received the original 3800-byte datagram and exactly
+one fragment-size control record for each address family. Disabling
+the options suppressed those records. The program also checked
+that an inaccessible output pointer returns EFAULT after the option
+length has been written back.
+
+The previous runtime rejected the IPv4 option with EOPNOTSUPP. The
+updated runtime matched native output and exit status in Node and
+two Chromium 153 rounds. Each run verified machine and device
+shutdown, and Chromium closed the page and browser. The fixture,
+source snapshot, and logs are in `2026-11-27/ip-recvfragsize`.
