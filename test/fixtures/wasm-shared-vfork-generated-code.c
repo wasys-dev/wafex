@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
+#include <errno.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -78,6 +79,11 @@ static size_t make_module(uint8_t *bytes, uint8_t increment) {
 }
 
 enum { generation = 7, child_exit = 73 };
+static _Thread_local volatile unsigned tls_sentinel;
+
+static void parent_usr1(int signal) {
+  (void)signal;
+}
 
 struct launch {
   uintptr_t bottom;
@@ -86,6 +92,11 @@ struct launch {
   uint32_t parent_id;
   uint64_t input;
   uint64_t child_value;
+  int *parent_errno;
+  volatile unsigned *parent_sentinel;
+  int errno_alias;
+  int sentinel_alias;
+  int sentinel_write_visible;
   atomic_uint child_completed;
 };
 
@@ -108,6 +119,26 @@ static int child(void *argument) {
   const uint64_t value = arena_invoke(id, generation, 0, launch->input);
   if (value != launch->input + 2 || arena_destroy(id) != 1)
     return 14;
+
+  launch->errno_alias = &errno == launch->parent_errno;
+  launch->sentinel_alias = &tls_sentinel == launch->parent_sentinel;
+  const unsigned saved = tls_sentinel;
+  const unsigned parent_saved = *launch->parent_sentinel;
+  const unsigned changed = parent_saved ^ 0x91b2c3d4U;
+  tls_sentinel = changed;
+  launch->sentinel_write_visible = *launch->parent_sentinel == changed;
+  tls_sentinel = saved;
+  if (launch->sentinel_write_visible != launch->sentinel_alias ||
+      *launch->parent_sentinel != parent_saved)
+    return 15;
+
+  struct sigaction inherited;
+  if (sigaction(SIGUSR1, NULL, &inherited) != 0 || inherited.sa_handler != parent_usr1)
+    return 16;
+  struct sigaction ignored = {.sa_handler = SIG_IGN};
+  if (sigemptyset(&ignored.sa_mask) != 0 || sigaction(SIGUSR1, &ignored, NULL) != 0 ||
+      sigaction(SIGUSR1, NULL, &inherited) != 0 || inherited.sa_handler != SIG_IGN)
+    return 17;
 
   launch->child_value = value;
   atomic_store_explicit(&launch->child_completed, 1, memory_order_release);
@@ -139,12 +170,20 @@ int main(void) {
   if (stack == MAP_FAILED)
     finish("allocate child stack");
 
+  struct sigaction handled = {.sa_handler = parent_usr1};
+  struct sigaction saved_usr1;
+  if (sigemptyset(&handled.sa_mask) != 0 || sigaction(SIGUSR1, &handled, &saved_usr1) != 0)
+    finish("install parent SIGUSR1 handler");
+  const unsigned sentinel = 0x41857926U;
+  tls_sentinel = sentinel;
   struct launch launch = {.bottom = (uintptr_t)stack,
                           .top = (uintptr_t)stack + stack_size,
                           .parent_pid = getpid(),
                           .parent_id = id,
                           .input = input,
                           .child_value = 0,
+                          .parent_errno = &errno,
+                          .parent_sentinel = &tls_sentinel,
                           .child_completed = 0};
   const pid_t pid = clone(child, (void *)launch.top, CLONE_VM | CLONE_VFORK | SIGCHLD, &launch);
   if (pid < 0) {
@@ -162,6 +201,16 @@ int main(void) {
   if (!completed_at_return || child_value != input + 2)
     finish("missing shared child result when clone returned");
   puts("shared vfork generated code: child published, invoked, destroyed and exited 73");
+
+  if (tls_sentinel != sentinel)
+    finish("parent TLS sentinel was not restored");
+  printf("shared vfork host TLS: errno alias=%d sentinel alias=%d child write visible=%d restored=1\n",
+         launch.errno_alias, launch.sentinel_alias, launch.sentinel_write_visible);
+  struct sigaction current_usr1;
+  if (sigaction(SIGUSR1, NULL, &current_usr1) != 0 || current_usr1.sa_handler != parent_usr1 ||
+      sigaction(SIGUSR1, &saved_usr1, NULL) != 0)
+    finish("parent SIGUSR1 handler changed by child");
+  puts("shared vfork host signals: child SIGUSR1 ignored, parent handler preserved");
 
   if (arena_invoke(id, generation, 0, input) != input + 1 || arena_release(id, generation) != 1 ||
       arena_destroy(id) != 1 || munmap(stack, stack_size) != 0)
