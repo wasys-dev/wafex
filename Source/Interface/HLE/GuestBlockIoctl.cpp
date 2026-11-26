@@ -29,6 +29,7 @@ static_assert(sizeof(unsigned int) == 4);
 static_assert(BLKROSET == 0x125D);
 static_assert(BLKROGET == 0x125E);
 static_assert(BLKGETSIZE == 0x1260);
+static_assert(BLKBSZGET == 0x80081270);
 static_assert(BLKRAGET == 0x1263);
 static_assert(BLKFRAGET == 0x1265);
 static_assert(BLKSSZGET == 0x1268);
@@ -67,6 +68,7 @@ static_assert(offsetof(struct loop_config, info) == 8);
 static_assert(offsetof(struct loop_config, __reserved) == 240);
 
 constexpr std::uint32_t I386_BLKGETSIZE64 = 0x80041272;
+constexpr std::uint32_t I386_BLKBSZGET = 0x80041270;
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
@@ -226,8 +228,10 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   case BLKGETSIZE:
   case BLKRAGET:
   case BLKFRAGET: return RunQuery<unsigned long>(Frame, FD, Command, GuestArgument);
+  // Linux encodes BLKBSZGET with native size_t but writes an int.
   case BLKSSZGET:
   case BLKALIGNOFF:
+  case BLKBSZGET:
   case BLKROGET: return RunQuery<int>(Frame, FD, Command, GuestArgument);
   case BLKPBSZGET:
   case BLKDISCARDZEROES:
@@ -269,6 +273,9 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   case BLKZEROOUT: return RunRangeMutation(Frame, FD, Command, GuestArgument);
   case I386_BLKGETSIZE64:
     return RunQuery32<std::uint64_t>(Frame, FD, BLKGETSIZE64, GuestArgument);
+  case I386_BLKBSZGET:
+    // Translate the compat request to the host's native command; both write an int.
+    return RunQuery32<int>(Frame, FD, BLKBSZGET, GuestArgument);
   case BLKGETDISKSEQ: return RunQuery32<std::uint64_t>(Frame, FD, Command, GuestArgument);
   case BLKROTATIONAL: return RunQuery32<std::uint16_t>(Frame, FD, Command, GuestArgument);
   case BLKGETSIZE: {
