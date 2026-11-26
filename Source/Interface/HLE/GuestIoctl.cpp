@@ -11,6 +11,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,29 @@ constexpr std::uint32_t IOC_WATCH_QUEUE_SET_SIZE = 0x5760;
 constexpr std::uint32_t IOC_WATCH_QUEUE_SET_FILTER = 0x5761;
 static_assert(IOC_WATCH_QUEUE_SET_SIZE == _IO('W', 0x60));
 static_assert(IOC_WATCH_QUEUE_SET_FILTER == _IO('W', 0x61));
+
+// x86-64 Linux UAPI: _IOWR('f', 134, struct fsverity_digest). Keep the
+// command and header local so this adapter does not depend on libc's fs-verity
+// header version or on the host target's pointer size.
+constexpr std::uint32_t IOC_FS_MEASURE_VERITY = 0xc0046686;
+struct FsVerityDigestHeaderWire {
+  std::uint16_t DigestAlgorithm;
+  std::uint16_t DigestSize;
+};
+static_assert(sizeof(FsVerityDigestHeaderWire) == 4);
+static_assert(offsetof(FsVerityDigestHeaderWire, DigestAlgorithm) == 0);
+static_assert(offsetof(FsVerityDigestHeaderWire, DigestSize) == 2);
+static_assert(IOC_FS_MEASURE_VERITY == _IOWR('f', 134, FsVerityDigestHeaderWire));
+
+constexpr std::uint16_t FsVerityHashAlgSha256 = 1;
+constexpr std::uint16_t FsVerityHashAlgSha512 = 2;
+constexpr std::uint16_t FsVerityMaxDigestSize = 64;
+struct FsVerityDigestBufferWire {
+  FsVerityDigestHeaderWire Header;
+  std::uint8_t Digest[FsVerityMaxDigestSize];
+};
+static_assert(sizeof(FsVerityDigestBufferWire) == sizeof(FsVerityDigestHeaderWire) + FsVerityMaxDigestSize);
+static_assert(offsetof(FsVerityDigestBufferWire, Digest) == sizeof(FsVerityDigestHeaderWire));
 
 struct WatchNotificationFilterHeaderWire {
   std::uint32_t NumFilters;
@@ -254,6 +278,62 @@ std::uint64_t SetWatchQueueFilter(FEXCore::Core::CpuStateFrame* Frame, std::int3
   return IoctlResult(::ioctl(StableFD.Get(), IOC_WATCH_QUEUE_SET_FILTER, &Captured));
 }
 
+std::uint64_t MeasureVerity(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
+                            std::uint64_t GuestArgument) {
+  // Linux checks the file/inode before reading digest_size. Read only that
+  // input field; if it is inaccessible, use a zero-capacity local request so
+  // ENODATA, ENOTTY, and EBADF still take precedence over EFAULT.
+  std::uint16_t InputCapacity {};
+  bool CapacityReadable = false;
+  constexpr std::uint64_t CapacityOffset = offsetof(FsVerityDigestHeaderWire, DigestSize);
+  if (GuestArgument <= UINT64_MAX - CapacityOffset - sizeof(InputCapacity)) {
+    CapacityReadable = CopyFromGuest(Frame, GuestArgument + CapacityOffset, &InputCapacity, sizeof(InputCapacity));
+  }
+
+  FsVerityDigestBufferWire Digest {};
+  Digest.Header.DigestSize = CapacityReadable ? std::min(InputCapacity, FsVerityMaxDigestSize) : 0;
+  errno = 0;
+  if (::ioctl(FD, IOC_FS_MEASURE_VERITY, &Digest) == -1) {
+    if (!CapacityReadable && errno == EOVERFLOW) {
+      // The zero-capacity local call reached a verity-enabled inode, so the
+      // kernel's next failure would be its get_user(digest_size) fault.
+      return ErrorResult(EFAULT);
+    }
+    return ErrorResult(errno);
+  }
+  if (!CapacityReadable) {
+    return ErrorResult(EFAULT);
+  }
+
+  const std::size_t ExpectedDigestSize =
+    Digest.Header.DigestAlgorithm == FsVerityHashAlgSha256 ? 32
+    : Digest.Header.DigestAlgorithm == FsVerityHashAlgSha512 ? 64
+                                                             : 0;
+  if (ExpectedDigestSize == 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  if (Digest.Header.DigestSize != ExpectedDigestSize || Digest.Header.DigestSize > FsVerityMaxDigestSize) {
+    return ErrorResult(EIO);
+  }
+  if (Digest.Header.DigestSize > InputCapacity) {
+    return ErrorResult(EOVERFLOW);
+  }
+
+  // The kernel writes the output header before the digest. Keep those writes
+  // separate so an inaccessible payload preserves the kernel's partial-write
+  // behavior instead of suppressing an already successful header copy.
+  const FsVerityDigestHeaderWire OutputHeader = Digest.Header;
+  if (!CopyToGuest(Frame, GuestArgument, &OutputHeader, sizeof(OutputHeader))) {
+    return ErrorResult(EFAULT);
+  }
+  const std::uint64_t DigestAddress = GuestArgument + sizeof(OutputHeader);
+  if (Digest.Header.DigestSize > UINT64_MAX - DigestAddress ||
+      !CopyToGuest(Frame, DigestAddress, Digest.Digest, Digest.Header.DigestSize)) {
+    return ErrorResult(EFAULT);
+  }
+  return 0;
+}
+
 std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                          std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
@@ -270,6 +350,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     return IoctlResult(::ioctl(FD, Command, static_cast<unsigned long>(GuestArgument)));
   }
   case IOC_WATCH_QUEUE_SET_FILTER: return SetWatchQueueFilter(Frame, FD, GuestArgument);
+  case IOC_FS_MEASURE_VERITY: return MeasureVerity(Frame, FD, GuestArgument);
   case FIONREAD: {
     int AvailableBytes {};
     const int Result = ::ioctl(FD, Command, &AvailableBytes);
