@@ -52,6 +52,18 @@ Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
   }
   return Ext80CompareClass::Ordered;
 }
+
+WasmVector CanonicalizePseudoDenormalForNumericCompare(WasmVector Value) {
+  constexpr uint32_t ExponentMask = 0x7fffu;
+  constexpr uint32_t IntegerBit = 0x8000'0000u;
+  if ((Value[2] & ExponentMask) == 0 && (Value[1] & IntegerBit) != 0) {
+    // x87 treats exponent-zero encodings with the integer bit set like the
+    // corresponding exponent-one normal value. Keep the original operand for
+    // exception classification, and canonicalize only the numeric compare.
+    Value[2] = (Value[2] & 0xffff'8000u) | 1u;
+  }
+  return Value;
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
@@ -76,7 +88,10 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, Wasm
     return Unordered;
   }
 
-  const auto Result = FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CMP>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+  const auto NumericLeft = CanonicalizePseudoDenormalForNumericCompare(Left);
+  const auto NumericRight = CanonicalizePseudoDenormalForNumericCompare(Right);
+  const auto Result = FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CMP>::handle(
+    FCW, ToGuestVector(NumericLeft), ToGuestVector(NumericRight), Frame);
   // SoftFloat does not report DE. A masked x87 comparison records it only
   // when both operands are ordered. Leave result and other flags untouched.
   if ((FCW & 2) != 0 && !Unsupported && (Result & Unordered) == 0 &&
