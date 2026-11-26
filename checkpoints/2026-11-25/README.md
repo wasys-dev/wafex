@@ -1468,6 +1468,29 @@ Coverage remains limited to the trusted fixed-size file. Coherence
 with descriptor writers, readers in a separate process without a
 local mapping, and the SQLite WAL workload remain open.
 
+### File descriptor access across independent mapping owners
+
+Private `123db14` adds a descriptor-authorized broker request to flush
+all resident leases for its pinned file. The broker checks file type,
+identity and fixed size. `3bd8714` and `3067c17` use this request for
+descriptor reads and whole-file fsync/fdatasync in the matching trusted
+session. The reader does not need a local mapping or another owner's
+lease token.
+
+A Wasm64 broker started two independent FEX processes running static
+x86-64 ELFs. The writer kept its mapping live. Before the reader's
+pread, the broker confirmed the file still held the original value
+while shared memory held the updated one. The reader opened the file
+read-only and saw the update. It then opened the same file write-only
+and used fsync to persist a second mapped write. The broker checked
+both file contents, rejected unrelated and path-only descriptors, and
+reaped both zero-exit processes. Node and two Chromium 153.0.8010.36
+rounds confirmed machine and device shutdown. The normal FEX target
+also built. See the recovery archive `2026-11-27/fex-x86-writable-lease-peer`.
+
+Ordinary descriptor writes into the pinned file, launcher endpoint
+isolation, dynamically sized files, and live SQLite WAL are still open.
+
 ## Unmodified Git reading packed history
 
 Ubuntu Git 2.43.0 ran from its original x86-64 executable. The
