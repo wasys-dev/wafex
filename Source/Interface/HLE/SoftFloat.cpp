@@ -185,10 +185,11 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   GuestVector Result {};
   const auto BinaryOperation = static_cast<WasmSoftFloatBinary>(Operation);
 
-  if ((BinaryOperation == WasmSoftFloatBinary::Add || BinaryOperation == WasmSoftFloatBinary::Subtract) &&
+  if ((BinaryOperation == WasmSoftFloatBinary::Add || BinaryOperation == WasmSoftFloatBinary::Subtract ||
+       BinaryOperation == WasmSoftFloatBinary::Multiply || BinaryOperation == WasmSoftFloatBinary::Divide) &&
       (FCW & 1) != 0 && (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right))) {
     // Masked invalid on an unsupported x87 encoding returns the negative
-    // indefinite for both addition and subtraction.
+    // indefinite for the basic arithmetic operations.
     Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
     return FromWords({0, 0xc000'0000u, 0xffff, 0});
   }
