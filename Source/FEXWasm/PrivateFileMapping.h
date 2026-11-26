@@ -13,11 +13,14 @@ class WasmSharedMemoryAccess;
 } // namespace FEXCore::CPU
 
 namespace FEX::HLE {
-// The caller must keep the mapped file immutable for the entire lifetime of
-// every mapping prepared with this session.
+// Read-only auxiliary leases require the caller to keep the file immutable for
+// each lease's lifetime. Writable mode is only for a broker-managed,
+// fixed-size file; the caller must prevent external mutations while leases
+// are live and use the broker's flush/release lifecycle.
 struct WasmAuxiliaryFileMappingSession {
   std::shared_ptr<FEXCore::CPU::WasmSharedMemoryAccess> Memory;
   std::shared_ptr<FEXCore::CPU::WasmSharedFileLeaseClient> Client;
+  bool Writable {false};
 };
 
 // Prepares a regular file-backed MAP_PRIVATE or MAP_SHARED mapping. Guest pages after the

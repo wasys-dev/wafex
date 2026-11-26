@@ -38,8 +38,14 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
   if (Length == 0 || (Protection & ~ValidProtectionMask) != 0 || Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0) {
     return Fail(EINVAL);
   }
-  if (Auxiliary != nullptr && (!Shared || (Protection != 0 && Protection != FEXCore::CPU::WasmGuestAddressSpace::Read))) {
-    return Fail(EOPNOTSUPP);
+  if (Auxiliary != nullptr) {
+    constexpr std::uint32_t AuxiliaryProtectionMask =
+      FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write;
+    if (!Shared || (Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0 ||
+        (!Auxiliary->Writable && Protection != 0 && Protection != FEXCore::CPU::WasmGuestAddressSpace::Read) ||
+        (Auxiliary->Writable && (Protection & ~AuxiliaryProtectionMask) != 0)) {
+      return Fail(EOPNOTSUPP);
+    }
   }
   if (Auxiliary != nullptr && (!Auxiliary->Memory || !Auxiliary->Client)) {
     return Fail(EINVAL);
@@ -71,7 +77,9 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
   std::optional<FEXCore::CPU::WasmGuestFileBacking> FileBacking;
   std::optional<FEXCore::CPU::WasmGuestFileSourceInfo> FileSourceInfo;
   if (Shared) {
-    FileSourceInfo = FEXCore::CPU::WasmGuestBacking::OpenFileSource(FD, true, (Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0);
+    const bool AuxiliaryWritable = Auxiliary != nullptr && Auxiliary->Writable;
+    const bool GuestRequestsWrite = AuxiliaryWritable || (Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) != 0;
+    FileSourceInfo = FEXCore::CPU::WasmGuestBacking::OpenFileSource(FD, true, GuestRequestsWrite);
     if (!FileSourceInfo) {
       return std::nullopt;
     }
@@ -96,7 +104,8 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
       const bool GuestBaseFromBacking = !ExactAddress && !NeedsGuestPlacement;
       const std::uint32_t MaximumProtection =
         Auxiliary != nullptr
-          ? FEXCore::CPU::WasmGuestAddressSpace::Read
+          ? FEXCore::CPU::WasmGuestAddressSpace::Read |
+              (AuxiliaryWritable && FileSourceInfo->FileSource->IsWritable() ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0)
           : FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Execute |
               (FileSourceInfo->FileSource->IsWritable() ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0);
 
@@ -135,7 +144,8 @@ std::optional<WasmAnonymousMapping> PrepareWasmPrivateFileMapping(
           if (Auxiliary != nullptr) {
             std::uint64_t AuxiliaryOffset {};
             auto AuxiliaryPage = FEXCore::CPU::WasmGuestAuxiliaryReadBacking::Acquire(
-              Auxiliary->Memory, Auxiliary->Client, FileSourceInfo->FileSource->GetFileDescriptor(), PageFileOffset, AuxiliaryOffset);
+              Auxiliary->Memory, Auxiliary->Client, FileSourceInfo->FileSource->GetFileDescriptor(), PageFileOffset,
+              AuxiliaryOffset, AuxiliaryWritable);
             if (!AuxiliaryPage) {
               return std::nullopt;
             }
