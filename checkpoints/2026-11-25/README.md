@@ -2999,6 +2999,35 @@ and device shutdown. Evidence and exact images are retained under
 The opt-in profile still requires a sole parent thread. General guest
 signal delivery and abnormal child termination remain separate work.
 
+### Borrowed child signal dispositions
+
+JIT `07220fa` gives a borrowed x86-64 child independent default and
+ignored dispositions in its pre-exec syscall path. With
+`CLONE_CLEAR_SIGHAND`, the child retains inherited ignores and starts
+with default dispositions for caught signals. Its `rt_sigaction`
+uses the x86-64 kernel layout and strips unsupported flag bits.
+The exec handoff applies the child's dispositions to its separate
+host sighand and restores the previous host actions if exec fails.
+
+The x86 fixture changed two dispositions in the child, checked them
+again after image replacement, and confirmed that the parent retained
+both of its original values. It passed on native Linux, Node and two
+Chromium rounds. Both browser rounds confirmed machine and device
+closure. The unmodified Ninja and GNU Make two-job workloads also
+passed again in Node on this build. The profile still defers translated signal delivery and
+still excludes host-libc-reserved signals from the physical handoff.
+
+### Standalone FWAIT signal and retry
+
+Fixture `1cbef28` exercises the existing waiting-instruction path
+with masked, clear and pending unmasked x87 invalid status. It checks
+`SIGFPE/FPE_FLTINV` at the FWAIT instruction, trap 16, and the saved
+x87 control word and status. After clearing the saved exception it
+retries that instruction and verifies that the x87 stack value survived.
+Native Linux, Node and two Chromium rounds passed with shutdown.
+Both images, fixed input hashes and logs are preserved under
+`~/.local/state/codex-private-recovery/20261126/fex-borrowed-sigaction-fwait`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
