@@ -2936,6 +2936,31 @@ and process identity syscalls. Child exec, signal semantics, cleanup after
 abnormal child termination and unmodified posix_spawn consumers remain
 pending.
 
+### Exec replacement and failure recovery
+
+FEX `549e20981` and JIT `699acd0` reuse the existing FEX pathname
+and argument preparation for a borrowed x86-64 child's execve. The child
+captures the resolved host request in the shared launch owner, unwinds
+its translated execution and releases its code and signal resources
+before calling the host kernel. If exec fails, it restores the host
+signal actions and resumes at the next x86 instruction with the
+kernel's negative errno.
+
+The static x86 fixture first executes a readable ELF with mode 0644.
+The host returns EACCES, the child resumes and the parent reads that
+result before wait4. A second child replaces itself with the x86
+fixture and checks argv, environment and exit status in the new image.
+Native Linux, Node and two Chromium rounds passed. Node awaited shutdown
+and both browser rounds confirmed machine and device closure. The
+matching image and logs are retained under
+`~/.local/state/codex-private-recovery/20261126/fex-shared-exec`.
+
+The unmodified Ninja and GNU Make still failed in this revision.
+Target traces confirmed that clone succeeded and both reached x86
+rt_sigprocmask in the borrowed child. Ninja then requested setpgid.
+Make requested getuid and setresuid. These pre-exec operations are
+a separate increment.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
