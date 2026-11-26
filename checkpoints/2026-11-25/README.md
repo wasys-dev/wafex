@@ -2979,6 +2979,26 @@ rounds with shutdown. Evidence is under
 The separate Ninja run advanced to its openat file action and still
 returned EOPNOTSUPP in this revision.
 
+### Ninja file actions
+
+JIT `037de02` sends the borrowed child's openat through the existing
+FEX path, guest-memory and flag conversion. Unmodified Ninja
+`1.13.2.git.kitware.jobserver-pipe-1` ran two build jobs with its
+normal x86 shell and cat. The launcher verified both expected output
+lines and exit 0.
+
+The Node run and two Chromium rounds in one browser page passed.
+Both browser rounds confirmed machine and device shutdown. The initial
+Chromium attempt reported a renderer crash while a separate Node
+regression was active. The same image passed both rounds when run
+alone. The crash cause was not established. GNU Make 4.3 passed again
+with this build in Node and two Chromium rounds, including machine
+and device shutdown. Evidence and exact images are retained under
+`~/.local/state/codex-private-recovery/20261126/fex-posix-spawn-ninja`.
+
+The opt-in profile still requires a sole parent thread. General guest
+signal delivery and abnormal child termination remain separate work.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
