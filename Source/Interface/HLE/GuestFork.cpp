@@ -9,6 +9,8 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#include "FEXWasm/BorrowedExec.h"
+#include "FEXWasm/BorrowedExecSignals.h"
 #include "FEXWasm/BorrowedForkTLS.h"
 #include "LinuxSyscalls/x64/SyscallsEnum.h"
 #endif
@@ -64,10 +66,38 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
 struct BorrowedChildLaunch {
   ThreadStateObject* Parent;
   std::uint64_t StackPointer;
+  std::uint64_t SignalMask {};
   FEXWasmBorrowedForkTLS TLS {};
+  BorrowedExec Exec {};
 };
 
-constinit thread_local ThreadStateObject* BorrowedChild {};
+struct BorrowedChildDispatch {
+  ThreadStateObject& Thread;
+  BorrowedExec& Exec;
+};
+
+constinit thread_local BorrowedChildDispatch* BorrowedChild {};
+constexpr std::uint64_t BorrowedBlockedSignals = ~std::uint64_t {0};
+
+long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
+  BorrowedExecSignals Actions;
+  int Error = Actions.ClearCaught();
+  long Result {};
+  if (Error == 0) {
+    if (SetSignalMask(Launch.SignalMask) == 0) {
+      Result = Launch.Exec.Execute();
+      if (SetSignalMask(BorrowedBlockedSignals) != 0) {
+        std::_Exit(125);
+      }
+    } else {
+      Error = errno;
+    }
+  }
+  if (Actions.Restore() != 0) {
+    std::_Exit(125);
+  }
+  return Error ? -Error : Result;
+}
 
 int RunBorrowedChild(void* Opaque) {
   auto& Launch = *static_cast<BorrowedChildLaunch*>(Opaque);
@@ -77,25 +107,39 @@ int RunBorrowedChild(void* Opaque) {
 
   auto* Handler = _SyscallHandler;
   auto* ParentFrame = Launch.Parent->Thread->CurrentFrame;
-  auto* Child = Handler->TM.CreateThread(&ParentFrame->State, Launch.Parent->ThreadInfo.TID, Launch.Parent);
-  auto* Frame = Child->Thread->CurrentFrame;
-  Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  Frame->State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
-  Frame->State.rip += 2;
-  Child->ThreadInfo.WasmRobustListWordSize = sizeof(std::uint64_t);
+  FEXCore::Core::CPUState State;
+  std::memcpy(&State, &ParentFrame->State, sizeof(State));
+  State.gregs[FEXCore::X86State::REG_RAX] = 0;
+  State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
+  State.rip += 2;
 
-  // Allocate this worker's JIT and signal state in the child. The parent is
-  // suspended in clone. Keep signals blocked for this restricted profile.
-  Handler->RegisterTLSState(Child);
-  Handler->TM.TrackThread(Child);
-  Child->StatusCode = 125;
-  BorrowedChild = Child;
-  Child->Thread->CTX->ExecuteThread(Child->Thread);
-  BorrowedChild = nullptr;
-  const int Status = Child->StatusCode;
-  Handler->UninstallTLSState(Child);
-  Handler->TM.DestroyThread(Child);
-  return Status;
+  for (;;) {
+    auto* Child = Handler->TM.CreateThread(&State, Launch.Parent->ThreadInfo.TID, Launch.Parent);
+    Child->ThreadInfo.WasmRobustListWordSize = sizeof(std::uint64_t);
+    Handler->RegisterTLSState(Child);
+    Handler->TM.TrackThread(Child);
+    Child->StatusCode = 125;
+    BorrowedChildDispatch Dispatch {*Child, Launch.Exec};
+    BorrowedChild = &Dispatch;
+    Child->Thread->CTX->ExecuteThread(Child->Thread);
+    BorrowedChild = nullptr;
+    const int Status = Child->StatusCode;
+    const bool PendingExec = Launch.Exec.Ready();
+    if (PendingExec) {
+      std::memcpy(&State, &Child->Thread->CurrentFrame->State, sizeof(State));
+    }
+    Handler->UninstallTLSState(Child);
+    Handler->TM.DestroyThread(Child);
+    if (!PendingExec) {
+      return Status;
+    }
+
+    // At this point the only exec inputs live in the parent's launch owner.
+    // The x86 dispatcher, child code arena and signal TLS have unwound.
+    const long Result = ExecuteBorrowedChildExec(Launch);
+    Launch.Exec.Reset();
+    State.gregs[FEXCore::X86State::REG_RAX] = static_cast<std::uint64_t>(Result);
+  }
 }
 
 std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer) {
@@ -113,10 +157,8 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   int Error = FEXWasmPrepareBorrowedForkTLS(&Launch.TLS);
   int PID = -1;
   bool SignalsBlocked = false;
-  std::uint64_t PreviousMask {};
   if (Error == 0) {
-    const std::uint64_t Blocked = ~std::uint64_t {0};
-    if (SetSignalMask(Blocked, &PreviousMask) != 0) {
+    if (SetSignalMask(BorrowedBlockedSignals, &Launch.SignalMask) != 0) {
       Error = errno;
     } else {
       SignalsBlocked = true;
@@ -127,7 +169,7 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   (void)FEXWasmReleaseBorrowedForkTLS(&Launch.TLS);
   ReleaseWasmForkStack(Stack);
   if (SignalsBlocked) {
-    (void)SetSignalMask(PreviousMask);
+    (void)SetSignalMask(Launch.SignalMask);
   }
   return PID < 0 ? ErrorResult(Error) : static_cast<std::uint64_t>(PID);
 }
@@ -258,18 +300,40 @@ int RunForkChild(void* Opaque) {
 } // namespace
 
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  return BorrowedChild && Frame == BorrowedChild->Thread.Thread->CurrentFrame;
+}
+
+std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFrame* Frame, int DirFD, const char* Path,
+                                                   char* const* Argv, char* const* Envp, int Flags) noexcept {
+  if (!IsWasmBorrowedForkFrame(Frame)) {
+    return std::nullopt;
+  }
+  if (DirFD != AT_FDCWD || Flags != 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  const int Error = BorrowedChild->Exec.Capture(Path, Argv, Envp);
+  if (Error != 0) {
+    return ErrorResult(Error);
+  }
+  BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
+  return 0;
+}
+
 std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Number, std::uint64_t Arg0) {
-  if (!BorrowedChild || Frame != BorrowedChild->Thread->CurrentFrame) {
+  if (!IsWasmBorrowedForkFrame(Frame)) {
     return std::nullopt;
   }
   switch (Number) {
+  case FEX::HLE::x64::SYSCALL_x64_execve:
+    return std::nullopt;
   case FEX::HLE::x64::SYSCALL_x64_exit:
   case FEX::HLE::x64::SYSCALL_x64_exit_group:
-    BorrowedChild->StatusCode = static_cast<int>(Arg0 & 0xff);
-    BorrowedChild->SignalReason.store(SignalEvent::Stop, std::memory_order_release);
+    BorrowedChild->Thread.StatusCode = static_cast<int>(Arg0 & 0xff);
+    BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
     return 0;
-  case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->ThreadInfo.PID;
-  case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->ThreadInfo.TID;
+  case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->Thread.ThreadInfo.PID;
+  case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->Thread.ThreadInfo.TID;
   default: return ErrorResult(EOPNOTSUPP);
   }
 }

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/BorrowedExec.h"
+#include "FEXWasm/HostSyscall.h"
+
+#include <cerrno>
+#include <fcntl.h>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <sys/syscall.h>
+#include <vector>
+
+namespace FEX::HLE {
+
+struct BorrowedExec::State {
+  std::string Path;
+  std::vector<std::string> Arguments;
+  std::vector<std::string> Environment;
+  std::vector<char*> ArgumentPointers;
+  std::vector<char*> EnvironmentPointers;
+  bool NullArguments {};
+  bool NullEnvironment {};
+};
+
+namespace {
+void CopyVector(char* const* Source, std::vector<std::string>& Strings, std::vector<char*>& Pointers) {
+  if (!Source) {
+    return;
+  }
+  for (auto* const* Item = Source; *Item; ++Item) {
+    Strings.emplace_back(*Item);
+  }
+  // Build pointers only after all strings are in their final vector locations.
+  // In particular, short strings may reside inside the vector elements.
+  Pointers.reserve(Strings.size() + 1);
+  for (auto& String : Strings) {
+    Pointers.push_back(String.data());
+  }
+  Pointers.push_back(nullptr);
+}
+} // namespace
+
+BorrowedExec::BorrowedExec() noexcept = default;
+BorrowedExec::~BorrowedExec() = default;
+
+int BorrowedExec::Capture(const char* Path, char* const* Argv, char* const* Envp) noexcept {
+  if (Pending) {
+    return EBUSY;
+  }
+  if (!Path) {
+    return EFAULT;
+  }
+  try {
+    auto Next = std::make_unique<State>();
+    Next->Path = Path;
+    Next->NullArguments = !Argv;
+    Next->NullEnvironment = !Envp;
+    CopyVector(Argv, Next->Arguments, Next->ArgumentPointers);
+    CopyVector(Envp, Next->Environment, Next->EnvironmentPointers);
+    Pending = std::move(Next);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return ENOMEM;
+  } catch (const std::length_error&) {
+    return E2BIG;
+  }
+}
+
+bool BorrowedExec::Ready() const noexcept {
+  return static_cast<bool>(Pending);
+}
+
+long BorrowedExec::Execute() const noexcept {
+  if (!Pending) {
+    return -EINVAL;
+  }
+  const int SavedErrno = errno;
+  const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>(Pending->Path.c_str()),
+                                        reinterpret_cast<long>(Pending->NullArguments ? nullptr : Pending->ArgumentPointers.data()),
+                                        reinterpret_cast<long>(Pending->NullEnvironment ? nullptr : Pending->EnvironmentPointers.data()), 0);
+  const long RawResult = Result == -1 ? -static_cast<long>(errno) : Result;
+  errno = SavedErrno;
+  return RawResult;
+}
+
+void BorrowedExec::Reset() noexcept {
+  Pending.reset();
+}
+
+} // namespace FEX::HLE

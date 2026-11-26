@@ -18,6 +18,10 @@ struct clone3_args;
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Frame, const clone3_args& Clone);
 
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+FEX_DEFAULT_VISIBILITY bool IsWasmBorrowedForkFrame(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryQueueWasmBorrowedExec(FEXCore::Core::CpuStateFrame* Frame, int DirFD,
+                                                                          const char* Path, char* const* Argv,
+                                                                          char* const* Envp, int Flags) noexcept;
 FEX_DEFAULT_VISIBILITY std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateFrame* Frame,
                                                                           std::uint64_t Number, std::uint64_t Arg0);
 #endif

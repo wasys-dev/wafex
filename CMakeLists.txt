@@ -486,6 +486,10 @@ if(FEX_WASM_SHARED_GUEST_VFORK)
   endif()
   target_link_libraries(FEXWasmLinuxRuntimeSources INTERFACE FEXWasmBorrowedForkTLS)
   target_compile_definitions(FEXWasmLinuxRuntimeSources INTERFACE FEX_WASM_SHARED_GUEST_VFORK=1)
+  target_sources(FEXWasmLinuxRuntimeSources INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExec.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/BorrowedExecSignals.cpp"
+  )
 endif()
 if(ARCHITECTURE_wasm64)
   # The first byte beyond the selected host memory must remain inaccessible
