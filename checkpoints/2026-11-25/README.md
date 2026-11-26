@@ -3248,6 +3248,24 @@ These are loopback and explicit trust-root checks. The exact
 images and logs are under
 `~/.local/state/codex-private-recovery/20261126/fex-curl-loopback`.
 
+### Descriptor duplication before borrowed child exec
+
+JIT `998539f` lets the opt-in x86-64 borrowed child call `dup`,
+`dup3`, and the `F_DUPFD` and `F_DUPFD_CLOEXEC` commands.
+These operations use the child's separate Linux descriptor table.
+The fixture checked the returned descriptors, close-on-exec flags,
+and `EINVAL` when `dup3` targets the source itself. It closed the
+child's original descriptor and used the duplicate to replace its
+image. The parent kept its original descriptor and offset, and
+the child's destination descriptor remained absent in the parent.
+
+The old Node image failed during descriptor setup. Native Linux,
+Node and two Chromium 151.0.7922.34 rounds verified the corrected
+flow. Both browser rounds confirmed machine and device closure.
+The earlier read-only descriptor path passed again in Node.
+The exact images and logs are under
+`~/.local/state/codex-private-recovery/20261126/fex-borrowed-duplicate-fds`.
+
 ## Extended precision exponent extraction
 
 JIT `ad6e9b5` adds `ilogbl` and `logbl` at `GLIBC_2.2.5`. Both use x87
