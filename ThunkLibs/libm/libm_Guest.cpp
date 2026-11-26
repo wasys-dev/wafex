@@ -294,6 +294,59 @@ long double X87C23FloatingExtremum(const long double& Left, const long double& R
   return WithX87Sign(LeftRaw, LeftRaw.SignExponent & X87Sign);
 }
 
+template<bool Maximum>
+long double X87LegacyMagnitudeExtremum(const long double& Left, const long double& Right) noexcept {
+  const X87Encoding LeftRaw = ReadX87Encoding(Left);
+  const X87Encoding RightRaw = ReadX87Encoding(Right);
+  const bool LeftUnordered = X87OperandUnordered(LeftRaw);
+  const bool RightUnordered = X87OperandUnordered(RightRaw);
+  const bool LeftQuietNaN = X87IsQuietNaN(LeftRaw);
+  const bool RightQuietNaN = X87IsQuietNaN(RightRaw);
+
+  if (LeftQuietNaN && RightQuietNaN) {
+    // Legacy fmaxmagl/fminmagl retain the left qNaN payload when both inputs
+    // are quiet NaNs; C23 fmaximum_magl/fminimum_magl use a different path.
+    return WithX87Sign(LeftRaw, LeftRaw.SignExponent & X87Sign);
+  }
+  if (LeftQuietNaN && !RightUnordered) {
+    CheckX87OperandForDomain(Right, RightRaw);
+    return WithX87Sign(RightRaw, RightRaw.SignExponent & X87Sign);
+  }
+  if (RightQuietNaN && !LeftUnordered) {
+    // The legacy x87 path self-compares the right operand, so a subnormal in
+    // the left position does not set DE when the right operand is a qNaN.
+    return WithX87Sign(LeftRaw, LeftRaw.SignExponent & X87Sign);
+  }
+  if (LeftUnordered || RightUnordered) {
+    // This preserves the legacy x87 FADDP NaN propagation and invalid flags
+    // for signaling NaNs and unsupported encodings.
+    return X87FloatingExtremum<Maximum>(Left, Right);
+  }
+
+  const X87Comparison MagnitudeOrder = CompareX87(Left, Right, /*Magnitude=*/true);
+  if (MagnitudeOrder.Less) {
+    const X87Encoding& Selected = Maximum ? RightRaw : LeftRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+  if (MagnitudeOrder.Greater) {
+    const X87Encoding& Selected = Maximum ? LeftRaw : RightRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+
+  const X87Comparison NumericOrder = CompareX87(Left, Right, /*Magnitude=*/false);
+  if (NumericOrder.Less) {
+    const X87Encoding& Selected = Maximum ? RightRaw : LeftRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+  if (NumericOrder.Greater) {
+    const X87Encoding& Selected = Maximum ? LeftRaw : RightRaw;
+    return WithX87Sign(Selected, Selected.SignExponent & X87Sign);
+  }
+  // Equal values (including signed zero and equivalent pseudo-denormals)
+  // return the right argument in the legacy x87 implementation.
+  return WithX87Sign(RightRaw, RightRaw.SignExponent & X87Sign);
+}
+
 long double ScaleX87(long double Value, long Exponent) noexcept {
   auto Input = ReadX87Encoding(Value);
   const uint16_t InputExponent = Input.SignExponent & X87Exponent;
@@ -769,6 +822,51 @@ Float SelectFloatingExtremum(Float Left, Float Right, bool Maximum, bool PreferN
     // operand. Preserve glibc's preference for the left NaN when both qualify.
     const UInt NaNBits = (LeftBits & ~SignBit) > Infinity ? LeftBits : RightBits;
     return std::bit_cast<Float>(NaNBits | QuietBit);
+  }
+  __builtin_unreachable();
+}
+
+template<typename UInt, typename Float>
+Float SelectLegacyMagnitudeExtremum(Float Left, Float Right, bool Maximum) noexcept {
+  constexpr UInt SignBit = UInt{1} << (sizeof(UInt) * 8 - 1);
+  const UInt LeftBits = std::bit_cast<UInt>(Left);
+  const UInt RightBits = std::bit_cast<UInt>(Right);
+  if (IsSignalingNaN(Left) || IsSignalingNaN(Right)) {
+    return PropagateNaN(Left, Right);
+  }
+
+  const Float LeftMagnitude = std::bit_cast<Float>(LeftBits & ~SignBit);
+  const Float RightMagnitude = std::bit_cast<Float>(RightBits & ~SignBit);
+  switch (CompareQuietly(LeftMagnitude, RightMagnitude)) {
+  case FloatingOrder::Less:
+    return Maximum ? Right : Left;
+  case FloatingOrder::Greater:
+    return Maximum ? Left : Right;
+  case FloatingOrder::Equal:
+    // The legacy routines use MAXSS/MAXSD or MINSS/MINSD for equal
+    // magnitudes. These instructions choose the right operand on ties,
+    // including opposite signed zeros and DAZ-equal subnormals.
+    if constexpr (sizeof(Float) == sizeof(double)) {
+      if (Maximum) {
+        __asm__ volatile("maxsd %1, %0" : "+x"(Left) : "x"(Right));
+      } else {
+        __asm__ volatile("minsd %1, %0" : "+x"(Left) : "x"(Right));
+      }
+    } else {
+      if (Maximum) {
+        __asm__ volatile("maxss %1, %0" : "+x"(Left) : "x"(Right));
+      } else {
+        __asm__ volatile("minss %1, %0" : "+x"(Left) : "x"(Right));
+      }
+    }
+    return Left;
+  case FloatingOrder::Unordered: {
+    // glibc self-compares the right operand to choose a number when it is
+    // numeric. If it is unordered, it keeps the left operand. Besides
+    // selecting the same qNaN payload, this preserves its asymmetric DE
+    // behavior for a subnormal paired with a qNaN.
+    return CompareQuietly(Right, Right) == FloatingOrder::Unordered ? Left : Right;
+  }
   }
   __builtin_unreachable();
 }
@@ -1589,6 +1687,30 @@ float fminimum_numf(float Left, float Right) noexcept {
 
 long double fminimum_numl(long double Left, long double Right) noexcept {
   return X87C23FloatingExtremum<false, true, false>(Left, Right);
+}
+
+double fmaxmag(double Left, double Right) noexcept {
+  return SelectLegacyMagnitudeExtremum<uint64_t>(Left, Right, /*Maximum=*/true);
+}
+
+float fmaxmagf(float Left, float Right) noexcept {
+  return SelectLegacyMagnitudeExtremum<uint32_t>(Left, Right, /*Maximum=*/true);
+}
+
+long double fmaxmagl(long double Left, long double Right) noexcept {
+  return X87LegacyMagnitudeExtremum<true>(Left, Right);
+}
+
+double fminmag(double Left, double Right) noexcept {
+  return SelectLegacyMagnitudeExtremum<uint64_t>(Left, Right, /*Maximum=*/false);
+}
+
+float fminmagf(float Left, float Right) noexcept {
+  return SelectLegacyMagnitudeExtremum<uint32_t>(Left, Right, /*Maximum=*/false);
+}
+
+long double fminmagl(long double Left, long double Right) noexcept {
+  return X87LegacyMagnitudeExtremum<false>(Left, Right);
 }
 
 double fmaximum_mag(double Left, double Right) noexcept {

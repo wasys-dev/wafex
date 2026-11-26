@@ -60,6 +60,7 @@ GLIBC_2.24 {
 
 GLIBC_2.25 {
   global: __iseqsig; __iseqsigf; __iseqsigl; __iscanonicall; canonicalize; canonicalizef; canonicalizel;
+          fmaxmag; fmaxmagf; fmaxmagl; fminmag; fminmagf; fminmagl;
           totalorder; totalorderf; totalordermag; totalordermagf;
           fesetexcept; fetestexceptflag;
           getpayload; getpayloadf; getpayloadl;
