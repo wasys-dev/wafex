@@ -104,13 +104,13 @@ const stop_worker = () => {
   try {
     retire_active_generated_code();""",
     )
-    anchor = "      worker_exit() {\n        terminate_for_membership_retirement(cleanup_active_worker_membership());"
+    anchor = "      worker_exit() {\n"
     replace_once(
         worker,
         anchor,
         """      worker_exit() {
         retire_active_generated_code();
-        terminate_for_membership_retirement(cleanup_active_worker_membership());""",
+""",
     )
     anchor = "  const poll_threads = new WeakMap<WebAssembly.Instance, ReturnType<typeof user_poll_thread>>();"
     replace_once(
