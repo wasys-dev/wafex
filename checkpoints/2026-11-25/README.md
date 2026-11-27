@@ -5085,4 +5085,7 @@ machine and both devices closed, page and browser closed):
   - `vm-run-posix-mq-shm-sem-notify` (`#611`, `pthread_create` + `pthread_join` followed by cross-arch `posix_spawn` and POSIX message queues, shared memory & semaphores);
   - `vm-run-numa-ioctl-hardening` (`#686`, single-node `GuestNuma` bounds/`EFAULT` + `GuestSocketIoctl` `0x8900..0x89FF`/`0x5400..0x54FF` & `FIOCLEX`/`FIONCLEX` passthrough across `x86-64` & `i386`);
   - `vm-run-libm-fenv-complex-cxx` (`#688`, C++ `<cmath>`/`<cfenv>`/`<complex>` directed rounding, FP exceptions, transcendentals, `NaN`/`±Inf`/`-0.0`/subnormals across `x86-64` & `i386`);
-  - `vm-run-sigqueue-sigwait-pselect-ppoll` (`#589`, queued `sigqueue`/`sigtimedwait`, `pselect`/`ppoll`, and post-thread `posix_spawn` across `x86-64` & `i386`).
+  - `vm-run-sigqueue-sigwait-pselect-ppoll` (`#589`, queued `sigqueue`/`sigtimedwait`, `pselect`/`ppoll`, and post-thread `posix_spawn` across `x86-64` & `i386`);
+  - `vm-run-proc-self-rlimit-prctl-inotify` (`#697`, `/proc/self/{maps,status,stat,fd,exe,cmdline}`, `prlimit64`, `prctl`, `inotify`, `flock`/`fcntl` advisory locks across `x86-64` & `i386`);
+  - `vm-run-x86-bitops-sse42-aes-crc` (`#698`, CPUID-gated `popcnt`/`lzcnt`/`BMI1`/`BMI2`, SSE4.2 `crc32`/`pcmpistri`/`pcmpestri`, `pclmulqdq`, NIST AES-128 keygen/enc/dec across `x86-64` & `i386`);
+  - `vm-run-sqlite3-json-threads` (`#661`, real system `libsqlite3.so.0` + C++ STL/threads/filesystem/regex/chrono worker pool across `x86-64` & `i386`).
