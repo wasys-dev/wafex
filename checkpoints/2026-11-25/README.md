@@ -5060,4 +5060,7 @@ machine and both devices closed, page and browser closed):
   - `vm-run-sock-unix-cmsg-cred-fd` (`#507`, `AF_UNIX` `SOCK_STREAM` + `SOCK_SEQPACKET` `SCM_RIGHTS` + `SCM_CREDENTIALS` / `SO_PEERCRED`);
   - `vm-run-aio-io-uring-eventfd` (`#519`, POSIX AIO / `io_uring` + `eventfd` readiness);
   - `vm-run-mmap-mremap-mprotect-msync` (`#515`, anon `mmap`/`mprotect`/`mremap`/`MADV_DONTNEED`, `MAP_SHARED` `msync` vs `MAP_PRIVATE` CoW, `PROT_NONE` `SIGSEGV` `SA_SIGINFO` recovery);
-  - `vm-run-sched-affinity-rusage-times` (`#497`, `sched_getaffinity`/`sched_setaffinity`, `getrusage`/`times`, `sysinfo`/`uname`/`getrandom`/`prlimit64`).
+  - `vm-run-sched-affinity-rusage-times` (`#497`, `sched_getaffinity`/`sched_setaffinity`, `getrusage`/`times`, `sysinfo`/`uname`/`getrandom`/`prlimit64`);
+  - `vm-run-pthread-rwlock-barrier-cond` (`#532`, `x86-64` + `i386` `--cpus 2` `pthread_rwlock`/`pthread_barrier`/`pthread_cond_timedwait` contention);
+  - `vm-run-renameat2-tmpfile-linkat` (`#544`, `x86-64` + `i386` `renameat2(RENAME_EXCHANGE/NOREPLACE)` / `O_TMPFILE` + `linkat(AT_EMPTY_PATH)` / `AT_SYMLINK_NOFOLLOW`).
+- `fex-wasm-jit` `701667f` (`Source/Interface/HLE/SoftwareMapRemap.cpp`, `test/mremap-split-vma-restore.c`): extends `WasmRemapGuestMemory` to traverse contiguous `VMATracking.VMAs` entries with matching `Resource`, contiguous `Offset`, matching `Flags`, and matching `ProtectionBits` when sub-range `mprotect` splits remain uncoalesced (`test/mremap-split-vma-restore.c` native pass + host `Emitter` CTest + `wasm64` SDK rebuild OK; end-to-end Node/Chrome workload prepared in `#575`).
