@@ -86,6 +86,32 @@ def patch_kernel(source, helpers):
         anchor
         + '\nimport { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
     )
+    anchor = "const stop_worker = () => {\n  try {"
+    replace_once(
+        worker,
+        anchor,
+        """const active_generated_code_retires = new Set<() => void>();
+const retire_active_generated_code = () => {
+  for (const retire of active_generated_code_retires) {
+    try {
+      retire();
+    } catch {}
+  }
+  active_generated_code_retires.clear();
+};
+
+const stop_worker = () => {
+  try {
+    retire_active_generated_code();""",
+    )
+    anchor = "      worker_exit() {\n        terminate_for_membership_retirement(cleanup_active_worker_membership());"
+    replace_once(
+        worker,
+        anchor,
+        """      worker_exit() {
+        retire_active_generated_code();
+        terminate_for_membership_retirement(cleanup_active_worker_membership());""",
+    )
     anchor = "  const poll_threads = new WeakMap<WebAssembly.Instance, ReturnType<typeof user_poll_thread>>();"
     replace_once(
         worker,
@@ -141,8 +167,14 @@ def patch_kernel(source, helpers):
         worker,
         anchor,
         """    maintenanceReady = true;
-    if (requestsGeneratedCode)
-      generated_code_retirements.set(created, () => generatedCode?.retire());
+    if (requestsGeneratedCode) {
+      const retire_generated = () => generatedCode?.retire();
+      active_generated_code_retires.add(retire_generated);
+      generated_code_retirements.set(created, () => {
+        active_generated_code_retires.delete(retire_generated);
+        retire_generated();
+      });
+    }
     return created;""",
     )
     anchor = "    instance = create_instance(context);"
