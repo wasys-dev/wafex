@@ -4790,6 +4790,27 @@ and `LiveLeases` returns to zero after `munmap`. Passed in Node and two
 Chromium 153 rounds (`::vm-test::pass`, machine and all 3 devices closed,
 page and browser closed).
 
+## Auxiliary lease in-place shrink and fixed overwrite
+
+A subsequent x86-64 guest probe (`remap_edge_cases_test`) verified
+in-place shrink of a 2-page leased read-only `MAP_SHARED` mapping
+(preserving prefix bytes while unmapping the tail), `EINVAL` on
+zero-length self-overlapping `MREMAP_FIXED`, and `MREMAP_FIXED`
+overwriting another live leased read-only mapping (`victim`) with clean
+lease reclamation. Passed in Node and two Chromium 153 rounds
+(`::vm-test::pass`, machine and all 3 devices closed, page and browser
+closed).
+
+## x87 stack-arithmetic unmasked exceptions and FSQRT edge flags
+
+FEX routes x87 stack arithmetic (`FADD`/`FSUB`/`FMUL`/`FDIV`/`*P`) and
+`OP_F80SQRTSTACK` to `WasmX87BinaryStack` / `WasmX87Sqrt`, and JIT
+`SoftFloatUnary.cpp` preserves operands/`TOP` on unmasked `#I`/`#D`/`#Z`,
+reports empty-stack `#IS` (`SF`/`IE`/`ES`/`B`), and sets exact `C1` on
+inexact rounding. Both `x87_faddp_fsqrt_test` (5/5 cases) and the
+previously failing `x87-faddp-unmasked/consumer` passed in Node and two
+Chromium 153 rounds (`::vm-test::pass`, machine/device/browser closure).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
