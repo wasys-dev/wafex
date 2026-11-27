@@ -4574,3 +4574,13 @@ output pointer. The Wasm x86-64 ioctl dispatch has no namespace
 output-buffer adapter for this request. Keep this gap in the
 private syscall compatibility path. See
 `2026-11-27/nsfs-pointer-ioctls`.
+
+## Original GNU timeout
+
+The distribution's x86-64 GNU `timeout` and `sleep` binaries ran
+with their original dynamic loader and libc. Running
+`timeout 0.3 /bin/sleep 5` gave the native exit status 124 and
+empty stdout in Node and two Chromium 153 rounds. The machines
+and devices closed in each run. Chromium also closed the page
+and browser. The image and logs are in
+`2026-11-27/coreutils-timeout`.
