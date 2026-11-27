@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/CodeInvalidation.h"
+#include "FEXWasm/TailCache.h"
 
 #include "Interface/Context/Context.h"
 
@@ -24,5 +25,6 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuS
 
   // Reuse the standard HLE invalidation path so lookup-cache entries and JIT
   // code generations are retired with the same lifetime rules as native FEX.
+  FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
   FEXCore::Context::ContextImpl::ThreadRemoveCodeEntryFromJit(Frame, Entry);
 }

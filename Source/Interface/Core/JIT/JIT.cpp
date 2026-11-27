@@ -2,6 +2,7 @@
 #include "JITClass.h"
 #include <FEXWasm/Backend.h>
 #include <FEXWasm/Passes.h>
+#include <FEXWasm/TailCache.h>
 
 #include "Interface/Core/CodeManager.h"
 #include "Interface/Core/JIT/Relocations.h"
@@ -99,6 +100,7 @@ fextl::vector<FEXCore::CPU::Relocation> Wasm64JITCore::TakeRelocations(uint64_t 
 }
 
 void Wasm64JITCore::ClearCache() {
+  FEXWasmBumpTailCacheEpoch();
   fextl::vector<CodeHandle> Handles;
   Handles.reserve(SlotToHandle.size());
   for (const auto& [Slot, Handle] : SlotToHandle) {
@@ -111,6 +113,7 @@ void Wasm64JITCore::ClearCache() {
 }
 
 void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
+  FEXWasmBumpTailCacheEpoch();
   fextl::vector<CodeHandle> Retiring;
   Retiring.reserve(SortedSlots.size());
   for (const uint64_t Slot : SortedSlots) {

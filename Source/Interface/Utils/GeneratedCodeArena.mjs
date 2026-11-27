@@ -9,6 +9,7 @@ export class GeneratedCodeArena {
   #memory;
   #helpers;
   #table;
+  #funcs = [null];
   #maxSlots;
   #maxBytes;
   #bytes = 0;
@@ -88,11 +89,15 @@ export class GeneratedCodeArena {
         this.#table.grow(capacity - currentLength, null);
       }
       for (; installed < functionCount; installed++) {
-        this.#table.set(BigInt(firstSlot + installed), instance.exports[`b${installed}`]);
+        const fn = instance.exports[`b${installed}`];
+        this.#table.set(BigInt(firstSlot + installed), fn);
+        this.#funcs[firstSlot + installed] = fn;
       }
     } catch (error) {
-      for (let index = 0; index < installed; index++)
+      for (let index = 0; index < installed; index++) {
         this.#table.set(BigInt(firstSlot + index), null);
+        this.#funcs[firstSlot + index] = null;
+      }
       this.#leases.delete(lease);
       throw error;
     }
@@ -118,7 +123,7 @@ export class GeneratedCodeArena {
     if (typeof frame !== "bigint") throw new TypeError("generated code frame must be i64");
     this.#active++;
     try {
-      return this.#table.get(BigInt(record.firstSlot + ordinal))(frame);
+      return this.#funcs[record.firstSlot + ordinal](frame);
     } finally {
       this.#active--;
     }
@@ -127,8 +132,10 @@ export class GeneratedCodeArena {
   release(lease) {
     const record = this.#leases.get(lease);
     if (!record || this.#active !== 0) return false;
-    for (let index = 0; index < record.functionCount; index++)
+    for (let index = 0; index < record.functionCount; index++) {
       this.#table.set(BigInt(record.firstSlot + index), null);
+      this.#funcs[record.firstSlot + index] = null;
+    }
     this.#leases.delete(lease);
     this.#bytes -= record.bytes;
     const range = { first: record.firstSlot, count: record.functionCount };
@@ -169,6 +176,7 @@ export class GeneratedCodeArena {
     this.#memory = null;
     this.#helpers = null;
     this.#table = null;
+    this.#funcs = null;
     this.#closed = true;
   }
 }

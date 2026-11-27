@@ -3,6 +3,7 @@
 #include "FEXWasm/FlattenedSignal.h"
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/TailCache.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -39,6 +40,7 @@ namespace {
   };
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
+  constinit thread_local WasmTailCache ThreadWasmTailCache {};
 
   struct DeferredSignalExitState {
     bool Active {};
@@ -239,6 +241,14 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   auto* Thread = Frame->Thread;
   const auto RIP = Frame->State.rip;
   const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
+  const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(RIP, EpochBefore); CachedSlot != 0) {
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+    ActiveTailDispatch.Transport->MarkUsed(CachedSlot);
+#endif
+    return CachedSlot;
+  }
+
   uint64_t Slot {};
   {
     auto Lock = GuardSignalDeferringSection<std::shared_lock>(Thread->CTX->GetCodeInvalidationMutex(), Thread);
@@ -251,6 +261,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   if (Frame->WasmSignalRestoreGeneration != RestoreGeneration || Frame->State.rip != RIP) {
     return 0;
   }
+  const uint64_t EpochAfter = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+  ThreadWasmTailCache.Insert(RIP, Slot, EpochBefore, EpochAfter);
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
   if (Slot != 0) {
     ActiveTailDispatch.Transport->MarkUsed(Slot);

@@ -233,9 +233,8 @@ void GeneratedCodeTransport::MarkUsed(uint64_t Slot) {
     return;
   }
   auto& Score = Slots[Slot - Slots[Slot].Ordinal].UseScore;
-  if (Score < std::numeric_limits<uint8_t>::max()) {
-    ++Score;
-  }
+  constexpr uint8_t MaxScore = std::numeric_limits<uint8_t>::max();
+  Score = Score <= MaxScore - 16 ? static_cast<uint8_t>(Score + 16) : MaxScore;
 }
 
 bool GeneratedCodeTransport::ShouldEvictBeforeCompilation() const {

@@ -729,6 +729,10 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestNumaIoctl COMMAND TestGuestNumaIoctl)
 
+  add_executable(TestTailCache unittests/TestTailCache.cpp)
+  target_include_directories(TestTailCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME TailCache COMMAND TestTailCache)
+
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
   target_link_libraries(FEXWasmNodeModuleDump PRIVATE FEXWasmCodeRuntime)
