@@ -4952,3 +4952,32 @@ closed) without requiring runtime changes:
 - `smc_test`: `mprotect(RW->RX)` over cross-page hot stubs, `munmap` +
   `mmap(MAP_FIXED)` at the same VA, `mremap` relocation + rewrite, and
   `fork()` executing rewritten code.
+
+## Atomics, multithreaded signals, dynamic i386 C++, SIMD, and ABI/trap suites
+
+Additional end-to-end verification suites passed in Node (`--cpus 2` for
+multithreaded tests) and two solo Chromium 153 rounds (`FEX guest: exact
+output and exit status 0 verified`, `::vm-test::pass`, machine and both
+devices closed, page and browser closed) without requiring runtime changes:
+
+- `pthread_signal_restart_test`: concurrent per-thread `rt_sigreturn` and
+  `siglongjmp` flattened signals with `pthread_kill`, plus blocking `read`
+  `EINTR` vs `SA_RESTART`.
+- `atomic_x64_probe` and `atomic_i386_probe`: `LOCK CMPXCHG16B`, `LOCK XADD`,
+  `LOCK CMPXCHG`, `XCHG`, `LOCK BTS/BTR/BTC`, and `i386` `LOCK CMPXCHG8B`
+  flag and 50,000-iteration zero-tear contention under `--cpus 2`.
+- `i386_dyn_probe`: dynamically linked 32-bit `i386` C++ binary (`ld-linux.so.2`,
+  `libstdc++.so.6`, `libgcc_s.so.1`, `libc.so.6`, `libm.so.6`) covering `dlopen`,
+  cross-`.so` DWARF unwind, `std::thread` + `thread_local` (`GS`), `SIGUSR1`,
+  and `fork()` + `waitpid()`.
+- `jit_stress_test`: `memfd_create` executable mapping + `fork()`,
+  `madvise(MADV_DONTNEED)` zeroing + 16x `mprotect(RW->RX)`, and 2-CPU
+  concurrent SMC/unmap race.
+- `sse4_probe`: bit-exact SSSE3 (`PSHUFB`, `PHADDD`, `PMADDUBSW`, `PALIGNR`),
+  SSE4.1 (`DPPS`/`DPPD`, `PTEST`, `ROUND*`), and SSE4.2 (`PCMP*STR*`, `CRC32`).
+- `abi_trap_probe`: 128-byte System V Red-Zone and `DF` (`STD`) preservation/clear
+  across signal handlers, `IDIV` `SIGFPE`/`FPE_INTDIV`, `UD2` `SIGILL` `REG_RIP`
+  advance, and `INT3` `SIGTRAP`.
+- Unmodified guest workloads under the private code arena kernel: `vfork`,
+  `clone` guest stack, `dash` fork, `openssl dgst -sha256`, `sqlite3` WAL
+  database operations, and `jq` regex/array pipeline.
