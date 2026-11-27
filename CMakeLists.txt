@@ -397,6 +397,7 @@ function(fex_wasm_configure_runtime_sources Target)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAIO.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIO.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestNuma.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
       TARGET_DIRECTORY ${Target}
       APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
@@ -429,6 +430,7 @@ target_sources(FEXWasmBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestNuma.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocketCall.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestPath.cpp"
@@ -717,6 +719,15 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   add_executable(TestEmitter unittests/TestEmitter.cpp)
   target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
   add_test(NAME Emitter COMMAND TestEmitter)
+
+  add_executable(TestGuestNumaIoctl
+    unittests/TestGuestNumaIoctl.cpp
+    Source/Interface/HLE/GuestNuma.cpp
+    Source/Interface/HLE/GuestSocketIoctl.cpp)
+  target_include_directories(TestGuestNumaIoctl PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestNumaIoctl COMMAND TestGuestNumaIoctl)
 
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)

@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSocketIoctl.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -11,10 +12,15 @@
 #include <cstdint>
 #include <linux/sockios.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 
 namespace {
 static_assert(sizeof(int) == 4);
 static_assert(SIOCATMARK == 0x8905);
+static_assert(SIOCGPGRP == 0x8904);
+static_assert(FIOGETOWN == 0x8903);
+static_assert(SIOCSPGRP == 0x8902);
+static_assert(FIOSETOWN == 0x8901);
 static_assert(SIOCOUTQ == 0x5411);
 static_assert(TIOCOUTQ == 0x5411);
 static_assert(SIOCOUTQ == TIOCOUTQ);
@@ -39,7 +45,9 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
   // both through sock_do_ioctl and writes one kernel int on success.
   case SIOCOUTQ:
   case SIOCATMARK:
-  case SIOCOUTQNSD: {
+  case SIOCOUTQNSD:
+  case SIOCGPGRP:
+  case FIOGETOWN: {
     int Value {};
     errno = 0;
     const int Result = ::ioctl(FD, Command, &Value);
@@ -51,6 +59,45 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
     }
     return static_cast<std::uint64_t>(Result);
   }
+  case SIOCSPGRP:
+  case FIOSETOWN: {
+    int Value {};
+    const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
+    if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) == 0) {
+      Argument = &Value;
+    }
+    errno = 0;
+    const int Result = ::ioctl(FD, Command, Argument);
+    if (Result == -1) {
+      return ErrorResult(errno == 0 ? EIO : errno);
+    }
+    return static_cast<std::uint64_t>(Result);
+  }
   default: return ErrorResult(ENOTTY);
   }
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
+                            std::uint64_t GuestArgument) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
+  if (_IOC_DIR(Command) != _IOC_NONE || _IOC_SIZE(Command) != 0) {
+    return ErrorResult(ENOTTY);
+  }
+  if ((Command >= 0x8900 && Command <= 0x89FF) ||
+      (Command >= 0x5400 && Command <= 0x54FF && Command != FIOCLEX && Command != FIONCLEX)) {
+    return ErrorResult(ENOTTY);
+  }
+
+  errno = 0;
+  const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+                                           static_cast<long>(GuestArgument));
+  if (Result == -1) {
+    return ErrorResult(errno == 0 ? EIO : errno);
+  }
+  return static_cast<std::uint64_t>(Result);
 }
