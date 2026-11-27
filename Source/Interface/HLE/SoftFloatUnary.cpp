@@ -104,9 +104,14 @@ namespace {
 
     ScopedSoftFloatState State {FCW, Frame};
     const GuestVector Result = X80SoftFloat::FSQRT(&State.State, X80SoftFloat {Source});
-    if ((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
+    const bool Invalid = (State.State.exceptionFlags & softfloat_flag_invalid) != 0;
+    const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
+    if (Invalid && (FCW & 0x0001) == 0) {
       RecordPendingX87Exception(Frame);
       return Source;
+    }
+    if (Inexact && (FCW & 0x0020) == 0) {
+      RecordPendingX87Exception(Frame);
     }
     return Result;
   }
