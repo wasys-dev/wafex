@@ -174,6 +174,9 @@ const void* GuestPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address));
 }
 
+std::uint64_t RunSemaphoreArrayOperation(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber, std::int32_t HostCommand,
+                                         std::int32_t NormalizedCommand, std::uint64_t GuestArgument);
+
 std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t SemaphoreID, std::int32_t SemaphoreNumber,
                           std::int32_t Command, std::uint64_t Argument) {
   if (Frame == nullptr) {
@@ -242,10 +245,7 @@ std::uint64_t GuestSemctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Sema
   }
   case GETALL:
   case SETALL:
-    // These commands need a variable-size array whose count is part of the
-    // semaphore object. A separate count query and data syscall would race an
-    // object removal/reuse, so do not pass the guest address or guess a bound.
-    return ErrorResult(EOPNOTSUPP);
+    return RunSemaphoreArrayOperation(SemaphoreID, SemaphoreNumber, Command, Command, Argument);
   default: {
     // Unknown commands are sent with a null arg; the kernel returns EINVAL
     // without dereferencing arg.
@@ -473,6 +473,58 @@ std::uint64_t QuerySemaphoreCount(std::int32_t SemaphoreID, std::int32_t Semapho
   return static_cast<std::uint64_t>(StatError);
 }
 
+std::uint64_t RunSemaphoreArrayOperation(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber, std::int32_t HostCommand,
+                                         std::int32_t NormalizedCommand, std::uint64_t GuestArgument) {
+  // Probe the real command with a bad host pointer first. This preserves the
+  // kernel's permission/security ordering before we inspect the guest array.
+  const std::int64_t Probe = RunRawSemctl(SemaphoreID, SemaphoreNumber, HostCommand, std::numeric_limits<std::uintptr_t>::max());
+  if (Probe != -EFAULT) {
+    return static_cast<std::uint64_t>(Probe);
+  }
+
+  // sem_nsems is immutable for a set. Both metadata lookup and operation use
+  // the same full id, including its sequence, so ordinary slot reuse with a
+  // different sequence is rejected rather than changing the target set.
+  std::uint64_t SemaphoreCount {};
+  const std::uint64_t CountResult = QuerySemaphoreCount(SemaphoreID, SemaphoreNumber, &SemaphoreCount);
+  if (CountResult != 0) {
+    return CountResult;
+  }
+  if (SemaphoreCount > std::numeric_limits<std::size_t>::max() / sizeof(std::uint16_t)) {
+    return ErrorResult(EOVERFLOW);
+  }
+  const std::size_t ArrayBytes = static_cast<std::size_t>(SemaphoreCount) * sizeof(std::uint16_t);
+  const std::size_t ArrayEntries = static_cast<std::size_t>(SemaphoreCount);
+  // Match the pinned kernel's SEMMSL_FAST staging size so ordinary small sets
+  // do not introduce an allocation failure before user copyin.
+  constexpr std::size_t FastSemaphoreCount = 256;
+  std::array<std::uint16_t, FastSemaphoreCount> FastArray {};
+  std::unique_ptr<std::uint16_t[]> AllocatedArray;
+  std::uint16_t* HostArray = FastArray.data();
+  if (ArrayEntries > FastArray.size()) {
+    AllocatedArray.reset(new (std::nothrow) std::uint16_t[ArrayEntries] {});
+    if (!AllocatedArray) {
+      return ErrorResult(ENOMEM);
+    }
+    HostArray = AllocatedArray.get();
+  }
+  if (NormalizedCommand == SETALL && ArrayBytes != 0 &&
+      FEXWasmCopyFromUser(HostArray, GuestPointer(GuestArgument), ArrayBytes) != 0) {
+    return ErrorResult(EFAULT);
+  }
+
+  const std::int64_t Result = RunRawSemctl(SemaphoreID, SemaphoreNumber, HostCommand,
+                                            static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(HostArray)));
+  if (Result < 0) {
+    return static_cast<std::uint64_t>(Result);
+  }
+  if (NormalizedCommand == GETALL && ArrayBytes != 0 &&
+      FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), HostArray, ArrayBytes) != 0) {
+    return ErrorResult(EFAULT);
+  }
+  return static_cast<std::uint64_t>(Result);
+}
+
 std::uint64_t RunSemctl32(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber,
                           std::int32_t Command, std::uint32_t Argument, bool Ipc64, bool DirectCommand) {
   if (SemaphoreID < 0) {
@@ -579,51 +631,8 @@ std::uint64_t RunSemctl32(std::int32_t SemaphoreID, std::int32_t SemaphoreNumber
     return CopyResult == 0 ? static_cast<std::uint64_t>(Result) : CopyResult;
   }
   case GETALL:
-  case SETALL: {
-    const std::int64_t Probe = RunRawSemctl(SemaphoreID, SemaphoreNumber, HostCommand, std::numeric_limits<std::uintptr_t>::max());
-    if (Probe != -EFAULT) {
-      return static_cast<std::uint64_t>(Probe);
-    }
-
-    std::uint64_t SemaphoreCount {};
-    const std::uint64_t CountResult = QuerySemaphoreCount(SemaphoreID, SemaphoreNumber, &SemaphoreCount);
-    if (CountResult != 0) {
-      return CountResult;
-    }
-    if (SemaphoreCount > std::numeric_limits<std::size_t>::max() / sizeof(std::uint16_t)) {
-      return ErrorResult(EOVERFLOW);
-    }
-    const std::size_t ArrayBytes = static_cast<std::size_t>(SemaphoreCount) * sizeof(std::uint16_t);
-    const std::size_t ArrayEntries = static_cast<std::size_t>(SemaphoreCount);
-    // Match the pinned kernel's SEMMSL_FAST staging size so ordinary small
-    // sets do not introduce an allocation failure before user copyin.
-    constexpr std::size_t FastSemaphoreCount = 256;
-    std::array<std::uint16_t, FastSemaphoreCount> FastArray {};
-    std::unique_ptr<std::uint16_t[]> AllocatedArray;
-    std::uint16_t* HostArray = FastArray.data();
-    if (ArrayEntries > FastArray.size()) {
-      AllocatedArray.reset(new (std::nothrow) std::uint16_t[ArrayEntries] {});
-      if (!AllocatedArray) {
-        return ErrorResult(ENOMEM);
-      }
-      HostArray = AllocatedArray.get();
-    }
-    if (NormalizedCommand == SETALL && ArrayBytes != 0 &&
-        FEXWasmCopyFromUser(HostArray, GuestPointer(GuestArgument), ArrayBytes) != 0) {
-      return ErrorResult(EFAULT);
-    }
-
-    const std::int64_t Result = RunRawSemctl(SemaphoreID, SemaphoreNumber, HostCommand,
-                                              static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(HostArray)));
-    if (Result < 0) {
-      return static_cast<std::uint64_t>(Result);
-    }
-    if (NormalizedCommand == GETALL && ArrayBytes != 0 &&
-        FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), HostArray, ArrayBytes) != 0) {
-      return ErrorResult(EFAULT);
-    }
-    return static_cast<std::uint64_t>(Result);
-  }
+  case SETALL:
+    return RunSemaphoreArrayOperation(SemaphoreID, SemaphoreNumber, HostCommand, NormalizedCommand, GuestArgument);
   case SETVAL: {
     const std::int32_t Value = std::bit_cast<std::int32_t>(Argument);
     return static_cast<std::uint64_t>(RunRawSemctl(SemaphoreID, SemaphoreNumber, HostCommand,
