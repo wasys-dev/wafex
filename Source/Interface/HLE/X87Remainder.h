@@ -36,7 +36,11 @@ constexpr X87ExtractValue Encode(uint64_t Magnitude, int BaseExponent, uint16_t 
   constexpr int MinExponent = 1 - ExponentBias;
   const uint64_t Significand = Magnitude << Shift;
   if (Exponent < MinExponent) {
-    return {Significand >> (MinExponent - Exponent), Sign};
+    const int ShiftDown = MinExponent - Exponent;
+    if (ShiftDown >= 64) {
+      return {0, Sign};
+    }
+    return {Significand >> ShiftDown, Sign};
   }
   return {Significand, static_cast<uint16_t>(Sign | (Exponent + ExponentBias))};
 }

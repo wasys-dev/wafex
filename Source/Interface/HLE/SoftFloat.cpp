@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloat.h"
+#include "X87PremExtractState.h"
 #include "X87ScaleState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
@@ -91,9 +92,19 @@ namespace {
     return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
   }
 
+  X87ExtractValue ToExtractValue(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return {uint64_t {Words[0]} | (uint64_t {Words[1]} << 32), static_cast<uint16_t>(Words[2])};
+  }
+
+  GuestVector FromExtractValue(const X87ExtractValue& Value) {
+    return X80SoftFloat(static_cast<uint16_t>(Value.SignExponent >> 15), Value.SignExponent & 0x7fffu, Value.Significand);
+  }
+
   GuestVector EvalFyl2x(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
@@ -104,28 +115,37 @@ namespace {
     const uint8_t YSign = SignExt80(Right);
     if (IsZeroExt80(Left)) {
       if (IsZeroExt80(Right)) {
-        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
         return IndefiniteExt80();
       }
-      Frame->State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] = 1;
+      if (IsDenormalExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
+      }
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
       return X80SoftFloat(YSign ^ 1u, 0x7fff, UINT64_C(0x8000000000000000));
     }
     if (XSign != 0) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
     }
     if (IsInfExt80(Left)) {
       if (IsZeroExt80(Right)) {
-        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
         return IndefiniteExt80();
+      }
+      if (IsDenormalExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
       }
       return X80SoftFloat(YSign, 0x7fff, UINT64_C(0x8000000000000000));
     }
     const auto Words = ToWords(Left);
     const bool XIsOne = (Words[2] & 0x7fff) == 0x3fff && Words[0] == 0 && Words[1] == 0x8000'0000u;
     if (XIsOne && IsInfExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
+    }
+    if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
     // Call cephes_f128_log2l directly (non-tail) to avoid Wasm64 -mtail-call
     // clobbering indirect float128_t stack arguments in Impl.cpp wrappers.
@@ -139,8 +159,9 @@ namespace {
   }
 
   GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
@@ -149,10 +170,50 @@ namespace {
     }
     if (IsZeroExt80(Left)) {
       if (IsInfExt80(Right)) {
-        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
         return IndefiniteExt80();
       }
+      if (IsDenormalExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
+      }
       return X80SoftFloat(SignExt80(Left) ^ SignExt80(Right), 0, 0);
+    }
+    if (IsInfExt80(Left)) {
+      if (SignExt80(Left) != 0) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
+        return IndefiniteExt80();
+      }
+      if (IsZeroExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
+        return IndefiniteExt80();
+      }
+      if (IsDenormalExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
+      }
+      return X80SoftFloat(SignExt80(Right), 0x7fff, UINT64_C(0x8000000000000000));
+    }
+    const auto LeftWords = ToWords(Left);
+    const bool XIsNegOne = LeftWords[2] == 0xbfffu && LeftWords[0] == 0 && LeftWords[1] == 0x8000'0000u;
+    if (XIsNegOne) {
+      if (IsZeroExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
+        return IndefiniteExt80();
+      }
+      if (IsDenormalExt80(Right)) {
+        X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
+      }
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_ZE_LOC, 0x0004);
+      return X80SoftFloat(SignExt80(Right) ^ 1u, 0x7fff, UINT64_C(0x8000000000000000));
+    }
+    // Check x < -1.0 (Sign=1 and |x| > 1.0) so log2(1 + x) raises IE + ES/B.
+    const uint16_t LeftExp = static_cast<uint16_t>(LeftWords[2] & 0x7fffu);
+    if (SignExt80(Left) != 0 &&
+        (LeftExp > 0x3fffu || (LeftExp == 0x3fffu && (LeftWords[0] != 0 || LeftWords[1] > 0x8000'0000u)))) {
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
+      return IndefiniteExt80();
+    }
+    if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_DE_LOC, 0x0002);
     }
     ScopedSoftFloatState State {FCW, Frame, true};
     const X80SoftFloat One {&State.State, 1.0};
@@ -307,8 +368,11 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   case WasmSoftFloatBinary::Fyl2x: Result = EvalFyl2x(FCW, Left, Right, Frame); break;
   case WasmSoftFloatBinary::Fyl2xp1: Result = EvalFyl2xp1(FCW, Left, Right, Frame); break;
   case WasmSoftFloatBinary::Atan: Result = EvalAtan(FCW, Left, Right, Frame); break;
-  case WasmSoftFloatBinary::Fprem: Result = OpHandlers<IR::OP_F80FPREM>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Fprem1: Result = OpHandlers<IR::OP_F80FPREM1>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fprem:
+  case WasmSoftFloatBinary::Fprem1:
+    Result = FromExtractValue(EvalX87RemainderValue(Frame->State, FCW, ToExtractValue(Left), ToExtractValue(Right),
+                                                    BinaryOperation == WasmSoftFloatBinary::Fprem1));
+    break;
   case WasmSoftFloatBinary::ReducedAtan: return FromDouble(OpHandlers<IR::OP_F64ATAN>::handle(ToDouble(Left), ToDouble(Right), Frame));
   case WasmSoftFloatBinary::ReducedFprem: return FromDouble(OpHandlers<IR::OP_F64FPREM>::handle(ToDouble(Left), ToDouble(Right), Frame));
   case WasmSoftFloatBinary::ReducedFprem1: return FromDouble(OpHandlers<IR::OP_F64FPREM1>::handle(ToDouble(Left), ToDouble(Right), Frame));

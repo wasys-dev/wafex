@@ -3,6 +3,7 @@
 #include "X87Examine.h"
 #include "X87ExtractState.h"
 #include "X87IntegerStoreState.h"
+#include "X87PremExtractState.h"
 #include "X87RemainderState.h"
 #include "X87TrigState.h"
 
@@ -614,8 +615,18 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   switch (Kind) {
   case WasmSoftFloatUnaryOperation::Sqrt: Result = SqrtX87(FCW, Value, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Round: Result = RoundX87ToInteger(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::XtractExponent:
+  case WasmSoftFloatUnaryOperation::XtractSignificand: {
+    const auto Words = ToWords(Value);
+    const X87ExtractValue Input {
+      uint64_t {Words[0]} | (uint64_t {Words[1]} << 32),
+      static_cast<uint16_t>(Words[2]),
+    };
+    const X87ExtractValue Out =
+      EvalX87ExtractValue(Frame->State, FCW, Input, Kind == WasmSoftFloatUnaryOperation::XtractExponent);
+    Result = X80SoftFloat(static_cast<uint16_t>(Out.SignExponent >> 15), Out.SignExponent & 0x7fffu, Out.Significand);
+    break;
+  }
   case WasmSoftFloatUnaryOperation::F2XM1: Result = F2XM1(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Sin:
   case WasmSoftFloatUnaryOperation::Cos:
