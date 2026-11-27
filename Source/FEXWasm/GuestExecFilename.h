@@ -34,6 +34,7 @@ inline constexpr char WasmGuestExecFilenameEnvironment[] = "__FEX_WASM_EXEC_FILE
 
 // Consume the private handoff in a newly executed FEX process. It is accepted
 // only for an FEX FD/binfmt launch and removed from this process environment.
-[[nodiscard]] int ConsumeWasmGuestExecFilename(char* const* Envp, bool IsFDLaunch, std::string& Result, bool& Present) noexcept;
+[[nodiscard]] int ConsumeWasmGuestExecFilename(char* const* Envp, bool IsFDLaunch, std::string& Result, bool& Present,
+                                               int FEXFD = -1, int AuxExecFD = -1) noexcept;
 
 } // namespace FEX::HLE
