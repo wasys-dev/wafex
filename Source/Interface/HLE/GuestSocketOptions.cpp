@@ -76,6 +76,7 @@ static_assert(TCP_DELACK_MAX_US == 46);
 enum : int {
   // New x86 Linux socket UAPI options may be newer than the SDK libc headers.
   GuestSOAttachBPF = 50,
+  GuestSOSelectErrQueue = 45,
   GuestSOTxTime = 61,
   GuestTCPRtoMaxMS = 44,
   GuestTCPRtoMinUS = 45,
@@ -171,6 +172,9 @@ static_assert(SO_TXREHASH == GuestSOTxRehash);
 #endif
 #ifdef SO_RCVPRIORITY
 static_assert(SO_RCVPRIORITY == GuestSORcvPriority);
+#endif
+#ifdef SO_SELECT_ERR_QUEUE
+static_assert(SO_SELECT_ERR_QUEUE == GuestSOSelectErrQueue);
 #endif
 #ifdef SO_PASSRIGHTS
 static_assert(SO_PASSRIGHTS == GuestSOPassRights);
@@ -611,6 +615,7 @@ ValueKind GetSetValueKind(int32_t Level, int32_t Option) noexcept {
 #endif
     case SO_KEEPALIVE:
     case SO_OOBINLINE:
+    case GuestSOSelectErrQueue:
     case GuestSOPeekOff:
 #ifdef SO_NO_CHECK
     case SO_NO_CHECK:
@@ -796,6 +801,7 @@ ValueKind GetGetValueKind(int32_t Level, int32_t Option) noexcept {
     case SO_BROADCAST:
     case SO_KEEPALIVE:
     case SO_OOBINLINE:
+    case GuestSOSelectErrQueue:
     case GuestSOPeekOff:
 #ifdef SO_NO_CHECK
     case SO_NO_CHECK:
