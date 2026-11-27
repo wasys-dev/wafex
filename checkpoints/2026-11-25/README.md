@@ -5088,4 +5088,6 @@ machine and both devices closed, page and browser closed):
   - `vm-run-sigqueue-sigwait-pselect-ppoll` (`#589`, queued `sigqueue`/`sigtimedwait`, `pselect`/`ppoll`, and post-thread `posix_spawn` across `x86-64` & `i386`);
   - `vm-run-proc-self-rlimit-prctl-inotify` (`#697`, `/proc/self/{maps,status,stat,fd,exe,cmdline}`, `prlimit64`, `prctl`, `inotify`, `flock`/`fcntl` advisory locks across `x86-64` & `i386`);
   - `vm-run-x86-bitops-sse42-aes-crc` (`#698`, CPUID-gated `popcnt`/`lzcnt`/`BMI1`/`BMI2`, SSE4.2 `crc32`/`pcmpistri`/`pcmpestri`, `pclmulqdq`, NIST AES-128 keygen/enc/dec across `x86-64` & `i386`);
-  - `vm-run-sqlite3-json-threads` (`#661`, real system `libsqlite3.so.0` + C++ STL/threads/filesystem/regex/chrono worker pool across `x86-64` & `i386`).
+  - `vm-run-sqlite3-json-threads` (`#661`, real system `libsqlite3.so.0` + C++ STL/threads/filesystem/regex/chrono worker pool across `x86-64` & `i386`);
+  - `vm-run-net-tcp-udp-unix-poll-shutdown` (`#706`, dual-arch non-blocking TCP `EINPROGRESS`/`SO_ERROR`/`TCP_NODELAY`/`TCP_CORK`, UDP `sendmmsg`/`recvmmsg`, `AF_UNIX` `SOCK_DGRAM` + abstract `SOCK_SEQPACKET` `SO_PEERCRED`/`SCM_RIGHTS`, `ppoll` `POLLRDHUP`/`POLLHUP` on `shutdown(SHUT_WR)`);
+  - `vm-run-cxx-eh-tls-dlopen-mt` (`#707`, cross-thread C++ exceptions, `thread_local` dtor ordering, multi-threaded `dlopen`/`dlsym`/`dlclose` exceptions, deferred & async `pthread_cancel` cleanup across `x86-64` & `i386`).
