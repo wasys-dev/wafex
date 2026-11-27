@@ -5011,5 +5011,7 @@ machine and both devices closed, page and browser closed):
   `SEGV_MAPERR` vs `SEGV_ACCERR`; `RLIMIT_NOFILE`; `FUTEX_WAIT_BITSET`/`REQUEUE`/`WAKE_OP`,
   `set_robust_list` (`EOWNERDEAD`), and `membarrier`.
 - Private code arena workloads: `gnu-make-node` (`Linux binfmt_misc: x86 interpreter execution verified`,
-  2 rounds PASS; note `git-node` passed Node and Chrome 153 Round 1 but hit
-  renderer `Target crashed` in Round 2 under same-tab multi-process memory retention).
+  2 rounds PASS), plus after fixing `FEX-wasm` `creat` guest path copying (`7d5957800`), `FEX-wasm` full 2-bit x87 FTW tags (`ec55e4dab`), `FEX-wasm` / `fex-wasm-jit` `F2XM1` and out-of-range trig `C2` (`9f18b5e4b` / `23f6ceb`), and retiring `GeneratedCodeImports` on worker stop/exit (`3323070`), all of the following additional suites passed Node and two solo Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed, page and browser closed):
+  - `x87_trans_sse_cmp`, `x87_sub_div_align` (`x86-64` and `i386`), `x87_fisttp_bcd` (`x86-64` and `i386`), and `x87_fprem_scale` (`x86-64` and `i386`);
+  - `unix_tcp_test`, `clone_ns_test`, `rt_sig_dl` (`x86-64` + `i386`), `memfd_prctl` (`x86-64` + `i386`), and `i386_compat_syscalls`;
+  - Private code arena workloads with patched `GeneratedCodeImports` retirement: `archive-node` (`tar`/`gzip`/`xz`/`diff`), `python-ctypes-node`, and `git-node`.
