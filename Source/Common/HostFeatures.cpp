@@ -32,6 +32,8 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.HasVirtualMXCSR = true;
   HostFeatures.PreferVectorSignSelect = true;
   HostFeatures.SupportsVectorByteDot = true;
+  HostFeatures.SupportsBMI1 = true;
+  HostFeatures.SupportsBMI2 = true;
   // Keep ARM-specific instruction flags conservative. Portable IR lowering
   // capabilities are enabled explicitly below, including AES using Wasm SIMD.
   HostFeatures.SupportsAES = true;
