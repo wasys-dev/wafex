@@ -5016,3 +5016,9 @@ machine and both devices closed, page and browser closed):
   - `unix_tcp_test`, `clone_ns_test`, `rt_sig_dl` (`x86-64` + `i386`), `memfd_prctl` (`x86-64` + `i386`), and `i386_compat_syscalls`;
   - Private code arena workloads with patched `GeneratedCodeImports` retirement: `archive-node` (`tar`/`gzip`/`xz`/`diff`), `python-ctypes-node`, and `git-node`.
   - Additional solo Chrome 153 (`Google Chrome 153.0.8010.36`, two-round `::vm-test::pass` + machine/device/page/browser clean shutdown): `py-mp-node`, `py-ssl-sqlite-node`, `curl-node2`, `vm-run-posix-misc`, `vm-run-pidfd-statx-pty`, `vm-run-rlimit-seccomp`, `vm-run-ipc-sched`, `vm-run-ucontext-cancel` (`ucontext` + `dl_iterate_phdr` + non-blocking `pthread_testcancel`), and `x87_fcmov_flags` (`work_x64` and `work_i386`).
+  - After `fex-wasm-jit` commit `8380870` deferred `SYS_exit` invoked inside blocking `DispatchMode::SignalHandler` (`SIGCANCEL`) back to top-level `DispatchMode::Normal`, four more suites passed Node `--cpus 2 --binfmt-misc` and two solo Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed, `PASS`, page and browser closed):
+    - `vm-run-blocking-cancel` (`SIGCANCEL` during blocking `nanosleep`/`futex` on both `x86-64` and `i386`);
+    - `vm-run-runtime-misc` (`setitimer`/`timer_create`, `flock`/`F_OFD_SETLK`, `getrandom`, `membarrier`, `signalfd4`+`epoll_wait` on `x86-64` and `i386`);
+    - `vm-run-sigctx-tls` (`sigaltstack`+`ucontext_t`+`SA_NODEFER`, `madvise(MADV_DONTNEED)`, multi-threaded `dlopen` `global-dynamic` TLS on `x86-64` and `i386`);
+    - `vm-run-ipc-file` (`SCM_RIGHTS` `memfd`+`pipe` across `fork`, `inotify`+`eventfd2`+`timerfd` in `epoll_wait`, concurrent `pthread` `preadv`/`pwritev`+`fsync` on `x86-64` and `i386`);
+    - `vm-run-abi-sync` (`#!/bin/sh -> x86-64 -> i386 -> x86-64` 3-layer interpreter chain with `pipe2(O_CLOEXEC)`/`waitid(P_PIDFD)` plus 2-CPU `pthread_barrier_wait`/`pthread_rwlock`/`sem_timedwait(ETIMEDOUT)`).
