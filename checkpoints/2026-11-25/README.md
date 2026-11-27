@@ -4753,6 +4753,18 @@ anonymous page, read the original file bytes again and unmapped both
 mappings. The original lease-enabled build terminated with SIGSEGV.
 The fixed build passed in Node and two Chromium 153 rounds, including
 the broker's lease release check and resource closure. The test used
-the existing opt-in lease launcher and shared memory grant. Moving
-the auxiliary mapping itself remains unsupported. The normal FEX
-build was restored and rebuilt. See `2026-11-27/fex-unrelated-mremap-lease`.
+the existing opt-in lease launcher and shared memory grant. The normal
+FEX build was restored and rebuilt. See `2026-11-27/fex-unrelated-mremap-lease`.
+
+## Fixed relocation of a leased read-only mapping
+
+JIT `78a3a02` carries the auxiliary backing through an equal-length
+`MREMAP_FIXED` move. The x86-64 probe verifies exact bytes at the new
+address, removal of the old address, preservation of the read-only
+restriction, and unmapping. The prior build returned `EOPNOTSUPP`.
+The updated build passed in Node and in two Chromium 153 rounds, with
+lease release and resource closure in the opt-in test launcher. The
+normal FEX build was restored and rebuilt. Fixed shrink shares the
+updated path and remains to be verified in a target run. Growth,
+zero-length aliases, and `MREMAP_DONTUNMAP` still reject auxiliary sources.
+See `2026-11-27/fex-relocate-lease`.
