@@ -230,6 +230,198 @@ namespace {
     return std::bit_cast<double>(Result.v);
   }
 
+  void WriteSlotExt80(FEXCore::Core::CPUState& State, unsigned Slot, const X80SoftFloat& Value) {
+    State.mm[Slot][0] = Value.Significand;
+    State.mm[Slot][1] = Value.Top.Exponent | (static_cast<uint64_t>(Value.Top.Sign) << 15);
+    State.AbridgedFTW |= static_cast<uint8_t>(1u << Slot);
+  }
+
+  X80SoftFloat ReadSlotExt80(const FEXCore::Core::CPUState& State, unsigned Slot) {
+    const uint16_t SignExp = static_cast<uint16_t>(State.mm[Slot][1]);
+    return X80SoftFloat((SignExp >> 15) & 1u, SignExp & 0x7fffu, State.mm[Slot][0]);
+  }
+
+  bool IsUnsupportedSlot(const X80SoftFloat& Value) {
+    return Value.Top.Exponent != 0 && (Value.Significand >> 63) == 0;
+  }
+
+  bool IsDenormalSlot(const X80SoftFloat& Value) {
+    return Value.Top.Exponent == 0 && Value.Significand != 0;
+  }
+
+  bool IsZeroSlot(const X80SoftFloat& Value) {
+    return Value.Top.Exponent == 0 && Value.Significand == 0;
+  }
+
+  bool IsOrderedSlot(const X80SoftFloat& Value) {
+    const bool NaN = Value.Top.Exponent == 0x7fffu && (Value.Significand & UINT64_C(0x7fffffffffffffff)) != 0;
+    return !NaN && !IsUnsupportedSlot(Value);
+  }
+
+  void CommitX87SqrtStack(GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
+    auto& State = Frame->State;
+    const uint16_t FCW = State.FCW;
+    const unsigned Top = State.flags[X87FLAG_TOP_LOC] & 7u;
+    State.flags[X87FLAG_C1_LOC] = 0;
+
+    if ((State.AbridgedFTW & (1u << Top)) == 0) {
+      State.flags[X87FLAG_SF_LOC] = 1;
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+      }
+      WriteSlotExt80(State, Top, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
+      return;
+    }
+
+    const X80SoftFloat Source = ReadSlotExt80(State, Top);
+    const bool HasIntegerBit = (Source.Significand >> 63) != 0;
+    const bool HasSignificand = Source.Significand != 0;
+    const bool Negative = Source.Top.Sign != 0;
+    const uint16_t Exponent = Source.Top.Exponent;
+
+    if (Exponent != 0 && !HasIntegerBit) {
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+        return;
+      }
+      WriteSlotExt80(State, Top, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
+      return;
+    }
+
+    if (!Negative && Exponent == 0 && HasSignificand) {
+      State.flags[X87FLAG_DE_LOC] = 1;
+      if ((FCW & 0x0002) == 0) {
+        RecordPendingX87Exception(Frame);
+        return;
+      }
+    }
+
+    ScopedSoftFloatState SoftState {FCW, Frame};
+    const X80SoftFloat Result = X80SoftFloat::FSQRT(&SoftState.State, Source);
+    const bool Invalid = (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0;
+    const bool Inexact = (SoftState.State.exceptionFlags & softfloat_flag_inexact) != 0;
+    if (Invalid && (FCW & 0x0001) == 0) {
+      RecordPendingX87Exception(Frame);
+      return;
+    }
+    if (Inexact) {
+      if (Result.Top.Exponent < 0x7fff && Exponent < 0x7fff && HasSignificand && !Negative) {
+        uint64_t SrcSig = Source.Significand;
+        int SrcExp = static_cast<int>(Exponent);
+        if (SrcExp == 0) {
+          const int Shift = std::countl_zero(SrcSig);
+          SrcSig <<= Shift;
+          SrcExp = 1 - Shift;
+        }
+        const unsigned OddExp = static_cast<unsigned>(SrcExp - 0x3fff) & 1u;
+        const __uint128_t ResSq = static_cast<__uint128_t>(Result.Significand) * Result.Significand;
+        const __uint128_t SrcScaled = (static_cast<__uint128_t>(SrcSig) << 63) << OddExp;
+        State.flags[X87FLAG_C1_LOC] = ResSq > SrcScaled ? 1 : 0;
+      }
+      if ((FCW & 0x0020) == 0) {
+        RecordPendingX87Exception(Frame);
+      }
+    }
+    WriteSlotExt80(State, Top, Result);
+  }
+
+  X80SoftFloat EvalSoftFloatBinary(softfloat_state& State, uint8_t OpKind, const X80SoftFloat& Left, const X80SoftFloat& Right) {
+    switch (OpKind) {
+    case 0: return X80SoftFloat(extF80_add(&State, Left, Right));
+    case 1: return X80SoftFloat(extF80_sub(&State, Left, Right));
+    case 2: return X80SoftFloat(extF80_mul(&State, Left, Right));
+    case 3: return X80SoftFloat(extF80_div(&State, Left, Right));
+    default: ERROR_AND_DIE_FMT("Unknown Wasm x87 binary stack operation {}", OpKind);
+    }
+  }
+
+  void CommitX87BinaryStack(GuestFrame* Frame, uint64_t Packed) {
+    using namespace FEXCore::X86State;
+    auto& State = Frame->State;
+    const uint16_t FCW = State.FCW;
+    const uint8_t OpKind = static_cast<uint8_t>(Packed & 0xff);
+    const uint8_t DstOffset = static_cast<uint8_t>((Packed >> 8) & 0xff);
+    const uint8_t Src1Offset = static_cast<uint8_t>((Packed >> 16) & 0xff);
+    const uint8_t Src2Offset = static_cast<uint8_t>((Packed >> 24) & 0xff);
+    const bool Pop = ((Packed >> 32) & 0xff) != 0;
+
+    const unsigned Top = State.flags[X87FLAG_TOP_LOC] & 7u;
+    const unsigned DstSlot = (Top + DstOffset) & 7u;
+    const unsigned Src1Slot = (Top + Src1Offset) & 7u;
+    const unsigned Src2Slot = (Top + Src2Offset) & 7u;
+    State.flags[X87FLAG_C1_LOC] = 0;
+
+    const auto PopIfRequested = [&]() {
+      if (Pop) {
+        State.AbridgedFTW &= static_cast<uint8_t>(~(1u << Top));
+        State.flags[X87FLAG_TOP_LOC] = static_cast<uint8_t>((Top + 1u) & 7u);
+      }
+    };
+
+    if ((State.AbridgedFTW & (1u << Src1Slot)) == 0 || (State.AbridgedFTW & (1u << Src2Slot)) == 0) {
+      State.flags[X87FLAG_SF_LOC] = 1;
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+        return;
+      }
+      WriteSlotExt80(State, DstSlot, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
+      PopIfRequested();
+      return;
+    }
+
+    const X80SoftFloat Left = ReadSlotExt80(State, Src1Slot);
+    const X80SoftFloat Right = ReadSlotExt80(State, Src2Slot);
+    if (IsUnsupportedSlot(Left) || IsUnsupportedSlot(Right)) {
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+        return;
+      }
+      WriteSlotExt80(State, DstSlot, X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000)));
+      PopIfRequested();
+      return;
+    }
+
+    const bool DivideByZero = OpKind == 3 && IsDenormalSlot(Left) && IsZeroSlot(Right);
+    if (!DivideByZero && (IsDenormalSlot(Left) || IsDenormalSlot(Right)) && IsOrderedSlot(Left) && IsOrderedSlot(Right)) {
+      State.flags[X87FLAG_DE_LOC] = 1;
+      if ((FCW & 0x0002) == 0) {
+        RecordPendingX87Exception(Frame);
+        return;
+      }
+    }
+
+    ScopedSoftFloatState SoftState {FCW, Frame};
+    const X80SoftFloat Result = EvalSoftFloatBinary(SoftState.State, OpKind, Left, Right);
+    const auto Flags = SoftState.State.exceptionFlags;
+    if (((Flags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
+        ((Flags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
+      RecordPendingX87Exception(Frame);
+      return;
+    }
+
+    if ((Flags & softfloat_flag_inexact) != 0 && Result.Top.Exponent < 0x7fff) {
+      softfloat_state TruncState = SoftFloatStateFromFCW(FCW);
+      TruncState.roundingMode = softfloat_round_minMag;
+      const X80SoftFloat TruncResult = EvalSoftFloatBinary(TruncState, OpKind, Left, Right);
+      const bool RoundedUp = Result.Top.Exponent > TruncResult.Top.Exponent ||
+                             (Result.Top.Exponent == TruncResult.Top.Exponent && Result.Significand > TruncResult.Significand);
+      State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+    }
+    if (((Flags & softfloat_flag_overflow) != 0 && (FCW & 0x0008) == 0) ||
+        ((Flags & softfloat_flag_underflow) != 0 && (FCW & 0x0010) == 0) ||
+        ((Flags & softfloat_flag_inexact) != 0 && (FCW & 0x0020) == 0)) {
+      RecordPendingX87Exception(Frame);
+    }
+
+    WriteSlotExt80(State, DstSlot, Result);
+    PopIfRequested();
+  }
+
   [[noreturn]] void UnknownOperation(uint32_t Operation) {
     ERROR_AND_DIE_FMT("Unknown Wasm x87 unary operation {}", Operation);
   }
@@ -298,6 +490,14 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::ExamineReducedStack:
     ExamineX87Stack(Frame->State, Kind == WasmSoftFloatUnaryOperation::ExamineReducedStack);
     return {};
+  case WasmSoftFloatUnaryOperation::SqrtStack:
+    CommitX87SqrtStack(Frame);
+    return {};
+  case WasmSoftFloatUnaryOperation::BinaryStack: {
+    const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Value);
+    CommitX87BinaryStack(Frame, Words[0]);
+    return {};
+  }
   default: UnknownOperation(Operation);
   }
 

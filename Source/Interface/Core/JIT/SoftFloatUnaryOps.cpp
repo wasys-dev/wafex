@@ -85,7 +85,9 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
   case IR::IROps::OP_WASMX87REMAINDER:
   case IR::IROps::OP_WASMX87WAIT:
   case IR::IROps::OP_WASMX87INTEGERSTORE:
-  case IR::IROps::OP_WASMX87EXAMINE: {
+  case IR::IROps::OP_WASMX87EXAMINE:
+  case IR::IROps::OP_WASMX87SQRT:
+  case IR::IROps::OP_WASMX87BINARYSTACK: {
     auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
     if (IROp->Op == IR::IROps::OP_WASMX87REMAINDER) {
       Operation = Context.IR.GetOp<IR::IROp_WasmX87Remainder>(CodeNode)->Nearest
@@ -96,6 +98,13 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
       Operation = Context.IR.GetOp<IR::IROp_WasmX87Examine>(CodeNode)->Reduced
                     ? WasmSoftFloatUnaryOperation::ExamineReducedStack
                     : WasmSoftFloatUnaryOperation::ExamineStack;
+    }
+    if (IROp->Op == IR::IROps::OP_WASMX87SQRT) {
+      Operation = WasmSoftFloatUnaryOperation::SqrtStack;
+    }
+    const auto* Bin = IROp->Op == IR::IROps::OP_WASMX87BINARYSTACK ? Context.IR.GetOp<IR::IROp_WasmX87BinaryStack>(CodeNode) : nullptr;
+    if (Bin) {
+      Operation = WasmSoftFloatUnaryOperation::BinaryStack;
     }
     const bool Wait = IROp->Op == IR::IROps::OP_WASMX87WAIT;
     const auto* Store = IROp->Op == IR::IROps::OP_WASMX87INTEGERSTORE ? Context.IR.GetOp<IR::IROp_WasmX87IntegerStore>(CodeNode) : nullptr;
@@ -122,6 +131,11 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
       Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 integer store address");
       Context.Function.I64Const(Store->Width | (int64_t{Store->Truncate} << 8) | (int64_t{Store->Pop} << 9));
       Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 could not pack the x87 integer store mode");
+    } else if (Bin) {
+      const int64_t Packed = int64_t {Bin->Op} | (int64_t {Bin->DstStack} << 8) | (int64_t {Bin->SrcStack1} << 16) |
+                             (int64_t {Bin->SrcStack2} << 24) | (int64_t {Bin->Pop} << 32);
+      Context.Function.I64Const(Packed);
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 binary stack descriptor");
     }
     Context.Function.Call(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
