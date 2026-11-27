@@ -4849,6 +4849,15 @@ mixed hot/cold phases exceeding `MaximumSlots = 16,384`) passed in Node
 (`30.68s`) and two Chromium 153 rounds (`::vm-test::pass`,
 machine/device/browser closure).
 
+## x87 MMX switching and transcendental edge-case semantics
+
+`SoftFloat.cpp` fixes Wasm64 boundary behavior in `FYL2X` (`(1, 0)` ->
+`-Inf` with `ZE=1`, negative `x` -> indefinite NaN with `IE=1`),
+`FYL2XP1(1, -0.0)` (preserves `-0.0`), and `FPATAN(+0.0, -0.0)` (`+pi`
+with `PE=1`), alongside `EMMS`/MMX tag verification. `mmx_trans_probe_v3`
+passed in Node and two Chromium 153 rounds (`::vm-test::pass`, machine
+and both devices closed, page and browser closed).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
