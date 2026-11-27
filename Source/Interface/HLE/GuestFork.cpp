@@ -160,7 +160,7 @@ int RunBorrowedChild(void* Opaque) {
 std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer) {
   auto* Handler = _SyscallHandler;
   auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
-  if (BorrowedChild || !Handler->TM.IsOnlyWasmThread(Parent) || Handler->SeccompEmulator.HasFilter(Frame)) {
+  if (BorrowedChild || !Handler->TM.WaitForOnlyWasmThread(Parent) || Handler->SeccompEmulator.HasFilter(Frame)) {
     return ErrorResult(EOPNOTSUPP);
   }
 
