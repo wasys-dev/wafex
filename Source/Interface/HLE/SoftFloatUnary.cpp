@@ -137,22 +137,69 @@ namespace {
 
   GuestVector F2XM1(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
     const X80SoftFloat Input {Source};
-    constexpr uint16_t SmallExponentLimit = 0x3fff + SmallF2XM1Exponent;
+    const uint16_t Exponent = Input.Top.Exponent;
+    const bool Sign = Input.Top.Sign != 0;
     const bool HasIntegerBit = (Input.Significand >> 63) != 0;
-    if (Input.Top.Exponent >= SmallExponentLimit || HasIntegerBit != (Input.Top.Exponent != 0)) {
+
+    if (Exponent == 0 && Input.Significand == 0) {
+      return Source; // Preserve the sign of an exact zero.
+    }
+
+    // Handle NaN, Inf, unnormals/denormals, or |x| > 1.0 via the fallback handler.
+    if (Exponent > 0x3fff || (Exponent == 0x3fff && Input.Significand != 0x8000000000000000ULL) ||
+        HasIntegerBit != (Exponent != 0)) {
       return OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame);
     }
 
     FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
-    if (Input.Significand == 0) {
-      return Source; // Preserve the sign of an exact zero.
+    if (Exponent == 0x3fff) {
+      // Exact +/- 1.0 -> +1.0 or -0.5
+      return Sign ? X80SoftFloat(1, 0x3ffe, 0x8000000000000000ULL) : X80SoftFloat(0, 0x3fff, 0x8000000000000000ULL);
     }
 
     ScopedSoftFloatState Output {FCW, Frame, true};
     softfloat_state Working = Output.State;
     Working.roundingMode = softfloat_round_near_even;
     const float128_t Extended = extF80_to_f128(&Working, Input);
-    const float128_t Result = SmallF2XM1(Working, Extended);
+
+    constexpr uint16_t SmallExponentLimit = 0x3fff + SmallF2XM1Exponent;
+    float128_t Result {};
+    if (Exponent < SmallExponentLimit) {
+      Result = SmallF2XM1(Working, Extended);
+    } else {
+      constexpr float128_t Ln2 {{0xf35793c7673007e6ULL, 0x3ffe62e42fefa39eULL}};
+      constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
+      constexpr float128_t Half {{0x0ULL, 0x3ffe000000000000ULL}};
+      constexpr float128_t Two {{0x0ULL, 0x4000000000000000ULL}};
+
+      int Mode = 0;
+      float128_t Reduced = Extended;
+      if (f128_lt(&Working, Half, Extended)) {
+        Reduced = f128_sub(&Working, Extended, One);
+        Mode = 1;
+      } else if (f128_lt(&Working, Extended, f128_sub(&Working, {{0, 0}}, Half))) {
+        Reduced = f128_add(&Working, Extended, One);
+        Mode = -1;
+      }
+
+      const float128_t T = f128_mul(&Working, Reduced, Ln2);
+      float128_t Acc = One;
+      for (uint32_t k = 24; k >= 2; --k) {
+        const unsigned Shift = static_cast<unsigned>(__builtin_clzll(static_cast<uint64_t>(k)));
+        const X80SoftFloat KX80(0, static_cast<uint16_t>(0x3fff + (63 - Shift)), static_cast<uint64_t>(k) << Shift);
+        const float128_t KVal = extF80_to_f128(&Working, KX80);
+        const float128_t Term = f128_div(&Working, T, KVal);
+        Acc = f128_add(&Working, One, f128_mul(&Working, Term, Acc));
+      }
+      Result = f128_mul(&Working, T, Acc);
+      if (Mode > 0) {
+        Result = f128_add(&Working, f128_mul(&Working, Two, Result), One);
+      } else if (Mode < 0) {
+        Result = f128_sub(&Working, f128_mul(&Working, Half, Result), Half);
+      }
+      Working.exceptionFlags |= softfloat_flag_inexact;
+    }
+
     Output.State.exceptionFlags |= Working.exceptionFlags;
     return X80SoftFloat(f128_to_extF80(&Output.State, Result));
   }
@@ -441,14 +488,28 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::F2XM1: Result = F2XM1(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Sin:
-    // The generic sine fallback can lose the sign of an exact zero.
-    if (IsX87Zero(Value)) {
+  case WasmSoftFloatUnaryOperation::Cos:
+  case WasmSoftFloatUnaryOperation::Tan: {
+    const X80SoftFloat Input {Source};
+    const uint16_t Exp = Input.Top.Exponent;
+    if (Exp >= (0x3fff + 63) && Exp < 0x7fff) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 1;
       return ToWasmVector(Source);
     }
-    Result = OpHandlers<IR::OP_F80SIN>::handle(FCW, Source, Frame);
+    Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 0;
+    if (Kind == WasmSoftFloatUnaryOperation::Sin) {
+      // The generic sine fallback can lose the sign of an exact zero.
+      if (IsX87Zero(Value)) {
+        return ToWasmVector(Source);
+      }
+      Result = OpHandlers<IR::OP_F80SIN>::handle(FCW, Source, Frame);
+    } else if (Kind == WasmSoftFloatUnaryOperation::Cos) {
+      Result = OpHandlers<IR::OP_F80COS>::handle(FCW, Source, Frame);
+    } else {
+      Result = OpHandlers<IR::OP_F80TAN>::handle(FCW, Source, Frame);
+    }
     break;
-  case WasmSoftFloatUnaryOperation::Cos: Result = OpHandlers<IR::OP_F80COS>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::Tan: Result = OpHandlers<IR::OP_F80TAN>::handle(FCW, Source, Frame); break;
+  }
   case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::BCDStore: Result = OpHandlers<IR::OP_F80BCDSTORE>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::ReducedSin: return FromDouble(OpHandlers<IR::OP_F64SIN>::handle(ToDouble(Value), Frame));
