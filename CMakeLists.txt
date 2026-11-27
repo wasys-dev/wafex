@@ -734,6 +734,10 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_include_directories(TestTailCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME TailCache COMMAND TestTailCache)
 
+  add_executable(TestGuestMemoryCache unittests/TestGuestMemoryCache.cpp)
+  target_include_directories(TestGuestMemoryCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME GuestMemoryCache COMMAND TestGuestMemoryCache)
+
   add_executable(TestGuestKcmp
     unittests/TestGuestKcmp.cpp
     Source/Interface/HLE/GuestKcmp.cpp)

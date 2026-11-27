@@ -9,6 +9,8 @@
 #endif
 #include "Interface/Core/LookupCache.h"
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/GeneratedCodeFork.h"
 #include "FEXWasm/TailCache.h"
 
@@ -48,6 +50,9 @@ bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::
   Runtime->SlotReverseIndex.clear();
   Thread->CPUBackend->ClearCache();
   CPU::FEXWasmBumpTailCacheEpoch();
+  CPU::FEXWasmBumpGuestMemoryEpoch();
+  CPU::FEXWasmClearGuestMemoryPageCache();
+  CPU::FEXWasmResetActiveThreadCountAfterFork();
   return Runtime->Transport.FinishForkChildReset();
 }
 #endif

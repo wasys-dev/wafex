@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/SharedAnonymousBacking.h"
@@ -458,6 +459,7 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
         }
         Retired = std::move(State);
         State = std::move(Published);
+        FEXWasmBumpGuestMemoryEpoch();
       }
       // Retired and Previous release their map snapshots only after the guard
       // has left scope. No allocator or map destructor runs under the guard.
@@ -1271,6 +1273,7 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   Prepared.OwnerIdentity = 0;
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
+  FEXWasmBumpGuestMemoryEpoch();
   return 0;
 }
 
@@ -1536,5 +1539,41 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
   const uint64_t Available = RegionIt->second.End - GuestAddress;
   return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available), 0,
           RegionIt->second.AuxiliaryReadBacking.get()};
+}
+
+std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::TryGetFastPathPageLocked(
+  uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  if (!State->PermissionsEnabled || GuestPage > std::numeric_limits<uint64_t>::max() - WasmMemoryPageSize) {
+    return std::nullopt;
+  }
+  const uint64_t PageEnd = GuestPage + WasmMemoryPageSize;
+  const auto& Regions = State->Regions;
+  auto RegionIt = Regions.upper_bound(GuestPage);
+  if (RegionIt != Regions.begin()) {
+    auto Previous = std::prev(RegionIt);
+    if (Previous->second.End > GuestPage) {
+      RegionIt = Previous;
+    }
+  }
+  if (RegionIt == Regions.end() || RegionIt->first > GuestPage || RegionIt->second.End < PageEnd) {
+    return std::nullopt;
+  }
+  const Region& R = RegionIt->second;
+  if (R.BusError || R.AuxiliaryReadBacking) {
+    return std::nullopt;
+  }
+  uint32_t Perms = 0;
+  if (HasEffectiveProtection(R.Protection, Read)) {
+    Perms |= Read;
+  }
+  if (HasEffectiveProtection(R.Protection, Write) && !R.PrivateFileState && !R.SharedFileChunk) {
+    Perms |= Write;
+  }
+  if (Perms == 0) {
+    return std::nullopt;
+  }
+  const uint64_t HostPage = R.HostBase + (GuestPage - RegionIt->first);
+  return FastPathPageInfo {HostPage, Perms};
 }
 } // namespace FEXCore::CPU

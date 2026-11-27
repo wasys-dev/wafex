@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU {
+
+inline constexpr uint64_t WasmMemoryPageShift = 12;
+inline constexpr uint64_t WasmMemoryPageSize = uint64_t {1} << WasmMemoryPageShift;
+inline constexpr uint64_t WasmMemoryPageMask = WasmMemoryPageSize - 1;
+inline constexpr size_t WasmMemoryPageCacheSize = 512;
+static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
+              "WasmMemoryPageCacheSize must be a power of two");
+
+inline std::atomic<uint64_t> GlobalGuestMemoryEpoch {1};
+inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
+
+inline void FEXWasmBumpGuestMemoryEpoch() noexcept {
+  GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
+}
+
+inline void FEXWasmTrackActiveThread() noexcept {
+  GlobalWasmActiveThreadCount.fetch_add(1, std::memory_order_acq_rel);
+}
+
+inline void FEXWasmUntrackActiveThread() noexcept {
+  GlobalWasmActiveThreadCount.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+inline void FEXWasmResetActiveThreadCountAfterFork() noexcept {
+  GlobalWasmActiveThreadCount.store(1, std::memory_order_release);
+}
+
+struct WasmMemoryPageCacheEntry {
+  uint64_t GuestPage {};
+  uint64_t HostPage {};
+  uint32_t Perms {};
+  uint32_t Pad {};
+};
+
+struct WasmMemoryPageCache {
+  uint64_t LocalEpoch {};
+  uint64_t BoundIdentity {};
+  std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
+
+  static constexpr size_t Index(uint64_t GuestPage) noexcept {
+    return static_cast<size_t>((GuestPage >> WasmMemoryPageShift) & (WasmMemoryPageCacheSize - 1));
+  }
+
+  void Clear() noexcept {
+    Entries.fill({});
+    LocalEpoch = 0;
+    BoundIdentity = 0;
+  }
+
+  void Sync(uint64_t Epoch, uint64_t Identity) noexcept {
+    if (LocalEpoch != Epoch || BoundIdentity != Identity) {
+      Entries.fill({});
+      LocalEpoch = Epoch;
+      BoundIdentity = Identity;
+    }
+  }
+
+  uint64_t Lookup(uint64_t Address, uint32_t Width, uint32_t RequiredPerm,
+                  uint64_t AddressSpaceIdentity, uint64_t CurrentEpoch,
+                  uint32_t ActiveThreads) noexcept {
+    if (ActiveThreads > 1 || AddressSpaceIdentity == 0 || Address < WasmMemoryPageSize || Width == 0 ||
+        ((Address & WasmMemoryPageMask) + Width) > WasmMemoryPageSize) {
+      return 0;
+    }
+    Sync(CurrentEpoch, AddressSpaceIdentity);
+    const uint64_t GuestPage = Address & ~WasmMemoryPageMask;
+    const auto& Entry = Entries[Index(GuestPage)];
+    if (Entry.GuestPage == GuestPage && (Entry.Perms & RequiredPerm) == RequiredPerm) {
+      return Entry.HostPage + (Address & WasmMemoryPageMask);
+    }
+    return 0;
+  }
+
+  void Insert(uint64_t GuestPage, uint64_t HostPage, uint32_t Perms,
+              uint64_t AddressSpaceIdentity, uint64_t Epoch) noexcept {
+    if (GuestPage == 0 || HostPage == 0 || Perms == 0 || AddressSpaceIdentity == 0) {
+      return;
+    }
+    Sync(Epoch, AddressSpaceIdentity);
+    Entries[Index(GuestPage)] = {GuestPage, HostPage, Perms, 0};
+  }
+};
+
+} // namespace FEXCore::CPU

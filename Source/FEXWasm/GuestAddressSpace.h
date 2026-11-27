@@ -263,6 +263,12 @@ public:
   // after the guest bytes have actually been stored, while Guard is held.
   void MarkSharedFileWriteLocked(uint64_t Address, uint64_t Length, const WasmGuestMemoryGuard& Guard) noexcept;
 
+  struct FastPathPageInfo {
+    uint64_t HostPage {};
+    uint32_t Perms {};
+  };
+  std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept;
+
 private:
   struct Region {
     uint64_t End;
