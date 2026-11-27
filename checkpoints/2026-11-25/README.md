@@ -4858,6 +4858,15 @@ with `PE=1`), alongside `EMMS`/MMX tag verification. `mmx_trans_probe_v3`
 passed in Node and two Chromium 153 rounds (`::vm-test::pass`, machine
 and both devices closed, page and browser closed).
 
+## SSE MXCSR rounding and integer-conversion edge behavior
+
+`sse_mxcsr_probe` verified `LDMXCSR`/`STMXCSR` preservation of `FTZ`/`DAZ`
+and `RC` bits, `fesetround`-controlled rounding across `CVTSS2SI`,
+`CVTSD2SI`, `ROUNDSS`, `ROUNDSD`, `ADDSS`, `ADDSD`, and `CVTTSS2SI`/
+`CVTTSD2SI` indefinite/inexact flags (`mx=01`/`20`), matching native
+x86-64 in Node and two Chromium 153 rounds (`::vm-test::pass`, machine
+and both devices closed, page and browser closed).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
