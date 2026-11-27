@@ -1939,6 +1939,10 @@ FEX_LIBM_COMPAT_VERSION(exp, GLIBC_2.29);
 FEX_LIBM_COMPAT_VERSION(expf, GLIBC_2.27);
 FEX_LIBM_COMPAT_VERSION(exp10, GLIBC_2.39);
 FEX_LIBM_COMPAT_VERSION(exp10f, GLIBC_2.32);
+// Historical GNU aliases share the exp10 implementations but have only the
+// GLIBC_2.2.5 non-default symbol version.
+__asm__(".symver exp10,pow10@GLIBC_2.2.5");
+__asm__(".symver exp10f,pow10f@GLIBC_2.2.5");
 FEX_LIBM_COMPAT_VERSION(exp2, GLIBC_2.29);
 FEX_LIBM_COMPAT_VERSION(exp2f, GLIBC_2.27);
 FEX_LIBM_COMPAT_VERSION(fmod, GLIBC_2.38);

@@ -31,7 +31,7 @@ GLIBC_2.2.5 {
     log; log10; log10f; log1p; log1pf; log2; log2f; logb; logbf; logbl; logf;
     modf; modff; modfl;
     nan; nanf; nanl; nearbyint; nearbyintf; nextafter; nextafterf; nexttoward; nexttowardf;
-    pow; powf;
+    pow; pow10; pow10f; powf;
     remainder; remainderf; remainderl; remquo; remquof; remquol;
     rint; rintf; rintl; round; roundf; roundl;
     scalbln; scalblnf; scalblnl; scalbn; scalbnf; scalbnl;
