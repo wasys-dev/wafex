@@ -171,6 +171,29 @@ std::uint64_t OutputFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64
   return Result;
 }
 
+std::uint64_t OutputExfatFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
+  std::array<char, FSLABEL_MAX> Label {};
+  const std::uint64_t Result = RunIoctl(FD, Command, Label.data());
+  if (static_cast<std::int64_t>(Result) < 0) {
+    return Result;
+  }
+
+  // exFAT writes the encoded label followed by its NUL byte. The kernel's
+  // conversion returns the encoded byte count, which is recovered from the
+  // zero-initialized staging buffer without imposing UTF-8 assumptions here.
+  std::size_t BytesToWrite = 0;
+  while (BytesToWrite < Label.size() && Label[BytesToWrite] != '\0') {
+    ++BytesToWrite;
+  }
+  if (BytesToWrite < Label.size()) {
+    ++BytesToWrite;
+  }
+  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Label.data(), BytesToWrite) != 0) {
+    return ErrorResult(EFAULT);
+  }
+  return Result;
+}
+
 std::uint64_t OutputBtrfsFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
   std::array<char, FSLABEL_MAX> Label {};
   const std::uint64_t Result = RunIoctl(FD, Command, Label.data());
@@ -215,6 +238,11 @@ std::uint64_t GuestFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_
   case BTRFS_SUPER_MAGIC:
     if (Command == FS_IOC_GETFSLABEL) {
       return OutputBtrfsFsLabel(static_cast<std::uint32_t>(StableFD.get()), Command, GuestArgument);
+    }
+    return InputFsLabel(static_cast<std::uint32_t>(StableFD.get()), Command, GuestArgument, FSLABEL_MAX);
+  case EXFAT_SUPER_MAGIC:
+    if (Command == FS_IOC_GETFSLABEL) {
+      return OutputExfatFsLabel(static_cast<std::uint32_t>(StableFD.get()), Command, GuestArgument);
     }
     return InputFsLabel(static_cast<std::uint32_t>(StableFD.get()), Command, GuestArgument, FSLABEL_MAX);
   default:
