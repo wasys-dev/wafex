@@ -4667,3 +4667,26 @@ negative finite input. The old runtime failed three cases. The
 candidate passed Node and two Chromium 153 rounds with machine,
 device, and browser shutdown verified. The fixture covers masked
 exceptions. See `2026-11-27/x87-fsqrt-status`.
+
+JIT `bcbb18b` preserves ST0 and records the pending exception when
+`FSQRT` raises unmasked invalid or denormal operand. The next
+`FWAIT` delivers the exception through the existing signal path.
+The original runtime returned from `FWAIT` after negative input
+with only the invalid status flag set. Three native x86-64 cases
+now match in Node and two Chromium 153 rounds. The signal handler
+checks the fault address, Linux signal code, saved control and
+status words, and original ST0. The six masked cases also passed
+again in both environments. Each run verified resource closure.
+Unmasked precision and empty-stack exceptions are outside this
+test. See `2026-11-27/x87-fsqrt-status`.
+
+## x86-64 System V semaphore arrays
+
+JIT `262590b` implements `semctl` `GETALL` and `SETALL` for x86-64
+using the existing x86-32 staging path. The native x86-64 fixture
+checks arrays of 3 and 257 elements, no copy beyond the reported
+count, null-buffer `EFAULT`, intact values after rejection, a
+write-only update, and `IPC_RMID` cleanup. The original runtime
+rejected `SETALL` with `EOPNOTSUPP`. Node and two Chromium 153
+rounds matched the native result and closed all resources. See
+`2026-11-27/x86-sem-array`.
