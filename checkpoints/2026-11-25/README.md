@@ -4584,3 +4584,22 @@ empty stdout in Node and two Chromium 153 rounds. The machines
 and devices closed in each run. Chromium also closed the page
 and browser. The image and logs are in
 `2026-11-27/coreutils-timeout`.
+
+## glibc floating-point environment entry points
+
+JIT `81ba2bf` exports `feupdateenv` at `GLIBC_2.2.5` and
+`fegetmode` and `fesetmode` at `GLIBC_2.25`. The earlier thunk
+failed symbol resolution. The current thunk restores the saved
+x87/MXCSR environment before raising the saved public exceptions.
+Internal calls use the thunk's existing local fenv implementations.
+Mode restoration preserves the live x87 stack and exception flags,
+including MXCSR sticky status with `FE_DFL_MODE`.
+
+Five dynamic x86-64 cases passed in Node and two Chromium 153 rounds
+each. They cover the saved and default control modes, masked
+exception flags, and unmasked overflow, underflow, and inexact.
+The signal consumer checked FWAIT's instruction address, the
+`SIGFPE` code, and the saved x87/MXCSR fields. All machines and
+devices closed. An initial masked browser run expected the wrong
+launcher message for exit status 7. The corrected runner passed
+both rounds using the same image. See `2026-11-27/libm-fenv-mode`.
