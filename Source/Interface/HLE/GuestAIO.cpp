@@ -7,6 +7,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -496,6 +497,12 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
     return ErrorResult(EFAULT);
   }
   std::vector<GuestAioEvent> HostEvents(MaxReap);
+
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {
+    Frame, WithSig && HostSig.Sigmask != nullptr, HostSigmask};
+  if (WithSig && HostSig.Sigmask != nullptr) {
+    HostSigmask = TemporarySignalMaskScope.HostMask();
+  }
 
   errno = 0;
   long Result {};

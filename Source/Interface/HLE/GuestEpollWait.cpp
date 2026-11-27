@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestEpollInternal.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -183,7 +184,11 @@ FEXWasmGuestEpollPwait64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Epoll
     return ErrorResult(AllocationError);
   }
 
-  const long RawResult = RawEpollPwait(EpollFD, Buffer, MaxEvents, Timeout, GuestSignalMask, SignalSetSize, HostSignalMask);
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
+  const std::uint64_t EffectiveHostSignalMask =
+    GuestSignalMask != 0 ? TemporarySignalMaskScope.HostMask() : HostSignalMask;
+
+  const long RawResult = RawEpollPwait(EpollFD, Buffer, MaxEvents, Timeout, GuestSignalMask, SignalSetSize, EffectiveHostSignalMask);
   return FinishWait(Frame, GuestEvents, Buffer, RawResult);
 }
 
@@ -222,6 +227,11 @@ FEXWasmGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollF
     return ErrorResult(AllocationError);
   }
 
-  const long RawResult = RawEpollPwait2(EpollFD, Buffer, MaxEvents, TimeoutPointer, GuestSignalMask, SignalSetSize, HostSignalMask);
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, GuestSignalMask != 0, HostSignalMask};
+  const std::uint64_t EffectiveHostSignalMask =
+    GuestSignalMask != 0 ? TemporarySignalMaskScope.HostMask() : HostSignalMask;
+
+  const long RawResult =
+    RawEpollPwait2(EpollFD, Buffer, MaxEvents, TimeoutPointer, GuestSignalMask, SignalSetSize, EffectiveHostSignalMask);
   return FinishWait(Frame, GuestEvents, Buffer, RawResult);
 }

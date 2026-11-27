@@ -7,8 +7,10 @@
 #include "FEXWasm/GuestThreadSegments.h"
 #include "FEXWasm/UserMemory.h"
 #include "FEXWasm/SignalXStateReturn.h"
+#include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/X87ControlWord.h"
 #include "LinuxSyscalls/SignalDelegator.h"
+#include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 
 #include <ArchHelpers/UContext.h>
@@ -35,6 +37,7 @@ namespace FEX::HLE {
 namespace {
   constexpr uint64_t UnmaskableGuestSignals = (uint64_t {1} << (SIGKILL - 1)) | (uint64_t {1} << (SIGSTOP - 1));
   constexpr unsigned long KnownSyscallFlags = WasmSignals::ValidSyscall | WasmSignals::RestartSyscall;
+  thread_local std::optional<uint64_t> SavedSyscallSignalMask;
 
   uint64_t FilterGuestSignalMask(uint64_t Mask) {
     return Mask & ~UnmaskableGuestSignals;
@@ -350,7 +353,13 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
 
   ArchHelpers::Context::ContextBackup Backup {};
   std::memcpy(&Backup.GuestState, &Frame->State, sizeof(Frame->State));
-  Backup.sa_mask = FilterGuestSignalMask(ThreadObject->SignalInfo.CurrentSignalMask.Val);
+  const uint64_t CurrentGuestMask = FilterGuestSignalMask(ThreadObject->SignalInfo.CurrentSignalMask.Val);
+  if (SavedSyscallSignalMask.has_value()) {
+    Backup.sa_mask = FilterGuestSignalMask(*SavedSyscallSignalMask);
+    SavedSyscallSignalMask.reset();
+  } else {
+    Backup.sa_mask = CurrentGuestMask;
+  }
   const uint64_t GuestOriginalRIP = Is64Bit ? Frame->State.rip : static_cast<uint32_t>(Frame->State.rip);
   const uint64_t GuestOriginalRAX = Is64Bit ? Frame->State.gregs[FEXCore::X86State::REG_RAX]
                                              : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]);
@@ -441,7 +450,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   }
 
   const uint64_t HandlerMask = FilterGuestSignalMask(
-    Backup.sa_mask | GuestAction->sa_mask.Val | ((GuestAction->sa_flags & SA_NODEFER) ? 0 : (uint64_t {1} << (Signal - 1))));
+    CurrentGuestMask | GuestAction->sa_mask.Val | ((GuestAction->sa_flags & SA_NODEFER) ? 0 : (uint64_t {1} << (Signal - 1))));
   const uint64_t HostMaskForHandler = GetWasmHostSignalMask(HandlerMask);
 
   std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
@@ -708,5 +717,37 @@ bool TryHandleWasmFlattenedSignalReturn(FEXCore::Core::CpuStateFrame* Frame, boo
 void ClearWasmFlattenedSignals() noexcept {
   FlattenedSignalStack.clear();
 }
+
+uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept;
 } // namespace FEX::HLE
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmBeginTemporarySyscallSignalMask(
+  FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestTempMask, std::uint64_t* OutHostMask) noexcept {
+  if (Frame == nullptr || Frame->Thread == nullptr) {
+    if (OutHostMask != nullptr) {
+      *OutHostMask = GuestTempMask;
+    }
+    return 0;
+  }
+  auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+  const std::uint64_t OriginalMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
+  FEX::HLE::SavedSyscallSignalMask = OriginalMask;
+  const std::uint64_t FilteredGuestMask = FEX::HLE::FilterGuestSignalMask(GuestTempMask);
+  ThreadObject->SignalInfo.CurrentSignalMask.Val = FilteredGuestMask;
+  if (OutHostMask != nullptr) {
+    *OutHostMask = FEX::HLE::ComputeWasmHostSignalMask(FilteredGuestMask);
+  }
+  return OriginalMask;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmEndTemporarySyscallSignalMask(
+  FEXCore::Core::CpuStateFrame* Frame, std::uint64_t OriginalMask) noexcept {
+  if (FEX::HLE::SavedSyscallSignalMask.has_value()) {
+    if (Frame != nullptr && Frame->Thread != nullptr) {
+      auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+      ThreadObject->SignalInfo.CurrentSignalMask.Val = OriginalMask;
+    }
+    FEX::HLE::SavedSyscallSignalMask.reset();
+  }
+}
 #endif

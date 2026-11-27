@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestPselect.h"
+#include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -183,6 +184,12 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
     if (CopyError != 0 && CopyError != EFAULT) {
       return ErrorResult(CopyError);
     }
+  }
+
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {
+    Frame, HostSignalArgPointer != nullptr && HostSignalArg.Sigset != nullptr, HostSignalMask};
+  if (HostSignalArgPointer != nullptr && HostSignalArg.Sigset != nullptr) {
+    HostSignalMask = TemporarySignalMaskScope.HostMask();
   }
 
   errno = 0;
@@ -395,6 +402,12 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
   }
   if (CopyError != 0 && CopyError != EFAULT) {
     return ErrorResult(CopyError);
+  }
+
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {
+    Frame, HostSignalArgPointer != nullptr && HostSignalArg.Sigset != nullptr, HostSignalMask};
+  if (HostSignalArgPointer != nullptr && HostSignalArg.Sigset != nullptr) {
+    HostSignalMask = TemporarySignalMaskScope.HostMask();
   }
 
   const long RawResult = RawPselect6(NFDS, ReadSet, WriteSet, ExceptSet, HasTimeout ? &HostTimeout : nullptr,

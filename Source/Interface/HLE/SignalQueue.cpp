@@ -8,6 +8,7 @@
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXHeaderUtils/Syscalls.h>
 
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstddef>
@@ -37,6 +38,9 @@ namespace {
   constexpr uint64_t SignalBit(int Signal) {
     return uint64_t {1} << (Signal - 1);
   }
+
+  std::atomic<uint64_t> CachedRequiredHostSignals {
+    SignalBit(SIGSEGV) | SignalBit(SIGBUS) | SignalBit(SIGILL) | SignalBit(SIGFPE) | SignalBit(SIGTRAP)};
 
   uint64_t GetContextSignalMask(const ucontext_t* Context) {
     uint64_t Mask {};
@@ -96,15 +100,19 @@ bool SignalDelegator::IsWasmAsyncSignal(const siginfo_t* Info, int Signal) {
 }
 
 uint64_t SignalDelegator::GetWasmHostSignalMask(uint64_t GuestMask) const {
-  uint64_t HostMask = GuestMask;
-  HostMask &= ~SignalBit(SIGKILL);
-  HostMask &= ~SignalBit(SIGSTOP);
+  uint64_t RequiredMask = 0;
   for (size_t Index = 0; Index < MAX_SIGNALS; ++Index) {
     if (HostHandlers[Index + 1].Required.load(std::memory_order_relaxed)) {
-      HostMask &= ~(uint64_t {1} << Index);
+      RequiredMask |= (uint64_t {1} << Index);
     }
   }
-  return HostMask;
+  CachedRequiredHostSignals.store(RequiredMask, std::memory_order_relaxed);
+  return GuestMask & ~SignalBit(SIGKILL) & ~SignalBit(SIGSTOP) & ~RequiredMask;
+}
+
+uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept {
+  return GuestMask & ~SignalBit(SIGKILL) & ~SignalBit(SIGSTOP) &
+         ~CachedRequiredHostSignals.load(std::memory_order_relaxed);
 }
 
 void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {

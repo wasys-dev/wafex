@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -190,10 +191,17 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   const bool HasNonzeroTimeout = HostTimeout != nullptr && (Timeout.Seconds != 0 || Timeout.Nanoseconds != 0);
+  std::uint64_t EffectiveSignalMask {};
+  const std::uint64_t* EffectiveHostSignalMask = nullptr;
+  FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, HostSignalMask != nullptr, SignalMask};
+  if (HostSignalMask != nullptr) {
+    EffectiveSignalMask = TemporarySignalMaskScope.HostMask();
+    EffectiveHostSignalMask = &EffectiveSignalMask;
+  }
   errno = 0;
   const long RawResult =
     FEXWasm::HostSyscall(static_cast<long>(SYS_ppoll), HostAddress(Nfds == 0 || !HaveDescriptors ? nullptr : Descriptors),
-                         static_cast<unsigned long>(Nfds), HostAddress(HostTimeout), HostAddress(HostSignalMask),
+                         static_cast<unsigned long>(Nfds), HostAddress(HostTimeout), HostAddress(EffectiveHostSignalMask),
                          static_cast<unsigned long>(SignalSetSize));
   const int Error = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
 
