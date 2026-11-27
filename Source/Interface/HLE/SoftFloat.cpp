@@ -67,6 +67,88 @@ namespace {
     return (Words[2] & 0x7fff) == 0 && (Words[0] | Words[1]) == 0;
   }
 
+  bool IsInfExt80(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return (Words[2] & 0x7fff) == 0x7fff && Words[0] == 0 && Words[1] == 0x8000'0000u;
+  }
+
+  bool IsNaNExt80(WasmSoftFloatVector Value) {
+    const auto Words = ToWords(Value);
+    return (Words[2] & 0x7fff) == 0x7fff && ((Words[1] & 0x7fff'ffffu) | Words[0]) != 0;
+  }
+
+  uint8_t SignExt80(WasmSoftFloatVector Value) {
+    return static_cast<uint8_t>((ToWords(Value)[2] >> 15) & 1u);
+  }
+
+  GuestVector IndefiniteExt80() {
+    return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+  }
+
+  GuestVector EvalFyl2x(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return IndefiniteExt80();
+    }
+    if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
+      return OpHandlers<IR::OP_F80FYL2X>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+    }
+    const uint8_t XSign = SignExt80(Left);
+    const uint8_t YSign = SignExt80(Right);
+    if (IsZeroExt80(Left)) {
+      if (IsZeroExt80(Right)) {
+        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        return IndefiniteExt80();
+      }
+      Frame->State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] = 1;
+      return X80SoftFloat(YSign ^ 1u, 0x7fff, UINT64_C(0x8000000000000000));
+    }
+    if (XSign != 0) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return IndefiniteExt80();
+    }
+    if (IsInfExt80(Left)) {
+      if (IsZeroExt80(Right)) {
+        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        return IndefiniteExt80();
+      }
+      return X80SoftFloat(YSign, 0x7fff, UINT64_C(0x8000000000000000));
+    }
+    const auto Words = ToWords(Left);
+    const bool XIsOne = (Words[2] & 0x7fff) == 0x3fff && Words[0] == 0 && Words[1] == 0x8000'0000u;
+    if (XIsOne && IsInfExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return IndefiniteExt80();
+    }
+    return OpHandlers<IR::OP_F80FYL2X>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+  }
+
+  GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    if (!IsUnsupportedExt80(Left) && !IsUnsupportedExt80(Right) && IsZeroExt80(Left)) {
+      if (IsNaNExt80(Right)) {
+        return OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+      }
+      if (IsInfExt80(Right)) {
+        Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+        return IndefiniteExt80();
+      }
+      return X80SoftFloat(SignExt80(Left) ^ SignExt80(Right), 0, 0);
+    }
+    return OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+  }
+
+  GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    if (IsZeroExt80(Left) && IsZeroExt80(Right)) {
+      const uint8_t YSign = SignExt80(Left);
+      if (SignExt80(Right) == 0) {
+        return X80SoftFloat(YSign, 0, 0);
+      }
+      Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
+      return X80SoftFloat(YSign, 0x4000, UINT64_C(0xc90fdaa22168c235));
+    }
+    return OpHandlers<IR::OP_F80ATAN>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+  }
+
   bool IsOrderedExt80(WasmSoftFloatVector Value) {
     const auto Words = ToWords(Value);
     const bool NaN = (Words[2] & 0x7fff) == 0x7fff && ((Words[1] & 0x7fff'ffffu) | Words[0]) != 0;
@@ -216,9 +298,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
     }
     break;
   }
-  case WasmSoftFloatBinary::Fyl2x: Result = OpHandlers<IR::OP_F80FYL2X>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Fyl2xp1: Result = OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Atan: Result = OpHandlers<IR::OP_F80ATAN>::handle(FCW, LHS, RHS, Frame); break;
+  case WasmSoftFloatBinary::Fyl2x: Result = EvalFyl2x(FCW, Left, Right, Frame); break;
+  case WasmSoftFloatBinary::Fyl2xp1: Result = EvalFyl2xp1(FCW, Left, Right, Frame); break;
+  case WasmSoftFloatBinary::Atan: Result = EvalAtan(FCW, Left, Right, Frame); break;
   case WasmSoftFloatBinary::Fprem: Result = OpHandlers<IR::OP_F80FPREM>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Fprem1: Result = OpHandlers<IR::OP_F80FPREM1>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::ReducedAtan: return FromDouble(OpHandlers<IR::OP_F64ATAN>::handle(ToDouble(Left), ToDouble(Right), Frame));
