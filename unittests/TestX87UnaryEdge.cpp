@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/HLE/X87UnaryEdgeState.h"
+
+#include <cassert>
+#include <cstdint>
+
+namespace {
+using FEXCore::CPU::X87UnaryEdge::CheckUnaryOperandPreconditions;
+using FEXCore::CPU::X87UnaryEdge::IntegerBit;
+using FEXCore::CPU::X87UnaryEdge::SignalSoftFloatUnmasked;
+using FEXCore::CPU::X87UnaryEdge::SignalUnmaskedX87Flags;
+using namespace FEXCore::X86State;
+
+void ResetFlags(FEXCore::Core::CpuStateFrame& Frame) {
+  for (unsigned i = X87FLAG_IE_LOC; i <= X87FLAG_B_LOC; ++i) {
+    Frame.State.flags[i] = 0;
+  }
+}
+} // namespace
+
+int main() {
+  FEXCore::Core::CpuStateFrame Frame {};
+
+  // 1. Unsupported encoding -> IE; ES/B only when IM (bit 0) is unmasked.
+  ResetFlags(Frame);
+  bool Unsupported = false;
+  assert(CheckUnaryOperandPreconditions(&Frame, 0x037F, 0x3fff, 1, Unsupported));
+  assert(Unsupported && Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(CheckUnaryOperandPreconditions(&Frame, 0x037E, 0x3fff, 1, Unsupported));
+  assert(Unsupported && Frame.State.flags[X87FLAG_IE_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 2. Denormal operand -> DE; aborts & sets ES/B only when DM (bit 1) is unmasked.
+  ResetFlags(Frame);
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x037F, 0, 1, Unsupported));
+  assert(!Unsupported && Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(CheckUnaryOperandPreconditions(&Frame, 0x037D, 0, 1, Unsupported));
+  assert(!Unsupported && Frame.State.flags[X87FLAG_DE_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 3. Normal operand -> no precondition flags.
+  ResetFlags(Frame);
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x0340, 0x3fff, IntegerBit, Unsupported));
+  assert(!Unsupported && Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_DE_LOC] == 0);
+
+  // 4. SignalSoftFloatUnmasked maps SoftFloat-3e bits (1=inexact, 2=underflow,
+  // 4=overflow, 8=infinite, 16=invalid) to x87 FCW mask bits (IM..PM).
+  ResetFlags(Frame);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x037F, 1)); // Masked PE
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x035F, 1)); // Unmasked PM + inexact=1
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x036F, 2)); // Unmasked UM + underflow=2
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x0377, 4)); // Unmasked OM + overflow=4
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x037B, 8)); // Unmasked ZM + infinite=8
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // Cross-mask non-interference: IM unmasked (PM masked) must NOT trigger on inexact=1,
+  // while invalid=16 MUST trigger.
+  ResetFlags(Frame);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x037E, 1));
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x037E, 16));
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  Frame.State.flags[X87FLAG_ZE_LOC] = 1;
+  assert(SignalUnmaskedX87Flags(&Frame, 0x037B)); // Unmasked ZM
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  return 0;
+}

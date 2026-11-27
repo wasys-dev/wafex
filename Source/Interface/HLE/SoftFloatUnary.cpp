@@ -6,6 +6,7 @@
 #include "X87PremExtractState.h"
 #include "X87RemainderState.h"
 #include "X87TrigState.h"
+#include "X87UnaryEdgeState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -32,6 +33,9 @@ namespace {
 
   static_assert(sizeof(WasmSoftFloatVector) == 16);
   static_assert(sizeof(GuestVector) == 16);
+  static_assert(softfloat_flag_inexact == 1 && softfloat_flag_underflow == 2 && softfloat_flag_overflow == 4 &&
+                softfloat_flag_infinite == 8 && softfloat_flag_invalid == 16,
+                "X87UnaryEdge::SignalSoftFloatUnmasked assumes SoftFloat-3e exception flag bit positions");
   static_assert(std::is_trivially_copyable_v<WasmSoftFloatVector>);
   static_assert(std::is_trivially_copyable_v<GuestVector>);
   static_assert(std::endian::native == std::endian::little, "The FEX x87 SoftFloat bridge requires the little-endian FEX guest vector "
@@ -62,16 +66,24 @@ namespace {
     return std::bit_cast<std::array<uint32_t, 4>>(Value);
   }
 
-  bool IsX87Zero(WasmSoftFloatVector Value) {
-    const auto Words = ToWords(Value);
-    return Words[0] == 0 && Words[1] == 0 && (Words[2] & 0x7fff) == 0;
-  }
-
   GuestVector RoundX87ToInteger(uint16_t FCW, GuestVector Source, GuestFrame* Frame) {
     FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    const X80SoftFloat Input {Source};
+    bool Unsupported = false;
+    if (X87UnaryEdge::CheckUnaryOperandPreconditions(Frame, FCW, Input.Top.Exponent, Input.Significand, Unsupported)) {
+      if (Unsupported && (FCW & 0x0001) != 0) {
+        return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+      }
+      return Source;
+    }
     ScopedSoftFloatState State {FCW, Frame, true};
     // FRNDINT records #P when it changes a finite operand.
-    return X80SoftFloat(extF80_roundToInt(&State.State, X80SoftFloat {Source}, State.State.roundingMode, true));
+    const GuestVector Result = X80SoftFloat(extF80_roundToInt(&State.State, Input, State.State.roundingMode, true));
+    if (X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags) &&
+        (State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
+      return Source;
+    }
+    return Result;
   }
 
   void RecordPendingX87Exception(GuestFrame* Frame) {
@@ -154,15 +166,23 @@ namespace {
       return Source; // Preserve the sign of an exact zero.
     }
 
-    if (Exponent != 0 && !HasIntegerBit) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-      return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+    bool Unsupported = false;
+    if (X87UnaryEdge::CheckUnaryOperandPreconditions(Frame, FCW, Exponent, Input.Significand, Unsupported)) {
+      if (Unsupported && (FCW & 0x0001) != 0) {
+        return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+      }
+      return Source;
     }
 
     if (Exponent == 0x7fff) {
       if ((Input.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
         ScopedSoftFloatState State {FCW, Frame, true};
-        return X80SoftFloat(extF80_add(&State.State, Input, Input));
+        const GuestVector NaNResult = X80SoftFloat(extF80_add(&State.State, Input, Input));
+        if (X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags) &&
+            (State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
+          return Source;
+        }
+        return NaNResult;
       }
       // +Inf -> +Inf, -Inf -> -1.0
       return Sign ? GuestVector(X80SoftFloat(1, 0x3fff, 0x8000000000000000ULL)) : Source;
@@ -185,7 +205,9 @@ namespace {
       const float128_t OutOfRange = f128_sub(&Working, Exp2, One);
       Working.exceptionFlags |= softfloat_flag_inexact;
       Output.State.exceptionFlags |= Working.exceptionFlags;
-      return X80SoftFloat(f128_to_extF80(&Output.State, OutOfRange));
+      const GuestVector OutResult = X80SoftFloat(f128_to_extF80(&Output.State, OutOfRange));
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Output.State.exceptionFlags);
+      return OutResult;
     }
 
     constexpr uint16_t SmallExponentLimit = 0x3fff + SmallF2XM1Exponent;
@@ -227,7 +249,9 @@ namespace {
     }
 
     Output.State.exceptionFlags |= Working.exceptionFlags;
-    return X80SoftFloat(f128_to_extF80(&Output.State, Result));
+    const GuestVector OutResult = X80SoftFloat(f128_to_extF80(&Output.State, Result));
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, Output.State.exceptionFlags);
+    return OutResult;
   }
 
   WasmSoftFloatVector FromWords(const std::array<uint32_t, 4>& Words) {
