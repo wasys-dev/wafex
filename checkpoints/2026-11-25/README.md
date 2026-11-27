@@ -4546,3 +4546,31 @@ EOF, and reaped the child with exit status 37. Node and two Chromium
 153 rounds matched native output and verified machine and device
 shutdown. Chromium also closed the page and browser. See
 `2026-11-27/perl-pipe-fork`.
+
+## UDP destination address notifications
+
+JIT `50799ce` routes `IP_RECVORIGDSTADDR` and
+`IPV6_RECVORIGDSTADDR` through the existing Linux socket option bridge.
+The previous runtime refused the IPv4 setter with EOPNOTSUPP.
+The x86-64 test bound wildcard sockets and verified the exact local
+destination address, port, control record layout, and datagram bytes
+over IPv4 and IPv6 loopback. It also checked that clearing the
+option suppresses the record and that getsockopt writes the length
+before reporting a bad result pointer.
+
+Native and direct Wasm runs passed. Node and two Chromium 153 rounds
+with FEX matched the expected output and confirmed machine and
+device closure. The source and logs are in
+`2026-11-27/ip-original-destination`.
+
+## Mount namespace ioctl diagnostics
+
+The same fixture on native x86 and directly on the pinned Wasm64
+kernel reads the mount namespace type and ID, then verifies that
+`NS_MNT_GET_INFO` reports the same ID. It also exercises the
+invalid-pointer and wrong-descriptor cases. Under FEX the scalar type
+query succeeds and `NS_GET_MNTNS_ID` returns EFAULT with a valid x86
+output pointer. The Wasm x86-64 ioctl dispatch has no namespace
+output-buffer adapter for this request. Keep this gap in the
+private syscall compatibility path. See
+`2026-11-27/nsfs-pointer-ioctls`.
