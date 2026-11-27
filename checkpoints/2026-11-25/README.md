@@ -4820,6 +4820,15 @@ over un-thunked `libm.so.6`/`libz.so.1` completed in Node (`74.10s`, vs
 `--runtime-timeout-seconds 180` (`::vm-test::pass`, machine and both
 devices closed, page and browser closed).
 
+## x87 comparison unmasked #I/#D exceptions and integer-store checks
+
+`SoftFloatCompare.cpp` and Wasm64 `FCOMI` dispatch preserve `ST(0)`/`ST(1)`
+and set `FSW.ES`/`FSW.B` on unmasked `#I`/`#D` comparisons instead of
+popping the stack. `fist_fcom_probe_v2` verified `fistp`/`fisttp` and
+`fcomp`/`fucomp`/`fcompp` against native behavior in Node and two
+Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed,
+page and browser closed).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
