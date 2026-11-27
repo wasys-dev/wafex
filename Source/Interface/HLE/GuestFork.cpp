@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFork.h"
 
+#include "FEXWasm/FlattenedSignal.h"
 #include "FEXWasm/GeneratedCodeFork.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestForkSyscall.h"
@@ -303,6 +304,7 @@ int RunForkChild(void* Opaque) {
   Info.WasmRobustListWordSize = Is64Bit ? sizeof(std::uint64_t) : sizeof(std::uint32_t);
   ThreadObject->SignalInfo.PendingSignals = 0;
   ThreadObject->SignalInfo.DeferredSignalFrames.clear();
+  FEX::HLE::ClearWasmFlattenedSignals();
 
   auto* ChildTID = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(Launch.ChildTID));
   if (Launch.Flags & CLONE_CHILD_SETTID) {

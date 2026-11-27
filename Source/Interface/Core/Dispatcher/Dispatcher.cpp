@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/Dispatcher.h"
+#include "FEXWasm/FlattenedSignal.h"
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/UserPoll.h"
@@ -137,21 +138,22 @@ namespace {
       }
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
-        if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
-            Frame->WasmSyscallDepth == SyscallDepth) {
-          const uint64_t SyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
-          if (CTX->Config.Is64BitMode) {
-            if (SyscallNumber == 15) {
+        const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+        const uint64_t SyscallNumber =
+          CTX->Config.Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
+        const bool IsSignalReturnSyscall =
+          CTX->Config.Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
+        if (IsSignalReturnSyscall) {
+          if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
+              Frame->WasmSyscallDepth == SyscallDepth) {
+            if (CTX->Config.Is64BitMode) {
               return static_cast<uint64_t>(WasmExitReason::SignalReturn);
             }
-          } else {
-            const uint32_t SyscallNumber32 = static_cast<uint32_t>(SyscallNumber);
-            if (SyscallNumber32 == 173) {
-              return static_cast<uint64_t>(WasmExitReason::SignalReturn);
-            }
-            if (SyscallNumber32 == 119) {
-              return static_cast<uint64_t>(WasmExitReason::LegacySignalReturn);
-            }
+            return static_cast<uint64_t>(SyscallNumber == 173 ? WasmExitReason::SignalReturn
+                                                              : WasmExitReason::LegacySignalReturn);
+          }
+          if (FEX::HLE::TryHandleWasmFlattenedSignalReturn(Frame, CTX->Config.Is64BitMode, SyscallNumber)) {
+            continue;
           }
         }
 

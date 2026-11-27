@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+#include "FEXWasm/FlattenedSignal.h"
 #include "FEXWasm/SignalSyscall.h"
 #include "FEXWasm/SignalContext.h"
 #include "FEXWasm/FPControl.h"
@@ -22,9 +23,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <vector>
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
@@ -67,6 +71,10 @@ namespace {
     void BlockAll() {
       const uint64_t AllSignals = std::numeric_limits<uint64_t>::max();
       Set(AllSignals);
+    }
+
+    void KeepMaskOnExit(uint64_t Mask) noexcept {
+      EntryMask = Mask;
     }
 
     ~HostSignalMaskScope() {
@@ -219,6 +227,95 @@ namespace {
                                          "realtime");
   }
 
+  struct FlattenedSignalEntry final {
+    FEXCore::Core::InternalThreadState* Thread {};
+    SignalDelegator* Delegator {};
+    FEXCore::Context::Context* CTX {};
+    ArchHelpers::Context::ContextBackup Backup {};
+    uint64_t ExpectedHandlerRestoreRSP {};
+    uint32_t WasmFPControl {};
+    bool Is64Bit {};
+    bool IsRealtime32 {};
+    bool SupportsAVX {};
+    bool FrameUsesAltStack {};
+    uint64_t (*RestoreFn)(FlattenedSignalEntry&, FEXCore::Core::CpuStateFrame*) {};
+  };
+
+  thread_local std::vector<std::unique_ptr<FlattenedSignalEntry>> FlattenedSignalStack;
+
+  void ApplyWasmHostSignalMask(uint64_t Mask) {
+    const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
+                                  static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L,
+                                  static_cast<long>(sizeof(Mask)), 0L, 0L);
+    if (Result < 0) {
+      const int Error = errno;
+      ERROR_AND_DIE_FMT("Failed to set host signal mask after guest signal return: {}", Error);
+    }
+  }
+
+  template<typename RestoreFn64, typename RestoreFn32RT, typename RestoreFn32Legacy, typename RestoreAltStackFn>
+  uint64_t RestoreSignalContextCommon(FEXCore::Context::Context* CTX, FEXCore::Core::InternalThreadState* Thread,
+                                      ThreadStateObject* ThreadObject, FEXCore::Core::CpuStateFrame* Frame,
+                                      ArchHelpers::Context::ContextBackup& Backup, uint32_t& SavedWasmFPControl,
+                                      bool Is64Bit, bool IsRealtime32, bool SupportsAVX, void* HostUContext,
+                                      RestoreFn64&& DoRestore64, RestoreFn32RT&& DoRestore32RT,
+                                      RestoreFn32Legacy&& DoRestore32Legacy, RestoreAltStackFn&& DoRestoreAltStack) {
+    const uint64_t HandlerRestoreRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
+    uint64_t GuestContextAddress = HandlerRestoreRSP;
+    if (!Is64Bit) {
+      const uint64_t ContextOffset = IsRealtime32 ? sizeof(uint32_t) : 2 * sizeof(uint32_t);
+      const uint32_t HandlerRestoreRSP32 = static_cast<uint32_t>(HandlerRestoreRSP);
+      if (HandlerRestoreRSP32 < ContextOffset) {
+        ERROR_AND_DIE_FMT("32-bit guest signal return context address underflows");
+      }
+      GuestContextAddress = HandlerRestoreRSP32 - ContextOffset;
+    }
+
+    std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
+    Frame->InSyscallInfo = Backup.InSyscallInfo;
+    Backup.UContextLocation = GuestContextAddress;
+    if (Is64Bit) {
+      DoRestore64(Thread, &Backup, Frame, HostUContext);
+      const uint64_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits(Frame, Backup.UContextLocation);
+      if (SupportsAVX) {
+        const int RestoreError = FEXWasmRestoreSignalYMM64(CTX, Thread, GuestFPStateAddress);
+        if (RestoreError != 0) {
+          ERROR_AND_DIE_FMT("Could not restore guest x86-64 YMM signal state: {}", RestoreError);
+        }
+      }
+    } else if (IsRealtime32) {
+      DoRestore32RT(Thread, &Backup, Frame, HostUContext);
+      const uint32_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits32RT(Frame, Backup.UContextLocation);
+      if (SupportsAVX) {
+        const int RestoreError = FEXWasmRestoreSignalYMM32(CTX, Thread, GuestFPStateAddress);
+        if (RestoreError != 0) {
+          ERROR_AND_DIE_FMT("Could not restore guest i386 YMM signal state: {}", RestoreError);
+        }
+      }
+    } else {
+      DoRestore32Legacy(Thread, &Backup, Frame, HostUContext);
+      const uint32_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits32Legacy(Frame, Backup.UContextLocation);
+      if (SupportsAVX) {
+        const int RestoreError = FEXWasmRestoreSignalYMM32(CTX, Thread, GuestFPStateAddress);
+        if (RestoreError != 0) {
+          ERROR_AND_DIE_FMT("Could not restore guest i386 YMM signal state: {}", RestoreError);
+        }
+      }
+    }
+
+    Frame->State.FCW = FEXCore::CPU::Wasm64::X87ControlWord::Normalize(Frame->State.FCW);
+    SavedWasmFPControl = FEXCore::CPU::Wasm64::RestoreExecutionFPControl(SavedWasmFPControl, Backup.GuestState, Frame->State);
+    Frame->WasmFPControl = SavedWasmFPControl;
+
+    if (Is64Bit || IsRealtime32) {
+      DoRestoreAltStack(ThreadObject, GuestContextAddress, IsRealtime32);
+    }
+
+    const uint64_t RestoredGuestMask = FilterGuestSignalMask(Backup.sa_mask);
+    ThreadObject->SignalInfo.CurrentSignalMask.Val = RestoredGuestMask;
+    return RestoredGuestMask;
+  }
+
 } // namespace
 
 bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext,
@@ -239,7 +336,11 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     ERROR_AND_DIE_FMT("Wasm guest signal number {} is outside the guest signal set", Signal);
   }
 
-  FrameStateScope FrameScope {Frame};
+  const bool HasKernelSignalFrame = ThreadObject->SignalInfo.WasmKernelSignalFrameAvailable;
+  std::optional<FrameStateScope> FrameScope;
+  if (HasKernelSignalFrame) {
+    FrameScope.emplace(Frame);
+  }
 
   const bool Is64Bit = Is64BitMode;
   const bool IsRealtime32 = !Is64Bit && (GuestAction->sa_flags & SA_SIGINFO) == SA_SIGINFO;
@@ -261,7 +362,6 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   const uint64_t OriginalRAX = GuestOriginalRAX;
   const uint32_t OriginalSyscallDepth = Frame->WasmSyscallDepth;
   WasmSignals::SignalSyscallState SyscallSnapshot {};
-  const bool HasKernelSignalFrame = ThreadObject->SignalInfo.WasmKernelSignalFrameAvailable;
   if (HasKernelSignalFrame) {
     if (WasmSignals::FEXWasmSignalSyscallABI() != 1) {
       ERROR_AND_DIE_FMT("Unsupported Wasm signal-syscall ABI version");
@@ -412,6 +512,59 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
 
   ThreadObject->SignalInfo.CurrentSignalMask.Val = HandlerMask;
 
+  if (!HasKernelSignalFrame) {
+    const uint64_t ExpectedRestoreRSP =
+      Is64Bit ? (NewGuestSP + sizeof(uint64_t))
+              : static_cast<uint32_t>(NewGuestSP + (IsRealtime32 ? sizeof(uint32_t) : 2 * sizeof(uint32_t)));
+    if (!FrameUsesAltStack) {
+      std::erase_if(FlattenedSignalStack, [&](const std::unique_ptr<FlattenedSignalEntry>& Entry) {
+        return Entry->Thread == Thread && !Entry->FrameUsesAltStack && OldGuestSP > Entry->ExpectedHandlerRestoreRSP;
+      });
+    }
+    if (FlattenedSignalStack.size() >= 256) {
+      FlattenedSignalStack.erase(FlattenedSignalStack.begin());
+    }
+    auto Entry = std::make_unique<FlattenedSignalEntry>();
+    Entry->Thread = Thread;
+    Entry->Delegator = this;
+    Entry->CTX = CTX;
+    std::memcpy(&Entry->Backup, &Backup, sizeof(Backup));
+    Entry->ExpectedHandlerRestoreRSP = ExpectedRestoreRSP;
+    Entry->WasmFPControl = Frame->WasmFPControl;
+    Entry->Is64Bit = Is64Bit;
+    Entry->IsRealtime32 = IsRealtime32;
+    Entry->SupportsAVX = SupportsAVX;
+    Entry->FrameUsesAltStack = FrameUsesAltStack;
+    Entry->RestoreFn = [](FlattenedSignalEntry& E, FEXCore::Core::CpuStateFrame* RestoreFrame) -> uint64_t {
+      auto* T = RestoreFrame->Thread;
+      auto* TO = ThreadManager::GetStateObjectFromFEXCoreThread(T);
+      if (!TO || TO->Thread != T || !E.Delegator || !E.CTX) {
+        ERROR_AND_DIE_FMT("Wasm flattened signal return has an invalid thread or delegator");
+      }
+      auto* Del = E.Delegator;
+      const uint64_t RestoredMask = RestoreSignalContextCommon(
+        E.CTX, T, TO, RestoreFrame, E.Backup, E.WasmFPControl, E.Is64Bit, E.IsRealtime32, E.SupportsAVX, nullptr,
+        [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_x64(Th, Ctx, Fr, UC); },
+        [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreRTFrame_ia32(Th, Ctx, Fr, UC); },
+        [Del](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+              FEXCore::Core::CpuStateFrame* Fr, void* UC) { Del->RestoreFrame_ia32(Th, Ctx, Fr, UC); },
+        [Del](ThreadStateObject* TObj, uint64_t Addr, bool RT32) {
+          Del->RestoreWasmGuestSignalStack(TObj, Addr, RT32);
+        });
+      return Del->GetWasmHostSignalMask(RestoredMask);
+    };
+    FlattenedSignalStack.push_back(std::move(Entry));
+    StoreHostSignalMask(HostContext, HostMaskForHandler);
+    HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
+    if (Frame->WasmSignalRestoreGeneration == std::numeric_limits<uint64_t>::max()) {
+      ERROR_AND_DIE_FMT("Wasm signal-restore generation overflow");
+    }
+    ++Frame->WasmSignalRestoreGeneration;
+    return true;
+  }
+
   if (Frame->SignalHandlerRefCounter == std::numeric_limits<uint32_t>::max() ||
       Frame->WasmSignalHandlerDepth == std::numeric_limits<uint32_t>::max()) {
     ERROR_AND_DIE_FMT("Wasm guest signal-handler nesting counter overflow");
@@ -447,62 +600,15 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     ERROR_AND_DIE_FMT("Wasm signal handler returned with unexpected exit reason {}", ExitReason);
   }
 
-  const uint64_t HandlerRestoreRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
-  uint64_t GuestContextAddress = HandlerRestoreRSP;
-  if (!Is64Bit) {
-    const uint64_t ContextOffset = IsRealtime32 ? sizeof(uint32_t) : 2 * sizeof(uint32_t);
-    const uint32_t HandlerRestoreRSP32 = static_cast<uint32_t>(HandlerRestoreRSP);
-    if (HandlerRestoreRSP32 < ContextOffset) {
-      ERROR_AND_DIE_FMT("32-bit guest signal return context address underflows");
-    }
-    GuestContextAddress = HandlerRestoreRSP32 - ContextOffset;
-  }
-
-  std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
-  Frame->InSyscallInfo = Backup.InSyscallInfo;
-  Backup.UContextLocation = GuestContextAddress;
-  if (Is64Bit) {
-    RestoreFrame_x64(Thread, &Backup, Frame, ucontext);
-    const uint64_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits(Frame, Backup.UContextLocation);
-    if (SupportsAVX) {
-      const int RestoreError = FEXWasmRestoreSignalYMM64(CTX, Thread, GuestFPStateAddress);
-      if (RestoreError != 0) {
-        ERROR_AND_DIE_FMT("Could not restore guest x86-64 YMM signal state: {}", RestoreError);
-      }
-    }
-  } else if (IsRealtime32) {
-    RestoreRTFrame_ia32(Thread, &Backup, Frame, ucontext);
-    const uint32_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits32RT(Frame, Backup.UContextLocation);
-    if (SupportsAVX) {
-      const int RestoreError = FEXWasmRestoreSignalYMM32(CTX, Thread, GuestFPStateAddress);
-      if (RestoreError != 0) {
-        ERROR_AND_DIE_FMT("Could not restore guest i386 YMM signal state: {}", RestoreError);
-      }
-    }
-  } else {
-    RestoreFrame_ia32(Thread, &Backup, Frame, ucontext);
-    const uint32_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits32Legacy(Frame, Backup.UContextLocation);
-    if (SupportsAVX) {
-      const int RestoreError = FEXWasmRestoreSignalYMM32(CTX, Thread, GuestFPStateAddress);
-      if (RestoreError != 0) {
-        ERROR_AND_DIE_FMT("Could not restore guest i386 YMM signal state: {}", RestoreError);
-      }
-    }
-  }
-
-  // Linux normalizes reserved x87 control-word bits when restoring a signal
-  // frame. Apply the same rule to the CPUState value restored from guest
-  // memory before it is materialized in the host execution FP control state.
-  Frame->State.FCW = FEXCore::CPU::Wasm64::X87ControlWord::Normalize(Frame->State.FCW);
-  FrameScope.WasmFPControl = FEXCore::CPU::Wasm64::RestoreExecutionFPControl(FrameScope.WasmFPControl, Backup.GuestState, Frame->State);
-  Frame->WasmFPControl = FrameScope.WasmFPControl;
-
-  if (Is64Bit || IsRealtime32) {
-    RestoreWasmGuestSignalStack(ThreadObject, GuestContextAddress, IsRealtime32);
-  }
-
-  const uint64_t RestoredGuestMask = FilterGuestSignalMask(Backup.sa_mask);
-  ThreadObject->SignalInfo.CurrentSignalMask.Val = RestoredGuestMask;
+  const uint64_t RestoredGuestMask = RestoreSignalContextCommon(
+    CTX, Thread, ThreadObject, Frame, Backup, FrameScope->WasmFPControl, Is64Bit, IsRealtime32, SupportsAVX, ucontext,
+    [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_x64(Th, Ctx, Fr, UC); },
+    [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreRTFrame_ia32(Th, Ctx, Fr, UC); },
+    [this](FEXCore::Core::InternalThreadState* Th, ArchHelpers::Context::ContextBackup* Ctx,
+           FEXCore::Core::CpuStateFrame* Fr, void* UC) { RestoreFrame_ia32(Th, Ctx, Fr, UC); },
+    [this](ThreadStateObject* TObj, uint64_t Addr, bool RT32) { RestoreWasmGuestSignalStack(TObj, Addr, RT32); });
   StoreHostSignalMask(HostContext, GetWasmHostSignalMask(RestoredGuestMask));
 
   const bool HandlerChangedSyscallControl = HasInterruptedSyscall &&
@@ -541,11 +647,54 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     ++Frame->WasmSignalRestoreGeneration;
   }
 
-  if (Frame->WasmSignalHandlerDepth != FrameScope.WasmSignalHandlerDepth + 1 ||
-      Frame->SignalHandlerRefCounter != FrameScope.SignalHandlerRefCounter + 1 || Frame->WasmSyscallDepth != 0) {
+  if (Frame->WasmSignalHandlerDepth != FrameScope->WasmSignalHandlerDepth + 1 ||
+      Frame->SignalHandlerRefCounter != FrameScope->SignalHandlerRefCounter + 1 || Frame->WasmSyscallDepth != 0) {
     ERROR_AND_DIE_FMT("Wasm guest signal-handler state did not unwind to its entry depth");
   }
   return true;
+}
+
+bool TryHandleWasmFlattenedSignalReturn(FEXCore::Core::CpuStateFrame* Frame, bool Is64BitMode,
+                                        std::uint64_t SyscallNumber) {
+  if (!Frame || !Frame->Thread || FlattenedSignalStack.empty()) {
+    return false;
+  }
+
+  auto* Thread = Frame->Thread;
+  const uint64_t HandlerRestoreRSP =
+    Is64BitMode ? Frame->State.gregs[FEXCore::X86State::REG_RSP]
+                : static_cast<uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RSP]);
+  const bool IsRealtime32 = !Is64BitMode && SyscallNumber == 173;
+
+  auto Match = FlattenedSignalStack.end();
+  for (auto It = FlattenedSignalStack.end(); It != FlattenedSignalStack.begin();) {
+    --It;
+    if ((*It)->Thread == Thread && (*It)->Is64Bit == Is64BitMode &&
+        (Is64BitMode || (*It)->IsRealtime32 == IsRealtime32) &&
+        (*It)->ExpectedHandlerRestoreRSP == HandlerRestoreRSP) {
+      Match = It;
+      break;
+    }
+  }
+  if (Match == FlattenedSignalStack.end()) {
+    return false;
+  }
+
+  std::unique_ptr<FlattenedSignalEntry> Entry = std::move(*Match);
+  FlattenedSignalStack.erase(Match, FlattenedSignalStack.end());
+
+  const uint64_t HostMask = Entry->RestoreFn(*Entry, Frame);
+  ApplyWasmHostSignalMask(HostMask);
+
+  if (Frame->WasmSignalRestoreGeneration == std::numeric_limits<uint64_t>::max()) {
+    ERROR_AND_DIE_FMT("Wasm signal-restore generation overflow");
+  }
+  ++Frame->WasmSignalRestoreGeneration;
+  return true;
+}
+
+void ClearWasmFlattenedSignals() noexcept {
+  FlattenedSignalStack.clear();
 }
 } // namespace FEX::HLE
 #endif
