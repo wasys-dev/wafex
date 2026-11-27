@@ -16,7 +16,7 @@ GLIBC_2.2.5 {
     fabs; fabsf; fabsl;
     fdim; fdimf; fdiml;
     feclearexcept; fedisableexcept; feenableexcept; fegetenv; fegetexcept; fegetexceptflag; fegetround;
-    feholdexcept; feraiseexcept; fesetenv; fesetexceptflag; fesetround; fetestexcept;
+    feholdexcept; feupdateenv; feraiseexcept; fesetenv; fesetexceptflag; fesetround; fetestexcept;
     finitel; floor; floorf; floorl;
     fma; fmaf;
     fmax; fmaxf; fmaxl; fmin; fminf; fminl;
@@ -59,7 +59,7 @@ GLIBC_2.24 {
 } GLIBC_2.2.5;
 
 GLIBC_2.25 {
-  global: __iseqsig; __iseqsigf; __iseqsigl; __iscanonicall; canonicalize; canonicalizef; canonicalizel;
+  global: __iseqsig; __iseqsigf; __iseqsigl; __iscanonicall; canonicalize; canonicalizef; canonicalizel; fegetmode; fesetmode;
           fmaxmag; fmaxmagf; fmaxmagl; fminmag; fminmagf; fminmagl;
           totalorder; totalorderf; totalordermag; totalordermagf;
           fesetexcept; fetestexceptflag;

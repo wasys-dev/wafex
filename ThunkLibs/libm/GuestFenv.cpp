@@ -8,6 +8,9 @@
  * execute in the guest CPU state; they must not use the Wasm host fenv.
  */
 
+#ifndef __STDC_WANT_IEC_60559_BFP_EXT__
+#define __STDC_WANT_IEC_60559_BFP_EXT__ 1
+#endif
 #include <fenv.h>
 #include <math.h>
 #include <stddef.h>
@@ -28,6 +31,12 @@ constexpr unsigned SSEExceptionMaskShift = 7;
 constexpr uintptr_t NoMaskEnvironment = UINTPTR_MAX - 1;
 static_assert(sizeof(fenv_t) == 32 && offsetof(fenv_t, __control_word) == 0 &&
               offsetof(fenv_t, __status_word) == 4 && offsetof(fenv_t, __mxcsr) == 28);
+static_assert(sizeof(femode_t) == 8 && offsetof(femode_t, __control_word) == 0 &&
+              offsetof(femode_t, __glibc_reserved) == 2 && offsetof(femode_t, __mxcsr) == 4);
+constexpr uintptr_t DefaultMode = UINTPTR_MAX;
+constexpr uint16_t DefaultX87Control = 0x037f;
+constexpr uint32_t DefaultMXCSRControl = 0x1f80;
+constexpr uint32_t MXCSRStickyFlags = 0x3f;
 
 void SaveEnvironment(fenv_t& Environment) noexcept {
   __asm__ volatile("fnstenv %0\n\tstmxcsr %1"
@@ -125,7 +134,7 @@ __attribute__((visibility("default"))) int fetestexcept(int excepts) noexcept {
   return static_cast<int>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
 }
 
-__attribute__((visibility("default"))) int feraiseexcept(int excepts) noexcept {
+static int GuestFERaiseExcept(int excepts) noexcept {
   const uint32_t mask = static_cast<uint32_t>(excepts) & PublicExceptions;
   const float zero = 0.0f;
   if (mask & FE_INVALID) {
@@ -150,6 +159,10 @@ __attribute__((visibility("default"))) int feraiseexcept(int excepts) noexcept {
     }
   }
   return 0;
+}
+
+__attribute__((visibility("default"))) int feraiseexcept(int excepts) noexcept {
+  return GuestFERaiseExcept(excepts);
 }
 
 __attribute__((visibility("default"))) int fegetexceptflag(fexcept_t* flag, int excepts) noexcept {
@@ -227,7 +240,7 @@ __attribute__((visibility("default"))) int fegetenv(fenv_t* environment) noexcep
   return 0;
 }
 
-__attribute__((visibility("default"))) int fesetenv(const fenv_t* environment) noexcept {
+static int GuestFESetEnv(const fenv_t* environment) noexcept {
   fenv_t current;
   SaveEnvironment(current);
 
@@ -256,6 +269,46 @@ __attribute__((visibility("default"))) int fesetenv(const fenv_t* environment) n
   }
 
   RestoreEnvironment(current);
+  return 0;
+}
+
+__attribute__((visibility("default"))) int fesetenv(const fenv_t* environment) noexcept {
+  return GuestFESetEnv(environment);
+}
+
+__attribute__((visibility("default"))) int fegetmode(femode_t* mode) noexcept {
+  // Match glibc's x86-64 layout: bytes 2-3 are reserved and left untouched.
+  __asm__ volatile("fnstcw %0\n\tstmxcsr %1"
+                   : "=m"(mode->__control_word), "=m"(mode->__mxcsr) : : "memory");
+  return 0;
+}
+
+__attribute__((visibility("default"))) int fesetmode(const femode_t* mode) noexcept {
+  uint32_t MXCSR;
+  __asm__ volatile("stmxcsr %0" : "=m"(MXCSR));
+  const uint32_t StickyFlags = MXCSR & MXCSRStickyFlags;
+
+  uint16_t X87Control;
+  if (reinterpret_cast<uintptr_t>(mode) == DefaultMode) {
+    X87Control = DefaultX87Control;
+    MXCSR = DefaultMXCSRControl | StickyFlags;
+  } else {
+    X87Control = mode->__control_word;
+    MXCSR = (mode->__mxcsr & ~MXCSRStickyFlags) | StickyFlags;
+  }
+
+  // FLDCW changes only control modes, preserving x87 status and stack state.
+  __asm__ volatile("fldcw %0\n\tldmxcsr %1"
+                   : : "m"(X87Control), "m"(MXCSR) : "memory");
+  return 0;
+}
+
+__attribute__((visibility("default"))) int feupdateenv(const fenv_t* environment) noexcept {
+  // Restore the requested environment, then re-raise public exceptions that
+  // were already pending in either x87 status or MXCSR.
+  const int excepts = static_cast<int>(ReadExceptionFlags() & PublicExceptions);
+  GuestFESetEnv(environment);
+  GuestFERaiseExcept(excepts);
   return 0;
 }
 
