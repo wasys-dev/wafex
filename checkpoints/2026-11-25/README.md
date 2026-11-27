@@ -4677,8 +4677,12 @@ now match in Node and two Chromium 153 rounds. The signal handler
 checks the fault address, Linux signal code, saved control and
 status words, and original ST0. The six masked cases also passed
 again in both environments. Each run verified resource closure.
-Unmasked precision and empty-stack exceptions are outside this
-test. See `2026-11-27/x87-fsqrt-status`.
+JIT `e0bcd57` also records an unmasked precision exception after
+rounding the result. With sqrt(2) and control word `0x035f`, Node and
+two Chromium 153 rounds matched the native `FPE_FLTRES` at `FWAIT`
+and the rounded ST0 in the signal context. The old runtime returned
+without a signal. Empty-stack behavior and C1 are outside these
+checks. See `2026-11-27/x87-fsqrt-status`.
 
 ## x86-64 System V semaphore arrays
 
@@ -4690,3 +4694,14 @@ write-only update, and `IPC_RMID` cleanup. The original runtime
 rejected `SETALL` with `EOPNOTSUPP`. Node and two Chromium 153
 rounds matched the native result and closed all resources. See
 `2026-11-27/x86-sem-array`.
+
+## Original GNU dd direct I/O
+
+The unmodified x86-64 GNU coreutils 9.4 `dd` used `iflag=direct`
+and 4 KiB blocks to read 8 KiB from ext4 through JIT `420a69a`
+and Linux `4d73271e3`. Node and two Chromium 153 rounds matched
+all bytes and exit status 0, then closed the machine and devices.
+A separate Node run used `oflag=direct` and `conv=fsync` to copy
+the file. Offline journal replay on a disk copy exposed the
+destination, which matched the input byte for byte. See
+`2026-11-27/original-dd-direct`.
