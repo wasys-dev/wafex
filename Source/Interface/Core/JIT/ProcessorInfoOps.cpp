@@ -19,9 +19,9 @@ void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
 
   EmitBeginForeignCall(Function);
   Function.LocalGet(WasmStateParameter);
-  Function.Call(*Context.SystemImports->ProcessorID);
+  Context.CallImport(*Context.SystemImports->ProcessorID);
   Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Function);
 
   Function.LocalGet(WasmArithmeticResultLocal);
   Function.LocalSet(DestinationLocal);

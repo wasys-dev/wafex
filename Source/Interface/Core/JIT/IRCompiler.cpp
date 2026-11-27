@@ -350,6 +350,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
+  WasmImportTracker ImportTracker;
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
 
   EmitRestoreGuestRegisters(Function, UsedRegisters);
@@ -439,6 +440,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
     Context.UsedRegisters = UsedRegisters;
+    Context.ImportTracker = &ImportTracker;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
@@ -946,7 +948,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     EmitPublishGuestRIP(Function);
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal0);
-    Function.Call(*SystemImports.InvalidateCode);
+    Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();
   }
@@ -955,6 +957,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),
     .GuestEntry = GuestEntry,
     .GuestEntries = std::move(GuestEntries),
+    .UsedImports = std::move(ImportTracker.UsedImports),
   };
 }
 

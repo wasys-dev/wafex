@@ -120,9 +120,9 @@ namespace {
     Function.I32Const(static_cast<int32_t>(Operation));
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal1);
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     // Keep the original architectural status visible at the next lane's
     // foreign-call boundary. A changed generation returns above, preserving

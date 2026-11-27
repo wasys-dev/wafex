@@ -43,9 +43,9 @@ namespace {
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(Operation));
     Function.LocalGet(InputLocal);
-    Function.Call(*Context.SystemImports->SoftFloatUnary);
+    Context.CallImport(*Context.SystemImports->SoftFloatUnary);
     Function.LocalSet(ResultLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
   }
 
   void EmitBinaryCall(LoweringContext& Context, WasmSoftFloatBinary Operation) {
@@ -57,9 +57,9 @@ namespace {
     Function.I32Const(static_cast<int32_t>(Operation));
     Function.LocalGet(WasmSystemVectorLocal);
     Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.Call(*Context.SystemImports->SoftFloatBinary);
+    Context.CallImport(*Context.SystemImports->SoftFloatBinary);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
   }
 
   void EmitStoreReducedResult(LoweringContext& Context, uint32_t DestinationLocal, uint32_t ResultLocal) {

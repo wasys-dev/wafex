@@ -144,9 +144,9 @@ namespace {
     Function.I32Const(static_cast<int32_t>(WasmSSEOperation::Add));
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal1);
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     // The helper has already ORed this sub-operation's flags into MXCSR. The
     // generation check above returns early if a signal restored the context;

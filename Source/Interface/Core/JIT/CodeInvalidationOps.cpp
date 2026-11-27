@@ -37,7 +37,7 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
   EmitBeginForeignCall(Context.Function);
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmScratchLocal0);
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
   Context.Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Context.Function.Return();

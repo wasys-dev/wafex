@@ -31,7 +31,7 @@ struct ContextImpl::WasmThreadRuntime {
 #endif
 
   static CPU::BatchModuleCodeManager::Config MakeConfig(TransportType& Transport) {
-    auto Config = Transport.MakeCodeManagerConfig();
+    auto Config = Transport.MakeCodeManagerConfig(1);
     CPU::AddWasmRuntimeImports(Config);
     return Config;
   }

@@ -260,7 +260,7 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     }
     Function.I64Const(std::bit_cast<int64_t>(Value));
   }
-  Function.Call(*ThunkImport);
+  CallImport(*ThunkImport);
 
   // The host thunk's guest-memory helpers have already updated the materialized
   // frame on failure. Check that record before a signal-generation change can
@@ -347,7 +347,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     // The resolver sees the materialized successor state. Zero leaves
     // dispatch to the outer loop, and a hit returns a table64 index.
     Function.LocalGet(WasmStateParameter);
-    Function.Call(*SystemImports->ResolveTailTarget);
+    CallImport(*SystemImports->ResolveTailTarget);
     Function.LocalTee(WasmScratchLocal0);
     Function.I64Eqz();
     Function.I32Eqz();

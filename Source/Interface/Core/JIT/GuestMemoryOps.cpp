@@ -71,7 +71,7 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
   // FEXWasmMemoryLoad(address, frame, width).
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryResultLocal);
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
   Context.Function.LocalGet(WasmMemoryResultLocal);
@@ -85,7 +85,7 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
   // to match FEXWasmMemoryStore(address, value, frame, width).
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
 }
 
@@ -95,7 +95,7 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
 
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryVectorLocal);
   EmitGuestMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryVectorLocal);
@@ -107,7 +107,7 @@ void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
 
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   EmitGuestMemoryFaultCheck(Context);
 }
 
@@ -120,7 +120,7 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I32Const(static_cast<int32_t>(Width));
   Context.Function.I32Const(static_cast<int32_t>(Operation));
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryResultLocal);
   EmitGuestMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryResultLocal);
@@ -132,7 +132,7 @@ void EmitGuestMemoryCAS128(LoweringContext& Context) {
   // The stack holds (address, expected, desired); the helper then receives
   // the frame and returns the previous 128-bit value.
   Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.Call(Import);
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryVectorLocal);
   EmitGuestMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryVectorLocal);

@@ -37,9 +37,9 @@ void EmitX87FloatToInteger(LoweringContext& Context, IR::Ref CodeNode, IR::Order
   Function.LocalGet(WasmStateParameter);
   Function.I32Const(static_cast<int32_t>(Conversion));
   Function.LocalGet(WasmSystemVectorLocal);
-  Function.Call(*Context.SystemImports->SoftFloatConvert);
+  Context.CallImport(*Context.SystemImports->SoftFloatConvert);
   Function.LocalSet(WasmSystemVectorLocal);
-  EmitFinishForeignCall(Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Function);
 
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
@@ -48,9 +48,9 @@ void EmitX87FloatToInteger(LoweringContext& Context, IR::Ref CodeNode, IR::Order
   Function.I32Const(static_cast<int32_t>(Width));
   Function.I32Const(Truncate ? 1 : 0);
   Function.LocalGet(WasmSystemVectorLocal);
-  Function.Call(*Context.SystemImports->SoftFloatToInteger);
+  Context.CallImport(*Context.SystemImports->SoftFloatToInteger);
   Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Function);
 
   // FEX's x87 helper returns an i64 ABI value. This IR defines only the low
   // destination-width bits, so clear the upper bits after the foreign

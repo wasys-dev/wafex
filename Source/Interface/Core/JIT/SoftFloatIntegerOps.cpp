@@ -52,9 +52,9 @@ namespace {
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Width));
     EmitValue(Context.Function, Context.IR, Op->Src, Context.GuestEntry);
-    Context.Function.Call(*Context.SystemImports->SoftFloatFromInteger);
+    Context.CallImport(*Context.SystemImports->SoftFloatFromInteger);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode));
   }
@@ -80,9 +80,9 @@ namespace {
     Context.Function.I32Const(static_cast<int32_t>(Width));
     Context.Function.I32Const(Op->Truncate ? 1 : 0);
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src, Context.GuestEntry);
-    Context.Function.Call(*Context.SystemImports->SoftFloatToInteger);
+    Context.CallImport(*Context.SystemImports->SoftFloatToInteger);
     Context.Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
 
     // The helper returns the signed integer as i64. This IR value defines only
     // its declared low bits; extension is left to the consuming IR operation.

@@ -27,9 +27,9 @@ void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Heade
   EmitBeginForeignCall(Context.Function);
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I64Const(RDRAND->GetReseeded ? 1 : 0);
-  Context.Function.Call(*Context.SystemImports->Random);
+  Context.CallImport(*Context.SystemImports->Random);
   Context.Function.LocalSet(WasmSystemVectorLocal);
-  EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Context.Function);
 
   Context.Function.LocalGet(WasmSystemVectorLocal);
   Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract RDRAND result lane");

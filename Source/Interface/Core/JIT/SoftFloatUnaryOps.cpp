@@ -36,9 +36,9 @@ namespace {
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Operation));
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src, Context.GuestEntry);
-    Context.Function.Call(*Context.SystemImports->SoftFloatUnary);
+    Context.CallImport(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(IR::PhysicalRegister {CodeNode}, Name));
   }
@@ -65,9 +65,9 @@ namespace {
       Function.LocalGet(WasmStateParameter);
       Function.I32Const(static_cast<int32_t>(Operation));
       Function.LocalGet(WasmMemoryVectorLocal);
-      Function.Call(*Context.SystemImports->SoftFloatUnary);
+      Context.CallImport(*Context.SystemImports->SoftFloatUnary);
       Function.LocalSet(ResultLocal);
-      EmitFinishForeignCall(Function, Context.UsedRegisters);
+      EmitFinishPureForeignCall(Function);
     };
     Call(WasmSoftFloatUnaryOperation::Sin, WasmSystemVectorLocal);
     Call(WasmSoftFloatUnaryOperation::Cos, WasmSecondaryVectorLocal);
@@ -137,9 +137,9 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
       Context.Function.I64Const(Packed);
       Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 binary stack descriptor");
     }
-    Context.Function.Call(*Context.SystemImports->SoftFloatUnary);
+    Context.CallImport(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Require(Context.Function.I32x4ExtractLane(0), "Wasm64 could not read the x87 fault indicator");
     Context.Function.If();

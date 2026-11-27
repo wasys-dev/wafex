@@ -13,6 +13,7 @@
 #include <FEXCore/fextl/unordered_map.h>
 #include <FEXCore/fextl/vector.h>
 
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <limits>
@@ -29,6 +30,37 @@ struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
   uint64_t GuestEntry {};
   fextl::vector<uint64_t> GuestEntries;
+  fextl::vector<uint32_t> UsedImports;
+};
+
+struct WasmImportTracker {
+  static constexpr size_t MaxTrackedImports = 64;
+  fextl::vector<uint32_t> UsedImports;
+  std::array<int16_t, MaxTrackedImports> GlobalToLocal;
+
+  WasmImportTracker() {
+    GlobalToLocal.fill(-1);
+  }
+
+  uint32_t Map(uint32_t GlobalIndex) {
+    if (GlobalIndex < MaxTrackedImports) {
+      if (GlobalToLocal[GlobalIndex] >= 0) {
+        return static_cast<uint32_t>(GlobalToLocal[GlobalIndex]);
+      }
+      const uint32_t LocalIndex = static_cast<uint32_t>(UsedImports.size());
+      UsedImports.push_back(GlobalIndex);
+      GlobalToLocal[GlobalIndex] = static_cast<int16_t>(LocalIndex);
+      return LocalIndex;
+    }
+    for (size_t I = 0; I < UsedImports.size(); ++I) {
+      if (UsedImports[I] == GlobalIndex) {
+        return static_cast<uint32_t>(I);
+      }
+    }
+    const uint32_t LocalIndex = static_cast<uint32_t>(UsedImports.size());
+    UsedImports.push_back(GlobalIndex);
+    return LocalIndex;
+  }
 };
 
 struct WasmSystemImports {
@@ -149,6 +181,7 @@ namespace Wasm64 {
   void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitBeginForeignCall(CodeEmitter::FunctionEmitter& Function);
+  void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function);
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
 
@@ -172,6 +205,11 @@ namespace Wasm64 {
     uint32_t DispatchLoopDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();
+    WasmImportTracker* ImportTracker = nullptr;
+
+    void CallImport(uint32_t GlobalIndex) const {
+      Function.Call(ImportTracker != nullptr ? ImportTracker->Map(GlobalIndex) : GlobalIndex);
+    }
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
     void Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp);

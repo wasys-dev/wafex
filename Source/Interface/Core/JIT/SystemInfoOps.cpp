@@ -44,9 +44,9 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Function.LocalGet(WasmStateParameter);
     EmitU32Argument(Function, IR, CPUID->Function, GuestEntry);
     EmitU32Argument(Function, IR, CPUID->Leaf, GuestEntry);
-    Function.Call(*SystemImports->CPUID);
+    CallImport(*SystemImports->CPUID);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function, UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     const IR::OrderedNodeWrapper Outputs[] {CPUID->OutEAX, CPUID->OutEBX, CPUID->OutECX, CPUID->OutEDX};
     constexpr const char* Names[] {"EAX", "EBX", "ECX", "EDX"};
@@ -68,9 +68,9 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     EmitU32Argument(Function, IR, XGetBV->Function, GuestEntry);
-    Function.Call(*SystemImports->XGetBV);
+    CallImport(*SystemImports->XGetBV);
     Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Function, UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I32WrapI64();
@@ -100,9 +100,9 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     }
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
-    Function.Call(*SystemImports->CycleCounter);
+    CallImport(*SystemImports->CycleCounter);
     Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Function, UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(GPRNodeOutputLocal(CodeNode, "cycle counter"));

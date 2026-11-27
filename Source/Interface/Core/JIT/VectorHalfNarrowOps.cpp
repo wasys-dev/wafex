@@ -75,7 +75,7 @@ namespace {
     EmitFPRValue(Function, Context.IR, Source);
     Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane & 3)), "Wasm64 could not extract F32-to-F16 source lane {}", Lane);
     Function.I64ExtendI32U();
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmMemoryVectorLocal);
 
     // The leaf helper ORs this lane's flags into MXCSR. Restore the original

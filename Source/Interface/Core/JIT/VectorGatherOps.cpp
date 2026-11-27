@@ -131,7 +131,7 @@ namespace {
     const uint32_t Width = IR::OpSizeToSize(ElementSize);
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Width));
-    Context.Function.Call(*Context.SystemImports->MemoryLoad);
+    Context.CallImport(*Context.SystemImports->MemoryLoad);
     Context.Function.LocalSet(WasmMemoryResultLocal);
     // Begin has already materialized the instruction's inputs and published
     // RIP. Each completed lane is committed below, so fault exit must not

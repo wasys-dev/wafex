@@ -80,7 +80,7 @@ namespace {
     EmitFusedOperandBits(Context, Vector1, IsF32, Lane);
     EmitFusedOperandBits(Context, Vector2, IsF32, Lane);
     EmitFusedOperandBits(Context, Addend, IsF32, Lane);
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
 
     // Restore the initial status before the next packed lane. The helper's

@@ -73,7 +73,8 @@ public:
    */
   virtual CodeHandle CreateFunction(WasmFunctionBody Body,
                                     CodeEmitter::FunctionType Type,
-                                    JITEnvironment *Env) = 0;
+                                    JITEnvironment *Env,
+                                    std::optional<std::span<const uint32_t>> UsedImports = std::nullopt) = 0;
   virtual void DestroyFunction(CodeHandle Handle) = 0;
   /** Same logical invalidation as individual calls; implementations may batch
    * structural retirement work while preserving callback ordering. */
@@ -161,7 +162,8 @@ public:
 
   CodeHandle CreateFunction(WasmFunctionBody Body,
                             CodeEmitter::FunctionType Type,
-                            JITEnvironment *Env) override;
+                            JITEnvironment *Env,
+                            std::optional<std::span<const uint32_t>> UsedImports = std::nullopt) override;
   void DestroyFunction(CodeHandle Handle) override;
   void DestroyFunctions(std::span<const CodeHandle> Handles) override;
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;
@@ -207,7 +209,7 @@ private:
     uint64_t Last;
   };
 
-  void StartGeneration();
+  void StartGeneration(std::optional<std::span<const uint32_t>> UsedImports = std::nullopt);
   bool DiscardAbandonedGeneration();
   bool CommitCurrentGeneration();
   bool RetryRetirements();

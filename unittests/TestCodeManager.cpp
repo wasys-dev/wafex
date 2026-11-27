@@ -150,15 +150,19 @@ struct ReleaseState {
 };
 
 struct ImportCommitState {
+  size_t ExpectedFunctionCount = 2;
+  uint64_t NextSlot = 701;
   std::vector<uint8_t> ModuleBytes;
 
   static bool Commit(void *Opaque, uint32_t, uint8_t const *Bytes, size_t Size,
                      uint64_t *Slots, size_t FunctionCount) {
     auto &State = *static_cast<ImportCommitState *>(Opaque);
-    assert(FunctionCount == 2);
+    assert(FunctionCount == State.ExpectedFunctionCount);
     State.ModuleBytes.assign(Bytes, Bytes + Size);
-    Slots[0] = 701;
-    Slots[1] = 709;
+    for (size_t I = 0; I < FunctionCount; ++I) {
+      Slots[I] = State.NextSlot;
+      State.NextSlot += 8;
+    }
     return true;
   }
 };
@@ -593,6 +597,66 @@ void TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(
   }
 }
 
+void TestPerModuleUsedImportsSubsetAndEmpty() {
+  ImportCommitState Callbacks;
+  Callbacks.ExpectedFunctionCount = 1;
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 262144;
+  Config.UserData = &Callbacks;
+  Config.Commit = ImportCommitState::Commit;
+
+  BatchModuleCodeManager::FunctionImport FirstImport;
+  FirstImport.Module = CodeEmitter::WasmName{"env"};
+  FirstImport.Field = CodeEmitter::WasmName{"UnusedImportZero"};
+  FirstImport.Type = CodeEmitter::FunctionType{
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {}};
+  BatchModuleCodeManager::FunctionImport SecondImport;
+  SecondImport.Module = CodeEmitter::WasmName{"env"};
+  SecondImport.Field = CodeEmitter::WasmName{"SelectedImportOne"};
+  SecondImport.Type = FirstImport.Type;
+  Config.FunctionImports.push_back(FirstImport);
+  Config.FunctionImports.push_back(SecondImport);
+
+  BatchModuleCodeManager Manager{Config};
+  const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+
+  // 1. Explicit empty UsedImports: neither import emitted, export "b0" is index 0.
+  CodeEmitter::FunctionEmitter PlainEmitter{{CodeEmitter::ValType::I64}};
+  PlainEmitter.I64Const(0x1111);
+  CodeHandle HEmpty = Manager.CreateFunction(
+      PlainEmitter.Finish(), BlockType, nullptr, std::span<const uint32_t>{});
+  assert(HEmpty.Valid() && Manager.ResolveFunction(HEmpty).has_value());
+  assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b0") ==
+         std::optional<uint32_t>{0});
+
+  // 2. Explicit 1-element subset {1}: only SelectedImportOne emitted, export "b0" is index 1.
+  CodeEmitter::FunctionEmitter CallEmitter{{CodeEmitter::ValType::I64}};
+  for (int64_t I = 1; I <= 6; ++I) {
+    CallEmitter.I64Const(I);
+  }
+  CallEmitter.Call(0);
+  CallEmitter.I64Const(0x2222);
+  const uint32_t Subset[] = {1};
+  CodeHandle HSubset = Manager.CreateFunction(
+      CallEmitter.Finish(), BlockType, nullptr, std::span<const uint32_t>{Subset});
+  assert(HSubset.Valid() && Manager.ResolveFunction(HSubset).has_value());
+  assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b0") ==
+         std::optional<uint32_t>{1});
+
+  // 3. Default std::nullopt: both imports emitted, export "b0" is index 2.
+  CodeEmitter::FunctionEmitter DefaultEmitter{{CodeEmitter::ValType::I64}};
+  DefaultEmitter.I64Const(0x3333);
+  CodeHandle HDefault = Manager.CreateFunction(
+      DefaultEmitter.Finish(), BlockType, nullptr);
+  assert(HDefault.Valid() && Manager.ResolveFunction(HDefault).has_value());
+  assert(FindFunctionExportIndex(Callbacks.ModuleBytes, "b0") ==
+         std::optional<uint32_t>{2});
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -607,6 +671,7 @@ int main(int Argc, char **Argv) {
   TestUnsupportedEnvironmentIsRejected();
   std::vector<uint8_t> ImportedModule;
   TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(&ImportedModule);
+  TestPerModuleUsedImportsSubsetAndEmpty();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.

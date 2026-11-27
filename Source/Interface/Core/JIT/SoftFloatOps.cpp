@@ -45,9 +45,9 @@ namespace {
     Context.Function.I32Const(static_cast<int32_t>(Operation));
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src1, Context.GuestEntry);
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src2, Context.GuestEntry);
-    Context.Function.Call(*Context.SystemImports->SoftFloatBinary);
+    Context.CallImport(*Context.SystemImports->SoftFloatBinary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Name));
   }
@@ -76,9 +76,9 @@ namespace {
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Conversion));
     EmitFPRValue(Context.Function, Context.IR, Source);
-    Context.Function.Call(*Context.SystemImports->SoftFloatConvert);
+    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }
@@ -103,9 +103,9 @@ namespace {
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Conversion));
     EmitFPRValue(Context.Function, Context.IR, Op->X80Src);
-    Context.Function.Call(*Context.SystemImports->SoftFloatConvert);
+    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Context.Function);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }

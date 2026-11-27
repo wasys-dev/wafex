@@ -57,9 +57,9 @@ namespace {
     Function.I32Const(static_cast<int32_t>(Operation));
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal1);
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     Function.LocalGet(WasmSecondaryVectorLocal);
     Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar SSE arithmetic result bits");

@@ -75,9 +75,12 @@ BatchModuleCodeManager::BatchModuleCodeManager(Config Config_) : Cfg{Config_} {
   StartGeneration();
 }
 
-void BatchModuleCodeManager::StartGeneration() {
+void BatchModuleCodeManager::StartGeneration(std::optional<std::span<const uint32_t>> UsedImports) {
   CodeEmitter::ModuleConfig ModuleConfig{CodeEmitter::TableIndexWidth::I64};
   CodeEmitter::ModuleBuilder NewBuilder{ModuleConfig};
+  // Register the uniform block ABI type first so TailBlockTypeIndex() stays
+  // stable even when per-module used imports vary.
+  BlockTypeIndex = NewBuilder.GetOrAddType(BlockType);
   // Generated modules share the host memory and LinkTable. No element segment
   // owns table slots; the host assigns them and returns their real indices.
   LOGMAN_THROW_A_FMT(
@@ -92,14 +95,14 @@ void BatchModuleCodeManager::StartGeneration() {
     return;
   }
   uint32_t ExpectedImportIndex = 0;
-  for (FunctionImport const &Import : Cfg.FunctionImports) {
+  auto AddImport = [&](FunctionImport const &Import) -> bool {
     char ModuleName[sizeof(Import.Module.Buf) + 1];
     char FieldName[sizeof(Import.Field.Buf) + 1];
     if (!CopyName(Import.Module, ModuleName, sizeof(ModuleName)) ||
         !CopyName(Import.Field, FieldName, sizeof(FieldName))) {
       LOGMAN_MSG_A_FMT("CodeManager has an invalid function import name");
       GenerationExhausted = true;
-      return;
+      return false;
     }
     const uint32_t ImportTypeIndex = NewBuilder.GetOrAddType(Import.Type);
     const auto ImportIndex =
@@ -107,21 +110,40 @@ void BatchModuleCodeManager::StartGeneration() {
     if (!ImportIndex || *ImportIndex != ExpectedImportIndex) {
       LOGMAN_MSG_A_FMT("CodeManager failed to register a function import");
       GenerationExhausted = true;
-      return;
+      return false;
     }
     ++ExpectedImportIndex;
+    return true;
+  };
+  if (Cfg.BlocksPerGeneration == 1 && UsedImports.has_value()) {
+    for (uint32_t GlobalIndex : *UsedImports) {
+      if (GlobalIndex >= Cfg.FunctionImports.size()) {
+        LOGMAN_MSG_A_FMT("CodeManager received an out-of-range used import index");
+        GenerationExhausted = true;
+        return;
+      }
+      if (!AddImport(Cfg.FunctionImports[GlobalIndex])) {
+        return;
+      }
+    }
+  } else {
+    for (FunctionImport const &Import : Cfg.FunctionImports) {
+      if (!AddImport(Import)) {
+        return;
+      }
+    }
   }
   LOGMAN_THROW_A_FMT(NewBuilder.SetDylinkInfo(CodeEmitter::DylinkInfo{0, 0, 0, 0}),
                      "invalid dylink.0 metadata");
   NewBuilder.SetTailDispatchV1();
-  BlockTypeIndex = NewBuilder.GetOrAddType(BlockType);
   Builder = std::move(NewBuilder);
 }
 
 CodeHandle
 BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
                                        CodeEmitter::FunctionType Type,
-                                       JITEnvironment *Env) {
+                                       JITEnvironment *Env,
+                                       std::optional<std::span<const uint32_t>> UsedImports) {
   // Captured environments are not encoded in this module format yet.
   if (Env != nullptr) {
     LOGMAN_MSG_A_FMT(
@@ -147,6 +169,12 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
   // accepted. Retry that exact batch before admitting more functions.
   if (BlocksInGeneration >= Cfg.BlocksPerGeneration && !Flush()) {
     return {};
+  }
+  if (Cfg.BlocksPerGeneration == 1 && BlocksInGeneration == 0 && UsedImports.has_value()) {
+    StartGeneration(UsedImports);
+    if (GenerationExhausted) {
+      return {};
+    }
   }
 
   uint32_t TypeIndex = Builder.GetOrAddType(Type);

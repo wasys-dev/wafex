@@ -35,9 +35,9 @@ void EmitSoftFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::
   Context.Function.I32Const(static_cast<int32_t>(Op->Quiet));
   EmitFPRValue(Context.Function, Context.IR, Op->X80Src1);
   EmitFPRValue(Context.Function, Context.IR, Op->X80Src2);
-  Context.Function.Call(*Context.SystemImports->SoftFloatCompare);
+  Context.CallImport(*Context.SystemImports->SoftFloatCompare);
   Context.Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Context.Function);
 
   // OP_F80CMP returns FCMP_FLAG_LT/EQ/UNORDERED in bits 0..2.
   Context.Function.LocalGet(WasmArithmeticResultLocal);

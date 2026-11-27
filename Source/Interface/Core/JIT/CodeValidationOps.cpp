@@ -41,7 +41,7 @@ void EmitValidateCodeBytes(LoweringContext& Context, IR::Ref CodeNode, const IR:
   Function.I64Const(std::bit_cast<int64_t>(Op->ExpectedLow));
   Function.I64Const(std::bit_cast<int64_t>(Op->ExpectedHigh));
   Function.I32Const(Op->CodeLength);
-  Function.Call(Import);
+  Context.CallImport(Import);
   Function.LocalSet(WasmMemoryResultLocal);
 
   EmitGuestMemoryFaultCheck(Context);

@@ -95,7 +95,7 @@ namespace {
       Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 could not extract f32 conversion lane {}", Lane);
       Function.I64ExtendI32U();
     }
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmMemoryVectorLocal);
 
     // The numeric helper may OR this lane's flags into Frame.mxcsr. Keep the
@@ -912,9 +912,9 @@ namespace {
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(FromConversion));
     Function.LocalGet(WasmSystemVectorLocal);
-    Function.Call(*Context.SystemImports->SoftFloatConvert);
+    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
@@ -922,9 +922,9 @@ namespace {
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(ToConversion));
     Function.LocalGet(WasmSystemVectorLocal);
-    Function.Call(*Context.SystemImports->SoftFloatConvert);
+    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function, Context.UsedRegisters);
+    EmitFinishPureForeignCall(Function);
 
     // The helper returns a scalar padded vector, but reconstruct lane zero
     // explicitly so the IR's zero-upper-bits result rule is evident here.

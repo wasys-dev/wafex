@@ -75,7 +75,7 @@ namespace {
     Function.LocalGet(WasmSystemVectorLocal);
     Require(Function.I16x8ExtractLaneU(SourceLane), "Wasm64 could not extract VFCVTL2 f16 lane {}", SourceLane);
     Function.I64ExtendI32U();
-    Function.Call(Import);
+    Context.CallImport(Import);
     Function.LocalSet(WasmMemoryVectorLocal);
 
     // The helper ORs this lane's status into MXCSR. Restore the instruction's

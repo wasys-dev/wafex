@@ -18,7 +18,7 @@ void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function) {
                                                                                 "foreign call");
 }
 
-void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
+void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function) {
   constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load(SignalRestoreGenerationOffset), "Wasm64 could not reload signal-restore generation after foreign call");
@@ -28,7 +28,10 @@ void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRe
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Function.Return();
   Function.End();
+}
 
+void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
+  EmitFinishPureForeignCall(Function);
   EmitRestoreGuestRegisters(Function, Mask);
 }
 } // namespace FEXCore::CPU::Wasm64

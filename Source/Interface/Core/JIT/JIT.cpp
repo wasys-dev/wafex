@@ -13,6 +13,7 @@
 #include <FEXCore/Utils/LogManager.h>
 
 #include <algorithm>
+#include <span>
 
 namespace FEXCore::CPU {
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
@@ -69,8 +70,10 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   const Wasm64IRCompileResult Compilation =
     CompileWasm64IR(*IR, Entry, CheckTF, Manager.FindFunctionImport("env", "FEXWasmThunk"), SystemImports, GuestAddressSize);
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
-  const CodeHandle Handle = Manager.CreateFunction(Body, CodeEmitter::BlockABIType(), nullptr);
-  const auto Slot = Handle.Valid() && Manager.Flush() ? Manager.ResolveFunction(Handle) : std::nullopt;
+  const CodeHandle Handle = Manager.CreateFunction(
+    Body, CodeEmitter::BlockABIType(), nullptr, std::span<const uint32_t>{Compilation.UsedImports});
+  const bool Flushed = Handle.Valid() && Manager.Flush();
+  const auto Slot = Flushed ? Manager.ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {
     if (Handle.Valid()) {
       Manager.DestroyFunction(Handle);

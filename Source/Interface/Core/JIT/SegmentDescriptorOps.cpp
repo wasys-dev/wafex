@@ -20,9 +20,9 @@ void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR:
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, Context.IR, SegmentOp->Selector, Context.GuestEntry);
   Function.I32Const(static_cast<std::int32_t>(SegmentOp->SegmentReg));
-  Function.Call(*Context.SystemImports->SegmentDescriptor);
+  Context.CallImport(*Context.SystemImports->SegmentDescriptor);
   Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Function, Context.UsedRegisters);
+  EmitFinishPureForeignCall(Function);
 
   // The host helper records an x86 synchronous fault before returning zero.
   // Stop this guest instruction before it commits the selector or cached base.
