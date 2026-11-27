@@ -4614,3 +4614,30 @@ payload and ICMP error and cleared readiness. The previous runtime
 rejected the option with EOPNOTSUPP. Native and direct Wasm checks,
 Node and two Chromium 153 rounds passed. The target runs confirmed
 machine and device shutdown. See `2026-11-27/udp-error-priority`.
+
+## Original taskset and legacy libm aliases
+
+Unmodified x86-64 util-linux `taskset` selected CPU 1 in a two-CPU
+machine and executed a separate ELF. The new image observed a
+one-bit affinity mask and reported CPU 1 through `sched_getcpu`.
+Node and two Chromium 153 rounds passed and confirmed machine
+and device shutdown. See `2026-11-27/original-taskset`.
+
+JIT `46cbfa4` exports `pow10@GLIBC_2.2.5` and
+`pow10f@GLIBC_2.2.5` as non-default aliases of the existing
+thunk implementations. The old runtime failed symbol resolution.
+The dynamic x86-64 consumer exercised both aliases, range errno,
+and the unchanged compatible and default `exp10` exports. Node
+and two Chromium 153 rounds matched the native results and shut
+down. See `2026-11-27/libm-pow10-compat`.
+
+## Direct I/O alignment comparison
+
+The ext4 fixture succeeded on all four aligned scalar operations.
+Native Linux 6.14 rejected a one-byte-displaced input, while both
+FEX and the direct Wasm program accepted it on the pinned Wasm64
+7.1.5 kernel. The direct control preserved `O_DIRECT`, reported
+512-byte memory and offset alignment through `STATX_DIOALIGN`,
+and returned 4096 bytes for both unaligned positional operations.
+This localizes the observed behavior to the platform path. The
+comparison and geometry probe are in `2026-11-27/x86-direct-io-align`.
