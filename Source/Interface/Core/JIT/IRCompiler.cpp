@@ -215,12 +215,43 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Locals.push_back(CodeEmitter::ValType::V128);
   }
   SpillLocalMap SpillLocals;
-  GuestRegisterMask UsedRegisters {0xFFFFu, true, true, 0u};
+  GuestRegisterMask UsedRegisters {0u, false, false, 0u};
   auto MarkPhysicalRegister = [&](IR::PhysicalRegister Register) {
-    if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+    if (Register.AsRegClass() == IR::RegClass::GPRFixed) {
+      if (Register.Reg < GuestGPRCount) {
+        UsedRegisters.GPRMask |= (1u << Register.Reg);
+      } else if (Register.Reg == GuestPFRegister) {
+        UsedRegisters.PF = true;
+      } else if (Register.Reg == GuestAFRegister) {
+        UsedRegisters.AF = true;
+      }
+    } else if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
       if (Register.Reg < XMMRegisterCount) {
         UsedRegisters.XMMMask |= (1u << Register.Reg);
       }
+    }
+  };
+  auto MarkContextOverlap = [&](uint32_t Offset, uint64_t Bytes) {
+    const uint64_t Start = Offset;
+    const uint64_t End = Start + Bytes;
+    constexpr uint64_t GPRStart = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+    for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+      const uint64_t RegStart = GPRStart + Register * sizeof(uint64_t);
+      if (Start < RegStart + sizeof(uint64_t) && RegStart < End) {
+        UsedRegisters.GPRMask |= (1u << Register);
+      }
+    }
+    constexpr uint64_t PFStart = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
+    constexpr uint64_t AFStart = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
+    if ((Start < PFStart + sizeof(uint32_t) && PFStart < End) ||
+        (Start < AFStart + sizeof(uint32_t) && AFStart < End)) {
+      UsedRegisters.PF = true;
+      UsedRegisters.AF = true;
+    }
+    constexpr uint64_t XMMStart = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
+    constexpr uint64_t XMMEnd = XMMStart + XMMRegisterCount * VectorRegisterBytes;
+    if (Start < XMMEnd && XMMStart < End) {
+      UsedRegisters.XMMMask = 0xFFFFu;
     }
   };
   for (const auto& Block : Blocks) {
@@ -257,6 +288,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_STOREPF: UsedRegisters.PF = true; break;
       case IR::IROps::OP_LOADAF:
       case IR::IROps::OP_STOREAF: UsedRegisters.AF = true; break;
+      case IR::IROps::OP_MEMCPY:
       case IR::IROps::OP_WASMREPMEMCPY32:
         UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RSI) | (1u << FEXCore::X86State::REG_RDI);
         break;
@@ -265,12 +297,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         const uint32_t Offset = IROp->Op == IR::IROps::OP_LOADCONTEXT
           ? IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset
           : IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
-        constexpr uint64_t XMMStart = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
-        constexpr uint64_t XMMEnd = XMMStart + XMMRegisterCount * VectorRegisterBytes;
-        const uint64_t End = uint64_t {Offset} + 32;
-        if (uint64_t {Offset} < XMMEnd && XMMStart < End) {
-          UsedRegisters.XMMMask = 0xFFFFu;
-        }
+        MarkContextOverlap(Offset, 32);
+        break;
+      }
+      case IR::IROps::OP_LOADCONTEXTPAIR:
+      case IR::IROps::OP_STORECONTEXTPAIR: {
+        const uint32_t Offset = IROp->Op == IR::IROps::OP_LOADCONTEXTPAIR
+          ? IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset
+          : IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset;
+        MarkContextOverlap(Offset, 32);
         break;
       }
       case IR::IROps::OP_LOADCONTEXTINDEXED:
@@ -283,6 +318,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         break;
       }
+      case IR::IROps::OP_CONTEXTCLEAR:
       case IR::IROps::OP_THUNK: UsedRegisters = GuestRegisterMask::All(); break;
       default: break;
       }
