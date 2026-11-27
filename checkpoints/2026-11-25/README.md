@@ -4916,3 +4916,39 @@ eviction scans. Host unit/perf checks, an 18,000-block arena eviction
 fixture, and the `binutils-pipeline` multi-process workload passed in Node
 and two Chromium 153 rounds (`::vm-test::pass`, machine/device/browser
 closure).
+
+## GCC 12 compiler pipeline under 128 MiB code arena
+
+Under the 128 MiB code arena (`fex-wasm-jit` `84b78a0`), an unmodified
+x86-64 GCC 12 multi-process compile/assemble/link pipeline (`cc1 -O2` +
+`as` + `ld`) executed via `binfmt_misc` passed end-to-end in Node
+(`261.33s`) and in two solo Chromium 153 rounds (`::vm-test::pass`,
+`Linux binfmt_misc: x86 interpreter execution verified`, machine/device/page/browser
+closed).
+
+## 32-bit x87 DE..PE and ES/B preservation across signal frames
+
+`FEX-wasm` commit `a7ca86f52` updates `GuestFramesManagement.cpp`
+(`RestoreFrame_ia32`, `RestoreRTFrame_ia32`, `SetupFrame_ia32`,
+`SetupRTFrame_ia32`) under `#if defined(ARCHITECTURE_wasm64)` to call
+`SaveWasmX87AdditionalStatus` and `RestoreWasmX87AdditionalStatus`.
+`i386_x87_probe` passed in Node and two Chromium 153 rounds
+(`FEX guest: exact output and exit status 0 verified`, `::vm-test::pass`,
+machine/device/browser closure), and `i386_fork` / `i386-mapping-target`
+passed in Node.
+
+## i386 siglongjmp, nested altstack signals, and SMC/code invalidation
+
+Three additional end-to-end suites passed in Node and two solo Chromium
+153 rounds (`FEX guest: exact output and exit status 0 verified`,
+`::vm-test::pass`, machine and both devices closed, page and browser
+closed) without requiring runtime changes:
+
+- `i386_siglongjmp_fork_test`: 32-bit `SA_SIGINFO` and legacy signal frames,
+  48 `PROT_NONE` `SIGSEGV` -> `siglongjmp` escapes preserving `sa_mask`,
+  and subsequent `fork()`/`waitpid()`.
+- `altstack_nested_signal_test`: `sigaltstack` execution of `SIGUSR1` +
+  nested synchronous `SIGSEGV` recovery with return to main stack.
+- `smc_test`: `mprotect(RW->RX)` over cross-page hot stubs, `munmap` +
+  `mmap(MAP_FIXED)` at the same VA, `mremap` relocation + rewrite, and
+  `fork()` executing rewritten code.
