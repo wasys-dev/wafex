@@ -4779,6 +4779,17 @@ write protection before and after partial `munmap`, and clean lease release
 in Node and two Chromium 153 rounds (`::vm-test::pass`, machine and all 3
 devices closed, page and browser closed).
 
+## Fixed shrink of a leased read-only mapping
+
+An independent x86-64 guest probe (`remap_fixed_shrink_test`) mapped
+two read-only `MAP_SHARED` pages over a leased file and relocated/shrank
+them via `MREMAP_MAYMOVE | MREMAP_FIXED` from 8192 B to 4096 B,
+confirming both old pages fault (`SIGSEGV`), the new 4096 B mapping
+retains exact file bytes and `EACCES`/`SIGSEGV` read-only protection,
+and `LiveLeases` returns to zero after `munmap`. Passed in Node and two
+Chromium 153 rounds (`::vm-test::pass`, machine and all 3 devices closed,
+page and browser closed).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
