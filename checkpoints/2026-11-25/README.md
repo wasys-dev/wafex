@@ -4727,5 +4727,19 @@ after the terminator stay untouched, and confirms that a rejected
 setter leaves the label intact. The original JIT returned
 `EOPNOTSUPP` on the first getter. The ASCII update passed in Node
 and two Chromium 153 rounds, including remount and resource shutdown.
-The Unicode fixture depends on the kernel label-capacity correction.
-See `2026-11-27/x86-exfat-label`.
+With kernel `f1fca3205`, the Unicode fixture also passed in Node and
+two Chromium 153 rounds. It read back all UTF-8 bytes for `卷ABC`,
+preserved the sentinel tail, rejected a bad setter pointer and read
+the same label after a read-only remount. Each run confirmed closure.
+The Node image passed an offline `fsck.exfat -n`. See
+`2026-11-27/x86-exfat-label`.
+
+## Original GNU Bash process substitution and coprocess
+
+Unmodified x86-64 GNU Bash 5.2.21 read two lines through process
+substitution, preserved status 37 across a `pipefail` pipeline, and
+completed a bidirectional `coproc` round trip before reaping the child.
+Each stage passed separately in Node. The combined script matched native
+stdout and exit 0 in Node and two Chromium 153 rounds. The machines and
+devices closed, followed by the browser page and browser. See
+`2026-11-27/original-bash-processes`.
