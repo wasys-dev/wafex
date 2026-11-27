@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloatCompare.h"
+#include "X87CompareSqrtState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -32,36 +33,9 @@ GuestVector ToGuestVector(WasmVector Value) {
   return std::bit_cast<GuestVector>(Value);
 }
 
-enum class Ext80CompareClass { Ordered, Denormal, QuietNaN, SignalingNaN, Unsupported };
-
-Ext80CompareClass ClassifyExt80CompareOperand(WasmVector Value) {
-  const uint32_t Exponent = Value[2] & 0x7fffu;
-  const uint32_t Low = Value[0];
-  const uint32_t High = Value[1];
-  if (Exponent == 0) {
-    // An exponent-zero value with the integer bit set is a pseudo-denormal.
-    return (High | Low) != 0 ? Ext80CompareClass::Denormal : Ext80CompareClass::Ordered;
-  }
-  constexpr uint32_t IntegerBit = 0x8000'0000u;
-  if ((High & IntegerBit) == 0) {
-    return Ext80CompareClass::Unsupported;
-  }
-  if (Exponent == 0x7fffu && (High != IntegerBit || Low != 0)) {
-    constexpr uint32_t QuietBit = 0x4000'0000u;
-    return (High & QuietBit) != 0 ? Ext80CompareClass::QuietNaN : Ext80CompareClass::SignalingNaN;
-  }
-  return Ext80CompareClass::Ordered;
-}
-
 WasmVector CanonicalizePseudoDenormalForNumericCompare(WasmVector Value) {
-  constexpr uint32_t ExponentMask = 0x7fffu;
-  constexpr uint32_t IntegerBit = 0x8000'0000u;
-  if ((Value[2] & ExponentMask) == 0 && (Value[1] & IntegerBit) != 0) {
-    // x87 treats exponent-zero encodings with the integer bit set like the
-    // corresponding exponent-one normal value. Keep the original operand for
-    // exception classification, and canonicalize only the numeric compare.
-    Value[2] = (Value[2] & 0xffff'8000u) | 1u;
-  }
+  const uint64_t Significand = uint64_t {Value[0]} | (uint64_t {Value[1]} << 32);
+  Value[2] = FEXCore::CPU::X87CompareSqrt::CanonicalizePseudoDenormalSignExp(Significand, static_cast<uint16_t>(Value[2]));
   return Value;
 }
 } // namespace
@@ -72,24 +46,13 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, Wasm
 
   const uint16_t FCW = Frame->State.FCW;
   constexpr uint64_t Unordered = uint64_t{1} << FEXCore::IR::FCMP_FLAG_UNORDERED;
-  const auto LeftClass = ClassifyExt80CompareOperand(Left);
-  const auto RightClass = ClassifyExt80CompareOperand(Right);
-  const bool Unsupported = LeftClass == Ext80CompareClass::Unsupported || RightClass == Ext80CompareClass::Unsupported;
-  const bool Signaling = LeftClass == Ext80CompareClass::SignalingNaN || RightClass == Ext80CompareClass::SignalingNaN;
-  const bool QuietNaN = LeftClass == Ext80CompareClass::QuietNaN || RightClass == Ext80CompareClass::QuietNaN;
-  if (Quiet != 0 && QuietNaN && !Signaling && !Unsupported) {
-    // Quiet x87 stack compares report unordered qNaNs without changing sticky state.
-    return Unordered;
-  }
-  if (Unsupported || Signaling || (Quiet == 0 && QuietNaN)) {
-    // SoftFloat can order unnormal encodings as numbers. Record IE for
-    // unsupported encodings, sNaN, and signaling compares on qNaN, plus ES/B
-    // when invalid is unmasked, and report unordered.
-    Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-    if ((FCW & 1) == 0) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
-      Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
-    }
+  const uint64_t LeftSig = uint64_t {Left[0]} | (uint64_t {Left[1]} << 32);
+  const uint64_t RightSig = uint64_t {Right[0]} | (uint64_t {Right[1]} << 32);
+  const auto LeftClass = FEXCore::CPU::X87CompareSqrt::ClassifyExt80Operand(LeftSig, static_cast<uint16_t>(Left[2]));
+  const auto RightClass = FEXCore::CPU::X87CompareSqrt::ClassifyExt80Operand(RightSig, static_cast<uint16_t>(Right[2]));
+
+  bool PreUnordered = false;
+  if (FEXCore::CPU::X87CompareSqrt::CheckComparePreconditions(Frame, FCW, Quiet != 0, LeftClass, RightClass, PreUnordered)) {
     return Unordered;
   }
 
@@ -97,16 +60,6 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, Wasm
   const auto NumericRight = CanonicalizePseudoDenormalForNumericCompare(Right);
   const auto Result = FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CMP>::handle(
     FCW, ToGuestVector(NumericLeft), ToGuestVector(NumericRight), Frame);
-  // SoftFloat does not report DE. Record it when both operands are ordered,
-  // and set ES/B when denormal-operand is unmasked.
-  if (!Unsupported && (Result & Unordered) == 0 &&
-      !QuietNaN && !Signaling &&
-      (LeftClass == Ext80CompareClass::Denormal || RightClass == Ext80CompareClass::Denormal)) {
-    Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
-    if ((FCW & 2) == 0) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
-      Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
-    }
-  }
+  FEXCore::CPU::X87CompareSqrt::RecordCompareDenormalIfOrdered(Frame, FCW, (Result & Unordered) != 0, LeftClass, RightClass);
   return Result;
 }

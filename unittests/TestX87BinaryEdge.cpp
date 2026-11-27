@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/HLE/X87BinaryEdgeState.h"
+
+#include <cassert>
+#include <cstdint>
+
+namespace {
+using FEXCore::CPU::X87BinaryEdge::CheckBinaryArithmeticPreconditions;
+using FEXCore::CPU::X87UnaryEdge::SignalSoftFloatUnmasked;
+using namespace FEXCore::X86State;
+
+void ResetFlags(FEXCore::Core::CpuStateFrame& Frame) {
+  for (unsigned i = X87FLAG_IE_LOC; i <= X87FLAG_B_LOC; ++i) {
+    Frame.State.flags[i] = 0;
+  }
+}
+} // namespace
+
+int main() {
+  FEXCore::Core::CpuStateFrame Frame {};
+  bool ReturnIndefinite = false;
+
+  // 1. Unsupported operand: masked IM -> IE=1, ES=0, ReturnIndefinite=true.
+  ResetFlags(Frame);
+  assert(CheckBinaryArithmeticPreconditions(&Frame, 0x037F, true, false, false, false, false, true, false, ReturnIndefinite));
+  assert(ReturnIndefinite && Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 2. Unsupported operand: unmasked IM -> IE=1, ES=1, B=1, ReturnIndefinite=false.
+  ResetFlags(Frame);
+  assert(CheckBinaryArithmeticPreconditions(&Frame, 0x037E, false, true, false, false, true, false, false, ReturnIndefinite));
+  assert(!ReturnIndefinite && Frame.State.flags[X87FLAG_IE_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 3. Ordered denormal operand: masked DM -> DE=1, ES=0, continues (returns false).
+  ResetFlags(Frame);
+  assert(!CheckBinaryArithmeticPreconditions(&Frame, 0x037F, false, false, true, false, true, true, false, ReturnIndefinite));
+  assert(Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 4. Ordered denormal operand: unmasked DM -> DE=1, ES=1, B=1, aborts (returns true).
+  ResetFlags(Frame);
+  assert(CheckBinaryArithmeticPreconditions(&Frame, 0x037D, false, false, true, false, true, true, false, ReturnIndefinite));
+  assert(!ReturnIndefinite && Frame.State.flags[X87FLAG_DE_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 5. FDIV denormal / 0 (DivideByZeroPrecedence=true) -> no DE.
+  ResetFlags(Frame);
+  assert(!CheckBinaryArithmeticPreconditions(&Frame, 0x037D, false, false, true, false, true, true, true, ReturnIndefinite));
+  assert(Frame.State.flags[X87FLAG_DE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 6. Denormal + NaN (unordered) -> no DE.
+  ResetFlags(Frame);
+  assert(!CheckBinaryArithmeticPreconditions(&Frame, 0x037D, false, false, true, false, true, false, false, ReturnIndefinite));
+  assert(Frame.State.flags[X87FLAG_DE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 7. SoftFloat-3e bit mapping: inexact=1->PM(32), underflow=2->UM(16), overflow=4->OM(8), infinite=8->ZM(4), invalid=16->IM(1).
+  ResetFlags(Frame);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x037F, 0x1F)); // All masked
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x037B, 8)); // infinite=8 vs ZM=4
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x0377, 4)); // overflow=4 vs OM=8
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  return 0;
+}

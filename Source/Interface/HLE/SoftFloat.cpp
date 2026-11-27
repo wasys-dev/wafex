@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloat.h"
+#include "X87BinaryEdgeState.h"
 #include "X87PremExtractState.h"
 #include "X87ScaleState.h"
 
@@ -344,24 +345,41 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   GuestVector Result {};
   const auto BinaryOperation = static_cast<WasmSoftFloatBinary>(Operation);
 
-  if ((BinaryOperation == WasmSoftFloatBinary::Add || BinaryOperation == WasmSoftFloatBinary::Subtract ||
-       BinaryOperation == WasmSoftFloatBinary::Multiply || BinaryOperation == WasmSoftFloatBinary::Divide) &&
-      (FCW & 1) != 0 && (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right))) {
-    // Masked invalid on an unsupported x87 encoding returns the negative
-    // indefinite for the basic arithmetic operations.
-    Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-    return FromWords({0, 0xc000'0000u, 0xffff, 0});
+  const bool BasicArithmetic = BinaryOperation == WasmSoftFloatBinary::Add ||
+                               BinaryOperation == WasmSoftFloatBinary::Subtract ||
+                               BinaryOperation == WasmSoftFloatBinary::Multiply ||
+                               BinaryOperation == WasmSoftFloatBinary::Divide;
+  if (BasicArithmetic) {
+    const bool DivideByZeroPrecedence =
+      BinaryOperation == WasmSoftFloatBinary::Divide && IsDenormalExt80(Left) && IsZeroExt80(Right);
+    bool ReturnIndefinite = false;
+    if (X87BinaryEdge::CheckBinaryArithmeticPreconditions(
+          Frame, FCW, IsUnsupportedExt80(Left), IsUnsupportedExt80(Right), IsDenormalExt80(Left),
+          IsDenormalExt80(Right), IsOrderedExt80(Left), IsOrderedExt80(Right), DivideByZeroPrecedence,
+          ReturnIndefinite)) {
+      return ReturnIndefinite ? FromWords({0, 0xc000'0000u, 0xffff, 0}) : Left;
+    }
+
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    ScopedSoftFloatState State {FCW, Frame};
+    const X80SoftFloat X80Left {LHS};
+    const X80SoftFloat X80Right {RHS};
+    switch (BinaryOperation) {
+    case WasmSoftFloatBinary::Add: Result = X80SoftFloat::FADD(&State.State, X80Left, X80Right); break;
+    case WasmSoftFloatBinary::Subtract: Result = X80SoftFloat::FSUB(&State.State, X80Left, X80Right); break;
+    case WasmSoftFloatBinary::Multiply: Result = X80SoftFloat::FMUL(&State.State, X80Left, X80Right); break;
+    case WasmSoftFloatBinary::Divide: Result = X80SoftFloat::FDIV(&State.State, X80Left, X80Right); break;
+    default: break;
+    }
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    if (((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) ||
+        ((State.State.exceptionFlags & softfloat_flag_infinite) != 0 && (FCW & 0x0004) == 0)) {
+      return Left;
+    }
+    return ToWasmVector(Result);
   }
 
   switch (BinaryOperation) {
-  case WasmSoftFloatBinary::Add:
-    Result = OpHandlers<IR::OP_F80ADD>::handle(FCW, LHS, RHS, Frame);
-    break;
-  case WasmSoftFloatBinary::Subtract: Result = OpHandlers<IR::OP_F80SUB>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Multiply:
-    Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame);
-    break;
-  case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
   case WasmSoftFloatBinary::Scale:
     Result = ScaleExt80Unified(Frame, FCW, Left, Right);
     break;
@@ -381,22 +399,6 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
   case WasmSoftFloatBinary::ReducedFyl2xp1:
     return FromDouble(OpHandlers<IR::OP_F64FYL2XP1>::handle(ToDouble(Left), ToDouble(Right), Frame));
   default: UnknownOperation("x87 binary", Operation);
-  }
-
-  // The four basic arithmetic operations raise masked DE for either denormal
-  // operand when both inputs are ordered. Infinity still qualifies; NaNs and
-  // unsupported encodings take precedence. FDIV consumes Left as numerator
-  // and Right as denominator; a denormal numerator divided by zero reports
-  // ZE without DE.
-  const bool BasicArithmetic = BinaryOperation == WasmSoftFloatBinary::Add ||
-                               BinaryOperation == WasmSoftFloatBinary::Subtract ||
-                               BinaryOperation == WasmSoftFloatBinary::Multiply ||
-                               BinaryOperation == WasmSoftFloatBinary::Divide;
-  const bool DivideByZeroPrecedence = BinaryOperation == WasmSoftFloatBinary::Divide &&
-                                      IsDenormalExt80(Left) && IsZeroExt80(Right);
-  if (BasicArithmetic && (FCW & 2) != 0 && !DivideByZeroPrecedence &&
-      (IsDenormalExt80(Left) || IsDenormalExt80(Right)) && IsOrderedExt80(Left) && IsOrderedExt80(Right)) {
-    Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
   }
 
   return ToWasmVector(Result);

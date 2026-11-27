@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloatUnary.h"
 #include "X87Examine.h"
+#include "X87CompareSqrtState.h"
 #include "X87ExtractState.h"
 #include "X87IntegerStoreState.h"
 #include "X87PremExtractState.h"
@@ -93,46 +94,20 @@ namespace {
   }
 
   GuestVector SqrtX87(uint16_t FCW, WasmSoftFloatVector Value, GuestVector Source, GuestFrame* Frame) {
-    using namespace FEXCore::X86State;
     FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
     const auto Words = ToWords(Value);
+    const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const uint16_t SignExponent = static_cast<uint16_t>(Words[2]);
-    const uint16_t Exponent = SignExponent & 0x7fff;
-    const bool Negative = (SignExponent & 0x8000) != 0;
-    const bool HasIntegerBit = (Words[1] & 0x80000000) != 0;
-    const bool HasSignificand = Words[0] != 0 || Words[1] != 0;
 
-    // extF80_sqrt normalizes unsupported encodings before operating on them.
-    // x87 instead raises invalid for an exponent-nonzero encoding with no
-    // explicit integer bit; the masked case returns the invalid-operation indefinite.
-    if (Exponent != 0 && !HasIntegerBit) {
-      Frame->State.flags[X87FLAG_IE_LOC] = 1;
-      if ((FCW & 0x0001) != 0) {
-        return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
-      }
-      RecordPendingX87Exception(Frame);
-      return Source;
-    }
-
-    if (!Negative && Exponent == 0 && HasSignificand) {
-      Frame->State.flags[X87FLAG_DE_LOC] = 1;
-      if ((FCW & 0x0002) == 0) {
-        // Report #D before rounding can produce a result or raise #P.
-        RecordPendingX87Exception(Frame);
-        return Source;
-      }
+    bool ReturnIndefinite = false;
+    if (X87CompareSqrt::CheckSqrtPreconditions(Frame, FCW, Significand, SignExponent, ReturnIndefinite)) {
+      return ReturnIndefinite ? GuestVector(X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000))) : Source;
     }
 
     ScopedSoftFloatState State {FCW, Frame};
     const GuestVector Result = X80SoftFloat::FSQRT(&State.State, X80SoftFloat {Source});
-    const bool Invalid = (State.State.exceptionFlags & softfloat_flag_invalid) != 0;
-    const bool Inexact = (State.State.exceptionFlags & softfloat_flag_inexact) != 0;
-    if (Invalid && (FCW & 0x0001) == 0) {
-      RecordPendingX87Exception(Frame);
+    if (X87CompareSqrt::HandleSqrtPostExceptions(Frame, FCW, State.State.exceptionFlags)) {
       return Source;
-    }
-    if (Inexact && (FCW & 0x0020) == 0) {
-      RecordPendingX87Exception(Frame);
     }
     return Result;
   }
@@ -160,7 +135,6 @@ namespace {
     const X80SoftFloat Input {Source};
     const uint16_t Exponent = Input.Top.Exponent;
     const bool Sign = Input.Top.Sign != 0;
-    const bool HasIntegerBit = (Input.Significand >> 63) != 0;
 
     if (Exponent == 0 && Input.Significand == 0) {
       return Source; // Preserve the sign of an exact zero.

@@ -800,6 +800,22 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87UnaryEdge COMMAND TestX87UnaryEdge)
+
+    add_executable(TestX87BinaryEdge unittests/TestX87BinaryEdge.cpp)
+    target_include_directories(TestX87BinaryEdge PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME X87BinaryEdge COMMAND TestX87BinaryEdge)
+
+    add_executable(TestX87CompareSqrt unittests/TestX87CompareSqrt.cpp)
+    target_include_directories(TestX87CompareSqrt PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME X87CompareSqrt COMMAND TestX87CompareSqrt)
   endif()
 
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)

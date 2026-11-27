@@ -24,6 +24,7 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
 
 #include <atomic>
@@ -126,6 +127,7 @@ int RunBorrowedChild(void* Opaque) {
   State.rip += 2;
 
   for (;;) {
+    FEXCore::Allocator::InitializeThread();
     auto* Child = Handler->TM.CreateThread(&State, Launch.Parent->ThreadInfo.TID, Launch.Parent);
     Child->ThreadInfo.WasmRobustListWordSize = sizeof(std::uint64_t);
     Handler->RegisterTLSState(Child);
@@ -142,6 +144,10 @@ int RunBorrowedChild(void* Opaque) {
     }
     Handler->UninstallTLSState(Child);
     Handler->TM.DestroyThread(Child);
+    // DestroyThread cleans up the thread's allocator state; release rpmalloc's
+    // per-thread heap before CompilerTLS is unmapped so borrowed spawns do not
+    // leak cached spans across repeated posix_spawn calls.
+    FEXCore::Allocator::FinalizeThread();
     if (Launch.FatalSignal != 0) {
       TerminateWasmBorrowedFault(Launch.FatalSignal);
     }
