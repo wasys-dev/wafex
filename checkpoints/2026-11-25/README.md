@@ -4808,8 +4808,17 @@ FEX routes x87 stack arithmetic (`FADD`/`FSUB`/`FMUL`/`FDIV`/`*P`) and
 `SoftFloatUnary.cpp` preserves operands/`TOP` on unmasked `#I`/`#D`/`#Z`,
 reports empty-stack `#IS` (`SF`/`IE`/`ES`/`B`), and sets exact `C1` on
 inexact rounding. Both `x87_faddp_fsqrt_test` (5/5 cases) and the
-previously failing `x87-faddp-unmasked/consumer` passed in Node and two
+Previously failing `x87-faddp-unmasked/consumer` passed in Node and two
 Chromium 153 rounds (`::vm-test::pass`, machine/device/browser closure).
+
+## Unmodified CPython 3.12 zlib workload after code-cache updates
+
+Following the `UseScore` Clock decay and `SlotReverseIndex` updates,
+unmodified x86-64 CPython 3.12 executing `zlib` compress/decompress/crc32
+over un-thunked `libm.so.6`/`libz.so.1` completed in Node (`74.10s`, vs
+`89.70s` prior baseline) and passed two Chromium 153 rounds with
+`--runtime-timeout-seconds 180` (`::vm-test::pass`, machine and both
+devices closed, page and browser closed).
 
 ## NS_GET_MNTNS_ID ioctl forwarding
 
