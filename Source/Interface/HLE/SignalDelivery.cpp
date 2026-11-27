@@ -561,7 +561,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     FlattenedSignalStack.push_back(std::move(Entry));
     StoreHostSignalMask(HostContext, HostMaskForHandler);
     HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
-    if (HasKernelSyscall) {
+    if (HasInterruptedSyscall) {
       const WasmSignals::SignalSyscallState FinishState {
         .Result = -EINTR,
         .Flags = WasmSignals::ValidSyscall,
@@ -647,7 +647,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     if (Frame->WasmSignalRestoreGeneration == std::numeric_limits<uint64_t>::max()) {
       ERROR_AND_DIE_FMT("Wasm signal-restore generation overflow");
     }
-    if (HasKernelSyscall) {
+    if (HasInterruptedSyscall) {
       const WasmSignals::SignalSyscallState FinishState {
         .Result = -EINTR,
         .Flags = WasmSignals::ValidSyscall,

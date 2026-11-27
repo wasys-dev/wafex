@@ -11,6 +11,11 @@
 #include <cstdint>
 #include <type_traits>
 
+extern "C" {
+float128_t cephes_f128_atan2l(float128_t y, float128_t x);
+float128_t cephes_f128_log2l(float128_t x);
+}
+
 namespace FEXCore::CPU {
 namespace {
   using GuestVector = FEXCore::VectorRegType;
@@ -120,7 +125,15 @@ namespace {
       Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
       return IndefiniteExt80();
     }
-    return OpHandlers<IR::OP_F80FYL2X>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+    // Call cephes_f128_log2l directly (non-tail) to avoid Wasm64 -mtail-call
+    // clobbering indirect float128_t stack arguments in Impl.cpp wrappers.
+    ScopedSoftFloatState State {FCW, Frame, true};
+    const X80SoftFloat X80Left {ToGuestVector(Left)};
+    const X80SoftFloat X80Right {ToGuestVector(Right)};
+    const float128_t Src1_d = X80Left.ToFMax(&State.State);
+    const float128_t Src2_d = X80Right.ToFMax(&State.State);
+    const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
+    return X80SoftFloat(&State.State, Tmp);
   }
 
   GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
@@ -134,7 +147,14 @@ namespace {
       }
       return X80SoftFloat(SignExt80(Left) ^ SignExt80(Right), 0, 0);
     }
-    return OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+    ScopedSoftFloatState State {FCW, Frame, true};
+    const X80SoftFloat One {&State.State, 1.0};
+    const X80SoftFloat Shifted = X80SoftFloat::FADD(&State.State, ToGuestVector(Left), One);
+    const X80SoftFloat X80Right {ToGuestVector(Right)};
+    const float128_t Src1_d = Shifted.ToFMax(&State.State);
+    const float128_t Src2_d = X80Right.ToFMax(&State.State);
+    const float128_t Tmp = f128_mul(&State.State, Src2_d, cephes_f128_log2l(Src1_d));
+    return X80SoftFloat(&State.State, Tmp);
   }
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
@@ -146,7 +166,15 @@ namespace {
       Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
       return X80SoftFloat(YSign, 0x4000, UINT64_C(0xc90fdaa22168c235));
     }
-    return OpHandlers<IR::OP_F80ATAN>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+    // Call cephes_f128_atan2l directly (non-tail) to avoid Wasm64 -mtail-call
+    // clobbering indirect float128_t stack arguments in Impl.cpp wrappers.
+    ScopedSoftFloatState State {FCW, Frame, true};
+    const X80SoftFloat X80Left {ToGuestVector(Left)};
+    const X80SoftFloat X80Right {ToGuestVector(Right)};
+    const float128_t Src1_d = X80Left.ToFMax(&State.State);
+    const float128_t Src2_d = X80Right.ToFMax(&State.State);
+    const float128_t Tmp = cephes_f128_atan2l(Src1_d, Src2_d);
+    return X80SoftFloat(&State.State, Tmp);
   }
 
   bool IsOrderedExt80(WasmSoftFloatVector Value) {

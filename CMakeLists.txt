@@ -26,6 +26,11 @@ if(DEFINED FEX_BINARY_DIR AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
     OUTPUT "${FEX_BINARY_DIR}/fex-wasm-runtime-artifacts.json"
     CONTENT "{\"schemaVersion\":1,\"coreType\":\"$<TARGET_PROPERTY:FEXCore,TYPE>\",\"coreArtifact\":\"$<TARGET_FILE:FEXCore>\"}\n")
 endif()
+
+if(TARGET cephes_128bit AND CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm64")
+  # Avoid LLVM Wasm64 -mtail-call clobbering indirect float128_t stack arguments in cephes_128bit wrappers.
+  target_compile_options(cephes_128bit PRIVATE -mno-tail-call)
+endif()
 set(FEX_WASM64_SDK_ROOT "" CACHE PATH "Root of sdk-dynamic-loader-wasm64")
 set(FEX_WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Profile maximum shared memory64 pages")
 set(FEX_WASM_BORROWED_FORK_MUSL_SOURCE "" CACHE PATH "Matching musl source tree for the private borrowed-fork TLS targets")
