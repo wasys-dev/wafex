@@ -4705,3 +4705,27 @@ A separate Node run used `oflag=direct` and `conv=fsync` to copy
 the file. Offline journal replay on a disk copy exposed the
 destination, which matched the input byte for byte. See
 `2026-11-27/original-dd-direct`.
+
+## Original GNU tar extracting a sparse PAX archive
+
+Unmodified x86-64 GNU tar 1.35 extracted a PAX archive through
+original Dash onto writable ext4. A separate x86 verifier checked
+all bytes of a 2 MiB file, its sparse allocation, hard-link inode,
+symbolic-link target and `user.wasm_fixture` attribute. It called
+`syncfs` before exit. Node and two Chromium 153 rounds passed and
+closed all resources. Journal replay on a post-shutdown copy
+confirmed the two allocated 4 KiB extents, the hard links and the
+saved attribute. The earlier extract-only run returned success but
+closed the machine before the changes could be verified on disk.
+See `2026-11-27/original-tar-ext4`.
+
+## exFAT volume-label ioctls
+
+JIT `f625c57` forwards `GETFSLABEL` and `SETFSLABEL` for exFAT.
+The x86 fixture verifies the exact label and NUL, checks that bytes
+after the terminator stay untouched, and confirms that a rejected
+setter leaves the label intact. The original JIT returned
+`EOPNOTSUPP` on the first getter. The ASCII update passed in Node
+and two Chromium 153 rounds, including remount and resource shutdown.
+The Unicode fixture depends on the kernel label-capacity correction.
+See `2026-11-27/x86-exfat-label`.
