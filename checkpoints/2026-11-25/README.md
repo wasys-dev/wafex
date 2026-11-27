@@ -4743,3 +4743,16 @@ Each stage passed separately in Node. The combined script matched native
 stdout and exit 0 in Node and two Chromium 153 rounds. The machines and
 devices closed, followed by the browser page and browser. See
 `2026-11-27/original-bash-processes`.
+
+## Unrelated mremap with a live auxiliary file mapping
+
+JIT `21e75f8` keeps the typed auxiliary backing when rebuilding an
+unaffected mapping during `mremap`. A real x86-64 ELF mapped a
+verified ext4 file through the lease test launcher, moved a separate
+anonymous page, read the original file bytes again and unmapped both
+mappings. The original lease-enabled build terminated with SIGSEGV.
+The fixed build passed in Node and two Chromium 153 rounds, including
+the broker's lease release check and resource closure. The test used
+the existing opt-in lease launcher and shared memory grant. Moving
+the auxiliary mapping itself remains unsupported. The normal FEX
+build was restored and rebuilt. See `2026-11-27/fex-unrelated-mremap-lease`.
