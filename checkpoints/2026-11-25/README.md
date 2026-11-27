@@ -5015,3 +5015,4 @@ machine and both devices closed, page and browser closed):
   - `x87_trans_sse_cmp`, `x87_sub_div_align` (`x86-64` and `i386`), `x87_fisttp_bcd` (`x86-64` and `i386`), and `x87_fprem_scale` (`x86-64` and `i386`);
   - `unix_tcp_test`, `clone_ns_test`, `rt_sig_dl` (`x86-64` + `i386`), `memfd_prctl` (`x86-64` + `i386`), and `i386_compat_syscalls`;
   - Private code arena workloads with patched `GeneratedCodeImports` retirement: `archive-node` (`tar`/`gzip`/`xz`/`diff`), `python-ctypes-node`, and `git-node`.
+  - Additional solo Chrome 153 (`Google Chrome 153.0.8010.36`, two-round `::vm-test::pass` + machine/device/page/browser clean shutdown): `py-mp-node`, `py-ssl-sqlite-node`, `curl-node2`, `vm-run-posix-misc`, `vm-run-pidfd-statx-pty`, `vm-run-rlimit-seccomp`, `vm-run-ipc-sched`, `vm-run-ucontext-cancel` (`ucontext` + `dl_iterate_phdr` + non-blocking `pthread_testcancel`), and `x87_fcmov_flags` (`work_x64` and `work_i386`).
