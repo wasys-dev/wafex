@@ -81,10 +81,15 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, Wasm
     // Quiet x87 stack compares report unordered qNaNs without changing sticky state.
     return Unordered;
   }
-  if ((FCW & 1) != 0 && Unsupported) {
-    // SoftFloat can order unnormal encodings as numbers. With invalid
-    // masked, x87 produces unordered and records IE, even for FUCOM.
+  if (Unsupported || Signaling || (Quiet == 0 && QuietNaN)) {
+    // SoftFloat can order unnormal encodings as numbers. Record IE for
+    // unsupported encodings, sNaN, and signaling compares on qNaN, plus ES/B
+    // when invalid is unmasked, and report unordered.
     Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+    if ((FCW & 1) == 0) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
+      Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
+    }
     return Unordered;
   }
 
@@ -92,12 +97,16 @@ FEXWasmSoftFloatCompare(GuestFrame* Frame, uint32_t Quiet, WasmVector Left, Wasm
   const auto NumericRight = CanonicalizePseudoDenormalForNumericCompare(Right);
   const auto Result = FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CMP>::handle(
     FCW, ToGuestVector(NumericLeft), ToGuestVector(NumericRight), Frame);
-  // SoftFloat does not report DE. A masked x87 comparison records it only
-  // when both operands are ordered. Leave result and other flags untouched.
-  if ((FCW & 2) != 0 && !Unsupported && (Result & Unordered) == 0 &&
+  // SoftFloat does not report DE. Record it when both operands are ordered,
+  // and set ES/B when denormal-operand is unmasked.
+  if (!Unsupported && (Result & Unordered) == 0 &&
       !QuietNaN && !Signaling &&
       (LeftClass == Ext80CompareClass::Denormal || RightClass == Ext80CompareClass::Denormal)) {
     Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    if ((FCW & 2) == 0) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
+      Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
+    }
   }
   return Result;
 }
