@@ -554,8 +554,7 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     }
     const auto& VMA = SourceVMA->second;
     const std::uint64_t SourceVMAOffset = OldAddress - SourceVMA->first;
-    if ((ZeroLengthAlias && SourceVMAOffset >= VMA.Length) || SourceVMAOffset > VMA.Length ||
-        (!ZeroLengthAlias && RoundedOldLength > VMA.Length - SourceVMAOffset)) {
+    if ((ZeroLengthAlias && SourceVMAOffset >= VMA.Length) || SourceVMAOffset > VMA.Length) {
       return ErrorResult(EFAULT);
     }
     if (ZeroLengthAlias && !VMA.Flags.Shared) {
@@ -565,12 +564,57 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
       return ErrorResult(EOVERFLOW);
     }
 
+    const std::uint32_t SourceProtection = ProtectionBits(VMA);
+    std::uint64_t CoveredEnd {};
+    if (!RangeEnd(SourceVMA->first, VMA.Length, CoveredEnd)) {
+      return ErrorResult(EFAULT);
+    }
+    std::uint64_t ExpectedNextOffset = VMA.Offset;
+    if (VMA.Resource != nullptr) {
+      if (ExpectedNextOffset > std::numeric_limits<std::uint64_t>::max() - VMA.Length) {
+        return ErrorResult(EOVERFLOW);
+      }
+      ExpectedNextOffset += VMA.Length;
+    }
+
+    for (auto It = std::next(SourceVMA);
+         It != Handler->VMATracking.VMAs.end() &&
+         (ZeroLengthAlias ? (CoveredEnd - OldAddress) < RoundedNewLength : CoveredEnd < OldEnd);
+         ++It) {
+      const auto& Next = It->second;
+      if (It->first != CoveredEnd || Next.Length == 0) {
+        break;
+      }
+      std::uint64_t NextEnd {};
+      if (!RangeEnd(It->first, Next.Length, NextEnd)) {
+        return ErrorResult(EFAULT);
+      }
+      if (Next.Resource != VMA.Resource || Next.Flags.Shared != VMA.Flags.Shared ||
+          Next.Flags.GrowDown != VMA.Flags.GrowDown || ProtectionBits(Next) != SourceProtection) {
+        break;
+      }
+      if (VMA.Resource != nullptr) {
+        if (Next.Offset != ExpectedNextOffset) {
+          break;
+        }
+        if (Next.Offset > std::numeric_limits<std::uint64_t>::max() - Next.Length) {
+          return ErrorResult(EOVERFLOW);
+        }
+        ExpectedNextOffset = Next.Offset + Next.Length;
+      }
+      CoveredEnd = NextEnd;
+    }
+
+    if (!ZeroLengthAlias && CoveredEnd < OldEnd) {
+      return ErrorResult(EFAULT);
+    }
+
     std::uint64_t SourceRangeLength = RoundedOldLength;
     if (ZeroLengthAlias) {
       // A zero-length mremap aliases the backing at OldAddress. The original
-      // VMA bounds which bytes can be copied directly; a regular shared file
-      // may continue past that window using its file offset below.
-      SourceRangeLength = std::min(RoundedNewLength, VMA.Length - SourceVMAOffset);
+      // contiguous compatible VMA run bounds which bytes can be copied directly;
+      // a regular shared file may continue past that window using its file offset below.
+      SourceRangeLength = std::min(RoundedNewLength, CoveredEnd - OldAddress);
     }
     std::uint64_t SourceRangeEnd {};
     if (!RangeEnd(OldAddress, SourceRangeLength, SourceRangeEnd) || SourceRangeEnd > TaskMaximum) {
@@ -583,7 +627,6 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     if (CaptureResult != 0) {
       return static_cast<std::uint64_t>(CaptureResult);
     }
-    const std::uint32_t SourceProtection = ProtectionBits(VMA);
     bool SourceWipeOnFork {};
     bool SourceDontFork {};
     const std::uint64_t RetainedEnd = OldAddress + std::min(SourceRangeLength, RoundedNewLength);
