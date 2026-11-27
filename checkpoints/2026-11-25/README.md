@@ -4867,6 +4867,28 @@ and `RC` bits, `fesetround`-controlled rounding across `CVTSS2SI`,
 x86-64 in Node and two Chromium 153 rounds (`::vm-test::pass`, machine
 and both devices closed, page and browser closed).
 
+## SSE FTZ/DAZ flush and unmasked MXCSR fault delivery
+
+`sse_ftz_avx_probe` verified `DAZ=1` input subnormal flushing with
+`DE=0`, `FTZ=1` underflow flushing with `UE|PE` (`0x30`), unmasked
+`MXCSR` `divss` division-by-zero `SIGFPE` (`FPE_FLTDIV`), and
+`AVX`/`OSXSAVE` CPUID reporting against native behavior in Node and two
+Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed,
+page and browser closed).
+
+## Flattened guest signal delivery for synchronous faults and siglongjmp
+
+`SignalDelivery.cpp` and `Dispatcher.cpp` deliver guest signals without
+entering a nested `RunWasmSignalHandler` host dispatch frame when
+`HasKernelSignalFrame` is false, keeping `WasmSignalHandlerDepth == 0`,
+preserving `HostMaskForHandler` via `KeepMaskOnExit`, clearing inherited
+entries in `GuestFork.cpp` (`ClearWasmFlattenedSignals`), and servicing
+`rt_sigreturn`/`sigreturn` directly in `RunDispatchLoop`. A test running
+normal `rt_sigreturn`, 48 consecutive `PROT_NONE` `SIGSEGV` ->
+`siglongjmp` escapes (verifying blocked `SIGUSR1` inside the handler),
+and subsequent `fork()` + `waitpid()` passed in Node and two Chromium
+153 rounds (`::vm-test::pass`, machine/device/browser closure).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
