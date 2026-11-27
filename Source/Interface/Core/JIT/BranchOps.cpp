@@ -339,26 +339,18 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   // The x86 frontend has already pushed the guest return address for CALL (and popped it for RET)
   // before emitting ExitFunction. CallReturnAddress and CallReturnBlock only seed native shadow-call
   // stack optimizations; the Wasm dispatcher follows NewRIP from the materialized guest frame.
-  EmitMaterializeGuestRegisters(Function, UsedRegisters);
+  // Evaluate and store NewRIP before materializing guest registers or branching to SharedTailExit.
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
-  if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
-    // The resolver sees the materialized successor state. Zero leaves
-    // dispatch to the outer loop, and a hit returns a table64 index.
-    Function.LocalGet(WasmStateParameter);
-    CallImport(*SystemImports->ResolveTailTarget);
-    Function.LocalTee(WasmScratchLocal0);
-    Function.I64Eqz();
-    Function.I32Eqz();
-    Function.If();
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.ReturnCallIndirect(*SystemImports->TailBlockType);
-    Function.End();
+  if (SharedTailExitDepth != 0) {
+    const auto Depth = Function.CurrentControlDepth();
+    Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
+    Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
+    SawTerminator = true;
+    return;
   }
-  Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-  Function.Return();
+  EmitTailExitSequence(Function, UsedRegisters, SystemImports, ImportTracker);
   SawTerminator = true;
   return;
 }

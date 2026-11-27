@@ -184,6 +184,8 @@ namespace Wasm64 {
   void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function);
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
+  void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
+                            const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
@@ -202,6 +204,7 @@ namespace Wasm64 {
     uint64_t CurrentGuestRIP = 0;
     uint32_t SharedColdExitDepth = 0;
     uint32_t SharedInvalidateExitDepth = 0;
+    uint32_t SharedTailExitDepth = 0;
     uint32_t DispatchLoopDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();

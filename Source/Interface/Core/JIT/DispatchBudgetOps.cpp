@@ -13,6 +13,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
 
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load the cooperative dispatch budget");
+  Function.LocalTee(WasmScratchLocal0);
   Function.I64Eqz();
   Function.If();
 
@@ -29,8 +30,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
 
   Function.Else();
   Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not reload the cooperative dispatch budget");
+  Function.LocalGet(WasmScratchLocal0);
   Function.I64Const(1);
   Function.I64Sub();
   Require(Function.I64Store32(BudgetOffset), "Wasm64 could not decrement the cooperative dispatch budget");

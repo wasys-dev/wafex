@@ -150,6 +150,38 @@ uint32_t LoweringContext::GetBlockIndex(IR::OrderedNodeWrapper Target, const cha
   Require(It != BlockIndexByNode.end(), "Wasm64 {} target node {} is outside the compiled IR", BranchKind, Target.ID().Value);
   return It->second;
 }
+
+void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
+                          const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker) {
+  EmitMaterializeGuestRegisters(Function, Mask);
+  if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
+    // Skip FEXWasmResolveTailTarget when the cooperative dispatch budget is
+    // exhausted; the outer dispatcher will handle signals and re-arm budget.
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    // The resolver sees the materialized successor state. Zero leaves
+    // dispatch to the outer loop, and a hit returns a table64 index.
+    Function.LocalGet(WasmStateParameter);
+    const uint32_t ResolveImport =
+      ImportTracker != nullptr ? ImportTracker->Map(*SystemImports->ResolveTailTarget) : *SystemImports->ResolveTailTarget;
+    Function.Call(ResolveImport);
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.ReturnCallIndirect(*SystemImports->TailBlockType);
+    Function.End();
+    Function.End();
+  }
+  Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+  Function.Return();
+}
 } // namespace FEXCore::CPU::Wasm64
 
 namespace FEXCore::CPU {
@@ -254,8 +286,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       UsedRegisters.XMMMask = 0xFFFFu;
     }
   };
+  uint32_t ExitFunctionCount = 0;
   for (const auto& Block : Blocks) {
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+        ++ExitFunctionCount;
+      }
       if (IR::GetHasDest(IROp->Op)) {
         MarkPhysicalRegister(IR::PhysicalRegister(CodeNode));
       }
@@ -388,6 +424,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Unreachable();
     Function.End();
   }
+  // Multi-exit functions share one materialize + budget-check + tail-resolve
+  // epilogue; each Op_ExitFunction stores NewRIP and branches here.
+  uint32_t SharedTailExitDepth = 0;
+  if (ExitFunctionCount >= 2) {
+    Function.Block();
+    SharedTailExitDepth = Function.CurrentControlDepth();
+  }
   // Invalidation exits carry EntryToInvalidate (i64) to a single shared cold
   // materialize + RIP publish + invalidate helper + Continue return epilogue.
   uint32_t SharedInvalidateExitDepth = 0;
@@ -437,6 +480,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
     Context.SharedColdExitDepth = SharedColdExitDepth;
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
+    Context.SharedTailExitDepth = SharedTailExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
     Context.UsedRegisters = UsedRegisters;
@@ -951,6 +995,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();
+  }
+  if (SharedTailExitDepth != 0) {
+    Function.End();
+    EmitTailExitSequence(Function, UsedRegisters, &SystemImports, &ImportTracker);
   }
   const CodeEmitter::WasmFunctionBody Body = Function.Finish();
   return Wasm64IRCompileResult {
