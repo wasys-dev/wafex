@@ -575,18 +575,19 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     if (!RangeEnd(OldAddress, SourceRangeLength, SourceRangeEnd) || SourceRangeEnd > TaskMaximum) {
       return ErrorResult(EINVAL);
     }
+    const bool NeedsSourceMetadata = ZeroLengthAlias || DontUnmap || RoundedNewLength > RoundedOldLength;
 
     std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> CurrentMappings;
     const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
     if (CaptureResult != 0) {
       return static_cast<std::uint64_t>(CaptureResult);
     }
-    if (std::ranges::any_of(CurrentMappings, [&](const auto& Mapping) {
+    if (NeedsSourceMetadata && std::ranges::any_of(CurrentMappings, [&](const auto& Mapping) {
           return Mapping.AuxiliaryReadBacking && Mapping.Base < SourceRangeEnd &&
                  OldAddress < Mapping.Base + Mapping.Length;
         })) {
-      // These remap paths treat backing offsets as primary-memory pointers.
-      // A leased page can only move once its typed owner is carried through.
+      // Layout growth, aliases, and DONTUNMAP require backing construction or
+      // duplicate-source semantics that do not support auxiliary offsets.
       return ErrorResult(EOPNOTSUPP);
     }
     const std::uint32_t SourceProtection = ProtectionBits(VMA);
@@ -608,7 +609,6 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     std::uint64_t ExpectedSharedAnonymousOffset {};
     std::uint32_t SourceMaximumProtection =
       FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write | FEXCore::CPU::WasmGuestAddressSpace::Execute;
-    const bool NeedsSourceMetadata = ZeroLengthAlias || DontUnmap || RoundedNewLength > RoundedOldLength;
     const bool SharedFileGrowth = !ZeroLengthAlias && !DontUnmap && RoundedNewLength > RoundedOldLength && VMA.Flags.Shared;
     const bool SharedDontUnmap = DontUnmap && VMA.Flags.Shared;
     const bool SpecialAnonymousResource =
