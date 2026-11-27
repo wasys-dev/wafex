@@ -65,7 +65,15 @@ namespace {
     return X80SoftFloat(extF80_roundToInt(&State.State, X80SoftFloat {Source}, State.State.roundingMode, true));
   }
 
+  void RecordPendingX87Exception(GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
+    Frame->State.flags[X87FLAG_ES_LOC] = 1;
+    Frame->State.flags[X87FLAG_B_LOC] = 1;
+  }
+
   GuestVector SqrtX87(uint16_t FCW, WasmSoftFloatVector Value, GuestVector Source, GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
     const auto Words = ToWords(Value);
     const uint16_t SignExponent = static_cast<uint16_t>(Words[2]);
     const uint16_t Exponent = SignExponent & 0x7fff;
@@ -75,20 +83,30 @@ namespace {
 
     // extF80_sqrt normalizes unsupported encodings before operating on them.
     // x87 instead raises invalid for an exponent-nonzero encoding with no
-    // explicit integer bit, returning the masked invalid-operation indefinite.
-    if ((FCW & 0x0001) != 0 && Exponent != 0 && !HasIntegerBit) {
-      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
-      ScopedSoftFloatState State {FCW, Frame, true};
-      State.State.exceptionFlags |= softfloat_flag_invalid;
-      return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+    // explicit integer bit; the masked case returns the invalid-operation indefinite.
+    if (Exponent != 0 && !HasIntegerBit) {
+      Frame->State.flags[X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x0001) != 0) {
+        return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+      }
+      RecordPendingX87Exception(Frame);
+      return Source;
     }
 
-    const bool RecordDenormal = (FCW & 0x0002) != 0 && !Negative && Exponent == 0 && HasSignificand;
-    GuestVector Result = OpHandlers<IR::OP_F80SQRT>::handle(FCW, Source, Frame);
-    if (RecordDenormal) {
-      // The generic SoftFloat path computes denormal and pseudo-denormal
-      // square roots correctly, but does not report x87's denormal-operand bit.
-      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    if (!Negative && Exponent == 0 && HasSignificand) {
+      Frame->State.flags[X87FLAG_DE_LOC] = 1;
+      if ((FCW & 0x0002) == 0) {
+        // Report #D before rounding can produce a result or raise #P.
+        RecordPendingX87Exception(Frame);
+        return Source;
+      }
+    }
+
+    ScopedSoftFloatState State {FCW, Frame};
+    const GuestVector Result = X80SoftFloat::FSQRT(&State.State, X80SoftFloat {Source});
+    if ((State.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
+      RecordPendingX87Exception(Frame);
+      return Source;
     }
     return Result;
   }
