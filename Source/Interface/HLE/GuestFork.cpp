@@ -3,6 +3,7 @@
 
 #include "FEXWasm/FlattenedSignal.h"
 #include "FEXWasm/GeneratedCodeFork.h"
+#include "FEXWasm/GuestAIO.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestThreadTID.h"
@@ -252,6 +253,7 @@ int RunForkChild(void* Opaque) {
   if (!FEXCore::CPU::ResetWasmGeneratedCodeAfterFork(Frame->Thread)) {
     std::_Exit(EXIT_FAILURE);
   }
+  FEXWasmResetAIOAfterFork();
   ReleaseWasmForkStack(PreviousStack);
   if (Launch.ChildMappings) {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);

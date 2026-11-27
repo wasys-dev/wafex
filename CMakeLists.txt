@@ -394,6 +394,7 @@ function(fex_wasm_configure_runtime_sources Target)
     APPEND PROPERTY COMPILE_DEFINITIONS "FEX_WASM_EXPERIMENTAL_AVX=$<BOOL:${FEX_WASM_EXPERIMENTAL_AVX}>")
   if(ARCHITECTURE_wasm64 AND EXISTS "${CMAKE_SOURCE_DIR}/Source/Tools/LinuxEmulation")
     set_property(SOURCE
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAIO.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIO.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestFcntl.cpp"
@@ -425,6 +426,7 @@ target_sources(FEXWasmBackendSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/SharedAnonymousBacking.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/InstructionFetch.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/CodeValidation.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestAIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIO.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestIOVector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSocket.cpp"
