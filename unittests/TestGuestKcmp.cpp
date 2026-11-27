@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestKcmp.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <linux/kcmp.h>
+#include <sys/epoll.h>
+#include <unistd.h>
+
+namespace FEXCore::CPU {
+WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept
+  : PreviousFrame {Frame} {}
+WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
+} // namespace FEXCore::CPU
+
+extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+  if (Src == nullptr && Size != 0) {
+    return EFAULT;
+  }
+  if (Size != 0) {
+    std::memcpy(Dest, Src, Size);
+  }
+  return 0;
+}
+
+extern "C" int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+  if (Dest == nullptr && Size != 0) {
+    return EFAULT;
+  }
+  if (Size != 0) {
+    std::memcpy(Dest, Src, Size);
+  }
+  return 0;
+}
+
+int main() {
+  FEXCore::Core::CpuStateFrame Frame {};
+  const std::int32_t SelfPid = static_cast<std::int32_t>(::getpid());
+
+  // 1. Null guest slot pointer for KCMP_EPOLL_TFD must fault before syscall.
+  const auto FaultRes = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, 0);
+  assert(FaultRes == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+
+  // 2. KCMP_FILE and KCMP_EPOLL_TFD on live FDs (skip gracefully if kernel returns -ENOSYS).
+  int PipeFD[2] {-1, -1};
+  assert(::pipe(PipeFD) == 0);
+  const int DupFD = ::dup(PipeFD[0]);
+  assert(DupFD >= 0);
+
+  const auto FileSame = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
+                                           static_cast<std::uint64_t>(PipeFD[0]),
+                                           static_cast<std::uint64_t>(DupFD));
+  if (FileSame != static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS))) {
+    assert(FileSame == 0);
+
+    const auto FileDiff = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_FILE,
+                                             static_cast<std::uint64_t>(PipeFD[0]),
+                                             static_cast<std::uint64_t>(PipeFD[1]));
+    assert(FileDiff == 1 || FileDiff == 2);
+
+    const int EpollFD = ::epoll_create1(EPOLL_CLOEXEC);
+    assert(EpollFD >= 0);
+    struct epoll_event Ev {};
+    Ev.events = EPOLLIN;
+    Ev.data.fd = PipeFD[0];
+    assert(::epoll_ctl(EpollFD, EPOLL_CTL_ADD, PipeFD[0], &Ev) == 0);
+
+    struct kcmp_epoll_slot Slot {};
+    Slot.efd = static_cast<std::uint32_t>(EpollFD);
+    Slot.tfd = static_cast<std::uint32_t>(PipeFD[0]);
+    Slot.toff = 0;
+
+    const auto EpollMatch = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD,
+                                               static_cast<std::uint64_t>(DupFD),
+                                               reinterpret_cast<std::uintptr_t>(&Slot));
+    if (EpollMatch != static_cast<std::uint64_t>(-static_cast<std::int64_t>(EPERM))) {
+      assert(EpollMatch == 0);
+    }
+
+    ::close(EpollFD);
+  }
+
+  ::close(DupFD);
+  ::close(PipeFD[0]);
+  ::close(PipeFD[1]);
+  return 0;
+}

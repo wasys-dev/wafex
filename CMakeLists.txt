@@ -600,6 +600,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSchedulerAttributes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestInotify.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileHandle.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKcmp.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
@@ -732,6 +733,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   add_executable(TestTailCache unittests/TestTailCache.cpp)
   target_include_directories(TestTailCache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME TailCache COMMAND TestTailCache)
+
+  add_executable(TestGuestKcmp
+    unittests/TestGuestKcmp.cpp
+    Source/Interface/HLE/GuestKcmp.cpp)
+  target_include_directories(TestGuestKcmp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestKcmp COMMAND TestGuestKcmp)
 
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)

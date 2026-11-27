@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestKcmp.h"
+
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <sys/syscall.h>
+
+namespace {
+constexpr std::int32_t KcmpEpollTfd = 7;
+
+struct X86KcmpEpollSlot {
+  std::uint32_t Efd;
+  std::uint32_t Tfd;
+  std::uint32_t Toff;
+};
+
+static_assert(sizeof(X86KcmpEpollSlot) == 12);
+static_assert(offsetof(X86KcmpEpollSlot, Efd) == 0);
+static_assert(offsetof(X86KcmpEpollSlot, Tfd) == 4);
+static_assert(offsetof(X86KcmpEpollSlot, Toff) == 8);
+
+#if !defined(SYS_kcmp)
+#error "Wasm64 kcmp adapter requires SYS_kcmp"
+#endif
+
+std::uint64_t ErrorResult(int Error) noexcept {
+  return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+
+bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+      Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+}
+} // namespace
+
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKcmp64(
+  FEXCore::Core::CpuStateFrame* Frame,
+  std::int32_t Pid1,
+  std::int32_t Pid2,
+  std::int32_t Type,
+  std::uint64_t Idx1,
+  std::uint64_t Idx2) {
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope(Frame);
+
+  X86KcmpEpollSlot Slot {};
+  long KernelIdx2 = static_cast<long>(Idx2);
+  if (Type == KcmpEpollTfd) {
+    if (!CopyFromGuest(&Slot, Idx2, sizeof(Slot))) {
+      return ErrorResult(EFAULT);
+    }
+    KernelIdx2 = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Slot));
+  }
+
+  const long Result = FEXWasm::HostSyscall(
+    SYS_kcmp,
+    static_cast<long>(Pid1),
+    static_cast<long>(Pid2),
+    static_cast<long>(Type),
+    static_cast<long>(Idx1),
+    KernelIdx2);
+  if (Result < 0) {
+    return ErrorResult(errno);
+  }
+  return static_cast<std::uint64_t>(Result);
+}
