@@ -87,7 +87,8 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
   case IR::IROps::OP_WASMX87INTEGERSTORE:
   case IR::IROps::OP_WASMX87EXAMINE:
   case IR::IROps::OP_WASMX87SQRT:
-  case IR::IROps::OP_WASMX87BINARYSTACK: {
+  case IR::IROps::OP_WASMX87BINARYSTACK:
+  case IR::IROps::OP_WASMX87TRIG: {
     auto Operation = WasmSoftFloatUnaryOperation::XtractStack;
     if (IROp->Op == IR::IROps::OP_WASMX87REMAINDER) {
       Operation = Context.IR.GetOp<IR::IROp_WasmX87Remainder>(CodeNode)->Nearest
@@ -105,6 +106,10 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     const auto* Bin = IROp->Op == IR::IROps::OP_WASMX87BINARYSTACK ? Context.IR.GetOp<IR::IROp_WasmX87BinaryStack>(CodeNode) : nullptr;
     if (Bin) {
       Operation = WasmSoftFloatUnaryOperation::BinaryStack;
+    }
+    const auto* Trig = IROp->Op == IR::IROps::OP_WASMX87TRIG ? Context.IR.GetOp<IR::IROp_WasmX87Trig>(CodeNode) : nullptr;
+    if (Trig) {
+      Operation = WasmSoftFloatUnaryOperation::TrigStack;
     }
     const bool Wait = IROp->Op == IR::IROps::OP_WASMX87WAIT;
     const auto* Store = IROp->Op == IR::IROps::OP_WASMX87INTEGERSTORE ? Context.IR.GetOp<IR::IROp_WasmX87IntegerStore>(CodeNode) : nullptr;
@@ -136,6 +141,9 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
                              (int64_t {Bin->SrcStack2} << 24) | (int64_t {Bin->Pop} << 32);
       Context.Function.I64Const(Packed);
       Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 binary stack descriptor");
+    } else if (Trig) {
+      Context.Function.I64Const(static_cast<int64_t>(Trig->Kind));
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 trig stack kind");
     }
     Context.CallImport(*Context.SystemImports->SoftFloatUnary);
     Context.Function.LocalSet(WasmSystemVectorLocal);

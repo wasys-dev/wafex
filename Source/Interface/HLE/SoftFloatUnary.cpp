@@ -4,6 +4,7 @@
 #include "X87ExtractState.h"
 #include "X87IntegerStoreState.h"
 #include "X87RemainderState.h"
+#include "X87TrigState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -15,6 +16,13 @@
 #include <cstdint>
 #include <signal.h>
 #include <type_traits>
+
+extern "C" {
+float128_t cephes_f128_exp2l(float128_t x);
+float128_t cephes_f128_sinl(float128_t x);
+float128_t cephes_f128_cosl(float128_t x);
+float128_t cephes_f128_tanl(float128_t x);
+}
 
 namespace FEXCore::CPU {
 namespace {
@@ -145,14 +153,22 @@ namespace {
       return Source; // Preserve the sign of an exact zero.
     }
 
-    // Handle NaN, Inf, unnormals/denormals, or |x| > 1.0 via the fallback handler.
-    if (Exponent > 0x3fff || (Exponent == 0x3fff && Input.Significand != 0x8000000000000000ULL) ||
-        HasIntegerBit != (Exponent != 0)) {
-      return OpHandlers<IR::OP_F80F2XM1>::handle(FCW, Source, Frame);
+    if (Exponent != 0 && !HasIntegerBit) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+    }
+
+    if (Exponent == 0x7fff) {
+      if ((Input.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
+        ScopedSoftFloatState State {FCW, Frame, true};
+        return X80SoftFloat(extF80_add(&State.State, Input, Input));
+      }
+      // +Inf -> +Inf, -Inf -> -1.0
+      return Sign ? GuestVector(X80SoftFloat(1, 0x3fff, 0x8000000000000000ULL)) : Source;
     }
 
     FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
-    if (Exponent == 0x3fff) {
+    if (Exponent == 0x3fff && Input.Significand == 0x8000000000000000ULL) {
       // Exact +/- 1.0 -> +1.0 or -0.5
       return Sign ? X80SoftFloat(1, 0x3ffe, 0x8000000000000000ULL) : X80SoftFloat(0, 0x3fff, 0x8000000000000000ULL);
     }
@@ -161,6 +177,15 @@ namespace {
     softfloat_state Working = Output.State;
     Working.roundingMode = softfloat_round_near_even;
     const float128_t Extended = extF80_to_f128(&Working, Input);
+
+    if (Exponent > 0x3fff || (Exponent == 0x3fff && Input.Significand != 0x8000000000000000ULL)) {
+      constexpr float128_t One {{0x0ULL, 0x3fff000000000000ULL}};
+      const float128_t Exp2 = cephes_f128_exp2l(Extended);
+      const float128_t OutOfRange = f128_sub(&Working, Exp2, One);
+      Working.exceptionFlags |= softfloat_flag_inexact;
+      Output.State.exceptionFlags |= Working.exceptionFlags;
+      return X80SoftFloat(f128_to_extF80(&Output.State, OutOfRange));
+    }
 
     constexpr uint16_t SmallExponentLimit = 0x3fff + SmallF2XM1Exponent;
     float128_t Result {};
@@ -469,6 +494,111 @@ namespace {
     PopIfRequested();
   }
 
+  X80SoftFloat TrigOneExt80() {
+    return X80SoftFloat(0, 0x3fff, UINT64_C(0x8000000000000000));
+  }
+
+  X80SoftFloat TrigIndefiniteExt80() {
+    return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+  }
+
+  // Kind: 0=Sin, 1=Cos, 2=Tan, 3=SinCos. Returns false if an unmasked exception was raised.
+  bool EvalX87TrigValue(uint16_t FCW, const X80SoftFloat& Input, uint8_t Kind, GuestFrame* Frame, bool CheckExceptions,
+                        X80SoftFloat& OutPrimary, X80SoftFloat& OutSecondary) {
+    using namespace FEXCore::X86State;
+    auto& State = Frame->State;
+    const uint16_t Exp = Input.Top.Exponent;
+    const bool HasIntegerBit = (Input.Significand >> 63) != 0;
+
+    if (Exp != 0 && !HasIntegerBit) {
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if (CheckExceptions && (FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+        return false;
+      }
+      OutPrimary = TrigIndefiniteExt80();
+      OutSecondary = Kind == 2 ? TrigOneExt80() : TrigIndefiniteExt80();
+      return true;
+    }
+
+    if (Exp == 0x7fff) {
+      if ((Input.Significand & UINT64_C(0x7fffffffffffffff)) != 0) {
+        ScopedSoftFloatState SoftState {FCW, Frame, true};
+        const X80SoftFloat QuietNaN(extF80_add(&SoftState.State, Input, Input));
+        if (CheckExceptions && (SoftState.State.exceptionFlags & softfloat_flag_invalid) != 0 && (FCW & 0x0001) == 0) {
+          RecordPendingX87Exception(Frame);
+          return false;
+        }
+        OutPrimary = QuietNaN;
+        OutSecondary = Kind == 2 ? TrigOneExt80() : QuietNaN;
+        return true;
+      }
+      State.flags[X87FLAG_IE_LOC] = 1;
+      if (CheckExceptions && (FCW & 0x0001) == 0) {
+        RecordPendingX87Exception(Frame);
+        return false;
+      }
+      OutPrimary = TrigIndefiniteExt80();
+      OutSecondary = Kind == 2 ? TrigOneExt80() : TrigIndefiniteExt80();
+      return true;
+    }
+
+    if (Exp == 0 && Input.Significand == 0) {
+      if (Kind == 1) {
+        OutPrimary = TrigOneExt80();
+      } else {
+        OutPrimary = Input; // Preserve +/-0 for sin/tan/sincos.
+        OutSecondary = TrigOneExt80();
+      }
+      return true;
+    }
+
+    if (Exp == 0) {
+      State.flags[X87FLAG_DE_LOC] = 1;
+      if (CheckExceptions && (FCW & 0x0002) == 0) {
+        RecordPendingX87Exception(Frame);
+        return false;
+      }
+    }
+
+    ScopedSoftFloatState SoftState {FCW, Frame, true};
+    softfloat_state Working = SoftState.State;
+    Working.roundingMode = softfloat_round_near_even;
+    const float128_t Extended = extF80_to_f128(&Working, Input);
+    if (Kind == 0) {
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_sinl(Extended)));
+    } else if (Kind == 1) {
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
+    } else if (Kind == 2) {
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_tanl(Extended)));
+      OutSecondary = TrigOneExt80();
+    } else {
+      OutPrimary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_sinl(Extended)));
+      OutSecondary = X80SoftFloat(f128_to_extF80(&SoftState.State, cephes_f128_cosl(Extended)));
+    }
+    SoftState.State.exceptionFlags |= softfloat_flag_inexact;
+    if (CheckExceptions && (FCW & 0x0020) == 0) {
+      RecordPendingX87Exception(Frame);
+    }
+    return true;
+  }
+
+  void CommitX87TrigStack(GuestFrame* Frame, uint8_t Kind) {
+    auto Eval = [&](uint16_t FCW, const X87Trig::Ext80Value& In, uint8_t K,
+                    X87Trig::Ext80Value& Out1, X87Trig::Ext80Value& Out2) -> bool {
+      X80SoftFloat Primary;
+      X80SoftFloat Secondary;
+      if (!EvalX87TrigValue(FCW, X80SoftFloat(In.Sign, In.Exponent, In.Significand), K, Frame, true, Primary, Secondary)) {
+        return false;
+      }
+      Out1 = {Primary.Top.Sign, Primary.Top.Exponent, Primary.Significand};
+      Out2 = {Secondary.Top.Sign, Secondary.Top.Exponent, Secondary.Significand};
+      return true;
+    };
+    auto Fault = [](GuestFrame* F) { RecordPendingX87Exception(F); };
+    X87Trig::CommitX87TrigStack(Frame, Kind, Eval, Fault);
+  }
+
   [[noreturn]] void UnknownOperation(uint32_t Operation) {
     ERROR_AND_DIE_FMT("Unknown Wasm x87 unary operation {}", Operation);
   }
@@ -497,17 +627,12 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
       return ToWasmVector(Source);
     }
     Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 0;
-    if (Kind == WasmSoftFloatUnaryOperation::Sin) {
-      // The generic sine fallback can lose the sign of an exact zero.
-      if (IsX87Zero(Value)) {
-        return ToWasmVector(Source);
-      }
-      Result = OpHandlers<IR::OP_F80SIN>::handle(FCW, Source, Frame);
-    } else if (Kind == WasmSoftFloatUnaryOperation::Cos) {
-      Result = OpHandlers<IR::OP_F80COS>::handle(FCW, Source, Frame);
-    } else {
-      Result = OpHandlers<IR::OP_F80TAN>::handle(FCW, Source, Frame);
-    }
+    const uint8_t TrigKind = Kind == WasmSoftFloatUnaryOperation::Sin ? 0 :
+                             Kind == WasmSoftFloatUnaryOperation::Cos ? 1 : 2;
+    X80SoftFloat Primary;
+    X80SoftFloat Unused;
+    EvalX87TrigValue(FCW, Input, TrigKind, Frame, false, Primary, Unused);
+    Result = Primary;
     break;
   }
   case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
@@ -557,6 +682,11 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::BinaryStack: {
     const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Value);
     CommitX87BinaryStack(Frame, Words[0]);
+    return {};
+  }
+  case WasmSoftFloatUnaryOperation::TrigStack: {
+    const auto Words = std::bit_cast<std::array<uint64_t, 2>>(Value);
+    CommitX87TrigStack(Frame, static_cast<uint8_t>(Words[0] & 0xff));
     return {};
   }
   default: UnknownOperation(Operation);

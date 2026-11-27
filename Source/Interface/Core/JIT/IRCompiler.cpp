@@ -727,6 +727,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_WASMX87INTEGERSTORE:
       case IR::IROps::OP_WASMX87SQRT:
       case IR::IROps::OP_WASMX87BINARYSTACK:
+      case IR::IROps::OP_WASMX87TRIG:
       case IR::IROps::OP_F80F2XM1:
       case IR::IROps::OP_F80SIN:
       case IR::IROps::OP_F80COS:

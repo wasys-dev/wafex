@@ -96,7 +96,8 @@ namespace {
       return IndefiniteExt80();
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
-      return OpHandlers<IR::OP_F80FYL2X>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
+      ScopedSoftFloatState State {FCW, Frame, true};
+      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
     }
     const uint8_t XSign = SignExt80(Left);
     const uint8_t YSign = SignExt80(Right);
@@ -137,10 +138,15 @@ namespace {
   }
 
   GuestVector EvalFyl2xp1(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
-    if (!IsUnsupportedExt80(Left) && !IsUnsupportedExt80(Right) && IsZeroExt80(Left)) {
-      if (IsNaNExt80(Right)) {
-        return OpHandlers<IR::OP_F80FYL2XP1>::handle(FCW, ToGuestVector(Left), ToGuestVector(Right), Frame);
-      }
+    if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return IndefiniteExt80();
+    }
+    if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
+      ScopedSoftFloatState State {FCW, Frame, true};
+      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+    }
+    if (IsZeroExt80(Left)) {
       if (IsInfExt80(Right)) {
         Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
         return IndefiniteExt80();
@@ -158,6 +164,14 @@ namespace {
   }
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      return IndefiniteExt80();
+    }
+    if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
+      ScopedSoftFloatState State {FCW, Frame, true};
+      return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
+    }
     if (IsZeroExt80(Left) && IsZeroExt80(Right)) {
       const uint8_t YSign = SignExt80(Left);
       if (SignExt80(Right) == 0) {

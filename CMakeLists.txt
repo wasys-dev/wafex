@@ -759,6 +759,16 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    add_executable(TestX87Trig unittests/TestX87Trig.cpp)
+    target_include_directories(TestX87Trig PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME X87Trig COMMAND TestX87Trig)
+  endif()
+
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
   target_link_libraries(FEXWasmNodeModuleDump PRIVATE FEXWasmCodeRuntime)
