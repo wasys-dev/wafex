@@ -4641,3 +4641,29 @@ FEX and the direct Wasm program accepted it on the pinned Wasm64
 and returned 4096 bytes for both unaligned positional operations.
 This localizes the observed behavior to the platform path. The
 comparison and geometry probe are in `2026-11-27/x86-direct-io-align`.
+
+JIT `420a69a` preserves the x86 address's low page bits in the
+staging buffer for direct regular-file and block-device I/O. It
+keeps each vector's alignment independently and retains the
+existing dense write snapshot for mapped-file synchronization.
+On the same IPv6 source-route kernel, the original runtime
+returned `EINVAL` for an aligned 64 KiB write. The corrected
+runtime matched the native scalar and vector transfers, rejected
+misaligned buffers, and preserved the file contents and offset.
+The 4 KiB fixture passed with kernel `4d73271e3`. Each fixture
+passed Node and two Chromium 153 rounds with resource closure.
+The exact candidate images and logs are in the same recovery
+directory. Concurrent `F_SETFL` can change the open-file status
+between checking `O_DIRECT` and issuing the host call.
+
+## Masked x87 square root
+
+JIT `cef9a0b` records the masked denormal-operand flag for
+positive denormal and pseudo-denormal x87 `FSQRT` inputs. It
+returns x87 negative indefinite and records masked invalid for
+unsupported encodings. The static x86-64 fixture matches native
+results and status for six inputs, including signed zero and
+negative finite input. The old runtime failed three cases. The
+candidate passed Node and two Chromium 153 rounds with machine,
+device, and browser shutdown verified. The fixture covers masked
+exceptions. See `2026-11-27/x87-fsqrt-status`.
