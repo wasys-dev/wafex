@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  WL_SHM_FORMAT_ABGR8888,
+  createWaylandCompositor,
+} from "../runtime/private-wayland/WaylandCompositor.js";
+
+function fnv1a(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+test("wl_shm pool mmap/attach/damage/commit presents exact pixel checksum via fex_disp_v1", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const presented = [];
+  const surfaces = new Map();
+  let nextHandle = 1;
+
+  const mockDisplay = {
+    surface_create(width, height, format, shmPtr, stride) {
+      const handle = nextHandle++;
+      surfaces.set(handle, { width, height, format, shmAddr: Number(shmPtr), stride });
+      return handle;
+    },
+    surface_destroy(handle) {
+      surfaces.delete(handle);
+      return 0;
+    },
+    surface_present(handle, x, y, w, h) {
+      const s = surfaces.get(handle);
+      const src = new Uint8Array(memory.buffer, s.shmAddr, s.stride * s.height);
+      const out = new Uint8Array(w * h * 4);
+      for (let row = 0; row < h; row++) {
+        const start = (y + row) * s.stride + x * 4;
+        out.set(src.subarray(start, start + w * 4), row * w * 4);
+      }
+      presented.push({ handle, x, y, w, h, hash: fnv1a(out) });
+      return 0;
+    },
+  };
+
+  const compositor = createWaylandCompositor({ memory, display: mockDisplay });
+  const poolOffset = 1024;
+  const width = 4;
+  const height = 4;
+  const stride = width * 4;
+  const poolId = compositor.createShmPool(BigInt(poolOffset), stride * height * 2);
+  const bufId = compositor.createShmBuffer(poolId, 0, width, height, stride, WL_SHM_FORMAT_ABGR8888);
+
+  const mem = new Uint8Array(memory.buffer);
+  for (let i = 0; i < width * height * 4; i++) mem[poolOffset + i] = (i * 13 + 7) & 0xff;
+  const expectedFullHash = fnv1a(mem.subarray(poolOffset, poolOffset + stride * height));
+
+  const surfId = compositor.createSurface();
+  let frameFired = false;
+  compositor.attach(surfId, bufId, 0, 0);
+  compositor.frame(surfId, () => {
+    frameFired = true;
+  });
+  compositor.commit(surfId);
+
+  assert.equal(frameFired, true);
+  assert.equal(presented.length, 1);
+  assert.equal(presented[0].hash, expectedFullHash);
+
+  // Dirty-rect damage (1, 1, 2, 2)
+  mem[poolOffset + 1 * stride + 1 * 4] = 0xfe;
+  compositor.attach(surfId, bufId, 0, 0);
+  compositor.damage(surfId, 1, 1, 2, 2);
+  compositor.commit(surfId);
+
+  assert.equal(presented.length, 2);
+  assert.deepEqual([presented[1].x, presented[1].y, presented[1].w, presented[1].h], [1, 1, 2, 2]);
+
+  compositor.destroySurface(surfId);
+  assert.equal(surfaces.size, 0);
+});
+
+test("xdg_toplevel configure/ack/resize and wl_seat keyboard/pointer dispatch", () => {
+  const configures = [];
+  const closes = [];
+  const keys = [];
+  const pointers = [];
+  const gpuPresents = [];
+
+  const compositor = createWaylandCompositor({
+    onXdgConfigure: (ev) => configures.push(ev),
+    onXdgClose: (ev) => closes.push(ev),
+    onKeyboardEvent: (ev) => keys.push(ev),
+    onPointerEvent: (ev) => pointers.push(ev),
+    onGpuPresent: (ev) => gpuPresents.push(ev),
+  });
+
+  const surfId = compositor.createSurface();
+  const xdgId = compositor.getXdgSurface(surfId);
+  const toplevelId = compositor.getToplevel(xdgId);
+  compositor.setTitle(toplevelId, "FEX Wayland Test");
+
+  const cfg = compositor.configureToplevel(toplevelId, 1280, 720, ["activated"]);
+  assert.equal(configures.length, 1);
+  assert.equal(cfg.width, 1280);
+  compositor.ackConfigure(xdgId, cfg.serial);
+
+  compositor.setKeyboardFocus(surfId);
+  compositor.setPointerFocus(surfId);
+
+  // Dispatch FexDispEvent-shaped keyboard, pointer, resize, and quit events
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 10, keyOrButton: 65, modifiers: 1 });
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 11, x: 100, y: 200 });
+  compositor.dispatchInputEvent({ type: 5, timestampMs: 12, keyOrButton: 1, x: 100, y: 200 });
+  compositor.dispatchInputEvent({ type: 8, timestampMs: 13, x: 800, y: 600 });
+  compositor.dispatchInputEvent({ type: 1, timestampMs: 14 });
+
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].key, 65);
+  assert.equal(keys[0].state, 1);
+  assert.equal(pointers.length, 2);
+  assert.equal(pointers[0].kind, "motion");
+  assert.equal(pointers[1].kind, "button");
+  assert.equal(configures.length, 2);
+  assert.equal(configures[1].width, 800);
+  assert.equal(closes.length, 1);
+
+  // GPU surface handoff
+  compositor.attachGpuSurface(surfId, { gpuCtxHandle: 7, dispHandle: 1, width: 800, height: 600 });
+  compositor.damage(surfId, 10, 20, 100, 50);
+  compositor.commit(surfId);
+  assert.equal(gpuPresents.length, 1);
+  assert.equal(gpuPresents[0].gpuCtxHandle, 7);
+  assert.deepEqual(gpuPresents[0].damage, { x: 10, y: 20, width: 100, height: 50 });
+});

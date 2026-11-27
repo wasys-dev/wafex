@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/WaylandBridgeABI.h"
+#include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
+#include "ThunkLibs/libwayland-client/WaylandThinABI.h"
+
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (!(cond)) {                                                                   \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                                  \
+    }                                                                                \
+  } while (0)
+
+namespace {
+
+uint64_t ComputeBufferChecksum(const uint32_t* pixels, uint32_t w, uint32_t h) {
+  uint64_t hash = 14695981039346656037ull;
+  for (size_t i = 0; i < static_cast<size_t>(w) * static_cast<size_t>(h); ++i) {
+    hash ^= static_cast<uint64_t>(pixels[i]);
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+struct MockWlHostState {
+  int32_t next_display = 10;
+  int32_t next_pool = 20;
+  int32_t next_surface = 30;
+  int roundtrips = 0;
+  int commits = 0;
+  int disconnects = 0;
+  std::string title;
+  int32_t attached_surface = 0;
+  const uint32_t* attached_pixels = nullptr;
+  uint32_t attached_w = 0;
+  uint32_t attached_h = 0;
+  uint32_t attached_format = 0;
+  int32_t dmg_x = 0, dmg_y = 0, dmg_w = 0, dmg_h = 0;
+  uint64_t committed_checksum = 0;
+  std::vector<FexWlEvent> pending_events;
+};
+
+int32_t MockConnect(uint64_t, uint32_t, void* ud) {
+  return static_cast<MockWlHostState*>(ud)->next_display++;
+}
+int32_t MockDisconnect(int32_t, void* ud) {
+  ++static_cast<MockWlHostState*>(ud)->disconnects;
+  return 0;
+}
+int32_t MockFlush(int32_t, void*) { return 0; }
+int32_t MockRoundtrip(int32_t, void* ud) {
+  ++static_cast<MockWlHostState*>(ud)->roundtrips;
+  return 0;
+}
+int32_t MockCreatePool(int32_t, uint64_t, uint32_t, void* ud) {
+  return static_cast<MockWlHostState*>(ud)->next_pool++;
+}
+int32_t MockCreateSurface(int32_t, void* ud) {
+  return static_cast<MockWlHostState*>(ud)->next_surface++;
+}
+int32_t MockAttachBuffer(int32_t sid, uint64_t ptr, uint32_t w, uint32_t h,
+                         uint32_t, uint32_t fmt, void* ud) {
+  auto* st = static_cast<MockWlHostState*>(ud);
+  st->attached_surface = sid;
+  st->attached_pixels = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(ptr));
+  st->attached_w = w;
+  st->attached_h = h;
+  st->attached_format = fmt;
+  return 0;
+}
+int32_t MockDamageSurface(int32_t, int32_t x, int32_t y, int32_t w, int32_t h, void* ud) {
+  auto* st = static_cast<MockWlHostState*>(ud);
+  st->dmg_x = x;
+  st->dmg_y = y;
+  st->dmg_w = w;
+  st->dmg_h = h;
+  return 0;
+}
+int32_t MockCommitSurface(int32_t, void* ud) {
+  auto* st = static_cast<MockWlHostState*>(ud);
+  ++st->commits;
+  if (st->attached_pixels) {
+    st->committed_checksum =
+        ComputeBufferChecksum(st->attached_pixels, st->attached_w, st->attached_h);
+  }
+  return 0;
+}
+int32_t MockSetTitle(int32_t, uint64_t ptr, uint32_t len, void* ud) {
+  auto* st = static_cast<MockWlHostState*>(ud);
+  st->title.assign(reinterpret_cast<const char*>(static_cast<uintptr_t>(ptr)), len);
+  return 0;
+}
+int32_t MockPollEvents(int32_t, uint64_t ring_ptr, uint32_t max_events, void* ud) {
+  auto* st = static_cast<MockWlHostState*>(ud);
+  auto* ring = reinterpret_cast<FexWlEventRing*>(static_cast<uintptr_t>(ring_ptr));
+  if (!ring || st->pending_events.empty()) return 0;
+  uint32_t n = static_cast<uint32_t>(st->pending_events.size());
+  if (n > max_events) n = max_events;
+  if (n > FEX_WL_EVENT_RING_CAPACITY) n = FEX_WL_EVENT_RING_CAPACITY;
+  ring->head = 0;
+  ring->tail = n;
+  ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
+  for (uint32_t i = 0; i < n; ++i) {
+    ring->events[i] = st->pending_events[i];
+  }
+  st->pending_events.erase(st->pending_events.begin(), st->pending_events.begin() + n);
+  return static_cast<int32_t>(n);
+}
+
+struct ClientApp {
+  wl_compositor* compositor = nullptr;
+  wl_shm* shm = nullptr;
+  wl_seat* seat = nullptr;
+  xdg_wm_base* wm_base = nullptr;
+
+  int32_t cfg_w = 0, cfg_h = 0;
+  bool closed = false;
+  uint32_t last_key = 0, last_key_state = 0;
+  int32_t ptr_x = 0, ptr_y = 0;
+  uint32_t ptr_button = 0, ptr_state = 0;
+};
+
+void OnGlobal(void* data, wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
+  auto* app = static_cast<ClientApp*>(data);
+  if (std::strcmp(iface, "wl_compositor") == 0) {
+    app->compositor = static_cast<wl_compositor*>(
+        fex_wl_registry_bind(reg, name, &fex_wl_compositor_interface, ver));
+  } else if (std::strcmp(iface, "wl_shm") == 0) {
+    app->shm = static_cast<wl_shm*>(
+        fex_wl_registry_bind(reg, name, &fex_wl_shm_interface, ver));
+  } else if (std::strcmp(iface, "wl_seat") == 0) {
+    app->seat = static_cast<wl_seat*>(
+        fex_wl_registry_bind(reg, name, &fex_wl_seat_interface, ver));
+  } else if (std::strcmp(iface, "xdg_wm_base") == 0) {
+    app->wm_base = static_cast<xdg_wm_base*>(
+        fex_wl_registry_bind(reg, name, &fex_xdg_wm_base_interface, ver));
+  }
+}
+
+void OnConfigure(void* data, xdg_toplevel*, int32_t w, int32_t h, void*) {
+  auto* app = static_cast<ClientApp*>(data);
+  app->cfg_w = w;
+  app->cfg_h = h;
+}
+void OnClose(void* data, xdg_toplevel*) {
+  static_cast<ClientApp*>(data)->closed = true;
+}
+void OnKey(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
+  auto* app = static_cast<ClientApp*>(data);
+  app->last_key = key;
+  app->last_key_state = state;
+}
+void OnMotion(void* data, wl_pointer*, uint32_t, int32_t x, int32_t y) {
+  auto* app = static_cast<ClientApp*>(data);
+  app->ptr_x = x;
+  app->ptr_y = y;
+}
+void OnButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
+  auto* app = static_cast<ClientApp*>(data);
+  app->ptr_button = button;
+  app->ptr_state = state;
+}
+
+} // namespace
+
+int main() {
+  fex::wl::ResetWaylandBridgeForTesting();
+  MockWlHostState mock{};
+  FexWlHostDispatch dispatch{
+      .connect = &MockConnect,
+      .disconnect = &MockDisconnect,
+      .flush = &MockFlush,
+      .roundtrip = &MockRoundtrip,
+      .create_shm_pool = &MockCreatePool,
+      .create_surface = &MockCreateSurface,
+      .attach_buffer = &MockAttachBuffer,
+      .damage_surface = &MockDamageSurface,
+      .commit_surface = &MockCommitSurface,
+      .set_toplevel_title = &MockSetTitle,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_wl_set_host_dispatch(&dispatch);
+
+  wl_display* dpy = fex_wl_display_connect("wayland-0");
+  CHECK(dpy != nullptr);
+
+  ClientApp app{};
+  wl_registry* reg = fex_wl_display_get_registry(dpy);
+  const wl_registry_listener reg_listener{&OnGlobal, nullptr};
+  CHECK(fex_wl_registry_add_listener(reg, &reg_listener, &app) == 0);
+  CHECK(fex_wl_display_roundtrip(dpy) == 0);
+  CHECK(mock.roundtrips == 1);
+  CHECK(app.compositor && app.shm && app.seat && app.wm_base);
+
+  wl_surface* surf = fex_wl_compositor_create_surface(app.compositor);
+  CHECK(surf != nullptr);
+  xdg_surface* xdg_surf = fex_xdg_wm_base_get_xdg_surface(app.wm_base, surf);
+  xdg_toplevel* toplevel = fex_xdg_surface_get_toplevel(xdg_surf);
+  const xdg_toplevel_listener tl_listener{&OnConfigure, &OnClose};
+  CHECK(fex_xdg_toplevel_add_listener(toplevel, &tl_listener, &app) == 0);
+  fex_xdg_toplevel_set_title(toplevel, "FEX Wayland App");
+  CHECK(mock.title == "FEX Wayland App");
+
+  wl_keyboard* kbd = fex_wl_seat_get_keyboard(app.seat);
+  wl_pointer* ptr = fex_wl_seat_get_pointer(app.seat);
+  const wl_keyboard_listener kbd_listener{&OnKey};
+  const wl_pointer_listener ptr_listener{&OnMotion, &OnButton};
+  CHECK(fex_wl_keyboard_add_listener(kbd, &kbd_listener, &app) == 0);
+  CHECK(fex_wl_pointer_add_listener(ptr, &ptr_listener, &app) == 0);
+
+  // Create real memfd-backed wl_shm_pool (8x6 ARGB8888 = 192 bytes)
+  const int fd = ::memfd_create("wl-shm-test", MFD_CLOEXEC);
+  CHECK(fd >= 0);
+  const int32_t shm_size = 8 * 6 * 4;
+  CHECK(::ftruncate(fd, shm_size) == 0);
+
+  wl_shm_pool* pool = fex_wl_shm_create_pool(app.shm, fd, shm_size);
+  ::close(fd);
+  CHECK(pool != nullptr);
+
+  auto* pixels = static_cast<uint32_t*>(fex::wl::GetShmPoolData(pool));
+  CHECK(pixels != nullptr);
+  for (uint32_t i = 0; i < 48u; ++i) {
+    pixels[i] = 0xFF000000u | (i * 0x050301u);
+  }
+  const uint64_t expected_hash = ComputeBufferChecksum(pixels, 8, 6);
+
+  wl_buffer* buf = fex_wl_shm_pool_create_buffer(pool, 0, 8, 6, 32, WL_SHM_FORMAT_ARGB8888);
+  CHECK(buf != nullptr);
+
+  fex_wl_surface_attach(surf, buf, 0, 0);
+  fex_wl_surface_damage(surf, 2, 1, 4, 3);
+  fex_wl_surface_commit(surf);
+
+  CHECK(mock.commits == 1);
+  CHECK(mock.attached_w == 8 && mock.attached_h == 6);
+  CHECK(mock.dmg_x == 2 && mock.dmg_y == 1 && mock.dmg_w == 4 && mock.dmg_h == 3);
+  CHECK(mock.committed_checksum == expected_hash);
+
+  // Event dispatch round-trip
+  const int32_t sid = fex::wl::GetSurfaceId(surf);
+  mock.pending_events = {
+      {FEX_WL_EVENT_CONFIGURE, 10, sid, 0, 0, 1, 1024, 768},
+      {FEX_WL_EVENT_KEY, 11, sid, 30, 1, 2, 0, 0},
+      {FEX_WL_EVENT_POINTER_MOTION, 12, sid, 0, 0, 3, 120, 240},
+      {FEX_WL_EVENT_POINTER_BUTTON, 13, sid, 0x110, 1, 4, 0, 0},
+      {FEX_WL_EVENT_CLOSE, 14, sid, 0, 0, 5, 0, 0},
+  };
+  CHECK(fex_wl_display_dispatch(dpy) == 5);
+  CHECK(app.cfg_w == 1024 && app.cfg_h == 768);
+  CHECK(app.last_key == 30 && app.last_key_state == 1);
+  CHECK(app.ptr_x == 120 && app.ptr_y == 240);
+  CHECK(app.ptr_button == 0x110 && app.ptr_state == 1);
+  CHECK(app.closed);
+
+  fex_wl_buffer_destroy(buf);
+  fex_wl_shm_pool_destroy(pool);
+  fex_wl_surface_destroy(surf);
+  fex_wl_display_disconnect(dpy);
+  CHECK(mock.disconnects == 1);
+  return 0;
+}

@@ -1,0 +1,923 @@
+// SPDX-License-Identifier: MIT
+#include "VulkanBridgeRuntime.h"
+
+#include <algorithm>
+#include <cstring>
+#include <mutex>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+std::mutex g_vk_mutex;
+
+#if !defined(__wasm__)
+FexGpuHostDispatch g_vk_gpu_dispatch{};
+#endif
+
+constexpr uint32_t AlignUp8(uint32_t v) noexcept {
+  return (v + 7u) & ~7u;
+}
+
+} // namespace
+
+#if !defined(__wasm__)
+extern "C" {
+
+void fex_gpu_set_host_dispatch(const FexGpuHostDispatch* dispatch) {
+  std::lock_guard<std::mutex> lock(g_vk_mutex);
+  if (dispatch) {
+    g_vk_gpu_dispatch = *dispatch;
+  } else {
+    g_vk_gpu_dispatch = FexGpuHostDispatch{};
+  }
+}
+
+__attribute__((weak))
+int32_t fex_gpu_context_create(int32_t disp_handle, uint64_t cmd_ring_ptr,
+                               uint32_t cmd_ring_bytes, uint64_t staging_ptr,
+                               uint32_t staging_bytes) {
+  FexGpuHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_vk_mutex);
+    dispatch = g_vk_gpu_dispatch;
+  }
+  if (dispatch.context_create) {
+    return dispatch.context_create(disp_handle, cmd_ring_ptr, cmd_ring_bytes,
+                                   staging_ptr, staging_bytes, dispatch.userdata);
+  }
+  static int32_t next_ctx = 1;
+  return next_ctx++;
+}
+
+__attribute__((weak))
+int32_t fex_gpu_context_destroy(int32_t ctx_handle) {
+  FexGpuHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_vk_mutex);
+    dispatch = g_vk_gpu_dispatch;
+  }
+  if (dispatch.context_destroy) {
+    return dispatch.context_destroy(ctx_handle, dispatch.userdata);
+  }
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_gpu_submit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags) {
+  FexGpuHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_vk_mutex);
+    dispatch = g_vk_gpu_dispatch;
+  }
+  if (dispatch.submit) {
+    return dispatch.submit(ctx_handle, write_offset, flags, dispatch.userdata);
+  }
+  return 0;
+}
+
+} // extern "C"
+#endif
+
+struct VkInstance_T {
+  uint32_t id = 0;
+  uint32_t api_version = 0;
+  VkPhysicalDevice physical_device = nullptr;
+};
+
+struct VkPhysicalDevice_T {
+  VkInstance instance = nullptr;
+};
+
+struct VkQueue_T {
+  uint32_t id = 1;
+  VkDevice device = nullptr;
+};
+
+struct VkDevice_T {
+  uint32_t id = 0;
+  int32_t ctx_handle = 0;
+  VkInstance instance = nullptr;
+  VkQueue_T default_queue{};
+  std::vector<uint8_t> ring_storage;
+  std::vector<uint8_t> staging_storage;
+  uint32_t staging_offset = 0;
+  uint32_t next_resource_id = 1;
+
+  FexGpuCmdRingHeader* Header() noexcept {
+    return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
+  }
+
+  uint8_t* RingData() noexcept {
+    return ring_storage.data() + sizeof(FexGpuCmdRingHeader);
+  }
+
+  int32_t SubmitLocked(uint32_t flags) {
+    auto* hdr = Header();
+    if (!hdr || ctx_handle <= 0) {
+      return -1;
+    }
+    ++hdr->submit_seq;
+    const int32_t rc = fex_gpu_submit(ctx_handle, hdr->write_offset, flags);
+    if (rc >= 0) {
+      hdr->read_offset = hdr->write_offset;
+    }
+    return rc;
+  }
+
+  bool EnqueueRaw(const void* packet, uint32_t size_bytes) {
+    auto* hdr = Header();
+    if (!hdr || size_bytes < sizeof(FexGpuCmdHeader) || (size_bytes % FEX_GPU_CMD_ALIGN) != 0u) {
+      return false;
+    }
+    const uint32_t cap = hdr->data_bytes;
+    if (size_bytes >= cap) {
+      return false;
+    }
+
+    auto has_space = [&](uint32_t r, uint32_t w) -> bool {
+      if (w >= r) {
+        const uint32_t tail = cap - w;
+        if (size_bytes <= tail) {
+          return !(w + size_bytes == cap && r == 0u);
+        }
+        return r > size_bytes;
+      }
+      return (r - w) > size_bytes;
+    };
+
+    if (!has_space(hdr->read_offset, hdr->write_offset)) {
+      if (SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0) {
+        return false;
+      }
+    }
+
+    const uint32_t w = hdr->write_offset;
+    const uint32_t tail = cap - w;
+    if (size_bytes > tail) {
+      FexGpuCmdHeader nop{FEX_GPU_CMD_NOP, 0, tail};
+      std::memcpy(RingData() + w, &nop, sizeof(nop));
+      if (tail > sizeof(nop)) {
+        std::memset(RingData() + w + sizeof(nop), 0, tail - sizeof(nop));
+      }
+      hdr->write_offset = 0u;
+    }
+
+    const uint32_t dst_off = hdr->write_offset;
+    std::memcpy(RingData() + dst_off, packet, size_bytes);
+    hdr->write_offset = (dst_off + size_bytes) % cap;
+    return true;
+  }
+
+  template <typename T>
+  bool Enqueue(uint16_t type, T pkt, uint16_t flags = 0) {
+    static_assert(sizeof(T) >= sizeof(FexGpuCmdHeader) && (sizeof(T) % FEX_GPU_CMD_ALIGN) == 0);
+    pkt.hdr.type = type;
+    pkt.hdr.flags = flags;
+    pkt.hdr.size_bytes = static_cast<uint32_t>(sizeof(T));
+    return EnqueueRaw(&pkt, static_cast<uint32_t>(sizeof(T)));
+  }
+
+  uint32_t AllocStaging(const void* data, uint32_t bytes) {
+    const uint32_t aligned = AlignUp8(bytes == 0u ? 8u : bytes);
+    if (aligned > staging_storage.size()) {
+      return UINT32_MAX;
+    }
+    if (staging_offset + aligned > staging_storage.size()) {
+      if (SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0) {
+        return UINT32_MAX;
+      }
+      staging_offset = 0u;
+    }
+    const uint32_t off = staging_offset;
+    if (data && bytes > 0u) {
+      std::memcpy(staging_storage.data() + off, data, bytes);
+    }
+    staging_offset += aligned;
+    return off;
+  }
+};
+
+struct VkSwapchainKHR_T {
+  uint32_t id = 0;
+  int32_t disp_handle = 1;
+  uint32_t next_image = 0;
+  uint32_t image_count = 2;
+};
+
+struct VkShaderModule_T {
+  uint32_t id = 0;
+};
+
+struct VkBuffer_T {
+  uint32_t id = 0;
+  VkDeviceSize size = 0;
+  VkFlags usage = 0;
+  VkDeviceMemory bound_memory = nullptr;
+  VkDeviceSize bound_offset = 0;
+};
+
+struct VkDeviceMemory_T {
+  std::vector<uint8_t> data;
+  bool mapped = false;
+  VkBuffer bound_buffer = nullptr;
+  VkDeviceSize bound_offset = 0;
+};
+
+struct VkPipelineLayout_T {
+  uint32_t id = 0;
+};
+
+struct VkPipeline_T {
+  uint32_t id = 0;
+};
+
+struct VkCommandPool_T {
+  uint32_t queue_family = 0;
+};
+
+struct VkCommandBuffer_T {
+  VkDevice device = nullptr;
+  bool recording = false;
+  std::vector<uint8_t> recorded;
+
+  template <typename T>
+  void Record(uint16_t type, T pkt, uint16_t flags = 0) {
+    static_assert(sizeof(T) >= sizeof(FexGpuCmdHeader) && (sizeof(T) % FEX_GPU_CMD_ALIGN) == 0);
+    pkt.hdr.type = type;
+    pkt.hdr.flags = flags;
+    pkt.hdr.size_bytes = static_cast<uint32_t>(sizeof(T));
+    const size_t old_sz = recorded.size();
+    recorded.resize(old_sz + sizeof(T));
+    std::memcpy(recorded.data() + old_sz, &pkt, sizeof(T));
+  }
+};
+
+namespace {
+uint32_t g_next_instance_id = 1;
+uint32_t g_next_device_id = 1;
+} // namespace
+
+namespace fex::vk {
+void ResetVulkanBridgeForTesting() noexcept {
+  std::lock_guard<std::mutex> lock(g_vk_mutex);
+  g_next_instance_id = 1;
+  g_next_device_id = 1;
+#if !defined(__wasm__)
+  g_vk_gpu_dispatch = FexGpuHostDispatch{};
+#endif
+}
+} // namespace fex::vk
+
+extern "C" {
+
+VkResult fex_vkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, const void* pAllocator,
+                              VkInstance* pInstance) {
+  (void)pAllocator;
+  if (!pInstance) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* inst = new VkInstance_T();
+  {
+    std::lock_guard<std::mutex> lock(g_vk_mutex);
+    inst->id = g_next_instance_id++;
+  }
+  inst->api_version = (pCreateInfo && pCreateInfo->pApplicationInfo)
+                          ? pCreateInfo->pApplicationInfo->apiVersion
+                          : VK_MAKE_API_VERSION(0, 1, 2, 0);
+  inst->physical_device = new VkPhysicalDevice_T{inst};
+  *pInstance = inst;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyInstance(VkInstance instance, const void* pAllocator) {
+  (void)pAllocator;
+  if (!instance) {
+    return;
+  }
+  delete instance->physical_device;
+  delete instance;
+}
+
+VkResult fex_vkEnumeratePhysicalDevices(VkInstance instance, uint32_t* pPhysicalDeviceCount,
+                                        VkPhysicalDevice* pPhysicalDevices) {
+  if (!instance || !pPhysicalDeviceCount) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (!pPhysicalDevices) {
+    *pPhysicalDeviceCount = 1;
+    return VK_SUCCESS;
+  }
+  if (*pPhysicalDeviceCount >= 1) {
+    pPhysicalDevices[0] = instance->physical_device;
+    *pPhysicalDeviceCount = 1;
+  }
+  return VK_SUCCESS;
+}
+
+void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
+                                       VkPhysicalDeviceProperties* pProperties) {
+  (void)physicalDevice;
+  if (!pProperties) {
+    return;
+  }
+  std::memset(pProperties, 0, sizeof(*pProperties));
+  pProperties->apiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+  pProperties->driverVersion = 1;
+  pProperties->vendorID = 0x10DEu;
+  pProperties->deviceID = 0xFE86u;
+  pProperties->deviceType = 2; // DISCRETE_GPU
+  std::memcpy(pProperties->deviceName, "FEX WebGPU Bridge ICD", 22);
+}
+
+void fex_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physicalDevice,
+                                                 uint32_t* pQueueFamilyPropertyCount,
+                                                 VkQueueFamilyProperties* pQueueFamilyProperties) {
+  (void)physicalDevice;
+  if (!pQueueFamilyPropertyCount) {
+    return;
+  }
+  if (!pQueueFamilyProperties) {
+    *pQueueFamilyPropertyCount = 1;
+    return;
+  }
+  if (*pQueueFamilyPropertyCount >= 1) {
+    pQueueFamilyProperties[0].queueFlags =
+        VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+    pQueueFamilyProperties[0].queueCount = 1;
+    pQueueFamilyProperties[0].timestampValidBits = 64;
+    pQueueFamilyProperties[0].minImageTransferGranularity[0] = 1;
+    pQueueFamilyProperties[0].minImageTransferGranularity[1] = 1;
+    pQueueFamilyProperties[0].minImageTransferGranularity[2] = 1;
+    *pQueueFamilyPropertyCount = 1;
+  }
+}
+
+void fex_vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice physicalDevice,
+                                             VkPhysicalDeviceMemoryProperties* pMemoryProperties) {
+  (void)physicalDevice;
+  if (!pMemoryProperties) {
+    return;
+  }
+  std::memset(pMemoryProperties, 0, sizeof(*pMemoryProperties));
+  pMemoryProperties->memoryTypeCount = 2;
+  pMemoryProperties->memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
+  pMemoryProperties->memoryTypes[1] = {
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0};
+  pMemoryProperties->memoryHeapCount = 1;
+  pMemoryProperties->memoryHeaps[0] = {256ull * 1024ull * 1024ull, 1};
+}
+
+VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
+                            const void* pAllocator, VkDevice* pDevice) {
+  (void)pCreateInfo;
+  (void)pAllocator;
+  if (!physicalDevice || !pDevice) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* dev = new VkDevice_T();
+  {
+    std::lock_guard<std::mutex> lock(g_vk_mutex);
+    dev->id = g_next_device_id++;
+  }
+  dev->instance = physicalDevice->instance;
+  dev->default_queue.id = 1;
+  dev->default_queue.device = dev;
+
+  constexpr uint32_t kRingDataBytes = 64u * 1024u;
+  constexpr uint32_t kStagingBytes = 256u * 1024u;
+  dev->ring_storage.assign(sizeof(FexGpuCmdRingHeader) + kRingDataBytes, 0u);
+  dev->staging_storage.assign(kStagingBytes, 0u);
+
+  auto* hdr = dev->Header();
+  hdr->magic = FEX_GPU_RING_MAGIC;
+  hdr->version = FEX_GPU_ABI_VERSION;
+  hdr->data_offset = static_cast<uint32_t>(sizeof(FexGpuCmdRingHeader));
+  hdr->data_bytes = kRingDataBytes;
+
+  dev->ctx_handle = fex_gpu_context_create(
+      1,
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dev->ring_storage.data())),
+      static_cast<uint32_t>(dev->ring_storage.size()),
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dev->staging_storage.data())),
+      static_cast<uint32_t>(dev->staging_storage.size()));
+  if (dev->ctx_handle <= 0) {
+    delete dev;
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  FexGpuVkCmdCreateDevice pkt{};
+  pkt.device_id = dev->id;
+  pkt.instance_id = dev->instance ? dev->instance->id : 0u;
+  dev->Enqueue(FEX_GPU_VK_CMD_CREATE_DEVICE, pkt);
+
+  *pDevice = dev;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyDevice(VkDevice device, const void* pAllocator) {
+  (void)pAllocator;
+  if (!device) {
+    return;
+  }
+  if (device->ctx_handle > 0) {
+    fex_gpu_context_destroy(device->ctx_handle);
+  }
+  delete device;
+}
+
+void fex_vkGetDeviceQueue(VkDevice device, uint32_t queueFamilyIndex, uint32_t queueIndex,
+                          VkQueue* pQueue) {
+  (void)queueFamilyIndex;
+  (void)queueIndex;
+  if (device && pQueue) {
+    *pQueue = &device->default_queue;
+  }
+}
+
+VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
+                                  const void* pAllocator, VkSwapchainKHR* pSwapchain) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pSwapchain) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* sc = new VkSwapchainKHR_T();
+  sc->id = device->next_resource_id++;
+  sc->disp_handle = 1;
+  sc->image_count = std::max<uint32_t>(1u, pCreateInfo->minImageCount);
+
+  FexGpuVkCmdCreateSwapchain pkt{};
+  pkt.swapchain_id = sc->id;
+  pkt.disp_handle = sc->disp_handle;
+  pkt.width = pCreateInfo->imageExtent.width;
+  pkt.height = pCreateInfo->imageExtent.height;
+  pkt.format = pCreateInfo->imageFormat;
+  pkt.image_count = sc->image_count;
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_SWAPCHAIN, pkt);
+
+  *pSwapchain = sc;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                                   VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex) {
+  (void)device;
+  (void)timeout;
+  (void)semaphore;
+  (void)fence;
+  if (!swapchain || !pImageIndex) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  *pImageIndex = swapchain->next_image;
+  swapchain->next_image = (swapchain->next_image + 1u) % swapchain->image_count;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) {
+  if (!queue || !queue->device || !pPresentInfo || pPresentInfo->swapchainCount == 0u ||
+      !pPresentInfo->pSwapchains) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkSwapchainKHR sc = pPresentInfo->pSwapchains[0];
+  FexGpuVkCmdQueuePresent pkt{};
+  pkt.swapchain_id = sc ? sc->id : 0u;
+  pkt.image_index = pPresentInfo->pImageIndices ? pPresentInfo->pImageIndices[0] : 0u;
+  pkt.disp_handle = sc ? sc->disp_handle : 1;
+  queue->device->Enqueue(FEX_GPU_VK_CMD_QUEUE_PRESENT, pkt);
+  queue->device->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
+  if (pPresentInfo->pResults) {
+    pPresentInfo->pResults[0] = VK_SUCCESS;
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo* pCreateInfo,
+                                  const void* pAllocator, VkShaderModule* pShaderModule) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pShaderModule || !pCreateInfo->pCode || pCreateInfo->codeSize == 0) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const uint32_t off =
+      device->AllocStaging(pCreateInfo->pCode, static_cast<uint32_t>(pCreateInfo->codeSize));
+  if (off == UINT32_MAX) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  auto* mod = new VkShaderModule_T();
+  mod->id = device->next_resource_id++;
+  FexGpuVkCmdCreateShaderModule pkt{};
+  pkt.shader_id = mod->id;
+  pkt.device_id = device->id;
+  pkt.staging_offset = off;
+  pkt.code_size_bytes = static_cast<uint32_t>(pCreateInfo->codeSize);
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_SHADER_MODULE, pkt);
+  *pShaderModule = mod;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyShaderModule(VkDevice device, VkShaderModule shaderModule,
+                               const void* pAllocator) {
+  (void)pAllocator;
+  if (!shaderModule) {
+    return;
+  }
+  if (device) {
+    FexGpuVkCmdDestroyShaderModule pkt{};
+    pkt.shader_id = shaderModule->id;
+    pkt.device_id = device->id;
+    device->Enqueue(FEX_GPU_VK_CMD_DESTROY_SHADER_MODULE, pkt);
+  }
+  delete shaderModule;
+}
+
+VkResult fex_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* pCreateInfo,
+                            const void* pAllocator, VkBuffer* pBuffer) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pBuffer) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* buf = new VkBuffer_T();
+  buf->id = device->next_resource_id++;
+  buf->size = pCreateInfo->size;
+  buf->usage = pCreateInfo->usage;
+  FexGpuVkCmdCreateBuffer pkt{};
+  pkt.buffer_id = buf->id;
+  pkt.device_id = device->id;
+  pkt.size_bytes = buf->size;
+  pkt.usage = buf->usage;
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_BUFFER, pkt);
+  *pBuffer = buf;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllocateInfo,
+                              const void* pAllocator, VkDeviceMemory* pMemory) {
+  (void)device;
+  (void)pAllocator;
+  if (!pAllocateInfo || !pMemory) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* mem = new VkDeviceMemory_T();
+  mem->data.assign(static_cast<size_t>(pAllocateInfo->allocationSize), 0u);
+  *pMemory = mem;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+                         VkDeviceSize size, VkFlags flags, void** ppData) {
+  (void)device;
+  (void)size;
+  (void)flags;
+  if (!memory || !ppData || offset > memory->data.size()) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  memory->mapped = true;
+  *ppData = memory->data.data() + offset;
+  return VK_SUCCESS;
+}
+
+void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
+  (void)device;
+  if (memory) {
+    memory->mapped = false;
+  }
+}
+
+VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount,
+                                       const VkMappedMemoryRange* pMemoryRanges) {
+  if (!device || (!pMemoryRanges && memoryRangeCount > 0)) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < memoryRangeCount; ++i) {
+    const auto& r = pMemoryRanges[i];
+    if (!r.memory || !r.memory->bound_buffer || r.offset > r.memory->data.size()) {
+      continue;
+    }
+    const VkDeviceSize avail = r.memory->data.size() - r.offset;
+    const VkDeviceSize sz = (r.size == VK_WHOLE_SIZE) ? avail : std::min(avail, r.size);
+    const uint32_t off = device->AllocStaging(r.memory->data.data() + r.offset,
+                                              static_cast<uint32_t>(sz));
+    if (off == UINT32_MAX) {
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    FexGpuVkCmdUploadStaging pkt{};
+    pkt.buffer_id = r.memory->bound_buffer->id;
+    pkt.staging_offset = off;
+    pkt.dst_offset = r.offset;
+    pkt.size_bytes = sz;
+    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
+                                VkDeviceSize memoryOffset) {
+  (void)device;
+  if (!buffer || !memory) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  buffer->bound_memory = memory;
+  buffer->bound_offset = memoryOffset;
+  memory->bound_buffer = buffer;
+  memory->bound_offset = memoryOffset;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreateInfo* pCreateInfo,
+                                    const void* pAllocator, VkPipelineLayout* pPipelineLayout) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pPipelineLayout) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* layout = new VkPipelineLayout_T();
+  layout->id = device->next_resource_id++;
+  FexGpuVkCmdCreatePipelineLayout pkt{};
+  pkt.layout_id = layout->id;
+  pkt.device_id = device->id;
+  pkt.set_layout_count = pCreateInfo->setLayoutCount;
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_PIPELINE_LAYOUT, pkt);
+  *pPipelineLayout = layout;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
+                                       uint32_t createInfoCount,
+                                       const VkGraphicsPipelineCreateInfo* pCreateInfos,
+                                       const void* pAllocator, VkPipeline* pPipelines) {
+  (void)pipelineCache;
+  (void)pAllocator;
+  if (!device || !pCreateInfos || !pPipelines) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < createInfoCount; ++i) {
+    auto* pipe = new VkPipeline_T();
+    pipe->id = device->next_resource_id++;
+    FexGpuVkCmdCreateGraphicsPipeline pkt{};
+    pkt.pipeline_id = pipe->id;
+    pkt.layout_id = pCreateInfos[i].layout ? pCreateInfos[i].layout->id : 0u;
+    for (uint32_t s = 0; s < pCreateInfos[i].stageCount; ++s) {
+      const auto& st = pCreateInfos[i].pStages[s];
+      if (st.stage == VK_SHADER_STAGE_VERTEX_BIT && st.module) {
+        pkt.vs_shader_id = st.module->id;
+      } else if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT && st.module) {
+        pkt.fs_shader_id = st.module->id;
+      }
+    }
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE, pkt);
+    pPipelines[i] = pipe;
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkCreateComputePipelines(VkDevice device, void* pipelineCache,
+                                      uint32_t createInfoCount,
+                                      const VkComputePipelineCreateInfo* pCreateInfos,
+                                      const void* pAllocator, VkPipeline* pPipelines) {
+  (void)pipelineCache;
+  (void)pAllocator;
+  if (!device || !pCreateInfos || !pPipelines) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < createInfoCount; ++i) {
+    auto* pipe = new VkPipeline_T();
+    pipe->id = device->next_resource_id++;
+    FexGpuVkCmdCreateComputePipeline pkt{};
+    pkt.pipeline_id = pipe->id;
+    pkt.layout_id = pCreateInfos[i].layout ? pCreateInfos[i].layout->id : 0u;
+    pkt.cs_shader_id = pCreateInfos[i].stage.module ? pCreateInfos[i].stage.module->id : 0u;
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE, pkt);
+    pPipelines[i] = pipe;
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkCreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo* pCreateInfo,
+                                 const void* pAllocator, VkCommandPool* pCommandPool) {
+  (void)device;
+  (void)pAllocator;
+  if (!pCreateInfo || !pCommandPool) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  *pCommandPool = new VkCommandPool_T{pCreateInfo->queueFamilyIndex};
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkAllocateCommandBuffers(VkDevice device,
+                                      const VkCommandBufferAllocateInfo* pAllocateInfo,
+                                      VkCommandBuffer* pCommandBuffers) {
+  if (!device || !pAllocateInfo || !pCommandBuffers) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < pAllocateInfo->commandBufferCount; ++i) {
+    auto* cb = new VkCommandBuffer_T();
+    cb->device = device;
+    pCommandBuffers[i] = cb;
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkBeginCommandBuffer(VkCommandBuffer commandBuffer,
+                                  const VkCommandBufferBeginInfo* pBeginInfo) {
+  (void)pBeginInfo;
+  if (!commandBuffer) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  commandBuffer->recorded.clear();
+  commandBuffer->recording = true;
+  return VK_SUCCESS;
+}
+
+void fex_vkCmdBindPipeline(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint,
+                           VkPipeline pipeline) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdBindPipeline pkt{};
+  pkt.bind_point = pipelineBindPoint;
+  pkt.pipeline_id = pipeline ? pipeline->id : 0u;
+  commandBuffer->Record(FEX_GPU_VK_CMD_BIND_PIPELINE, pkt);
+}
+
+void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
+                              const VkRenderPassBeginInfo* pRenderPassBegin, uint32_t contents) {
+  (void)contents;
+  if (!commandBuffer || !commandBuffer->recording || !pRenderPassBegin) {
+    return;
+  }
+  FexGpuVkCmdBeginRenderPass pkt{};
+  pkt.width = pRenderPassBegin->renderArea.extent.width;
+  pkt.height = pRenderPassBegin->renderArea.extent.height;
+  if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
+    const auto& c = pRenderPassBegin->pClearValues[0].color.float32;
+    pkt.clear_r = c[0];
+    pkt.clear_g = c[1];
+    pkt.clear_b = c[2];
+    pkt.clear_a = c[3];
+  }
+  commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS, pkt);
+}
+
+void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding,
+                                uint32_t bindingCount, const VkBuffer* pBuffers,
+                                const VkDeviceSize* pOffsets) {
+  if (!commandBuffer || !commandBuffer->recording || !pBuffers || bindingCount == 0u) {
+    return;
+  }
+  FexGpuVkCmdBindVertexBuffers pkt{};
+  pkt.first_binding = firstBinding;
+  pkt.binding_count = bindingCount;
+  pkt.buffer_id = pBuffers[0] ? pBuffers[0]->id : 0u;
+  pkt.offset = pOffsets ? pOffsets[0] : 0u;
+  commandBuffer->Record(FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS, pkt);
+}
+
+void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount,
+                   uint32_t firstVertex, uint32_t firstInstance) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDraw pkt{};
+  pkt.vertex_count = vertexCount;
+  pkt.instance_count = instanceCount;
+  pkt.first_vertex = firstVertex;
+  pkt.first_instance = firstInstance;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DRAW, pkt);
+}
+
+void fex_vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX,
+                       uint32_t groupCountY, uint32_t groupCountZ) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDispatch pkt{};
+  pkt.group_count_x = groupCountX;
+  pkt.group_count_y = groupCountY;
+  pkt.group_count_z = groupCountZ;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DISPATCH, pkt);
+}
+
+void fex_vkCmdEndRenderPass(VkCommandBuffer commandBuffer) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdEndRenderPass pkt{};
+  commandBuffer->Record(FEX_GPU_VK_CMD_END_RENDER_PASS, pkt);
+}
+
+VkResult fex_vkEndCommandBuffer(VkCommandBuffer commandBuffer) {
+  if (!commandBuffer) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  commandBuffer->recording = false;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits,
+                           VkFence fence) {
+  (void)fence;
+  if (!queue || !queue->device) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* dev = queue->device;
+  uint32_t total_cmdbufs = 0;
+  for (uint32_t s = 0; s < submitCount; ++s) {
+    const auto& sub = pSubmits[s];
+    for (uint32_t c = 0; c < sub.commandBufferCount; ++c) {
+      VkCommandBuffer cb = sub.pCommandBuffers[c];
+      if (!cb) {
+        continue;
+      }
+      ++total_cmdbufs;
+      size_t off = 0;
+      while (off + sizeof(FexGpuCmdHeader) <= cb->recorded.size()) {
+        FexGpuCmdHeader hdr{};
+        std::memcpy(&hdr, cb->recorded.data() + off, sizeof(hdr));
+        if (hdr.size_bytes < sizeof(FexGpuCmdHeader) || off + hdr.size_bytes > cb->recorded.size()) {
+          break;
+        }
+        dev->EnqueueRaw(cb->recorded.data() + off, hdr.size_bytes);
+        off += hdr.size_bytes;
+      }
+    }
+  }
+
+  FexGpuVkCmdQueueSubmit pkt{};
+  pkt.queue_id = queue->id;
+  pkt.cmdbuf_count = total_cmdbufs;
+  dev->Enqueue(FEX_GPU_VK_CMD_QUEUE_SUBMIT, pkt);
+  return (dev->SubmitLocked(FEX_GPU_SUBMIT_NONE) < 0) ? VK_ERROR_INITIALIZATION_FAILED : VK_SUCCESS;
+}
+
+VkResult fex_vkQueueWaitIdle(VkQueue queue) {
+  if (!queue || !queue->device) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return (queue->device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0)
+             ? VK_ERROR_INITIALIZATION_FAILED
+             : VK_SUCCESS;
+}
+
+VkResult fex_vkDeviceWaitIdle(VkDevice device) {
+  if (!device) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return (device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0)
+             ? VK_ERROR_INITIALIZATION_FAILED
+             : VK_SUCCESS;
+}
+
+PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
+  (void)instance;
+  if (!pName) {
+    return nullptr;
+  }
+  const std::string_view name(pName);
+  if (name == "vkCreateInstance") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateInstance);
+  if (name == "vkDestroyInstance") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyInstance);
+  if (name == "vkEnumeratePhysicalDevices") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumeratePhysicalDevices);
+  if (name == "vkGetPhysicalDeviceProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceProperties);
+  if (name == "vkGetPhysicalDeviceQueueFamilyProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties);
+  if (name == "vkGetPhysicalDeviceMemoryProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties);
+  if (name == "vkCreateDevice") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateDevice);
+  return fex_vkGetDeviceProcAddr(nullptr, pName);
+}
+
+PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
+  (void)device;
+  if (!pName) {
+    return nullptr;
+  }
+  const std::string_view name(pName);
+  if (name == "vkDestroyDevice") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyDevice);
+  if (name == "vkGetDeviceQueue") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetDeviceQueue);
+  if (name == "vkCreateSwapchainKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateSwapchainKHR);
+  if (name == "vkAcquireNextImageKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkAcquireNextImageKHR);
+  if (name == "vkQueuePresentKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkQueuePresentKHR);
+  if (name == "vkCreateShaderModule") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateShaderModule);
+  if (name == "vkDestroyShaderModule") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyShaderModule);
+  if (name == "vkCreateBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateBuffer);
+  if (name == "vkAllocateMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkAllocateMemory);
+  if (name == "vkMapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkMapMemory);
+  if (name == "vkUnmapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkUnmapMemory);
+  if (name == "vkFlushMappedMemoryRanges") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkFlushMappedMemoryRanges);
+  if (name == "vkBindBufferMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBindBufferMemory);
+  if (name == "vkCreatePipelineLayout") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreatePipelineLayout);
+  if (name == "vkCreateGraphicsPipelines") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateGraphicsPipelines);
+  if (name == "vkCreateComputePipelines") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateComputePipelines);
+  if (name == "vkCreateCommandPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateCommandPool);
+  if (name == "vkAllocateCommandBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkAllocateCommandBuffers);
+  if (name == "vkBeginCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBeginCommandBuffer);
+  if (name == "vkCmdBindPipeline") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindPipeline);
+  if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
+  if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);
+  if (name == "vkCmdDraw") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDraw);
+  if (name == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDispatch);
+  if (name == "vkCmdEndRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndRenderPass);
+  if (name == "vkEndCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEndCommandBuffer);
+  if (name == "vkQueueSubmit") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkQueueSubmit);
+  if (name == "vkQueueWaitIdle") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkQueueWaitIdle);
+  if (name == "vkDeviceWaitIdle") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDeviceWaitIdle);
+  return nullptr;
+}
+
+} // extern "C"

@@ -151,6 +151,16 @@ def main():
     )
     parser.add_argument("--cpus", type=parse_cpu_count, default=1, help="Requested CPU count (default: 1).")
     parser.add_argument("--port", type=int, default=0, help="Local port (default: choose a free port).")
+    parser.add_argument(
+        "--enable-display",
+        action="store_true",
+        help="Enable opt-in fex_disp_v1 <canvas> rendering and DOM input capture on the runner page.",
+    )
+    parser.add_argument(
+        "--enable-gpu",
+        action="store_true",
+        help="Enable opt-in fex_gpu_v1 WebGPU/WebGL2 command-ring execution mode.",
+    )
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -168,6 +178,10 @@ def main():
         query["stage"] = args.expected_stage
     if args.runtime_timeout_seconds != 60:
         query["runtimeSeconds"] = args.runtime_timeout_seconds
+    if args.enable_display:
+        query["display"] = "1"
+    if args.enable_gpu:
+        query["gpu"] = "1"
     inputs = (args.initramfs, args.vmlinux, args.kernel_dist, args.bytes_module)
     disk_input = args.disk_image if args.disk_image is not None else args.data_ext4
     disk_mode = "snapshot" if args.disk_image is not None else "data-ext4"

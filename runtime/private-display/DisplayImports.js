@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: MIT
+
+export const FEX_DISP_ABI_VERSION = 1;
+export const FEX_DISP_EVENT_RING_HEADER_BYTES = 16;
+export const FEX_DISP_EVENT_BYTES = 32;
+export const FEX_DISP_EVENT_RING_CAPACITY = 64;
+
+export const FexDispPixelFormat = Object.freeze({
+  ARGB8888: 1,
+  RGBA8888: 2,
+  ABGR8888: 3,
+});
+
+export const FexDispPresentFlags = Object.freeze({
+  NONE: 0,
+  VSYNC: 1 << 0,
+  FULL: 1 << 1,
+});
+
+export const FexDispEventType = Object.freeze({
+  NONE: 0,
+  QUIT: 1,
+  KEY_DOWN: 2,
+  KEY_UP: 3,
+  MOUSE_MOTION: 4,
+  MOUSE_BUTTON_DOWN: 5,
+  MOUSE_BUTTON_UP: 6,
+  MOUSE_WHEEL: 7,
+  WINDOW_RESIZE: 8,
+});
+
+const EINVAL = 22;
+const ENOMEM = 12;
+const EBADF = 9;
+const MAX_SURFACE_HANDLE = 0x7fffffff;
+
+function refreshSharedMemory(memory, endBytes) {
+  let buffer = memory.buffer;
+  if (
+    typeof SharedArrayBuffer !== "undefined" &&
+    buffer instanceof SharedArrayBuffer &&
+    endBytes > buffer.byteLength
+  ) {
+    try {
+      memory.grow(0n);
+    } catch {
+      try {
+        memory.grow(0);
+      } catch {
+        // Ignore if growth/refresh is unavailable in this environment.
+      }
+    }
+    buffer = memory.buffer;
+  }
+  return buffer;
+}
+
+/**
+ * Create a shared-memory FexDispEventRing backed by a SharedArrayBuffer so the
+ * browser main thread can push DOM input events without waiting on Worker
+ * event-loop yields.
+ */
+export function createSharedInputRing(capacity = FEX_DISP_EVENT_RING_CAPACITY) {
+  if (!Number.isInteger(capacity) || capacity <= 0 || capacity > 4096) {
+    throw new RangeError("invalid shared input ring capacity");
+  }
+  const byteLength = FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES;
+  const BufferCtor = typeof SharedArrayBuffer !== "undefined" ? SharedArrayBuffer : ArrayBuffer;
+  const sab = new BufferCtor(byteLength);
+  const words = new Int32Array(sab);
+  words[0] = 0; // head
+  words[1] = 0; // tail
+  words[2] = capacity;
+  words[3] = 0; // reserved
+  return sab;
+}
+
+/**
+ * Push a FexDispEvent into a SharedArrayBuffer (or ArrayBuffer) FexDispEventRing.
+ * Returns true if enqueued, false if full.
+ */
+export function pushEventToSharedRing(sab, event) {
+  const words = new Int32Array(sab);
+  const view = new DataView(sab);
+  const capacity = words[2] >>> 0;
+  if (capacity === 0) return false;
+  const useAtomics = typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer;
+  const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
+  const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+  if (((tail - head) >>> 0) >= capacity) {
+    return false;
+  }
+  const slot = (tail % capacity) >>> 0;
+  const offset = FEX_DISP_EVENT_RING_HEADER_BYTES + slot * FEX_DISP_EVENT_BYTES;
+  view.setUint32(offset + 0, (event.type ?? 0) >>> 0, true);
+  view.setUint32(offset + 4, (event.timestampMs ?? event.timestamp_ms ?? 0) >>> 0, true);
+  view.setInt32(offset + 8, (event.keyOrButton ?? event.key_or_button ?? 0) | 0, true);
+  view.setUint32(offset + 12, (event.modifiers ?? 0) >>> 0, true);
+  view.setInt32(offset + 16, (event.x ?? 0) | 0, true);
+  view.setInt32(offset + 20, (event.y ?? 0) | 0, true);
+  view.setInt32(offset + 24, (event.dx ?? 0) | 0, true);
+  view.setInt32(offset + 28, (event.dy ?? 0) | 0, true);
+  if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
+  else words[1] = ((tail + 1) >>> 0) | 0;
+  return true;
+}
+
+function popEventsFromSharedRing(sab, maxEvents, outList) {
+  const words = new Int32Array(sab);
+  const view = new DataView(sab);
+  const capacity = words[2] >>> 0;
+  if (capacity === 0) return 0;
+  const useAtomics = typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer;
+  let head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
+  const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+  let count = 0;
+  while (head !== tail && count < maxEvents) {
+    const slot = (head % capacity) >>> 0;
+    const offset = FEX_DISP_EVENT_RING_HEADER_BYTES + slot * FEX_DISP_EVENT_BYTES;
+    outList.push({
+      type: view.getUint32(offset + 0, true),
+      timestampMs: view.getUint32(offset + 4, true),
+      keyOrButton: view.getInt32(offset + 8, true),
+      modifiers: view.getUint32(offset + 12, true),
+      x: view.getInt32(offset + 16, true),
+      y: view.getInt32(offset + 20, true),
+      dx: view.getInt32(offset + 24, true),
+      dy: view.getInt32(offset + 28, true),
+    });
+    head = (head + 1) >>> 0;
+    count++;
+  }
+  if (count > 0) {
+    if (useAtomics) Atomics.store(words, 0, head | 0);
+    else words[0] = head | 0;
+  }
+  return count;
+}
+
+// Convert guest pixel formats into Canvas ImageData byte order [R, G, B, A].
+// Little-endian uint32 layouts:
+// - ABGR8888 (3): (a<<24)|(b<<16)|(g<<8)|r -> bytes [r, g, b, a]
+// - ARGB8888 (1): (a<<24)|(r<<16)|(g<<8)|b -> bytes [b, g, r, a]
+// - RGBA8888 (2): (r<<24)|(g<<16)|(b<<8)|a -> bytes [a, b, g, r]
+function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw, rh) {
+  const dstRowBytes = rw * 4;
+  const out = new Uint8Array(dstRowBytes * rh);
+
+  if (format === FexDispPixelFormat.ABGR8888) {
+    if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
+      const start = ry * strideBytes;
+      out.set(src.subarray(start, start + dstRowBytes * rh));
+      return out;
+    }
+    for (let row = 0; row < rh; row++) {
+      const srcStart = (ry + row) * strideBytes + rx * 4;
+      out.set(src.subarray(srcStart, srcStart + dstRowBytes), row * dstRowBytes);
+    }
+    return out;
+  }
+
+  if (format === FexDispPixelFormat.ARGB8888) {
+    for (let row = 0; row < rh; row++) {
+      let s = (ry + row) * strideBytes + rx * 4;
+      let d = row * dstRowBytes;
+      for (let col = 0; col < rw; col++) {
+        out[d] = src[s + 2];
+        out[d + 1] = src[s + 1];
+        out[d + 2] = src[s];
+        out[d + 3] = src[s + 3];
+        s += 4;
+        d += 4;
+      }
+    }
+    return out;
+  }
+
+  // FexDispPixelFormat.RGBA8888: bytes [a, b, g, r] -> [r, g, b, a]
+  for (let row = 0; row < rh; row++) {
+    let s = (ry + row) * strideBytes + rx * 4;
+    let d = row * dstRowBytes;
+    for (let col = 0; col < rw; col++) {
+      out[d] = src[s + 3];
+      out[d + 1] = src[s + 2];
+      out[d + 2] = src[s + 1];
+      out[d + 3] = src[s];
+      s += 4;
+      d += 4;
+    }
+  }
+  return out;
+}
+
+/**
+ * Private `fex_disp_v1` display and input import adapter bound to one
+ * `WebAssembly.Memory`.
+ */
+export function createDisplayImports({
+  memory,
+  onSurfaceCreate,
+  onSurfaceDestroy,
+  onPresent,
+  sharedInputRing = createSharedInputRing(),
+  maxSurfaces = 16,
+  maxWidth = 7680,
+  maxHeight = 4320,
+  maxQueuedEvents = 1024,
+} = {}) {
+  if (!memory || !(memory instanceof WebAssembly.Memory)) {
+    throw new TypeError("createDisplayImports requires a WebAssembly.Memory");
+  }
+
+  const surfaces = new Map();
+  const eventQueue = [];
+  let nextHandle = 1;
+  let retired = false;
+
+  function pushEvent(event) {
+    if (retired || !event || typeof event !== "object") return false;
+    if (eventQueue.length >= maxQueuedEvents) {
+      eventQueue.shift();
+    }
+    eventQueue.push(event);
+    return true;
+  }
+
+  function surface_create(width, height, format, shmGuestPtr, strideBytes) {
+    if (retired) return -EINVAL;
+    const w = width >>> 0;
+    const h = height >>> 0;
+    const fmt = format >>> 0;
+    const stride = strideBytes >>> 0;
+    if (
+      w === 0 ||
+      h === 0 ||
+      w > maxWidth ||
+      h > maxHeight ||
+      fmt < FexDispPixelFormat.ARGB8888 ||
+      fmt > FexDispPixelFormat.ABGR8888 ||
+      stride < w * 4 ||
+      typeof shmGuestPtr !== "bigint" ||
+      shmGuestPtr < 0n
+    ) {
+      return -EINVAL;
+    }
+    if (surfaces.size >= maxSurfaces || nextHandle > MAX_SURFACE_HANDLE) {
+      return -ENOMEM;
+    }
+    const byteLength = stride * h;
+    const addr = Number(shmGuestPtr);
+    if (!Number.isSafeInteger(addr) || !Number.isSafeInteger(byteLength) || byteLength <= 0) {
+      return -EINVAL;
+    }
+    const buffer = refreshSharedMemory(memory, addr + byteLength);
+    if (addr > buffer.byteLength || byteLength > buffer.byteLength - addr) {
+      return -EINVAL;
+    }
+    const handle = nextHandle++;
+    const surface = {
+      handle,
+      width: w,
+      height: h,
+      format: fmt,
+      shmAddr: addr,
+      strideBytes: stride,
+      byteLength,
+    };
+    surfaces.set(handle, surface);
+    onSurfaceCreate?.({
+      handle,
+      width: w,
+      height: h,
+      format: fmt,
+      strideBytes: stride,
+      sharedInputRing,
+    });
+    return handle;
+  }
+
+  function surface_destroy(handle) {
+    if (retired) return -EBADF;
+    const id = handle | 0;
+    if (!surfaces.has(id)) return -EBADF;
+    surfaces.delete(id);
+    onSurfaceDestroy?.({ handle: id });
+    return 0;
+  }
+
+  function surface_present(handle, x, y, w, h, flags) {
+    if (retired) return -EBADF;
+    const id = handle | 0;
+    const surface = surfaces.get(id);
+    if (!surface) return -EBADF;
+
+    const uFlags = flags >>> 0;
+    let rx = x >>> 0;
+    let ry = y >>> 0;
+    let rw = w >>> 0;
+    let rh = h >>> 0;
+    if ((uFlags & FexDispPresentFlags.FULL) !== 0 || (rw === 0 && rh === 0)) {
+      rx = 0;
+      ry = 0;
+      rw = surface.width;
+      rh = surface.height;
+    } else {
+      if (rx >= surface.width || ry >= surface.height || rw === 0 || rh === 0) {
+        return -EINVAL;
+      }
+      if (rx + rw > surface.width) rw = surface.width - rx;
+      if (ry + rh > surface.height) rh = surface.height - ry;
+    }
+
+    const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
+    if (surface.shmAddr + surface.byteLength > buffer.byteLength) {
+      return -EINVAL;
+    }
+    const src = new Uint8Array(buffer, surface.shmAddr, surface.byteLength);
+    const pixels = copyDirtyRectPixels(
+      src,
+      surface.width,
+      surface.height,
+      surface.strideBytes,
+      surface.format,
+      rx,
+      ry,
+      rw,
+      rh,
+    );
+    onPresent?.({
+      handle: id,
+      x: rx,
+      y: ry,
+      width: rw,
+      height: rh,
+      flags: uFlags,
+      pixels,
+    });
+    return 0;
+  }
+
+  function poll_events(handle, ringPtr, maxEvents) {
+    if (retired) return -EBADF;
+    const id = handle | 0;
+    if (id !== 0 && !surfaces.has(id)) return -EBADF;
+    if (typeof ringPtr !== "bigint" || ringPtr < 0n) return -EINVAL;
+    const limit = maxEvents >>> 0;
+    const addr = Number(ringPtr);
+    if (!Number.isSafeInteger(addr)) return -EINVAL;
+
+    const minBytes = FEX_DISP_EVENT_RING_HEADER_BYTES;
+    const buffer = refreshSharedMemory(memory, addr + minBytes);
+    if (addr > buffer.byteLength || minBytes > buffer.byteLength - addr) {
+      return -EINVAL;
+    }
+
+    const view = new DataView(buffer, addr);
+    const rawCapacity = view.getUint32(8, true);
+    const capacity = rawCapacity || FEX_DISP_EVENT_RING_CAPACITY;
+    const totalRingBytes = FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES;
+    const fullBuffer = refreshSharedMemory(memory, addr + totalRingBytes);
+    if (addr > fullBuffer.byteLength || totalRingBytes > fullBuffer.byteLength - addr) {
+      return -EINVAL;
+    }
+
+    if (limit === 0) {
+      const fullView = new DataView(fullBuffer, addr, totalRingBytes);
+      fullView.setUint32(0, 0, true);
+      fullView.setUint32(4, 0, true);
+      fullView.setUint32(8, capacity, true);
+      return 0;
+    }
+
+    if (sharedInputRing) {
+      popEventsFromSharedRing(sharedInputRing, maxQueuedEvents, eventQueue);
+    }
+
+    const fullView = new DataView(fullBuffer, addr, totalRingBytes);
+    const count = Math.min(limit, capacity, eventQueue.length);
+    for (let i = 0; i < count; i++) {
+      const ev = eventQueue.shift();
+      const off = FEX_DISP_EVENT_RING_HEADER_BYTES + i * FEX_DISP_EVENT_BYTES;
+      fullView.setUint32(off + 0, (ev.type ?? 0) >>> 0, true);
+      fullView.setUint32(off + 4, (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0, true);
+      fullView.setInt32(off + 8, (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0, true);
+      fullView.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
+      fullView.setInt32(off + 16, (ev.x ?? 0) | 0, true);
+      fullView.setInt32(off + 20, (ev.y ?? 0) | 0, true);
+      fullView.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
+      fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
+    }
+
+    fullView.setUint32(0, 0, true); // head = 0
+    fullView.setUint32(4, count, true); // tail = count
+    fullView.setUint32(8, capacity, true);
+    return count;
+  }
+
+  function retire() {
+    if (retired) return;
+    retired = true;
+    for (const handle of Array.from(surfaces.keys())) {
+      surfaces.delete(handle);
+      onSurfaceDestroy?.({ handle });
+    }
+    eventQueue.length = 0;
+  }
+
+  return {
+    imports: {
+      fex_disp_v1: {
+        surface_create,
+        surface_destroy,
+        surface_present,
+        poll_events,
+      },
+    },
+    sharedInputRing,
+    pushEvent,
+    retire,
+    close: retire,
+  };
+}

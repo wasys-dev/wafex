@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "FEXWasm/GpuBridgeABI.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum FexGpuVulkanOpcode {
+  FEX_GPU_VK_CMD_CREATE_INSTANCE = 0x100,
+  FEX_GPU_VK_CMD_CREATE_DEVICE = 0x101,
+  FEX_GPU_VK_CMD_CREATE_SWAPCHAIN = 0x102,
+  FEX_GPU_VK_CMD_CREATE_SHADER_MODULE = 0x103,
+  FEX_GPU_VK_CMD_CREATE_BUFFER = 0x104,
+  FEX_GPU_VK_CMD_UPLOAD_STAGING = 0x105,
+  FEX_GPU_VK_CMD_CREATE_IMAGE = 0x106,
+  FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW = 0x107,
+  FEX_GPU_VK_CMD_CREATE_DESCRIPTOR_SET_LAYOUT = 0x108,
+  FEX_GPU_VK_CMD_CREATE_PIPELINE_LAYOUT = 0x109,
+  FEX_GPU_VK_CMD_CREATE_BIND_GROUP = 0x10A,
+  FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE = 0x10B,
+  FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE = 0x10C,
+  FEX_GPU_VK_CMD_BEGIN_RENDER_PASS = 0x10D,
+  FEX_GPU_VK_CMD_BIND_PIPELINE = 0x10E,
+  FEX_GPU_VK_CMD_BIND_BIND_GROUP = 0x10F,
+  FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS = 0x110,
+  FEX_GPU_VK_CMD_DRAW = 0x111,
+  FEX_GPU_VK_CMD_DISPATCH = 0x112,
+  FEX_GPU_VK_CMD_END_RENDER_PASS = 0x113,
+  FEX_GPU_VK_CMD_QUEUE_SUBMIT = 0x114,
+  FEX_GPU_VK_CMD_QUEUE_PRESENT = 0x115,
+  FEX_GPU_VK_CMD_DESTROY_INSTANCE = 0x116,
+  FEX_GPU_VK_CMD_DESTROY_DEVICE = 0x117,
+  FEX_GPU_VK_CMD_DESTROY_SHADER_MODULE = 0x118,
+};
+
+typedef struct FexGpuVkCmdCreateInstance {
+  FexGpuCmdHeader hdr;
+  uint32_t instance_id;
+  uint32_t api_version;
+} FexGpuVkCmdCreateInstance;
+
+typedef struct FexGpuVkCmdDestroyInstance {
+  FexGpuCmdHeader hdr;
+  uint32_t instance_id;
+  uint32_t reserved;
+} FexGpuVkCmdDestroyInstance;
+
+typedef struct FexGpuVkCmdCreateDevice {
+  FexGpuCmdHeader hdr;
+  uint32_t device_id;
+  uint32_t instance_id;
+} FexGpuVkCmdCreateDevice;
+
+typedef struct FexGpuVkCmdDestroyDevice {
+  FexGpuCmdHeader hdr;
+  uint32_t device_id;
+  uint32_t reserved;
+} FexGpuVkCmdDestroyDevice;
+
+typedef struct FexGpuVkCmdCreateSwapchain {
+  FexGpuCmdHeader hdr;
+  uint32_t swapchain_id;
+  int32_t disp_handle;
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t image_count;
+} FexGpuVkCmdCreateSwapchain;
+
+typedef struct FexGpuVkCmdCreateShaderModule {
+  FexGpuCmdHeader hdr;
+  uint32_t shader_id;
+  uint32_t device_id;
+  uint32_t staging_offset;
+  uint32_t code_size_bytes;
+} FexGpuVkCmdCreateShaderModule;
+
+typedef struct FexGpuVkCmdDestroyShaderModule {
+  FexGpuCmdHeader hdr;
+  uint32_t shader_id;
+  uint32_t device_id;
+} FexGpuVkCmdDestroyShaderModule;
+
+typedef struct FexGpuVkCmdCreateBuffer {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t device_id;
+  uint64_t size_bytes;
+  uint32_t usage;
+  uint32_t reserved;
+} FexGpuVkCmdCreateBuffer;
+
+typedef struct FexGpuVkCmdUploadStaging {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t staging_offset;
+  uint64_t dst_offset;
+  uint64_t size_bytes;
+} FexGpuVkCmdUploadStaging;
+
+typedef struct FexGpuVkCmdCreateImage {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t device_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t usage;
+} FexGpuVkCmdCreateImage;
+
+typedef struct FexGpuVkCmdCreateImageView {
+  FexGpuCmdHeader hdr;
+  uint32_t view_id;
+  uint32_t image_id;
+  uint32_t format;
+  uint32_t aspect_mask;
+} FexGpuVkCmdCreateImageView;
+
+typedef struct FexGpuVkCmdCreatePipelineLayout {
+  FexGpuCmdHeader hdr;
+  uint32_t layout_id;
+  uint32_t device_id;
+  uint32_t set_layout_count;
+  uint32_t set_layout0;
+} FexGpuVkCmdCreatePipelineLayout;
+
+typedef struct FexGpuVkCmdCreateGraphicsPipeline {
+  FexGpuCmdHeader hdr;
+  uint32_t pipeline_id;
+  uint32_t layout_id;
+  uint32_t vs_shader_id;
+  uint32_t fs_shader_id;
+} FexGpuVkCmdCreateGraphicsPipeline;
+
+typedef struct FexGpuVkCmdCreateComputePipeline {
+  FexGpuCmdHeader hdr;
+  uint32_t pipeline_id;
+  uint32_t layout_id;
+  uint32_t cs_shader_id;
+  uint32_t reserved;
+} FexGpuVkCmdCreateComputePipeline;
+
+typedef struct FexGpuVkCmdBeginRenderPass {
+  FexGpuCmdHeader hdr;
+  uint32_t render_pass_id;
+  uint32_t framebuffer_id;
+  uint32_t width;
+  uint32_t height;
+  float clear_r;
+  float clear_g;
+  float clear_b;
+  float clear_a;
+} FexGpuVkCmdBeginRenderPass;
+
+typedef struct FexGpuVkCmdBindPipeline {
+  FexGpuCmdHeader hdr;
+  uint32_t bind_point;
+  uint32_t pipeline_id;
+} FexGpuVkCmdBindPipeline;
+
+typedef struct FexGpuVkCmdBindVertexBuffers {
+  FexGpuCmdHeader hdr;
+  uint32_t first_binding;
+  uint32_t binding_count;
+  uint32_t buffer_id;
+  uint32_t reserved;
+  uint64_t offset;
+} FexGpuVkCmdBindVertexBuffers;
+
+typedef struct FexGpuVkCmdDraw {
+  FexGpuCmdHeader hdr;
+  uint32_t vertex_count;
+  uint32_t instance_count;
+  uint32_t first_vertex;
+  uint32_t first_instance;
+} FexGpuVkCmdDraw;
+
+typedef struct FexGpuVkCmdDispatch {
+  FexGpuCmdHeader hdr;
+  uint32_t group_count_x;
+  uint32_t group_count_y;
+  uint32_t group_count_z;
+  uint32_t reserved;
+} FexGpuVkCmdDispatch;
+
+typedef struct FexGpuVkCmdEndRenderPass {
+  FexGpuCmdHeader hdr;
+} FexGpuVkCmdEndRenderPass;
+
+typedef struct FexGpuVkCmdQueueSubmit {
+  FexGpuCmdHeader hdr;
+  uint32_t queue_id;
+  uint32_t cmdbuf_count;
+  uint32_t fence_id;
+  uint32_t reserved;
+} FexGpuVkCmdQueueSubmit;
+
+typedef struct FexGpuVkCmdQueuePresent {
+  FexGpuCmdHeader hdr;
+  uint32_t swapchain_id;
+  uint32_t image_index;
+  int32_t disp_handle;
+  uint32_t reserved;
+} FexGpuVkCmdQueuePresent;
+
+#ifdef __cplusplus
+#define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define FEX_VK_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateInstance) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateDevice) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateSwapchain) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateShaderModule) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBuffer) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadStaging) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateComputePipeline) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRenderPass) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindPipeline) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindVertexBuffers) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDraw) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDispatch) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdEndRenderPass) == 8, "size 8");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueueSubmit) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueuePresent) == 24, "size 24");
+
+#undef FEX_VK_STATIC_ASSERT
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,26 @@
+{
+  global:
+    SDL_Init;
+    SDL_Quit;
+    SDL_GetError;
+    SDL_CreateWindow;
+    SDL_DestroyWindow;
+    SDL_GetWindowSurface;
+    SDL_UpdateWindowSurface;
+    SDL_UpdateWindowSurfaceRects;
+    SDL_CreateRenderer;
+    SDL_DestroyRenderer;
+    SDL_SetRenderDrawColor;
+    SDL_CreateTexture;
+    SDL_DestroyTexture;
+    SDL_UpdateTexture;
+    SDL_RenderClear;
+    SDL_RenderCopy;
+    SDL_RenderPresent;
+    SDL_PollEvent;
+    SDL_GetTicks;
+    SDL_GetTicks64;
+    SDL_Delay;
+  local:
+    *;
+};

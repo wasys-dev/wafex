@@ -768,6 +768,11 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMiscSyscalls COMMAND TestGuestMiscSyscalls)
 
+  add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
+  target_include_directories(TestDisplayBridgeABI PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME DisplayBridgeABI COMMAND TestDisplayBridgeABI)
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
     target_include_directories(TestX87Scale PRIVATE
@@ -816,7 +821,63 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87CompareSqrt COMMAND TestX87CompareSqrt)
+
+    add_executable(TestX87IntegerEdge unittests/TestX87IntegerEdge.cpp)
+    target_include_directories(TestX87IntegerEdge PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME X87IntegerEdge COMMAND TestX87IntegerEdge)
   endif()
+
+  add_executable(TestSDL2ThunkBridge
+    unittests/TestSDL2ThunkBridge.cpp
+    ThunkLibs/libSDL2/SDL2BridgeRuntime.cpp)
+  target_include_directories(TestSDL2ThunkBridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libSDL2)
+  add_test(NAME SDL2ThunkBridge COMMAND TestSDL2ThunkBridge)
+
+  add_executable(TestGpuCommandRing
+    unittests/TestGpuCommandRing.cpp
+    ThunkLibs/libGL/GLBridgeRuntime.cpp
+    ThunkLibs/libEGL/EGLBridgeRuntime.cpp)
+  target_include_directories(TestGpuCommandRing PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libGL
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libEGL)
+  add_test(NAME GpuCommandRing COMMAND TestGpuCommandRing)
+
+  add_executable(TestVulkanThunkBridge
+    unittests/TestVulkanThunkBridge.cpp
+    ThunkLibs/libvulkan/VulkanBridgeRuntime.cpp)
+  target_include_directories(TestVulkanThunkBridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libvulkan)
+  add_test(NAME VulkanThunkBridge COMMAND TestVulkanThunkBridge)
+
+  add_executable(TestWaylandThunkBridge
+    unittests/TestWaylandThunkBridge.cpp
+    ThunkLibs/libwayland-client/WaylandBridgeRuntime.cpp)
+  target_include_directories(TestWaylandThunkBridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libwayland-client)
+  add_test(NAME WaylandThunkBridge COMMAND TestWaylandThunkBridge)
+
+  add_executable(TestX11ThunkBridge
+    unittests/TestX11ThunkBridge.cpp
+    ThunkLibs/libX11/X11BridgeRuntime.cpp
+    ThunkLibs/libwayland-client/WaylandBridgeRuntime.cpp)
+  target_include_directories(TestX11ThunkBridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libX11
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libwayland-client)
+  add_test(NAME X11ThunkBridge COMMAND TestX11ThunkBridge)
 
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)

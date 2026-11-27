@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/WaylandBridgeABI.h"
+#include "ThunkLibs/libX11/X11BridgeRuntime.h"
+#include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (!(cond)) {                                                                   \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                                  \
+    }                                                                                \
+  } while (0)
+
+namespace {
+
+uint64_t ComputeChecksum(const uint32_t* pixels, uint32_t w, uint32_t h) {
+  uint64_t hash = 14695981039346656037ull;
+  for (size_t i = 0; i < static_cast<size_t>(w) * static_cast<size_t>(h); ++i) {
+    hash ^= static_cast<uint64_t>(pixels[i]);
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+struct MockWlState {
+  int32_t next_dpy = 1;
+  int32_t next_pool = 1;
+  int32_t next_surf = 1;
+  int commits = 0;
+  int disconnects = 0;
+  std::string title;
+  const uint32_t* attached_pixels = nullptr;
+  uint32_t attached_w = 0, attached_h = 0;
+  int32_t dmg_x = 0, dmg_y = 0, dmg_w = 0, dmg_h = 0;
+  uint64_t committed_checksum = 0;
+  std::vector<FexWlEvent> pending_events;
+};
+
+int32_t MockConnect(uint64_t, uint32_t, void* ud) { return static_cast<MockWlState*>(ud)->next_dpy++; }
+int32_t MockDisconnect(int32_t, void* ud) {
+  ++static_cast<MockWlState*>(ud)->disconnects;
+  return 0;
+}
+int32_t MockFlush(int32_t, void*) { return 0; }
+int32_t MockRoundtrip(int32_t, void*) { return 0; }
+int32_t MockCreatePool(int32_t, uint64_t, uint32_t, void* ud) {
+  return static_cast<MockWlState*>(ud)->next_pool++;
+}
+int32_t MockCreateSurface(int32_t, void* ud) {
+  return static_cast<MockWlState*>(ud)->next_surf++;
+}
+int32_t MockAttachBuffer(int32_t, uint64_t ptr, uint32_t w, uint32_t h,
+                         uint32_t, uint32_t, void* ud) {
+  auto* st = static_cast<MockWlState*>(ud);
+  st->attached_pixels = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(ptr));
+  st->attached_w = w;
+  st->attached_h = h;
+  return 0;
+}
+int32_t MockDamageSurface(int32_t, int32_t x, int32_t y, int32_t w, int32_t h, void* ud) {
+  auto* st = static_cast<MockWlState*>(ud);
+  st->dmg_x = x;
+  st->dmg_y = y;
+  st->dmg_w = w;
+  st->dmg_h = h;
+  return 0;
+}
+int32_t MockCommitSurface(int32_t, void* ud) {
+  auto* st = static_cast<MockWlState*>(ud);
+  ++st->commits;
+  if (st->attached_pixels) {
+    st->committed_checksum = ComputeChecksum(st->attached_pixels, st->attached_w, st->attached_h);
+  }
+  return 0;
+}
+int32_t MockSetTitle(int32_t, uint64_t ptr, uint32_t len, void* ud) {
+  static_cast<MockWlState*>(ud)->title.assign(
+      reinterpret_cast<const char*>(static_cast<uintptr_t>(ptr)), len);
+  return 0;
+}
+int32_t MockPollEvents(int32_t, uint64_t ring_ptr, uint32_t max_events, void* ud) {
+  auto* st = static_cast<MockWlState*>(ud);
+  auto* ring = reinterpret_cast<FexWlEventRing*>(static_cast<uintptr_t>(ring_ptr));
+  if (!ring || st->pending_events.empty()) return 0;
+  uint32_t n = static_cast<uint32_t>(st->pending_events.size());
+  if (n > max_events) n = max_events;
+  if (n > FEX_WL_EVENT_RING_CAPACITY) n = FEX_WL_EVENT_RING_CAPACITY;
+  ring->head = 0;
+  ring->tail = n;
+  ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
+  for (uint32_t i = 0; i < n; ++i) ring->events[i] = st->pending_events[i];
+  st->pending_events.erase(st->pending_events.begin(), st->pending_events.begin() + n);
+  return static_cast<int32_t>(n);
+}
+
+} // namespace
+
+int main() {
+  fex::wl::ResetWaylandBridgeForTesting();
+  MockWlState mock{};
+  FexWlHostDispatch dispatch{
+      .connect = &MockConnect,
+      .disconnect = &MockDisconnect,
+      .flush = &MockFlush,
+      .roundtrip = &MockRoundtrip,
+      .create_shm_pool = &MockCreatePool,
+      .create_surface = &MockCreateSurface,
+      .attach_buffer = &MockAttachBuffer,
+      .damage_surface = &MockDamageSurface,
+      .commit_surface = &MockCommitSurface,
+      .set_toplevel_title = &MockSetTitle,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_wl_set_host_dispatch(&dispatch);
+
+  Display* dpy = fex_XOpenDisplay(":0");
+  CHECK(dpy != nullptr);
+
+  Window win = fex_XCreateSimpleWindow(dpy, fex_XDefaultRootWindow(dpy), 0, 0, 12, 8, 0, 0, 0x102030);
+  CHECK(win != 0);
+  fex_XStoreName(dpy, win, "FEX X11 Window");
+  CHECK(mock.title == "FEX X11 Window");
+
+  fex_XMapWindow(dpy, win);
+  CHECK(mock.commits == 1);
+
+  GC gc = fex_XCreateGC(dpy, win, 0, nullptr);
+  CHECK(gc != nullptr);
+
+  uint32_t img_pixels[4 * 4];
+  for (uint32_t i = 0; i < 16; ++i) {
+    img_pixels[i] = 0xFF000000u | (i * 0x110703u);
+  }
+  XImage img{};
+  img.width = 4;
+  img.height = 4;
+  img.depth = 32;
+  img.bytes_per_line = 16;
+  img.bits_per_pixel = 32;
+  img.data = reinterpret_cast<char*>(img_pixels);
+
+  fex_XPutImage(dpy, win, gc, &img, 0, 0, 3, 2, 4, 4);
+  CHECK(mock.commits == 1); // Not committed until XFlush
+  fex_XFlush(dpy);
+  CHECK(mock.commits == 2);
+  CHECK(mock.dmg_x == 3 && mock.dmg_y == 2 && mock.dmg_w == 4 && mock.dmg_h == 4);
+
+  std::vector<uint32_t> expected(12 * 8, 0xFF102030u);
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      expected[static_cast<size_t>(2 + y) * 12 + static_cast<size_t>(3 + x)] = img_pixels[y * 4 + x];
+    }
+  }
+  CHECK(mock.committed_checksum == ComputeChecksum(expected.data(), 12, 8));
+
+  // Event translation: KeyPress, MotionNotify, ButtonPress
+  mock.pending_events = {
+      {FEX_WL_EVENT_KEY, 100, 0, 65, 1, 1, 0, 0},
+      {FEX_WL_EVENT_POINTER_MOTION, 101, 0, 0, 0, 2, 44, 55},
+      {FEX_WL_EVENT_POINTER_BUTTON, 102, 0, 1, 1, 3, 0, 0},
+  };
+  CHECK(fex_XPending(dpy) == 3);
+  XEvent ev{};
+  CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_KeyPress && ev.xkey.keycode == 65);
+  CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_MotionNotify && ev.xmotion.x == 44 && ev.xmotion.y == 55);
+  CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_ButtonPress && ev.xbutton.button == 1);
+  CHECK(fex_XPending(dpy) == 0);
+
+  fex_XFreeGC(dpy, gc);
+  fex_XDestroyWindow(dpy, win);
+  fex_XCloseDisplay(dpy);
+  CHECK(mock.disconnects == 1);
+  return 0;
+}

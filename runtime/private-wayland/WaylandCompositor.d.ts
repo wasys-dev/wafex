@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT
+
+export const WL_SHM_FORMAT_ARGB8888: number;
+export const WL_SHM_FORMAT_XRGB8888: number;
+export const WL_SHM_FORMAT_RGBA8888: number;
+export const WL_SHM_FORMAT_ABGR8888: number;
+
+export function createWaylandCompositor(options?: {
+  memory?: WebAssembly.Memory;
+  display?: {
+    surface_create(w: number, h: number, fmt: number, ptr: bigint, stride: number): number;
+    surface_destroy(handle: number): number;
+    surface_present(handle: number, x: number, y: number, w: number, h: number, flags: number): number;
+  };
+  gpu?: unknown;
+  onGpuPresent?: (ev: unknown) => void;
+  onTitleChange?: (ev: { toplevelId: number; surfaceId: number; title: string }) => void;
+  onXdgConfigure?: (ev: {
+    toplevelId: number;
+    xdgSurfaceId: number;
+    surfaceId: number;
+    serial: number;
+    width: number;
+    height: number;
+    states: string[];
+  }) => void;
+  onXdgClose?: (ev: { toplevelId: number; surfaceId: number }) => void;
+  onKeyboardEvent?: (ev: unknown) => void;
+  onPointerEvent?: (ev: unknown) => void;
+}): Record<string, unknown>;

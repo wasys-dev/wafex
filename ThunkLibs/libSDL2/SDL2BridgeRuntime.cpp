@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: MIT
+#include "SDL2BridgeRuntime.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+std::mutex g_sdl2_mutex;
+std::string g_last_error;
+bool g_initialized = false;
+uint32_t g_init_flags = 0;
+uint32_t g_next_window_id = 1;
+int32_t g_active_surface_handle = 0;
+std::chrono::steady_clock::time_point g_start_time = std::chrono::steady_clock::now();
+std::deque<SDL_Event> g_event_queue;
+
+void SetErrorMessage(const char* msg) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_last_error = msg ? msg : "";
+}
+
+uint32_t PackARGB8888(uint8_t r, uint8_t g, uint8_t b, uint8_t a) noexcept {
+  return (static_cast<uint32_t>(a) << 24) |
+         (static_cast<uint32_t>(r) << 16) |
+         (static_cast<uint32_t>(g) << 8) |
+         static_cast<uint32_t>(b);
+}
+
+uint32_t ConvertPixelToARGB8888(uint32_t src_format, const uint8_t* p) noexcept {
+  switch (src_format) {
+    case SDL_PIXELFORMAT_ARGB8888: {
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      return v;
+    }
+    case SDL_PIXELFORMAT_RGBA8888: {
+      // In-memory bytes for RGBA8888 on little-endian: A, B, G, R or packed R<<24|G<<16|B<<8|A.
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      const uint8_t r = static_cast<uint8_t>((v >> 24) & 0xFFu);
+      const uint8_t g = static_cast<uint8_t>((v >> 16) & 0xFFu);
+      const uint8_t b = static_cast<uint8_t>((v >> 8) & 0xFFu);
+      const uint8_t a = static_cast<uint8_t>(v & 0xFFu);
+      return PackARGB8888(r, g, b, a);
+    }
+    case SDL_PIXELFORMAT_ABGR8888: {
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      const uint8_t a = static_cast<uint8_t>((v >> 24) & 0xFFu);
+      const uint8_t b = static_cast<uint8_t>((v >> 16) & 0xFFu);
+      const uint8_t g = static_cast<uint8_t>((v >> 8) & 0xFFu);
+      const uint8_t r = static_cast<uint8_t>(v & 0xFFu);
+      return PackARGB8888(r, g, b, a);
+    }
+    case SDL_PIXELFORMAT_BGRA8888: {
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      const uint8_t b = static_cast<uint8_t>((v >> 24) & 0xFFu);
+      const uint8_t g = static_cast<uint8_t>((v >> 16) & 0xFFu);
+      const uint8_t r = static_cast<uint8_t>((v >> 8) & 0xFFu);
+      const uint8_t a = static_cast<uint8_t>(v & 0xFFu);
+      return PackARGB8888(r, g, b, a);
+    }
+    case SDL_PIXELFORMAT_RGB888: {
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      return 0xFF000000u | (v & 0x00FFFFFFu);
+    }
+    default: {
+      uint32_t v = 0;
+      std::memcpy(&v, p, sizeof(v));
+      return v;
+    }
+  }
+}
+
+SDL_Event TranslateDispEvent(const FexDispEvent& ev, uint32_t window_id) noexcept {
+  SDL_Event out{};
+  switch (ev.type) {
+    case FEX_DISP_EVENT_QUIT:
+      out.type = SDL_QUIT;
+      out.quit.type = SDL_QUIT;
+      out.quit.timestamp = ev.timestamp_ms;
+      break;
+    case FEX_DISP_EVENT_KEY_DOWN:
+    case FEX_DISP_EVENT_KEY_UP:
+      out.type = (ev.type == FEX_DISP_EVENT_KEY_DOWN) ? SDL_KEYDOWN : SDL_KEYUP;
+      out.key.type = out.type;
+      out.key.timestamp = ev.timestamp_ms;
+      out.key.windowID = window_id;
+      out.key.state = (ev.type == FEX_DISP_EVENT_KEY_DOWN) ? SDL_PRESSED : SDL_RELEASED;
+      out.key.repeat = 0;
+      out.key.keysym.scancode = ev.key_or_button;
+      out.key.keysym.sym = ev.key_or_button;
+      out.key.keysym.mod = static_cast<uint16_t>(ev.modifiers & 0xFFFFu);
+      break;
+    case FEX_DISP_EVENT_MOUSE_MOTION:
+      out.type = SDL_MOUSEMOTION;
+      out.motion.type = SDL_MOUSEMOTION;
+      out.motion.timestamp = ev.timestamp_ms;
+      out.motion.windowID = window_id;
+      out.motion.state = ev.modifiers;
+      out.motion.x = ev.x;
+      out.motion.y = ev.y;
+      out.motion.xrel = ev.dx;
+      out.motion.yrel = ev.dy;
+      break;
+    case FEX_DISP_EVENT_MOUSE_BUTTON_DOWN:
+    case FEX_DISP_EVENT_MOUSE_BUTTON_UP:
+      out.type = (ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_DOWN)
+                     ? SDL_MOUSEBUTTONDOWN
+                     : SDL_MOUSEBUTTONUP;
+      out.button.type = out.type;
+      out.button.timestamp = ev.timestamp_ms;
+      out.button.windowID = window_id;
+      out.button.button = static_cast<uint8_t>(ev.key_or_button & 0xFF);
+      out.button.state = (ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_DOWN)
+                             ? SDL_PRESSED
+                             : SDL_RELEASED;
+      out.button.clicks = 1;
+      out.button.x = ev.x;
+      out.button.y = ev.y;
+      break;
+    case FEX_DISP_EVENT_MOUSE_WHEEL:
+      out.type = SDL_MOUSEWHEEL;
+      out.wheel.type = SDL_MOUSEWHEEL;
+      out.wheel.timestamp = ev.timestamp_ms;
+      out.wheel.windowID = window_id;
+      out.wheel.x = ev.dx;
+      out.wheel.y = ev.dy;
+      out.wheel.preciseX = static_cast<float>(ev.dx);
+      out.wheel.preciseY = static_cast<float>(ev.dy);
+      out.wheel.mouseX = ev.x;
+      out.wheel.mouseY = ev.y;
+      break;
+    case FEX_DISP_EVENT_WINDOW_RESIZE:
+      out.type = SDL_WINDOWEVENT;
+      out.window.type = SDL_WINDOWEVENT;
+      out.window.timestamp = ev.timestamp_ms;
+      out.window.windowID = window_id;
+      out.window.event = 5; // SDL_WINDOWEVENT_RESIZED
+      out.window.data1 = ev.x;
+      out.window.data2 = ev.y;
+      break;
+    default:
+      out.type = SDL_FIRSTEVENT;
+      break;
+  }
+  return out;
+}
+
+#if !defined(__wasm__)
+FexDispHostDispatch g_host_dispatch{};
+#endif
+
+} // namespace
+
+#if !defined(__wasm__)
+extern "C" {
+
+void fex_disp_set_host_dispatch(const FexDispHostDispatch* dispatch) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (dispatch) {
+    g_host_dispatch = *dispatch;
+  } else {
+    g_host_dispatch = FexDispHostDispatch{};
+  }
+}
+
+__attribute__((weak))
+int32_t fex_disp_surface_create(uint32_t width, uint32_t height, uint32_t format,
+                                uint64_t shm_guest_ptr, uint32_t stride_bytes) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.surface_create) {
+    return dispatch.surface_create(width, height, format, shm_guest_ptr, stride_bytes,
+                                   dispatch.userdata);
+  }
+  static int32_t next_fallback_handle = 1;
+  return next_fallback_handle++;
+}
+
+__attribute__((weak))
+int32_t fex_disp_surface_destroy(int32_t handle) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.surface_destroy) {
+    return dispatch.surface_destroy(handle, dispatch.userdata);
+  }
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_disp_surface_present(int32_t handle, uint32_t x, uint32_t y,
+                                 uint32_t w, uint32_t h, uint32_t flags) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.surface_present) {
+    return dispatch.surface_present(handle, x, y, w, h, flags, dispatch.userdata);
+  }
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_events) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.poll_events) {
+    return dispatch.poll_events(handle, ring_ptr, max_events, dispatch.userdata);
+  }
+  return 0;
+}
+
+} // extern "C"
+#endif
+
+struct SDL_Window {
+  uint32_t id = 0;
+  std::string title;
+  int w = 0;
+  int h = 0;
+  uint32_t flags = 0;
+  int32_t disp_handle = 0;
+  SDL_PixelFormat pixel_format{};
+  SDL_Surface surface{};
+  std::vector<uint32_t> pixels;
+};
+
+struct SDL_Renderer {
+  SDL_Window* window = nullptr;
+  uint32_t flags = 0;
+  uint8_t draw_r = 0;
+  uint8_t draw_g = 0;
+  uint8_t draw_b = 0;
+  uint8_t draw_a = 255;
+  bool has_dirty = false;
+  SDL_Rect dirty_rect{};
+};
+
+struct SDL_Texture {
+  SDL_Renderer* renderer = nullptr;
+  uint32_t format = SDL_PIXELFORMAT_ARGB8888;
+  int access = SDL_TEXTUREACCESS_STREAMING;
+  int w = 0;
+  int h = 0;
+  int pitch = 0;
+  std::vector<uint32_t> pixels;
+};
+
+namespace fex::sdl2 {
+
+void ResetBridgeStateForTesting() noexcept {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_last_error.clear();
+  g_initialized = false;
+  g_init_flags = 0;
+  g_next_window_id = 1;
+  g_active_surface_handle = 0;
+  g_start_time = std::chrono::steady_clock::now();
+  g_event_queue.clear();
+#if !defined(__wasm__)
+  g_host_dispatch = FexDispHostDispatch{};
+#endif
+}
+
+int32_t GetWindowSurfaceHandle(const SDL_Window* window) noexcept {
+  return window ? window->disp_handle : 0;
+}
+
+} // namespace fex::sdl2
+
+extern "C" {
+
+int SDL_Init(uint32_t flags) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (!g_initialized) {
+    g_start_time = std::chrono::steady_clock::now();
+    g_initialized = true;
+  }
+  g_init_flags |= flags;
+  g_last_error.clear();
+  return 0;
+}
+
+void SDL_Quit(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_initialized = false;
+  g_init_flags = 0;
+  g_active_surface_handle = 0;
+  g_event_queue.clear();
+}
+
+const char* SDL_GetError(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  return g_last_error.c_str();
+}
+
+SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, uint32_t flags) {
+  (void)x;
+  (void)y;
+  if (w <= 0 || h <= 0) {
+    SetErrorMessage("SDL_CreateWindow: invalid non-positive dimensions");
+    return nullptr;
+  }
+
+  auto* win = new SDL_Window();
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    win->id = g_next_window_id++;
+  }
+  win->title = title ? title : "";
+  win->w = w;
+  win->h = h;
+  win->flags = flags;
+  win->pixels.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0xFF000000u);
+
+  win->pixel_format.format = SDL_PIXELFORMAT_ARGB8888;
+  win->pixel_format.BitsPerPixel = 32;
+  win->pixel_format.BytesPerPixel = 4;
+  win->pixel_format.Rmask = 0x00FF0000u;
+  win->pixel_format.Gmask = 0x0000FF00u;
+  win->pixel_format.Bmask = 0x000000FFu;
+  win->pixel_format.Amask = 0xFF000000u;
+
+  win->surface.flags = 0;
+  win->surface.format = &win->pixel_format;
+  win->surface.w = w;
+  win->surface.h = h;
+  win->surface.pitch = w * 4;
+  win->surface.pixels = win->pixels.data();
+  win->surface.clip_rect = SDL_Rect{0, 0, w, h};
+  win->surface.refcount = 1;
+
+  const int32_t handle = fex_disp_surface_create(
+      static_cast<uint32_t>(w),
+      static_cast<uint32_t>(h),
+      FEX_DISP_FORMAT_ARGB8888,
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(win->pixels.data())),
+      static_cast<uint32_t>(win->surface.pitch));
+  if (handle <= 0) {
+    SetErrorMessage("SDL_CreateWindow: fex_disp_surface_create failed");
+    delete win;
+    return nullptr;
+  }
+
+  win->disp_handle = handle;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    g_active_surface_handle = handle;
+  }
+  return win;
+}
+
+void SDL_DestroyWindow(SDL_Window* window) {
+  if (!window) {
+    return;
+  }
+  if (window->disp_handle > 0) {
+    fex_disp_surface_destroy(window->disp_handle);
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    if (g_active_surface_handle == window->disp_handle) {
+      g_active_surface_handle = 0;
+    }
+  }
+  delete window;
+}
+
+SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) {
+  if (!window) {
+    SetErrorMessage("SDL_GetWindowSurface: null window");
+    return nullptr;
+  }
+  return &window->surface;
+}
+
+int SDL_UpdateWindowSurface(SDL_Window* window) {
+  if (!window || window->disp_handle <= 0) {
+    SetErrorMessage("SDL_UpdateWindowSurface: invalid window");
+    return -1;
+  }
+  return fex_disp_surface_present(window->disp_handle, 0, 0,
+                                  static_cast<uint32_t>(window->w),
+                                  static_cast<uint32_t>(window->h), 0) < 0
+             ? -1
+             : 0;
+}
+
+int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int numrects) {
+  if (!window || window->disp_handle <= 0) {
+    SetErrorMessage("SDL_UpdateWindowSurfaceRects: invalid window");
+    return -1;
+  }
+  if (!rects || numrects <= 0) {
+    return 0;
+  }
+  for (int i = 0; i < numrects; ++i) {
+    const int rx = std::max(0, rects[i].x);
+    const int ry = std::max(0, rects[i].y);
+    const int rw = std::min(window->w - rx, rects[i].w - (rx - rects[i].x));
+    const int rh = std::min(window->h - ry, rects[i].h - (ry - rects[i].y));
+    if (rw <= 0 || rh <= 0) {
+      continue;
+    }
+    if (fex_disp_surface_present(window->disp_handle,
+                                 static_cast<uint32_t>(rx),
+                                 static_cast<uint32_t>(ry),
+                                 static_cast<uint32_t>(rw),
+                                 static_cast<uint32_t>(rh), 0) < 0) {
+      SetErrorMessage("SDL_UpdateWindowSurfaceRects: fex_disp_surface_present failed");
+      return -1;
+    }
+  }
+  return 0;
+}
+
+SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, int index, uint32_t flags) {
+  (void)index;
+  if (!window) {
+    SetErrorMessage("SDL_CreateRenderer: null window");
+    return nullptr;
+  }
+  auto* renderer = new SDL_Renderer();
+  renderer->window = window;
+  renderer->flags = flags;
+  return renderer;
+}
+
+void SDL_DestroyRenderer(SDL_Renderer* renderer) {
+  delete renderer;
+}
+
+int SDL_SetRenderDrawColor(SDL_Renderer* renderer, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  if (!renderer) {
+    SetErrorMessage("SDL_SetRenderDrawColor: null renderer");
+    return -1;
+  }
+  renderer->draw_r = r;
+  renderer->draw_g = g;
+  renderer->draw_b = b;
+  renderer->draw_a = a;
+  return 0;
+}
+
+SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h) {
+  if (!renderer || w <= 0 || h <= 0) {
+    SetErrorMessage("SDL_CreateTexture: invalid renderer or dimensions");
+    return nullptr;
+  }
+  auto* tex = new SDL_Texture();
+  tex->renderer = renderer;
+  tex->format = (format == SDL_PIXELFORMAT_UNKNOWN) ? SDL_PIXELFORMAT_ARGB8888 : format;
+  tex->access = access;
+  tex->w = w;
+  tex->h = h;
+  tex->pitch = w * 4;
+  tex->pixels.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
+  return tex;
+}
+
+void SDL_DestroyTexture(SDL_Texture* texture) {
+  delete texture;
+}
+
+int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pixels, int pitch) {
+  if (!texture || !pixels || pitch <= 0) {
+    SetErrorMessage("SDL_UpdateTexture: invalid arguments");
+    return -1;
+  }
+  SDL_Rect target{0, 0, texture->w, texture->h};
+  if (rect) {
+    if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
+        rect->x + rect->w > texture->w || rect->y + rect->h > texture->h) {
+      SetErrorMessage("SDL_UpdateTexture: rect out of bounds");
+      return -1;
+    }
+    target = *rect;
+  }
+
+  const auto* src_bytes = static_cast<const uint8_t*>(pixels);
+  const int src_bpp = (texture->format == SDL_PIXELFORMAT_RGB888) ? 4 : 4;
+  for (int row = 0; row < target.h; ++row) {
+    uint32_t* dst_row = texture->pixels.data() +
+                        static_cast<size_t>(target.y + row) * static_cast<size_t>(texture->w) +
+                        static_cast<size_t>(target.x);
+    const uint8_t* src_row = src_bytes + static_cast<size_t>(row) * static_cast<size_t>(pitch);
+    if (texture->format == SDL_PIXELFORMAT_ARGB8888) {
+      std::memcpy(dst_row, src_row, static_cast<size_t>(target.w) * 4u);
+    } else {
+      for (int col = 0; col < target.w; ++col) {
+        dst_row[col] = ConvertPixelToARGB8888(texture->format, src_row + col * src_bpp);
+      }
+    }
+  }
+  return 0;
+}
+
+int SDL_RenderClear(SDL_Renderer* renderer) {
+  if (!renderer || !renderer->window) {
+    SetErrorMessage("SDL_RenderClear: invalid renderer");
+    return -1;
+  }
+  const uint32_t clear_px = PackARGB8888(renderer->draw_r, renderer->draw_g,
+                                         renderer->draw_b, renderer->draw_a);
+  std::fill(renderer->window->pixels.begin(), renderer->window->pixels.end(), clear_px);
+  renderer->has_dirty = true;
+  renderer->dirty_rect = SDL_Rect{0, 0, renderer->window->w, renderer->window->h};
+  return 0;
+}
+
+int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture,
+                   const SDL_Rect* srcrect, const SDL_Rect* dstrect) {
+  if (!renderer || !renderer->window || !texture) {
+    SetErrorMessage("SDL_RenderCopy: invalid renderer or texture");
+    return -1;
+  }
+
+  const SDL_Rect src = srcrect ? *srcrect : SDL_Rect{0, 0, texture->w, texture->h};
+  const SDL_Rect dst = dstrect ? *dstrect
+                               : SDL_Rect{0, 0, renderer->window->w, renderer->window->h};
+  if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0) {
+    return 0;
+  }
+  if (src.x < 0 || src.y < 0 || src.x + src.w > texture->w || src.y + src.h > texture->h) {
+    SetErrorMessage("SDL_RenderCopy: srcrect out of bounds");
+    return -1;
+  }
+
+  const int clip_x0 = std::max(0, dst.x);
+  const int clip_y0 = std::max(0, dst.y);
+  const int clip_x1 = std::min(renderer->window->w, dst.x + dst.w);
+  const int clip_y1 = std::min(renderer->window->h, dst.y + dst.h);
+  if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
+    return 0;
+  }
+
+  if (src.w == dst.w && src.h == dst.h) {
+    const int copy_w = clip_x1 - clip_x0;
+    const int src_x0 = src.x + (clip_x0 - dst.x);
+    for (int dy = clip_y0; dy < clip_y1; ++dy) {
+      const int sy = src.y + (dy - dst.y);
+      const uint32_t* srow = texture->pixels.data() +
+                             static_cast<size_t>(sy) * static_cast<size_t>(texture->w) +
+                             static_cast<size_t>(src_x0);
+      uint32_t* drow = renderer->window->pixels.data() +
+                       static_cast<size_t>(dy) * static_cast<size_t>(renderer->window->w) +
+                       static_cast<size_t>(clip_x0);
+      std::memcpy(drow, srow, static_cast<size_t>(copy_w) * 4u);
+    }
+  } else {
+    for (int dy = clip_y0; dy < clip_y1; ++dy) {
+      const int sy = src.y + ((dy - dst.y) * src.h) / dst.h;
+      const uint32_t* srow = texture->pixels.data() +
+                             static_cast<size_t>(sy) * static_cast<size_t>(texture->w);
+      uint32_t* drow = renderer->window->pixels.data() +
+                       static_cast<size_t>(dy) * static_cast<size_t>(renderer->window->w);
+      for (int dx = clip_x0; dx < clip_x1; ++dx) {
+        const int sx = src.x + ((dx - dst.x) * src.w) / dst.w;
+        drow[dx] = srow[sx];
+      }
+    }
+  }
+
+  const SDL_Rect this_dirty{clip_x0, clip_y0, clip_x1 - clip_x0, clip_y1 - clip_y0};
+  if (!renderer->has_dirty) {
+    renderer->has_dirty = true;
+    renderer->dirty_rect = this_dirty;
+  } else {
+    const int ux0 = std::min(renderer->dirty_rect.x, this_dirty.x);
+    const int uy0 = std::min(renderer->dirty_rect.y, this_dirty.y);
+    const int ux1 = std::max(renderer->dirty_rect.x + renderer->dirty_rect.w,
+                             this_dirty.x + this_dirty.w);
+    const int uy1 = std::max(renderer->dirty_rect.y + renderer->dirty_rect.h,
+                             this_dirty.y + this_dirty.h);
+    renderer->dirty_rect = SDL_Rect{ux0, uy0, ux1 - ux0, uy1 - uy0};
+  }
+  return 0;
+}
+
+void SDL_RenderPresent(SDL_Renderer* renderer) {
+  if (!renderer || !renderer->window || renderer->window->disp_handle <= 0) {
+    return;
+  }
+  const SDL_Rect rect = renderer->has_dirty
+                            ? renderer->dirty_rect
+                            : SDL_Rect{0, 0, renderer->window->w, renderer->window->h};
+  const uint32_t flags = (renderer->flags & SDL_RENDERER_PRESENTVSYNC) ? 1u : 0u;
+  fex_disp_surface_present(renderer->window->disp_handle,
+                           static_cast<uint32_t>(rect.x),
+                           static_cast<uint32_t>(rect.y),
+                           static_cast<uint32_t>(rect.w),
+                           static_cast<uint32_t>(rect.h),
+                           flags);
+  renderer->has_dirty = false;
+  renderer->dirty_rect = SDL_Rect{0, 0, 0, 0};
+}
+
+int SDL_PollEvent(SDL_Event* event) {
+  int32_t handle = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    if (!g_event_queue.empty()) {
+      if (event) {
+        *event = g_event_queue.front();
+      }
+      g_event_queue.pop_front();
+      return 1;
+    }
+    handle = g_active_surface_handle;
+  }
+
+  FexDispEventRing ring{};
+  ring.capacity = FEX_DISP_EVENT_RING_CAPACITY;
+  const int32_t count = fex_disp_poll_events(
+      handle,
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&ring)),
+      FEX_DISP_EVENT_RING_CAPACITY);
+  if (count <= 0) {
+    return 0;
+  }
+
+  const uint32_t clamped = std::min<uint32_t>(
+      static_cast<uint32_t>(count),
+      std::min<uint32_t>(ring.capacity, FEX_DISP_EVENT_RING_CAPACITY));
+
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  for (uint32_t i = 0; i < clamped; ++i) {
+    const uint32_t idx = (ring.head + i) % FEX_DISP_EVENT_RING_CAPACITY;
+    const SDL_Event translated = TranslateDispEvent(ring.events[idx], 1);
+    if (translated.type != SDL_FIRSTEVENT) {
+      g_event_queue.push_back(translated);
+    }
+  }
+  if (g_event_queue.empty()) {
+    return 0;
+  }
+  if (event) {
+    *event = g_event_queue.front();
+  }
+  g_event_queue.pop_front();
+  return 1;
+}
+
+uint64_t SDL_GetTicks64(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  const auto elapsed = std::chrono::steady_clock::now() - g_start_time;
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+}
+
+uint32_t SDL_GetTicks(void) {
+  return static_cast<uint32_t>(SDL_GetTicks64() & 0xFFFFFFFFull);
+}
+
+void SDL_Delay(uint32_t ms) {
+  if (ms > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  }
+}
+
+} // extern "C"

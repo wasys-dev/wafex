@@ -21,6 +21,12 @@ PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "fex_jit_v1"
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
+DISP_NAMESPACE = "fex_disp_v1"
+DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events")
+DISP_SOURCES = ("DisplayImports",)
+GPU_NAMESPACE = "fex_gpu_v1"
+GPU_IMPORTS = ("context_create", "context_destroy", "submit")
+GPU_SOURCES = ("GpuImports", "VulkanWebGPUExecutor")
 
 
 def replace_once(source, needle, replacement):
@@ -227,6 +233,311 @@ def stage_arena(source, output):
         (output / f"{name}.js").write_text(script, encoding="utf-8")
 
 
+def patch_display_kernel(source):
+    wasm = source / "wasm.ts"
+    anchor = '  "env\\0memory\\0memory",'
+    allowed = "\n".join(rf'  "{DISP_NAMESPACE}\0{name}\0function",' for name in DISP_IMPORTS)
+    replace_once(wasm, anchor, f"{anchor}\n{allowed}")
+
+    typed = source / "user-functions.ts"
+    anchor = "  const code = signatures.flatMap"
+    replace_once(
+        typed,
+        anchor,
+        f'''  if (address === "i64") {{
+    signatures.push(
+      ["{DISP_NAMESPACE}", "surface_create", [i, i, i, w, i], i],
+      ["{DISP_NAMESPACE}", "surface_destroy", [i], i],
+      ["{DISP_NAMESPACE}", "surface_present", [i, i, i, i, i, i], i],
+      ["{DISP_NAMESPACE}", "poll_events", [i, w, i], i],
+    );
+  }}
+{anchor}''',
+    )
+    anchor = "  if (!functions.length) return true;"
+    replace_once(
+        typed,
+        anchor,
+        f'''{anchor}
+  if (address !== "i64" && functions.some((entry) => entry.module === "{DISP_NAMESPACE}"))
+    return false;''',
+    )
+
+    worker = source / "worker.ts"
+    anchor = 'import { user_function_imports_supported } from "./user-functions.ts";'
+    replace_once(
+        worker,
+        anchor,
+        anchor + '\nimport { createDisplayImports } from "./private-display/DisplayImports.js";',
+    )
+    anchor = '  | { type: "worker_exit" };'
+    replace_once(
+        worker,
+        anchor,
+        '''  | {
+      type: "disp_surface_create";
+      handle: number;
+      width: number;
+      height: number;
+      format: number;
+      strideBytes: number;
+      sharedInputRing: SharedArrayBuffer | ArrayBuffer;
+    }
+  | { type: "disp_surface_destroy"; handle: number }
+  | {
+      type: "disp_surface_present";
+      handle: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      flags: number;
+      pixels: ArrayBuffer;
+    }
+  | { type: "worker_exit" };''',
+    )
+    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    replace_once(
+        worker,
+        anchor,
+        """const active_display_retires = new Set<() => void>();
+const retire_active_displays = () => {
+  for (const retire of active_display_retires) {
+    try {
+      retire();
+    } catch {}
+  }
+  active_display_retires.clear();
+};
+"""
+        + anchor,
+    )
+    anchor = "    retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n    retire_active_displays();")
+    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n        retire_active_displays();")
+    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    replace_once(
+        worker,
+        anchor,
+        f'''    let displayBridge: ReturnType<typeof createDisplayImports> | undefined;
+    const displayImports = () => {{
+      if (!displayBridge) {{
+        displayBridge = createDisplayImports({{
+          memory: context.memory,
+          onSurfaceCreate(ev) {{
+            postMessage({{
+              type: "disp_surface_create",
+              handle: ev.handle,
+              width: ev.width,
+              height: ev.height,
+              format: ev.format,
+              strideBytes: ev.strideBytes,
+              sharedInputRing: ev.sharedInputRing,
+            }});
+          }},
+          onSurfaceDestroy(ev) {{
+            postMessage({{ type: "disp_surface_destroy", handle: ev.handle }});
+          }},
+          onPresent(ev) {{
+            const copy = ev.pixels;
+            postMessage(
+              {{
+                type: "disp_surface_present",
+                handle: ev.handle,
+                x: ev.x,
+                y: ev.y,
+                width: ev.width,
+                height: ev.height,
+                flags: ev.flags,
+                pixels: copy.buffer,
+              }},
+              [copy.buffer],
+            );
+          }},
+        }});
+      }}
+      return displayBridge.imports.{DISP_NAMESPACE};
+    }};
+    const requestsDisplay = WebAssembly.Module.imports(context.module).some(
+      (entry) => entry.module === "{DISP_NAMESPACE}",
+    );
+    if (requestsDisplay && context.address !== "i64")
+      throw new Error("display bridge requires a wasm64 process");
+{anchor}      ...(requestsDisplay ? {{
+        {DISP_NAMESPACE}: {{
+          surface_create: (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
+            displayImports().surface_create(w, h, fmt, ptr, stride),
+          surface_destroy: (handle: number) => displayImports().surface_destroy(handle),
+          surface_present: (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
+            displayImports().surface_present(handle, x, y, w, h, flags),
+          poll_events: (handle: number, ringPtr: bigint, maxEvents: number) =>
+            displayImports().poll_events(handle, ringPtr, maxEvents),
+        }},
+      }} : {{}}),
+''',
+    )
+    anchor = "    if (requestsGeneratedCode) {"
+    replace_once(
+        worker,
+        anchor,
+        """    if (requestsDisplay) {
+      const retire_disp = () => displayBridge?.retire();
+      active_display_retires.add(retire_disp);
+    }
+    """
+        + anchor,
+    )
+
+    index = source / "index.ts"
+    anchor = '            case "worker_exit": {'
+    replace_once(
+        index,
+        anchor,
+        '''            case "disp_surface_create":
+            case "disp_surface_destroy":
+            case "disp_surface_present": {
+              const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
+              sink?.(message);
+              break;
+            }
+'''
+        + anchor,
+    )
+
+
+def stage_display(source, output):
+    declarations = source / "private-display"
+    declarations.mkdir()
+    assets = PROJECT / "runtime" / "private-display"
+    (declarations / "DisplayImports.d.ts").write_text(
+        (assets / "DisplayImports.d.ts").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    output.mkdir(parents=True)
+    for name in DISP_SOURCES:
+        (output / f"{name}.js").write_text(
+            (assets / f"{name}.js").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+
+def patch_gpu_kernel(source):
+    wasm = source / "wasm.ts"
+    anchor = '  "env\\0memory\\0memory",'
+    allowed = "\n".join(rf'  "{GPU_NAMESPACE}\0{name}\0function",' for name in GPU_IMPORTS)
+    replace_once(wasm, anchor, f"{anchor}\n{allowed}")
+
+    typed = source / "user-functions.ts"
+    anchor = "  const code = signatures.flatMap"
+    replace_once(
+        typed,
+        anchor,
+        f'''  if (address === "i64") {{
+    signatures.push(
+      ["{GPU_NAMESPACE}", "context_create", [i, w, i, w, i], i],
+      ["{GPU_NAMESPACE}", "context_destroy", [i], i],
+      ["{GPU_NAMESPACE}", "submit", [i, i, i], i],
+    );
+  }}
+{anchor}''',
+    )
+    anchor = "  if (!functions.length) return true;"
+    replace_once(
+        typed,
+        anchor,
+        f'''{anchor}
+  if (address !== "i64" && functions.some((entry) => entry.module === "{GPU_NAMESPACE}"))
+    return false;''',
+    )
+
+    worker = source / "worker.ts"
+    anchor = 'import { user_function_imports_supported } from "./user-functions.ts";'
+    replace_once(
+        worker,
+        anchor,
+        anchor + '\nimport { createGpuImports } from "./private-gpu/GpuImports.js";',
+    )
+    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    replace_once(
+        worker,
+        anchor,
+        """const active_gpu_retires = new Set<() => void>();
+const retire_active_gpus = () => {
+  for (const retire of active_gpu_retires) {
+    try {
+      retire();
+    } catch {}
+  }
+  active_gpu_retires.clear();
+};
+"""
+        + anchor,
+    )
+    anchor = "    retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n    retire_active_gpus();")
+    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n        retire_active_gpus();")
+    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    replace_once(
+        worker,
+        anchor,
+        f'''    let gpuBridge: ReturnType<typeof createGpuImports> | undefined;
+    const gpuImports = () => {{
+      if (!gpuBridge) {{
+        gpuBridge = createGpuImports({{
+          memory: context.memory,
+        }});
+      }}
+      return gpuBridge.imports.{GPU_NAMESPACE};
+    }};
+    const requestsGpu = WebAssembly.Module.imports(context.module).some(
+      (entry) => entry.module === "{GPU_NAMESPACE}",
+    );
+    if (requestsGpu && context.address !== "i64")
+      throw new Error("gpu bridge requires a wasm64 process");
+{anchor}      ...(requestsGpu ? {{
+        {GPU_NAMESPACE}: {{
+          context_create: (
+            dispHandle: number,
+            cmdRingPtr: bigint,
+            cmdRingBytes: number,
+            stagingPtr: bigint,
+            stagingBytes: number,
+          ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
+          context_destroy: (ctxHandle: number) => gpuImports().context_destroy(ctxHandle),
+          submit: (ctxHandle: number, writeOffset: number, flags: number) =>
+            gpuImports().submit(ctxHandle, writeOffset, flags),
+        }},
+      }} : {{}}),
+''',
+    )
+    anchor = "    if (requestsGeneratedCode) {"
+    replace_once(
+        worker,
+        anchor,
+        """    if (requestsGpu) {
+      const retire_gpu = () => gpuBridge?.retire();
+      active_gpu_retires.add(retire_gpu);
+    }
+    """
+        + anchor,
+    )
+
+
+def stage_gpu(source, output):
+    declarations = source / "private-gpu"
+    declarations.mkdir()
+    assets = PROJECT / "runtime" / "private-gpu"
+    for name in GPU_SOURCES:
+        decl = assets / f"{name}.d.ts"
+        if decl.is_file():
+            (declarations / f"{name}.d.ts").write_text(decl.read_text(encoding="utf-8"), encoding="utf-8")
+    output.mkdir(parents=True)
+    for name in GPU_SOURCES:
+        (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def build(args):
     distro = args.distro_source.resolve(strict=True)
     base = args.base_kernel.resolve(strict=True)
@@ -292,6 +603,12 @@ def build(args):
         (node_modules / "@lowland/bytes").symlink_to(bytes_package)
         patch_kernel(kernel / "src", helpers)
         stage_arena(kernel / "src", kernel / "dist/private-code-arena")
+        if args.enable_display:
+            patch_display_kernel(kernel / "src")
+            stage_display(kernel / "src", kernel / "dist/private-display")
+        if args.enable_gpu:
+            patch_gpu_kernel(kernel / "src")
+            stage_gpu(kernel / "src", kernel / "dist/private-gpu")
         subprocess.run([tsc, "-p", "tsconfig.json"], cwd=kernel, check=True)
         if not (kernel / "dist/index.js").is_file():
             raise ValueError("TypeScript did not emit the runtime")
@@ -326,6 +643,16 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     parser.add_argument(
         "--helper", action="append", help="override a helper name (repeatable)"
+    )
+    parser.add_argument(
+        "--enable-display",
+        action="store_true",
+        help="Include private fex_disp_v1 display and input ring imports.",
+    )
+    parser.add_argument(
+        "--enable-gpu",
+        action="store_true",
+        help="Include private fex_gpu_v1 WebGPU/WebGL2 command-ring executor.",
     )
     try:
         build(parser.parse_args())

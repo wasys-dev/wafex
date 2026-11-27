@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloat.h"
 #include "X87BinaryEdgeState.h"
+#include "X87IntegerEdgeState.h"
 #include "X87PremExtractState.h"
 #include "X87ScaleState.h"
 
@@ -416,6 +417,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FE
     const uint32_t InputBits = ToWords(Value)[0];
     const float Input = std::bit_cast<float>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle4(FCW, Input, Frame);
+    X87IntegerEdge::RecordFloatLoadSNaN(Frame, FCW, X87IntegerEdge::IsFloat32SNaN(InputBits));
     if (Conversion == WasmSoftFloatConversion::FLDFromFloat32 &&
         (InputBits & 0x7f800000u) == 0 && (InputBits & 0x007fffffu) != 0) {
       RecordDenormalLoad(Frame, FCW);
@@ -428,6 +430,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FE
     const uint64_t InputBits = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
     const double Input = std::bit_cast<double>(InputBits);
     const GuestVector Result = OpHandlers<IR::OP_F80CVTTO>::handle8(FCW, Input, Frame);
+    X87IntegerEdge::RecordFloatLoadSNaN(Frame, FCW, X87IntegerEdge::IsFloat64SNaN(InputBits));
     if (Conversion == WasmSoftFloatConversion::FLDFromFloat64 &&
         (InputBits & UINT64_C(0x7ff0000000000000)) == 0 &&
         (InputBits & UINT64_C(0x000fffffffffffff)) != 0) {
@@ -436,13 +439,27 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatConvert(FE
     return ToWasmVector(Result);
   }
   case WasmSoftFloatConversion::ToFloat32: {
-    const GuestVector Input = ToGuestVector(Value);
-    const float Result = OpHandlers<IR::OP_F80CVT>::handle4(FCW, Input, Frame);
+    const auto Words = ToWords(Value);
+    const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
+    if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
+      return FromWords({0xffc00000u, 0, 0, 0});
+    }
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    ScopedSoftFloatState State {FCW, Frame};
+    const float Result = X80SoftFloat(ToGuestVector(Value)).ToF32(&State.State);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
     return FromWords({std::bit_cast<uint32_t>(Result), 0, 0, 0});
   }
   case WasmSoftFloatConversion::ToFloat64: {
-    const GuestVector Input = ToGuestVector(Value);
-    const double Result = OpHandlers<IR::OP_F80CVT>::handle8(FCW, Input, Frame);
+    const auto Words = ToWords(Value);
+    const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
+    if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
+      return FromWords({0, 0xfff80000u, 0, 0});
+    }
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    ScopedSoftFloatState State {FCW, Frame};
+    const double Result = X80SoftFloat(ToGuestVector(Value)).ToF64(&State.State);
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
     const uint64_t ResultBits = std::bit_cast<uint64_t>(Result);
     return FromWords({static_cast<uint32_t>(ResultBits), static_cast<uint32_t>(ResultBits >> 32), 0, 0});
   }

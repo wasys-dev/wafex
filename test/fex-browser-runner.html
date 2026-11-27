@@ -6,12 +6,17 @@
 <title>FEX browser runtime check</title>
 <pre id="result">RUNNING</pre>
 <pre id="progress"></pre>
+<div id="display-container" hidden>
+  <canvas id="fex-display" tabindex="0" style="border: 1px solid #444; image-rendering: pixelated; outline: none;"></canvas>
+  <div id="display-status" style="font: 12px monospace; color: #666;"></div>
+</div>
 <script type="module">
 const result = document.querySelector("#result");
 const progress = document.querySelector("#progress");
 const pass = "::vm-test::pass";
 const fail = "::vm-test::fail";
 const params = new URL(location.href).searchParams;
+const displayEnabled = params.get("display") === "1";
 const cpuArgument = params.get("cpus") ?? "1";
 const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
@@ -200,6 +205,100 @@ async function runRound(kernel, initcpio, round, createDisk) {
   progress.textContent += message + "\n";
   console.log(message);
 }
+
+function setupDisplayBridge() {
+  const container = document.querySelector("#display-container");
+  const canvas = document.querySelector("#fex-display");
+  const status = document.querySelector("#display-status");
+  container.hidden = false;
+  const ctx = canvas.getContext("2d");
+  let activeInputRing = null;
+
+  function modifiersFromEvent(ev) {
+    return (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
+  }
+
+  function pushToSharedRing(event) {
+    if (!activeInputRing) return;
+    const words = new Int32Array(activeInputRing);
+    const view = new DataView(activeInputRing);
+    const capacity = words[2] >>> 0;
+    if (!capacity) return;
+    const useAtomics = typeof SharedArrayBuffer !== "undefined" && activeInputRing instanceof SharedArrayBuffer;
+    const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
+    const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+    if (((tail - head) >>> 0) >= capacity) return;
+    const off = 16 + ((tail % capacity) >>> 0) * 32;
+    view.setUint32(off + 0, event.type >>> 0, true);
+    view.setUint32(off + 4, (Math.round(performance.now()) >>> 0), true);
+    view.setInt32(off + 8, (event.keyOrButton ?? 0) | 0, true);
+    view.setUint32(off + 12, (event.modifiers ?? 0) >>> 0, true);
+    view.setInt32(off + 16, (event.x ?? 0) | 0, true);
+    view.setInt32(off + 20, (event.y ?? 0) | 0, true);
+    view.setInt32(off + 24, (event.dx ?? 0) | 0, true);
+    view.setInt32(off + 28, (event.dy ?? 0) | 0, true);
+    if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
+    else words[1] = ((tail + 1) >>> 0) | 0;
+  }
+
+  const canvasCoords = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: Math.round(ev.clientX - rect.left), y: Math.round(ev.clientY - rect.top) };
+  };
+
+  canvas.addEventListener("mousemove", (ev) => {
+    const { x, y } = canvasCoords(ev);
+    pushToSharedRing({ type: 4, modifiers: modifiersFromEvent(ev), x, y, dx: ev.movementX | 0, dy: ev.movementY | 0 });
+  });
+  canvas.addEventListener("mousedown", (ev) => {
+    canvas.focus();
+    const { x, y } = canvasCoords(ev);
+    pushToSharedRing({ type: 5, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
+  });
+  canvas.addEventListener("mouseup", (ev) => {
+    const { x, y } = canvasCoords(ev);
+    pushToSharedRing({ type: 6, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
+  });
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    pushToSharedRing({
+      type: 7,
+      modifiers: modifiersFromEvent(ev),
+      dx: Math.round(ev.deltaX),
+      dy: Math.round(ev.deltaY),
+    });
+  }, { passive: false });
+  window.addEventListener("keydown", (ev) => {
+    pushToSharedRing({
+      type: 2,
+      keyOrButton: ev.keyCode | 0,
+      modifiers: modifiersFromEvent(ev),
+    });
+  });
+  window.addEventListener("keyup", (ev) => {
+    pushToSharedRing({
+      type: 3,
+      keyOrButton: ev.keyCode | 0,
+      modifiers: modifiersFromEvent(ev),
+    });
+  });
+
+  globalThis.__fexDisplaySink = (msg) => {
+    if (msg.type === "disp_surface_create") {
+      canvas.width = msg.width;
+      canvas.height = msg.height;
+      activeInputRing = msg.sharedInputRing;
+      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height}`;
+    } else if (msg.type === "disp_surface_present") {
+      const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
+      ctx.putImageData(imageData, msg.x, msg.y);
+    } else if (msg.type === "disp_surface_destroy") {
+      status.textContent = `surface #${msg.handle} destroyed`;
+    }
+  };
+}
+
+if (displayEnabled) setupDisplayBridge();
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");

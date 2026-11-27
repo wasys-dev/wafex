@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloatInteger.h"
+#include "X87IntegerEdgeState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -17,12 +18,6 @@ FEXWasmSoftFloatIntegerVector ToWasmVector(FEXCore::VectorRegType Value) {
   // are ABI padding and must not leak uninitialized data across the Wasm call.
   Result[2] &= 0xffff;
   Result[3] = 0;
-  return Result;
-}
-
-FEXCore::VectorRegType FromWasmVector(FEXWasmSoftFloatIntegerVector Value) {
-  FEXCore::VectorRegType Result {};
-  std::memcpy(&Result, &Value, sizeof(Result));
   return Result;
 }
 
@@ -71,36 +66,18 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmSoftFloatToInteger(FEXCore::Co
     ERROR_AND_DIE_FMT("Wasm x87 float-to-integer bridge received invalid truncate value {}", Truncate);
   }
 
-  const FEXCore::VectorRegType Source = FromWasmVector(Value);
   const uint16_t ControlWord = Frame->State.FCW;
+  FEXCore::CPU::X87IntegerStoreSize StoreSize {};
   switch (Width) {
-  case 16: {
-    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
-    FEXCore::CPU::ScopedSoftFloatState State {ControlWord, Frame};
-    const X80SoftFloat Extended {Source};
-    int32_t Converted;
-    if (Truncate != 0) {
-      Converted = extF80_to_i32(&State.State, Extended, softfloat_round_minMag, false);
-    } else {
-      Converted = Extended.ToI32(&State.State);
-    }
-
-    if ((State.State.exceptionFlags & softfloat_flag_invalid) || Converted < INT16_MIN || Converted > INT16_MAX) {
-      State.State.exceptionFlags |= softfloat_flag_invalid;
-      return static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN));
-    }
-    return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(Converted)));
-  }
-  case 32:
-    if (Truncate != 0) {
-      return static_cast<uint64_t>(FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CVTINT>::handle4t(ControlWord, Source, Frame));
-    }
-    return static_cast<uint64_t>(FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CVTINT>::handle4(ControlWord, Source, Frame));
-  case 64:
-    if (Truncate != 0) {
-      return static_cast<uint64_t>(FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CVTINT>::handle8t(ControlWord, Source, Frame));
-    }
-    return static_cast<uint64_t>(FEXCore::CPU::OpHandlers<FEXCore::IR::OP_F80CVTINT>::handle8(ControlWord, Source, Frame));
+  case 16: StoreSize = FEXCore::CPU::X87IntegerStoreSize::Bits16; break;
+  case 32: StoreSize = FEXCore::CPU::X87IntegerStoreSize::Bits32; break;
+  case 64: StoreSize = FEXCore::CPU::X87IntegerStoreSize::Bits64; break;
   default: ERROR_AND_DIE_FMT("Wasm x87 float-to-integer bridge does not support width {}", Width);
   }
+
+  FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+  const uint64_t Significand = uint64_t {Value[0]} | (uint64_t {Value[1]} << 32);
+  const uint16_t SignExp = static_cast<uint16_t>(Value[2]);
+  const auto Result = FEXCore::CPU::EvaluateX87IntegerStore({Significand, SignExp}, StoreSize, ControlWord, Truncate != 0);
+  return FEXCore::CPU::X87IntegerEdge::CommitScalarIntegerConversion(Frame, ControlWord, StoreSize, Result);
 }

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+#include "Interface/HLE/X87IntegerEdgeState.h"
+
+#include <cassert>
+#include <cstdint>
+
+namespace {
+using namespace FEXCore::CPU;
+using namespace FEXCore::CPU::X87IntegerEdge;
+using namespace FEXCore::X86State;
+
+constexpr uint64_t IntegerBit = X87ExtractDetail::IntegerBit;
+constexpr uint16_t MaxExponent = X87ExtractDetail::MaxExponent;
+constexpr uint16_t Bias = X87ExtractDetail::ExponentBias;
+constexpr uint16_t SignBit = X87ExtractDetail::SignBit;
+
+void ResetFlags(FEXCore::Core::CpuStateFrame& Frame) {
+  for (unsigned i = X87FLAG_IE_LOC; i <= X87FLAG_B_LOC; ++i) {
+    Frame.State.flags[i] = 0;
+  }
+}
+} // namespace
+
+int main() {
+  FEXCore::Core::CpuStateFrame Frame {};
+
+  // 1. Out-of-range int16/int32/int64 conversion with fractional part (e.g., 40000.5 -> int16):
+  //    MUST raise IE, suppress PE, and return sign-extended indefinite.
+  ResetFlags(Frame);
+  const X87ExtractValue FortyThousandHalf {uint64_t {80001} << 47, Bias + 15};
+  auto Res16 = EvaluateX87IntegerStore(FortyThousandHalf, X87IntegerStoreSize::Bits16, 0x037E, false);
+  uint64_t Scalar16 = CommitScalarIntegerConversion(&Frame, 0x037E, X87IntegerStoreSize::Bits16, Res16);
+  assert(Scalar16 == static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 2. Rounding overflow (32767.6 -> 32768 in int16 RNE): raises ONLY IE, suppresses PE.
+  ResetFlags(Frame);
+  const X87ExtractValue NearLimit16 {uint64_t {0x7fff99999999999aULL} << 1, Bias + 14};
+  auto Res16Round = EvaluateX87IntegerStore(NearLimit16, X87IntegerStoreSize::Bits16, 0x037F, false);
+  uint64_t Scalar16Round = CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits16, Res16Round);
+  assert(Scalar16Round == static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  // 3. Unsupported encoding (Exponent != 0, IntegerBit == 0) in int32/int64: raises IE (+ ES/B if unmasked), suppresses PE.
+  ResetFlags(Frame);
+  auto Res32Unsup = EvaluateX87IntegerStore({1, Bias}, X87IntegerStoreSize::Bits32, 0x037E, false);
+  uint64_t Scalar32Unsup = CommitScalarIntegerConversion(&Frame, 0x037E, X87IntegerStoreSize::Bits32, Res32Unsup);
+  assert(Scalar32Unsup == static_cast<uint64_t>(static_cast<int64_t>(INT32_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 4. SNaN / Inf in int64: raises IE, returns INT64_MIN, suppresses PE.
+  ResetFlags(Frame);
+  auto Res64Inf = EvaluateX87IntegerStore({IntegerBit, SignBit | MaxExponent}, X87IntegerStoreSize::Bits64, 0x037F, true);
+  uint64_t Scalar64Inf = CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits64, Res64Inf);
+  assert(Scalar64Inf == static_cast<uint64_t>(INT64_MIN));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  // 5. Inexact FISTTP (1.75 -> 1) with unmasked PM (FCW=0x035F): sets PE + ES + B.
+  ResetFlags(Frame);
+  auto Res32Trunc = EvaluateX87IntegerStore({uint64_t {7} << 61, Bias}, X87IntegerStoreSize::Bits32, 0x035F, true);
+  uint64_t Scalar32Trunc = CommitScalarIntegerConversion(&Frame, 0x035F, X87IntegerStoreSize::Bits32, Res32Trunc);
+  assert(Scalar32Trunc == 1);
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 1);
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 6. Float32/Float64 SNaN load & Unsupported ext80 store checks.
+  assert(IsFloat32SNaN(0x7f800001u) && !IsFloat32SNaN(0x7fc00001u));
+  assert(IsFloat64SNaN(UINT64_C(0x7ff0000000000001)) && !IsFloat64SNaN(UINT64_C(0x7ff8000000000001)));
+
+  ResetFlags(Frame);
+  RecordFloatLoadSNaN(&Frame, 0x037E, IsFloat32SNaN(0x7f800001u));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(CheckUnsupportedExt80Store(&Frame, 0x037E, 1, Bias));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  return 0;
+}

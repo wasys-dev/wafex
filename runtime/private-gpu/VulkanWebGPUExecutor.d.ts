@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+
+export function inspectSpirvHeader(bytes: Uint8Array): {
+  valid: boolean;
+  reason?: string;
+  versionMajor?: number;
+  versionMinor?: number;
+  generator?: number;
+  bound?: number;
+  capabilities?: number[];
+  executionModel?: number | null;
+};
+
+export function compileSpirvToWgsl(
+  bytes: Uint8Array,
+  options?: {
+    stageHint?: number;
+    cache?: Map<string, string>;
+    precompiledWgsl?: Map<string, string>;
+    nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
+  },
+): { hash: string; wgsl: string; cached: boolean; info?: unknown };
+
+export function createVulkanWebGPUExecutor(options: {
+  device: unknown;
+  canvasContext?: unknown;
+  format?: string;
+  nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
+  precompiledWgsl?: Map<string, string>;
+  onPresent?: (ev: { swapchainId: number; imageIndex: number }) => void;
+}): {
+  state: unknown;
+  wgslCache: Map<string, string>;
+  executeBatch(commands: Array<Record<string, unknown>>): void;
+  destroy(): void;
+};

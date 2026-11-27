@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+#include "ThunkLibs/libvulkan/VulkanBridgeABI.h"
+#include "ThunkLibs/libvulkan/VulkanBridgeRuntime.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#define CHECK(cond)                                                          \
+  do {                                                                       \
+    if (!(cond)) {                                                           \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                          \
+    }                                                                        \
+  } while (0)
+
+namespace {
+
+struct DecodedVkCmd {
+  uint16_t type = 0;
+  uint32_t size_bytes = 0;
+  uint32_t w0 = 0;
+  uint32_t w1 = 0;
+};
+
+struct MockVkGpuState {
+  int32_t next_ctx = 200;
+  int create_calls = 0;
+  int destroy_calls = 0;
+  int submit_calls = 0;
+  uint32_t last_flags = 0;
+  FexGpuCmdRingHeader* ring_hdr = nullptr;
+  const uint8_t* staging = nullptr;
+  std::vector<DecodedVkCmd> decoded;
+};
+
+int32_t MockCreate(int32_t disp_handle, uint64_t cmd_ring_ptr, uint32_t cmd_ring_bytes,
+                   uint64_t staging_ptr, uint32_t staging_bytes, void* userdata) {
+  (void)disp_handle;
+  (void)cmd_ring_bytes;
+  (void)staging_bytes;
+  auto* st = static_cast<MockVkGpuState*>(userdata);
+  ++st->create_calls;
+  st->ring_hdr = reinterpret_cast<FexGpuCmdRingHeader*>(static_cast<uintptr_t>(cmd_ring_ptr));
+  st->staging = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(staging_ptr));
+  return st->next_ctx++;
+}
+
+int32_t MockDestroy(int32_t ctx_handle, void* userdata) {
+  (void)ctx_handle;
+  auto* st = static_cast<MockVkGpuState*>(userdata);
+  ++st->destroy_calls;
+  return 0;
+}
+
+int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, void* userdata) {
+  (void)ctx_handle;
+  auto* st = static_cast<MockVkGpuState*>(userdata);
+  ++st->submit_calls;
+  st->last_flags = flags;
+
+  auto* hdr = st->ring_hdr;
+  CHECK(hdr != nullptr);
+  CHECK(hdr->magic == FEX_GPU_RING_MAGIC);
+  const uint8_t* data = reinterpret_cast<const uint8_t*>(hdr) + hdr->data_offset;
+  uint32_t r = hdr->read_offset;
+  const uint32_t cap = hdr->data_bytes;
+
+  while (r != write_offset) {
+    FexGpuCmdHeader pkt{};
+    std::memcpy(&pkt, data + r, sizeof(pkt));
+    CHECK(pkt.size_bytes >= sizeof(FexGpuCmdHeader));
+    CHECK((pkt.size_bytes % FEX_GPU_CMD_ALIGN) == 0u);
+    if (pkt.type != FEX_GPU_CMD_NOP) {
+      DecodedVkCmd cmd{};
+      cmd.type = pkt.type;
+      cmd.size_bytes = pkt.size_bytes;
+      if (pkt.size_bytes >= 16u) {
+        std::memcpy(&cmd.w0, data + r + 8u, sizeof(uint32_t));
+        std::memcpy(&cmd.w1, data + r + 12u, sizeof(uint32_t));
+      }
+      st->decoded.push_back(cmd);
+    }
+    r = (r + pkt.size_bytes) % cap;
+  }
+  hdr->read_offset = r;
+  return 0;
+}
+
+} // namespace
+
+int main() {
+  fex::vk::ResetVulkanBridgeForTesting();
+  MockVkGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdDispatch") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr);
+
+  VkApplicationInfo app_info{0, nullptr, "vk-test", 1, "fex", 1, VK_MAKE_API_VERSION(0, 1, 2, 0)};
+  VkInstanceCreateInfo ici{0, nullptr, 0, &app_info, 0, nullptr, 0, nullptr};
+  VkInstance inst = nullptr;
+  CHECK(fex_vkCreateInstance(&ici, nullptr, &inst) == VK_SUCCESS && inst != nullptr);
+
+  uint32_t phys_count = 0;
+  CHECK(fex_vkEnumeratePhysicalDevices(inst, &phys_count, nullptr) == VK_SUCCESS && phys_count == 1);
+  VkPhysicalDevice phys = nullptr;
+  CHECK(fex_vkEnumeratePhysicalDevices(inst, &phys_count, &phys) == VK_SUCCESS && phys != nullptr);
+
+  VkPhysicalDeviceProperties props{};
+  fex_vkGetPhysicalDeviceProperties(phys, &props);
+  CHECK(props.deviceID == 0xFE86u);
+
+  uint32_t qf_count = 0;
+  fex_vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, nullptr);
+  CHECK(qf_count == 1);
+  VkQueueFamilyProperties qf_props{};
+  fex_vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, &qf_props);
+  CHECK((qf_props.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0);
+
+  VkPhysicalDeviceMemoryProperties mem_props{};
+  fex_vkGetPhysicalDeviceMemoryProperties(phys, &mem_props);
+  CHECK(mem_props.memoryTypeCount == 2);
+
+  float qprio = 1.0f;
+  VkDeviceQueueCreateInfo qci{0, nullptr, 0, 0, 1, &qprio};
+  VkDeviceCreateInfo dci{0, nullptr, 0, 1, &qci, 0, nullptr, 0, nullptr, nullptr};
+  VkDevice dev = nullptr;
+  CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev) == VK_SUCCESS && dev != nullptr);
+  CHECK(mock.create_calls == 1);
+
+  VkQueue queue = nullptr;
+  fex_vkGetDeviceQueue(dev, 0, 0, &queue);
+  CHECK(queue != nullptr);
+
+  VkSwapchainCreateInfoKHR sci{0, nullptr, 0, nullptr, 2, VK_FORMAT_B8G8R8A8_UNORM, 0, {640, 480}, 1, 0};
+  VkSwapchainKHR swapchain = nullptr;
+  CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &swapchain) == VK_SUCCESS);
+
+  uint32_t img_idx = 99;
+  CHECK(fex_vkAcquireNextImageKHR(dev, swapchain, ~0ULL, nullptr, nullptr, &img_idx) == VK_SUCCESS);
+  CHECK(img_idx == 0);
+
+  // Mapped staging buffer write -> vkFlushMappedMemoryRanges
+  VkBufferCreateInfo bci{0, nullptr, 0, 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0};
+  VkBuffer buf = nullptr;
+  CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf) == VK_SUCCESS);
+  VkMemoryAllocateInfo mai{0, nullptr, 64, 1};
+  VkDeviceMemory mem = nullptr;
+  CHECK(fex_vkAllocateMemory(dev, &mai, nullptr, &mem) == VK_SUCCESS);
+  CHECK(fex_vkBindBufferMemory(dev, buf, mem, 0) == VK_SUCCESS);
+
+  void* mapped = nullptr;
+  CHECK(fex_vkMapMemory(dev, mem, 0, 64, 0, &mapped) == VK_SUCCESS && mapped != nullptr);
+  const uint32_t payload[4] = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+  std::memcpy(mapped, payload, sizeof(payload));
+  VkMappedMemoryRange range{0, nullptr, mem, 0, 16};
+  CHECK(fex_vkFlushMappedMemoryRanges(dev, 1, &range) == VK_SUCCESS);
+  fex_vkUnmapMemory(dev, mem);
+
+  // Shaders & Pipelines
+  const uint32_t spirv_words[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+  VkShaderModuleCreateInfo smci{0, nullptr, 0, sizeof(spirv_words), spirv_words};
+  VkShaderModule cs_mod = nullptr, vs_mod = nullptr, fs_mod = nullptr;
+  CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &cs_mod) == VK_SUCCESS);
+  CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &vs_mod) == VK_SUCCESS);
+  CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &fs_mod) == VK_SUCCESS);
+
+  VkPipelineLayoutCreateInfo plci{0, nullptr, 0, 0, nullptr, 0, nullptr};
+  VkPipelineLayout playout = nullptr;
+  CHECK(fex_vkCreatePipelineLayout(dev, &plci, nullptr, &playout) == VK_SUCCESS);
+
+  VkComputePipelineCreateInfo cpci{
+      0, nullptr, 0, {0, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs_mod, "main", nullptr}, playout};
+  VkPipeline compute_pipe = nullptr;
+  CHECK(fex_vkCreateComputePipelines(dev, nullptr, 1, &cpci, nullptr, &compute_pipe) == VK_SUCCESS);
+
+  VkPipelineShaderStageCreateInfo stages[2] = {
+      {0, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main", nullptr},
+      {0, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main", nullptr},
+  };
+  VkGraphicsPipelineCreateInfo gpci{0, nullptr, 0, 2, stages, playout, nullptr, 0};
+  VkPipeline graphics_pipe = nullptr;
+  CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1, &gpci, nullptr, &graphics_pipe) == VK_SUCCESS);
+
+  // Record compute dispatch + graphics render pass
+  VkCommandPoolCreateInfo cp_info{0, nullptr, 0, 0};
+  VkCommandPool pool = nullptr;
+  CHECK(fex_vkCreateCommandPool(dev, &cp_info, nullptr, &pool) == VK_SUCCESS);
+  VkCommandBufferAllocateInfo cb_alloc{0, nullptr, pool, 0, 1};
+  VkCommandBuffer cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &cmd) == VK_SUCCESS);
+
+  VkCommandBufferBeginInfo cbbi{0, nullptr, 0, nullptr};
+  CHECK(fex_vkBeginCommandBuffer(cmd, &cbbi) == VK_SUCCESS);
+  fex_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipe);
+  fex_vkCmdDispatch(cmd, 4, 1, 1);
+
+  VkClearValue clear_val{{{0.2f, 0.4f, 0.6f, 1.0f}}};
+  VkRenderPassBeginInfo rpbi{0, nullptr, nullptr, nullptr, {{0, 0}, {640, 480}}, 1, &clear_val};
+  fex_vkCmdBeginRenderPass(cmd, &rpbi, 0);
+  fex_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipe);
+  VkDeviceSize voff = 0;
+  fex_vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &voff);
+  fex_vkCmdDraw(cmd, 3, 1, 0, 0);
+  fex_vkCmdEndRenderPass(cmd);
+  CHECK(fex_vkEndCommandBuffer(cmd) == VK_SUCCESS);
+
+  CHECK(mock.submit_calls == 0);
+
+  VkSubmitInfo submit_info{0, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &submit_info, nullptr) == VK_SUCCESS);
+  CHECK(mock.submit_calls == 1);
+  CHECK(mock.last_flags == FEX_GPU_SUBMIT_NONE);
+
+  // Verify both compute dispatch and graphics draw arrived in that single batch!
+  bool saw_upload = false, saw_dispatch = false, saw_draw = false, saw_submit = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) saw_upload = true;
+    if (c.type == FEX_GPU_VK_CMD_DISPATCH && c.w0 == 4u) saw_dispatch = true;
+    if (c.type == FEX_GPU_VK_CMD_DRAW && c.w0 == 3u) saw_draw = true;
+    if (c.type == FEX_GPU_VK_CMD_QUEUE_SUBMIT && c.w1 == 1u) saw_submit = true;
+  }
+  CHECK(saw_upload && saw_dispatch && saw_draw && saw_submit);
+
+  VkResult present_res = VK_ERROR_INITIALIZATION_FAILED;
+  VkPresentInfoKHR pi{0, nullptr, 0, nullptr, 1, &swapchain, &img_idx, &present_res};
+  CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS && present_res == VK_SUCCESS);
+  CHECK(mock.submit_calls == 2);
+  CHECK(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
+  CHECK(mock.decoded.back().type == FEX_GPU_VK_CMD_QUEUE_PRESENT);
+
+  CHECK(fex_vkQueueWaitIdle(queue) == VK_SUCCESS);
+  CHECK(fex_vkDeviceWaitIdle(dev) == VK_SUCCESS);
+  fex_vkDestroyShaderModule(dev, cs_mod, nullptr);
+  fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
+  fex_vkDestroyShaderModule(dev, fs_mod, nullptr);
+  fex_vkDestroyDevice(dev, nullptr);
+  CHECK(mock.destroy_calls == 1);
+  fex_vkDestroyInstance(inst, nullptr);
+  return 0;
+}

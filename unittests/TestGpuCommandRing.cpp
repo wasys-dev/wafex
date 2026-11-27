@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GpuBridgeABI.h"
+#include "ThunkLibs/libEGL/EGLBridgeRuntime.h"
+#include "ThunkLibs/libGL/GLBridgeRuntime.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct DecodedPacket {
+  uint16_t type = 0;
+  uint16_t flags = 0;
+  uint32_t size_bytes = 0;
+  uint32_t arg0 = 0;
+  uint32_t arg1 = 0;
+};
+
+struct MockGpuState {
+  int32_t next_ctx = 100;
+  int create_calls = 0;
+  int destroy_calls = 0;
+  int submit_calls = 0;
+  uint32_t last_flags = 0;
+  FexGpuCmdRingHeader* ring_hdr = nullptr;
+  const uint8_t* staging = nullptr;
+  uint32_t staging_bytes = 0;
+  std::vector<DecodedPacket> decoded;
+};
+
+int32_t MockCreate(int32_t disp_handle, uint64_t cmd_ring_ptr, uint32_t cmd_ring_bytes,
+                   uint64_t staging_ptr, uint32_t staging_bytes, void* userdata) {
+  (void)disp_handle;
+  (void)cmd_ring_bytes;
+  auto* st = static_cast<MockGpuState*>(userdata);
+  ++st->create_calls;
+  st->ring_hdr = reinterpret_cast<FexGpuCmdRingHeader*>(static_cast<uintptr_t>(cmd_ring_ptr));
+  st->staging = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(staging_ptr));
+  st->staging_bytes = staging_bytes;
+  return st->next_ctx++;
+}
+
+int32_t MockDestroy(int32_t ctx_handle, void* userdata) {
+  (void)ctx_handle;
+  auto* st = static_cast<MockGpuState*>(userdata);
+  ++st->destroy_calls;
+  return 0;
+}
+
+int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, void* userdata) {
+  (void)ctx_handle;
+  auto* st = static_cast<MockGpuState*>(userdata);
+  ++st->submit_calls;
+  st->last_flags = flags;
+  auto* hdr = st->ring_hdr;
+  assert(hdr != nullptr);
+  assert(hdr->magic == FEX_GPU_RING_MAGIC);
+  assert(hdr->version == FEX_GPU_ABI_VERSION);
+
+  const uint8_t* data = reinterpret_cast<const uint8_t*>(hdr) + hdr->data_offset;
+  uint32_t r = hdr->read_offset;
+  const uint32_t cap = hdr->data_bytes;
+
+  while (r != write_offset) {
+    assert(r < cap);
+    assert((r % FEX_GPU_CMD_ALIGN) == 0u);
+    FexGpuCmdHeader pkt{};
+    std::memcpy(&pkt, data + r, sizeof(pkt));
+    assert(pkt.size_bytes >= sizeof(FexGpuCmdHeader));
+    assert((pkt.size_bytes % FEX_GPU_CMD_ALIGN) == 0u);
+    assert(r + pkt.size_bytes <= cap);
+
+    if (pkt.type != FEX_GPU_CMD_NOP) {
+      DecodedPacket rec{};
+      rec.type = pkt.type;
+      rec.flags = pkt.flags;
+      rec.size_bytes = pkt.size_bytes;
+      if (pkt.size_bytes >= 16u) {
+        std::memcpy(&rec.arg0, data + r + 8u, sizeof(uint32_t));
+        std::memcpy(&rec.arg1, data + r + 12u, sizeof(uint32_t));
+      }
+      st->decoded.push_back(rec);
+    }
+    r = (r + pkt.size_bytes) % cap;
+  }
+
+  hdr->read_offset = r;
+  return 0;
+}
+
+void TestBatchedDrawAndSingleSubmit() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  EGLDisplay dpy = fex_eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  EGLint maj = 0, min = 0;
+  assert(fex_eglInitialize(dpy, &maj, &min) == EGL_TRUE && maj == 1 && min == 5);
+  EGLConfig cfg = nullptr;
+  EGLint ncfg = 0;
+  assert(fex_eglChooseConfig(dpy, nullptr, &cfg, 1, &ncfg) == EGL_TRUE && ncfg == 1);
+  EGLSurface surf = fex_eglCreateWindowSurface(dpy, cfg, 7, nullptr);
+  EGLContext ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
+  assert(fex_eglMakeCurrent(dpy, surf, surf, ctx) == EGL_TRUE);
+  assert(mock.create_calls == 1);
+
+  fex_glViewport(0, 0, 800, 600);
+  fex_glClearColor(0.1f, 0.2f, 0.3f, 1.0f);
+  fex_glClear(GL_COLOR_BUFFER_BIT);
+
+  const GLuint vs = fex_glCreateShader(GL_VERTEX_SHADER);
+  const GLuint fs = fex_glCreateShader(GL_FRAGMENT_SHADER);
+  const char* vs_src = "void main() { gl_Position = vec4(0.0); }";
+  const char* fs_src = "void main() { gl_FragColor = vec4(1.0); }";
+  fex_glShaderSource(vs, 1, &vs_src, nullptr);
+  fex_glCompileShader(vs);
+  fex_glShaderSource(fs, 1, &fs_src, nullptr);
+  fex_glCompileShader(fs);
+
+  const GLuint prog = fex_glCreateProgram();
+  fex_glAttachShader(prog, vs);
+  fex_glAttachShader(prog, fs);
+  fex_glLinkProgram(prog);
+  fex_glUseProgram(prog);
+
+  GLuint bufs[2]{};
+  fex_glGenBuffers(2, bufs);
+  fex_glBindBuffer(GL_ARRAY_BUFFER, bufs[0]);
+  const float verts[9] = {0.f, 0.5f, 0.f, -0.5f, -0.5f, 0.f, 0.5f, -0.5f, 0.f};
+  fex_glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+  fex_glVertexAttribPointer(0, 3, GL_FLOAT, 0, 12, nullptr);
+
+  fex_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bufs[1]);
+  const uint16_t idx[3] = {0, 1, 2};
+  fex_glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
+
+  GLuint tex = 0;
+  fex_glGenTextures(1, &tex);
+  fex_glBindTexture(GL_TEXTURE_2D, tex);
+  const uint32_t pixels[4] = {0xFF112233u, 0xFF445566u, 0xFF778899u, 0xFFAABBCCu};
+  fex_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+  fex_glDrawArrays(GL_TRIANGLES, 0, 3);
+  fex_glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, nullptr);
+
+  // Zero submits before explicit flush/swap!
+  assert(mock.submit_calls == 0);
+
+  assert(fex_eglSwapBuffers(dpy, surf) == EGL_TRUE);
+  assert(mock.submit_calls == 1);
+  assert(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
+
+  // Verify expected batched opcode sequence + SWAP_BUFFERS at end (18 packets).
+  assert(mock.decoded.size() == 18);
+  assert(mock.decoded.front().type == FEX_GPU_CMD_VIEWPORT);
+  assert(mock.decoded[15].type == FEX_GPU_CMD_DRAW_ARRAYS);
+  assert(mock.decoded[16].type == FEX_GPU_CMD_DRAW_ELEMENTS);
+  assert(mock.decoded.back().type == FEX_GPU_CMD_SWAP_BUFFERS);
+  assert(mock.decoded.back().arg0 == 7u);
+
+  fex_eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  fex_eglDestroyContext(dpy, ctx);
+  fex_eglDestroySurface(dpy, surf);
+  fex_eglTerminate(dpy);
+  assert(mock.destroy_calls == 1);
+}
+
+void TestRingWrapAroundAndStagingBounds() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  // Use small 256B ring and 256B staging to force multiple wrap-arounds.
+  auto* ctx = fex::gpu::CreateGpuContext(3, fex::gpu::GpuBridgeConfig{256u, 256u});
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  // Enqueue 30 draw calls (30 * 24B = 720B > 256B) -> triggers automatic sync flushes + wrap.
+  for (int i = 0; i < 30; ++i) {
+    fex_glDrawArrays(GL_TRIANGLES, i, 3);
+  }
+  fex_glFlush();
+
+  int draw_count = 0;
+  for (const auto& p : mock.decoded) {
+    assert((p.size_bytes % FEX_GPU_CMD_ALIGN) == 0u);
+    if (p.type == FEX_GPU_CMD_DRAW_ARRAYS) {
+      assert(static_cast<int>(p.arg1) == draw_count);
+      ++draw_count;
+    }
+  }
+  assert(draw_count == 30);
+  assert(mock.submit_calls >= 3);
+
+  // Test staging wrap-around: upload 160B twice in a 256B staging buffer.
+  const int submits_before = mock.submit_calls;
+  std::vector<uint8_t> chunk(160, 0xAB);
+  GLuint buf = 0;
+  fex_glGenBuffers(1, &buf);
+  fex_glBindBuffer(GL_ARRAY_BUFFER, buf);
+  fex_glBufferData(GL_ARRAY_BUFFER, 160, chunk.data(), GL_STATIC_DRAW);
+  fex_glBufferData(GL_ARRAY_BUFFER, 160, chunk.data(), GL_STATIC_DRAW);
+  assert(mock.submit_calls > submits_before);
+
+  // Oversized upload (> 256B staging) must not corrupt staging_offset.
+  const uint32_t off_before = fex::gpu::GetGpuStagingOffset(ctx);
+  std::vector<uint8_t> too_big(512, 0xCD);
+  fex_glBufferData(GL_ARRAY_BUFFER, 512, too_big.data(), GL_STATIC_DRAW);
+  assert(fex::gpu::GetGpuStagingOffset(ctx) == off_before);
+
+  fex::gpu::DestroyGpuContext(ctx);
+  assert(mock.destroy_calls == 1);
+
+  // Test SDL_GL_* hookup helpers.
+  SDL_GLContext sdl_ctx = fex_SDL_GL_CreateContext(nullptr);
+  assert(sdl_ctx != nullptr);
+  fex_glClear(GL_COLOR_BUFFER_BIT);
+  const int pre_swap = mock.submit_calls;
+  fex_SDL_GL_SwapWindow(nullptr);
+  assert(mock.submit_calls == pre_swap + 1);
+  assert(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
+  fex_SDL_GL_DeleteContext(sdl_ctx);
+}
+
+} // namespace
+
+int main() {
+  TestBatchedDrawAndSingleSubmit();
+  TestRingWrapAroundAndStagingBounds();
+  return 0;
+}

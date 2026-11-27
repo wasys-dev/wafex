@@ -3,6 +3,7 @@
 #include "X87Examine.h"
 #include "X87CompareSqrtState.h"
 #include "X87ExtractState.h"
+#include "X87IntegerEdgeState.h"
 #include "X87IntegerStoreState.h"
 #include "X87PremExtractState.h"
 #include "X87RemainderState.h"
@@ -645,7 +646,36 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
     break;
   }
   case WasmSoftFloatUnaryOperation::BCDLoad: Result = OpHandlers<IR::OP_F80BCDLOAD>::handle(FCW, Source, Frame); break;
-  case WasmSoftFloatUnaryOperation::BCDStore: Result = OpHandlers<IR::OP_F80BCDSTORE>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::BCDStore: {
+    const auto Words = ToWords(Value);
+    const uint64_t Significand = uint64_t {Words[0]} | (uint64_t {Words[1]} << 32);
+    if (X87IntegerEdge::CheckUnsupportedExt80Store(Frame, FCW, Significand, static_cast<uint16_t>(Words[2]))) {
+      return FromWords({0, 0xc000'0000u, 0xffff, 0});
+    }
+    FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+    X80SoftFloat Src1 = Source;
+    ScopedSoftFloatState State {FCW, Frame};
+    const bool Negative = Src1.Top.Sign;
+    Src1 = X80SoftFloat::FRNDINT(&State.State, Src1);
+    Src1.Top.Sign = 0;
+    uint64_t Tmp = Src1.ToI64(&State.State);
+    constexpr uint64_t MaxPackedBCD = 999'999'999'999'999'999ULL;
+    if (Tmp > MaxPackedBCD || (State.State.exceptionFlags & softfloat_flag_invalid) != 0) {
+      // Out-of-range / NaN / Inf raises #IA and suppresses #PE.
+      State.State.exceptionFlags = softfloat_flag_invalid;
+      X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+      return FromWords({0, 0xc000'0000u, 0xffff, 0});
+    }
+    X87UnaryEdge::SignalSoftFloatUnmasked(Frame, FCW, State.State.exceptionFlags);
+    std::array<uint8_t, 16> BCD {};
+    for (size_t i = 0; i < 9 && Tmp != 0; ++i) {
+      const uint8_t Digit = static_cast<uint8_t>(Tmp % 100);
+      Tmp /= 100;
+      BCD[i] = static_cast<uint8_t>(((Digit / 10) << 4) | (Digit % 10));
+    }
+    BCD[9] = Negative ? 0x80 : 0;
+    return std::bit_cast<WasmSoftFloatVector>(BCD);
+  }
   case WasmSoftFloatUnaryOperation::ReducedSin: return FromDouble(OpHandlers<IR::OP_F64SIN>::handle(ToDouble(Value), Frame));
   case WasmSoftFloatUnaryOperation::ReducedCos: return FromDouble(OpHandlers<IR::OP_F64COS>::handle(ToDouble(Value), Frame));
   case WasmSoftFloatUnaryOperation::ReducedTan: return FromDouble(OpHandlers<IR::OP_F64TAN>::handle(ToDouble(Value), Frame));

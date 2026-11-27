@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: MIT
+
+export const WL_SHM_FORMAT_ARGB8888 = 0;
+export const WL_SHM_FORMAT_XRGB8888 = 1;
+export const WL_SHM_FORMAT_RGBA8888 = 0x34324152;
+export const WL_SHM_FORMAT_ABGR8888 = 0x34324241;
+
+// Matches DisplayBridgeABI.h FexDispPixelFormat (ARGB8888=1, RGBA8888=2, ABGR8888=3)
+const DISP_FORMAT_ARGB8888 = 1;
+const DISP_FORMAT_RGBA8888 = 2;
+const DISP_FORMAT_ABGR8888 = 3;
+
+function toDisplayPixelFormat(wlFormat) {
+  switch (wlFormat) {
+    case WL_SHM_FORMAT_ARGB8888:
+    case WL_SHM_FORMAT_XRGB8888:
+      return DISP_FORMAT_ARGB8888;
+    case WL_SHM_FORMAT_RGBA8888:
+      return DISP_FORMAT_RGBA8888;
+    case WL_SHM_FORMAT_ABGR8888:
+      return DISP_FORMAT_ABGR8888;
+    default:
+      return DISP_FORMAT_ARGB8888;
+  }
+}
+
+function mergeRects(rects, maxW, maxH) {
+  if (!rects.length) return { x: 0, y: 0, width: maxW, height: maxH };
+  let minX = maxW;
+  let minY = maxH;
+  let maxX = 0;
+  let maxY = 0;
+  for (const r of rects) {
+    const rx = Math.max(0, r.x | 0);
+    const ry = Math.max(0, r.y | 0);
+    const rw = Math.max(0, r.width | 0);
+    const rh = Math.max(0, r.height | 0);
+    if (rw === 0 || rh === 0) continue;
+    minX = Math.min(minX, rx);
+    minY = Math.min(minY, ry);
+    maxX = Math.max(maxX, Math.min(maxW, rx + rw));
+    maxY = Math.max(maxY, Math.min(maxH, ry + rh));
+  }
+  if (maxX <= minX || maxY <= minY) {
+    return { x: 0, y: 0, width: maxW, height: maxH };
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+/**
+ * Private in-host Wayland compositor managing wl_compositor, wl_shm,
+ * xdg_wm_base/xdg_toplevel, wl_seat (keyboard/pointer), and GPU/display
+ * surface handoff into fex_disp_v1 / fex_gpu_v1.
+ */
+export function createWaylandCompositor({
+  memory,
+  display,
+  gpu,
+  onGpuPresent,
+  onTitleChange,
+  onXdgConfigure,
+  onXdgClose,
+  onKeyboardEvent,
+  onPointerEvent,
+} = {}) {
+  let nextPoolId = 1;
+  let nextBufferId = 1;
+  let nextSurfaceId = 1;
+  let nextXdgSurfaceId = 1;
+  let nextToplevelId = 1;
+  let nextSerial = 1;
+
+  const shmPools = new Map();
+  const shmBuffers = new Map();
+  const surfaces = new Map();
+  const xdgSurfaces = new Map();
+  const toplevels = new Map();
+
+  const seat = {
+    keyboardFocus: 0,
+    pointerFocus: 0,
+    pointerX: 0,
+    pointerY: 0,
+    modifiers: 0,
+    pressedKeys: new Set(),
+  };
+
+  function createShmPool(guestPtr, sizeBytes) {
+    const ptr = typeof guestPtr === "bigint" ? guestPtr : BigInt(guestPtr);
+    const size = sizeBytes >>> 0;
+    if (ptr < 0n || size === 0) throw new RangeError("invalid wl_shm_pool");
+    if (memory && Number(ptr) + size > memory.buffer.byteLength) {
+      throw new RangeError("wl_shm_pool exceeds WebAssembly.Memory");
+    }
+    const id = nextPoolId++;
+    shmPools.set(id, { id, guestPtr: ptr, sizeBytes: size });
+    return id;
+  }
+
+  function resizeShmPool(poolId, newSize) {
+    const pool = shmPools.get(poolId);
+    if (!pool) throw new Error(`unknown wl_shm_pool ${poolId}`);
+    const size = newSize >>> 0;
+    if (size < pool.sizeBytes) throw new RangeError("wl_shm_pool cannot shrink");
+    if (memory && Number(pool.guestPtr) + size > memory.buffer.byteLength) {
+      throw new RangeError("wl_shm_pool resize exceeds WebAssembly.Memory");
+    }
+    pool.sizeBytes = size;
+  }
+
+  function destroyShmPool(poolId) {
+    shmPools.delete(poolId);
+  }
+
+  function createShmBuffer(poolId, offset, width, height, stride, format = WL_SHM_FORMAT_ARGB8888) {
+    const pool = shmPools.get(poolId);
+    if (!pool) throw new Error(`unknown wl_shm_pool ${poolId}`);
+    const off = offset >>> 0;
+    const w = width >>> 0;
+    const h = height >>> 0;
+    const s = stride >>> 0;
+    if (w === 0 || h === 0 || s < w * 4 || off + s * h > pool.sizeBytes) {
+      throw new RangeError("invalid wl_shm_pool buffer geometry");
+    }
+    const id = nextBufferId++;
+    shmBuffers.set(id, {
+      id,
+      poolId,
+      guestPtr: pool.guestPtr + BigInt(off),
+      width: w,
+      height: h,
+      stride: s,
+      format: format >>> 0,
+    });
+    return id;
+  }
+
+  function destroyBuffer(bufferId) {
+    shmBuffers.delete(bufferId);
+  }
+
+  function createSurface() {
+    const id = nextSurfaceId++;
+    surfaces.set(id, {
+      id,
+      pending: {
+        bufferId: 0,
+        dx: 0,
+        dy: 0,
+        damage: [],
+        gpuSurface: null,
+        callbacks: [],
+      },
+      committed: {
+        bufferId: 0,
+        dispHandle: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+        format: 0,
+        guestPtr: 0n,
+        gpuSurface: null,
+      },
+    });
+    return id;
+  }
+
+  function attach(surfaceId, bufferId, dx = 0, dy = 0) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    surf.pending.bufferId = bufferId | 0;
+    surf.pending.dx = dx | 0;
+    surf.pending.dy = dy | 0;
+  }
+
+  function attachGpuSurface(surfaceId, { gpuCtxHandle, dispHandle = 0, width, height, format = WL_SHM_FORMAT_ARGB8888 }) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    surf.pending.gpuSurface = {
+      gpuCtxHandle: gpuCtxHandle | 0,
+      dispHandle: dispHandle | 0,
+      width: width >>> 0,
+      height: height >>> 0,
+      format: format >>> 0,
+    };
+  }
+
+  function damage(surfaceId, x, y, width, height) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    surf.pending.damage.push({ x: x | 0, y: y | 0, width: width | 0, height: height | 0 });
+  }
+
+  function frame(surfaceId, callback) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    if (typeof callback === "function") surf.pending.callbacks.push(callback);
+  }
+
+  function commit(surfaceId) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    const p = surf.pending;
+    const c = surf.committed;
+
+    if (p.gpuSurface) {
+      c.gpuSurface = p.gpuSurface;
+      c.width = p.gpuSurface.width;
+      c.height = p.gpuSurface.height;
+      const rect = mergeRects(p.damage, c.width, c.height);
+      onGpuPresent?.({
+        surfaceId,
+        gpuCtxHandle: c.gpuSurface.gpuCtxHandle,
+        dispHandle: c.gpuSurface.dispHandle,
+        damage: rect,
+        gpu,
+      });
+    } else if (p.bufferId !== 0) {
+      const buf = shmBuffers.get(p.bufferId);
+      if (!buf) throw new Error(`unknown wl_buffer ${p.bufferId}`);
+      const needsCreate =
+        c.dispHandle === 0 ||
+        c.width !== buf.width ||
+        c.height !== buf.height ||
+        c.stride !== buf.stride ||
+        c.format !== buf.format ||
+        c.guestPtr !== buf.guestPtr;
+      if (display) {
+        if (needsCreate) {
+          if (c.dispHandle > 0) display.surface_destroy(c.dispHandle);
+          const handle = display.surface_create(
+            buf.width,
+            buf.height,
+            toDisplayPixelFormat(buf.format),
+            buf.guestPtr,
+            buf.stride,
+          );
+          if (handle <= 0) throw new Error(`fex_disp_v1.surface_create failed: ${handle}`);
+          c.dispHandle = handle;
+        }
+        const rect = needsCreate
+          ? { x: 0, y: 0, width: buf.width, height: buf.height }
+          : mergeRects(p.damage, buf.width, buf.height);
+        display.surface_present(c.dispHandle, rect.x, rect.y, rect.width, rect.height, 1);
+      }
+      c.bufferId = buf.id;
+      c.width = buf.width;
+      c.height = buf.height;
+      c.stride = buf.stride;
+      c.format = buf.format;
+      c.guestPtr = buf.guestPtr;
+    }
+
+    const callbacks = p.callbacks.splice(0);
+    p.damage.length = 0;
+    p.gpuSurface = null;
+
+    const nowMs = Date.now() >>> 0;
+    for (const cb of callbacks) cb(nowMs);
+    return { surfaceId, dispHandle: c.dispHandle, width: c.width, height: c.height };
+  }
+
+  function destroySurface(surfaceId) {
+    const surf = surfaces.get(surfaceId);
+    if (!surf) return;
+    if (display && surf.committed.dispHandle > 0) {
+      display.surface_destroy(surf.committed.dispHandle);
+    }
+    surfaces.delete(surfaceId);
+    if (seat.keyboardFocus === surfaceId) seat.keyboardFocus = 0;
+    if (seat.pointerFocus === surfaceId) seat.pointerFocus = 0;
+  }
+
+  function getXdgSurface(surfaceId) {
+    if (!surfaces.has(surfaceId)) throw new Error(`unknown wl_surface ${surfaceId}`);
+    const id = nextXdgSurfaceId++;
+    xdgSurfaces.set(id, { id, surfaceId, lastAckSerial: 0, pendingSerial: 0 });
+    return id;
+  }
+
+  function getToplevel(xdgSurfaceId) {
+    const xs = xdgSurfaces.get(xdgSurfaceId);
+    if (!xs) throw new Error(`unknown xdg_surface ${xdgSurfaceId}`);
+    const id = nextToplevelId++;
+    toplevels.set(id, { id, xdgSurfaceId, surfaceId: xs.surfaceId, title: "", width: 0, height: 0, states: [] });
+    return id;
+  }
+
+  function setTitle(toplevelId, title) {
+    const tl = toplevels.get(toplevelId);
+    if (!tl) throw new Error(`unknown xdg_toplevel ${toplevelId}`);
+    tl.title = String(title ?? "");
+    onTitleChange?.({ toplevelId, surfaceId: tl.surfaceId, title: tl.title });
+  }
+
+  function configureToplevel(toplevelId, width, height, states = []) {
+    const tl = toplevels.get(toplevelId);
+    if (!tl) throw new Error(`unknown xdg_toplevel ${toplevelId}`);
+    const xs = xdgSurfaces.get(tl.xdgSurfaceId);
+    const serial = nextSerial++;
+    tl.width = width >>> 0;
+    tl.height = height >>> 0;
+    tl.states = [...states];
+    if (xs) xs.pendingSerial = serial;
+    const ev = {
+      toplevelId,
+      xdgSurfaceId: tl.xdgSurfaceId,
+      surfaceId: tl.surfaceId,
+      serial,
+      width: tl.width,
+      height: tl.height,
+      states: tl.states,
+    };
+    onXdgConfigure?.(ev);
+    return ev;
+  }
+
+  function ackConfigure(xdgSurfaceId, serial) {
+    const xs = xdgSurfaces.get(xdgSurfaceId);
+    if (!xs) throw new Error(`unknown xdg_surface ${xdgSurfaceId}`);
+    xs.lastAckSerial = serial >>> 0;
+  }
+
+  function closeToplevel(toplevelId) {
+    const tl = toplevels.get(toplevelId);
+    if (!tl) return;
+    onXdgClose?.({ toplevelId, surfaceId: tl.surfaceId });
+  }
+
+  function setKeyboardFocus(surfaceId) {
+    seat.keyboardFocus = surfaceId | 0;
+  }
+
+  function setPointerFocus(surfaceId) {
+    seat.pointerFocus = surfaceId | 0;
+  }
+
+  function dispatchInputEvent(ev) {
+    if (!ev || typeof ev !== "object") return;
+    const type = ev.type >>> 0;
+    const serial = nextSerial++;
+    const time = (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0;
+    const keyOrBtn = (ev.keyOrButton ?? ev.key_or_button ?? ev.code ?? 0) | 0;
+    const mods = (ev.modifiers ?? 0) >>> 0;
+    seat.modifiers = mods;
+
+    // Support FexDispEventType (KEY_DOWN=2, KEY_UP=3, MOUSE_MOTION=4, BTN_DOWN=5, BTN_UP=6, WHEEL=7, RESIZE=8, QUIT=1)
+    switch (type) {
+      case 1: // QUIT
+        for (const tl of toplevels.values()) closeToplevel(tl.id);
+        break;
+      case 2: // KEY_DOWN
+        seat.pressedKeys.add(keyOrBtn);
+        onKeyboardEvent?.({
+          kind: "key",
+          surfaceId: seat.keyboardFocus,
+          serial,
+          time,
+          key: keyOrBtn,
+          state: 1,
+          modifiers: mods,
+        });
+        break;
+      case 3: // KEY_UP
+        seat.pressedKeys.delete(keyOrBtn);
+        onKeyboardEvent?.({
+          kind: "key",
+          surfaceId: seat.keyboardFocus,
+          serial,
+          time,
+          key: keyOrBtn,
+          state: 0,
+          modifiers: mods,
+        });
+        break;
+      case 4: // MOUSE_MOTION
+        seat.pointerX = ev.x | 0;
+        seat.pointerY = ev.y | 0;
+        onPointerEvent?.({
+          kind: "motion",
+          surfaceId: seat.pointerFocus,
+          time,
+          x: seat.pointerX,
+          y: seat.pointerY,
+        });
+        break;
+      case 5: // MOUSE_BUTTON_DOWN
+      case 6: // MOUSE_BUTTON_UP
+        seat.pointerX = ev.x | 0;
+        seat.pointerY = ev.y | 0;
+        onPointerEvent?.({
+          kind: "button",
+          surfaceId: seat.pointerFocus,
+          serial,
+          time,
+          button: keyOrBtn,
+          state: type === 5 ? 1 : 0,
+          x: seat.pointerX,
+          y: seat.pointerY,
+        });
+        break;
+      case 7: // MOUSE_WHEEL
+        onPointerEvent?.({
+          kind: "axis",
+          surfaceId: seat.pointerFocus,
+          time,
+          dx: ev.dx | 0,
+          dy: ev.dy | 0,
+        });
+        break;
+      case 8: // WINDOW_RESIZE
+        for (const tl of toplevels.values()) {
+          if (seat.keyboardFocus === 0 || tl.surfaceId === seat.keyboardFocus) {
+            configureToplevel(tl.id, ev.x >>> 0, ev.y >>> 0, ["resizing"]);
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  return {
+    seat,
+    surfaces,
+    xdgSurfaces,
+    toplevels,
+    createShmPool,
+    resizeShmPool,
+    destroyShmPool,
+    createShmBuffer,
+    destroyBuffer,
+    createSurface,
+    attach,
+    attachGpuSurface,
+    damage,
+    frame,
+    commit,
+    destroySurface,
+    getXdgSurface,
+    getToplevel,
+    setTitle,
+    configureToplevel,
+    ackConfigure,
+    closeToplevel,
+    setKeyboardFocus,
+    setPointerFocus,
+    dispatchInputEvent,
+  };
+}

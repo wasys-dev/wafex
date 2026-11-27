@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SDL_INIT_TIMER 0x00000001u
+#define SDL_INIT_AUDIO 0x00000010u
+#define SDL_INIT_VIDEO 0x00000020u
+#define SDL_INIT_JOYSTICK 0x00000200u
+#define SDL_INIT_HAPTIC 0x00001000u
+#define SDL_INIT_GAMECONTROLLER 0x00002000u
+#define SDL_INIT_EVENTS 0x00004000u
+#define SDL_INIT_EVERYTHING 0x0000F231u
+
+#define SDL_WINDOWPOS_UNDEFINED_MASK 0x1FFF0000u
+#define SDL_WINDOWPOS_UNDEFINED (0x1FFF0000u | 0u)
+#define SDL_WINDOWPOS_CENTERED_MASK 0x2FFF0000u
+#define SDL_WINDOWPOS_CENTERED (0x2FFF0000u | 0u)
+
+#define SDL_WINDOW_FULLSCREEN 0x00000001u
+#define SDL_WINDOW_OPENGL 0x00000002u
+#define SDL_WINDOW_SHOWN 0x00000004u
+#define SDL_WINDOW_HIDDEN 0x00000008u
+#define SDL_WINDOW_BORDERLESS 0x00000010u
+#define SDL_WINDOW_RESIZABLE 0x00000020u
+#define SDL_WINDOW_MINIMIZED 0x00000040u
+#define SDL_WINDOW_MAXIMIZED 0x00000080u
+#define SDL_WINDOW_VULKAN 0x10000000u
+
+#define SDL_RENDERER_SOFTWARE 0x00000001u
+#define SDL_RENDERER_ACCELERATED 0x00000002u
+#define SDL_RENDERER_PRESENTVSYNC 0x00000004u
+#define SDL_RENDERER_TARGETTEXTURE 0x00000008u
+
+#define SDL_TEXTUREACCESS_STATIC 0
+#define SDL_TEXTUREACCESS_STREAMING 1
+#define SDL_TEXTUREACCESS_TARGET 2
+
+#define SDL_PIXELFORMAT_UNKNOWN 0u
+#define SDL_PIXELFORMAT_RGB888 0x16161804u
+#define SDL_PIXELFORMAT_ARGB8888 0x16362004u
+#define SDL_PIXELFORMAT_RGBA8888 0x16462004u
+#define SDL_PIXELFORMAT_ABGR8888 0x16762004u
+#define SDL_PIXELFORMAT_BGRA8888 0x16862004u
+
+#define SDL_RELEASED 0
+#define SDL_PRESSED 1
+
+enum {
+  SDL_FIRSTEVENT = 0,
+  SDL_QUIT = 0x100,
+  SDL_WINDOWEVENT = 0x200,
+  SDL_KEYDOWN = 0x300,
+  SDL_KEYUP = 0x301,
+  SDL_MOUSEMOTION = 0x400,
+  SDL_MOUSEBUTTONDOWN = 0x401,
+  SDL_MOUSEBUTTONUP = 0x402,
+  SDL_MOUSEWHEEL = 0x403,
+  SDL_LASTEVENT = 0xFFFF
+};
+
+typedef struct SDL_Window SDL_Window;
+typedef struct SDL_Renderer SDL_Renderer;
+typedef struct SDL_Texture SDL_Texture;
+
+typedef struct SDL_Point {
+  int x;
+  int y;
+} SDL_Point;
+
+typedef struct SDL_Rect {
+  int x;
+  int y;
+  int w;
+  int h;
+} SDL_Rect;
+
+typedef struct SDL_Color {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+  uint8_t a;
+} SDL_Color;
+
+typedef struct SDL_PixelFormat {
+  uint32_t format;
+  void* palette;
+  uint8_t BitsPerPixel;
+  uint8_t BytesPerPixel;
+  uint8_t padding[2];
+  uint32_t Rmask;
+  uint32_t Gmask;
+  uint32_t Bmask;
+  uint32_t Amask;
+} SDL_PixelFormat;
+
+typedef struct SDL_Surface {
+  uint32_t flags;
+  SDL_PixelFormat* format;
+  int w;
+  int h;
+  int pitch;
+  void* pixels;
+  void* userdata;
+  int locked;
+  void* list_blitmap;
+  SDL_Rect clip_rect;
+  void* map;
+  int refcount;
+} SDL_Surface;
+
+typedef struct SDL_Keysym {
+  int32_t scancode;
+  int32_t sym;
+  uint16_t mod;
+  uint32_t unused;
+} SDL_Keysym;
+
+typedef struct SDL_CommonEvent {
+  uint32_t type;
+  uint32_t timestamp;
+} SDL_CommonEvent;
+
+typedef struct SDL_WindowEvent {
+  uint32_t type;
+  uint32_t timestamp;
+  uint32_t windowID;
+  uint8_t event;
+  uint8_t padding1;
+  uint8_t padding2;
+  uint8_t padding3;
+  int32_t data1;
+  int32_t data2;
+} SDL_WindowEvent;
+
+typedef struct SDL_KeyboardEvent {
+  uint32_t type;
+  uint32_t timestamp;
+  uint32_t windowID;
+  uint8_t state;
+  uint8_t repeat;
+  uint8_t padding2;
+  uint8_t padding3;
+  SDL_Keysym keysym;
+} SDL_KeyboardEvent;
+
+typedef struct SDL_MouseMotionEvent {
+  uint32_t type;
+  uint32_t timestamp;
+  uint32_t windowID;
+  uint32_t which;
+  uint32_t state;
+  int32_t x;
+  int32_t y;
+  int32_t xrel;
+  int32_t yrel;
+} SDL_MouseMotionEvent;
+
+typedef struct SDL_MouseButtonEvent {
+  uint32_t type;
+  uint32_t timestamp;
+  uint32_t windowID;
+  uint32_t which;
+  uint8_t button;
+  uint8_t state;
+  uint8_t clicks;
+  uint8_t padding1;
+  int32_t x;
+  int32_t y;
+} SDL_MouseButtonEvent;
+
+typedef struct SDL_MouseWheelEvent {
+  uint32_t type;
+  uint32_t timestamp;
+  uint32_t windowID;
+  uint32_t which;
+  int32_t x;
+  int32_t y;
+  uint32_t direction;
+  float preciseX;
+  float preciseY;
+  int32_t mouseX;
+  int32_t mouseY;
+} SDL_MouseWheelEvent;
+
+typedef struct SDL_QuitEvent {
+  uint32_t type;
+  uint32_t timestamp;
+} SDL_QuitEvent;
+
+typedef union SDL_Event {
+  uint32_t type;
+  SDL_CommonEvent common;
+  SDL_WindowEvent window;
+  SDL_KeyboardEvent key;
+  SDL_MouseMotionEvent motion;
+  SDL_MouseButtonEvent button;
+  SDL_MouseWheelEvent wheel;
+  SDL_QuitEvent quit;
+  uint8_t padding[56];
+} SDL_Event;
+
+int SDL_Init(uint32_t flags);
+void SDL_Quit(void);
+const char* SDL_GetError(void);
+
+SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, uint32_t flags);
+void SDL_DestroyWindow(SDL_Window* window);
+SDL_Surface* SDL_GetWindowSurface(SDL_Window* window);
+int SDL_UpdateWindowSurface(SDL_Window* window);
+int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int numrects);
+
+SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, int index, uint32_t flags);
+void SDL_DestroyRenderer(SDL_Renderer* renderer);
+int SDL_SetRenderDrawColor(SDL_Renderer* renderer, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h);
+void SDL_DestroyTexture(SDL_Texture* texture);
+int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pixels, int pitch);
+int SDL_RenderClear(SDL_Renderer* renderer);
+int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* srcrect, const SDL_Rect* dstrect);
+void SDL_RenderPresent(SDL_Renderer* renderer);
+
+int SDL_PollEvent(SDL_Event* event);
+uint32_t SDL_GetTicks(void);
+uint64_t SDL_GetTicks64(void);
+void SDL_Delay(uint32_t ms);
+
+#ifdef __cplusplus
+}
+#endif

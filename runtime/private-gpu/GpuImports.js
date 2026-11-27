@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: MIT
+
+import {
+  createVulkanWebGPUExecutor,
+  decodeVulkanCommand,
+  isVulkanOpcode,
+} from "./VulkanWebGPUExecutor.js";
+
+export const FEX_GPU_ABI_VERSION = 1;
+export const FEX_GPU_RING_MAGIC = 0x46475055; // 'FGPU'
+export const FEX_GPU_RING_HEADER_BYTES = 32;
+export const FEX_GPU_CMD_HEADER_BYTES = 8;
+export const FEX_GPU_CMD_ALIGN = 8;
+
+export const FexGpuSubmitFlags = Object.freeze({
+  NONE: 0,
+  PRESENT: 1 << 0,
+  SYNC: 1 << 1,
+});
+
+export const FexGpuOpcode = Object.freeze({
+  NOP: 0,
+  VIEWPORT: 1,
+  CLEAR_COLOR: 2,
+  CLEAR: 3,
+  CREATE_SHADER: 4,
+  CREATE_PROGRAM: 5,
+  LINK_PROGRAM: 6,
+  USE_PROGRAM: 7,
+  CREATE_BUFFER: 8,
+  BUFFER_DATA_STAGING: 9,
+  VERTEX_ATTRIB_PTR: 10,
+  CREATE_TEXTURE_2D: 11,
+  TEX_IMAGE_STAGING: 12,
+  DRAW_ARRAYS: 13,
+  DRAW_ELEMENTS: 14,
+  SWAP_BUFFERS: 15,
+});
+
+const EINVAL = 22;
+const ENOMEM = 12;
+const EBADF = 9;
+const MAX_CTX_HANDLE = 0x7fffffff;
+
+function refreshSharedMemory(memory, endBytes) {
+  let buffer = memory.buffer;
+  if (
+    typeof SharedArrayBuffer !== "undefined" &&
+    buffer instanceof SharedArrayBuffer &&
+    endBytes > buffer.byteLength
+  ) {
+    try {
+      memory.grow(0n);
+    } catch {
+      try {
+        memory.grow(0);
+      } catch {
+        // Ignore if growth/refresh is unavailable in this environment.
+      }
+    }
+    buffer = memory.buffer;
+  }
+  return buffer;
+}
+
+function alignUp(value, align) {
+  return (value + (align - 1)) & ~(align - 1);
+}
+
+function decodeCommand(view, offset, type, flags, sizeBytes, stagingView) {
+  switch (type) {
+    case FexGpuOpcode.NOP:
+      return { type, flags };
+    case FexGpuOpcode.VIEWPORT:
+      if (sizeBytes < 24) throw new RangeError("truncated VIEWPORT packet");
+      return {
+        type,
+        flags,
+        x: view.getInt32(offset + 8, true),
+        y: view.getInt32(offset + 12, true),
+        width: view.getUint32(offset + 16, true),
+        height: view.getUint32(offset + 20, true),
+      };
+    case FexGpuOpcode.CLEAR_COLOR:
+      if (sizeBytes < 24) throw new RangeError("truncated CLEAR_COLOR packet");
+      return {
+        type,
+        flags,
+        r: view.getFloat32(offset + 8, true),
+        g: view.getFloat32(offset + 12, true),
+        b: view.getFloat32(offset + 16, true),
+        a: view.getFloat32(offset + 20, true),
+      };
+    case FexGpuOpcode.CLEAR:
+      if (sizeBytes < 16) throw new RangeError("truncated CLEAR packet");
+      return {
+        type,
+        flags,
+        mask: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.CREATE_SHADER: {
+      if (sizeBytes < 24) throw new RangeError("truncated CREATE_SHADER packet");
+      const stagingOffset = view.getUint32(offset + 16, true);
+      const srcBytes = view.getUint32(offset + 20, true);
+      if (stagingOffset + srcBytes > stagingView.byteLength) {
+        throw new RangeError("CREATE_SHADER staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        shaderId: view.getUint32(offset + 8, true),
+        shaderType: view.getUint32(offset + 12, true),
+        stagingOffset,
+        srcBytes,
+        sourceBytes: stagingView.slice(stagingOffset, stagingOffset + srcBytes),
+      };
+    }
+    case FexGpuOpcode.CREATE_PROGRAM:
+      if (sizeBytes < 16) throw new RangeError("truncated CREATE_PROGRAM packet");
+      return {
+        type,
+        flags,
+        programId: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.LINK_PROGRAM:
+      if (sizeBytes < 24) throw new RangeError("truncated LINK_PROGRAM packet");
+      return {
+        type,
+        flags,
+        programId: view.getUint32(offset + 8, true),
+        vsId: view.getUint32(offset + 12, true),
+        fsId: view.getUint32(offset + 16, true),
+      };
+    case FexGpuOpcode.USE_PROGRAM:
+      if (sizeBytes < 16) throw new RangeError("truncated USE_PROGRAM packet");
+      return {
+        type,
+        flags,
+        programId: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.CREATE_BUFFER:
+      if (sizeBytes < 16) throw new RangeError("truncated CREATE_BUFFER packet");
+      return {
+        type,
+        flags,
+        bufferId: view.getUint32(offset + 8, true),
+        target: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.BUFFER_DATA_STAGING: {
+      if (sizeBytes < 32) throw new RangeError("truncated BUFFER_DATA_STAGING packet");
+      const stagingOffset = view.getUint32(offset + 16, true);
+      const dataBytes = view.getUint32(offset + 20, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("BUFFER_DATA_STAGING staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        bufferId: view.getUint32(offset + 8, true),
+        target: view.getUint32(offset + 12, true),
+        stagingOffset,
+        dataBytes,
+        usage: view.getUint32(offset + 24, true),
+        data: stagingView.slice(stagingOffset, stagingOffset + dataBytes),
+      };
+    }
+    case FexGpuOpcode.VERTEX_ATTRIB_PTR:
+      if (sizeBytes < 32) throw new RangeError("truncated VERTEX_ATTRIB_PTR packet");
+      return {
+        type,
+        flags,
+        index: view.getUint32(offset + 8, true),
+        size: view.getInt32(offset + 12, true),
+        attribType: view.getUint32(offset + 16, true),
+        normalized: view.getUint8(offset + 20) !== 0,
+        stride: view.getUint32(offset + 24, true),
+        offset: view.getUint32(offset + 28, true),
+        bufferId: sizeBytes >= 36 ? view.getUint32(offset + 32, true) : 0,
+      };
+    case FexGpuOpcode.CREATE_TEXTURE_2D:
+      if (sizeBytes < 16) throw new RangeError("truncated CREATE_TEXTURE_2D packet");
+      return {
+        type,
+        flags,
+        textureId: view.getUint32(offset + 8, true),
+        target: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.TEX_IMAGE_STAGING: {
+      if (sizeBytes < 48) throw new RangeError("truncated TEX_IMAGE_STAGING packet");
+      const stagingOffset = view.getUint32(offset + 40, true);
+      const dataBytes = view.getUint32(offset + 44, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("TEX_IMAGE_STAGING staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        textureId: view.getUint32(offset + 8, true),
+        target: view.getUint32(offset + 12, true),
+        level: view.getInt32(offset + 16, true),
+        internalFormat: view.getUint32(offset + 20, true),
+        width: view.getUint32(offset + 24, true),
+        height: view.getUint32(offset + 28, true),
+        format: view.getUint32(offset + 32, true),
+        texType: view.getUint32(offset + 36, true),
+        stagingOffset,
+        dataBytes,
+        data: stagingView.slice(stagingOffset, stagingOffset + dataBytes),
+      };
+    }
+    case FexGpuOpcode.DRAW_ARRAYS:
+      if (sizeBytes < 24) throw new RangeError("truncated DRAW_ARRAYS packet");
+      return {
+        type,
+        flags,
+        mode: view.getUint32(offset + 8, true),
+        first: view.getInt32(offset + 12, true),
+        count: view.getUint32(offset + 16, true),
+      };
+    case FexGpuOpcode.DRAW_ELEMENTS:
+      if (sizeBytes < 24) throw new RangeError("truncated DRAW_ELEMENTS packet");
+      return {
+        type,
+        flags,
+        mode: view.getUint32(offset + 8, true),
+        count: view.getUint32(offset + 12, true),
+        indexType: view.getUint32(offset + 16, true),
+        indexOffset: view.getUint32(offset + 20, true),
+      };
+    case FexGpuOpcode.SWAP_BUFFERS:
+      if (sizeBytes < 16) throw new RangeError("truncated SWAP_BUFFERS packet");
+      return {
+        type,
+        flags,
+        dispHandle: view.getInt32(offset + 8, true),
+        swapInterval: view.getUint32(offset + 12, true),
+      };
+    default:
+      if (isVulkanOpcode(type)) {
+        return decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView);
+      }
+      throw new RangeError(`unknown fex_gpu_v1 opcode: ${type}`);
+  }
+}
+
+function decodeRingRange(ringView, dataOffset, start, end, stagingView, outCommands) {
+  let cursor = start;
+  while (cursor < end) {
+    if (cursor + FEX_GPU_CMD_HEADER_BYTES > end) {
+      throw new RangeError("truncated fex_gpu_v1 packet header");
+    }
+    const off = dataOffset + cursor;
+    const type = ringView.getUint16(off + 0, true);
+    const flags = ringView.getUint16(off + 2, true);
+    const sizeBytes = ringView.getUint32(off + 4, true);
+    if (sizeBytes < FEX_GPU_CMD_HEADER_BYTES || (sizeBytes & (FEX_GPU_CMD_ALIGN - 1)) !== 0) {
+      throw new RangeError(`invalid fex_gpu_v1 packet size: ${sizeBytes}`);
+    }
+    if (cursor + sizeBytes > end) {
+      throw new RangeError("fex_gpu_v1 packet exceeds range");
+    }
+    const cmd = decodeCommand(ringView, off, type, flags, sizeBytes, stagingView);
+    if (cmd.type !== FexGpuOpcode.NOP) {
+      outCommands.push(cmd);
+    }
+    cursor += alignUp(sizeBytes, FEX_GPU_CMD_ALIGN);
+  }
+}
+
+/**
+ * Trace / mock backend for Node unit testing and headless command-ring validation.
+ */
+export function createTraceBackend({ onBatch, onSwapBuffers } = {}) {
+  const contexts = new Map();
+  return {
+    kind: "trace",
+    contexts,
+    createContext(ctx) {
+      contexts.set(ctx.handle, { dispHandle: ctx.dispHandle, batches: 0, draws: 0, swaps: 0 });
+    },
+    destroyContext(ctx) {
+      contexts.delete(ctx.handle);
+    },
+    executeBatch(ctx, commands, flags) {
+      const state = contexts.get(ctx.handle);
+      if (state) {
+        state.batches++;
+        for (const cmd of commands) {
+          if (cmd.type === FexGpuOpcode.DRAW_ARRAYS || cmd.type === FexGpuOpcode.DRAW_ELEMENTS) {
+            state.draws++;
+          } else if (cmd.type === FexGpuOpcode.SWAP_BUFFERS) {
+            state.swaps++;
+            onSwapBuffers?.({ ctxHandle: ctx.handle, dispHandle: cmd.dispHandle, swapInterval: cmd.swapInterval });
+          }
+        }
+      }
+      onBatch?.({ ctxHandle: ctx.handle, flags, commands });
+    },
+  };
+}
+
+/**
+ * Hardware WebGPU executor using GPUDevice + GPUCanvasContext + cached pipelines.
+ */
+export function createWebGPUBackend({ device, canvasContext, format = "bgra8unorm", onSwapBuffers } = {}) {
+  if (!device) throw new TypeError("createWebGPUBackend requires a GPUDevice");
+  const contexts = new Map();
+  const decoder = new TextDecoder();
+  const vulkanExecutor = createVulkanWebGPUExecutor({
+    device,
+    canvasContext,
+    format,
+    onPresent: onSwapBuffers,
+  });
+
+  return {
+    kind: "webgpu",
+    createContext(ctx) {
+      contexts.set(ctx.handle, {
+        clearColor: { r: 0, g: 0, b: 0, a: 1 },
+        viewport: null,
+        shaders: new Map(),
+        programs: new Map(),
+        activeProgram: 0,
+        buffers: new Map(),
+        textures: new Map(),
+        boundVertexBuffer: 0,
+      });
+    },
+    destroyContext(ctx) {
+      const state = contexts.get(ctx.handle);
+      if (state) {
+        for (const buf of state.buffers.values()) buf.destroy?.();
+        for (const tex of state.textures.values()) tex.destroy?.();
+        contexts.delete(ctx.handle);
+      }
+    },
+    executeBatch(ctx, commands, flags) {
+      const state = contexts.get(ctx.handle);
+      if (!state) return;
+
+      const vkCommands = [];
+      const glCommands = [];
+      for (const cmd of commands) {
+        if (isVulkanOpcode(cmd.type)) vkCommands.push(cmd);
+        else glCommands.push(cmd);
+      }
+      if (vkCommands.length > 0) {
+        vulkanExecutor.executeBatch(vkCommands);
+        if (glCommands.length === 0) return;
+      }
+
+      const encoder = device.createCommandEncoder();
+      let pass = null;
+      const ensurePass = (loadOp = "load") => {
+        if (pass) return pass;
+        if (!canvasContext) return null;
+        const view = canvasContext.getCurrentTexture().createView();
+        pass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view,
+              clearValue: state.clearColor,
+              loadOp,
+              storeOp: "store",
+            },
+          ],
+        });
+        if (state.viewport) {
+          pass.setViewport(
+            state.viewport.x,
+            state.viewport.y,
+            state.viewport.width,
+            state.viewport.height,
+            0,
+            1,
+          );
+        }
+        return pass;
+      };
+      const endPass = () => {
+        if (pass) {
+          pass.end();
+          pass = null;
+        }
+      };
+
+      for (const cmd of commands) {
+        switch (cmd.type) {
+          case FexGpuOpcode.VIEWPORT:
+            state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            if (pass) pass.setViewport(cmd.x, cmd.y, cmd.width, cmd.height, 0, 1);
+            break;
+          case FexGpuOpcode.CLEAR_COLOR:
+            state.clearColor = { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a };
+            break;
+          case FexGpuOpcode.CLEAR:
+            endPass();
+            ensurePass("clear");
+            break;
+          case FexGpuOpcode.CREATE_SHADER:
+            state.shaders.set(cmd.shaderId, {
+              shaderType: cmd.shaderType,
+              code: decoder.decode(cmd.sourceBytes),
+            });
+            break;
+          case FexGpuOpcode.CREATE_PROGRAM:
+            state.programs.set(cmd.programId, { vsId: 0, fsId: 0, pipeline: null });
+            break;
+          case FexGpuOpcode.LINK_PROGRAM: {
+            const prog = state.programs.get(cmd.programId) ?? {};
+            prog.vsId = cmd.vsId;
+            prog.fsId = cmd.fsId;
+            const vs = state.shaders.get(cmd.vsId);
+            const fs = state.shaders.get(cmd.fsId);
+            if (vs && fs && device.createShaderModule && device.createRenderPipeline) {
+              prog.pipeline = device.createRenderPipeline({
+                layout: "auto",
+                vertex: { module: device.createShaderModule({ code: vs.code }), entryPoint: "main" },
+                fragment: {
+                  module: device.createShaderModule({ code: fs.code }),
+                  entryPoint: "main",
+                  targets: [{ format }],
+                },
+              });
+            }
+            state.programs.set(cmd.programId, prog);
+            break;
+          }
+          case FexGpuOpcode.USE_PROGRAM:
+            state.activeProgram = cmd.programId;
+            break;
+          case FexGpuOpcode.CREATE_BUFFER:
+            state.buffers.set(cmd.bufferId, null);
+            break;
+          case FexGpuOpcode.BUFFER_DATA_STAGING: {
+            const prev = state.buffers.get(cmd.bufferId);
+            prev?.destroy?.();
+            const usage = 0x0020 | 0x0010 | 0x0008; // VERTEX | INDEX | COPY_DST
+            const buf = device.createBuffer({
+              size: Math.max(4, (cmd.dataBytes + 3) & ~3),
+              usage,
+            });
+            device.queue.writeBuffer(buf, 0, cmd.data);
+            state.buffers.set(cmd.bufferId, buf);
+            break;
+          }
+          case FexGpuOpcode.VERTEX_ATTRIB_PTR:
+            state.boundVertexBuffer = cmd.bufferId;
+            break;
+          case FexGpuOpcode.CREATE_TEXTURE_2D:
+            state.textures.set(cmd.textureId, null);
+            break;
+          case FexGpuOpcode.TEX_IMAGE_STAGING: {
+            const prev = state.textures.get(cmd.textureId);
+            prev?.destroy?.();
+            const tex = device.createTexture({
+              size: [cmd.width, cmd.height, 1],
+              format: "rgba8unorm",
+              usage: 0x0004 | 0x0002, // TEXTURE_BINDING | COPY_DST
+            });
+            device.queue.writeTexture(
+              { texture: tex },
+              cmd.data,
+              { bytesPerRow: cmd.width * 4 },
+              [cmd.width, cmd.height, 1],
+            );
+            state.textures.set(cmd.textureId, tex);
+            break;
+          }
+          case FexGpuOpcode.DRAW_ARRAYS: {
+            const rp = ensurePass("load");
+            if (rp) {
+              const prog = state.programs.get(state.activeProgram);
+              if (prog?.pipeline) rp.setPipeline(prog.pipeline);
+              const vb = state.buffers.get(state.boundVertexBuffer);
+              if (vb) rp.setVertexBuffer(0, vb);
+              rp.draw(cmd.count, 1, cmd.first, 0);
+            }
+            break;
+          }
+          case FexGpuOpcode.DRAW_ELEMENTS: {
+            const rp = ensurePass("load");
+            if (rp) {
+              const prog = state.programs.get(state.activeProgram);
+              if (prog?.pipeline) rp.setPipeline(prog.pipeline);
+              rp.drawIndexed(cmd.count, 1, cmd.indexOffset, 0, 0);
+            }
+            break;
+          }
+          case FexGpuOpcode.SWAP_BUFFERS:
+            endPass();
+            onSwapBuffers?.({ ctxHandle: ctx.handle, dispHandle: cmd.dispHandle, swapInterval: cmd.swapInterval });
+            break;
+          default:
+            break;
+        }
+      }
+      endPass();
+      device.queue.submit([encoder.finish()]);
+    },
+  };
+}
+
+/**
+ * WebGL2 fallback executor for OffscreenCanvas / GLES bringup.
+ */
+export function createWebGL2Backend({ gl, onSwapBuffers } = {}) {
+  if (!gl) throw new TypeError("createWebGL2Backend requires a WebGL2RenderingContext");
+  const contexts = new Map();
+  const decoder = new TextDecoder();
+
+  return {
+    kind: "webgl2",
+    createContext(ctx) {
+      contexts.set(ctx.handle, {
+        shaders: new Map(),
+        programs: new Map(),
+        buffers: new Map(),
+        textures: new Map(),
+      });
+    },
+    destroyContext(ctx) {
+      const state = contexts.get(ctx.handle);
+      if (state) {
+        for (const s of state.shaders.values()) gl.deleteShader(s);
+        for (const p of state.programs.values()) gl.deleteProgram(p);
+        for (const b of state.buffers.values()) gl.deleteBuffer(b);
+        for (const t of state.textures.values()) gl.deleteTexture(t);
+        contexts.delete(ctx.handle);
+      }
+    },
+    executeBatch(ctx, commands) {
+      const state = contexts.get(ctx.handle);
+      if (!state) return;
+      for (const cmd of commands) {
+        switch (cmd.type) {
+          case FexGpuOpcode.VIEWPORT:
+            gl.viewport(cmd.x, cmd.y, cmd.width, cmd.height);
+            break;
+          case FexGpuOpcode.CLEAR_COLOR:
+            gl.clearColor(cmd.r, cmd.g, cmd.b, cmd.a);
+            break;
+          case FexGpuOpcode.CLEAR:
+            gl.clear(cmd.mask);
+            break;
+          case FexGpuOpcode.CREATE_SHADER: {
+            const s = gl.createShader(cmd.shaderType);
+            gl.shaderSource(s, decoder.decode(cmd.sourceBytes));
+            gl.compileShader(s);
+            state.shaders.set(cmd.shaderId, s);
+            break;
+          }
+          case FexGpuOpcode.CREATE_PROGRAM:
+            state.programs.set(cmd.programId, gl.createProgram());
+            break;
+          case FexGpuOpcode.LINK_PROGRAM: {
+            const p = state.programs.get(cmd.programId);
+            const vs = state.shaders.get(cmd.vsId);
+            const fs = state.shaders.get(cmd.fsId);
+            if (p && vs && fs) {
+              gl.attachShader(p, vs);
+              gl.attachShader(p, fs);
+              gl.linkProgram(p);
+            }
+            break;
+          }
+          case FexGpuOpcode.USE_PROGRAM:
+            gl.useProgram(state.programs.get(cmd.programId) ?? null);
+            break;
+          case FexGpuOpcode.CREATE_BUFFER:
+            state.buffers.set(cmd.bufferId, gl.createBuffer());
+            break;
+          case FexGpuOpcode.BUFFER_DATA_STAGING: {
+            const b = state.buffers.get(cmd.bufferId) ?? gl.createBuffer();
+            state.buffers.set(cmd.bufferId, b);
+            gl.bindBuffer(cmd.target, b);
+            gl.bufferData(cmd.target, cmd.data, cmd.usage);
+            break;
+          }
+          case FexGpuOpcode.VERTEX_ATTRIB_PTR:
+            gl.enableVertexAttribArray(cmd.index);
+            gl.vertexAttribPointer(cmd.index, cmd.size, cmd.attribType, cmd.normalized, cmd.stride, cmd.offset);
+            break;
+          case FexGpuOpcode.CREATE_TEXTURE_2D:
+            state.textures.set(cmd.textureId, gl.createTexture());
+            break;
+          case FexGpuOpcode.TEX_IMAGE_STAGING: {
+            const t = state.textures.get(cmd.textureId) ?? gl.createTexture();
+            state.textures.set(cmd.textureId, t);
+            gl.bindTexture(cmd.target, t);
+            gl.texImage2D(
+              cmd.target,
+              cmd.level,
+              cmd.internalFormat,
+              cmd.width,
+              cmd.height,
+              0,
+              cmd.format,
+              cmd.texType,
+              cmd.data,
+            );
+            break;
+          }
+          case FexGpuOpcode.DRAW_ARRAYS:
+            gl.drawArrays(cmd.mode, cmd.first, cmd.count);
+            break;
+          case FexGpuOpcode.DRAW_ELEMENTS:
+            gl.drawElements(cmd.mode, cmd.count, cmd.indexType, cmd.indexOffset);
+            break;
+          case FexGpuOpcode.SWAP_BUFFERS:
+            onSwapBuffers?.({ ctxHandle: ctx.handle, dispHandle: cmd.dispHandle, swapInterval: cmd.swapInterval });
+            break;
+          default:
+            break;
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Private `fex_gpu_v1` Wasm64 host import adapter bound to one `WebAssembly.Memory`.
+ */
+export function createGpuImports({
+  memory,
+  backend,
+  gpuDevice,
+  canvasContext,
+  gl,
+  onBatch,
+  onSwapBuffers,
+  maxContexts = 8,
+} = {}) {
+  if (!memory || !(memory instanceof WebAssembly.Memory)) {
+    throw new TypeError("createGpuImports requires a WebAssembly.Memory");
+  }
+
+  const activeBackend =
+    backend ??
+    (gpuDevice
+      ? createWebGPUBackend({ device: gpuDevice, canvasContext, onSwapBuffers })
+      : gl
+        ? createWebGL2Backend({ gl, onSwapBuffers })
+        : createTraceBackend({ onBatch, onSwapBuffers }));
+
+  const contexts = new Map();
+  let nextHandle = 1;
+  let retired = false;
+
+  function context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes) {
+    if (retired) return -EINVAL;
+    const ringBytes = cmdRingBytes >>> 0;
+    const stgBytes = stagingBytes >>> 0;
+    if (
+      typeof cmdRingPtr !== "bigint" ||
+      cmdRingPtr < 0n ||
+      typeof stagingPtr !== "bigint" ||
+      stagingPtr < 0n ||
+      ringBytes <= FEX_GPU_RING_HEADER_BYTES
+    ) {
+      return -EINVAL;
+    }
+    if (contexts.size >= maxContexts || nextHandle > MAX_CTX_HANDLE) {
+      return -ENOMEM;
+    }
+    const ringAddr = Number(cmdRingPtr);
+    const stgAddr = Number(stagingPtr);
+    if (!Number.isSafeInteger(ringAddr) || !Number.isSafeInteger(stgAddr)) {
+      return -EINVAL;
+    }
+    const maxEnd = Math.max(ringAddr + ringBytes, stgAddr + stgBytes);
+    const buffer = refreshSharedMemory(memory, maxEnd);
+    if (
+      ringAddr > buffer.byteLength ||
+      ringBytes > buffer.byteLength - ringAddr ||
+      stgAddr > buffer.byteLength ||
+      stgBytes > buffer.byteLength - stgAddr
+    ) {
+      return -EINVAL;
+    }
+
+    const hdrView = new DataView(buffer, ringAddr, FEX_GPU_RING_HEADER_BYTES);
+    const magic = hdrView.getUint32(0, true);
+    const version = hdrView.getUint32(4, true);
+    const dataOffset = hdrView.getUint32(8, true);
+    const dataBytes = hdrView.getUint32(12, true);
+    if (
+      magic !== FEX_GPU_RING_MAGIC ||
+      version !== FEX_GPU_ABI_VERSION ||
+      dataOffset < FEX_GPU_RING_HEADER_BYTES ||
+      dataBytes === 0 ||
+      dataOffset + dataBytes > ringBytes
+    ) {
+      return -EINVAL;
+    }
+
+    const handle = nextHandle++;
+    const ctx = {
+      handle,
+      dispHandle: dispHandle | 0,
+      ringAddr,
+      ringBytes,
+      dataOffset,
+      dataBytes,
+      stagingAddr: stgAddr,
+      stagingBytes: stgBytes,
+    };
+    contexts.set(handle, ctx);
+    activeBackend.createContext(ctx);
+    return handle;
+  }
+
+  function context_destroy(ctxHandle) {
+    if (retired) return -EBADF;
+    const id = ctxHandle | 0;
+    const ctx = contexts.get(id);
+    if (!ctx) return -EBADF;
+    activeBackend.destroyContext(ctx);
+    contexts.delete(id);
+    return 0;
+  }
+
+  function submit(ctxHandle, writeOffset, flags) {
+    if (retired) return -EBADF;
+    const id = ctxHandle | 0;
+    const ctx = contexts.get(id);
+    if (!ctx) return -EBADF;
+
+    const wOff = writeOffset >>> 0;
+    const uFlags = flags >>> 0;
+    if (wOff > ctx.dataBytes) return -EINVAL;
+
+    const maxEnd = Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
+    const buffer = refreshSharedMemory(memory, maxEnd);
+    if (
+      ctx.ringAddr + ctx.ringBytes > buffer.byteLength ||
+      ctx.stagingAddr + ctx.stagingBytes > buffer.byteLength
+    ) {
+      return -EINVAL;
+    }
+
+    const ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
+    const stagingView = new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes);
+    const readOffset = ringView.getUint32(16, true);
+    if (readOffset > ctx.dataBytes) return -EINVAL;
+
+    const commands = [];
+    try {
+      if (wOff >= readOffset) {
+        decodeRingRange(ringView, ctx.dataOffset, readOffset, wOff, stagingView, commands);
+      } else {
+        decodeRingRange(ringView, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, commands);
+        decodeRingRange(ringView, ctx.dataOffset, 0, wOff, stagingView, commands);
+      }
+    } catch {
+      return -EINVAL;
+    }
+
+    ringView.setUint32(16, wOff, true); // read_offset
+    ringView.setUint32(20, wOff, true); // write_offset
+    const prevSeq = ringView.getUint32(24, true);
+    ringView.setUint32(24, (prevSeq + 1) >>> 0, true); // submit_seq
+
+    activeBackend.executeBatch(ctx, commands, uFlags);
+    return 0;
+  }
+
+  function retire() {
+    if (retired) return;
+    retired = true;
+    for (const ctx of contexts.values()) {
+      activeBackend.destroyContext(ctx);
+    }
+    contexts.clear();
+  }
+
+  return {
+    imports: {
+      fex_gpu_v1: {
+        context_create,
+        context_destroy,
+        submit,
+      },
+    },
+    backend: activeBackend,
+    retire,
+    close: retire,
+  };
+}

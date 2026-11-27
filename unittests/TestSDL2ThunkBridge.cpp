@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MIT
+#include "ThunkLibs/libSDL2/DisplayBridgeHooks.h"
+#include "ThunkLibs/libSDL2/SDL2BridgeRuntime.h"
+#include "ThunkLibs/libSDL2/SDL2ThinABI.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+struct PresentRecord {
+  int32_t handle = 0;
+  uint32_t x = 0;
+  uint32_t y = 0;
+  uint32_t w = 0;
+  uint32_t h = 0;
+  uint32_t flags = 0;
+  uint64_t checksum = 0;
+};
+
+struct MockDisplayState {
+  int32_t next_handle = 10;
+  int create_calls = 0;
+  int destroy_calls = 0;
+  int32_t last_destroyed_handle = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t format = 0;
+  uint32_t stride_bytes = 0;
+  const uint32_t* shm_pixels = nullptr;
+  std::vector<PresentRecord> presents;
+  std::vector<FexDispEvent> pending_events;
+};
+
+uint64_t ComputeBufferChecksum(const uint32_t* pixels, uint32_t width, uint32_t height) {
+  uint64_t hash = 14695981039346656037ull;
+  const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+  for (size_t i = 0; i < count; ++i) {
+    hash ^= static_cast<uint64_t>(pixels[i]);
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+int32_t MockCreate(uint32_t width, uint32_t height, uint32_t format,
+                   uint64_t shm_guest_ptr, uint32_t stride_bytes, void* userdata) {
+  auto* st = static_cast<MockDisplayState*>(userdata);
+  ++st->create_calls;
+  st->width = width;
+  st->height = height;
+  st->format = format;
+  st->stride_bytes = stride_bytes;
+  st->shm_pixels = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(shm_guest_ptr));
+  return st->next_handle++;
+}
+
+int32_t MockDestroy(int32_t handle, void* userdata) {
+  auto* st = static_cast<MockDisplayState*>(userdata);
+  ++st->destroy_calls;
+  st->last_destroyed_handle = handle;
+  return 0;
+}
+
+int32_t MockPresent(int32_t handle, uint32_t x, uint32_t y,
+                    uint32_t w, uint32_t h, uint32_t flags, void* userdata) {
+  auto* st = static_cast<MockDisplayState*>(userdata);
+  PresentRecord rec{};
+  rec.handle = handle;
+  rec.x = x;
+  rec.y = y;
+  rec.w = w;
+  rec.h = h;
+  rec.flags = flags;
+  rec.checksum = st->shm_pixels ? ComputeBufferChecksum(st->shm_pixels, st->width, st->height) : 0;
+  st->presents.push_back(rec);
+  return 0;
+}
+
+int32_t MockPollEvents(int32_t handle, uint64_t ring_ptr, uint32_t max_events, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockDisplayState*>(userdata);
+  auto* ring = reinterpret_cast<FexDispEventRing*>(static_cast<uintptr_t>(ring_ptr));
+  if (!ring || st->pending_events.empty()) {
+    return 0;
+  }
+  const uint32_t count = static_cast<uint32_t>(
+      std::min<size_t>({st->pending_events.size(), max_events, FEX_DISP_EVENT_RING_CAPACITY}));
+  ring->head = 0;
+  ring->tail = count;
+  ring->capacity = FEX_DISP_EVENT_RING_CAPACITY;
+  for (uint32_t i = 0; i < count; ++i) {
+    ring->events[i] = st->pending_events[i];
+  }
+  st->pending_events.erase(st->pending_events.begin(), st->pending_events.begin() + count);
+  return static_cast<int32_t>(count);
+}
+
+void TestPixelBufferAndRenderPipeline() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_EVENTS) == 0);
+  assert(SDL_CreateWindow("bad", 0, 0, 0, 10, 0) == nullptr);
+  assert(std::strlen(SDL_GetError()) > 0);
+
+  SDL_Window* win = SDL_CreateWindow("demo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                     16, 12, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+  assert(mock.create_calls == 1);
+  assert(mock.width == 16 && mock.height == 12);
+  assert(mock.format == FEX_DISP_FORMAT_ARGB8888);
+  assert(mock.stride_bytes == 64);
+
+  SDL_Surface* surf = SDL_GetWindowSurface(win);
+  assert(surf != nullptr && surf->w == 16 && surf->h == 12 && surf->pitch == 64 && surf->pixels);
+  static_cast<uint32_t*>(surf->pixels)[0] = 0xFF112233u;
+  assert(SDL_UpdateWindowSurface(win) == 0);
+  assert(mock.presents.size() == 1);
+  assert(mock.presents[0].w == 16 && mock.presents[0].h == 12);
+
+  const SDL_Rect rects[2] = {{-2, -1, 6, 4}, {10, 8, 10, 10}};
+  assert(SDL_UpdateWindowSurfaceRects(win, rects, 2) == 0);
+  assert(mock.presents.size() == 3);
+  assert(mock.presents[1].x == 0 && mock.presents[1].y == 0 &&
+         mock.presents[1].w == 4 && mock.presents[1].h == 3);
+  assert(mock.presents[2].x == 10 && mock.presents[2].y == 8 &&
+         mock.presents[2].w == 6 && mock.presents[2].h == 4);
+
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  assert(ren != nullptr);
+  assert(SDL_SetRenderDrawColor(ren, 0x10, 0x20, 0x30, 0xFF) == 0);
+  assert(SDL_RenderClear(ren) == 0);
+
+  SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 4, 4);
+  assert(tex != nullptr);
+  uint32_t tex_pixels[16];
+  for (uint32_t i = 0; i < 16; ++i) {
+    tex_pixels[i] = 0xFF000000u | ((i * 17u) << 16) | ((i * 9u) << 8) | (i * 5u);
+  }
+  assert(SDL_UpdateTexture(tex, nullptr, tex_pixels, 16) == 0);
+
+  const SDL_Rect dst{4, 3, 4, 4};
+  assert(SDL_RenderCopy(ren, tex, nullptr, &dst) == 0);
+  SDL_RenderPresent(ren);
+
+  assert(mock.presents.size() == 4);
+  assert(mock.presents[3].flags == 1u);
+  assert(mock.presents[3].x == 0 && mock.presents[3].y == 0 &&
+         mock.presents[3].w == 16 && mock.presents[3].h == 12);
+
+  std::vector<uint32_t> expected(16 * 12, 0xFF102030u);
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      expected[static_cast<size_t>(3 + y) * 16 + static_cast<size_t>(4 + x)] =
+          tex_pixels[y * 4 + x];
+    }
+  }
+  const uint64_t expected_hash = ComputeBufferChecksum(expected.data(), 16, 12);
+  assert(mock.presents[3].checksum == expected_hash);
+
+  // Verify partial dirty rect on subsequent RenderCopy without RenderClear.
+  uint32_t patch[4] = {0xFFAABBCCu, 0xFFDDEEFFu, 0xFF010203u, 0xFF040506u};
+  const SDL_Rect tex_sub{1, 1, 2, 2};
+  assert(SDL_UpdateTexture(tex, &tex_sub, patch, 8) == 0);
+  const SDL_Rect dst_sub{2, 2, 2, 2};
+  assert(SDL_RenderCopy(ren, tex, &tex_sub, &dst_sub) == 0);
+  SDL_RenderPresent(ren);
+  assert(mock.presents.size() == 5);
+  assert(mock.presents[4].x == 2 && mock.presents[4].y == 2 &&
+         mock.presents[4].w == 2 && mock.presents[4].h == 2);
+
+  SDL_DestroyTexture(tex);
+  SDL_DestroyRenderer(ren);
+  const int32_t win_handle = fex::sdl2::GetWindowSurfaceHandle(win);
+  SDL_DestroyWindow(win);
+  assert(mock.destroy_calls == 1);
+  assert(mock.last_destroyed_handle == win_handle);
+  SDL_Quit();
+}
+
+void TestEventQueueAndTimers() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) == 0);
+  SDL_Window* win = SDL_CreateWindow("events", 0, 0, 8, 8, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+
+  mock.pending_events = {
+      {FEX_DISP_EVENT_KEY_DOWN, 100, 'a', 0x01, 0, 0, 0, 0},
+      {FEX_DISP_EVENT_MOUSE_MOTION, 101, 0, 1, 50, 60, 5, -3},
+      {FEX_DISP_EVENT_MOUSE_BUTTON_DOWN, 102, 1, 0, 50, 60, 0, 0},
+      {FEX_DISP_EVENT_MOUSE_WHEEL, 103, 0, 0, 50, 60, 0, 2},
+      {FEX_DISP_EVENT_QUIT, 104, 0, 0, 0, 0, 0, 0},
+  };
+
+  SDL_Event ev{};
+  assert(SDL_PollEvent(&ev) == 1 && ev.type == SDL_KEYDOWN && ev.key.keysym.sym == 'a');
+  assert(SDL_PollEvent(&ev) == 1 && ev.type == SDL_MOUSEMOTION && ev.motion.x == 50 &&
+         ev.motion.y == 60 && ev.motion.xrel == 5 && ev.motion.yrel == -3);
+  assert(SDL_PollEvent(&ev) == 1 && ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == 1 &&
+         ev.button.state == SDL_PRESSED);
+  assert(SDL_PollEvent(&ev) == 1 && ev.type == SDL_MOUSEWHEEL && ev.wheel.y == 2);
+  assert(SDL_PollEvent(&ev) == 1 && ev.type == SDL_QUIT);
+  assert(SDL_PollEvent(&ev) == 0);
+
+  const uint64_t t0 = SDL_GetTicks64();
+  const uint32_t t32 = SDL_GetTicks();
+  assert(t32 >= static_cast<uint32_t>(t0 & 0xFFFFFFFFull));
+  SDL_Delay(5);
+  const uint64_t t1 = SDL_GetTicks64();
+  assert(t1 >= t0 + 1);
+
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
+} // namespace
+
+int main() {
+  TestPixelBufferAndRenderPipeline();
+  TestEventQueueAndTimers();
+  return 0;
+}
