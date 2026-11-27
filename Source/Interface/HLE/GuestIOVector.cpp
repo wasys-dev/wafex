@@ -15,6 +15,7 @@
 
 #include "LinuxSyscalls/Syscalls.h"
 
+#include <algorithm>
 #include <bit>
 #include <cerrno>
 #include <climits>
@@ -171,9 +172,145 @@ ssize_t HostVectorIO(int FD, iovec* Vectors, int Count, bool IsRead, bool IsPosi
   return IsRead ? ::preadv(FD, Vectors, Count, HostOffset) : ::pwritev(FD, Vectors, Count, HostOffset);
 }
 
-uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescriptor, iovec* HostVectors,
+struct DirectIOLayout {
+  PayloadBuffer Buffer {nullptr};
+  HostIOVectors Vectors {nullptr};
+  bool Active {};
+};
+
+bool IsDirectIORegularOrBlockFD(int FD) noexcept {
+  const int SavedErrno = errno;
+  bool IsDirectIOFile {};
+  int Flags;
+  do {
+    errno = 0;
+    Flags = ::fcntl(FD, F_GETFL);
+  } while (Flags < 0 && errno == EINTR);
+  if (Flags >= 0 && (Flags & O_DIRECT) != 0) {
+    struct stat Status {};
+    int Result;
+    do {
+      errno = 0;
+      Result = ::fstat(FD, &Status);
+    } while (Result < 0 && errno == EINTR);
+    IsDirectIOFile = Result == 0 && (S_ISREG(Status.st_mode) || S_ISBLK(Status.st_mode));
+  }
+  errno = SavedErrno;
+  return IsDirectIOFile;
+}
+
+std::size_t PaddingForLowBits(std::size_t CurrentLowBits, std::size_t DesiredLowBits,
+                              std::size_t Alignment) noexcept {
+  return DesiredLowBits >= CurrentLowBits ? DesiredLowBits - CurrentLowBits
+                                          : Alignment - (CurrentLowBits - DesiredLowBits);
+}
+
+int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec* DenseVectors, uint32_t VectorCount,
+                          uint64_t SelectedTotal, std::byte* DensePayload, bool IsRead,
+                          DirectIOLayout& Layout) noexcept {
+  if (SelectedTotal == 0 || !IsDirectIORegularOrBlockFD(FD)) {
+    return 0;
+  }
+
+  // Keep DensePayload packed for mapped-file synchronization. Only the
+  // actual O_DIRECT syscall uses this page-aligned slab with each vector's
+  // original guest-address low bits.
+  errno = 0;
+  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  if (PageSize <= 0) {
+    return -(errno != 0 ? errno : EIO);
+  }
+  const auto Alignment = static_cast<std::size_t>(PageSize);
+  if (!std::has_single_bit(Alignment) || Alignment < sizeof(void*) || Alignment % sizeof(void*) != 0) {
+    return -EIO;
+  }
+
+  std::size_t LayoutSize {};
+  for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+    const std::size_t Length = DenseVectors[Index].iov_len;
+    if (Length == 0) {
+      continue;
+    }
+    const std::size_t DesiredLowBits = static_cast<std::size_t>(Entries[Index].Base % Alignment);
+    const std::size_t CurrentLowBits = LayoutSize % Alignment;
+    const std::size_t Padding = PaddingForLowBits(CurrentLowBits, DesiredLowBits, Alignment);
+    if (Padding > std::numeric_limits<std::size_t>::max() - LayoutSize) {
+      return -EOVERFLOW;
+    }
+    LayoutSize += Padding;
+    if (Length > std::numeric_limits<std::size_t>::max() - LayoutSize) {
+      return -EOVERFLOW;
+    }
+    LayoutSize += Length;
+  }
+  if (LayoutSize == 0) {
+    return -EIO;
+  }
+
+  Layout.Vectors.reset(static_cast<iovec*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(iovec))));
+  if (!Layout.Vectors) {
+    return -ENOMEM;
+  }
+  void* AlignedAllocation {};
+  const int AllocationError = ::posix_memalign(&AlignedAllocation, Alignment, LayoutSize);
+  if (AllocationError != 0) {
+    return -AllocationError;
+  }
+  Layout.Buffer.reset(static_cast<std::byte*>(AlignedAllocation));
+
+  std::size_t LayoutOffset {};
+  std::size_t DenseOffset {};
+  for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+    const std::size_t Length = DenseVectors[Index].iov_len;
+    if (Length == 0) {
+      Layout.Vectors.get()[Index] = {Layout.Buffer.get(), 0};
+      continue;
+    }
+    const std::size_t DesiredLowBits = static_cast<std::size_t>(Entries[Index].Base % Alignment);
+    const std::size_t CurrentLowBits = LayoutOffset % Alignment;
+    const std::size_t Padding = PaddingForLowBits(CurrentLowBits, DesiredLowBits, Alignment);
+    LayoutOffset += Padding;
+    std::byte* const AlignedVectorBase = Layout.Buffer.get() + LayoutOffset;
+    Layout.Vectors.get()[Index] = {AlignedVectorBase, Length};
+    if (!IsRead) {
+      std::memcpy(AlignedVectorBase, DensePayload + DenseOffset, Length);
+    }
+    LayoutOffset += Length;
+    DenseOffset += Length;
+  }
+  if (LayoutOffset != LayoutSize || DenseOffset != SelectedTotal) {
+    return -EIO;
+  }
+  Layout.Active = true;
+  return 0;
+}
+
+void CopyDirectIOReadToDense(const DirectIOLayout& Layout, iovec* DenseVectors, uint32_t VectorCount,
+                             uint64_t HostResult) noexcept {
+  uint64_t BytesRemaining = HostResult;
+  for (uint32_t Index = 0; Index < VectorCount && BytesRemaining != 0; ++Index) {
+    const std::size_t Length = static_cast<std::size_t>(
+      std::min<uint64_t>(BytesRemaining, DenseVectors[Index].iov_len));
+    if (Length != 0) {
+      std::memcpy(DenseVectors[Index].iov_base, Layout.Vectors.get()[Index].iov_base, Length);
+      BytesRemaining -= Length;
+    }
+  }
+}
+
+uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescriptor, const GuestIOVectorEntry* Entries,
+                           iovec* HostVectors,
                            uint32_t VectorCount, uint64_t SelectedTotal, std::byte* Payload, bool IsPositioned,
                            int64_t Offset, bool IsV2, uint32_t Flags) {
+  const auto PrepareCallVectors = [&](int CallFD, DirectIOLayout& DirectLayout, iovec*& CallVectors) noexcept {
+    const int Result = PrepareDirectIOLayout(CallFD, Entries, HostVectors, VectorCount, SelectedTotal, Payload,
+                                             false, DirectLayout);
+    if (Result == 0) {
+      CallVectors = DirectLayout.Active ? DirectLayout.Vectors.get() : HostVectors;
+    }
+    return Result;
+  };
+
   const bool HasKnownUnpositionedFlags = !IsV2 || Flags == 0 || Flags == RWFAppendFlag || Flags == RWFNoAppendFlag;
   const bool IsCurrentPositionWrite = !IsPositioned || (IsV2 && Offset == -1);
   const bool IsAppendWrite = IsV2 && Flags == RWFAppendFlag;
@@ -183,6 +320,11 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     const int DuplicatedFD = DuplicateWritableRegularFileFD(HostDescriptor);
     if (DuplicatedFD >= 0) {
       ScopedHostFD StableFD {DuplicatedFD};
+      DirectIOLayout DirectLayout;
+      iovec* CallVectors {};
+      if (const int Result = PrepareCallVectors(StableFD.Get(), DirectLayout, CallVectors); Result != 0) {
+        return ErrorResult(-Result);
+      }
       auto* Handler = FEX::HLE::_SyscallHandler;
       if (Handler != nullptr && Frame->Thread != nullptr) {
         struct VectorWriteContext {
@@ -192,7 +334,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
           int64_t Offset;
           bool IsV2;
           uint32_t Flags;
-        } Context {HostVectors, static_cast<int>(VectorCount), IsPositioned, Offset, IsV2, Flags};
+        } Context {CallVectors, static_cast<int>(VectorCount), IsPositioned, Offset, IsV2, Flags};
         const auto InvokeWrite = [](int StableDescriptor, void* Opaque) noexcept -> ssize_t {
           auto* Context = static_cast<VectorWriteContext*>(Opaque);
           return HostVectorIO(StableDescriptor, Context->Vectors, Context->Count, false, Context->IsPositioned,
@@ -203,7 +345,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
       }
 
       errno = 0;
-      const ssize_t Result = HostVectorIO(StableFD.Get(), HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+      const ssize_t Result = HostVectorIO(StableFD.Get(), CallVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                           Offset, IsV2, Flags);
       if (Result < 0) {
         const int HostError = errno;
@@ -217,8 +359,13 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
   // zero-byte transfers retain the original single host operation.
   if (!IsPositioned || Offset < 0 || SelectedTotal == 0 || (IsV2 && (Flags & RWFAppendFlag) != 0) ||
       Frame->WasmAddressSpace == nullptr) {
+    DirectIOLayout DirectLayout;
+    iovec* CallVectors {};
+    if (const int Result = PrepareCallVectors(HostDescriptor, DirectLayout, CallVectors); Result != 0) {
+      return ErrorResult(-Result);
+    }
     errno = 0;
-    const ssize_t Result = HostVectorIO(HostDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+    const ssize_t Result = HostVectorIO(HostDescriptor, CallVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                         Offset, IsV2, Flags);
     if (Result < 0) {
       const int HostError = errno;
@@ -254,6 +401,11 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
   if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostDescriptor)) {
     return ErrorResult(ESTALE);
   }
+  DirectIOLayout DirectLayout;
+  iovec* CallVectors {};
+  if (const int Result = PrepareCallVectors(StableDescriptor, DirectLayout, CallVectors); Result != 0) {
+    return ErrorResult(-Result);
+  }
   if (!S_ISREG(FileInfo.st_mode)) {
     if (BorrowOriginalFD) {
       return ErrorResult(ESTALE);
@@ -261,7 +413,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     // Non-regular writes retain the original single host call and never hold
     // the VMA lock across a potentially blocking operation.
     errno = 0;
-    const ssize_t Result = HostVectorIO(StableDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+    const ssize_t Result = HostVectorIO(StableDescriptor, CallVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                         Offset, IsV2, Flags);
     if (Result < 0) {
       const int HostError = errno;
@@ -276,7 +428,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
       return ErrorResult(ESTALE);
     }
     errno = 0;
-    const ssize_t Result = HostVectorIO(StableDescriptor, HostVectors, static_cast<int>(VectorCount), false, IsPositioned,
+    const ssize_t Result = HostVectorIO(StableDescriptor, CallVectors, static_cast<int>(VectorCount), false, IsPositioned,
                                         Offset, IsV2, Flags);
     if (Result < 0) {
       const int HostError = errno;
@@ -292,7 +444,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     bool IsV2;
     uint32_t Flags;
     bool BorrowOriginalFD;
-  } Context {HostVectors, static_cast<int>(VectorCount), Offset, IsV2, Flags, BorrowOriginalFD};
+  } Context {CallVectors, static_cast<int>(VectorCount), Offset, IsV2, Flags, BorrowOriginalFD};
   const auto Invoke = [](int FD, void* Opaque) noexcept -> ssize_t {
     auto* Context = static_cast<VectorWriteContext*>(Opaque);
     if (Context->BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD)) {
@@ -461,7 +613,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
 
   if (!IsRead) {
-    return GuestVectorPwrite(Frame, HostDescriptor, HostVectors.get(), VectorCount, SelectedTotal, PayloadBase,
+    return GuestVectorPwrite(Frame, HostDescriptor, Entries.get(), HostVectors.get(), VectorCount, SelectedTotal, PayloadBase,
                              IsPositioned, Offset, IsV2, Flags);
   }
 
@@ -486,7 +638,14 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
   }
-  const ssize_t HostResult = HostVectorIO(ReadFD, HostVectors.get(),
+  DirectIOLayout DirectLayout;
+  if (const int Result = PrepareDirectIOLayout(ReadFD, Entries.get(), HostVectors.get(), VectorCount, SelectedTotal,
+                                               PayloadBase, true, DirectLayout);
+      Result != 0) {
+    return ErrorResult(-Result);
+  }
+  iovec* const ReadVectors = DirectLayout.Active ? DirectLayout.Vectors.get() : HostVectors.get();
+  const ssize_t HostResult = HostVectorIO(ReadFD, ReadVectors,
                                           static_cast<int>(VectorCount), true, IsPositioned, Offset, IsV2, Flags);
   if (HostResult < 0) {
     const int HostError = errno;
@@ -497,6 +656,9 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
 
   if (IsRead && HostResult != 0) {
+    if (DirectLayout.Active) {
+      CopyDirectIOReadToDense(DirectLayout, HostVectors.get(), VectorCount, static_cast<uint64_t>(HostResult));
+    }
     uint64_t BytesRemaining = static_cast<uint64_t>(HostResult);
     PayloadOffset = 0;
     for (uint32_t Index = 0; Index < VectorCount && BytesRemaining != 0; ++Index) {

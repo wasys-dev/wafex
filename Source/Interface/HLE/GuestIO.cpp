@@ -233,10 +233,54 @@ int ValidateFDForGrowDownIO(uint64_t GuestFD, bool IsWrite) noexcept {
   return 0;
 }
 
-std::byte* AllocateBounceBuffer(std::size_t Amount, std::byte* Dummy, BounceBuffer& Allocation) noexcept {
+#ifdef O_DIRECT
+bool IsDirectIOFile(int FD) noexcept {
+  // F_DUPFD stable descriptors share this open-file-description flag. A concurrent
+  // F_SETFL can still race after this snapshot; leave the flag untouched and let
+  // the real file operation decide whether its buffer is suitably aligned.
+  const int FileFlags = ::fcntl(FD, F_GETFL);
+  if (FileFlags < 0 || (FileFlags & O_DIRECT) == 0) {
+    return false;
+  }
+
+  struct stat FileInfo {};
+  return ::fstat(FD, &FileInfo) == 0 && (S_ISREG(FileInfo.st_mode) || S_ISBLK(FileInfo.st_mode));
+}
+#endif
+
+std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int FD, std::byte* Dummy,
+                                BounceBuffer& Allocation) noexcept {
   if (Amount == 0) {
     return Dummy;
   }
+
+#ifdef O_DIRECT
+  if (IsDirectIOFile(FD)) {
+    const int HostPageSize = ::getpagesize();
+    if (HostPageSize <= 0) {
+      return nullptr;
+    }
+    const std::size_t Alignment = static_cast<std::size_t>(HostPageSize);
+    if (!std::has_single_bit(Alignment) || Alignment < sizeof(void*)) {
+      return nullptr;
+    }
+
+    const std::size_t Offset = static_cast<std::size_t>(GuestAddress % Alignment);
+    if (Offset > std::numeric_limits<std::size_t>::max() - Amount) {
+      return nullptr;
+    }
+
+    void* Base {};
+    // The base is host-page aligned; retain the guest address's low bits
+    // so O_DIRECT alignment checks see the same pointer alignment.
+    const std::size_t AllocationSize = Amount + Offset;
+    if (::posix_memalign(&Base, Alignment, AllocationSize) != 0) {
+      return nullptr;
+    }
+    Allocation.reset(static_cast<std::byte*>(Base));
+    return Allocation.get() + Offset;
+  }
+#endif
 
   Allocation.reset(static_cast<std::byte*>(std::malloc(Amount)));
   return Allocation.get();
@@ -281,13 +325,6 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
     }
   }
 
-  std::byte DummyBuffer {};
-  BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
-  if (!Buffer) {
-    return ErrorResult(ENOMEM);
-  }
-
   int StableFD = -1;
   bool BorrowedStableFD = false;
   if (SynchronizeRegularFileSource) {
@@ -305,6 +342,15 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   const int ReadFD = StableFD >= 0 ? StableFD : HostFD(FD);
   if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
+  }
+
+  // Use the selected stable descriptor for O_DIRECT, after the read sync has
+  // established which descriptor will service the operation.
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
   }
   const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
@@ -348,13 +394,6 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
     return GuestRead(Frame, FD, Address, Count, HostReadOperation, false);
   }
 
-  std::byte DummyBuffer {};
-  BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
-  if (!Buffer) {
-    return ErrorResult(ENOMEM);
-  }
-
   int StableFD = -1;
   bool BorrowedStableFD = false;
   const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
@@ -370,6 +409,15 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   const int ReadFD = StableFD >= 0 ? StableFD : Descriptor;
   if (BorrowedStableFD && FEX::HLE::FEXWasmBorrowedReadFDIsStale(ReadFD)) {
     return ErrorResult(ESTALE);
+  }
+
+  // Use the selected stable descriptor for O_DIRECT, after the read sync has
+  // established which descriptor will service the operation.
+  std::byte DummyBuffer {};
+  BounceBuffer AllocatedBuffer {nullptr};
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, AllocatedBuffer);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
   }
   const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
@@ -439,9 +487,18 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
     }
   }
 
+  const int Descriptor = HostFD(FD);
+  // Resolve the regular-file duplicate before choosing the bounce-buffer
+  // alignment so the allocator sees the descriptor used by the write.
+  const int DuplicatedFD = Amount != 0 && Frame->WasmAddressSpace != nullptr
+                             ? DuplicateWritableRegularFileFD(Descriptor)
+                             : -1;
+  ScopedHostFD StableFD {DuplicatedFD};
+  const int WriteFD = DuplicatedFD >= 0 ? DuplicatedFD : Descriptor;
+
   std::byte DummyBuffer {};
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -449,35 +506,30 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
     return ErrorResult(EFAULT);
   }
 
-  const int Descriptor = HostFD(FD);
-  if (Amount != 0 && Frame->WasmAddressSpace != nullptr) {
-    const int DuplicatedFD = DuplicateWritableRegularFileFD(Descriptor);
-    if (DuplicatedFD >= 0) {
-      ScopedHostFD StableFD {DuplicatedFD};
-      auto* Handler = FEX::HLE::_SyscallHandler;
-      if (Handler != nullptr && Frame->Thread != nullptr) {
-        struct WriteContext {
-          std::remove_reference_t<HostWrite>* HostOperation;
-          const std::byte* Buffer;
-          std::size_t Amount;
-        } Context {&HostWriteOperation, Buffer, Amount};
-        const auto InvokeWrite = [](int StableDescriptor, void* Opaque) noexcept -> ssize_t {
-          auto* Context = static_cast<WriteContext*>(Opaque);
-          return (*Context->HostOperation)(StableDescriptor, Context->Buffer, Context->Amount);
-        };
-        return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), Amount, InvokeWrite, &Context);
-      }
-
-      errno = 0;
-      const ssize_t StableResult = HostWriteOperation(StableFD.Get(), Buffer, Amount);
-      if (StableResult < 0) {
-        return ErrorResult(errno != 0 ? errno : EIO);
-      }
-      if (static_cast<uint64_t>(StableResult) > Amount) {
-        return ErrorResult(EIO);
-      }
-      return static_cast<uint64_t>(StableResult);
+  if (DuplicatedFD >= 0) {
+    auto* Handler = FEX::HLE::_SyscallHandler;
+    if (Handler != nullptr && Frame->Thread != nullptr) {
+      struct WriteContext {
+        std::remove_reference_t<HostWrite>* HostOperation;
+        const std::byte* Buffer;
+        std::size_t Amount;
+      } Context {&HostWriteOperation, Buffer, Amount};
+      const auto InvokeWrite = [](int StableDescriptor, void* Opaque) noexcept -> ssize_t {
+        auto* Context = static_cast<WriteContext*>(Opaque);
+        return (*Context->HostOperation)(StableDescriptor, Context->Buffer, Context->Amount);
+      };
+      return FEX::HLE::FEXWasmUnpositionedWriteStableFile(Frame, Handler, StableFD.Get(), Amount, InvokeWrite, &Context);
     }
+
+    errno = 0;
+    const ssize_t StableResult = HostWriteOperation(StableFD.Get(), Buffer, Amount);
+    if (StableResult < 0) {
+      return ErrorResult(errno != 0 ? errno : EIO);
+    }
+    if (static_cast<uint64_t>(StableResult) > Amount) {
+      return ErrorResult(EIO);
+    }
+    return static_cast<uint64_t>(StableResult);
   }
 
   errno = 0;
@@ -555,7 +607,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 
   std::byte DummyBuffer {};
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
