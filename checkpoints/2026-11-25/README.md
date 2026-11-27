@@ -4768,3 +4768,41 @@ normal FEX build was restored and rebuilt. Fixed shrink shares the
 updated path and remains to be verified in a target run. Growth,
 zero-length aliases, and `MREMAP_DONTUNMAP` still reject auxiliary sources.
 See `2026-11-27/fex-relocate-lease`.
+
+## Zero-length alias and MREMAP_DONTUNMAP on leased read-only mapping
+
+`SoftwareMapRemap.cpp` allows zero-length alias creation and
+`MREMAP_DONTUNMAP` over non-writable file-backed `AuxiliaryReadBacking`
+sources. Both `alias_lease` and the extended `remap_alias` x86-64 tests
+verified exact bytes across original and moved aliases, `EACCES`/`SIGSEGV`
+write protection before and after partial `munmap`, and clean lease release
+in Node and two Chromium 153 rounds (`::vm-test::pass`, machine and all 3
+devices closed, page and browser closed).
+
+## NS_GET_MNTNS_ID ioctl forwarding
+
+FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
+forward `NS_GET_MNTNS_ID` (`0x8008b705`). An x86-64 guest probe opened
+`/proc/self/ns/mnt`, verified non-zero mount-namespace ID output, `EFAULT`
+on an invalid pointer, and `ENOTTY` on a pipe FD in Node and two
+Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed,
+page and browser closed).
+
+## x87 FWAIT pending unmasked exception delivery
+
+FEX dispatches `0x9B` (`X87FWAIT`) to `WasmCheckX87PendingInvalid`, and
+JIT `GuestFaultOps.cpp` checks unmasked pending flags (`IE`..`PE`) in
+`CpuStateFrame`, sets `FSW.ES`/`FSW.B`, and exits with `SIGFPE` and the
+matching `FPE_*` code. Target runs (`fwait_invalid`, `fsqrt_unmasked`,
+`fsqrt_precision`) passed in Node (`fwait_invalid` also passed in two
+Chromium 153 rounds with `::vm-test::pass`, machine/device/browser closure).
+
+## Code-cache UseScore decay and SlotReverseIndex eviction
+
+`GeneratedCodeTransport` raises eviction watermarks from 50%->37.5% to
+87.5%->75% with 8-bit `UseScore` Clock decay, while `ContextRuntime` and
+`Wasm64JITCore` add `SlotReverseIndex`/`SlotToHandle` to replace linear
+eviction scans. Host unit/perf checks, an 18,000-block arena eviction
+fixture, and the `binutils-pipeline` multi-process workload passed in Node
+and two Chromium 153 rounds (`::vm-test::pass`, machine/device/browser
+closure).
