@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMiscSyscalls.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <linux/membarrier.h>
+#include <sys/mman.h>
+
+namespace FEXCore::CPU {
+WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept
+  : PreviousFrame {Frame} {}
+WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
+} // namespace FEXCore::CPU
+
+namespace {
+std::uint64_t Err(int Error) noexcept {
+  return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+} // namespace
+
+int main() {
+  FEXCore::Core::CpuStateFrame Frame {};
+
+  // 1. remap_file_pages -> ENOSYS.
+  assert(FEXWasmGuestRemapFilePages64(&Frame, 0x10000, 0x1000, 0, 0, 0) == Err(ENOSYS));
+
+  // 2. pkey_alloc / pkey_free.
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0) == Err(ENOSYS));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 1, 0) == Err(EINVAL));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x10) == Err(EINVAL));
+  assert(FEXWasmGuestPkeyFree64(&Frame, 0) == Err(EINVAL));
+
+  // 3. membarrier: bad flags -> EINVAL, MEMBARRIER_CMD_QUERY succeeds (>= 0) or ENOSYS.
+  assert(FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 1) == Err(EINVAL));
+  const auto QueryRes = FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0);
+  assert(static_cast<std::int64_t>(QueryRes) >= 0 || QueryRes == Err(ENOSYS));
+
+  // 4. mlockall / munlockall.
+  assert(FEXWasmGuestMlockall64(&Frame, 0) == Err(EINVAL));
+  assert(FEXWasmGuestMlockall64(&Frame, MCL_ONFAULT) == Err(EINVAL));
+  assert(FEXWasmGuestMlockall64(&Frame, 0x1000) == Err(EINVAL));
+  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE) == 0);
+  assert(FEXWasmGuestMunlockall64(&Frame) == 0);
+
+  return 0;
+}

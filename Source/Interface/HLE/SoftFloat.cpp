@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/SoftFloat.h"
+#include "X87ScaleState.h"
 
 #include "Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h"
 
@@ -166,19 +167,54 @@ namespace {
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
       Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
+      if ((FCW & 0x01) == 0) {
+        Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
+        Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
+      }
       return IndefiniteExt80();
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
       ScopedSoftFloatState State {FCW, Frame, true};
       return X80SoftFloat(extF80_add(&State.State, X80SoftFloat(ToGuestVector(Left)), X80SoftFloat(ToGuestVector(Right))));
     }
-    if (IsZeroExt80(Left) && IsZeroExt80(Right)) {
-      const uint8_t YSign = SignExt80(Left);
-      if (SignExt80(Right) == 0) {
+    const uint8_t YSign = SignExt80(Left);
+    const uint8_t XSign = SignExt80(Right);
+    const bool YZero = IsZeroExt80(Left);
+    const bool XZero = IsZeroExt80(Right);
+    const bool YInf = IsInfExt80(Left);
+    const bool XInf = IsInfExt80(Right);
+    auto RecordPE = [&]() {
+      Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
+      if ((FCW & 0x20) == 0) {
+        Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
+        Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
+      }
+    };
+    if (YZero) {
+      if (XSign == 0) {
         return X80SoftFloat(YSign, 0, 0);
       }
-      Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
+      RecordPE();
       return X80SoftFloat(YSign, 0x4000, UINT64_C(0xc90fdaa22168c235));
+    }
+    if (YInf) {
+      RecordPE();
+      if (XInf) {
+        return XSign == 0 ? X80SoftFloat(YSign, 0x3ffe, UINT64_C(0xc90fdaa22168c235)) :
+                            X80SoftFloat(YSign, 0x4000, UINT64_C(0x96cbe3f9990e91a8));
+      }
+      return X80SoftFloat(YSign, 0x3fff, UINT64_C(0xc90fdaa22168c235));
+    }
+    if (XInf) {
+      if (XSign == 0) {
+        return X80SoftFloat(YSign, 0, 0);
+      }
+      RecordPE();
+      return X80SoftFloat(YSign, 0x4000, UINT64_C(0xc90fdaa22168c235));
+    }
+    if (XZero) {
+      RecordPE();
+      return X80SoftFloat(YSign, 0x3fff, UINT64_C(0xc90fdaa22168c235));
     }
     // Call cephes_f128_atan2l directly (non-tail) to avoid Wasm64 -mtail-call
     // clobbering indirect float128_t stack arguments in Impl.cpp wrappers.
@@ -197,86 +233,19 @@ namespace {
     return !NaN && !IsUnsupportedExt80(Value);
   }
 
-  // FSCALE truncates ST(1) without reporting inexact. Once its magnitude
-  // reaches 65536, the scale is outside the range of every finite ST(0).
-  int TruncatedExt80Scale(const X80SoftFloat& Value) {
-    constexpr int Bias = 0x3fff;
-    const int Exponent = static_cast<int>(Value.Top.Exponent) - Bias;
-    if (Exponent < 0) {
-      return 0;
-    }
-    const int Magnitude = Exponent >= 16 ? 65536 : static_cast<int>(Value.Significand >> (63 - Exponent));
-    return Value.Top.Sign ? -Magnitude : Magnitude;
-  }
-
-  GuestVector ScaleFiniteExt80(GuestFrame* Frame, X80SoftFloat Value, const X80SoftFloat& Scale) {
-    constexpr uint64_t IntegerBit = uint64_t {1} << 63;
-    constexpr int Bias = 0x3fff;
-    constexpr int InfinityExponent = 0x7fff;
-    if (Value.Significand == 0) {
-      return Value;
-    }
-
-    int Exponent = Value.Top.Exponent;
-    if (Exponent == 0) {
-      const int Shift = std::countl_zero(Value.Significand);
-      Value.Significand <<= Shift;
-      Exponent = 1 - Shift;
-    }
-    Exponent += TruncatedExt80Scale(Scale);
-    const auto Sign = Value.Top.Sign;
-    if (Exponent > 0 && Exponent < InfinityExponent) {
-      return X80SoftFloat(Sign, Exponent, Value.Significand);
-    }
-
-    // Both multiplication inputs are normal. SoftFloat then rounds the
-    // scaled result once, including directed overflow and tiny results.
-    X80SoftFloat Factor;
-    if (Exponent >= InfinityExponent) {
-      Value = X80SoftFloat(Sign, InfinityExponent - 1, IntegerBit);
-      Factor = X80SoftFloat(0, Bias + 1, IntegerBit);
-    } else if (Exponent <= -64) {
-      Value = X80SoftFloat(Sign, 1, IntegerBit);
-      Factor = X80SoftFloat(0, 1, IntegerBit);
-    } else {
-      Value = X80SoftFloat(Sign, Exponent + 64, Value.Significand);
-      Factor = X80SoftFloat(0, Bias - 64, IntegerBit);
-    }
-    ScopedSoftFloatState State {Frame->State.FCW, Frame, true};
-    return X80SoftFloat(extF80_mul(&State.State, Value, Factor));
-  }
-
-  GuestVector ScaleWithMaskedExceptions(GuestFrame* Frame, WasmSoftFloatVector Left, WasmSoftFloatVector Right) {
-    constexpr uint64_t IntegerBit = uint64_t {1} << 63;
-    constexpr uint16_t InfinityExponent = 0x7fff;
-    const X80SoftFloat Value {ToGuestVector(Left)};
-    const X80SoftFloat Scale {ToGuestVector(Right)};
-    const bool ValueInfinity = Value.Top.Exponent == InfinityExponent && Value.Significand == IntegerBit;
-    const bool ScaleInfinity = Scale.Top.Exponent == InfinityExponent && Scale.Significand == IntegerBit;
-    const bool ValueZero = Value.Top.Exponent == 0 && Value.Significand == 0;
-
-    if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right) ||
-        (ScaleInfinity && (Scale.Top.Sign ? ValueInfinity : ValueZero))) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-      return X80SoftFloat(1, InfinityExponent, IntegerBit | (IntegerBit >> 1));
-    }
-    if ((Value.Top.Exponent == InfinityExponent && !ValueInfinity) ||
-        (Scale.Top.Exponent == InfinityExponent && !ScaleInfinity)) {
-      // Use SoftFloat's x87 NaN propagation on the original operands.
-      ScopedSoftFloatState State {Frame->State.FCW, Frame, true};
-      return X80SoftFloat(extF80_mul(&State.State, Value, Scale));
-    }
-    if (IsDenormalExt80(Left) || IsDenormalExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
-    }
-    if (ScaleInfinity) {
-      return Scale.Top.Sign ? X80SoftFloat(Value.Top.Sign, 0, 0) :
-                             X80SoftFloat(Value.Top.Sign, InfinityExponent, IntegerBit);
-    }
-    if (ValueInfinity) {
-      return Value;
-    }
-    return ScaleFiniteExt80(Frame, Value, Scale);
+  GuestVector ScaleExt80Unified(GuestFrame* Frame, uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right) {
+    const X80SoftFloat RawValue {ToGuestVector(Left)};
+    const X80SoftFloat RawScale {ToGuestVector(Right)};
+    const X87Scale::Ext80Value Value {RawValue.Top.Sign, RawValue.Top.Exponent, RawValue.Significand};
+    const X87Scale::Ext80Value Scale {RawScale.Top.Sign, RawScale.Top.Exponent, RawScale.Significand};
+    const auto Mul = [&](uint16_t ControlWord, const X87Scale::Ext80Value& L, const X87Scale::Ext80Value& R) {
+      ScopedSoftFloatState State {ControlWord, Frame, true};
+      const X80SoftFloat Res(extF80_mul(&State.State, X80SoftFloat(L.Sign, L.Exponent, L.Significand),
+                                        X80SoftFloat(R.Sign, R.Exponent, R.Significand)));
+      return X87Scale::Ext80Value {Res.Top.Sign, Res.Top.Exponent, Res.Significand};
+    };
+    const X87Scale::Ext80Value Out = X87Scale::ScaleExt80(Frame, FCW, Value, Scale, Mul);
+    return X80SoftFloat(Out.Sign, Out.Exponent, Out.Significand);
   }
 
   double ToDouble(WasmSoftFloatVector Value) {
@@ -332,14 +301,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatBinary(FEX
     Result = OpHandlers<IR::OP_F80MUL>::handle(FCW, LHS, RHS, Frame);
     break;
   case WasmSoftFloatBinary::Divide: Result = OpHandlers<IR::OP_F80DIV>::handle(FCW, LHS, RHS, Frame); break;
-  case WasmSoftFloatBinary::Scale: {
-    if ((FCW & 0x3f) == 0x3f) {
-      Result = ScaleWithMaskedExceptions(Frame, Left, Right);
-    } else {
-      Result = OpHandlers<IR::OP_F80SCALE>::handle(FCW, LHS, RHS, Frame);
-    }
+  case WasmSoftFloatBinary::Scale:
+    Result = ScaleExt80Unified(Frame, FCW, Left, Right);
     break;
-  }
   case WasmSoftFloatBinary::Fyl2x: Result = EvalFyl2x(FCW, Left, Right, Frame); break;
   case WasmSoftFloatBinary::Fyl2xp1: Result = EvalFyl2xp1(FCW, Left, Right, Frame); break;
   case WasmSoftFloatBinary::Atan: Result = EvalAtan(FCW, Left, Right, Frame); break;

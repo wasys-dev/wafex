@@ -603,6 +603,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKcmp.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemoryLock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMiscSyscalls.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountOperations.cpp"
@@ -759,7 +760,23 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
 
+  add_executable(TestGuestMiscSyscalls
+    unittests/TestGuestMiscSyscalls.cpp
+    Source/Interface/HLE/GuestMiscSyscalls.cpp)
+  target_include_directories(TestGuestMiscSyscalls PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestMiscSyscalls COMMAND TestGuestMiscSyscalls)
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    add_executable(TestX87Scale unittests/TestX87Scale.cpp)
+    target_include_directories(TestX87Scale PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME X87Scale COMMAND TestX87Scale)
+
     add_executable(TestX87Trig unittests/TestX87Trig.cpp)
     target_include_directories(TestX87Trig PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
