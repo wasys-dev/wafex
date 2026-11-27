@@ -5,6 +5,7 @@
 #include "Interface/Core/JIT/Relocations.h"
 
 #include <FEXCore/fextl/memory.h>
+#include <FEXCore/fextl/unordered_map.h>
 #include <FEXCore/fextl/vector.h>
 
 #include <span>
@@ -35,7 +36,7 @@ public:
 
 private:
   CodeManager& Manager;
-  fextl::vector<CodeHandle> OwnedHandles;
+  fextl::unordered_map<uint64_t, CodeHandle> SlotToHandle;
 };
 
 } // namespace FEXCore::CPU

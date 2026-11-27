@@ -232,14 +232,18 @@ void GeneratedCodeTransport::MarkUsed(uint64_t Slot) {
   if (!IsOwnedByCurrentThread() || ID == 0 || Slot == 0 || Slot > Cfg.MaximumSlots || !Slots[Slot].Occupied) {
     return;
   }
-  Slots[Slot - Slots[Slot].Ordinal].Referenced = true;
+  auto& Score = Slots[Slot - Slots[Slot].Ordinal].UseScore;
+  if (Score < std::numeric_limits<uint8_t>::max()) {
+    ++Score;
+  }
 }
 
 bool GeneratedCodeTransport::ShouldEvictBeforeCompilation() const {
-  // Keep room for compilation by callbacks nested beneath a generated call.
+  // Keep 12.5% headroom for compilation by callbacks nested beneath a generated call.
+  const size_t SlotWatermark = (static_cast<uint64_t>(Cfg.MaximumSlots) * 7 + 7) / 8;
+  const size_t ByteWatermark = (Cfg.MaximumModuleBytes / 8) * 7 + (Cfg.MaximumModuleBytes % 8) * 7 / 8;
   return IsOwnedByCurrentThread() && ID != 0 && !Poisoned && ActiveInvocations == 0 &&
-         (OccupiedSlots >= (Cfg.MaximumSlots + 1ULL) / 2 ||
-          LiveModuleBytes >= Cfg.MaximumModuleBytes / 2);
+         (OccupiedSlots >= SlotWatermark || LiveModuleBytes >= ByteWatermark);
 }
 
 std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
@@ -247,8 +251,8 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
     return {};
   }
 
-  const size_t TargetSlots = static_cast<uint64_t>(Cfg.MaximumSlots) * 3 / 8;
-  const size_t TargetBytes = Cfg.MaximumModuleBytes / 8 * 3 + Cfg.MaximumModuleBytes % 8 * 3 / 8;
+  const size_t TargetSlots = static_cast<uint64_t>(Cfg.MaximumSlots) * 3 / 4;
+  const size_t TargetBytes = (Cfg.MaximumModuleBytes / 4) * 3 + (Cfg.MaximumModuleBytes % 4) * 3 / 4;
   size_t RemainingSlots = OccupiedSlots;
   size_t RemainingBytes = LiveModuleBytes;
   std::vector<uint64_t> Selected;
@@ -263,8 +267,8 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
       if (!Record.Occupied || Record.Ordinal != 0) {
         continue;
       }
-      if (Record.Referenced) {
-        Record.Referenced = false;
+      if (Record.UseScore > 0) {
+        Record.UseScore >>= 1;
         continue;
       }
       for (size_t Offset = 0; Offset < Record.Count; ++Offset) {
@@ -273,15 +277,16 @@ std::vector<uint64_t> GeneratedCodeTransport::SelectEvictionSlots() {
       RemainingSlots -= Record.Count;
       RemainingBytes -= Record.Bytes;
       if (RemainingSlots <= TargetSlots && RemainingBytes <= TargetBytes) {
-        break;
+        return true;
       }
     }
+    return false;
   };
-  Scan();
-  // A wholly referenced arena still needs room for the next compilation.
-  // That sweep has aged each generation, with no prior selections to repeat.
-  if (Selected.empty()) {
-    Scan();
+  // Up to 8 decay passes (255 >> 8 == 0) plus 1 final pass to evict zeroed slots.
+  for (int Pass = 0; Pass < 9; ++Pass) {
+    if (Scan()) {
+      break;
+    }
   }
   return Selected;
 }

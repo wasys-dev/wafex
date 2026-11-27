@@ -40,6 +40,13 @@ struct ContextImpl::WasmThreadRuntime {
   // Match both address and handle so invalidation/recompilation cannot make a
   // normal multi-instruction block eligible for a later single-step request.
   fextl::unordered_map<uint64_t, uint64_t> SingleStepBlocks;
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+  struct SlotReverseEntry {
+    fextl::vector<uint64_t> Addresses;
+    fextl::vector<uint64_t> CodePages;
+  };
+  fextl::unordered_map<uint64_t, SlotReverseEntry> SlotReverseIndex;
+#endif
 
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 private:

@@ -44,6 +44,7 @@ bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::
     Thread->LookupCache->ClearCache(LookupLock);
   }
   Runtime->SingleStepBlocks.clear();
+  Runtime->SlotReverseIndex.clear();
   Thread->CPUBackend->ClearCache();
   return Runtime->Transport.FinishForkChildReset();
 }
@@ -125,30 +126,47 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     {
       auto LookupLock = Lookup.AcquireWriteLock();
       fextl::vector<uint64_t> Addresses;
-      for (const auto& [Address, Mapping] : Lookup.Shared->BlockList) {
-        if (!Mapping.WasmHandle) {
+      fextl::vector<uint64_t> AffectedPageKeys;
+      for (const uint64_t VictimSlot : Victims) {
+        const auto SlotIt = Runtime->SlotReverseIndex.find(VictimSlot);
+        if (SlotIt == Runtime->SlotReverseIndex.end()) {
           continue;
         }
-        const auto Slot = Manager.ResolveFunction(*Mapping.WasmHandle);
-        if (Slot && std::binary_search(Victims.begin(), Victims.end(), *Slot)) {
-          Addresses.push_back(Address);
+        for (const uint64_t Address : SlotIt->second.Addresses) {
+          const auto MappingIt = Lookup.Shared->BlockList.find(Address);
+          if (MappingIt == Lookup.Shared->BlockList.end() || !MappingIt->second.WasmHandle) {
+            continue;
+          }
+          const auto CurrentSlot = Manager.ResolveFunction(*MappingIt->second.WasmHandle);
+          if (CurrentSlot && *CurrentSlot == VictimSlot) {
+            Addresses.push_back(Address);
+          }
         }
+        for (const uint64_t CodePage : SlotIt->second.CodePages) {
+          AffectedPageKeys.push_back(CodePage >> 12);
+        }
+        Runtime->SlotReverseIndex.erase(SlotIt);
       }
       std::sort(Addresses.begin(), Addresses.end());
+      Addresses.erase(std::unique(Addresses.begin(), Addresses.end()), Addresses.end());
       for (const auto Address : Addresses) {
         Lookup.Shared->Erase(Address, LookupLock);
         Runtime->SingleStepBlocks.erase(Address);
       }
-      if (!Addresses.empty()) {
+      if (!Addresses.empty() && !AffectedPageKeys.empty()) {
+        std::sort(AffectedPageKeys.begin(), AffectedPageKeys.end());
+        AffectedPageKeys.erase(std::unique(AffectedPageKeys.begin(), AffectedPageKeys.end()), AffectedPageKeys.end());
         auto& CodePages = Lookup.Shared->CodePages;
-        for (auto Page = CodePages.begin(); Page != CodePages.end();) {
+        for (const uint64_t PageKey : AffectedPageKeys) {
+          const auto Page = CodePages.find(PageKey);
+          if (Page == CodePages.end()) {
+            continue;
+          }
           std::erase_if(Page->second, [&](const auto Address) {
             return std::binary_search(Addresses.begin(), Addresses.end(), Address);
           });
           if (Page->second.empty()) {
-            Page = CodePages.erase(Page);
-          } else {
-            ++Page;
+            CodePages.erase(Page);
           }
         }
       }
@@ -180,10 +198,18 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     }
   }
   for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
-    if (!Manager.ResolveFunction(Handle).has_value()) {
+    const auto Slot = Manager.ResolveFunction(Handle);
+    if (!Slot.has_value()) {
       ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
     }
     Thread->LookupCache->AddWasmBlockMapping(Thread, Address, CodePages, Handle);
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+    auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
+    if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
+      SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
+    }
+    SlotInfo.Addresses.push_back(Address);
+#endif
     if (SingleStep) {
       Runtime->SingleStepBlocks.insert_or_assign(Address, Handle.Id());
     } else {

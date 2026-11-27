@@ -52,7 +52,7 @@ private:
     uint32_t Count = 0;
     bool Occupied = false;
     size_t Bytes = 0; // Stored once, on the first slot of each generation.
-    bool Referenced = false; // Stored on the first slot.
+    uint8_t UseScore = 0; // Saturating frequency/recency score, stored on the first slot.
   };
   static bool CommitAdapter(void*, uint32_t, uint8_t const*, size_t, uint64_t*, size_t);
   static CodeReleaseResult ReleaseAdapter(void*, uint32_t, uint64_t const*, size_t);
