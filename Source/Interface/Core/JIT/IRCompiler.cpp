@@ -596,6 +596,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VFADDV: EmitVectorFloatReduction(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VECTOR_FTOI: EmitVectorFloatRound(Context, CodeNode, IROp); break;
       case IR::IROps::OP_WASMCHECKXSTATE: EmitXStateValidation(Context, CodeNode, IROp); break;
+      case IR::IROps::OP_WASMCHECKX87PENDINGINVALID: EmitX87PendingInvalidCheck(Context, CodeNode); break;
       case IR::IROps::OP_GETROUNDINGMODE:
       case IR::IROps::OP_PUSHROUNDINGMODE:
       case IR::IROps::OP_POPROUNDINGMODE:

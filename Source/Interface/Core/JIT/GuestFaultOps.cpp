@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <signal.h>
 
 namespace FEXCore::CPU::Wasm64 {
 
@@ -41,6 +43,79 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
 
   Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
   Function.Return();
+}
+
+void EmitX87PendingInvalidCheck(LoweringContext& Context, IR::Ref CodeNode) {
+  const auto* Check = Context.IR.GetOp<IR::IROp_WasmCheckX87PendingInvalid>(CodeNode);
+  auto& Function = Context.Function;
+
+  // Combine IE from the IR operand with DE..PE from CpuStateFrame so FWAIT
+  // catches pending exceptions from instructions that do not set ES/B eagerly.
+  EmitValue(Function, Context.IR, Check->Invalid, Context.GuestEntry);
+  Function.I64Const(1);
+  Function.I64And();
+  for (unsigned Bit = 1; Bit < 6; ++Bit) {
+    Function.LocalGet(WasmStateParameter);
+    const auto Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_IE_LOC + Bit;
+    Require(Function.I64Load8U(Offset), "Wasm64 could not read x87 exception flag");
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Const(Bit);
+    Function.I64Shl();
+    Function.I64Or();
+  }
+
+  EmitValue(Function, Context.IR, Check->ControlWord, Context.GuestEntry);
+  Function.I64Const(-1);
+  Function.I64Xor();
+  Function.I64And();
+  Function.I64Const(0x3f);
+  Function.I64And();
+  Function.LocalSet(WasmScratchLocal0);
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I64Const(0);
+  Function.I64Ne();
+  Function.If();
+
+  // Architectural FSW.ES and FSW.B must be set before materializing the fault frame.
+  for (unsigned Flag : {FEXCore::X86State::X87FLAG_ES_LOC, FEXCore::X86State::X87FLAG_B_LOC}) {
+    Function.LocalGet(WasmStateParameter);
+    Function.I64Const(1);
+    Require(Function.I64Store8(offsetof(FEXCore::Core::CpuStateFrame, State.flags) + Flag),
+            "Wasm64 could not record x87 exception summary");
+  }
+
+  struct PriorityCode {
+    uint64_t Mask;
+    uint8_t Code;
+  };
+  constexpr std::array<PriorityCode, 5> Priority {{
+    {0x01, FPE_FLTINV},
+    {0x04, FPE_FLTDIV},
+    {0x08, FPE_FLTOVF},
+    {0x12, FPE_FLTUND},
+    {0x20, FPE_FLTRES},
+  }};
+  for (const auto& Entry : Priority) {
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(Entry.Mask);
+    Function.I64And();
+    Function.I64Const(0);
+    Function.I64Ne();
+    Function.If();
+    EmitGuestFaultExit(Context,
+                       IR::BreakDefinition {
+                         .ErrorRegister = 0,
+                         .Signal = SIGFPE,
+                         .TrapNumber = FEXCore::X86State::X86_TRAPNO_MF,
+                         .si_code = Entry.Code,
+                       },
+                       true);
+    Function.End();
+  }
+
+  Function.End();
 }
 
 } // namespace FEXCore::CPU::Wasm64

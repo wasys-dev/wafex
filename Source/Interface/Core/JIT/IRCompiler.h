@@ -294,6 +294,7 @@ namespace Wasm64 {
   void EmitFloatCondition(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitSoftFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP);
+  void EmitX87PendingInvalidCheck(LoweringContext& Context, IR::Ref CodeNode);
   void EmitSoftFloatInteger(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitReducedFloat(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
