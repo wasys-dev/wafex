@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryLock.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <FEXCore/Core/CoreState.h>
+
+#include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+namespace FEXCore::CPU {
+WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept
+  : PreviousFrame {Frame} {}
+WasmGuestExecutionScope::~WasmGuestExecutionScope() noexcept = default;
+WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept = default;
+WasmGuestMemoryGuard::~WasmGuestMemoryGuard() = default;
+} // namespace FEXCore::CPU
+
+extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+  const auto Addr = reinterpret_cast<std::uintptr_t>(Src);
+  if (Addr == 0 || Addr == 0x20000) {
+    return EFAULT;
+  }
+  if (Size != 0) {
+    std::memcpy(Dest, Src, Size);
+  }
+  return 0;
+}
+
+extern "C" int FEXWasmCopyToUser(void* Dest, const void* Src, std::size_t Size) {
+  if (Dest == nullptr && Size != 0) {
+    return EFAULT;
+  }
+  if (Size != 0) {
+    std::memcpy(Dest, Src, Size);
+  }
+  return 0;
+}
+
+namespace {
+std::uint64_t Err(int Error) noexcept {
+  return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+} // namespace
+
+int main() {
+  FEXCore::CPU::WasmGuestAddressSpace AddressSpace;
+  assert(AddressSpace.Map(0x10000, 0x2000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write) == 0);
+
+  FEXCore::Core::CpuStateFrame Frame {};
+  FEXWasm::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
+
+  // 1. mlock / munlock / mlock2: len == 0 always succeeds, mapped succeeds, unmapped -> ENOMEM, bad flags -> EINVAL.
+  assert(FEXWasmGuestMlock64(&Frame, 0x99999000ULL, 0) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x2000) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, 0x10010, 0x100) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x3000) == Err(ENOMEM));
+  assert(FEXWasmGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 16, 64) == Err(ENOMEM));
+
+  assert(FEXWasmGuestMunlock64(&Frame, 0x10000, 0x2000) == 0);
+  assert(FEXWasmGuestMunlock64(&Frame, 0x20000, 0x1000) == Err(ENOMEM));
+
+  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 0) == 0);
+  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 1) == 0);
+  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0x2000, 2) == Err(EINVAL));
+  assert(FEXWasmGuestMlock264(&Frame, 0x20000, 0x1000, 1) == Err(ENOMEM));
+
+  // 2. set_mempolicy_home_node: page alignment, flags == 0, home_node == 0, mapped range.
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x2000, 0, 0) == 0);
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 1, 0) == Err(EINVAL));
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0x1000, 0, 1) == Err(EINVAL));
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x20000, 0x1000, 0, 0) == Err(ENOMEM));
+
+  // 3. acct / swapon / swapoff: fault on unmapped guest string, EPERM on mapped guest string (or nullptr for acct).
+  assert(FEXWasmGuestAcct64(&Frame, 0) == Err(EPERM));
+  assert(FEXWasmGuestAcct64(&Frame, 0x20000) == Err(EFAULT));
+  assert(FEXWasmGuestSwapon64(&Frame, 0, 0) == Err(EFAULT));
+  assert(FEXWasmGuestSwapoff64(&Frame, 0x20000) == Err(EFAULT));
+
+  char PathBuf[64] {};
+  std::memcpy(PathBuf, "/tmp/swap", 10);
+  const auto PathAddr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(PathBuf));
+  assert(FEXWasmGuestAcct64(&Frame, PathAddr) == Err(EPERM));
+  assert(FEXWasmGuestSwapon64(&Frame, PathAddr, 0) == Err(EPERM));
+  assert(FEXWasmGuestSwapoff64(&Frame, PathAddr) == Err(EPERM));
+
+  // 4. mseal / pkey_mprotect.
+  assert(FEXWasmGuestMseal64(&Frame, 0x10000, 0x1000, 0) == Err(ENOSYS));
+  assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 0) == Err(ENOSYS));
+  assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 3) == Err(EINVAL));
+
+  return 0;
+}

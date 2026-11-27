@@ -602,6 +602,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFileHandle.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKcmp.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemoryLock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountOperations.cpp"
@@ -745,6 +746,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestKcmp COMMAND TestGuestKcmp)
+
+  add_executable(TestGuestMemoryLock
+    unittests/TestGuestMemoryLock.cpp
+    Source/Interface/HLE/GuestAddressSpace.cpp
+    Source/Interface/HLE/GuestBacking.cpp
+    Source/Interface/HLE/GuestMemoryLock.cpp
+    Source/Interface/HLE/SharedAnonymousBacking.cpp
+    Source/Interface/HLE/SharedFileBacking.cpp)
+  target_include_directories(TestGuestMemoryLock PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
 
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
