@@ -267,6 +267,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.Unreachable();
     Function.End();
   }
+  // Invalidation exits carry EntryToInvalidate (i64) to a single shared cold
+  // materialize + RIP publish + invalidate helper + Continue return epilogue.
+  uint32_t SharedInvalidateExitDepth = 0;
+  if (SystemImports.InvalidateCode.has_value()) {
+    Function.Block(CodeEmitter::ValType::I64);
+    SharedInvalidateExitDepth = Function.CurrentControlDepth();
+  }
   // Cold exits carry only their reason to the common spill and RIP publish.
   // Every guest register remains in its local until that block is reached.
   Function.Block(CodeEmitter::ValType::I64);
@@ -308,6 +315,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SystemImports = &SystemImports;
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
     Context.SharedColdExitDepth = SharedColdExitDepth;
+    Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
@@ -810,6 +818,17 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   EmitMaterializeGuestRegisters(Function);
   EmitPublishGuestRIP(Function);
   Function.Return();
+  if (SharedInvalidateExitDepth != 0) {
+    Function.End();
+    Function.LocalSet(WasmScratchLocal0);
+    EmitMaterializeGuestRegisters(Function);
+    EmitPublishGuestRIP(Function);
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.Call(*SystemImports.InvalidateCode);
+    Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+    Function.Return();
+  }
   const CodeEmitter::WasmFunctionBody Body = Function.Finish();
   return Wasm64IRCompileResult {
     .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),

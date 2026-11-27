@@ -10,6 +10,17 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
           IR::GetName(IROp->Op));
   const auto* Op = Context.IR.GetOp<IR::IROp_ThreadRemoveCodeEntry>(CodeNode);
 
+  if (Context.SharedInvalidateExitDepth != 0) {
+    EmitValue(Context.Function, Context.IR, Op->NewRIP, Context.GuestEntry);
+    Context.Function.LocalSet(WasmActiveGuestRIPLocal);
+    EmitValue(Context.Function, Context.IR, Op->EntryToInvalidate, Context.GuestEntry);
+    const uint32_t Depth = Context.Function.CurrentControlDepth();
+    Require(Depth >= Context.SharedInvalidateExitDepth, "Wasm64 shared invalidate exit block is not open");
+    Require(Context.Function.Br(Depth - Context.SharedInvalidateExitDepth), "Wasm64 could not branch to shared invalidate exit");
+    Context.SawTerminator = true;
+    return;
+  }
+
   // The invalidation call materializes all guest state, so snapshot both inputs
   // before any frame writes. This also handles either input aliasing a fixed GPR.
   EmitValue(Context.Function, Context.IR, Op->EntryToInvalidate, Context.GuestEntry);
