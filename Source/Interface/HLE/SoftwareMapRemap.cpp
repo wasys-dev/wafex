@@ -134,7 +134,8 @@ namespace {
                       Source.MaximumProtection, Source.Shared, Source.FileSource, Source.FileSource ? Source.FileOffset + Delta : 0,
                       Source.PrivateFileState, Source.PrivateFileState ? Source.PrivateFileImageOffset + Delta : 0, Source.SharedFileChunk,
                       Source.GrowDown, Source.SharedAnonymousSource,
-                      Source.SharedAnonymousSource ? Source.SharedAnonymousOffset + Delta : 0, Source.WipeOnFork, Source.DontFork});
+                      Source.SharedAnonymousSource ? Source.SharedAnonymousOffset + Delta : 0, Source.WipeOnFork, Source.DontFork,
+                      Source.AuxiliaryReadBacking});
     return true;
   }
 
