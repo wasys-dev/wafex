@@ -4981,3 +4981,35 @@ devices closed, page and browser closed) without requiring runtime changes:
 - Unmodified guest workloads under the private code arena kernel: `vfork`,
   `clone` guest stack, `dash` fork, `openssl dgst -sha256`, `sqlite3` WAL
   database operations, and `jq` regex/array pipeline.
+
+## Extended x86/ABI, memory/process lifecycle, and multi-process Chrome 153 passes
+
+`FEX-wasm` commit `adcd9d444` updates `Thread.cpp` (`arch_prctl`
+`ARCH_GET_FS` and `ARCH_GET_GS`) under `#if ARCHITECTURE_wasm64` to use
+`FEXWasmCopyToUser`. Nine additional suites passed in Node (`--cpus 2` for
+multithreaded tests) and two solo Chromium 153 rounds (`::vm-test::pass`,
+machine and both devices closed, page and browser closed):
+
+- `flag_corner_x64` and `flag_corner_i386`: `SHLD`/`SHRD` (`cl=0,1,>1`),
+  `MUL`/`IMUL`, `DIV`/`IDIV`, `BSF`/`BSR` (`src=0` dst preservation),
+  memory `BT*` negative/cross-word bit offsets, `INC`/`DEC`/`ADC`/`LAHF`/`SAHF`/`PUSHFQ`/`POPFQ`.
+- `cross_page_x64` and `cross_page_i386`: 4 KiB page-crossing `u64`, `MOVDQU`
+  `u128`, 80-bit `FLDT`/`FSTPT`, split-page `PROT_NONE` `SIGSEGV` (`si_addr`
+  at `off=4096`) + unlock restart, and `STD` reverse `REP` string ops.
+- `seg_tsc_x64` and `seg_tsc_i386`: dynamic `ARCH_SET_GS`/`ARCH_GET_GS`,
+  `ARCH_GET_FS` save/restore around custom `%fs` + `SIGUSR1` + `rt_sigreturn`,
+  `RDTSC`/`RDTSCP` monotonicity, and `--cpus 2` per-thread `%gs`.
+- `fpu_fork_unaligned_atomic`: `--cpus 2` `FCW`/`MXCSR` isolation, `fork()`
+  FPU/`XMM`/`ST` inheritance, and unaligned `p+62`/`p+4094` `LOCK XADD`/`LOCK CMPXCHG`.
+- `mt_fork_shared` and `execve_msync`: `--cpus 2` `fork`/`vfork` `EOPNOTSUPP`
+  under `mm_users > 1`, clean post-`join` `fork()`, `SharedFileBacking` alias
+  behavior vs single-process `pread`/`msync(MS_SYNC)` visibility, and
+  `x86-64 -> i386 -> x86-64` `execve` / `posix_spawn` state reset.
+- `iov_splice`, `async_fault`, and `futex_robust`: self `process_vm_readv`/`writev`,
+  `preadv2`/`pwritev2`, `copy_file_range`, `sendfile`, `tee`, `splice`;
+  `epoll`/`EPOLLET`/`eventfd`/`timerfd`/`signalfd4`/`inotify`; exact
+  `SEGV_MAPERR` vs `SEGV_ACCERR`; `RLIMIT_NOFILE`; `FUTEX_WAIT_BITSET`/`REQUEUE`/`WAKE_OP`,
+  `set_robust_list` (`EOWNERDEAD`), and `membarrier`.
+- Private code arena workloads: `gnu-make-node` (`Linux binfmt_misc: x86 interpreter execution verified`,
+  2 rounds PASS; note `git-node` passed Node and Chrome 153 Round 1 but hit
+  renderer `Target crashed` in Round 2 under same-tab multi-process memory retention).
