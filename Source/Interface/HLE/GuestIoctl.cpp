@@ -58,6 +58,12 @@ static_assert(TIOCSPTLCK == 0x40045431);
 static_assert(TIOCGPTLCK == 0x80045439);
 static_assert(TIOCGPTPEER == 0x5441);
 
+// Fixed Linux UAPI value from include/uapi/linux/nsfs.h.
+// Keep numeric here so this leaf adapter does not depend on the host SDK
+// having Linux 6.8+ nsfs.h headers.
+constexpr std::uint32_t RequestNSGetMntnsID = 0x8008b705;
+static_assert(RequestNSGetMntnsID == _IOR(0xb7, 0x5, std::uint64_t));
+
 // Fixed Linux UAPI values and layouts from include/uapi/linux/watch_queue.h.
 // Keep the wire structs local so this leaf adapter does not depend on the
 // host libc's watch_queue header version.
@@ -543,6 +549,19 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     errno = 0;
     const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), OpenFlags);
     return IoctlSyscallResult(Result);
+  }
+  case RequestNSGetMntnsID: {
+    std::uint64_t MntNsId {};
+    errno = 0;
+    const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),
+                                             HostPointerWord(&MntNsId));
+    if (Result == -1) {
+      return ErrorResult(errno);
+    }
+    if (!CopyToGuest(Frame, GuestArgument, &MntNsId, sizeof(MntNsId))) {
+      return ErrorResult(EFAULT);
+    }
+    return static_cast<std::uint64_t>(Result);
   }
   case FIOCLEX:
   case FIONCLEX: return IoctlResult(::ioctl(FD, Command, 0L));
