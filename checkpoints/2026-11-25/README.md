@@ -4829,6 +4829,26 @@ popping the stack. `fist_fcom_probe_v2` verified `fistp`/`fisttp` and
 Chromium 153 rounds (`::vm-test::pass`, machine and both devices closed,
 page and browser closed).
 
+## x87 state save/restore and ucontext round-trip verification
+
+Following the unmasked exception updates, `env_save_probe_v2` verified
+`FNSTENV`/`FLDENV`, `FNSAVE`/`FRSTOR`, `FXSAVE`/`FXRSTOR`, and signal
+`ucontext->uc_mcontext.fpregs` inspection/retry after an unmasked `faddp`
+`#I` fault (`sw=b081`), passing in Node and two Chromium 153 rounds
+(`::vm-test::pass`, machine and both devices closed, page and browser
+closed).
+
+## Guest/host-thunked CPython 3.12 zlib and 20,480-block eviction stress
+
+CPython 3.12 executing `zlib` against guest-thunk `libm.so.6`/`libz.so.1`
+paired with built `libm-host.so`/`libz-host.so` passed without hitting
+`LoadLib` asserts in Node (`124.99s`) and two Chromium 153 rounds with
+`--runtime-timeout-seconds 240` (`::vm-test::pass`, machine/device/browser
+closure). Separately, `cache_stress` (20,480 x86-64 blocks across 3
+mixed hot/cold phases exceeding `MaximumSlots = 16,384`) passed in Node
+(`30.68s`) and two Chromium 153 rounds (`::vm-test::pass`,
+machine/device/browser closure).
+
 ## NS_GET_MNTNS_ID ioctl forwarding
 
 FEX `Passthrough.cpp`/`IoctlEmulation.cpp` and JIT `GuestIoctl.cpp`
