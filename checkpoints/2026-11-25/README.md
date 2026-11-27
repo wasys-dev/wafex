@@ -4603,3 +4603,14 @@ The signal consumer checked FWAIT's instruction address, the
 devices closed. An initial masked browser run expected the wrong
 launcher message for exit status 7. The corrected runner passed
 both rounds using the same image. See `2026-11-27/libm-fenv-mode`.
+
+## UDP extended error priority
+
+JIT `777497b` forwards Linux `SO_SELECT_ERR_QUEUE`. An x86-64 UDP
+program confirmed that a loopback port-unreachable error reports
+priority through both `poll` and `epoll` only while the option is
+enabled. Reading with `recvmsg(MSG_ERRQUEUE)` recovered the sent
+payload and ICMP error and cleared readiness. The previous runtime
+rejected the option with EOPNOTSUPP. Native and direct Wasm checks,
+Node and two Chromium 153 rounds passed. The target runs confirmed
+machine and device shutdown. See `2026-11-27/udp-error-priority`.
