@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "VectorState.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
@@ -241,6 +243,77 @@ namespace {
       EmitContextIndexedFPRStore(Function, IR, Value, Size, AccessBytes, SourceBytes);
     }
   }
+
+  bool RangesOverlap(uint64_t AStart, uint64_t AEnd, uint64_t BStart, uint64_t BEnd) {
+    return AStart < BEnd && BStart < AEnd;
+  }
+
+  std::pair<uint64_t, uint64_t> ComputeContextIndexedRange(uint32_t BaseOffset, uint32_t Stride, uint32_t AccessBytes) {
+    constexpr uint64_t CPUStateBytes = sizeof(FEXCore::Core::CPUState);
+    if (Stride == 0) {
+      return {BaseOffset, uint64_t {BaseOffset} + AccessBytes};
+    }
+    const uint64_t MaximumIndex = (CPUStateBytes - AccessBytes - BaseOffset) / Stride;
+    return {BaseOffset, uint64_t {BaseOffset} + MaximumIndex * Stride + AccessBytes};
+  }
+
+  void EmitSyncIndexedOverlap(CodeEmitter::FunctionEmitter& Function, uint64_t RangeStart, uint64_t RangeEnd, bool Materialize) {
+    constexpr uint64_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
+    for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+      const uint64_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
+      if (!RangesOverlap(RangeStart, RangeEnd, Offset, Offset + sizeof(uint64_t))) {
+        continue;
+      }
+      Function.LocalGet(WasmStateParameter);
+      if (Materialize) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + Register);
+        Require(Function.I64Store(Offset), "Wasm64 could not store indexed-overlap guest GPR {}", Register);
+      } else {
+        Require(Function.I64Load(Offset), "Wasm64 could not load indexed-overlap guest GPR {}", Register);
+        Function.LocalSet(WasmFixedRegisterLocalBase + Register);
+      }
+    }
+
+    constexpr uint64_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
+    if (RangesOverlap(RangeStart, RangeEnd, PFOffset, PFOffset + sizeof(uint32_t))) {
+      Function.LocalGet(WasmStateParameter);
+      if (Materialize) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+        Require(Function.I64Store32(PFOffset), "Wasm64 could not store indexed-overlap guest PF state");
+      } else {
+        Require(Function.I64Load32U(PFOffset), "Wasm64 could not load indexed-overlap guest PF state");
+        Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+      }
+    }
+
+    constexpr uint64_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
+    if (RangesOverlap(RangeStart, RangeEnd, AFOffset, AFOffset + sizeof(uint32_t))) {
+      Function.LocalGet(WasmStateParameter);
+      if (Materialize) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+        Require(Function.I64Store32(AFOffset), "Wasm64 could not store indexed-overlap guest AF state");
+      } else {
+        Require(Function.I64Load32U(AFOffset), "Wasm64 could not load indexed-overlap guest AF state");
+        Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+      }
+    }
+
+    constexpr uint64_t XMMOffset = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
+    for (uint32_t Register = 0; Register < XMMRegisterCount; ++Register) {
+      const uint64_t Offset = XMMOffset + Register * VectorRegisterBytes;
+      if (!RangesOverlap(RangeStart, RangeEnd, Offset, Offset + VectorRegisterBytes)) {
+        continue;
+      }
+      Function.LocalGet(WasmStateParameter);
+      if (Materialize) {
+        Function.LocalGet(WasmFixedFPRLocalBase + Register);
+        Require(Function.V128Store(Offset, 4), "Wasm64 could not store indexed-overlap XMM{}", Register);
+      } else {
+        Require(Function.V128Load(Offset, 4), "Wasm64 could not load indexed-overlap XMM{}", Register);
+        Function.LocalSet(WasmFixedFPRLocalBase + Register);
+      }
+    }
+  }
 } // namespace
 
 void EmitCheckedContextIndexedAddress(LoweringContext& Context, IR::OrderedNodeWrapper Index, uint32_t BaseOffset, uint32_t Stride,
@@ -290,11 +363,12 @@ void EmitContextIndexed(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     SourceBytes = ContextIndexedValueBytes(Context.IR, Value, Class);
   }
 
-  // The dynamic target can overlap cached GPR, PF/AF, or XMM fields. Commit
-  // those locals first. A store reloads them after writing so later IR sees
-  // any value changed through the indexed context access.
+  // Only guest register fields overlapping [RangeStart, RangeEnd) can alias the
+  // dynamic context target; non-overlapping ranges (such as x87/MMX mm[]) skip
+  // full 34-register spill/reload completely.
   static_assert(offsetof(FEXCore::Core::CpuStateFrame, State) == 0);
-  EmitMaterializeGuestRegisters(Context.Function);
+  const auto [RangeStart, RangeEnd] = ComputeContextIndexedRange(BaseOffset, Stride, AccessBytes);
+  EmitSyncIndexedOverlap(Context.Function, RangeStart, RangeEnd, true);
   EmitContextIndexedOffset(Context.Function, Context.IR, Index, BaseOffset, Stride, AccessBytes, Context.GuestEntry);
   if (IROp->Op == IR::IROps::OP_LOADCONTEXTINDEXED) {
     EmitContextIndexedLoad(Context.Function, Class, IROp->Size, DestinationLocal);
@@ -302,7 +376,7 @@ void EmitContextIndexed(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
   }
 
   EmitContextIndexedStore(Context.Function, Context.IR, Class, Value, IROp->Size, AccessBytes, SourceBytes, Context.GuestEntry);
-  EmitRestoreGuestRegisters(Context.Function);
+  EmitSyncIndexedOverlap(Context.Function, RangeStart, RangeEnd, false);
 }
 
 } // namespace FEXCore::CPU::Wasm64
