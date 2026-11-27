@@ -40,6 +40,14 @@ namespace {
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
 
+  struct DeferredSignalExitState {
+    bool Active {};
+    Core::CpuStateFrame* Frame {};
+    uint64_t Status {};
+  };
+
+  constinit thread_local DeferredSignalExitState DeferredWasmSignalExit {};
+
   class TailDispatchScope {
   public:
     explicit TailDispatchScope(TailDispatchState State)
@@ -86,6 +94,10 @@ namespace {
       // Every poll happens with guest state materialized and before compilation
       // or execution of another guest block. A stop returns through the owning
       // C++ controller rather than resuming the old guest RIP.
+      if (DeferredWasmSignalExit.Active && DeferredWasmSignalExit.Frame == Frame &&
+          Mode == DispatchMode::SignalHandler) {
+        return static_cast<uint64_t>(WasmExitReason::Stop);
+      }
       if (CTX->SignalDelegation && !CTX->SignalDelegation->CheckWasmPendingSignals(Thread)) {
         return static_cast<uint64_t>(WasmExitReason::Stop);
       }
@@ -157,7 +169,28 @@ namespace {
           }
         }
 
+        const uint64_t ExitSyscallNumber = CTX->Config.Is64BitMode ? 60 : 1;
+        if (Mode == DispatchMode::SignalHandler && SyscallNumber == ExitSyscallNumber) {
+          // Defer SYS_exit from a nested kernel signal callback (e.g. SIGCANCEL
+          // during blocking nanosleep/futex) until the outer dispatcher unwinds
+          // cleanly past noexcept scopes and the Wasm kernel signal trampoline.
+          const uint64_t Status = Frame->State.gregs[CTX->Config.Is64BitMode ? FEXCore::X86State::REG_RDI
+                                                                            : FEXCore::X86State::REG_RBX];
+          DeferredWasmSignalExit = {.Active = true, .Frame = Frame, .Status = Status};
+          return static_cast<uint64_t>(WasmExitReason::Stop);
+        }
+
         CTX->SyscallHandler->HandleSyscall(Frame);
+
+        if (Mode == DispatchMode::Normal && DeferredWasmSignalExit.Active &&
+            DeferredWasmSignalExit.Frame == Frame && Frame->WasmSignalHandlerDepth == 0) {
+          const uint64_t Status = DeferredWasmSignalExit.Status;
+          DeferredWasmSignalExit = {};
+          Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExitSyscallNumber;
+          Frame->State.gregs[CTX->Config.Is64BitMode ? FEXCore::X86State::REG_RDI
+                                                     : FEXCore::X86State::REG_RBX] = Status;
+          CTX->SyscallHandler->HandleSyscall(Frame);
+        }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
         continue;
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::CallbackReturn) && Mode == DispatchMode::Callback) {
