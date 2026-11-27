@@ -9,7 +9,7 @@ void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR:
   const auto* Op = Context.IR.GetOp<IR::IROp_TelemetrySetValue>(CodeNode);
   auto& Function = Context.Function;
 
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 
   EmitBeginForeignCall(Function);
@@ -17,7 +17,7 @@ void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR:
   EmitValue(Function, Context.IR, Op->Value, Context.GuestEntry);
   Function.I32Const(static_cast<std::int32_t>(Op->TelemetryValueIndex));
   Function.Call(*Context.SystemImports->TelemetrySetValue);
-  EmitFinishForeignCall(Function);
+  EmitFinishForeignCall(Function, Context.UsedRegisters);
 
   EmitGuestMemoryFaultCheck(Context);
 }

@@ -46,7 +46,7 @@ namespace {
     const auto* Op = Context.IR.GetOp<IR::IROp_F80CVTToInt>(CodeNode);
     const uint32_t Width = IntegerWidthBits(Op->SrcSize, Operation);
 
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
@@ -54,7 +54,7 @@ namespace {
     EmitValue(Context.Function, Context.IR, Op->Src, Context.GuestEntry);
     Context.Function.Call(*Context.SystemImports->SoftFloatFromInteger);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function);
+    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode));
   }
@@ -73,7 +73,7 @@ namespace {
     const auto* Op = Context.IR.GetOp<IR::IROp_F80CVTInt>(CodeNode);
     const uint32_t Width = IntegerWidthBits(IROp->Size, Operation);
 
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
@@ -82,7 +82,7 @@ namespace {
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src, Context.GuestEntry);
     Context.Function.Call(*Context.SystemImports->SoftFloatToInteger);
     Context.Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Context.Function);
+    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
 
     // The helper returns the signed integer as i64. This IR value defines only
     // its declared low bits; extension is left to the consuming IR operation.

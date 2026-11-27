@@ -38,7 +38,7 @@ namespace {
 
     // The helper consumes and updates the materialized CPUStateFrame, including
     // x87 exception state. Save its result before restoring guest register locals.
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
@@ -47,7 +47,7 @@ namespace {
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src2, Context.GuestEntry);
     Context.Function.Call(*Context.SystemImports->SoftFloatBinary);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function);
+    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Name));
   }
@@ -70,7 +70,7 @@ namespace {
       return;
     }
 
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
@@ -78,7 +78,7 @@ namespace {
     EmitFPRValue(Context.Function, Context.IR, Source);
     Context.Function.Call(*Context.SystemImports->SoftFloatConvert);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function);
+    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }
@@ -97,7 +97,7 @@ namespace {
       return;
     }
 
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
@@ -105,7 +105,7 @@ namespace {
     EmitFPRValue(Context.Function, Context.IR, Op->X80Src);
     Context.Function.Call(*Context.SystemImports->SoftFloatConvert);
     Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Context.Function);
+    EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
     Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }

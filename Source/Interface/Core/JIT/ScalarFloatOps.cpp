@@ -50,7 +50,7 @@ namespace {
 
   void EmitScalarFloatRuntimeCall(LoweringContext& Context, uint32_t Import, WasmSSEOperation Operation) {
     auto& Function = Context.Function;
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -59,7 +59,7 @@ namespace {
     Function.LocalGet(WasmScratchLocal1);
     Function.Call(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, Context.UsedRegisters);
 
     Function.LocalGet(WasmSecondaryVectorLocal);
     Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar SSE arithmetic result bits");

@@ -188,7 +188,7 @@ void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     const std::optional<uint32_t> DestinationLocal = VectorDestinationLocal(CodeNode, Operation);
     if (IsContextElementLoad) {
-      EmitMaterializeGuestRegisters(Context.Function);
+      EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     }
 
     if (DestinationLocal) {

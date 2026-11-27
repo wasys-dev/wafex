@@ -113,7 +113,7 @@ namespace {
 
   void EmitSSEFloatRuntimeCall(LoweringContext& Context, uint32_t Import, WasmSSEOperation Operation) {
     auto& Function = Context.Function;
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -122,7 +122,7 @@ namespace {
     Function.LocalGet(WasmScratchLocal1);
     Function.Call(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, Context.UsedRegisters);
 
     // Keep the original architectural status visible at the next lane's
     // foreign-call boundary. A changed generation returns above, preserving

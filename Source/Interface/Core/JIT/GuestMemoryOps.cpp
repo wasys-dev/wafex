@@ -45,7 +45,7 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
     return;
   }
   if (MaterializeGuestState) {
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
   }
   if (EmitFaultState) {

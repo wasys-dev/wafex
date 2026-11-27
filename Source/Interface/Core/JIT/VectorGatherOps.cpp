@@ -270,7 +270,7 @@ void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
     Require(IndexBits == 32 || IndexBits == 64, "Wasm64 gather begin has invalid index element size {}", IndexBits);
     Require(Op->DestRegister < 16 && Op->MaskRegister < 16, "Wasm64 gather begin has an invalid XMM register number");
 
-    EmitMaterializeGuestRegisters(Context.Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Context.Function);
     const bool IsQPS256Indices = Op->RegisterSize == IR::OpSize::i256Bit &&
                                  Op->VectorIndexElementSize == IR::OpSize::i64Bit && Op->ElementSize == IR::OpSize::i32Bit;

@@ -13,7 +13,7 @@ void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR:
           "Wasm64 segment-descriptor result must be allocated to a GPR");
 
   auto& Function = Context.Function;
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 
   EmitBeginForeignCall(Function);
@@ -22,7 +22,7 @@ void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR:
   Function.I32Const(static_cast<std::int32_t>(SegmentOp->SegmentReg));
   Function.Call(*Context.SystemImports->SegmentDescriptor);
   Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Function);
+  EmitFinishForeignCall(Function, Context.UsedRegisters);
 
   // The host helper records an x86 synchronous fault before returning zero.
   // Stop this guest instruction before it commits the selector or cached base.

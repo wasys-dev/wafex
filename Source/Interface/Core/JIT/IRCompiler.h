@@ -134,11 +134,22 @@ namespace Wasm64 {
                                     uint32_t Width, bool SignedOverflow, uint64_t GuestEntry);
   void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
                              uint64_t GuestEntry);
+  struct GuestRegisterMask {
+    uint32_t GPRMask = 0;
+    bool PF = false;
+    bool AF = false;
+    uint32_t XMMMask = 0;
+
+    static constexpr GuestRegisterMask All() {
+      return {0xFFFFu, true, true, 0xFFFFu};
+    }
+  };
+
   void EmitUnsupported(const IR::IROp_Header* IROp);
-  void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function);
-  void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function);
+  void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
+  void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitBeginForeignCall(CodeEmitter::FunctionEmitter& Function);
-  void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function);
+  void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
@@ -160,6 +171,7 @@ namespace Wasm64 {
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t DispatchLoopDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
+    GuestRegisterMask UsedRegisters = GuestRegisterMask::All();
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
     void Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp);

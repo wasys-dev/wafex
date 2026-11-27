@@ -93,9 +93,12 @@ bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
   return true;
 }
 
-void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
+void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
   for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+    if ((Mask.GPRMask & (1u << Register)) == 0) {
+      continue;
+    }
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmFixedRegisterLocalBase + Register);
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
@@ -104,30 +107,41 @@ void EmitMaterializeGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
 
   constexpr uint32_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
   constexpr uint32_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
-  Require(Function.I64Store32(PFOffset), "Wasm64 could not store guest PF state");
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
-  Require(Function.I64Store32(AFOffset), "Wasm64 could not store guest AF state");
-  EmitMaterializeVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase);
+  if (Mask.PF) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+    Require(Function.I64Store32(PFOffset), "Wasm64 could not store guest PF state");
+  }
+  if (Mask.AF) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+    Require(Function.I64Store32(AFOffset), "Wasm64 could not store guest AF state");
+  }
+  EmitMaterializeVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
 }
 
-void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function) {
+void EmitRestoreGuestRegisters(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask) {
   constexpr uint32_t GPRStateOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
   for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
+    if ((Mask.GPRMask & (1u << Register)) == 0) {
+      continue;
+    }
     Function.LocalGet(WasmStateParameter);
     const uint32_t Offset = GPRStateOffset + Register * sizeof(uint64_t);
     Require(Function.I64Load(Offset), "Wasm64 could not load guest GPR {}", Register);
     Function.LocalSet(WasmFixedRegisterLocalBase + Register);
   }
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not load guest PF state");
-  Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not load guest AF state");
-  Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
-  EmitRestoreVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase);
+  if (Mask.PF) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw)), "Wasm64 could not load guest PF state");
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestPFRegister);
+  }
+  if (Mask.AF) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(offsetof(FEXCore::Core::CpuStateFrame, State.af_raw)), "Wasm64 could not load guest AF state");
+    Function.LocalSet(WasmFixedRegisterLocalBase + GuestAFRegister);
+  }
+  EmitRestoreVectorRegisters(Function, WasmStateParameter, WasmFixedFPRLocalBase, Mask.XMMMask);
 }
 
 uint32_t LoweringContext::GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const {
@@ -201,8 +215,78 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Locals.push_back(CodeEmitter::ValType::V128);
   }
   SpillLocalMap SpillLocals;
+  GuestRegisterMask UsedRegisters {0xFFFFu, true, true, 0u};
+  auto MarkPhysicalRegister = [&](IR::PhysicalRegister Register) {
+    if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
+      if (Register.Reg < XMMRegisterCount) {
+        UsedRegisters.XMMMask |= (1u << Register.Reg);
+      }
+    }
+  };
   for (const auto& Block : Blocks) {
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      if (IR::GetHasDest(IROp->Op)) {
+        MarkPhysicalRegister(IR::PhysicalRegister(CodeNode));
+      }
+      const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
+      for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
+        const auto Arg = IROp->Args[ArgIdx];
+        if (Arg.IsInvalid()) {
+          continue;
+        }
+        if (Arg.IsImmediate()) {
+          MarkPhysicalRegister(IR::PhysicalRegister(Arg));
+        } else {
+          const auto* ArgHeader = IR.GetOp<IR::IROp_Header>(Arg);
+          if (ArgHeader->Op != IR::IROps::OP_INLINECONSTANT && ArgHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+            MarkPhysicalRegister(IR::PhysicalRegister(IR.GetNode(Arg)));
+          }
+        }
+      }
+      switch (IROp->Op) {
+      case IR::IROps::OP_LOADREGISTER: {
+        const auto* Op = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
+        if (Op->Class == IR::RegClass::GPR && Op->Reg < GuestGPRCount) {
+          UsedRegisters.GPRMask |= (1u << Op->Reg);
+        } else if ((Op->Class == IR::RegClass::FPR || Op->Class == IR::RegClass::FPRFixed) && Op->Reg < XMMRegisterCount) {
+          UsedRegisters.XMMMask |= (1u << Op->Reg);
+        }
+        break;
+      }
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_STOREPF: UsedRegisters.PF = true; break;
+      case IR::IROps::OP_LOADAF:
+      case IR::IROps::OP_STOREAF: UsedRegisters.AF = true; break;
+      case IR::IROps::OP_WASMREPMEMCPY32:
+        UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RSI) | (1u << FEXCore::X86State::REG_RDI);
+        break;
+      case IR::IROps::OP_LOADCONTEXT:
+      case IR::IROps::OP_STORECONTEXT: {
+        const uint32_t Offset = IROp->Op == IR::IROps::OP_LOADCONTEXT
+          ? IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset
+          : IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
+        constexpr uint64_t XMMStart = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
+        constexpr uint64_t XMMEnd = XMMStart + XMMRegisterCount * VectorRegisterBytes;
+        const uint64_t End = uint64_t {Offset} + 32;
+        if (uint64_t {Offset} < XMMEnd && XMMStart < End) {
+          UsedRegisters.XMMMask = 0xFFFFu;
+        }
+        break;
+      }
+      case IR::IROps::OP_LOADCONTEXTINDEXED:
+      case IR::IROps::OP_STORECONTEXTINDEXED: {
+        const uint32_t BaseOffset = IROp->Op == IR::IROps::OP_LOADCONTEXTINDEXED
+          ? IR.GetOp<IR::IROp_LoadContextIndexed>(CodeNode)->BaseOffset
+          : IR.GetOp<IR::IROp_StoreContextIndexed>(CodeNode)->BaseOffset;
+        if (BaseOffset < offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data) + XMMRegisterCount * VectorRegisterBytes) {
+          UsedRegisters = GuestRegisterMask::All();
+        }
+        break;
+      }
+      case IR::IROps::OP_THUNK: UsedRegisters = GuestRegisterMask::All(); break;
+      default: break;
+      }
+
       uint32_t Slot;
       IR::RegClass Class;
       if (IROp->Op == IR::IROps::OP_SPILLREGISTER) {
@@ -232,7 +316,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
 
-  EmitRestoreGuestRegisters(Function);
+  EmitRestoreGuestRegisters(Function, UsedRegisters);
 
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
@@ -318,6 +402,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
+    Context.UsedRegisters = UsedRegisters;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
@@ -815,13 +900,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // non-void block ABI well-typed if the loop structure itself falls through.
   Function.Unreachable();
   Function.End();
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, UsedRegisters);
   EmitPublishGuestRIP(Function);
   Function.Return();
   if (SharedInvalidateExitDepth != 0) {
     Function.End();
     Function.LocalSet(WasmScratchLocal0);
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal0);

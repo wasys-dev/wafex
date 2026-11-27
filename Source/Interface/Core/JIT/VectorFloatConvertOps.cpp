@@ -906,7 +906,7 @@ namespace {
     EmitFPRValue(Function, Context.IR, Op->Scalar);
     Function.LocalSet(WasmSystemVectorLocal);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -914,9 +914,9 @@ namespace {
     Function.LocalGet(WasmSystemVectorLocal);
     Function.Call(*Context.SystemImports->SoftFloatConvert);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, Context.UsedRegisters);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -924,7 +924,7 @@ namespace {
     Function.LocalGet(WasmSystemVectorLocal);
     Function.Call(*Context.SystemImports->SoftFloatConvert);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, Context.UsedRegisters);
 
     // The helper returns a scalar padded vector, but reconstruct lane zero
     // explicitly so the IR's zero-upper-bits result rule is evident here.

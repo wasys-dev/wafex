@@ -22,14 +22,14 @@ void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Heade
   const auto* RDRAND = Context.IR.GetOp<IR::IROp_RDRAND>(CodeNode);
 
   // The host call may clobber anything not materialized in CpuStateFrame.
-  EmitMaterializeGuestRegisters(Context.Function);
+  EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Context.Function);
   EmitBeginForeignCall(Context.Function);
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.I64Const(RDRAND->GetReseeded ? 1 : 0);
   Context.Function.Call(*Context.SystemImports->Random);
   Context.Function.LocalSet(WasmSystemVectorLocal);
-  EmitFinishForeignCall(Context.Function);
+  EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
 
   Context.Function.LocalGet(WasmSystemVectorLocal);
   Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract RDRAND result lane");

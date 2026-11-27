@@ -14,14 +14,14 @@ void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   const std::uint32_t DestinationLocal = LocalForRegister(Destination);
 
   auto& Function = Context.Function;
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Function);
 
   EmitBeginForeignCall(Function);
   Function.LocalGet(WasmStateParameter);
   Function.Call(*Context.SystemImports->ProcessorID);
   Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Function);
+  EmitFinishForeignCall(Function, Context.UsedRegisters);
 
   Function.LocalGet(WasmArithmeticResultLocal);
   Function.LocalSet(DestinationLocal);

@@ -137,7 +137,7 @@ namespace {
     EmitRightOperand();
     Function.LocalSet(WasmScratchLocal1);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -146,7 +146,7 @@ namespace {
     Function.LocalGet(WasmScratchLocal1);
     Function.Call(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, Context.UsedRegisters);
 
     // The helper has already ORed this sub-operation's flags into MXCSR. The
     // generation check above returns early if a signal restored the context;

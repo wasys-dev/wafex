@@ -19,7 +19,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   // This exit is at a guest block boundary, where the local register cache can
   // be fully materialized before returning to the dispatcher.
   if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     Function.LocalGet(WasmStateParameter);
     Function.I64Const(std::bit_cast<int64_t>(GuestRIP));
     Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store the dispatch-budget guest RIP");

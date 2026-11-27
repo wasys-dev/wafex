@@ -28,7 +28,7 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
   EmitValue(Context.Function, Context.IR, Op->NewRIP, Context.GuestEntry);
   Context.Function.LocalSet(WasmScratchLocal1);
 
-  EmitMaterializeGuestRegisters(Context.Function);
+  EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmScratchLocal1);
   Require(Context.Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip)), "Wasm64 could not store the restart RIP for code "
@@ -38,7 +38,7 @@ void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmScratchLocal0);
   Context.Function.Call(Import);
-  EmitFinishForeignCall(Context.Function);
+  EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
   Context.Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Context.Function.Return();
   Context.SawTerminator = true;

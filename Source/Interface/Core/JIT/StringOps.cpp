@@ -59,7 +59,7 @@ namespace {
     Function.I64Eqz();
     Function.I32And();
     Function.If();
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitProgress(Context);
     EmitPublishGuestRIP(Function);
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));

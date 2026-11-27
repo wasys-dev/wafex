@@ -243,7 +243,7 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
   Require(ThunkImport.has_value(), "Wasm thunk helper is unavailable");
   const auto* Thunk = IR.GetOp<IR::IROp_Thunk>(CodeNode);
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, UsedRegisters);
   EmitPublishGuestRIP(Function);
   constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
   Function.LocalGet(WasmStateParameter);
@@ -276,7 +276,7 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Function.Return();
   Function.End();
 
-  EmitRestoreGuestRegisters(Function);
+  EmitRestoreGuestRegisters(Function, UsedRegisters);
   return;
 }
 
@@ -319,7 +319,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, UsedRegisters);
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Syscall));
   Function.Return();
   SawTerminator = true;
@@ -339,7 +339,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   // The x86 frontend has already pushed the guest return address for CALL (and popped it for RET)
   // before emitting ExitFunction. CallReturnAddress and CallReturnBlock only seed native shadow-call
   // stack optimizations; the Wasm dispatcher follows NewRIP from the materialized guest frame.
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, UsedRegisters);
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");

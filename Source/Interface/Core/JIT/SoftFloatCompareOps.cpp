@@ -28,7 +28,7 @@ void EmitSoftFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::
 
   // The fallback reads FCW and can update sticky x87 exception state in the
   // materialized frame. Keep its result across the guest-register restore.
-  EmitMaterializeGuestRegisters(Context.Function);
+  EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
   EmitPublishGuestRIP(Context.Function);
   EmitBeginForeignCall(Context.Function);
   Context.Function.LocalGet(WasmStateParameter);
@@ -37,7 +37,7 @@ void EmitSoftFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::
   EmitFPRValue(Context.Function, Context.IR, Op->X80Src2);
   Context.Function.Call(*Context.SystemImports->SoftFloatCompare);
   Context.Function.LocalSet(WasmArithmeticResultLocal);
-  EmitFinishForeignCall(Context.Function);
+  EmitFinishForeignCall(Context.Function, Context.UsedRegisters);
 
   // OP_F80CMP returns FCMP_FLAG_LT/EQ/UNORDERED in bits 0..2.
   Context.Function.LocalGet(WasmArithmeticResultLocal);

@@ -11,7 +11,7 @@ namespace FEXCore::CPU::Wasm64 {
 
 void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP) {
   auto& Function = Context.Function;
-  EmitMaterializeGuestRegisters(Function);
+  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
 
   const bool IsInstructionFetchFault =
     Fault.TrapNumber == FEXCore::X86State::X86_TRAPNO_PF && (Fault.ErrorRegister & FEXCore::X86State::X86_PF_INSTR) != 0;

@@ -38,7 +38,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Require(SystemImports->CPUID.has_value(), "Wasm64 CPUID lowering has no CPUID import");
     const auto* CPUID = IR.GetOp<IR::IROp_CPUID>(CodeNode);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
@@ -46,7 +46,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     EmitU32Argument(Function, IR, CPUID->Leaf, GuestEntry);
     Function.Call(*SystemImports->CPUID);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, UsedRegisters);
 
     const IR::OrderedNodeWrapper Outputs[] {CPUID->OutEAX, CPUID->OutEBX, CPUID->OutECX, CPUID->OutEDX};
     constexpr const char* Names[] {"EAX", "EBX", "ECX", "EDX"};
@@ -63,14 +63,14 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Require(SystemImports->XGetBV.has_value(), "Wasm64 XGetBV lowering has no XGetBV import");
     const auto* XGetBV = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     EmitU32Argument(Function, IR, XGetBV->Function, GuestEntry);
     Function.Call(*SystemImports->XGetBV);
     Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, UsedRegisters);
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I32WrapI64();
@@ -91,7 +91,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 cycle-counter IR result must be i64");
     const auto* CycleCounter = IR.GetOp<IR::IROp_CycleCounter>(CodeNode);
 
-    EmitMaterializeGuestRegisters(Function);
+    EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
     if (CycleCounter->SelfSynchronizingLoads) {
       // Shared-memory atomics are sequentially consistent, which is stronger
@@ -102,7 +102,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Function.LocalGet(WasmStateParameter);
     Function.Call(*SystemImports->CycleCounter);
     Function.LocalSet(WasmArithmeticResultLocal);
-    EmitFinishForeignCall(Function);
+    EmitFinishForeignCall(Function, UsedRegisters);
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(GPRNodeOutputLocal(CodeNode, "cycle counter"));

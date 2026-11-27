@@ -26,10 +26,13 @@ inline void ValidateVectorLocalRange(uint32_t FirstFixedVectorLocal) {
 }
 
 inline void EmitRestoreVectorRegisters(CodeEmitter::FunctionEmitter& Function, uint32_t FrameParam,
-                                       uint32_t FirstFixedVectorLocal) {
+                                       uint32_t FirstFixedVectorLocal, uint32_t XMMMask = 0xFFFFu) {
   ValidateVectorLocalRange(FirstFixedVectorLocal);
   constexpr uint64_t XMMOffset = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
   for (uint32_t Register = 0; Register < XMMRegisterCount; ++Register) {
+    if ((XMMMask & (1u << Register)) == 0) {
+      continue;
+    }
     Function.LocalGet(FrameParam);
     const uint64_t Offset = XMMOffset + Register * VectorRegisterBytes;
     if (!Function.V128Load(Offset, 4)) {
@@ -40,10 +43,13 @@ inline void EmitRestoreVectorRegisters(CodeEmitter::FunctionEmitter& Function, u
 }
 
 inline void EmitMaterializeVectorRegisters(CodeEmitter::FunctionEmitter& Function, uint32_t FrameParam,
-                                           uint32_t FirstFixedVectorLocal) {
+                                           uint32_t FirstFixedVectorLocal, uint32_t XMMMask = 0xFFFFu) {
   ValidateVectorLocalRange(FirstFixedVectorLocal);
   constexpr uint64_t XMMOffset = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
   for (uint32_t Register = 0; Register < XMMRegisterCount; ++Register) {
+    if ((XMMMask & (1u << Register)) == 0) {
+      continue;
+    }
     Function.LocalGet(FrameParam);
     Function.LocalGet(FirstFixedVectorLocal + Register);
     const uint64_t Offset = XMMOffset + Register * VectorRegisterBytes;
