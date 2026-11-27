@@ -337,8 +337,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   }
 
   const bool HasKernelSignalFrame = ThreadObject->SignalInfo.WasmKernelSignalFrameAvailable;
+  const bool FlattenSignal = true;
   std::optional<FrameStateScope> FrameScope;
-  if (HasKernelSignalFrame) {
+  if (!FlattenSignal && HasKernelSignalFrame) {
     FrameScope.emplace(Frame);
   }
 
@@ -446,7 +447,9 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
   std::memcpy(&Frame->State, &Backup.GuestState, sizeof(Frame->State));
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExpectedReturnRAX;
   Frame->InSyscallInfo = 0;
-  Frame->WasmSyscallDepth = 0;
+  if (!FlattenSignal) {
+    Frame->WasmSyscallDepth = 0;
+  }
   Frame->SynchronousFaultData.FaultToTopAndGeneratedException = false;
 
   if (!Is64Bit) {
@@ -512,7 +515,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
 
   ThreadObject->SignalInfo.CurrentSignalMask.Val = HandlerMask;
 
-  if (!HasKernelSignalFrame) {
+  if (FlattenSignal) {
     const uint64_t ExpectedRestoreRSP =
       Is64Bit ? (NewGuestSP + sizeof(uint64_t))
               : static_cast<uint32_t>(NewGuestSP + (IsRealtime32 ? sizeof(uint32_t) : 2 * sizeof(uint32_t)));
@@ -558,6 +561,15 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
     FlattenedSignalStack.push_back(std::move(Entry));
     StoreHostSignalMask(HostContext, HostMaskForHandler);
     HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
+    if (HasKernelSyscall) {
+      const WasmSignals::SignalSyscallState FinishState {
+        .Result = -EINTR,
+        .Flags = WasmSignals::ValidSyscall,
+      };
+      if (WasmSignals::FEXWasmSignalSyscallFinish(&FinishState) != 0) {
+        ERROR_AND_DIE_FMT("Failed to cancel the interrupted Wasm guest syscall on flattened signal delivery");
+      }
+    }
     if (Frame->WasmSignalRestoreGeneration == std::numeric_limits<uint64_t>::max()) {
       ERROR_AND_DIE_FMT("Wasm signal-restore generation overflow");
     }
