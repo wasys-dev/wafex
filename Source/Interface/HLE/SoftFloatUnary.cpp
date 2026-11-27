@@ -65,6 +65,34 @@ namespace {
     return X80SoftFloat(extF80_roundToInt(&State.State, X80SoftFloat {Source}, State.State.roundingMode, true));
   }
 
+  GuestVector SqrtX87(uint16_t FCW, WasmSoftFloatVector Value, GuestVector Source, GuestFrame* Frame) {
+    const auto Words = ToWords(Value);
+    const uint16_t SignExponent = static_cast<uint16_t>(Words[2]);
+    const uint16_t Exponent = SignExponent & 0x7fff;
+    const bool Negative = (SignExponent & 0x8000) != 0;
+    const bool HasIntegerBit = (Words[1] & 0x80000000) != 0;
+    const bool HasSignificand = Words[0] != 0 || Words[1] != 0;
+
+    // extF80_sqrt normalizes unsupported encodings before operating on them.
+    // x87 instead raises invalid for an exponent-nonzero encoding with no
+    // explicit integer bit, returning the masked invalid-operation indefinite.
+    if ((FCW & 0x0001) != 0 && Exponent != 0 && !HasIntegerBit) {
+      FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+      ScopedSoftFloatState State {FCW, Frame, true};
+      State.State.exceptionFlags |= softfloat_flag_invalid;
+      return X80SoftFloat(1, 0x7fff, UINT64_C(0xc000000000000000));
+    }
+
+    const bool RecordDenormal = (FCW & 0x0002) != 0 && !Negative && Exponent == 0 && HasSignificand;
+    GuestVector Result = OpHandlers<IR::OP_F80SQRT>::handle(FCW, Source, Frame);
+    if (RecordDenormal) {
+      // The generic SoftFloat path computes denormal and pseudo-denormal
+      // square roots correctly, but does not report x87's denormal-operand bit.
+      Frame->State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = 1;
+    }
+    return Result;
+  }
+
   constexpr int SmallF2XM1Exponent = -24;
   float128_t SmallF2XM1(softfloat_state& State, float128_t Input) {
     // Binary128 words are stored low first. For t = x * ln(2) and |x| < 2^-24,
@@ -192,7 +220,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
 
   const auto Kind = static_cast<WasmSoftFloatUnaryOperation>(Operation);
   switch (Kind) {
-  case WasmSoftFloatUnaryOperation::Sqrt: Result = OpHandlers<IR::OP_F80SQRT>::handle(FCW, Source, Frame); break;
+  case WasmSoftFloatUnaryOperation::Sqrt: Result = SqrtX87(FCW, Value, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::Round: Result = RoundX87ToInteger(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractExponent: Result = OpHandlers<IR::OP_F80XTRACT_EXP>::handle(FCW, Source, Frame); break;
   case WasmSoftFloatUnaryOperation::XtractSignificand: Result = OpHandlers<IR::OP_F80XTRACT_SIG>::handle(FCW, Source, Frame); break;
