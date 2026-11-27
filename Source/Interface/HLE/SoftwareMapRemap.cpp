@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestRemap.h"
 #include "FEXWasm/SharedAnonymousBacking.h"
@@ -582,14 +583,6 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     if (CaptureResult != 0) {
       return static_cast<std::uint64_t>(CaptureResult);
     }
-    if (NeedsSourceMetadata && std::ranges::any_of(CurrentMappings, [&](const auto& Mapping) {
-          return Mapping.AuxiliaryReadBacking && Mapping.Base < SourceRangeEnd &&
-                 OldAddress < Mapping.Base + Mapping.Length;
-        })) {
-      // Layout growth, aliases, and DONTUNMAP require backing construction or
-      // duplicate-source semantics that do not support auxiliary offsets.
-      return ErrorResult(EOPNOTSUPP);
-    }
     const std::uint32_t SourceProtection = ProtectionBits(VMA);
     bool SourceWipeOnFork {};
     bool SourceDontFork {};
@@ -614,10 +607,20 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
     const bool SpecialAnonymousResource =
       VMA.Resource && VMA.Resource->Iterator->first.dev == FEX::HLE::VMATracking::SpecialDev::Anon;
     if (NeedsSourceMetadata) {
+      bool HasAuxiliarySource = false;
+      bool AllSourceSlicesAreAuxiliary = true;
+      bool HasWritableAuxiliarySource = false;
       for (const auto& Mapping : CurrentMappings) {
         const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
         if (Mapping.Base >= SourceRangeEnd || MappingEnd <= OldAddress) {
           continue;
+        }
+        if (Mapping.AuxiliaryReadBacking) {
+          HasAuxiliarySource = true;
+          HasWritableAuxiliarySource |= Mapping.AuxiliaryReadBacking->IsWritable() || !Mapping.FileSource ||
+                                        !Mapping.FileSource->IsRegularFile();
+        } else {
+          AllSourceSlicesAreAuxiliary = false;
         }
         if (Mapping.Shared != (ZeroLengthAlias || SharedFileGrowth || SharedDontUnmap)) {
           return ErrorResult(EOPNOTSUPP);
@@ -683,6 +686,13 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
           SourceMaximumProtection = Mapping.MaximumProtection;
           HasAnonymousSource = true;
         }
+      }
+      if (HasAuxiliarySource &&
+          !(((ZeroLengthAlias && !DontUnmap && RoundedNewLength <= SourceRangeLength) || SharedDontUnmap) &&
+            AllSourceSlicesAreAuxiliary && !HasWritableAuxiliarySource)) {
+        // Zero-size aliases and shared DONTUNMAP reuse existing read-only
+        // verified pages; other auxiliary operations need new backing or copy.
+        return ErrorResult(EOPNOTSUPP);
       }
       const bool SharedAnonymousDontUnmap = SharedDontUnmap && HasSharedAnonymousSource && !HasFileSource &&
                                             (!VMA.Resource || SpecialAnonymousResource);
