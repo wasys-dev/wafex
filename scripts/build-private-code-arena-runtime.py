@@ -26,7 +26,7 @@ DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_ev
 DISP_SOURCES = ("DisplayImports",)
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
-GPU_SOURCES = ("GpuImports", "SoftwareRasterizer", "VulkanWebGPUExecutor")
+GPU_SOURCES = ("GpuImports", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
 
 def replace_once(source, needle, replacement):
@@ -543,7 +543,55 @@ def patch_gpu_kernel(source):
     replace_once(
         worker,
         anchor,
-        anchor + '\nimport { createGpuImports } from "./private-gpu/GpuImports.js";',
+        anchor
+        + '''
+import { createGpuImports } from "./private-gpu/GpuImports.js";
+
+interface GpuOffscreenLike {
+  width: number;
+  height: number;
+  getContext(id: string, opts?: Record<string, unknown>): any;
+  transferToImageBitmap(): ImageBitmap;
+}
+
+let prewarmedGpuDevice: any = null;
+let prewarmedGpuFormat = "bgra8unorm";
+let prewarmedAdapterDetail = "";
+{
+  const gNav = (globalThis as {
+    navigator?: { gpu?: { requestAdapter?: () => Promise<any>; getPreferredCanvasFormat?: () => string } };
+  }).navigator;
+  if (gNav?.gpu?.requestAdapter) {
+    void gNav.gpu
+      .requestAdapter()
+      .then(async (adapter) => {
+        if (!adapter) return;
+        const dev = await adapter.requestDevice?.();
+        if (!dev) return;
+        prewarmedGpuDevice = dev;
+        prewarmedGpuFormat = gNav.gpu?.getPreferredCanvasFormat?.() || "bgra8unorm";
+        prewarmedAdapterDetail = String(
+          adapter.info?.description || adapter.info?.architecture || adapter.info?.vendor || "webgpu-adapter",
+        );
+      })
+      .catch(() => {});
+  }
+}''',
+    )
+    anchor = '  | { type: "worker_exit" };'
+    replace_once(
+        worker,
+        anchor,
+        '''  | { type: "gpu_backend_info"; backend: string; detail: string }
+  | {
+      type: "gpu_frame_bitmap";
+      bitmap: ImageBitmap;
+      backend: string;
+      detail: string;
+      width: number;
+      height: number;
+    }
+  | { type: "worker_exit" };''',
     )
     anchor = "const active_generated_code_retires = new Set<() => void>();"
     replace_once(
@@ -572,9 +620,93 @@ const retire_active_gpus = () => {
         f'''    let gpuBridge: ReturnType<typeof createGpuImports> | undefined;
     const ensureGpuBridge = () => {{
       if (!gpuBridge) {{
-        gpuBridge = createGpuImports({{
-          memory: context.memory,
-          display: getDisplayForGpu?.(),
+        const OffscreenCtor = (globalThis as unknown as {{ OffscreenCanvas?: new (w: number, h: number) => GpuOffscreenLike }}).OffscreenCanvas;
+        let wgpuCanvas: GpuOffscreenLike | undefined;
+        let glCanvas: GpuOffscreenLike | undefined;
+        let webgpuCtx: any = null;
+        let webgl2Ctx: any = null;
+        let glDetail = "";
+        if (prewarmedGpuDevice && OffscreenCtor) {{
+          try {{
+            wgpuCanvas = new OffscreenCtor(256, 256);
+            webgpuCtx = wgpuCanvas.getContext("webgpu");
+            if (webgpuCtx?.configure) {{
+              webgpuCtx.configure({{
+                device: prewarmedGpuDevice,
+                format: prewarmedGpuFormat,
+                alphaMode: "opaque",
+              }});
+            }} else {{
+              webgpuCtx = null;
+            }}
+          }} catch {{
+            webgpuCtx = null;
+          }}
+        }}
+        if (OffscreenCtor) {{
+          try {{
+            glCanvas = new OffscreenCtor(256, 256);
+            webgl2Ctx = glCanvas.getContext("webgl2", {{ preserveDrawingBuffer: true, antialias: false }});
+            if (webgl2Ctx) {{
+              glDetail = String(webgl2Ctx.getParameter?.(0x1f01) || "webgl2-offscreen");
+            }}
+          }} catch {{
+            webgl2Ctx = null;
+          }}
+        }}
+        if ((webgpuCtx && wgpuCanvas) || (webgl2Ctx && glCanvas)) {{
+          gpuBridge = createGpuImports({{
+            memory: context.memory,
+            gpuDevice: webgpuCtx ? prewarmedGpuDevice : undefined,
+            canvasContext: webgpuCtx,
+            canvas: wgpuCanvas,
+            gl: webgl2Ctx,
+            glCanvas,
+            glDetail,
+            format: prewarmedGpuFormat,
+            detail: webgpuCtx ? (prewarmedAdapterDetail || "webgpu") : glDetail,
+            onSwapBuffers(ev) {{
+              if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {{
+                webgl2Ctx.flush?.();
+                const bitmap = glCanvas.transferToImageBitmap();
+                postMessage(
+                  {{
+                    type: "gpu_frame_bitmap",
+                    bitmap,
+                    backend: "webgl2",
+                    detail: ev.detail || glDetail,
+                    width: glCanvas.width,
+                    height: glCanvas.height,
+                  }},
+                  [bitmap],
+                );
+              }} else if (wgpuCanvas) {{
+                const bitmap = wgpuCanvas.transferToImageBitmap();
+                postMessage(
+                  {{
+                    type: "gpu_frame_bitmap",
+                    bitmap,
+                    backend: "webgpu",
+                    detail: ev.detail || prewarmedAdapterDetail || "webgpu",
+                    width: wgpuCanvas.width,
+                    height: wgpuCanvas.height,
+                  }},
+                  [bitmap],
+                );
+              }}
+            }},
+          }});
+        }} else {{
+          gpuBridge = createGpuImports({{
+            memory: context.memory,
+            display: getDisplayForGpu?.(),
+            detail: "headless-software-rasterizer",
+          }});
+        }}
+        postMessage({{
+          type: "gpu_backend_info",
+          backend: gpuBridge.backendInfo.kind,
+          detail: gpuBridge.backendInfo.detail,
         }});
         active_gpu_retires.add(() => gpuBridge?.retire());
       }}
@@ -628,6 +760,21 @@ const retire_active_gpus = () => {
         }},
       }} : {{}}),
 ''',
+    )
+
+    index = source / "index.ts"
+    anchor = '            case "worker_exit": {'
+    replace_once(
+        index,
+        anchor,
+        '''            case "gpu_backend_info":
+            case "gpu_frame_bitmap": {
+              const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
+              sink?.(message);
+              break;
+            }
+'''
+        + anchor,
     )
 
 

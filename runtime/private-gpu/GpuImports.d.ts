@@ -10,6 +10,15 @@ export interface GpuSwapBuffersEvent {
   ctxHandle: number;
   dispHandle: number;
   swapInterval: number;
+  backend?: string;
+  detail?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface GpuBackendInfo {
+  kind: "webgpu" | "webgl2" | "software" | "trace" | string;
+  detail: string;
 }
 
 export function createGpuImports(options: {
@@ -18,7 +27,13 @@ export function createGpuImports(options: {
   backend?: unknown;
   gpuDevice?: unknown;
   canvasContext?: unknown;
+  canvas?: unknown;
   gl?: unknown;
+  glCanvas?: unknown;
+  glDetail?: string;
+  format?: string;
+  detail?: string;
+  onResize?: (width: number, height: number) => void;
   onBatch?: (event: GpuBatchEvent) => void;
   onSwapBuffers?: (event: GpuSwapBuffersEvent) => void;
   maxContexts?: number;
@@ -37,6 +52,7 @@ export function createGpuImports(options: {
     };
   };
   backend: unknown;
+  backendInfo: GpuBackendInfo;
   retire(): void;
   close(): void;
 };

@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: MIT
+// Pure-JS SPIR-V 1.0-1.5 binary decoder & WGSL translator for fex_gpu_v1.
+
+const SPIRV_MAGIC = 0x07230203;
+
+const OP = {
+  NOP: 0,
+  NAME: 5,
+  MEMBER_NAME: 6,
+  EXT_INST_IMPORT: 11,
+  EXT_INST: 12,
+  MEMORY_MODEL: 14,
+  ENTRY_POINT: 15,
+  EXECUTION_MODE: 16,
+  CAPABILITY: 17,
+  TYPE_VOID: 19,
+  TYPE_BOOL: 20,
+  TYPE_INT: 21,
+  TYPE_FLOAT: 22,
+  TYPE_VECTOR: 23,
+  TYPE_MATRIX: 24,
+  TYPE_ARRAY: 28,
+  TYPE_RUNTIME_ARRAY: 29,
+  TYPE_STRUCT: 30,
+  TYPE_POINTER: 32,
+  TYPE_FUNCTION: 33,
+  CONSTANT_TRUE: 41,
+  CONSTANT_FALSE: 42,
+  CONSTANT: 43,
+  CONSTANT_COMPOSITE: 44,
+  FUNCTION: 54,
+  FUNCTION_PARAMETER: 55,
+  FUNCTION_END: 56,
+  VARIABLE: 59,
+  LOAD: 61,
+  STORE: 62,
+  ACCESS_CHAIN: 65,
+  IN_BOUNDS_ACCESS_CHAIN: 66,
+  DECORATE: 71,
+  MEMBER_DECORATE: 72,
+  VECTOR_SHUFFLE: 79,
+  COMPOSITE_CONSTRUCT: 80,
+  COMPOSITE_EXTRACT: 81,
+  COMPOSITE_INSERT: 82,
+  CONVERT_F_TO_U: 109,
+  CONVERT_F_TO_S: 110,
+  CONVERT_S_TO_F: 111,
+  CONVERT_U_TO_F: 112,
+  BITCAST: 124,
+  S_NEGATE: 126,
+  F_NEGATE: 127,
+  I_ADD: 128,
+  F_ADD: 129,
+  I_SUB: 130,
+  F_SUB: 131,
+  I_MUL: 132,
+  F_MUL: 133,
+  U_DIV: 134,
+  S_DIV: 135,
+  F_DIV: 136,
+  F_MOD: 141,
+  VECTOR_TIMES_SCALAR: 142,
+  MATRIX_TIMES_SCALAR: 143,
+  VECTOR_TIMES_MATRIX: 144,
+  MATRIX_TIMES_VECTOR: 145,
+  MATRIX_TIMES_MATRIX: 146,
+  DOT: 148,
+  SELECT: 169,
+  I_EQUAL: 170,
+  I_NOT_EQUAL: 171,
+  U_GREATER_THAN: 172,
+  S_GREATER_THAN: 173,
+  U_GREATER_THAN_EQUAL: 174,
+  S_GREATER_THAN_EQUAL: 175,
+  U_LESS_THAN: 176,
+  S_LESS_THAN: 177,
+  U_LESS_THAN_EQUAL: 178,
+  S_LESS_THAN_EQUAL: 179,
+  F_ORD_EQUAL: 180,
+  F_ORD_NOT_EQUAL: 182,
+  F_ORD_LESS_THAN: 184,
+  F_ORD_GREATER_THAN: 186,
+  F_ORD_LESS_THAN_EQUAL: 188,
+  F_ORD_GREATER_THAN_EQUAL: 190,
+  SHIFT_RIGHT_LOGICAL: 194,
+  SHIFT_RIGHT_ARITHMETIC: 195,
+  SHIFT_LEFT_LOGICAL: 196,
+  BITWISE_OR: 197,
+  BITWISE_XOR: 198,
+  BITWISE_AND: 199,
+  NOT: 200,
+  LABEL: 248,
+  BRANCH: 249,
+  BRANCH_CONDITIONAL: 250,
+  KILL: 252,
+  RETURN: 253,
+  RETURN_VALUE: 254,
+};
+
+const STORAGE_CLASS = {
+  UNIFORM_CONSTANT: 0,
+  INPUT: 1,
+  UNIFORM: 2,
+  OUTPUT: 3,
+  FUNCTION: 7,
+  STORAGE_BUFFER: 12,
+};
+
+const DECORATION = {
+  BLOCK: 2,
+  BUFFER_BLOCK: 3,
+  BUILTIN: 11,
+  NON_WRITABLE: 24,
+  LOCATION: 30,
+  BINDING: 33,
+  DESCRIPTOR_SET: 34,
+  OFFSET: 35,
+};
+
+const BUILTIN_TO_WGSL = {
+  0: "position",
+  15: "frag_coord",
+  26: "workgroup_id",
+  27: "local_invocation_id",
+  28: "global_invocation_id",
+  42: "vertex_index",
+  43: "instance_index",
+};
+
+const GLSL_STD_450 = {
+  1: { fn: "round", args: 1 },
+  4: { fn: "abs", args: 1 },
+  5: { fn: "abs", args: 1 },
+  6: { fn: "sign", args: 1 },
+  8: { fn: "floor", args: 1 },
+  9: { fn: "ceil", args: 1 },
+  10: { fn: "fract", args: 1 },
+  13: { fn: "sin", args: 1 },
+  14: { fn: "cos", args: 1 },
+  15: { fn: "tan", args: 1 },
+  26: { fn: "pow", args: 2 },
+  27: { fn: "exp", args: 1 },
+  28: { fn: "log", args: 1 },
+  29: { fn: "exp2", args: 1 },
+  30: { fn: "log2", args: 1 },
+  31: { fn: "sqrt", args: 1 },
+  32: { fn: "inverseSqrt", args: 1 },
+  37: { fn: "min", args: 2 },
+  38: { fn: "min", args: 2 },
+  39: { fn: "min", args: 2 },
+  40: { fn: "max", args: 2 },
+  41: { fn: "max", args: 2 },
+  42: { fn: "max", args: 2 },
+  43: { fn: "clamp", args: 3 },
+  44: { fn: "clamp", args: 3 },
+  45: { fn: "clamp", args: 3 },
+  46: { fn: "mix", args: 3 },
+  49: { fn: "smoothstep", args: 3 },
+  50: { fn: "fma", args: 3 },
+  66: { fn: "length", args: 1 },
+  67: { fn: "distance", args: 2 },
+  68: { fn: "cross", args: 2 },
+  69: { fn: "normalize", args: 1 },
+  71: { fn: "reflect", args: 2 },
+};
+
+function decodeSpirvString(words, startIdx, endIdx) {
+  const bytes = [];
+  for (let i = startIdx; i < endIdx; i++) {
+    const w = words[i];
+    for (let b = 0; b < 4; b++) {
+      const ch = (w >>> (b * 8)) & 0xff;
+      if (ch === 0) {
+        return new TextDecoder().decode(new Uint8Array(bytes));
+      }
+      bytes.push(ch);
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+function sanitizeIdent(raw, fallback) {
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/[^A-Za-z0-9_]/g, "_");
+  if (!cleaned || /^[0-9]/.test(cleaned)) return `${fallback}_${cleaned}`;
+  return cleaned;
+}
+
+/**
+ * Translates a SPIR-V 1.0-1.5 binary into WGSL source code.
+ * Compatible with compileSpirvToWgsl's `nagaCompile(bytes, info)` hook.
+ */
+export function translateSpirvToWgsl(bytes, _info) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new Error("SpirvToWgsl: expected Uint8Array SPIR-V input");
+  }
+  if (bytes.byteLength < 20 || (bytes.byteLength & 3) !== 0) {
+    throw new Error(`SpirvToWgsl: invalid SPIR-V byte length ${bytes.byteLength}`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const wordCountTotal = bytes.byteLength >>> 2;
+  const words = new Uint32Array(wordCountTotal);
+  for (let i = 0; i < wordCountTotal; i++) {
+    words[i] = view.getUint32(i * 4, true);
+  }
+  if (words[0] !== SPIRV_MAGIC) {
+    throw new Error(`SpirvToWgsl: bad SPIR-V magic 0x${words[0].toString(16)}`);
+  }
+  const bound = words[3];
+  if (bound === 0 || words[4] !== 0) {
+    throw new Error("SpirvToWgsl: invalid SPIR-V header bound or schema");
+  }
+
+  const names = new Map();
+  const memberNames = new Map();
+  const decorations = new Map();
+  const memberDecorations = new Map();
+  const extImports = new Map();
+  const types = new Map();
+  const constants = new Map();
+  const vars = new Map();
+  const entryPoints = [];
+  const localSizes = new Map();
+  const functions = [];
+
+  const getDeco = (id) => {
+    let d = decorations.get(id);
+    if (!d) {
+      d = {};
+      decorations.set(id, d);
+    }
+    return d;
+  };
+  const getMemberDeco = (structId, idx) => {
+    let m = memberDecorations.get(structId);
+    if (!m) {
+      m = new Map();
+      memberDecorations.set(structId, m);
+    }
+    let d = m.get(idx);
+    if (!d) {
+      d = {};
+      m.set(idx, d);
+    }
+    return d;
+  };
+
+  let curFn = null;
+  let pos = 5;
+  while (pos < words.length) {
+    const header = words[pos];
+    const op = header & 0xffff;
+    const wc = header >>> 16;
+    if (wc === 0 || pos + wc > words.length) {
+      throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+    }
+    const nextPos = pos + wc;
+
+    switch (op) {
+      case OP.NAME:
+        names.set(words[pos + 1], decodeSpirvString(words, pos + 2, nextPos));
+        break;
+      case OP.MEMBER_NAME: {
+        const sid = words[pos + 1];
+        if (!memberNames.has(sid)) memberNames.set(sid, new Map());
+        memberNames.get(sid).set(words[pos + 2], decodeSpirvString(words, pos + 3, nextPos));
+        break;
+      }
+      case OP.EXT_INST_IMPORT:
+        extImports.set(words[pos + 1], decodeSpirvString(words, pos + 2, nextPos));
+        break;
+      case OP.ENTRY_POINT: {
+        const execModel = words[pos + 1];
+        const entryId = words[pos + 2];
+        const name = decodeSpirvString(words, pos + 3, nextPos);
+        entryPoints.push({ execModel, entryId, name });
+        break;
+      }
+      case OP.EXECUTION_MODE:
+        if (words[pos + 2] === 17 && wc >= 6) {
+          localSizes.set(words[pos + 1], [words[pos + 3], words[pos + 4], words[pos + 5]]);
+        }
+        break;
+      case OP.DECORATE: {
+        const d = getDeco(words[pos + 1]);
+        const kind = words[pos + 2];
+        if (kind === DECORATION.BLOCK) d.block = true;
+        else if (kind === DECORATION.BUFFER_BLOCK) d.bufferBlock = true;
+        else if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
+        else if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 3];
+        else if (kind === DECORATION.LOCATION) d.location = words[pos + 3];
+        else if (kind === DECORATION.BINDING) d.binding = words[pos + 3];
+        else if (kind === DECORATION.DESCRIPTOR_SET) d.set = words[pos + 3];
+        break;
+      }
+      case OP.MEMBER_DECORATE: {
+        const d = getMemberDeco(words[pos + 1], words[pos + 2]);
+        const kind = words[pos + 3];
+        if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 4];
+        else if (kind === DECORATION.LOCATION) d.location = words[pos + 4];
+        else if (kind === DECORATION.OFFSET) d.offset = words[pos + 4];
+        break;
+      }
+      case OP.TYPE_VOID:
+        types.set(words[pos + 1], { kind: "void" });
+        break;
+      case OP.TYPE_BOOL:
+        types.set(words[pos + 1], { kind: "bool" });
+        break;
+      case OP.TYPE_INT:
+        types.set(words[pos + 1], { kind: "int", width: words[pos + 2], signed: words[pos + 3] !== 0 });
+        break;
+      case OP.TYPE_FLOAT:
+        types.set(words[pos + 1], { kind: "float", width: words[pos + 2] });
+        break;
+      case OP.TYPE_VECTOR:
+        types.set(words[pos + 1], { kind: "vec", elem: words[pos + 2], count: words[pos + 3] });
+        break;
+      case OP.TYPE_MATRIX:
+        types.set(words[pos + 1], { kind: "mat", col: words[pos + 2], cols: words[pos + 3] });
+        break;
+      case OP.TYPE_ARRAY:
+        types.set(words[pos + 1], { kind: "array", elem: words[pos + 2], lenId: words[pos + 3] });
+        break;
+      case OP.TYPE_RUNTIME_ARRAY:
+        types.set(words[pos + 1], { kind: "rarray", elem: words[pos + 2] });
+        break;
+      case OP.TYPE_STRUCT: {
+        const members = [];
+        for (let i = pos + 2; i < nextPos; i++) members.push(words[i]);
+        types.set(words[pos + 1], { kind: "struct", members });
+        break;
+      }
+      case OP.TYPE_POINTER:
+        types.set(words[pos + 1], { kind: "ptr", storageClass: words[pos + 2], pointee: words[pos + 3] });
+        break;
+      case OP.TYPE_FUNCTION:
+        types.set(words[pos + 1], { kind: "fn", ret: words[pos + 2] });
+        break;
+      case OP.CONSTANT_TRUE:
+        constants.set(words[pos + 2], { typeId: words[pos + 1], value: true });
+        break;
+      case OP.CONSTANT_FALSE:
+        constants.set(words[pos + 2], { typeId: words[pos + 1], value: false });
+        break;
+      case OP.CONSTANT:
+        constants.set(words[pos + 2], { typeId: words[pos + 1], rawWords: words.slice(pos + 3, nextPos) });
+        break;
+      case OP.CONSTANT_COMPOSITE:
+        constants.set(words[pos + 2], { typeId: words[pos + 1], composite: Array.from(words.slice(pos + 3, nextPos)) });
+        break;
+      case OP.VARIABLE: {
+        const v = { ptrTypeId: words[pos + 1], id: words[pos + 2], storageClass: words[pos + 3] };
+        if (curFn && v.storageClass === STORAGE_CLASS.FUNCTION) {
+          curFn.locals.push(v);
+        } else {
+          vars.set(v.id, v);
+        }
+        break;
+      }
+      case OP.FUNCTION:
+        curFn = { retTypeId: words[pos + 1], id: words[pos + 2], locals: [], insts: [] };
+        break;
+      case OP.FUNCTION_END:
+        if (curFn) functions.push(curFn);
+        curFn = null;
+        break;
+      default:
+        if (curFn) {
+          curFn.insts.push({ op, words: words.slice(pos + 1, nextPos) });
+        }
+        break;
+    }
+    pos = nextPos;
+  }
+
+  if (entryPoints.length === 0) {
+    throw new Error("SpirvToWgsl: missing OpEntryPoint");
+  }
+  const ep = entryPoints[0];
+  if (ep.execModel !== 0 && ep.execModel !== 4 && ep.execModel !== 5) {
+    throw new Error(`SpirvToWgsl: unsupported execution model ${ep.execModel}`);
+  }
+
+  const structNames = new Map();
+  let structSeq = 0;
+  const getStructName = (tid) => {
+    if (!structNames.has(tid)) {
+      const raw = names.get(tid);
+      structNames.set(tid, sanitizeIdent(raw, `Struct_${structSeq++}`));
+    }
+    return structNames.get(tid);
+  };
+
+  const formatType = (tid) => {
+    const t = types.get(tid);
+    if (!t) throw new Error(`SpirvToWgsl: unknown type id ${tid}`);
+    switch (t.kind) {
+      case "void": return "void";
+      case "bool": return "bool";
+      case "int": return t.signed ? `i${t.width}` : `u${t.width}`;
+      case "float": return `f${t.width}`;
+      case "vec": return `vec${t.count}<${formatType(t.elem)}>`;
+      case "mat": {
+        const colT = types.get(t.col);
+        return `mat${t.cols}x${colT.count}<${formatType(colT.elem)}>`;
+      }
+      case "array": return `array<${formatType(t.elem)}, ${formatConst(t.lenId)}>`;
+      case "rarray": return `array<${formatType(t.elem)}>`;
+      case "struct": return getStructName(tid);
+      case "ptr": return formatType(t.pointee);
+      default: throw new Error(`SpirvToWgsl: unsupported type kind ${t.kind}`);
+    }
+  };
+
+  const formatConst = (cid) => {
+    const c = constants.get(cid);
+    if (!c) throw new Error(`SpirvToWgsl: unknown constant id ${cid}`);
+    if (typeof c.value === "boolean") return c.value ? "true" : "false";
+    const t = types.get(c.typeId);
+    if (c.composite) {
+      return `${formatType(c.typeId)}(${c.composite.map(formatConst).join(", ")})`;
+    }
+    const w0 = c.rawWords[0];
+    if (t.kind === "int") {
+      if (t.signed) {
+        return `${w0 | 0}i`;
+      }
+      return `${w0 >>> 0}u`;
+    }
+    if (t.kind === "float") {
+      const dv = new DataView(new ArrayBuffer(4));
+      dv.setUint32(0, w0, true);
+      const f = dv.getFloat32(0, true);
+      if (Number.isInteger(f)) return `${f}.0`;
+      return `${f}`;
+    }
+    throw new Error(`SpirvToWgsl: unsupported constant type ${t.kind}`);
+  };
+
+  const lines = [];
+  const emittedStructs = new Set();
+  const interfaceInputFields = [];
+  const interfaceOutputFields = [];
+  const inputVarMap = new Map();
+  const outputVarMap = new Map();
+
+  // Classify variables into WGSL bindings vs stage I/O structs.
+  for (const v of vars.values()) {
+    const ptrT = types.get(v.ptrTypeId);
+    const pointeeTid = ptrT.pointee;
+    const pointeeT = types.get(pointeeTid);
+    const deco = getDeco(v.id);
+    const pointeeDeco = getDeco(pointeeTid);
+
+    if (v.storageClass === STORAGE_CLASS.UNIFORM || v.storageClass === STORAGE_CLASS.STORAGE_BUFFER) {
+      const isStorage = v.storageClass === STORAGE_CLASS.STORAGE_BUFFER || pointeeDeco.bufferBlock;
+      if (pointeeT.kind === "struct" && !emittedStructs.has(pointeeTid)) {
+        emittedStructs.add(pointeeTid);
+        const sName = getStructName(pointeeTid);
+        lines.push(`struct ${sName} {`);
+        const mNames = memberNames.get(pointeeTid);
+        pointeeT.members.forEach((mTid, idx) => {
+          const mName = sanitizeIdent(mNames?.get(idx), `m${idx}`);
+          lines.push(`  ${mName}: ${formatType(mTid)},`);
+        });
+        lines.push(`};`);
+      }
+      const set = deco.set ?? 0;
+      const binding = deco.binding ?? 0;
+      const varName = sanitizeIdent(names.get(v.id), `buf_${v.id}`);
+      v.wgslName = varName;
+      const addrSpace = isStorage ? (deco.nonWritable ? "storage, read" : "storage, read_write") : "uniform";
+      lines.push(`@group(${set}) @binding(${binding}) var<${addrSpace}> ${varName}: ${formatType(pointeeTid)};`);
+    } else if (v.storageClass === STORAGE_CLASS.INPUT || v.storageClass === STORAGE_CLASS.OUTPUT) {
+      const isInput = v.storageClass === STORAGE_CLASS.INPUT;
+      const targetFields = isInput ? interfaceInputFields : interfaceOutputFields;
+      const targetMap = isInput ? inputVarMap : outputVarMap;
+      if (pointeeT.kind === "struct" && pointeeDeco.block) {
+        const mNames = memberNames.get(pointeeTid);
+        const memberFieldNames = [];
+        pointeeT.members.forEach((mTid, idx) => {
+          const mDeco = getMemberDeco(pointeeTid, idx);
+          if (mDeco.builtIn !== undefined) {
+            const bi = BUILTIN_TO_WGSL[mDeco.builtIn];
+            if (!bi) return;
+            const fName = sanitizeIdent(mNames?.get(idx), bi);
+            targetFields.push(`  @builtin(${bi}) ${fName}: ${formatType(mTid)},`);
+            memberFieldNames[idx] = fName;
+          } else if (mDeco.location !== undefined) {
+            const fName = sanitizeIdent(mNames?.get(idx), `loc_${mDeco.location}`);
+            targetFields.push(`  @location(${mDeco.location}) ${fName}: ${formatType(mTid)},`);
+            memberFieldNames[idx] = fName;
+          }
+        });
+        targetMap.set(v.id, { isStruct: true, memberFieldNames });
+      } else {
+        let attr = "";
+        if (deco.builtIn !== undefined) {
+          const bi = BUILTIN_TO_WGSL[deco.builtIn];
+          if (!bi) throw new Error(`SpirvToWgsl: unsupported BuiltIn ${deco.builtIn}`);
+          attr = `@builtin(${bi})`;
+        } else {
+          attr = `@location(${deco.location ?? 0})`;
+        }
+        const fName = sanitizeIdent(names.get(v.id), isInput ? `in_${v.id}` : `out_${v.id}`);
+        targetFields.push(`  ${attr} ${fName}: ${formatType(pointeeTid)},`);
+        targetMap.set(v.id, { isStruct: false, fieldName: fName });
+      }
+    }
+  }
+
+  if (interfaceInputFields.length > 0) {
+    lines.push("struct StageIn {");
+    lines.push(...interfaceInputFields);
+    lines.push("};");
+  }
+  if (interfaceOutputFields.length > 0) {
+    lines.push("struct StageOut {");
+    lines.push(...interfaceOutputFields);
+    lines.push("};");
+  }
+
+  const mainFn = functions.find((f) => f.id === ep.entryId) || functions[functions.length - 1];
+  if (!mainFn) throw new Error("SpirvToWgsl: missing entry function body");
+
+  const stageAttr =
+    ep.execModel === 0 ? "@vertex"
+      : ep.execModel === 4 ? "@fragment"
+      : `@compute @workgroup_size(${(localSizes.get(ep.entryId) || [1, 1, 1]).join(", ")})`;
+  const params = interfaceInputFields.length > 0 ? "in: StageIn" : "";
+  const retSig = interfaceOutputFields.length > 0 ? " -> StageOut" : "";
+
+  lines.push(`${stageAttr}`);
+  lines.push(`fn main(${params})${retSig} {`);
+  if (interfaceOutputFields.length > 0) {
+    lines.push("  var out: StageOut;");
+  }
+
+  for (const lv of mainFn.locals) {
+    const ptrT = types.get(lv.ptrTypeId);
+    const lName = sanitizeIdent(names.get(lv.id), `loc_${lv.id}`);
+    lv.wgslName = lName;
+    lines.push(`  var ${lName}: ${formatType(ptrT.pointee)};`);
+  }
+
+  const exprs = new Map();
+  const ptrChains = new Map();
+  for (const cId of constants.keys()) {
+    exprs.set(cId, formatConst(cId));
+  }
+  for (const v of vars.values()) {
+    if (v.wgslName) ptrChains.set(v.id, { kind: "global", expr: v.wgslName, typeId: types.get(v.ptrTypeId).pointee });
+  }
+  for (const lv of mainFn.locals) {
+    ptrChains.set(lv.id, { kind: "local", expr: lv.wgslName, typeId: types.get(lv.ptrTypeId).pointee });
+  }
+
+  const getVal = (id) => {
+    const e = exprs.get(id);
+    if (e === undefined) throw new Error(`SpirvToWgsl: missing SSA value %${id}`);
+    return e;
+  };
+
+  const resolvePtrExpr = (ptrId) => {
+    const ioIn = inputVarMap.get(ptrId);
+    if (ioIn && !ioIn.isStruct) return `in.${ioIn.fieldName}`;
+    const ioOut = outputVarMap.get(ptrId);
+    if (ioOut && !ioOut.isStruct) return `out.${ioOut.fieldName}`;
+    const chain = ptrChains.get(ptrId);
+    if (chain) return chain.expr;
+    throw new Error(`SpirvToWgsl: unknown pointer %${ptrId}`);
+  };
+
+  const swizzleChars = ["x", "y", "z", "w"];
+  let tempSeq = 0;
+  const emitLet = (resId, resTypeId, rhs) => {
+    const name = sanitizeIdent(names.get(resId), `t${tempSeq++}`);
+    lines.push(`  let ${name}: ${formatType(resTypeId)} = ${rhs};`);
+    exprs.set(resId, name);
+  };
+
+  for (const inst of mainFn.insts) {
+    const w = inst.words;
+    switch (inst.op) {
+      case OP.LABEL:
+      case OP.NOP:
+        break;
+      case OP.ACCESS_CHAIN:
+      case OP.IN_BOUNDS_ACCESS_CHAIN: {
+        const resTypeId = w[0];
+        const resId = w[1];
+        const baseId = w[2];
+        const ioIn = inputVarMap.get(baseId);
+        const ioOut = outputVarMap.get(baseId);
+        if ((ioIn || ioOut) && w.length >= 4) {
+          const io = ioIn || ioOut;
+          const prefix = ioIn ? "in" : "out";
+          let expr;
+          let startIdx;
+          if (io.isStruct) {
+            const idxConst = constants.get(w[3]);
+            const memberIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;
+            expr = `${prefix}.${io.memberFieldNames[memberIdx]}`;
+            startIdx = 4;
+          } else {
+            expr = `${prefix}.${io.fieldName}`;
+            startIdx = 3;
+          }
+          for (let i = startIdx; i < w.length; i++) {
+            expr += `[${getVal(w[i])}]`;
+          }
+          ptrChains.set(resId, { kind: "io", expr, typeId: types.get(resTypeId).pointee });
+          break;
+        }
+        const base = ptrChains.get(baseId);
+        if (!base) throw new Error(`SpirvToWgsl: AccessChain on unknown base %${baseId}`);
+        let curExpr = base.expr;
+        let curTypeId = base.typeId;
+        for (let i = 3; i < w.length; i++) {
+          const curT = types.get(curTypeId);
+          if (curT.kind === "struct") {
+            const idxConst = constants.get(w[i]);
+            const mIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;
+            const mName = sanitizeIdent(memberNames.get(curTypeId)?.get(mIdx), `m${mIdx}`);
+            curExpr = `${curExpr}.${mName}`;
+            curTypeId = curT.members[mIdx];
+          } else if (curT.kind === "array" || curT.kind === "rarray" || curT.kind === "vec" || curT.kind === "mat") {
+            curExpr = `${curExpr}[${getVal(w[i])}]`;
+            curTypeId = curT.elem ?? curT.col;
+          }
+        }
+        ptrChains.set(resId, { kind: base.kind, expr: curExpr, typeId: curTypeId });
+        break;
+      }
+      case OP.LOAD:
+        emitLet(w[1], w[0], resolvePtrExpr(w[2]));
+        break;
+      case OP.STORE:
+        lines.push(`  ${resolvePtrExpr(w[0])} = ${getVal(w[1])};`);
+        break;
+      case OP.COMPOSITE_CONSTRUCT:
+        emitLet(w[1], w[0], `${formatType(w[0])}(${Array.from(w.slice(2)).map(getVal).join(", ")})`);
+        break;
+      case OP.COMPOSITE_EXTRACT: {
+        let base = getVal(w[2]);
+        for (let i = 3; i < w.length; i++) {
+          const idx = w[i];
+          base = idx < 4 ? `${base}.${swizzleChars[idx]}` : `${base}[${idx}]`;
+        }
+        emitLet(w[1], w[0], base);
+        break;
+      }
+      case OP.VECTOR_SHUFFLE: {
+        const v1 = getVal(w[2]);
+        const v2 = getVal(w[3]);
+        const t = types.get(w[0]);
+        const n1 = 4; // Conservative; actual component count of v1:
+        const comps = [];
+        for (let i = 4; i < w.length; i++) {
+          const idx = w[i];
+          if (idx === 0xffffffff) {
+            comps.push("0.0");
+          } else if (idx < n1) {
+            comps.push(`${v1}.${swizzleChars[idx]}`);
+          } else {
+            comps.push(`${v2}.${swizzleChars[idx - n1]}`);
+          }
+        }
+        emitLet(w[1], w[0], `${formatType(w[0])}(${comps.join(", ")})`);
+        break;
+      }
+      case OP.CONVERT_F_TO_U:
+      case OP.CONVERT_F_TO_S:
+      case OP.CONVERT_S_TO_F:
+      case OP.CONVERT_U_TO_F:
+        emitLet(w[1], w[0], `${formatType(w[0])}(${getVal(w[2])})`);
+        break;
+      case OP.BITCAST:
+        emitLet(w[1], w[0], `bitcast<${formatType(w[0])}>(${getVal(w[2])})`);
+        break;
+      case OP.S_NEGATE:
+      case OP.F_NEGATE:
+        emitLet(w[1], w[0], `(-${getVal(w[2])})`);
+        break;
+      case OP.I_ADD:
+      case OP.F_ADD:
+        emitLet(w[1], w[0], `(${getVal(w[2])} + ${getVal(w[3])})`);
+        break;
+      case OP.I_SUB:
+      case OP.F_SUB:
+        emitLet(w[1], w[0], `(${getVal(w[2])} - ${getVal(w[3])})`);
+        break;
+      case OP.I_MUL:
+      case OP.F_MUL:
+      case OP.VECTOR_TIMES_SCALAR:
+      case OP.MATRIX_TIMES_SCALAR:
+      case OP.VECTOR_TIMES_MATRIX:
+      case OP.MATRIX_TIMES_VECTOR:
+      case OP.MATRIX_TIMES_MATRIX:
+        emitLet(w[1], w[0], `(${getVal(w[2])} * ${getVal(w[3])})`);
+        break;
+      case OP.U_DIV:
+      case OP.S_DIV:
+      case OP.F_DIV:
+        emitLet(w[1], w[0], `(${getVal(w[2])} / ${getVal(w[3])})`);
+        break;
+      case OP.F_MOD:
+        emitLet(w[1], w[0], `(${getVal(w[2])} % ${getVal(w[3])})`);
+        break;
+      case OP.DOT:
+        emitLet(w[1], w[0], `dot(${getVal(w[2])}, ${getVal(w[3])})`);
+        break;
+      case OP.SHIFT_LEFT_LOGICAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} << ${getVal(w[3])})`);
+        break;
+      case OP.SHIFT_RIGHT_LOGICAL:
+      case OP.SHIFT_RIGHT_ARITHMETIC:
+        emitLet(w[1], w[0], `(${getVal(w[2])} >> ${getVal(w[3])})`);
+        break;
+      case OP.BITWISE_OR:
+        emitLet(w[1], w[0], `(${getVal(w[2])} | ${getVal(w[3])})`);
+        break;
+      case OP.BITWISE_XOR:
+        emitLet(w[1], w[0], `(${getVal(w[2])} ^ ${getVal(w[3])})`);
+        break;
+      case OP.BITWISE_AND:
+        emitLet(w[1], w[0], `(${getVal(w[2])} & ${getVal(w[3])})`);
+        break;
+      case OP.NOT:
+        emitLet(w[1], w[0], `(~${getVal(w[2])})`);
+        break;
+      case OP.I_EQUAL:
+      case OP.F_ORD_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} == ${getVal(w[3])})`);
+        break;
+      case OP.I_NOT_EQUAL:
+      case OP.F_ORD_NOT_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} != ${getVal(w[3])})`);
+        break;
+      case OP.U_GREATER_THAN:
+      case OP.S_GREATER_THAN:
+      case OP.F_ORD_GREATER_THAN:
+        emitLet(w[1], w[0], `(${getVal(w[2])} > ${getVal(w[3])})`);
+        break;
+      case OP.U_GREATER_THAN_EQUAL:
+      case OP.S_GREATER_THAN_EQUAL:
+      case OP.F_ORD_GREATER_THAN_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} >= ${getVal(w[3])})`);
+        break;
+      case OP.U_LESS_THAN:
+      case OP.S_LESS_THAN:
+      case OP.F_ORD_LESS_THAN:
+        emitLet(w[1], w[0], `(${getVal(w[2])} < ${getVal(w[3])})`);
+        break;
+      case OP.U_LESS_THAN_EQUAL:
+      case OP.S_LESS_THAN_EQUAL:
+      case OP.F_ORD_LESS_THAN_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} <= ${getVal(w[3])})`);
+        break;
+      case OP.SELECT:
+        emitLet(w[1], w[0], `select(${getVal(w[4])}, ${getVal(w[3])}, ${getVal(w[2])})`);
+        break;
+      case OP.EXT_INST: {
+        const extOp = w[3];
+        const info = GLSL_STD_450[extOp];
+        if (!info) throw new Error(`SpirvToWgsl: unsupported GLSL.std.450 op ${extOp}`);
+        const args = [];
+        for (let i = 0; i < info.args; i++) args.push(getVal(w[4 + i]));
+        emitLet(w[1], w[0], `${info.fn}(${args.join(", ")})`);
+        break;
+      }
+      case OP.KILL:
+        lines.push("  discard;");
+        break;
+      case OP.RETURN:
+        if (interfaceOutputFields.length > 0) lines.push("  return out;");
+        else lines.push("  return;");
+        break;
+      case OP.RETURN_VALUE:
+        lines.push(`  return ${getVal(w[0])};`);
+        break;
+      default:
+        throw new Error(`SpirvToWgsl: unsupported SPIR-V opcode ${inst.op}`);
+    }
+  }
+
+  lines.push("}");
+  return lines.join("\n") + "\n";
+}

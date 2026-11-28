@@ -12,9 +12,12 @@ import {
   FEX_GPU_RING_MAGIC,
   FexGpuOpcode,
   FexGpuSubmitFlags,
+  copyStagingRange,
   createGpuImports,
+  createStagingSlab,
   createWebGL2Backend,
   createWebGPUBackend,
+  normalizeGlslTo300Es,
 } from "../runtime/private-gpu/GpuImports.js";
 
 function initRing(memory, ringOffset, ringBytes) {
@@ -285,4 +288,165 @@ test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels 
 
   gpu.close();
   disp.close();
+});
+
+test("reusable staging slab avoids SharedArrayBuffer aliasing and grows cleanly", () => {
+  const sab = new SharedArrayBuffer(128);
+  const staging = new Uint8Array(sab);
+  staging.set([1, 2, 3, 4], 0);
+  staging.set([5, 6, 7, 8, 9], 16);
+
+  const slab = createStagingSlab(8);
+  const s1 = copyStagingRange(slab, staging, 0, 4);
+  const s2 = copyStagingRange(slab, staging, 16, 5);
+  assert.equal(s1.buffer instanceof ArrayBuffer, true);
+  assert.equal(s2.buffer instanceof ArrayBuffer, true);
+  assert.deepEqual(Array.from(s1), [1, 2, 3, 4]);
+  assert.deepEqual(Array.from(s2), [5, 6, 7, 8, 9]);
+
+  // Reset cursor on next submit()
+  slab.cursor = 0;
+  const s3 = copyStagingRange(slab, staging, 0, 4);
+  assert.deepEqual(Array.from(s3), [1, 2, 3, 4]);
+});
+
+test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex layout, and backendInfo", () => {
+  const vs330 = "#version 330 core\nlayout(location=0) in vec2 p;\nvoid main(){ gl_Position=vec4(p,0.0,1.0); }\n";
+  const fs330 = "#version 330 core\nout vec4 fragColor;\nvoid main(){ fragColor=vec4(1.0); }\n";
+  const vsEs = normalizeGlslTo300Es(vs330, 0x8b31);
+  const fsEs = normalizeGlslTo300Es(fs330, 0x8b30);
+  assert.ok(vsEs.startsWith("#version 300 es\n"));
+  assert.ok(fsEs.startsWith("#version 300 es\nprecision mediump float;\n"));
+
+  const fs120 = "#version 120\nvarying vec3 v_col;\nvoid main(){ gl_FragColor=vec4(v_col,1.0); }\n";
+  const fs120Es = normalizeGlslTo300Es(fs120, 0x8b30);
+  assert.ok(fs120Es.includes("in vec3 v_col;"));
+  assert.ok(fs120Es.includes("out vec4 fex_FragColor;"));
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 512;
+  const stagingOffset = 4096;
+  const stagingBytes = 512;
+  initRing(memory, ringOffset, ringBytes);
+
+  const glOps = [];
+  const swaps = [];
+  const mockCanvas = { width: 256, height: 256 };
+  const mockGl = {
+    createShader: (t) => ({ t }),
+    deleteShader: () => {},
+    shaderSource: (_s, src) => glOps.push(["shaderSource", src.split("\n")[0]]),
+    compileShader: () => {},
+    createProgram: () => ({}),
+    deleteProgram: () => {},
+    attachShader: () => {},
+    linkProgram: () => {},
+    useProgram: () => {},
+    createBuffer: () => ({}),
+    deleteBuffer: () => {},
+    bindBuffer: (t) => glOps.push(["bindBuffer", t]),
+    bufferData: (_t, data) => glOps.push(["bufferData", data instanceof Uint8Array, data.buffer instanceof ArrayBuffer]),
+    enableVertexAttribArray: (idx) => glOps.push(["enableAttrib", idx]),
+    vertexAttribPointer: (idx, size, _t, _n, stride, off) => glOps.push(["attribPtr", idx, size, stride, off]),
+    viewport: (x, y, w, h) => glOps.push(["viewport", x, y, w, h]),
+    drawArrays: (m, f, c) => glOps.push(["drawArrays", m, f, c]),
+    flush: () => glOps.push(["flush"]),
+  };
+
+  const gpu = createGpuImports({
+    memory,
+    gl: mockGl,
+    canvas: mockCanvas,
+    detail: "MockGL",
+    onSwapBuffers: (ev) => swaps.push(ev),
+  });
+  assert.deepEqual(gpu.backendInfo, { kind: "webgl2", detail: "MockGL" });
+
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+  new TextEncoder().encodeInto(vs330, new Uint8Array(memory.buffer, stagingOffset, 256));
+  new Uint8Array(memory.buffer, stagingOffset + 256, 24).fill(1);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.VIEWPORT, 24);
+  v.setUint32(dataBase + cursor + 16, 128, true);
+  v.setUint32(dataBase + cursor + 20, 128, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_SHADER, 24);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 12, 0x8b31, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, vs330.length, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  v.setUint32(dataBase + cursor + 8, 5, true);
+  v.setUint32(dataBase + cursor + 12, 0x8892, true);
+  v.setUint32(dataBase + cursor + 16, 256, true);
+  v.setUint32(dataBase + cursor + 20, 24, true);
+  cursor += 32;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_PTR, 40);
+  v.setUint32(dataBase + cursor + 8, 0, true);
+  v.setInt32(dataBase + cursor + 12, 2, true);
+  v.setUint32(dataBase + cursor + 24, 8, true);
+  v.setUint32(dataBase + cursor + 32, 5, true);
+  cursor += 40;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  v.setUint32(dataBase + cursor + 8, 4, true);
+  v.setUint32(dataBase + cursor + 16, 3, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.SWAP_BUFFERS, 16);
+  v.setInt32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(mockCanvas.width, 128);
+  assert.ok(glOps.some((o) => o[0] === "shaderSource" && o[1] === "#version 300 es"));
+  assert.ok(glOps.some((o) => o[0] === "bufferData" && o[1] === true && o[2] === true));
+  assert.ok(glOps.some((o) => o[0] === "attribPtr" && o[1] === 0 && o[2] === 2 && o[3] === 8));
+  assert.ok(glOps.some((o) => o[0] === "flush"));
+  assert.equal(swaps[0].backend, "webgl2");
+  assert.equal(swaps[0].detail, "MockGL");
+  gpu.close();
+
+  // Verify WebGPU vertex layout propagation in createWebGPUBackend
+  let capturedPipelineDesc = null;
+  const mockWgpuDevice = {
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: () => ({ destroy() {} }),
+    createRenderPipeline: (desc) => {
+      capturedPipelineDesc = desc;
+      return { desc };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ setPipeline: () => {}, setVertexBuffer: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+  const wgpu = createWebGPUBackend({
+    device: mockWgpuDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+  wgpu.createContext({ handle: 1 });
+  wgpu.executeBatch({ handle: 1 }, [
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("@vertex fn main(){}") },
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: new TextEncoder().encode("@fragment fn main(){}") },
+    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 3 },
+    { type: FexGpuOpcode.LINK_PROGRAM, programId: 3, vsId: 1, fsId: 2 },
+    { type: FexGpuOpcode.USE_PROGRAM, programId: 3 },
+    { type: FexGpuOpcode.VERTEX_ATTRIB_PTR, index: 0, size: 2, stride: 8, offset: 0, bufferId: 1 },
+    { type: FexGpuOpcode.DRAW_ARRAYS, mode: 4, first: 0, count: 3 },
+  ]);
+  assert.equal(capturedPipelineDesc.vertex.buffers[0].arrayStride, 8);
+  assert.equal(capturedPipelineDesc.vertex.buffers[0].attributes[0].format, "float32x2");
 });

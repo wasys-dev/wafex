@@ -2,7 +2,133 @@
 #include "EGLBridgeRuntime.h"
 #include "GLBridgeRuntime.h"
 
+#if defined(__wasm__)
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#endif
+
 namespace {
+
+#if defined(__wasm__)
+struct SharedGLBridge {
+  void* (*create_context)(int32_t) = nullptr;
+  void (*destroy_context)(void*) = nullptr;
+  void (*make_current)(void*) = nullptr;
+  void* (*get_current)() = nullptr;
+  void (*set_swap_interval)(void*, uint32_t) = nullptr;
+  void (*swap_window)() = nullptr;
+  bool resolved = false;
+  bool available = false;
+
+  bool EnsureResolved() noexcept {
+    if (resolved) {
+      return available;
+    }
+    resolved = true;
+
+    auto try_open = [&](const char* candidate) -> void* {
+      if (!candidate || candidate[0] == '\0') {
+        return nullptr;
+      }
+      return ::dlopen(candidate, RTLD_LOCAL | RTLD_NOW);
+    };
+
+    void* handle = nullptr;
+    if (const char* env_dir = std::getenv("FEX_THUNKHOSTLIBS")) {
+      size_t len = std::strlen(env_dir);
+      while (len > 0 && env_dir[len - 1] == '/') {
+        --len;
+      }
+      if (len > 0 && len + 16 < 512) {
+        char path[512];
+        std::snprintf(path, sizeof(path), "%.*s/libGL-host.so", static_cast<int>(len), env_dir);
+        handle = try_open(path);
+      }
+    }
+    if (!handle) {
+      handle = try_open("/usr/local/lib/fex-emu/HostThunks/libGL-host.so");
+    }
+    if (!handle) {
+      handle = try_open("/usr/lib/fex-emu/HostThunks/libGL-host.so");
+    }
+    if (!handle) {
+      handle = try_open("libGL-host.so");
+    }
+    if (!handle) {
+      return false;
+    }
+
+    create_context = reinterpret_cast<void* (*)(int32_t)>(::dlsym(handle, "fex_gl_shared_create_context"));
+    destroy_context = reinterpret_cast<void (*)(void*)>(::dlsym(handle, "fex_gl_shared_destroy_context"));
+    make_current = reinterpret_cast<void (*)(void*)>(::dlsym(handle, "fex_gl_shared_make_current"));
+    get_current = reinterpret_cast<void* (*)()>(::dlsym(handle, "fex_gl_shared_get_current"));
+    set_swap_interval = reinterpret_cast<void (*)(void*, uint32_t)>(::dlsym(handle, "fex_gl_shared_set_swap_interval"));
+    swap_window = reinterpret_cast<void (*)()>(::dlsym(handle, "fex_gl_shared_swap_window"));
+    available = create_context && destroy_context && make_current && get_current && set_swap_interval && swap_window;
+    return available;
+  }
+};
+
+SharedGLBridge g_shared_gl;
+
+void* BridgeCreateContext(int32_t disp_handle) {
+  return g_shared_gl.EnsureResolved() ? g_shared_gl.create_context(disp_handle) : nullptr;
+}
+
+void BridgeDestroyContext(void* ctx) {
+  if (ctx && g_shared_gl.EnsureResolved()) {
+    g_shared_gl.destroy_context(ctx);
+  }
+}
+
+void BridgeMakeCurrent(void* ctx) {
+  if (g_shared_gl.EnsureResolved()) {
+    g_shared_gl.make_current(ctx);
+  }
+}
+
+void* BridgeGetCurrent() {
+  return g_shared_gl.EnsureResolved() ? g_shared_gl.get_current() : nullptr;
+}
+
+void BridgeSetSwapInterval(void* ctx, uint32_t interval) {
+  if (g_shared_gl.EnsureResolved()) {
+    g_shared_gl.set_swap_interval(ctx, interval);
+  }
+}
+
+void BridgeSwapWindow() {
+  if (g_shared_gl.EnsureResolved()) {
+    g_shared_gl.swap_window();
+  }
+}
+#else
+void* BridgeCreateContext(int32_t disp_handle) {
+  return fex::gpu::CreateGpuContext(disp_handle);
+}
+
+void BridgeDestroyContext(void* ctx) {
+  fex::gpu::DestroyGpuContext(static_cast<fex::gpu::GpuContextState*>(ctx));
+}
+
+void BridgeMakeCurrent(void* ctx) {
+  fex::gpu::MakeGpuContextCurrent(static_cast<fex::gpu::GpuContextState*>(ctx));
+}
+
+void* BridgeGetCurrent() {
+  return fex::gpu::GetCurrentGpuContext();
+}
+
+void BridgeSetSwapInterval(void* ctx, uint32_t interval) {
+  fex::gpu::SetGpuSwapInterval(static_cast<fex::gpu::GpuContextState*>(ctx), interval);
+}
+
+void BridgeSwapWindow() {
+  fex_SDL_GL_SwapWindow(nullptr);
+}
+#endif
 
 struct FexEglDisplay {
   EGLNativeDisplayType native_display = 0;
@@ -17,7 +143,7 @@ struct FexEglSurface {
 
 struct FexEglContext {
   FexEglDisplay* dpy = nullptr;
-  fex::gpu::GpuContextState* gpu_ctx = nullptr;
+  void* gpu_ctx = nullptr;
 };
 
 } // namespace
@@ -109,7 +235,7 @@ EGLBoolean fex_eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
   (void)dpy;
   auto* c = static_cast<FexEglContext*>(ctx);
   if (c) {
-    fex::gpu::DestroyGpuContext(c->gpu_ctx);
+    BridgeDestroyContext(c->gpu_ctx);
     delete c;
   }
   return EGL_TRUE;
@@ -124,18 +250,18 @@ EGLBoolean fex_eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, 
     return EGL_FALSE;
   }
   if (!c) {
-    fex::gpu::MakeGpuContextCurrent(nullptr);
+    BridgeMakeCurrent(nullptr);
     return EGL_TRUE;
   }
   if (!c->gpu_ctx) {
     const int32_t disp_handle = surf ? surf->disp_handle : 1;
-    c->gpu_ctx = fex::gpu::CreateGpuContext(disp_handle);
+    c->gpu_ctx = BridgeCreateContext(disp_handle);
     if (!c->gpu_ctx) {
       return EGL_FALSE;
     }
-    fex::gpu::SetGpuSwapInterval(c->gpu_ctx, d->swap_interval);
+    BridgeSetSwapInterval(c->gpu_ctx, d->swap_interval);
   }
-  fex::gpu::MakeGpuContextCurrent(c->gpu_ctx);
+  BridgeMakeCurrent(c->gpu_ctx);
   return EGL_TRUE;
 }
 
@@ -145,8 +271,8 @@ EGLBoolean fex_eglSwapInterval(EGLDisplay dpy, EGLint interval) {
     return EGL_FALSE;
   }
   d->swap_interval = (interval >= 0) ? static_cast<uint32_t>(interval) : 0u;
-  if (auto* cur = fex::gpu::GetCurrentGpuContext()) {
-    fex::gpu::SetGpuSwapInterval(cur, d->swap_interval);
+  if (auto* cur = BridgeGetCurrent()) {
+    BridgeSetSwapInterval(cur, d->swap_interval);
   }
   return EGL_TRUE;
 }
@@ -154,11 +280,11 @@ EGLBoolean fex_eglSwapInterval(EGLDisplay dpy, EGLint interval) {
 EGLBoolean fex_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
   auto* surf = static_cast<FexEglSurface*>(surface);
-  auto* cur = fex::gpu::GetCurrentGpuContext();
+  auto* cur = BridgeGetCurrent();
   if (!d || !surf || !cur) {
     return EGL_FALSE;
   }
-  fex_SDL_GL_SwapWindow(nullptr);
+  BridgeSwapWindow();
   return EGL_TRUE;
 }
 

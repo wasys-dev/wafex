@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
+import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 
 export const FexGpuVulkanOpcode = Object.freeze({
   VK_CREATE_INSTANCE: 0x100,
@@ -124,6 +125,8 @@ export function compileSpirvToWgsl(
   let wgsl;
   if (typeof nagaCompile === "function") {
     wgsl = nagaCompile(bytes, info);
+  } else if (bytes.byteLength > 48) {
+    wgsl = translateSpirvToWgsl(bytes, info);
   } else if (stageHint === 5 || info.executionModel === 5) {
     // Compute bringup passthrough
     wgsl = `@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {}`;
@@ -143,7 +146,11 @@ export function isVulkanOpcode(type) {
   return type >= 0x100 && type <= 0x11f;
 }
 
-export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView) {
+export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, copyStaging) {
+  const sliceStaging =
+    typeof copyStaging === "function"
+      ? (off, len) => copyStaging(stagingView, off, len)
+      : (off, len) => stagingView.slice(off, off + len);
   switch (type) {
     case FexGpuVulkanOpcode.VK_CREATE_INSTANCE:
       return { type, flags, instanceId: view.getUint32(offset + 8, true) };
@@ -177,7 +184,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         stageHint: view.getUint32(offset + 12, true),
         stagingOffset,
         codeBytes,
-        code: stagingView.slice(stagingOffset, stagingOffset + codeBytes),
+        code: sliceStaging(stagingOffset, codeBytes),
       };
     }
     case FexGpuVulkanOpcode.VK_CREATE_BUFFER:
@@ -202,7 +209,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         dstOffset: view.getUint32(offset + 12, true),
         stagingOffset,
         dataBytes,
-        data: stagingView.slice(stagingOffset, stagingOffset + dataBytes),
+        data: sliceStaging(stagingOffset, dataBytes),
       };
     }
     case FexGpuVulkanOpcode.VK_CREATE_IMAGE:

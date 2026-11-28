@@ -151,6 +151,30 @@ static void fexfn_impl_libGL_fex_glDrawElements(GLenum m, GLsizei c, GLenum t, c
 static void fexfn_impl_libGL_fex_glFlush(void) { ::fex_glFlush(); }
 static void fexfn_impl_libGL_fex_glFinish(void) { ::fex_glFinish(); }
 
+extern "C" __attribute__((visibility("default"))) void* fex_gl_shared_create_context(int32_t disp_handle) {
+  return fex::gpu::CreateGpuContext(disp_handle);
+}
+
+extern "C" __attribute__((visibility("default"))) void fex_gl_shared_destroy_context(void* ctx) {
+  fex::gpu::DestroyGpuContext(static_cast<fex::gpu::GpuContextState*>(ctx));
+}
+
+extern "C" __attribute__((visibility("default"))) void fex_gl_shared_make_current(void* ctx) {
+  fex::gpu::MakeGpuContextCurrent(static_cast<fex::gpu::GpuContextState*>(ctx));
+}
+
+extern "C" __attribute__((visibility("default"))) void* fex_gl_shared_get_current() {
+  return fex::gpu::GetCurrentGpuContext();
+}
+
+extern "C" __attribute__((visibility("default"))) void fex_gl_shared_set_swap_interval(void* ctx, uint32_t interval) {
+  fex::gpu::SetGpuSwapInterval(static_cast<fex::gpu::GpuContextState*>(ctx), interval);
+}
+
+extern "C" __attribute__((visibility("default"))) void fex_gl_shared_swap_window() {
+  ::fex_SDL_GL_SwapWindow(nullptr);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libGL() {
   return exports;
 }

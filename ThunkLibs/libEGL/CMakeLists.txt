@@ -26,7 +26,6 @@ if (FEX_LIBEGL_THUNK_SIDE STREQUAL "host")
   add_library(EGL-host-64 SHARED
     libEGL_Host.cpp
     EGLBridgeRuntime.cpp
-    "${CMAKE_CURRENT_SOURCE_DIR}/../libGL/GLBridgeRuntime.cpp"
     "${_generated_interface}")
   set_target_properties(EGL-host-64 PROPERTIES
     OUTPUT_NAME EGL-host
@@ -35,7 +34,6 @@ if (FEX_LIBEGL_THUNK_SIDE STREQUAL "host")
   target_compile_definitions(EGL-host-64 PRIVATE ARCHITECTURE_wasm64=1)
   set_source_files_properties(
     EGLBridgeRuntime.cpp
-    "${CMAKE_CURRENT_SOURCE_DIR}/../libGL/GLBridgeRuntime.cpp"
     PROPERTIES COMPILE_OPTIONS "-fno-exceptions;-fno-rtti")
   target_include_directories(EGL-host-64 PRIVATE
     "${_generated_dir}"

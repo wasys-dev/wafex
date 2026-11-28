@@ -9,6 +9,7 @@
 <div id="display-container" hidden>
   <canvas id="fex-display" tabindex="0" style="border: 1px solid #444; image-rendering: pixelated; outline: none;"></canvas>
   <div id="display-status" style="font: 12px monospace; color: #666;"></div>
+  <div id="gpu-status" style="font: 12px monospace; color: #666;"></div>
 </div>
 <script type="module">
 const result = document.querySelector("#result");
@@ -210,6 +211,7 @@ function setupDisplayBridge() {
   const container = document.querySelector("#display-container");
   const canvas = document.querySelector("#fex-display");
   const status = document.querySelector("#display-status");
+  const gpuStatus = document.querySelector("#gpu-status");
   container.hidden = false;
   const ctx = canvas.getContext("2d");
   let activeInputRing = null;
@@ -284,6 +286,8 @@ function setupDisplayBridge() {
   });
 
   let presentCount = 0;
+  let gpuPresentCount = 0;
+  let gpuBackendLabel = "";
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
       canvas.width = msg.width;
@@ -297,11 +301,26 @@ function setupDisplayBridge() {
       status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount})`;
     } else if (msg.type === "disp_surface_destroy") {
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
+    } else if (msg.type === "gpu_backend_info") {
+      gpuBackendLabel = `${msg.backend}:${msg.detail}`;
+      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount}`;
+    } else if (msg.type === "gpu_frame_bitmap") {
+      if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
+        canvas.width = msg.width;
+        canvas.height = msg.height;
+      }
+      ctx.drawImage(msg.bitmap, 0, 0);
+      msg.bitmap.close();
+      gpuPresentCount++;
+      if (!gpuBackendLabel && msg.backend) {
+        gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
+      }
+      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount} (${canvas.width}x${canvas.height})`;
     }
   };
 }
 
-if (displayEnabled) setupDisplayBridge();
+if (displayEnabled || params.get("gpu") === "1") setupDisplayBridge();
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");
