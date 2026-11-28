@@ -90,6 +90,24 @@ template<>
 struct fex_gen_config<&::SDL_Delay> : fexgen::custom_host_impl {};
 
 template<>
+struct fex_gen_config<&::SDL_GL_CreateContext> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GL_DeleteContext> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GL_MakeCurrent> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GL_SwapWindow> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GL_SetAttribute> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GL_SetSwapInterval> : fexgen::custom_host_impl {};
+
+template<>
 struct fex_gen_config<&::FEXWasmSDL2CopyError>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 

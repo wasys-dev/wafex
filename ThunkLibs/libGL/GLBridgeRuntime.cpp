@@ -100,12 +100,16 @@ struct GpuContextState {
   uint32_t next_program_id = 1;
   uint32_t next_buffer_id = 1;
   uint32_t next_texture_id = 1;
+  uint32_t next_vao_id = 1;
   uint32_t bound_array_buffer = 0;
   uint32_t bound_element_buffer = 0;
   uint32_t bound_texture_2d = 0;
+  uint32_t current_program = 0;
+  int32_t viewport[4] = {0, 0, 0, 0};
 
   std::unordered_map<uint32_t, uint32_t> shader_types;
   std::unordered_map<uint32_t, ProgramAttachments> programs;
+  std::unordered_map<uint32_t, std::unordered_map<std::string, GLint>> program_uniforms;
 
   FexGpuCmdRingHeader* Header() noexcept {
     return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
@@ -321,6 +325,10 @@ void fex_glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
   if (!ctx || width < 0 || height < 0) {
     return;
   }
+  ctx->viewport[0] = x;
+  ctx->viewport[1] = y;
+  ctx->viewport[2] = width;
+  ctx->viewport[3] = height;
   FexGpuCmdViewport pkt{};
   pkt.x = x;
   pkt.y = y;
@@ -442,6 +450,7 @@ void fex_glUseProgram(GLuint program) {
   if (!ctx) {
     return;
   }
+  ctx->current_program = program;
   FexGpuCmdUseProgram pkt{};
   pkt.program_id = program;
   ctx->Enqueue(FEX_GPU_CMD_USE_PROGRAM, pkt);
@@ -603,6 +612,196 @@ void fex_glFinish(void) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (ctx) {
     ctx->SubmitLocked(FEX_GPU_SUBMIT_SYNC);
+  }
+}
+
+void fex_glEnable(GLenum cap) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdCapState pkt{};
+  pkt.cap = cap;
+  ctx->Enqueue(FEX_GPU_CMD_ENABLE, pkt);
+}
+
+void fex_glDisable(GLenum cap) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdCapState pkt{};
+  pkt.cap = cap;
+  ctx->Enqueue(FEX_GPU_CMD_DISABLE, pkt);
+}
+
+void fex_glDepthFunc(GLenum func) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdDepthFunc pkt{};
+  pkt.func = func;
+  ctx->Enqueue(FEX_GPU_CMD_DEPTH_FUNC, pkt);
+}
+
+void fex_glBlendFunc(GLenum sfactor, GLenum dfactor) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdBlendFunc pkt{};
+  pkt.sfactor = sfactor;
+  pkt.dfactor = dfactor;
+  ctx->Enqueue(FEX_GPU_CMD_BLEND_FUNC, pkt);
+}
+
+void fex_glScissor(GLint x, GLint y, GLsizei width, GLsizei height) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || width < 0 || height < 0) return;
+  FexGpuCmdScissor pkt{};
+  pkt.x = x;
+  pkt.y = y;
+  pkt.width = static_cast<uint32_t>(width);
+  pkt.height = static_cast<uint32_t>(height);
+  ctx->Enqueue(FEX_GPU_CMD_SCISSOR, pkt);
+}
+
+GLint fex_glGetUniformLocation(GLuint program, const GLchar* name) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || program == 0 || !name || name[0] == '\0') {
+    return -1;
+  }
+  auto& map = ctx->program_uniforms[program];
+  const std::string key(name);
+  auto it = map.find(key);
+  if (it != map.end()) {
+    return it->second;
+  }
+  const GLint loc = static_cast<GLint>(map.size());
+  map.emplace(key, loc);
+  return loc;
+}
+
+void fex_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || location < 0 || count <= 0 || !value) return;
+  const uint32_t bytes = static_cast<uint32_t>(count) * 16u * static_cast<uint32_t>(sizeof(GLfloat));
+  const uint32_t off = ctx->AllocStaging(value, bytes);
+  if (off == UINT32_MAX) return;
+  FexGpuCmdUniformMat4fv pkt{};
+  pkt.location = location;
+  pkt.count = static_cast<uint32_t>(count);
+  pkt.transpose = transpose;
+  pkt.staging_offset = off;
+  ctx->Enqueue(FEX_GPU_CMD_UNIFORM_MAT4FV, pkt);
+}
+
+void fex_glUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || location < 0) return;
+  FexGpuCmdUniform4fv pkt{};
+  pkt.location = location;
+  pkt.count = 1u;
+  pkt.v0 = v0;
+  pkt.v1 = v1;
+  pkt.v2 = v2;
+  pkt.v3 = v3;
+  ctx->Enqueue(FEX_GPU_CMD_UNIFORM_4FV, pkt);
+}
+
+void fex_glUniform4fv(GLint location, GLsizei count, const GLfloat* value) {
+  if (count <= 0 || !value) return;
+  fex_glUniform4f(location, value[0], value[1], value[2], value[3]);
+}
+
+void fex_glUniform1i(GLint location, GLint v0) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || location < 0) return;
+  FexGpuCmdUniform1i pkt{};
+  pkt.location = location;
+  pkt.v0 = v0;
+  ctx->Enqueue(FEX_GPU_CMD_UNIFORM_1I, pkt);
+}
+
+void fex_glActiveTexture(GLenum texture) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdActiveTexture pkt{};
+  pkt.texture_unit = texture;
+  ctx->Enqueue(FEX_GPU_CMD_ACTIVE_TEXTURE, pkt);
+}
+
+void fex_glTexParameteri(GLenum target, GLenum pname, GLint param) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdTexParameteri pkt{};
+  pkt.target = target;
+  pkt.pname = pname;
+  pkt.param = param;
+  ctx->Enqueue(FEX_GPU_CMD_TEX_PARAMETERI, pkt);
+}
+
+void fex_glGenVertexArrays(GLsizei n, GLuint* arrays) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || n <= 0 || !arrays) return;
+  for (GLsizei i = 0; i < n; ++i) {
+    const uint32_t id = ctx->next_vao_id++;
+    arrays[i] = id;
+    FexGpuCmdVertexArray pkt{};
+    pkt.vao_id = id;
+    ctx->Enqueue(FEX_GPU_CMD_GEN_VERTEX_ARRAYS, pkt);
+  }
+}
+
+void fex_glBindVertexArray(GLuint array) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  FexGpuCmdVertexArray pkt{};
+  pkt.vao_id = array;
+  ctx->Enqueue(FEX_GPU_CMD_BIND_VERTEX_ARRAY, pkt);
+}
+
+GLenum fex_glGetError(void) {
+  return GL_NO_ERROR;
+}
+
+const GLubyte* fex_glGetString(GLenum name) {
+  switch (name) {
+    case GL_VENDOR:
+      return reinterpret_cast<const GLubyte*>("FEX Wasm");
+    case GL_RENDERER:
+      return reinterpret_cast<const GLubyte*>("FEX WebGPU/WebGL2 Bridge");
+    case GL_VERSION:
+      return reinterpret_cast<const GLubyte*>("OpenGL ES 3.0 FEX");
+    case GL_SHADING_LANGUAGE_VERSION:
+      return reinterpret_cast<const GLubyte*>("OpenGL ES GLSL ES 3.00");
+    default:
+      return nullptr;
+  }
+}
+
+void fex_glGetIntegerv(GLenum pname, GLint* data) {
+  if (!data) return;
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  switch (pname) {
+    case GL_MAX_TEXTURE_SIZE:
+      data[0] = 8192;
+      break;
+    case GL_VIEWPORT:
+      if (ctx) {
+        data[0] = ctx->viewport[0];
+        data[1] = ctx->viewport[1];
+        data[2] = ctx->viewport[2];
+        data[3] = ctx->viewport[3];
+      } else {
+        data[0] = data[1] = data[2] = data[3] = 0;
+      }
+      break;
+    case GL_CURRENT_PROGRAM:
+      data[0] = ctx ? static_cast<GLint>(ctx->current_program) : 0;
+      break;
+    case GL_ARRAY_BUFFER_BINDING:
+      data[0] = ctx ? static_cast<GLint>(ctx->bound_array_buffer) : 0;
+      break;
+    case GL_TEXTURE_BINDING_2D:
+      data[0] = ctx ? static_cast<GLint>(ctx->bound_texture_2d) : 0;
+      break;
+    default:
+      data[0] = 0;
+      break;
   }
 }
 

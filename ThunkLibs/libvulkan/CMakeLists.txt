@@ -58,13 +58,14 @@ elseif (FEX_LIBVULKAN_THUNK_SIDE STREQUAL "guest")
 
   add_library(vulkan-guest SHARED libvulkan_Guest.cpp "${_generated_interface}")
   target_compile_features(vulkan-guest PRIVATE cxx_std_20)
+  target_compile_options(vulkan-guest PRIVATE -fno-exceptions -fno-rtti)
   target_compile_definitions(vulkan-guest PRIVATE GUEST_THUNK_LIBRARY)
   target_include_directories(vulkan-guest PRIVATE
     "${_generated_dir}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
     "${FEX_SOURCE_ROOT}/ThunkLibs/include")
-  target_link_options(vulkan-guest PRIVATE "LINKER:-soname,libvulkan.so.1")
+  target_link_options(vulkan-guest PRIVATE "LINKER:--as-needed" "LINKER:-soname,libvulkan.so.1")
   target_link_options(vulkan-guest PRIVATE
     "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libvulkan-guest.map")
   set_property(TARGET vulkan-guest APPEND PROPERTY LINK_DEPENDS

@@ -250,6 +250,30 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2UploadWindowPixels(SDL_Window* window,
   return 0;
 }
 
+static SDL_GLContext fexfn_impl_libSDL2_SDL_GL_CreateContext(SDL_Window* window) {
+  return ::SDL_GL_CreateContext(window);
+}
+
+static void fexfn_impl_libSDL2_SDL_GL_DeleteContext(SDL_GLContext context) {
+  ::SDL_GL_DeleteContext(context);
+}
+
+static int fexfn_impl_libSDL2_SDL_GL_MakeCurrent(SDL_Window* window, SDL_GLContext context) {
+  return ::SDL_GL_MakeCurrent(window, context);
+}
+
+static void fexfn_impl_libSDL2_SDL_GL_SwapWindow(SDL_Window* window) {
+  ::SDL_GL_SwapWindow(window);
+}
+
+static int fexfn_impl_libSDL2_SDL_GL_SetAttribute(int attr, int value) {
+  return ::SDL_GL_SetAttribute(attr, value);
+}
+
+static int fexfn_impl_libSDL2_SDL_GL_SetSwapInterval(int interval) {
+  return ::SDL_GL_SetSwapInterval(interval);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libSDL2() {
   return exports;
 }

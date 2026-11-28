@@ -16,15 +16,31 @@ typedef unsigned int GLbitfield;
 typedef int GLint;
 typedef int GLsizei;
 typedef unsigned int GLuint;
+typedef unsigned char GLubyte;
 typedef float GLfloat;
-typedef const char GLchar;
+typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 
+#define GL_FALSE 0u
+#define GL_TRUE 1u
+#define GL_NO_ERROR 0u
 #define GL_VERTEX_SHADER 0x8B31u
 #define GL_FRAGMENT_SHADER 0x8B30u
 #define GL_ARRAY_BUFFER 0x8892u
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893u
 #define GL_TEXTURE_2D 0x0DE1u
+#define GL_TEXTURE0 0x84C0u
+#define GL_TEXTURE_MAG_FILTER 0x2800u
+#define GL_TEXTURE_MIN_FILTER 0x2801u
+#define GL_TEXTURE_WRAP_S 0x2802u
+#define GL_TEXTURE_WRAP_T 0x2803u
+#define GL_DEPTH_TEST 0x0B71u
+#define GL_BLEND 0x0BE2u
+#define GL_SCISSOR_TEST 0x0C11u
+#define GL_CULL_FACE 0x0B44u
+#define GL_LESS 0x0201u
+#define GL_SRC_ALPHA 0x0302u
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303u
 #define GL_COLOR_BUFFER_BIT 0x00004000u
 #define GL_TRIANGLES 0x0004u
 #define GL_FLOAT 0x1406u
@@ -33,6 +49,15 @@ typedef ptrdiff_t GLsizeiptr;
 #define GL_RGBA 0x1908u
 #define GL_UNSIGNED_BYTE 0x1401u
 #define GL_STATIC_DRAW 0x88E4u
+#define GL_VENDOR 0x1F00u
+#define GL_RENDERER 0x1F01u
+#define GL_VERSION 0x1F02u
+#define GL_SHADING_LANGUAGE_VERSION 0x8B8Cu
+#define GL_VIEWPORT 0x0BA2u
+#define GL_MAX_TEXTURE_SIZE 0x0D33u
+#define GL_CURRENT_PROGRAM 0x8B8Du
+#define GL_ARRAY_BUFFER_BINDING 0x8894u
+#define GL_TEXTURE_BINDING_2D 0x8069u
 
 void fex_glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
 void fex_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
@@ -57,6 +82,23 @@ void fex_glDrawArrays(GLenum mode, GLint first, GLsizei count);
 void fex_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices);
 void fex_glFlush(void);
 void fex_glFinish(void);
+void fex_glEnable(GLenum cap);
+void fex_glDisable(GLenum cap);
+void fex_glDepthFunc(GLenum func);
+void fex_glBlendFunc(GLenum sfactor, GLenum dfactor);
+void fex_glScissor(GLint x, GLint y, GLsizei width, GLsizei height);
+GLint fex_glGetUniformLocation(GLuint program, const GLchar* name);
+void fex_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value);
+void fex_glUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
+void fex_glUniform4fv(GLint location, GLsizei count, const GLfloat* value);
+void fex_glUniform1i(GLint location, GLint v0);
+void fex_glActiveTexture(GLenum texture);
+void fex_glTexParameteri(GLenum target, GLenum pname, GLint param);
+void fex_glGenVertexArrays(GLsizei n, GLuint* arrays);
+void fex_glBindVertexArray(GLuint array);
+GLenum fex_glGetError(void);
+const GLubyte* fex_glGetString(GLenum name);
+void fex_glGetIntegerv(GLenum pname, GLint* data);
 
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window);
 void fex_SDL_GL_DeleteContext(SDL_GLContext context);

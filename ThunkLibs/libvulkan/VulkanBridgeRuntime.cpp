@@ -610,6 +610,36 @@ VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCoun
   return VK_SUCCESS;
 }
 
+VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+                                 VkDeviceSize size, const void* srcData) {
+  if (!device || !memory || offset > memory->data.size()) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const VkDeviceSize avail = memory->data.size() - offset;
+  const VkDeviceSize sz = (size == VK_WHOLE_SIZE) ? avail : std::min(avail, size);
+  if (sz == 0) {
+    return VK_SUCCESS;
+  }
+  if (!srcData) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
+  if (memory->bound_buffer) {
+    const uint32_t off = device->AllocStaging(memory->data.data() + offset,
+                                              static_cast<uint32_t>(sz));
+    if (off == UINT32_MAX) {
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    FexGpuVkCmdUploadStaging pkt{};
+    pkt.buffer_id = memory->bound_buffer->id;
+    pkt.staging_offset = off;
+    pkt.dst_offset = offset;
+    pkt.size_bytes = sz;
+    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
+  }
+  return VK_SUCCESS;
+}
+
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
                                 VkDeviceSize memoryOffset) {
   (void)device;

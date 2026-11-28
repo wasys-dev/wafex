@@ -53,6 +53,7 @@ template<> struct fex_gen_config<&::fex_vkAllocateMemory> : fexgen::custom_host_
 template<> struct fex_gen_config<&::fex_vkMapMemory> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkUnmapMemory> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkFlushMappedMemoryRanges> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkUploadMappedRange> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkBindBufferMemory> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreatePipelineLayout> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateGraphicsPipelines> : fexgen::custom_host_impl {};

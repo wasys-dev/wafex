@@ -496,16 +496,21 @@ export function translateSpirvToWgsl(bytes, _info) {
         targetMap.set(v.id, { isStruct: true, memberFieldNames });
       } else {
         let attr = "";
+        let u32BuiltIn = false;
         if (deco.builtIn !== undefined) {
           const bi = BUILTIN_TO_WGSL[deco.builtIn];
           if (!bi) throw new Error(`SpirvToWgsl: unsupported BuiltIn ${deco.builtIn}`);
           attr = `@builtin(${bi})`;
+          if (deco.builtIn === 42 || deco.builtIn === 43) {
+            u32BuiltIn = true;
+          }
         } else {
           attr = `@location(${deco.location ?? 0})`;
         }
         const fName = sanitizeIdent(names.get(v.id), isInput ? `in_${v.id}` : `out_${v.id}`);
-        targetFields.push(`  ${attr} ${fName}: ${formatType(pointeeTid)},`);
-        targetMap.set(v.id, { isStruct: false, fieldName: fName });
+        const fieldType = isInput && u32BuiltIn ? "u32" : formatType(pointeeTid);
+        targetFields.push(`  ${attr} ${fName}: ${fieldType},`);
+        targetMap.set(v.id, { isStruct: false, fieldName: fName, u32BuiltIn: isInput && u32BuiltIn });
       }
     }
   }
@@ -537,9 +542,14 @@ export function translateSpirvToWgsl(bytes, _info) {
     lines.push("  var out: StageOut;");
   }
 
+  const usedLocalNames = new Set(["in", "out"]);
   for (const lv of mainFn.locals) {
     const ptrT = types.get(lv.ptrTypeId);
-    const lName = sanitizeIdent(names.get(lv.id), `loc_${lv.id}`);
+    let lName = sanitizeIdent(names.get(lv.id), `loc_${lv.id}`);
+    if (usedLocalNames.has(lName)) {
+      lName = `${lName}_${lv.id}`;
+    }
+    usedLocalNames.add(lName);
     lv.wgslName = lName;
     lines.push(`  var ${lName}: ${formatType(ptrT.pointee)};`);
   }
@@ -633,9 +643,15 @@ export function translateSpirvToWgsl(bytes, _info) {
         ptrChains.set(resId, { kind: base.kind, expr: curExpr, typeId: curTypeId });
         break;
       }
-      case OP.LOAD:
-        emitLet(w[1], w[0], resolvePtrExpr(w[2]));
+      case OP.LOAD: {
+        let loaded = resolvePtrExpr(w[2]);
+        const ioIn = inputVarMap.get(w[2]);
+        if (ioIn?.u32BuiltIn && formatType(w[0]) === "i32") {
+          loaded = `i32(${loaded})`;
+        }
+        emitLet(w[1], w[0], loaded);
         break;
+      }
       case OP.STORE:
         lines.push(`  ${resolvePtrExpr(w[0])} = ${getVal(w[1])};`);
         break;

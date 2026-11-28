@@ -23,8 +23,19 @@
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
 
+#include <atomic>
 #include <limits>
 #include <shared_mutex>
+
+namespace FEX::HLE {
+namespace {
+  std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};
+} // namespace
+
+void RegisterWasmFlattenedSignalReturnHandler(WasmFlattenedSignalReturnHandler Handler) noexcept {
+  FlattenedSignalReturnHandler.store(Handler, std::memory_order_release);
+}
+} // namespace FEX::HLE
 
 namespace FEXCore::CPU {
 namespace {
@@ -169,7 +180,8 @@ namespace {
             return static_cast<uint64_t>(SyscallNumber == 173 ? WasmExitReason::SignalReturn
                                                               : WasmExitReason::LegacySignalReturn);
           }
-          if (FEX::HLE::TryHandleWasmFlattenedSignalReturn(Frame, CTX->Config.Is64BitMode, SyscallNumber)) {
+          if (const auto Handler = FEX::HLE::FlattenedSignalReturnHandler.load(std::memory_order_acquire);
+              Handler != nullptr && Handler(Frame, CTX->Config.Is64BitMode, SyscallNumber)) {
             continue;
           }
         }

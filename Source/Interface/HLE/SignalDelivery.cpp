@@ -567,6 +567,7 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
         });
       return Del->GetWasmHostSignalMask(RestoredMask);
     };
+    RegisterWasmFlattenedSignalReturnHandler(&TryHandleWasmFlattenedSignalReturn);
     FlattenedSignalStack.push_back(std::move(Entry));
     StoreHostSignalMask(HostContext, HostMaskForHandler);
     HostMaskScope.KeepMaskOnExit(HostMaskForHandler);
@@ -717,6 +718,14 @@ bool TryHandleWasmFlattenedSignalReturn(FEXCore::Core::CpuStateFrame* Frame, boo
 void ClearWasmFlattenedSignals() noexcept {
   FlattenedSignalStack.clear();
 }
+
+namespace {
+  struct FlattenedSignalReturnRegistrar {
+    FlattenedSignalReturnRegistrar() noexcept {
+      RegisterWasmFlattenedSignalReturnHandler(&TryHandleWasmFlattenedSignalReturn);
+    }
+  } FlattenedSignalReturnRegistrarInstance;
+} // namespace
 
 uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept;
 } // namespace FEX::HLE

@@ -4,12 +4,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__wasm__)
+#include <dlfcn.h>
+#endif
 
 namespace {
 
@@ -708,6 +712,198 @@ void SDL_Delay(uint32_t ms) {
   if (ms > 0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
   }
+}
+
+namespace {
+
+#if defined(__wasm__)
+struct SharedGLBridge {
+  void* (*create_context)(int32_t) = nullptr;
+  void (*destroy_context)(void*) = nullptr;
+  void (*make_current)(void*) = nullptr;
+  void* (*get_current)() = nullptr;
+  void (*set_swap_interval)(void*, uint32_t) = nullptr;
+  void (*swap_window)() = nullptr;
+  bool resolved = false;
+  bool available = false;
+
+  bool EnsureResolved() noexcept {
+    if (resolved) {
+      return available;
+    }
+    resolved = true;
+
+    auto try_open = [&](const char* candidate) -> void* {
+      if (!candidate || candidate[0] == '\0') {
+        return nullptr;
+      }
+      return ::dlopen(candidate, RTLD_LOCAL | RTLD_NOW);
+    };
+
+    void* handle = nullptr;
+    if (const char* env_dir = std::getenv("FEX_THUNKHOSTLIBS")) {
+      size_t len = std::strlen(env_dir);
+      while (len > 0 && env_dir[len - 1] == '/') {
+        --len;
+      }
+      if (len > 0 && len + 16 < 512) {
+        char path[512];
+        std::snprintf(path, sizeof(path), "%.*s/libGL-host.so", static_cast<int>(len), env_dir);
+        handle = try_open(path);
+      }
+    }
+    if (!handle) {
+      handle = try_open("/usr/local/lib/fex-emu/HostThunks/libGL-host.so");
+    }
+    if (!handle) {
+      handle = try_open("/usr/lib/fex-emu/HostThunks/libGL-host.so");
+    }
+    if (!handle) {
+      handle = try_open("libGL-host.so");
+    }
+    if (!handle) {
+      return false;
+    }
+
+    create_context = reinterpret_cast<void* (*)(int32_t)>(::dlsym(handle, "fex_gl_shared_create_context"));
+    destroy_context = reinterpret_cast<void (*)(void*)>(::dlsym(handle, "fex_gl_shared_destroy_context"));
+    make_current = reinterpret_cast<void (*)(void*)>(::dlsym(handle, "fex_gl_shared_make_current"));
+    get_current = reinterpret_cast<void* (*)()>(::dlsym(handle, "fex_gl_shared_get_current"));
+    set_swap_interval = reinterpret_cast<void (*)(void*, uint32_t)>(::dlsym(handle, "fex_gl_shared_set_swap_interval"));
+    swap_window = reinterpret_cast<void (*)()>(::dlsym(handle, "fex_gl_shared_swap_window"));
+    available = create_context && destroy_context && make_current && get_current && set_swap_interval && swap_window;
+    return available;
+  }
+};
+
+SharedGLBridge g_sdl_shared_gl;
+#else
+struct NativeSdlGlContext {
+  int32_t disp_handle = 1;
+  uint32_t swap_interval = 1;
+};
+NativeSdlGlContext* g_native_gl_current = nullptr;
+
+__attribute__((weak)) void* fex_gl_shared_create_context(int32_t disp_handle) {
+  return new NativeSdlGlContext{disp_handle, 1};
+}
+__attribute__((weak)) void fex_gl_shared_destroy_context(void* ctx) {
+  auto* c = static_cast<NativeSdlGlContext*>(ctx);
+  if (g_native_gl_current == c) {
+    g_native_gl_current = nullptr;
+  }
+  delete c;
+}
+__attribute__((weak)) void fex_gl_shared_make_current(void* ctx) {
+  g_native_gl_current = static_cast<NativeSdlGlContext*>(ctx);
+}
+__attribute__((weak)) void* fex_gl_shared_get_current() {
+  return g_native_gl_current;
+}
+__attribute__((weak)) void fex_gl_shared_set_swap_interval(void* ctx, uint32_t interval) {
+  if (auto* c = static_cast<NativeSdlGlContext*>(ctx)) {
+    c->swap_interval = interval;
+  }
+}
+__attribute__((weak)) void fex_gl_shared_swap_window() {
+  if (g_native_gl_current) {
+    fex_disp_surface_present(g_native_gl_current->disp_handle, 0, 0, 0, 0,
+                             g_native_gl_current->swap_interval ? 1u : 0u);
+  }
+}
+#endif
+
+int g_sdl_gl_attrs[32] = {};
+uint32_t g_sdl_gl_swap_interval = 1;
+
+} // namespace
+
+SDL_GLContext SDL_GL_CreateContext(SDL_Window* window) {
+  if (!window || window->disp_handle <= 0) {
+    SetErrorMessage("SDL_GL_CreateContext: invalid window");
+    return nullptr;
+  }
+#if defined(__wasm__)
+  if (!g_sdl_shared_gl.EnsureResolved()) {
+    SetErrorMessage("SDL_GL_CreateContext: failed to resolve libGL-host.so");
+    return nullptr;
+  }
+  void* ctx = g_sdl_shared_gl.create_context(window->disp_handle);
+  if (ctx) {
+    g_sdl_shared_gl.set_swap_interval(ctx, g_sdl_gl_swap_interval);
+    g_sdl_shared_gl.make_current(ctx);
+  }
+  return ctx;
+#else
+  void* ctx = fex_gl_shared_create_context(window->disp_handle);
+  if (ctx) {
+    fex_gl_shared_set_swap_interval(ctx, g_sdl_gl_swap_interval);
+    fex_gl_shared_make_current(ctx);
+  }
+  return ctx;
+#endif
+}
+
+void SDL_GL_DeleteContext(SDL_GLContext context) {
+  if (!context) {
+    return;
+  }
+#if defined(__wasm__)
+  if (g_sdl_shared_gl.EnsureResolved()) {
+    g_sdl_shared_gl.destroy_context(context);
+  }
+#else
+  fex_gl_shared_destroy_context(context);
+#endif
+}
+
+int SDL_GL_MakeCurrent(SDL_Window* window, SDL_GLContext context) {
+  (void)window;
+#if defined(__wasm__)
+  if (!g_sdl_shared_gl.EnsureResolved()) {
+    return -1;
+  }
+  g_sdl_shared_gl.make_current(context);
+  return 0;
+#else
+  fex_gl_shared_make_current(context);
+  return 0;
+#endif
+}
+
+void SDL_GL_SwapWindow(SDL_Window* window) {
+  (void)window;
+#if defined(__wasm__)
+  if (g_sdl_shared_gl.EnsureResolved()) {
+    g_sdl_shared_gl.swap_window();
+  }
+#else
+  fex_gl_shared_swap_window();
+#endif
+}
+
+int SDL_GL_SetAttribute(int attr, int value) {
+  if (attr < 0 || attr >= 32) {
+    return -1;
+  }
+  g_sdl_gl_attrs[attr] = value;
+  return 0;
+}
+
+int SDL_GL_SetSwapInterval(int interval) {
+  g_sdl_gl_swap_interval = (interval > 0) ? 1u : 0u;
+#if defined(__wasm__)
+  if (g_sdl_shared_gl.EnsureResolved()) {
+    if (void* cur = g_sdl_shared_gl.get_current()) {
+      g_sdl_shared_gl.set_swap_interval(cur, g_sdl_gl_swap_interval);
+    }
+  }
+#else
+  if (void* cur = fex_gl_shared_get_current()) {
+    fex_gl_shared_set_swap_interval(cur, g_sdl_gl_swap_interval);
+  }
+#endif
+  return 0;
 }
 
 } // extern "C"

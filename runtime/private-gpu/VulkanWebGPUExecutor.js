@@ -355,6 +355,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
 export function createVulkanWebGPUExecutor({
   device,
   canvasContext,
+  canvas,
   display,
   format = "bgra8unorm",
   nagaCompile,
@@ -498,11 +499,26 @@ export function createVulkanWebGPUExecutor({
       executeBatchSoftware(commands);
       return;
     }
-    const encoder = device.createCommandEncoder();
+    let encoder = null;
     let renderPass = null;
     let computePass = null;
     let didRecordEncoderWork = false;
 
+    const ensureEncoder = () => {
+      if (!encoder) {
+        encoder = device.createCommandEncoder();
+      }
+      return encoder;
+    };
+    const flushEncoder = () => {
+      endCompute();
+      endRender();
+      if (didRecordEncoderWork && encoder) {
+        device.queue.submit([encoder.finish()]);
+      }
+      encoder = null;
+      didRecordEncoderWork = false;
+    };
     const endCompute = () => {
       if (computePass) {
         computePass.end();
@@ -518,7 +534,7 @@ export function createVulkanWebGPUExecutor({
     const ensureCompute = () => {
       endRender();
       if (!computePass) {
-        computePass = encoder.beginComputePass();
+        computePass = ensureEncoder().beginComputePass();
         didRecordEncoderWork = true;
       }
       return computePass;
@@ -538,6 +554,18 @@ export function createVulkanWebGPUExecutor({
             width: cmd.width,
             height: cmd.height,
             format: cmd.format,
+          });
+          state.activeSwapchainId = cmd.swapchainId;
+          if (cmd.width > 0 && cmd.height > 0 && canvas) {
+            if (canvas.width !== cmd.width || canvas.height !== cmd.height) {
+              canvas.width = cmd.width;
+              canvas.height = cmd.height;
+            }
+          }
+          canvasContext?.configure?.({
+            device,
+            format,
+            alphaMode: "opaque",
           });
           break;
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
@@ -612,8 +640,9 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS: {
           endCompute();
           endRender();
+          state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
           const view = canvasContext?.getCurrentTexture?.().createView?.() ?? {};
-          renderPass = encoder.beginRenderPass({
+          renderPass = ensureEncoder().beginRenderPass({
             colorAttachments: [
               {
                 view,
@@ -665,28 +694,26 @@ export function createVulkanWebGPUExecutor({
           endRender();
           break;
         case FexGpuVulkanOpcode.VK_QUEUE_SUBMIT:
-          endCompute();
-          endRender();
-          if (didRecordEncoderWork) {
-            device.queue.submit([encoder.finish()]);
-            didRecordEncoderWork = false;
-          }
+          flushEncoder();
           break;
-        case FexGpuVulkanOpcode.VK_QUEUE_PRESENT:
-          endCompute();
-          endRender();
-          onPresent?.({ swapchainId: cmd.swapchainId, imageIndex: cmd.imageIndex });
+        case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
+          flushEncoder();
+          const scId = cmd.swapchainId || state.activeSwapchainId;
+          const sc = state.swapchains.get(scId);
+          onPresent?.({
+            swapchainId: scId,
+            imageIndex: cmd.imageIndex,
+            width: sc?.width || canvas?.width || 0,
+            height: sc?.height || canvas?.height || 0,
+          });
           break;
+        }
         default:
           break;
       }
     }
 
-    endCompute();
-    endRender();
-    if (didRecordEncoderWork) {
-      device.queue.submit([encoder.finish()]);
-    }
+    flushEncoder();
   }
 
   function destroy() {

@@ -150,6 +150,123 @@ static void fexfn_impl_libGL_fex_glDrawArrays(GLenum m, GLint f, GLsizei c) { ::
 static void fexfn_impl_libGL_fex_glDrawElements(GLenum m, GLsizei c, GLenum t, const void* idx) { ::fex_glDrawElements(m, c, t, idx); }
 static void fexfn_impl_libGL_fex_glFlush(void) { ::fex_glFlush(); }
 static void fexfn_impl_libGL_fex_glFinish(void) { ::fex_glFinish(); }
+static void fexfn_impl_libGL_fex_glEnable(GLenum cap) { ::fex_glEnable(cap); }
+static void fexfn_impl_libGL_fex_glDisable(GLenum cap) { ::fex_glDisable(cap); }
+static void fexfn_impl_libGL_fex_glDepthFunc(GLenum func) { ::fex_glDepthFunc(func); }
+static void fexfn_impl_libGL_fex_glBlendFunc(GLenum s, GLenum d) { ::fex_glBlendFunc(s, d); }
+static void fexfn_impl_libGL_fex_glScissor(GLint x, GLint y, GLsizei w, GLsizei h) { ::fex_glScissor(x, y, w, h); }
+
+static GLint fexfn_impl_libGL_fex_glGetUniformLocation(GLuint program, const GLchar* name) {
+  if (program == 0 || !name) {
+    return -1;
+  }
+  constexpr size_t kMaxNameLen = 512;
+  auto local_name = AllocHostBuf<char>(kMaxNameLen);
+  if (!local_name) {
+    return -1;
+  }
+  size_t out_len = 0;
+  const auto res = FEXWasmReadThunkString(local_name.get(), reinterpret_cast<uint64_t>(name),
+                                          kMaxNameLen, &out_len);
+  if (res == FEXWasmThunkStringReadResult::GuestFault) {
+    return -1;
+  }
+  return ::fex_glGetUniformLocation(program, local_name.get());
+}
+
+static void fexfn_impl_libGL_fex_glUniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat* value) {
+  if (loc < 0 || count <= 0 || !value) {
+    return;
+  }
+  const size_t floats = static_cast<size_t>(count) * 16u;
+  auto local_vals = AllocHostBuf<GLfloat>(floats);
+  if (!local_vals ||
+      !FEXWasmReadThunkArguments(local_vals.get(), reinterpret_cast<uint64_t>(value),
+                                 floats * sizeof(GLfloat))) {
+    return;
+  }
+  ::fex_glUniformMatrix4fv(loc, count, transpose, local_vals.get());
+}
+
+static void fexfn_impl_libGL_fex_glUniform4f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
+  ::fex_glUniform4f(loc, v0, v1, v2, v3);
+}
+
+static void fexfn_impl_libGL_fex_glUniform4fv(GLint loc, GLsizei count, const GLfloat* value) {
+  if (loc < 0 || count <= 0 || !value) {
+    return;
+  }
+  const size_t floats = static_cast<size_t>(count) * 4u;
+  auto local_vals = AllocHostBuf<GLfloat>(floats);
+  if (!local_vals ||
+      !FEXWasmReadThunkArguments(local_vals.get(), reinterpret_cast<uint64_t>(value),
+                                 floats * sizeof(GLfloat))) {
+    return;
+  }
+  ::fex_glUniform4fv(loc, count, local_vals.get());
+}
+
+static void fexfn_impl_libGL_fex_glUniform1i(GLint loc, GLint v0) {
+  ::fex_glUniform1i(loc, v0);
+}
+
+static void fexfn_impl_libGL_fex_glActiveTexture(GLenum texture) {
+  ::fex_glActiveTexture(texture);
+}
+
+static void fexfn_impl_libGL_fex_glTexParameteri(GLenum target, GLenum pname, GLint param) {
+  ::fex_glTexParameteri(target, pname, param);
+}
+
+static void fexfn_impl_libGL_fex_glGenVertexArrays(GLsizei n, GLuint* arrays) {
+  if (n <= 0 || !arrays) {
+    return;
+  }
+  auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
+  if (!local_ids) {
+    return;
+  }
+  ::fex_glGenVertexArrays(n, local_ids.get());
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(arrays), local_ids.get(),
+                                static_cast<size_t>(n) * sizeof(GLuint));
+}
+
+static void fexfn_impl_libGL_fex_glBindVertexArray(GLuint array) {
+  ::fex_glBindVertexArray(array);
+}
+
+static GLenum fexfn_impl_libGL_fex_glGetError(void) {
+  return ::fex_glGetError();
+}
+
+static int fexfn_impl_libGL_FEXWasmGLCopyString(GLenum name, uint64_t dst_guest_addr,
+                                                uint32_t capacity) {
+  if (!dst_guest_addr || capacity == 0) {
+    return -1;
+  }
+  const char* str = reinterpret_cast<const char*>(::fex_glGetString(name));
+  const size_t len = str ? std::strlen(str) : 0;
+  const size_t copy_len = len < static_cast<size_t>(capacity - 1) ? len : static_cast<size_t>(capacity - 1);
+  auto buf = AllocHostBuf<char>(copy_len + 1);
+  if (!buf) {
+    return -1;
+  }
+  if (copy_len > 0) {
+    std::memcpy(buf.get(), str, copy_len);
+  }
+  buf[copy_len] = '\0';
+  return FEXWasmWriteThunkResult(dst_guest_addr, buf.get(), copy_len + 1) ? static_cast<int>(copy_len) : -1;
+}
+
+static void fexfn_impl_libGL_fex_glGetIntegerv(GLenum pname, GLint* data) {
+  if (!data) {
+    return;
+  }
+  GLint vals[4] = {0, 0, 0, 0};
+  ::fex_glGetIntegerv(pname, vals);
+  const size_t count = (pname == GL_VIEWPORT) ? 4u : 1u;
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(data), vals, count * sizeof(GLint));
+}
 
 extern "C" __attribute__((visibility("default"))) void* fex_gl_shared_create_context(int32_t disp_handle) {
   return fex::gpu::CreateGpuContext(disp_handle);

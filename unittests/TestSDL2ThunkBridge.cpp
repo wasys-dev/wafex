@@ -234,10 +234,43 @@ void TestEventQueueAndTimers() {
   SDL_Quit();
 }
 
+void TestSDLGLContextLifecycle() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+  assert(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) == 0);
+  assert(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0) == 0);
+  assert(SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1) == 0);
+
+  SDL_Window* win = SDL_CreateWindow("gl-win", 0, 0, 32, 24, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+
+  SDL_GLContext ctx = SDL_GL_CreateContext(win);
+  assert(ctx != nullptr);
+  assert(SDL_GL_MakeCurrent(win, ctx) == 0);
+  assert(SDL_GL_SetSwapInterval(1) == 0);
+  SDL_GL_SwapWindow(win);
+  assert(SDL_GL_MakeCurrent(win, nullptr) == 0);
+  SDL_GL_DeleteContext(ctx);
+
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
   TestPixelBufferAndRenderPipeline();
   TestEventQueueAndTimers();
+  TestSDLGLContextLifecycle();
   return 0;
 }

@@ -400,3 +400,107 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
   gpu.close();
   disp.close();
 });
+
+test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_SUBMITs, and QUEUE_PRESENT flush", () => {
+  let encoderCount = 0;
+  let submitCount = 0;
+  let configured = null;
+  const presents = [];
+  const canvas = { width: 256, height: 256 };
+
+  const mockDevice = {
+    queue: {
+      submit: (cmds) => {
+        submitCount++;
+        assert.equal(cmds.length, 1);
+        assert.equal(cmds[0].finished, true);
+      },
+    },
+    createShaderModule: ({ code }) => ({ code }),
+    createComputePipeline: () => ({ kind: "compute" }),
+    createRenderPipeline: () => ({ kind: "graphics" }),
+    createCommandEncoder: () => {
+      encoderCount++;
+      let finished = false;
+      return {
+        beginComputePass: () => ({
+          setPipeline: () => {},
+          dispatchWorkgroups: () => {},
+          end: () => {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        finish: () => {
+          assert.equal(finished, false, "must not finish the same GPUCommandEncoder twice");
+          finished = true;
+          return { finished: true };
+        },
+      };
+    },
+  };
+
+  const mockCanvasContext = {
+    configure: (opts) => {
+      configured = opts;
+    },
+    getCurrentTexture: () => ({ createView: () => ({}) }),
+  };
+
+  const gpu = createGpuImports({
+    memory: new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }),
+    gpuDevice: mockDevice,
+    canvasContext: mockCanvasContext,
+    canvas,
+    format: "bgra8unorm",
+    detail: "MockDawn",
+    onSwapBuffers: (ev) => presents.push(ev),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 1024;
+  const stagingOffset = 4096;
+  const stagingBytes = 512;
+  const v = new DataView(memory.buffer);
+  v.setUint32(ringOffset + 0, FEX_GPU_RING_MAGIC, true);
+  v.setUint32(ringOffset + 4, FEX_GPU_ABI_VERSION, true);
+  v.setUint32(ringOffset + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+
+  // Use the same memory instance as gpu
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: mockCanvasContext,
+    canvas,
+    format: "bgra8unorm",
+    onPresent: (ev) => presents.push({ ...ev, backend: "webgpu" }),
+  });
+
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.05, g: 0.1, b: 0.25, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+  ]);
+
+  assert.equal(canvas.width, 128);
+  assert.equal(canvas.height, 128);
+  assert.equal(configured.alphaMode, "opaque");
+  assert.equal(encoderCount, 2);
+  assert.equal(submitCount, 2);
+  assert.equal(presents.length, 1);
+  assert.equal(presents[0].width, 128);
+  assert.equal(presents[0].height, 128);
+  assert.equal(presents[0].backend, "webgpu");
+  exec.destroy();
+  gpu.close();
+  void api;
+});

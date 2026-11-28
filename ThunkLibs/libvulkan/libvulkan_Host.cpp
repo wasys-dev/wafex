@@ -355,6 +355,21 @@ static VkResult fexfn_impl_libvulkan_fex_vkFlushMappedMemoryRanges(VkDevice a, u
   return ::fex_vkFlushMappedMemoryRanges(a, b, local_ranges ? local_ranges.get() : nullptr);
 }
 
+static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, const void* e) {
+  if (d == 0) {
+    return ::fex_vkUploadMappedRange(a, b, c, 0, nullptr);
+  }
+  if (!e || d == VK_WHOLE_SIZE) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto local_src = AllocHostBuf<uint8_t>(static_cast<size_t>(d));
+  if (!local_src ||
+      !FEXWasmReadThunkArguments(local_src.get(), reinterpret_cast<uint64_t>(e), static_cast<size_t>(d))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return ::fex_vkUploadMappedRange(a, b, c, d, local_src.get());
+}
+
 static VkResult fexfn_impl_libvulkan_fex_vkBindBufferMemory(VkDevice a, VkBuffer b, VkDeviceMemory c, VkDeviceSize d) {
   return ::fex_vkBindBufferMemory(a, b, c, d);
 }

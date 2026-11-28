@@ -165,6 +165,8 @@ int main() {
   std::memcpy(mapped, payload, sizeof(payload));
   VkMappedMemoryRange range{0, nullptr, mem, 0, 16};
   CHECK(fex_vkFlushMappedMemoryRanges(dev, 1, &range) == VK_SUCCESS);
+  const uint32_t shadow_payload[4] = {0x55555555u, 0x66666666u, 0x77777777u, 0x88888888u};
+  CHECK(fex_vkUploadMappedRange(dev, mem, 16, sizeof(shadow_payload), shadow_payload) == VK_SUCCESS);
   fex_vkUnmapMemory(dev, mem);
 
   // Shaders & Pipelines

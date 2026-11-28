@@ -28,4 +28,26 @@ void glDrawArrays(GLenum m, GLint f, GLsizei c) { fex_glDrawArrays(m, f, c); }
 void glDrawElements(GLenum m, GLsizei c, GLenum t, const void* idx) { fex_glDrawElements(m, c, t, idx); }
 void glFlush(void) { fex_glFlush(); }
 void glFinish(void) { fex_glFinish(); }
+void glEnable(GLenum cap) { fex_glEnable(cap); }
+void glDisable(GLenum cap) { fex_glDisable(cap); }
+void glDepthFunc(GLenum func) { fex_glDepthFunc(func); }
+void glBlendFunc(GLenum sfactor, GLenum dfactor) { fex_glBlendFunc(sfactor, dfactor); }
+void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) { fex_glScissor(x, y, width, height); }
+GLint glGetUniformLocation(GLuint program, const GLchar* name) { return fex_glGetUniformLocation(program, name); }
+void glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value) { fex_glUniformMatrix4fv(location, count, transpose, value); }
+void glUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) { fex_glUniform4f(location, v0, v1, v2, v3); }
+void glUniform4fv(GLint location, GLsizei count, const GLfloat* value) { fex_glUniform4fv(location, count, value); }
+void glUniform1i(GLint location, GLint v0) { fex_glUniform1i(location, v0); }
+void glActiveTexture(GLenum texture) { fex_glActiveTexture(texture); }
+void glTexParameteri(GLenum target, GLenum pname, GLint param) { fex_glTexParameteri(target, pname, param); }
+void glGenVertexArrays(GLsizei n, GLuint* arrays) { fex_glGenVertexArrays(n, arrays); }
+void glBindVertexArray(GLuint array) { fex_glBindVertexArray(array); }
+GLenum glGetError(void) { return fex_glGetError(); }
+const GLubyte* glGetString(GLenum name) {
+  static __thread char str_buf[128] = {};
+  str_buf[0] = '\0';
+  (void)fexfn_pack_FEXWasmGLCopyString(name, reinterpret_cast<uint64_t>(str_buf), sizeof(str_buf));
+  return reinterpret_cast<const GLubyte*>(str_buf);
+}
+void glGetIntegerv(GLenum pname, GLint* data) { fex_glGetIntegerv(pname, data); }
 } // extern "C"

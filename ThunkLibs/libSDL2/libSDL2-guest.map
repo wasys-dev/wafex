@@ -21,6 +21,12 @@
     SDL_GetTicks;
     SDL_GetTicks64;
     SDL_Delay;
+    SDL_GL_CreateContext;
+    SDL_GL_DeleteContext;
+    SDL_GL_MakeCurrent;
+    SDL_GL_SwapWindow;
+    SDL_GL_SetAttribute;
+    SDL_GL_SetSwapInterval;
   local:
     *;
 };

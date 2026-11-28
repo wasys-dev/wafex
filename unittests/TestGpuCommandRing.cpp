@@ -237,10 +237,113 @@ void TestRingWrapAroundAndStagingBounds() {
   fex_SDL_GL_DeleteContext(sdl_ctx);
 }
 
+void TestExpandedGLOpcodesAndQueries() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(9);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  // State & scissor commands.
+  fex_glViewport(10, 20, 640, 480);
+  fex_glEnable(0x0B71u);  // GL_DEPTH_TEST
+  fex_glDisable(0x0BE2u); // GL_BLEND
+  fex_glDepthFunc(0x0203u); // GL_LEQUAL
+  fex_glBlendFunc(0x0302u, 0x0303u); // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
+  fex_glScissor(1, 2, 300, 200);
+
+  // Program & deterministic uniform location table.
+  const GLuint prog = fex_glCreateProgram();
+  assert(prog != 0u);
+  fex_glUseProgram(prog);
+  const GLint loc_mvp = fex_glGetUniformLocation(prog, "uMVP");
+  const GLint loc_color = fex_glGetUniformLocation(prog, "uColor");
+  const GLint loc_tex = fex_glGetUniformLocation(prog, "uTex");
+  assert(loc_mvp >= 0 && loc_color >= 0 && loc_tex >= 0);
+  assert(loc_mvp != loc_color && loc_color != loc_tex && loc_mvp != loc_tex);
+  assert(fex_glGetUniformLocation(prog, "uMVP") == loc_mvp);
+  assert(fex_glGetUniformLocation(prog, nullptr) == -1);
+  assert(fex_glGetUniformLocation(0u, "uMVP") == -1);
+
+  const float mat4[16] = {
+      1.f, 0.f, 0.f, 0.f,
+      0.f, 1.f, 0.f, 0.f,
+      0.f, 0.f, 1.f, 0.f,
+      0.f, 0.f, 0.f, 1.f,
+  };
+  const float vec4[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+  fex_glUniformMatrix4fv(loc_mvp, 1, 0, mat4);
+  fex_glUniform4f(loc_color, 1.0f, 0.0f, 0.5f, 1.0f);
+  fex_glUniform4fv(loc_color, 1, vec4);
+  fex_glUniform1i(loc_tex, 2);
+
+  // Texture unit & sampler params + VAO.
+  fex_glActiveTexture(0x84C0u); // GL_TEXTURE0
+  fex_glTexParameteri(GL_TEXTURE_2D, 0x2801u, 0x2601); // GL_TEXTURE_MIN_FILTER, GL_LINEAR
+  GLuint vao = 0;
+  fex_glGenVertexArrays(1, &vao);
+  assert(vao != 0u);
+  fex_glBindVertexArray(vao);
+
+  // Queries.
+  assert(fex_glGetError() == 0u);
+  assert(fex_glGetString(0x1F00u) != nullptr); // GL_VENDOR
+  assert(fex_glGetString(0x1F01u) != nullptr); // GL_RENDERER
+  assert(fex_glGetString(0x1F02u) != nullptr); // GL_VERSION
+
+  GLint vp[4] = {};
+  fex_glGetIntegerv(0x0BA2u, vp); // GL_VIEWPORT
+  assert(vp[0] == 10 && vp[1] == 20 && vp[2] == 640 && vp[3] == 480);
+  GLint cur_prog = 0;
+  fex_glGetIntegerv(0x8B8Du, &cur_prog); // GL_CURRENT_PROGRAM
+  assert(static_cast<GLuint>(cur_prog) == prog);
+
+  fex_glFlush();
+  assert(mock.submit_calls == 1);
+
+  std::vector<uint16_t> opcodes;
+  opcodes.reserve(mock.decoded.size());
+  for (const auto& p : mock.decoded) {
+    assert((p.size_bytes % FEX_GPU_CMD_ALIGN) == 0u);
+    opcodes.push_back(p.type);
+  }
+  const std::vector<uint16_t> expected = {
+      FEX_GPU_CMD_VIEWPORT,
+      FEX_GPU_CMD_ENABLE,
+      FEX_GPU_CMD_DISABLE,
+      FEX_GPU_CMD_DEPTH_FUNC,
+      FEX_GPU_CMD_BLEND_FUNC,
+      FEX_GPU_CMD_SCISSOR,
+      FEX_GPU_CMD_CREATE_PROGRAM,
+      FEX_GPU_CMD_USE_PROGRAM,
+      FEX_GPU_CMD_UNIFORM_MAT4FV,
+      FEX_GPU_CMD_UNIFORM_4FV,
+      FEX_GPU_CMD_UNIFORM_4FV,
+      FEX_GPU_CMD_UNIFORM_1I,
+      FEX_GPU_CMD_ACTIVE_TEXTURE,
+      FEX_GPU_CMD_TEX_PARAMETERI,
+      FEX_GPU_CMD_GEN_VERTEX_ARRAYS,
+      FEX_GPU_CMD_BIND_VERTEX_ARRAY,
+  };
+  assert(opcodes == expected);
+
+  fex::gpu::DestroyGpuContext(ctx);
+  assert(mock.destroy_calls == 1);
+}
+
 } // namespace
 
 int main() {
   TestBatchedDrawAndSingleSubmit();
   TestRingWrapAroundAndStagingBounds();
+  TestExpandedGLOpcodesAndQueries();
   return 0;
 }

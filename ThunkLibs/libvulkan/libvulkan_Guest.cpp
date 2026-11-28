@@ -2,11 +2,46 @@
 #include "VulkanBridgeRuntime.h"
 #include "common/Guest.h"
 
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 #include <string_view>
 
 #include "thunkgen_guest_libvulkan.inl"
 
 LOAD_LIB(libvulkan)
+
+namespace {
+
+struct GuestAllocEntry {
+  VkDeviceMemory memory;
+  VkDeviceSize size;
+  GuestAllocEntry* next;
+};
+
+struct GuestMapEntry {
+  VkDevice device;
+  VkDeviceMemory memory;
+  VkDeviceSize offset;
+  VkDeviceSize size;
+  void* ptr;
+  GuestMapEntry* next;
+};
+
+pthread_mutex_t g_guest_map_mutex = PTHREAD_MUTEX_INITIALIZER;
+GuestAllocEntry* g_guest_allocs = nullptr;
+GuestMapEntry* g_guest_maps = nullptr;
+
+VkDeviceSize LookupAllocSizeLocked(VkDeviceMemory memory) {
+  for (GuestAllocEntry* it = g_guest_allocs; it != nullptr; it = it->next) {
+    if (it->memory == memory) {
+      return it->size;
+    }
+  }
+  return 0;
+}
+
+} // namespace
 
 extern "C" {
 
@@ -28,10 +63,124 @@ VkResult vkQueuePresentKHR(VkQueue a, const VkPresentInfoKHR* b) { return fex_vk
 VkResult vkCreateShaderModule(VkDevice a, const VkShaderModuleCreateInfo* b, const void* c, VkShaderModule* d) { return fex_vkCreateShaderModule(a, b, c, d); }
 void vkDestroyShaderModule(VkDevice a, VkShaderModule b, const void* c) { fex_vkDestroyShaderModule(a, b, c); }
 VkResult vkCreateBuffer(VkDevice a, const VkBufferCreateInfo* b, const void* c, VkBuffer* d) { return fex_vkCreateBuffer(a, b, c, d); }
-VkResult vkAllocateMemory(VkDevice a, const VkMemoryAllocateInfo* b, const void* c, VkDeviceMemory* d) { return fex_vkAllocateMemory(a, b, c, d); }
-VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, VkFlags e, void** f) { return fex_vkMapMemory(a, b, c, d, e, f); }
-void vkUnmapMemory(VkDevice a, VkDeviceMemory b) { fex_vkUnmapMemory(a, b); }
-VkResult vkFlushMappedMemoryRanges(VkDevice a, uint32_t b, const VkMappedMemoryRange* c) { return fex_vkFlushMappedMemoryRanges(a, b, c); }
+VkResult vkAllocateMemory(VkDevice a, const VkMemoryAllocateInfo* b, const void* c, VkDeviceMemory* d) {
+  const VkResult rc = fex_vkAllocateMemory(a, b, c, d);
+  if (rc == VK_SUCCESS && d && *d && b) {
+    GuestAllocEntry* node = static_cast<GuestAllocEntry*>(calloc(1, sizeof(GuestAllocEntry)));
+    if (node) {
+      node->memory = *d;
+      node->size = b->allocationSize;
+      pthread_mutex_lock(&g_guest_map_mutex);
+      node->next = g_guest_allocs;
+      g_guest_allocs = node;
+      pthread_mutex_unlock(&g_guest_map_mutex);
+    }
+  }
+  return rc;
+}
+
+VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, VkFlags e, void** f) {
+  if (!f) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  void* host_dummy = nullptr;
+  const VkResult rc = fex_vkMapMemory(a, b, c, d, e, &host_dummy);
+  if (rc != VK_SUCCESS) {
+    return rc;
+  }
+  VkDeviceSize map_size = d;
+  if (map_size == VK_WHOLE_SIZE) {
+    pthread_mutex_lock(&g_guest_map_mutex);
+    const VkDeviceSize alloc_sz = LookupAllocSizeLocked(b);
+    pthread_mutex_unlock(&g_guest_map_mutex);
+    map_size = (alloc_sz >= c) ? (alloc_sz - c) : 0;
+  }
+  const size_t alloc_bytes = static_cast<size_t>(map_size > 0 ? map_size : 1);
+  void* shadow = calloc(1, alloc_bytes);
+  GuestMapEntry* node = static_cast<GuestMapEntry*>(calloc(1, sizeof(GuestMapEntry)));
+  if (!shadow || !node) {
+    free(shadow);
+    free(node);
+    fex_vkUnmapMemory(a, b);
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  node->device = a;
+  node->memory = b;
+  node->offset = c;
+  node->size = map_size;
+  node->ptr = shadow;
+  pthread_mutex_lock(&g_guest_map_mutex);
+  node->next = g_guest_maps;
+  g_guest_maps = node;
+  pthread_mutex_unlock(&g_guest_map_mutex);
+  *f = shadow;
+  return VK_SUCCESS;
+}
+
+void vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
+  GuestMapEntry* found = nullptr;
+  pthread_mutex_lock(&g_guest_map_mutex);
+  GuestMapEntry** prev = &g_guest_maps;
+  while (*prev) {
+    if ((*prev)->memory == b) {
+      found = *prev;
+      *prev = found->next;
+      break;
+    }
+    prev = &(*prev)->next;
+  }
+  pthread_mutex_unlock(&g_guest_map_mutex);
+  if (found) {
+    if (found->size > 0 && found->ptr) {
+      (void)fex_vkUploadMappedRange(a, b, found->offset, found->size, found->ptr);
+    }
+    free(found->ptr);
+    free(found);
+  }
+  fex_vkUnmapMemory(a, b);
+}
+
+VkResult vkFlushMappedMemoryRanges(VkDevice a, uint32_t b, const VkMappedMemoryRange* c) {
+  if (b > 0 && !c) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < b; ++i) {
+    const VkMappedMemoryRange r = c[i];
+    void* mapped_ptr = nullptr;
+    VkDeviceSize mapped_off = 0;
+    VkDeviceSize mapped_sz = 0;
+    bool found = false;
+    pthread_mutex_lock(&g_guest_map_mutex);
+    for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
+      if (it->memory == r.memory) {
+        mapped_ptr = it->ptr;
+        mapped_off = it->offset;
+        mapped_sz = it->size;
+        found = true;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&g_guest_map_mutex);
+    if (!found || !mapped_ptr || r.offset < mapped_off) {
+      continue;
+    }
+    const VkDeviceSize rel_off = r.offset - mapped_off;
+    if (rel_off >= mapped_sz) {
+      continue;
+    }
+    const VkDeviceSize avail = mapped_sz - rel_off;
+    const VkDeviceSize upload_sz = (r.size == VK_WHOLE_SIZE) ? avail : (r.size < avail ? r.size : avail);
+    if (upload_sz > 0) {
+      const VkResult rc = fex_vkUploadMappedRange(
+          a, r.memory, r.offset, upload_sz,
+          static_cast<const uint8_t*>(mapped_ptr) + rel_off);
+      if (rc != VK_SUCCESS) {
+        return rc;
+      }
+    }
+  }
+  return VK_SUCCESS;
+}
 VkResult vkBindBufferMemory(VkDevice a, VkBuffer b, VkDeviceMemory c, VkDeviceSize d) { return fex_vkBindBufferMemory(a, b, c, d); }
 VkResult vkCreatePipelineLayout(VkDevice a, const VkPipelineLayoutCreateInfo* b, const void* c, VkPipelineLayout* d) { return fex_vkCreatePipelineLayout(a, b, c, d); }
 VkResult vkCreateGraphicsPipelines(VkDevice a, void* b, uint32_t c, const VkGraphicsPipelineCreateInfo* d, const void* e, VkPipeline* f) { return fex_vkCreateGraphicsPipelines(a, b, c, d, e, f); }

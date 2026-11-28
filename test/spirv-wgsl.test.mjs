@@ -84,3 +84,46 @@ test("rejects malformed SPIR-V", () => {
   assert.throws(() => translateSpirvToWgsl(new Uint8Array([1, 2, 3, 4])), /invalid SPIR-V byte length/);
   assert.throws(() => translateSpirvToWgsl(new Uint8Array(20)), /bad SPIR-V magic/);
 });
+
+test("gl_VertexIndex gradient triangle VS + FS + CS via glslangValidator", () => {
+  const vsSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) out vec3 v_color;
+const vec2 pos[3] = vec2[3](vec2(0.0, 0.75), vec2(-0.75, -0.75), vec2(0.75, -0.75));
+const vec3 col[3] = vec3[3](vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+void main() {
+  gl_Position = vec4(pos[gl_VertexIndex], 0.0, 1.0);
+  v_color = col[gl_VertexIndex];
+}`,
+    "vert",
+  );
+  const vsWgsl = translateSpirvToWgsl(vsSpv);
+  assert.match(vsWgsl, /@builtin\(vertex_index\)\s+\w+:\s*u32/);
+  assert.match(vsWgsl, /i32\(in\./);
+  assert.equal((vsWgsl.match(/\bvar indexable\b/g) ?? []).length, 1);
+  assert.match(vsWgsl, /\bvar indexable_\d+:/);
+
+  const fsSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) in vec3 v_color;
+layout(location = 0) out vec4 frag_color;
+void main() {
+  frag_color = vec4(v_color, 1.0);
+}`,
+    "frag",
+  );
+  const fsWgsl = translateSpirvToWgsl(fsSpv);
+  assert.match(fsWgsl, /@fragment/);
+  assert.match(fsWgsl, /@location\(0\)\s+\w+:\s*vec4<f32>/);
+
+  const csSpv = compileGlslToSpirv(
+    `#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) buffer Out { uint v[]; };
+void main() { v[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x + 1u; }`,
+    "comp",
+  );
+  const csWgsl = translateSpirvToWgsl(csSpv);
+  assert.match(csWgsl, /@compute @workgroup_size\(1, 1, 1\)/);
+  assert.match(csWgsl, /@builtin\(global_invocation_id\)/);
+});

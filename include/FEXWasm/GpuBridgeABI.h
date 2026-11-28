@@ -35,6 +35,18 @@ enum FexGpuOpcode {
   FEX_GPU_CMD_DRAW_ARRAYS = 13,
   FEX_GPU_CMD_DRAW_ELEMENTS = 14,
   FEX_GPU_CMD_SWAP_BUFFERS = 15,
+  FEX_GPU_CMD_ENABLE = 0x20,
+  FEX_GPU_CMD_DISABLE = 0x21,
+  FEX_GPU_CMD_DEPTH_FUNC = 0x22,
+  FEX_GPU_CMD_BLEND_FUNC = 0x23,
+  FEX_GPU_CMD_SCISSOR = 0x24,
+  FEX_GPU_CMD_UNIFORM_MAT4FV = 0x25,
+  FEX_GPU_CMD_UNIFORM_4FV = 0x26,
+  FEX_GPU_CMD_UNIFORM_1I = 0x27,
+  FEX_GPU_CMD_ACTIVE_TEXTURE = 0x28,
+  FEX_GPU_CMD_TEX_PARAMETERI = 0x29,
+  FEX_GPU_CMD_GEN_VERTEX_ARRAYS = 0x2A,
+  FEX_GPU_CMD_BIND_VERTEX_ARRAY = 0x2B,
 };
 
 typedef struct FexGpuCmdRingHeader {
@@ -175,6 +187,77 @@ typedef struct FexGpuCmdSwapBuffers {
   uint32_t swap_interval;
 } FexGpuCmdSwapBuffers;
 
+typedef struct FexGpuCmdCapState {
+  FexGpuCmdHeader hdr;
+  uint32_t cap;
+  uint32_t reserved;
+} FexGpuCmdCapState;
+
+typedef struct FexGpuCmdDepthFunc {
+  FexGpuCmdHeader hdr;
+  uint32_t func;
+  uint32_t reserved;
+} FexGpuCmdDepthFunc;
+
+typedef struct FexGpuCmdBlendFunc {
+  FexGpuCmdHeader hdr;
+  uint32_t sfactor;
+  uint32_t dfactor;
+} FexGpuCmdBlendFunc;
+
+typedef struct FexGpuCmdScissor {
+  FexGpuCmdHeader hdr;
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+} FexGpuCmdScissor;
+
+typedef struct FexGpuCmdUniformMat4fv {
+  FexGpuCmdHeader hdr;
+  int32_t location;
+  uint32_t count;
+  uint8_t transpose;
+  uint8_t pad[3];
+  uint32_t staging_offset;
+} FexGpuCmdUniformMat4fv;
+
+typedef struct FexGpuCmdUniform4fv {
+  FexGpuCmdHeader hdr;
+  int32_t location;
+  uint32_t count;
+  float v0;
+  float v1;
+  float v2;
+  float v3;
+} FexGpuCmdUniform4fv;
+
+typedef struct FexGpuCmdUniform1i {
+  FexGpuCmdHeader hdr;
+  int32_t location;
+  int32_t v0;
+} FexGpuCmdUniform1i;
+
+typedef struct FexGpuCmdActiveTexture {
+  FexGpuCmdHeader hdr;
+  uint32_t texture_unit;
+  uint32_t reserved;
+} FexGpuCmdActiveTexture;
+
+typedef struct FexGpuCmdTexParameteri {
+  FexGpuCmdHeader hdr;
+  uint32_t target;
+  uint32_t pname;
+  int32_t param;
+  uint32_t reserved;
+} FexGpuCmdTexParameteri;
+
+typedef struct FexGpuCmdVertexArray {
+  FexGpuCmdHeader hdr;
+  uint32_t vao_id;
+  uint32_t reserved;
+} FexGpuCmdVertexArray;
+
 #ifdef __cplusplus
 #define FEX_GPU_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -198,6 +281,16 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdTexImageStaging) == 48, "FexGpuCmdTexImage
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDrawArrays) == 24, "FexGpuCmdDrawArrays must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDrawElements) == 24, "FexGpuCmdDrawElements must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdSwapBuffers) == 16, "FexGpuCmdSwapBuffers must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdCapState) == 16, "FexGpuCmdCapState must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDepthFunc) == 16, "FexGpuCmdDepthFunc must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdBlendFunc) == 16, "FexGpuCmdBlendFunc must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdScissor) == 24, "FexGpuCmdScissor must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdUniformMat4fv) == 24, "FexGpuCmdUniformMat4fv must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdUniform4fv) == 32, "FexGpuCmdUniform4fv must be 32 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdUniform1i) == 16, "FexGpuCmdUniform1i must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdActiveTexture) == 16, "FexGpuCmdActiveTexture must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdTexParameteri) == 24, "FexGpuCmdTexParameteri must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdVertexArray) == 16, "FexGpuCmdVertexArray must be 16 bytes");
 
 #undef FEX_GPU_STATIC_ASSERT
 

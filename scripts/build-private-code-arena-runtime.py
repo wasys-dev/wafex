@@ -557,13 +557,16 @@ interface GpuOffscreenLike {
 let prewarmedGpuDevice: any = null;
 let prewarmedGpuFormat = "bgra8unorm";
 let prewarmedAdapterDetail = "";
+let prewarmGpuDone = false;
+let prewarmGpuReady: Promise<void> | null = null;
 {
   const gNav = (globalThis as {
-    navigator?: { gpu?: { requestAdapter?: () => Promise<any>; getPreferredCanvasFormat?: () => string } };
+    navigator?: { gpu?: { requestAdapter?: (opts?: { forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
   }).navigator;
   if (gNav?.gpu?.requestAdapter) {
-    void gNav.gpu
+    const prewarmTask = gNav.gpu
       .requestAdapter()
+      .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
       .then(async (adapter) => {
         if (!adapter) return;
         const dev = await adapter.requestDevice?.();
@@ -575,6 +578,14 @@ let prewarmedAdapterDetail = "";
         );
       })
       .catch(() => {});
+    prewarmGpuReady = Promise.race([
+      prewarmTask,
+      new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+    ]).finally(() => {
+      prewarmGpuDone = true;
+    });
+  } else {
+    prewarmGpuDone = true;
   }
 }''',
     )
@@ -761,6 +772,25 @@ const retire_active_gpus = () => {
       }} : {{}}),
 ''',
     )
+    anchor = "listen_endpoint(endpoint, {\n"
+    replace_once(
+        worker,
+        anchor,
+        """const start_after_gpu_prewarm = (init: InitMessage) => {
+  if (!prewarmGpuDone && prewarmGpuReady) {
+    void prewarmGpuReady.finally(() => start_with_shared_ack(init));
+    return;
+  }
+  start_with_shared_ack(init);
+};
+
+"""
+        + anchor,
+    )
+    anchor = "        start_with_shared_ack({\n"
+    replace_once(worker, anchor, "        start_after_gpu_prewarm({\n")
+    anchor = "\n    start_with_shared_ack(message);\n  },"
+    replace_once(worker, anchor, "\n    start_after_gpu_prewarm(message);\n  },")
 
     index = source / "index.ts"
     anchor = '            case "worker_exit": {'

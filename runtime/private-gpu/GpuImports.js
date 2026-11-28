@@ -519,6 +519,7 @@ export function createWebGPUBackend({
   const vulkanExecutor = createVulkanWebGPUExecutor({
     device,
     canvasContext,
+    canvas,
     display,
     format,
     onPresent: (ev) =>
@@ -526,8 +527,8 @@ export function createWebGPUBackend({
         ...ev,
         backend: "webgpu",
         detail,
-        width: canvas?.width ?? 0,
-        height: canvas?.height ?? 0,
+        width: ev.width || canvas?.width || 0,
+        height: ev.height || canvas?.height || 0,
       }),
   });
 

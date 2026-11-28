@@ -229,6 +229,28 @@ uint32_t SDL_GetTicks(void);
 uint64_t SDL_GetTicks64(void);
 void SDL_Delay(uint32_t ms);
 
+typedef void* SDL_GLContext;
+typedef enum SDL_GLattr {
+  SDL_GL_RED_SIZE = 0,
+  SDL_GL_GREEN_SIZE = 1,
+  SDL_GL_BLUE_SIZE = 2,
+  SDL_GL_ALPHA_SIZE = 3,
+  SDL_GL_BUFFER_SIZE = 4,
+  SDL_GL_DOUBLEBUFFER = 5,
+  SDL_GL_DEPTH_SIZE = 6,
+  SDL_GL_STENCIL_SIZE = 7,
+  SDL_GL_CONTEXT_MAJOR_VERSION = 17,
+  SDL_GL_CONTEXT_MINOR_VERSION = 18,
+  SDL_GL_CONTEXT_PROFILE_MASK = 21,
+} SDL_GLattr;
+
+SDL_GLContext SDL_GL_CreateContext(SDL_Window* window);
+void SDL_GL_DeleteContext(SDL_GLContext context);
+int SDL_GL_MakeCurrent(SDL_Window* window, SDL_GLContext context);
+void SDL_GL_SwapWindow(SDL_Window* window);
+int SDL_GL_SetAttribute(int attr, int value);
+int SDL_GL_SetSwapInterval(int interval);
+
 #ifdef __cplusplus
 }
 #endif
