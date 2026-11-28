@@ -3,6 +3,8 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #include "FEXWasm/SignalActionLock.h"
+#include "FEXWasm/SignalSyscall.h"
+#include "FEXWasm/SignalSyscallDecision.h"
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -139,6 +141,17 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   const bool Async = GeneratedSynchronousFault ? false : IsWasmAsyncSignal(Info, Signal);
   const bool GuestMasked = (Thread->SignalInfo.CurrentSignalMask.Val & Bit) != 0;
   const bool MustDefer = Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0;
+  bool DeferInProgressSyscall = false;
+  if (Async && HasKernelFrame && !MustDefer && !GuestMasked &&
+      Thread->Thread->CurrentFrame->WasmSyscallDepth != 0) {
+    WasmSignals::SignalSyscallState SyscallSnapshot {};
+    const bool SnapshotAvailable =
+      WasmSignals::FEXWasmSignalSyscallABI() == 1 &&
+      WasmSignals::FEXWasmSignalSyscallFrame(&SyscallSnapshot) == 0;
+    DeferInProgressSyscall = ShouldDeferAsyncSignalDuringSyscall(
+      Async, HasKernelFrame, MustDefer, GuestMasked,
+      Thread->Thread->CurrentFrame->WasmSyscallDepth, SnapshotAvailable, SyscallSnapshot);
+  }
   SignalHandler& Handler = HostHandlers[Signal];
   GuestSigAction GuestAction;
   kernel_sigaction OldAction;
@@ -150,14 +163,15 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     ResetToDefault = Handler.WasmResetToDefault;
     const auto Disposition = GuestAction.sigaction_handler.handler;
     const bool DeliverUserHandler = Disposition != SIG_DFL && Disposition != SIG_IGN &&
-      !(!Async && GuestMasked) && !(Async && (MustDefer || GuestMasked)) && Handler.GuestHandler;
+      !(!Async && GuestMasked) && !(Async && (MustDefer || DeferInProgressSyscall || GuestMasked)) &&
+      Handler.GuestHandler;
     if (DeliverUserHandler && (GuestAction.sa_flags & SA_RESETHAND)) {
       Handler.GuestAction.sigaction_handler.handler = SIG_DFL;
       Handler.WasmResetToDefault = true;
     }
   }
 
-  if (Async && (MustDefer || GuestMasked)) {
+  if (Async && (MustDefer || DeferInProgressSyscall || GuestMasked)) {
     auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
     if (Deferred.size() >= Deferred.capacity()) {
       ERROR_AND_DIE_FMT("Wasm deferred signal queue exhausted its pre-reserved capacity {} while retaining signal {}; "

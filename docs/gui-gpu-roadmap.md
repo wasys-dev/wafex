@@ -82,3 +82,21 @@ Unmodified x86-64 App (SDL2 / Wayland / X11 / OpenGL / Vulkan)
 
 ## 5. Disk & Workspace Discipline
 - All GUI/GPU experimental builds, shader-translator build caches, and staged `initramfs.cpio` test bundles MUST reside under `/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/.swarm-tmp/` (NEVER `/tmp`), and heavy build artifacts / verified `initramfs.cpio` files are pruned immediately after verification.
+
+---
+
+## 6. Hardware-First WebGPU/WebGL2 Execution & IR Architecture Decision (2026-11-28)
+
+1. **No Custom Shader IR — Reuse Existing Web-Native Standards Directly**:
+   - **Vulkan / `fex_gpu_v1` (`0x100..0x11F`)**: Reuse standard **SPIR-V -> `Naga`/`Tint` WASM -> WGSL** (already hooked via `compileSpirvToWgsl` in `VulkanWebGPUExecutor.js`), keyed by SHA-256 / 64-bit hash in memory and IndexedDB so shaders compile once and hit hardware WebGPU (`GPUDevice.createShaderModule`) cleanly.
+   - **OpenGL / ES (`0x001..0x0FF`)**: Use direct **GLSL -> GLSL ES 3.00** passthrough to hardware **WebGL2** (`WebGL2RenderingContext`), and route full Desktop GL 4.x / compute apps through Mesa **Zink -> `libvulkan` -> WebGPU**. Do **not** build or maintain a custom intermediate shader IR or software JIT shader interpreter.
+2. **Keep Binary Command Ring Instead of Heavy Middle-IR**:
+   - C++ Wasm64 host thunks (`libGL`, `libEGL`, `libvulkan`, `libSDL2`) perform stateful deduplication (redundant binds, viewport/scissor no-ops, dirty uniform ranges) in C++ and emit 8-byte aligned packed binary commands (`GpuBridgeABI.h` + `VulkanBridgeABI.h`) into shared `WebAssembly.Memory`, flushing in **1 `fex_gpu_submit` per `SwapBuffers` / `vkQueueSubmit`**.
+3. **Eliminate Silent Software Degradation & Zero-Readback Presentation**:
+   - **Current Gap Closed in Next Code Slice**: `build-private-code-arena-runtime.py` currently instantiates `createGpuImports({ memory, display })` without passing `gpuDevice` / `canvasContext` / `gl` because `worker.ts` lacked an asynchronously pre-warmed `GPUDevice` and transferred `OffscreenCanvas` (causing `createGpuImports` to select `createSoftwareRasterBackend` by default in Chrome!).
+   - **Target Execution Order**:
+     1. **Primary Hardware Path**: **WebGPU** (`navigator.gpu.requestAdapter()` + `requestDevice()` pre-warmed async at VM boot + `OffscreenCanvas` configured with `webgpu` `GPUCanvasContext`), so all Vulkan/Zink draw/compute/present never reads back pixels to CPU.
+     2. **Immediate Secondary Hardware Path**: **WebGL2** (`OffscreenCanvas.getContext("webgl2")`, synchronous inside Worker, zero async race), giving `libGL`/`libEGL`/`SDL_GL` apps immediate native GPU execution even if WebGPU is disabled or initializing.
+     3. **Display Scanout Acceleration**: Upgrade `fex_disp_v1` 2D surfaces (`SDL_Surface`, `SDL_Renderer`, `wl_shm`) from CPU `putImageData` to WebGL2 `texSubImage2D` / WebGPU `queue.writeTexture` + fullscreen textured quad when `OffscreenCanvas` GPU context is active.
+     4. **Staging Slab Zero-Alloc**: Replace `stagingView.slice(...)` in `GpuImports.js` / `VulkanWebGPUExecutor.js` with one reusable non-shared `Uint8Array` transfer buffer sized cleanly for `SharedArrayBuffer` -> WebGPU `writeBuffer`/`writeTexture` and WebGL2 `bufferData`.
+     5. **Software Fallback Scope & Explicit Telemetry**: Reserve `SoftwareRasterizer.js` strictly for headless Node / no-GPU environments (`backend=software`), and always surface active `backend=webgpu|webgl2|software` + GPU adapter/renderer info in `#display-status` so hardware acceleration cannot silently degrade unnoticed.

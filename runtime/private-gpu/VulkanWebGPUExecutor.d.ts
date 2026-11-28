@@ -22,12 +22,13 @@ export function compileSpirvToWgsl(
 ): { hash: string; wgsl: string; cached: boolean; info?: unknown };
 
 export function createVulkanWebGPUExecutor(options: {
-  device: unknown;
+  device?: unknown;
   canvasContext?: unknown;
+  display?: unknown;
   format?: string;
   nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
   precompiledWgsl?: Map<string, string>;
-  onPresent?: (ev: { swapchainId: number; imageIndex: number }) => void;
+  onPresent?: (ev: { swapchainId: number; imageIndex: number; dispHandle?: number }) => void;
 }): {
   state: unknown;
   wgslCache: Map<string, string>;

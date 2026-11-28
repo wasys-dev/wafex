@@ -14,6 +14,7 @@ export interface GpuSwapBuffersEvent {
 
 export function createGpuImports(options: {
   memory: WebAssembly.Memory;
+  display?: unknown;
   backend?: unknown;
   gpuDevice?: unknown;
   canvasContext?: unknown;

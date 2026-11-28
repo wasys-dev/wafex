@@ -287,6 +287,39 @@ int32_t GetWindowSurfaceHandle(const SDL_Window* window) noexcept {
   return window ? window->disp_handle : 0;
 }
 
+bool GetWindowDimensions(const SDL_Window* window, int* w, int* h) noexcept {
+  if (!window) {
+    return false;
+  }
+  if (w) {
+    *w = window->w;
+  }
+  if (h) {
+    *h = window->h;
+  }
+  return true;
+}
+
+uint32_t* GetWindowPixels(SDL_Window* window, int* w, int* h, int* pitch) noexcept {
+  if (!window) {
+    return nullptr;
+  }
+  if (w) {
+    *w = window->w;
+  }
+  if (h) {
+    *h = window->h;
+  }
+  if (pitch) {
+    *pitch = window->surface.pitch;
+  }
+  return window->pixels.data();
+}
+
+int GetTextureHeight(const SDL_Texture* texture) noexcept {
+  return texture ? texture->h : 0;
+}
+
 } // namespace fex::sdl2
 
 extern "C" {

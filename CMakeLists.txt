@@ -714,6 +714,17 @@ if(FEX_WASM_BUILD_LINUX_RUNTIME)
   target_link_libraries(FEXWasmLinuxRuntime PRIVATE FEXWasmCodeRuntime)
 endif()
 
+option(FEX_WASM_PRIVATE_GUI_BRIDGE "Enable private fex_disp_v1 / fex_gpu_v1 syscall bridge" OFF)
+if(FEX_WASM_PRIVATE_GUI_BRIDGE)
+  target_sources(FEXWasmCodeRuntime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestDisplayGpuBridge.cpp"
+  )
+  target_include_directories(FEXWasmCodeRuntime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_compile_definitions(FEXWasmCodeRuntime PUBLIC FEX_WASM_PRIVATE_GUI_BRIDGE=1)
+endif()
+
 if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   add_executable(HostApp Source/Tools/HostApp/main.cpp)
   target_link_libraries(HostApp PRIVATE FEXWasmCodeEmitter)
@@ -722,6 +733,15 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   add_executable(TestEmitter unittests/TestEmitter.cpp)
   target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
   add_test(NAME Emitter COMMAND TestEmitter)
+
+  add_executable(TestConditionalFlagBranch unittests/TestConditionalFlagBranch.cpp)
+  target_include_directories(TestConditionalFlagBranch PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(TestConditionalFlagBranch PRIVATE FEXWasmCodeEmitter)
+  add_test(NAME ConditionalFlagBranch COMMAND TestConditionalFlagBranch)
 
   add_executable(TestGuestNumaIoctl
     unittests/TestGuestNumaIoctl.cpp
@@ -829,6 +849,29 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87IntegerEdge COMMAND TestX87IntegerEdge)
+
+    add_executable(TestSIMDControl unittests/TestSIMDControl.cpp)
+    target_include_directories(TestSIMDControl PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME SIMDControl COMMAND TestSIMDControl)
+
+    add_executable(TestSignalQueueDefer unittests/TestSignalQueueDefer.cpp)
+    target_include_directories(TestSignalQueueDefer PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
+
+    add_executable(TestGuiBridgeSyscall
+      unittests/TestGuiBridgeSyscall.cpp
+      Source/Interface/HLE/GuestDisplayGpuBridge.cpp)
+    target_include_directories(TestGuiBridgeSyscall PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME GuiBridgeSyscall COMMAND TestGuiBridgeSyscall)
   endif()
 
   add_executable(TestSDL2ThunkBridge

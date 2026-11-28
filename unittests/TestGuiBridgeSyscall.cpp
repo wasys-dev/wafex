@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/DisplayBridgeABI.h"
+#include "FEXWasm/GpuBridgeABI.h"
+#include "FEXWasm/GuestDisplayGpuBridge.h"
+#include "FEXWasm/GuestGuiBridgeABI.h"
+
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+struct MockState {
+  int32_t last_width = 0;
+  int32_t last_height = 0;
+  int presents = 0;
+  int submits = 0;
+  uint32_t last_write_offset = 0;
+  uint64_t last_shm = 0;
+};
+
+int32_t MockDispCreate(uint32_t w, uint32_t h, uint32_t, uint64_t shm, uint32_t, void* ud) {
+  auto* s = static_cast<MockState*>(ud);
+  s->last_width = static_cast<int32_t>(w);
+  s->last_height = static_cast<int32_t>(h);
+  s->last_shm = shm;
+  return 1;
+}
+
+int32_t MockDispDestroy(int32_t handle, void*) {
+  return handle == 1 ? 0 : -9;
+}
+
+int32_t MockDispPresent(int32_t handle, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void* ud) {
+  if (handle != 1) return -9;
+  static_cast<MockState*>(ud)->presents++;
+  return 0;
+}
+
+int32_t MockDispPoll(int32_t, uint64_t ring_ptr, uint32_t max_events, void*) {
+  if (max_events == 0) return 0;
+  auto* ring = reinterpret_cast<FexDispEventRing*>(static_cast<uintptr_t>(ring_ptr));
+  ring->head = 0;
+  ring->tail = 1;
+  ring->events[0].type = FEX_DISP_EVENT_KEY_DOWN;
+  ring->events[0].key_or_button = 65;
+  return 1;
+}
+
+int32_t MockGpuCreate(int32_t, uint64_t, uint32_t, uint64_t, uint32_t, void*) {
+  return 2;
+}
+
+int32_t MockGpuDestroy(int32_t ctx, void*) {
+  return ctx == 2 ? 0 : -9;
+}
+
+int32_t MockGpuSubmit(int32_t ctx, uint32_t write_offset, uint32_t, void* ud) {
+  if (ctx != 2) return -9;
+  auto* s = static_cast<MockState*>(ud);
+  s->submits++;
+  s->last_write_offset = write_offset;
+  return 0;
+}
+
+} // namespace
+
+int main() {
+  MockState Mock {};
+  FEX::HLE::GuiBridgeHostDispatch Dispatch {
+    .disp_surface_create = MockDispCreate,
+    .disp_surface_destroy = MockDispDestroy,
+    .disp_surface_present = MockDispPresent,
+    .disp_poll_events = MockDispPoll,
+    .gpu_context_create = MockGpuCreate,
+    .gpu_context_destroy = MockGpuDestroy,
+    .gpu_submit = MockGpuSubmit,
+    .userdata = &Mock,
+  };
+  FEX::HLE::SetGuiBridgeHostDispatch(&Dispatch);
+
+  FEXCore::Core::CpuStateFrame Frame {};
+
+  // Non-GUI syscall is ignored
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = 1; // SYS_write
+  assert(!FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+
+  // Display surface create -> present -> poll -> destroy
+  std::vector<uint32_t> FB(64 * 64, 0xFF112233u);
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_DISP_FORMAT_ABGR8888;
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(FB.data());
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = 64 * 4;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 1);
+  assert(Mock.last_width == 64 && Mock.last_height == 64);
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_PRESENT;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 0;
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0;
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_R9] = FEX_DISP_PRESENT_VSYNC;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+  assert(Mock.presents == 1);
+
+  FexDispEventRing Ring {};
+  Ring.capacity = FEX_DISP_EVENT_RING_CAPACITY;
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(&Ring);
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = 8;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 1);
+  assert(Ring.events[0].type == FEX_DISP_EVENT_KEY_DOWN);
+  assert(Ring.events[0].key_or_button == 65);
+
+  // GPU context create -> submit -> destroy
+  uint8_t CmdRing[256] {};
+  uint8_t Staging[256] {};
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(CmdRing);
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = sizeof(CmdRing);
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(Staging);
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = sizeof(Staging);
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 2);
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_SUBMIT;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 48;
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_GPU_SUBMIT_PRESENT;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+  assert(Mock.submits == 1 && Mock.last_write_offset == 48);
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_DESTROY;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 2;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_DESTROY;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
+
+  FEX::HLE::SetGuiBridgeHostDispatch(nullptr);
+  return 0;
+}

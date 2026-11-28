@@ -67,6 +67,22 @@ export function createDisplayImports(options: {
     };
   };
   sharedInputRing: SharedArrayBuffer | ArrayBuffer;
+  getSurface(handle: number): {
+    handle: number;
+    width: number;
+    height: number;
+    format: number;
+    strideBytes: number;
+    byteLength: number;
+  } | undefined;
+  writeSurfaceRgba(
+    handle: number,
+    rgbaPixels: Uint8Array,
+    x?: number,
+    y?: number,
+    w?: number,
+    h?: number,
+  ): number;
   pushEvent(event: DisplayInputEvent): boolean;
   retire(): void;
   close(): void;

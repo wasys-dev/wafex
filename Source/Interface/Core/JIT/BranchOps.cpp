@@ -92,10 +92,21 @@ uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper 
 }
 
 void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
-                        uint64_t GuestEntry) {
+                        uint64_t GuestEntry, bool Signed) {
   EmitValue(Function, IR, Value, GuestEntry);
   if (Width == 32) {
     Function.I32WrapI64();
+  } else if (Width < 32) {
+    if (Signed) {
+      const uint32_t Shift = 64 - Width;
+      Function.I64Const(Shift);
+      Function.I64Shl();
+      Function.I64Const(Shift);
+      Function.I64ShrS();
+    } else {
+      Function.I64Const(static_cast<int64_t>((uint64_t {1} << Width) - 1));
+      Function.I64And();
+    }
   }
 }
 
@@ -124,9 +135,9 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
     return;
   }
 
-  EmitValue(Function, IR, CondJump->Cmp1, GuestEntry);
+  EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal0);
-  EmitValue(Function, IR, CondJump->Cmp2, GuestEntry);
+  EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal1);
 
   if (SignedOverflow) {
@@ -222,8 +233,10 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
     return;
   }
 
-  EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry);
-  EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry);
+  const bool Signed = Condition == IR::CondClass::SGE || Condition == IR::CondClass::SLT ||
+                      Condition == IR::CondClass::SGT || Condition == IR::CondClass::SLE;
+  EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, Signed);
+  EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, Signed);
   switch (Condition) {
   case IR::CondClass::EQ: Width == 32 ? Function.I32Eq() : Function.I64Eq(); break;
   case IR::CondClass::NEQ: Width == 32 ? Function.I32Ne() : Function.I64Ne(); break;

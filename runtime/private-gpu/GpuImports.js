@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
 import {
   createVulkanWebGPUExecutor,
   decodeVulkanCommand,
@@ -265,6 +266,157 @@ function decodeRingRange(ringView, dataOffset, start, end, stagingView, outComma
     }
     cursor += alignUp(sizeBytes, FEX_GPU_CMD_ALIGN);
   }
+}
+
+/**
+ * Deterministic software raster / clear / present backend for headless or
+ * no-WebGPU environments, updating the bound `fex_disp_v1` surface framebuffer.
+ */
+export function createSoftwareRasterBackend({ display, onBatch, onSwapBuffers } = {}) {
+  const contexts = new Map();
+  const vulkanExecutor = display
+    ? createVulkanWebGPUExecutor({
+        display,
+        onPresent: onSwapBuffers,
+      })
+    : null;
+
+  return {
+    kind: "software",
+    contexts,
+    createContext(ctx) {
+      const surf = display?.getSurface?.(ctx.dispHandle);
+      const width = surf?.width ?? 64;
+      const height = surf?.height ?? 64;
+      contexts.set(ctx.handle, {
+        dispHandle: ctx.dispHandle,
+        width,
+        height,
+        pixels: new Uint8Array(width * height * 4),
+        viewport: null,
+        clearColor: [0, 0, 0, 1],
+        shaders: new Map(),
+        programs: new Map(),
+        activeProgram: 0,
+        buffers: new Map(),
+        boundAttrib: null,
+        textures: new Map(),
+        batches: 0,
+        draws: 0,
+        swaps: 0,
+      });
+    },
+    destroyContext(ctx) {
+      contexts.delete(ctx.handle);
+    },
+    executeBatch(ctx, commands, flags) {
+      const state = contexts.get(ctx.handle);
+      if (!state) return;
+      state.batches++;
+
+      const vkCommands = [];
+      for (const cmd of commands) {
+        if (isVulkanOpcode(cmd.type)) {
+          vkCommands.push(cmd);
+          continue;
+        }
+        switch (cmd.type) {
+          case FexGpuOpcode.VIEWPORT:
+            state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            break;
+          case FexGpuOpcode.CLEAR_COLOR:
+            state.clearColor = [cmd.r, cmd.g, cmd.b, cmd.a];
+            break;
+          case FexGpuOpcode.CLEAR:
+            clearRgbaBuffer(
+              state.pixels,
+              state.width,
+              state.height,
+              state.viewport,
+              state.clearColor[0],
+              state.clearColor[1],
+              state.clearColor[2],
+              state.clearColor[3],
+            );
+            break;
+          case FexGpuOpcode.CREATE_SHADER:
+            state.shaders.set(cmd.shaderId, { shaderType: cmd.shaderType, sourceBytes: cmd.sourceBytes });
+            break;
+          case FexGpuOpcode.CREATE_PROGRAM:
+            state.programs.set(cmd.programId, { vsId: 0, fsId: 0, linked: false });
+            break;
+          case FexGpuOpcode.LINK_PROGRAM:
+            state.programs.set(cmd.programId, { vsId: cmd.vsId, fsId: cmd.fsId, linked: true });
+            break;
+          case FexGpuOpcode.USE_PROGRAM:
+            state.activeProgram = cmd.programId;
+            break;
+          case FexGpuOpcode.CREATE_BUFFER:
+            state.buffers.set(cmd.bufferId, new Uint8Array(0));
+            break;
+          case FexGpuOpcode.BUFFER_DATA_STAGING:
+            state.buffers.set(cmd.bufferId, cmd.data.slice());
+            break;
+          case FexGpuOpcode.VERTEX_ATTRIB_PTR:
+            state.boundAttrib = {
+              index: cmd.index,
+              size: cmd.size,
+              stride: cmd.stride,
+              offset: cmd.offset,
+              bufferId: cmd.bufferId,
+            };
+            break;
+          case FexGpuOpcode.CREATE_TEXTURE_2D:
+            state.textures.set(cmd.textureId, null);
+            break;
+          case FexGpuOpcode.TEX_IMAGE_STAGING:
+            state.textures.set(cmd.textureId, { width: cmd.width, height: cmd.height, data: cmd.data.slice() });
+            break;
+          case FexGpuOpcode.DRAW_ARRAYS: {
+            state.draws++;
+            const vb = state.boundAttrib ? state.buffers.get(state.boundAttrib.bufferId) ?? null : null;
+            drawTrianglesToRgbaBuffer(state.pixels, state.width, state.height, state.viewport, {
+              vertexBytes: vb,
+              stride: state.boundAttrib?.stride ?? 0,
+              offset: state.boundAttrib?.offset ?? 0,
+              first: cmd.first,
+              count: cmd.count,
+            });
+            break;
+          }
+          case FexGpuOpcode.DRAW_ELEMENTS: {
+            state.draws++;
+            const vb = state.boundAttrib ? state.buffers.get(state.boundAttrib.bufferId) ?? null : null;
+            drawTrianglesToRgbaBuffer(state.pixels, state.width, state.height, state.viewport, {
+              vertexBytes: vb,
+              stride: state.boundAttrib?.stride ?? 0,
+              offset: state.boundAttrib?.offset ?? 0,
+              first: 0,
+              count: cmd.count,
+            });
+            break;
+          }
+          case FexGpuOpcode.SWAP_BUFFERS: {
+            state.swaps++;
+            const targetDisp = cmd.dispHandle > 0 ? cmd.dispHandle : state.dispHandle;
+            if (display && targetDisp > 0) {
+              display.writeSurfaceRgba(targetDisp, state.pixels, 0, 0, state.width, state.height);
+              display.imports.fex_disp_v1.surface_present(targetDisp, 0, 0, state.width, state.height, 1);
+            }
+            onSwapBuffers?.({ ctxHandle: ctx.handle, dispHandle: targetDisp, swapInterval: cmd.swapInterval });
+            break;
+          }
+          default:
+            break;
+        }
+      }
+
+      if (vkCommands.length > 0 && vulkanExecutor) {
+        vulkanExecutor.executeBatch(vkCommands);
+      }
+      onBatch?.({ ctxHandle: ctx.handle, flags, commands });
+    },
+  };
 }
 
 /**
@@ -624,6 +776,7 @@ export function createWebGL2Backend({ gl, onSwapBuffers } = {}) {
  */
 export function createGpuImports({
   memory,
+  display,
   backend,
   gpuDevice,
   canvasContext,
@@ -639,10 +792,12 @@ export function createGpuImports({
   const activeBackend =
     backend ??
     (gpuDevice
-      ? createWebGPUBackend({ device: gpuDevice, canvasContext, onSwapBuffers })
+      ? createWebGPUBackend({ device: gpuDevice, canvasContext, display, onSwapBuffers })
       : gl
         ? createWebGL2Backend({ gl, onSwapBuffers })
-        : createTraceBackend({ onBatch, onSwapBuffers }));
+        : display
+          ? createSoftwareRasterBackend({ display, onBatch, onSwapBuffers })
+          : createTraceBackend({ onBatch, onSwapBuffers }));
 
   const contexts = new Map();
   let nextHandle = 1;

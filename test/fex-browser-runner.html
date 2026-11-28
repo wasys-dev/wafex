@@ -283,17 +283,20 @@ function setupDisplayBridge() {
     });
   });
 
+  let presentCount = 0;
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
       canvas.width = msg.width;
       canvas.height = msg.height;
       activeInputRing = msg.sharedInputRing;
-      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height}`;
+      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount})`;
     } else if (msg.type === "disp_surface_present") {
       const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
       ctx.putImageData(imageData, msg.x, msg.y);
+      presentCount++;
+      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount})`;
     } else if (msg.type === "disp_surface_destroy") {
-      status.textContent = `surface #${msg.handle} destroyed`;
+      status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     }
   };
 }

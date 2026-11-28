@@ -161,7 +161,7 @@ namespace Wasm64 {
   void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition);
   uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description);
   void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
-                          uint64_t GuestEntry);
+                          uint64_t GuestEntry, bool Signed = false);
   void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,
                                     uint32_t Width, bool SignedOverflow, uint64_t GuestEntry);
   void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, const IR::IROp_CondJump* CondJump,

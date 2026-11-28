@@ -120,8 +120,9 @@ fi
 
 case "$build_dir/" in
 /tmp/*) [[ $build_dir != /tmp ]] || { printf 'build directory must be a subdirectory of /tmp\n' >&2; exit 2; } ;;
+*/.swarm-tmp/*) ;;
 *)
-  printf 'build directory must be under /tmp: %s\n' "$build_dir" >&2
+  printf 'build directory must be under /tmp or .swarm-tmp: %s\n' "$build_dir" >&2
   exit 2
   ;;
 esac

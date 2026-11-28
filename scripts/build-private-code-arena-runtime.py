@@ -26,7 +26,7 @@ DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_ev
 DISP_SOURCES = ("DisplayImports",)
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
-GPU_SOURCES = ("GpuImports", "VulkanWebGPUExecutor")
+GPU_SOURCES = ("GpuImports", "SoftwareRasterizer", "VulkanWebGPUExecutor")
 
 
 def replace_once(source, needle, replacement):
@@ -233,7 +233,74 @@ def stage_arena(source, output):
         (output / f"{name}.js").write_text(script, encoding="utf-8")
 
 
+def ensure_dylink_extra_host_functions(source):
+    dylink = source / "dylink_process.ts"
+    dylink_text = dylink.read_text(encoding="utf-8")
+    if "extraHostFunctions?" in dylink_text:
+        return
+    dylink.write_text(dylink_text, encoding="utf-8")
+    replace_once(
+        dylink,
+        "type Options = {",
+        """function mergeHostFunctions(
+  userPoll: { checkpoint: () => number; threadPointer: WebAssembly.Global } | undefined,
+  extraHostFunctions: ReadonlyMap<string, ReadonlyMap<string, CallableFunction>> | undefined,
+): ReadonlyMap<string, ReadonlyMap<string, CallableFunction>> | undefined {
+  if (!userPoll && (!extraHostFunctions || extraHostFunctions.size === 0)) return undefined;
+  const merged = new Map<string, ReadonlyMap<string, CallableFunction>>();
+  if (userPoll) {
+    merged.set("linux_user_poll_v1", new Map([["checkpoint", userPoll.checkpoint]]));
+    merged.set("linux_user_poll_v2", new Map([["checkpoint", userPoll.checkpoint]]));
+  }
+  if (extraHostFunctions) {
+    for (const [mod, fns] of extraHostFunctions) {
+      merged.set(mod, fns);
+    }
+  }
+  return merged;
+}
+
+type Options = {""",
+    )
+    replace_once(
+        dylink,
+        "  userPoll?: { checkpoint: () => number; threadPointer: WebAssembly.Global };",
+        """  userPoll?: { checkpoint: () => number; threadPointer: WebAssembly.Global };
+  extraHostFunctions?: ReadonlyMap<string, ReadonlyMap<string, CallableFunction>>;""",
+    )
+    updated_dylink, count = re.subn(
+        r"const hostFunctions = this\.#options\.userPoll\s*\?\s*"
+        r"new Map<string,\s*ReadonlyMap<string,\s*CallableFunction>>\(\[\s*"
+        r'\["linux_user_poll_v1",\s*new Map\(\[\["checkpoint",\s*this\.#options\.userPoll\.checkpoint\]\]\)\],\s*'
+        r'\["linux_user_poll_v2",\s*new Map\(\[\["checkpoint",\s*this\.#options\.userPoll\.checkpoint\]\]\)\],\s*'
+        r"\]\)\s*:\s*undefined;",
+        "const hostFunctions = mergeHostFunctions(this.#options.userPoll, this.#options.extraHostFunctions);",
+        dylink.read_text(encoding="utf-8"),
+    )
+    if count != 3:
+        raise ValueError(f"dylink_process.ts: expected 3 hostFunctions blocks, found {count}")
+    dylink.write_text(updated_dylink, encoding="utf-8")
+
+    worker = source / "worker.ts"
+    replace_once(
+        worker,
+        "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {",
+        """    const extraHostFunctions = new Map<string, ReadonlyMap<string, CallableFunction>>();
+    let getDisplayForGpu: (() => unknown) | undefined;
+    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {""",
+    )
+    replace_once(
+        worker,
+        """        userPoll:
+          poll2 && poll_thread ? { checkpoint, threadPointer: poll_thread.global } : undefined,""",
+        """        userPoll:
+          poll2 && poll_thread ? { checkpoint, threadPointer: poll_thread.global } : undefined,
+        ...(extraHostFunctions.size > 0 ? { extraHostFunctions } : {}),""",
+    )
+
+
 def patch_display_kernel(source):
+    ensure_dylink_extra_host_functions(source)
     wasm = source / "wasm.ts"
     anchor = '  "env\\0memory\\0memory",'
     allowed = "\n".join(rf'  "{DISP_NAMESPACE}\0{name}\0function",' for name in DISP_IMPORTS)
@@ -312,16 +379,16 @@ const retire_active_displays = () => {
 """
         + anchor,
     )
-    anchor = "    retire_active_generated_code();"
+    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
     replace_once(worker, anchor, anchor + "\n    retire_active_displays();")
     anchor = "      worker_exit() {\n        retire_active_generated_code();"
     replace_once(worker, anchor, anchor + "\n        retire_active_displays();")
-    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
     replace_once(
         worker,
         anchor,
         f'''    let displayBridge: ReturnType<typeof createDisplayImports> | undefined;
-    const displayImports = () => {{
+    const ensureDisplayBridge = () => {{
       if (!displayBridge) {{
         displayBridge = createDisplayImports({{
           memory: context.memory,
@@ -356,10 +423,40 @@ const retire_active_displays = () => {
             );
           }},
         }});
+        active_display_retires.add(() => displayBridge?.retire());
       }}
-      return displayBridge.imports.{DISP_NAMESPACE};
+      return displayBridge;
     }};
-    const requestsDisplay = WebAssembly.Module.imports(context.module).some(
+    getDisplayForGpu = () => ensureDisplayBridge();
+    const displayImports = () => ensureDisplayBridge().imports.{DISP_NAMESPACE};
+    extraHostFunctions.set(
+      "{DISP_NAMESPACE}",
+      new Map<string, CallableFunction>([
+        [
+          "surface_create",
+          (w: number, h: number, fmt: number, ptr: bigint, stride: number) =>
+            displayImports().surface_create(w, h, fmt, ptr, stride),
+        ],
+        ["surface_destroy", (handle: number) => displayImports().surface_destroy(handle)],
+        [
+          "surface_present",
+          (handle: number, x: number, y: number, w: number, h: number, flags: number) =>
+            displayImports().surface_present(handle, x, y, w, h, flags),
+        ],
+        [
+          "poll_events",
+          (handle: number, ringPtr: bigint, maxEvents: number) =>
+            displayImports().poll_events(handle, ringPtr, maxEvents),
+        ],
+      ]),
+    );
+{anchor}''',
+    )
+    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    replace_once(
+        worker,
+        anchor,
+        f'''    const requestsDisplay = WebAssembly.Module.imports(context.module).some(
       (entry) => entry.module === "{DISP_NAMESPACE}",
     );
     if (requestsDisplay && context.address !== "i64")
@@ -376,17 +473,6 @@ const retire_active_displays = () => {
         }},
       }} : {{}}),
 ''',
-    )
-    anchor = "    if (requestsGeneratedCode) {"
-    replace_once(
-        worker,
-        anchor,
-        """    if (requestsDisplay) {
-      const retire_disp = () => displayBridge?.retire();
-      active_display_retires.add(retire_disp);
-    }
-    """
-        + anchor,
     )
 
     index = source / "index.ts"
@@ -423,6 +509,7 @@ def stage_display(source, output):
 
 
 def patch_gpu_kernel(source):
+    ensure_dylink_extra_host_functions(source)
     wasm = source / "wasm.ts"
     anchor = '  "env\\0memory\\0memory",'
     allowed = "\n".join(rf'  "{GPU_NAMESPACE}\0{name}\0function",' for name in GPU_IMPORTS)
@@ -474,24 +561,54 @@ const retire_active_gpus = () => {
 """
         + anchor,
     )
-    anchor = "    retire_active_generated_code();"
+    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
     replace_once(worker, anchor, anchor + "\n    retire_active_gpus();")
     anchor = "      worker_exit() {\n        retire_active_generated_code();"
     replace_once(worker, anchor, anchor + "\n        retire_active_gpus();")
-    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
     replace_once(
         worker,
         anchor,
         f'''    let gpuBridge: ReturnType<typeof createGpuImports> | undefined;
-    const gpuImports = () => {{
+    const ensureGpuBridge = () => {{
       if (!gpuBridge) {{
         gpuBridge = createGpuImports({{
           memory: context.memory,
+          display: getDisplayForGpu?.(),
         }});
+        active_gpu_retires.add(() => gpuBridge?.retire());
       }}
-      return gpuBridge.imports.{GPU_NAMESPACE};
+      return gpuBridge;
     }};
-    const requestsGpu = WebAssembly.Module.imports(context.module).some(
+    const gpuImports = () => ensureGpuBridge().imports.{GPU_NAMESPACE};
+    extraHostFunctions.set(
+      "{GPU_NAMESPACE}",
+      new Map<string, CallableFunction>([
+        [
+          "context_create",
+          (
+            dispHandle: number,
+            cmdRingPtr: bigint,
+            cmdRingBytes: number,
+            stagingPtr: bigint,
+            stagingBytes: number,
+          ) => gpuImports().context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes),
+        ],
+        ["context_destroy", (ctxHandle: number) => gpuImports().context_destroy(ctxHandle)],
+        [
+          "submit",
+          (ctxHandle: number, writeOffset: number, flags: number) =>
+            gpuImports().submit(ctxHandle, writeOffset, flags),
+        ],
+      ]),
+    );
+{anchor}''',
+    )
+    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    replace_once(
+        worker,
+        anchor,
+        f'''    const requestsGpu = WebAssembly.Module.imports(context.module).some(
       (entry) => entry.module === "{GPU_NAMESPACE}",
     );
     if (requestsGpu && context.address !== "i64")
@@ -511,17 +628,6 @@ const retire_active_gpus = () => {
         }},
       }} : {{}}),
 ''',
-    )
-    anchor = "    if (requestsGeneratedCode) {"
-    replace_once(
-        worker,
-        anchor,
-        """    if (requestsGpu) {
-      const retire_gpu = () => gpuBridge?.retire();
-      active_gpu_retires.add(retire_gpu);
-    }
-    """
-        + anchor,
     )
 
 

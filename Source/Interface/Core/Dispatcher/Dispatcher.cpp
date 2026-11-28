@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/Dispatcher.h"
 #include "FEXWasm/FlattenedSignal.h"
+#if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
+#include "FEXWasm/GuestDisplayGpuBridge.h"
+#endif
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/TailCache.h"
@@ -182,7 +185,20 @@ namespace {
           return static_cast<uint64_t>(WasmExitReason::Stop);
         }
 
+#if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
+        if (FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
+          auto& RIP = Frame->State.rip;
+          if (CTX->Config.Is64BitMode) {
+            RIP += 2;
+          } else {
+            RIP = static_cast<uint32_t>(RIP + 2);
+          }
+        } else {
+          CTX->SyscallHandler->HandleSyscall(Frame);
+        }
+#else
         CTX->SyscallHandler->HandleSyscall(Frame);
+#endif
 
         if (Mode == DispatchMode::Normal && DeferredWasmSignalExit.Active &&
             DeferredWasmSignalExit.Frame == Frame && Frame->WasmSignalHandlerDepth == 0) {

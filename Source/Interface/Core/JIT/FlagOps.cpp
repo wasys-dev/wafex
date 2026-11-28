@@ -60,12 +60,13 @@ namespace {
     } else {
       if (ZeroRight) {
         Function.I64Const(0);
-      } else if (Width == 32) {
-        // The zero-extended i32 operands sum to at most 33 bits.
+      } else if (Width < 64) {
+        // Zero-extended 8/16/32-bit operands sum to at most Width + 1 bits, so
+        // bit Width holds the carry-out of A + B before adding carry-in.
         Function.LocalGet(LeftLocal);
         Function.LocalGet(RightLocal);
         Function.I64Add();
-        Function.I64Const(32);
+        Function.I64Const(Width);
         Function.I64ShrU();
         Function.I64Const(1);
         Function.I64And();
@@ -319,12 +320,19 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   default: Require(false, "Wasm64 carry arithmetic received unsupported IR op {}", IR::GetName(IROp->Op)); return;
   }
 
+  const auto MaskToWidth = [&]() {
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+      Function.I64And();
+    }
+  };
+
   EmitValue(Function, IR, Src1, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
+  MaskToWidth();
   Function.LocalSet(WasmScratchLocal0);
   if (HasSrc2) {
     EmitValue(Function, IR, Src2, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
+    MaskToWidth();
   } else {
     Function.I64Const(0);
   }
@@ -350,7 +358,7 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   } else {
     Function.I64Add();
   }
-  NormalizeIntegerTop(Function, IROp->Size);
+  MaskToWidth();
   Function.LocalSet(WasmArithmeticResultLocal);
 
   if (WriteNZCV) {

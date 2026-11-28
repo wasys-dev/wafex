@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  FexDispPixelFormat,
+  createDisplayImports,
+} from "../runtime/private-display/DisplayImports.js";
+import {
   FEX_GPU_ABI_VERSION,
   FEX_GPU_RING_HEADER_BYTES,
   FEX_GPU_RING_MAGIC,
@@ -312,4 +316,87 @@ test("fex_gpu_v1 submit dispatches 0x100..0x115 Vulkan packets to WebGPU backend
   assert.equal(dispatches, 1);
   assert.equal(submits, 1);
   gpu.close();
+});
+
+test("Vulkan render-pass + draw + submit + present produces RGBA pixels on DisplayImports without GPU", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(ev),
+  });
+  const dispHandle = disp.imports.fex_disp_v1.surface_create(
+    16,
+    16,
+    FexDispPixelFormat.ARGB8888,
+    BigInt(65536),
+    16 * 4,
+  );
+  assert.equal(dispHandle, 1);
+
+  const ringOffset = 1024;
+  const ringBytes = 512;
+  const stagingOffset = 4096;
+  const stagingBytes = 512;
+
+  const v = new DataView(memory.buffer);
+  v.setUint32(ringOffset + 0, FEX_GPU_RING_MAGIC, true);
+  v.setUint32(ringOffset + 4, FEX_GPU_ABI_VERSION, true);
+  v.setUint32(ringOffset + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 12, ringBytes - FEX_GPU_RING_HEADER_BYTES, true);
+  v.setUint32(ringOffset + 16, 0, true);
+  v.setUint32(ringOffset + 20, 0, true);
+  v.setUint32(ringOffset + 24, 0, true);
+
+  const gpu = createGpuImports({ memory, display: disp });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+  assert.equal(ctx, 1);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  let off = 0;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, 32);
+  v.setUint32(dataBase + off + 8, 1, true);
+  v.setInt32(dataBase + off + 12, dispHandle, true);
+  v.setUint32(dataBase + off + 16, 16, true);
+  v.setUint32(dataBase + off + 20, 16, true);
+  off += 32;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 32);
+  v.setUint32(dataBase + off + 8, 1, true);
+  v.setUint32(dataBase + off + 12, 1, true); // clear
+  v.setFloat32(dataBase + off + 16, 0.2, true);
+  v.setFloat32(dataBase + off + 20, 0.4, true);
+  v.setFloat32(dataBase + off + 24, 0.6, true);
+  v.setFloat32(dataBase + off + 28, 1.0, true);
+  off += 32;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_DRAW, 24);
+  v.setUint32(dataBase + off + 8, 3, true);
+  v.setUint32(dataBase + off + 12, 1, true);
+  off += 24;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8);
+  off += 8;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16);
+  off += 16;
+
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_QUEUE_PRESENT, 16);
+  v.setUint32(dataBase + off + 8, 1, true);
+  v.setUint32(dataBase + off + 12, 0, true);
+  off += 16;
+
+  assert.equal(api.submit(ctx, off, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(presented.length, 1);
+
+  const px = presented[0].pixels;
+  assert.deepEqual(Array.from(px.subarray(0, 4)), [51, 102, 153, 255]);
+  const centerOff = (8 * 16 + 8) * 4;
+  assert.equal(px[centerOff + 3], 255);
+  assert.notDeepEqual(Array.from(px.subarray(centerOff, centerOff + 4)), [51, 102, 153, 255]);
+
+  gpu.close();
+  disp.close();
 });

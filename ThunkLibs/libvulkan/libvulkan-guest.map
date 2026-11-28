@@ -1,0 +1,6 @@
+{
+  global:
+    vk*;
+  local:
+    *;
+};

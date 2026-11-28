@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+
+#include <common/GeneratorInterface.h>
+
+#include "VulkanBridgeRuntime.h"
+
+template<auto>
+struct fex_gen_config {};
+
+template<typename>
+struct fex_gen_type {};
+
+template<auto, int, typename = void>
+struct fex_gen_param {};
+
+template<> struct fex_gen_type<VkInstance_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkPhysicalDevice_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDevice_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkQueue_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkCommandPool_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkCommandBuffer_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkBuffer_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDeviceMemory_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkShaderModule_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkPipelineLayout_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkPipeline_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkRenderPass_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkFramebuffer_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkSwapchainKHR_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkSurfaceKHR_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkSemaphore_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkFence_T> : fexgen::opaque_type {};
+
+template<> struct fex_gen_config<&::fex_vkCreateInstance> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyInstance> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkEnumeratePhysicalDevices> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceQueueFamilyProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceMemoryProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateDevice> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyDevice> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetDeviceQueue> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateSwapchainKHR> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkAcquireNextImageKHR> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkQueuePresentKHR> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateShaderModule> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyShaderModule> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateBuffer> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkAllocateMemory> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkMapMemory> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkUnmapMemory> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkFlushMappedMemoryRanges> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkBindBufferMemory> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreatePipelineLayout> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateGraphicsPipelines> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateComputePipelines> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateCommandPool> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkAllocateCommandBuffers> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkBeginCommandBuffer> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBindPipeline> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBeginRenderPass> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBindVertexBuffers> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDraw> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDispatch> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdEndRenderPass> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkEndCommandBuffer> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkQueueSubmit> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkQueueWaitIdle> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDeviceWaitIdle> : fexgen::custom_host_impl {};

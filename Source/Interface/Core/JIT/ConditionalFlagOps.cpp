@@ -37,15 +37,15 @@ void EmitConditionalFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::
   // Snapshot both operands before computing flags. These temporaries are
   // independent of the post-RA source locals, including when Src1 == Src2.
   EmitValue(Context.Function, Context.IR, Src1, Context.GuestEntry);
-  if (Width == 32) {
-    Context.Function.I64Const(0xffff'ffffULL);
+  if (Width < 64) {
+    Context.Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
     Context.Function.I64And();
   }
   Context.Function.LocalSet(WasmScratchLocal0);
 
   EmitValue(Context.Function, Context.IR, Src2, Context.GuestEntry);
-  if (Width == 32) {
-    Context.Function.I64Const(0xffff'ffffULL);
+  if (Width < 64) {
+    Context.Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
     Context.Function.I64And();
   }
   Context.Function.LocalSet(WasmScratchLocal1);

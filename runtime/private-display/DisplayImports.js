@@ -405,6 +405,74 @@ export function createDisplayImports({
     eventQueue.length = 0;
   }
 
+  function getSurface(handle) {
+    const surface = surfaces.get(handle | 0);
+    if (!surface) return undefined;
+    return {
+      handle: surface.handle,
+      width: surface.width,
+      height: surface.height,
+      format: surface.format,
+      strideBytes: surface.strideBytes,
+      byteLength: surface.byteLength,
+    };
+  }
+
+  function writeSurfaceRgba(handle, rgbaPixels, x = 0, y = 0, w, h) {
+    if (retired) return -EBADF;
+    const id = handle | 0;
+    const surface = surfaces.get(id);
+    if (!surface) return -EBADF;
+    const rx = x >>> 0;
+    const ry = y >>> 0;
+    const rw = (w === undefined ? surface.width - rx : w) >>> 0;
+    const rh = (h === undefined ? surface.height - ry : h) >>> 0;
+    if (rx + rw > surface.width || ry + rh > surface.height || rw === 0 || rh === 0) {
+      return -EINVAL;
+    }
+    if (!rgbaPixels || rgbaPixels.byteLength < rw * rh * 4) {
+      return -EINVAL;
+    }
+    const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
+    if (surface.shmAddr + surface.byteLength > buffer.byteLength) {
+      return -EINVAL;
+    }
+    const dst = new Uint8Array(buffer, surface.shmAddr, surface.byteLength);
+    const srcRowBytes = rw * 4;
+    if (surface.format === FexDispPixelFormat.ABGR8888) {
+      for (let row = 0; row < rh; row++) {
+        const dstStart = (ry + row) * surface.strideBytes + rx * 4;
+        dst.set(rgbaPixels.subarray(row * srcRowBytes, (row + 1) * srcRowBytes), dstStart);
+      }
+      return 0;
+    }
+    for (let row = 0; row < rh; row++) {
+      let s = row * srcRowBytes;
+      let d = (ry + row) * surface.strideBytes + rx * 4;
+      for (let col = 0; col < rw; col++) {
+        const r = rgbaPixels[s];
+        const g = rgbaPixels[s + 1];
+        const b = rgbaPixels[s + 2];
+        const a = rgbaPixels[s + 3];
+        if (surface.format === FexDispPixelFormat.ARGB8888) {
+          dst[d] = b;
+          dst[d + 1] = g;
+          dst[d + 2] = r;
+          dst[d + 3] = a;
+        } else {
+          // FexDispPixelFormat.RGBA8888: bytes [a, b, g, r]
+          dst[d] = a;
+          dst[d + 1] = b;
+          dst[d + 2] = g;
+          dst[d + 3] = r;
+        }
+        s += 4;
+        d += 4;
+      }
+    }
+    return 0;
+  }
+
   return {
     imports: {
       fex_disp_v1: {
@@ -415,6 +483,8 @@ export function createDisplayImports({
       },
     },
     sharedInputRing,
+    getSurface,
+    writeSurfaceRgba,
     pushEvent,
     retire,
     close: retire,

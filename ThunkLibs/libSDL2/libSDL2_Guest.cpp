@@ -6,8 +6,188 @@ $end_info$
 */
 
 #include "SDL2ThinABI.h"
+#include "SDL2BridgeRuntime.h"
 #include "common/Guest.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <pthread.h>
 
 #include "thunkgen_guest_libSDL2.inl"
 
 LOAD_LIB(libSDL2)
+
+namespace {
+
+struct GuestWindowSurface {
+  SDL_Window* window = nullptr;
+  SDL_PixelFormat format{};
+  SDL_Surface surface{};
+  uint32_t* pixels = nullptr;
+  int w = 0;
+  int h = 0;
+};
+
+pthread_mutex_t g_guest_surfaces_mutex = PTHREAD_MUTEX_INITIALIZER;
+GuestWindowSurface** g_guest_surfaces = nullptr;
+size_t g_guest_surface_count = 0;
+
+struct MutexGuard {
+  explicit MutexGuard(pthread_mutex_t* m) noexcept : mu(m) { pthread_mutex_lock(mu); }
+  ~MutexGuard() { pthread_mutex_unlock(mu); }
+  pthread_mutex_t* mu;
+};
+
+GuestWindowSurface* FindSurfaceLocked(SDL_Window* win) noexcept {
+  for (size_t i = 0; i < g_guest_surface_count; ++i) {
+    if (g_guest_surfaces[i] && g_guest_surfaces[i]->window == win) {
+      return g_guest_surfaces[i];
+    }
+  }
+  return nullptr;
+}
+
+void FreeGuestWindowSurface(GuestWindowSurface* entry) noexcept {
+  if (!entry) {
+    return;
+  }
+  std::free(entry->pixels);
+  std::free(entry);
+}
+
+void RemoveSurfaceLocked(SDL_Window* win) noexcept {
+  for (size_t i = 0; i < g_guest_surface_count; ++i) {
+    if (g_guest_surfaces[i] && g_guest_surfaces[i]->window == win) {
+      FreeGuestWindowSurface(g_guest_surfaces[i]);
+      g_guest_surfaces[i] = g_guest_surfaces[g_guest_surface_count - 1];
+      --g_guest_surface_count;
+      return;
+    }
+  }
+}
+
+bool AddSurfaceLocked(GuestWindowSurface* entry) noexcept {
+  auto* grown = static_cast<GuestWindowSurface**>(
+      std::realloc(g_guest_surfaces, (g_guest_surface_count + 1) * sizeof(GuestWindowSurface*)));
+  if (!grown) {
+    return false;
+  }
+  g_guest_surfaces = grown;
+  g_guest_surfaces[g_guest_surface_count++] = entry;
+  return true;
+}
+
+bool SyncGuestSurface(SDL_Window* win) {
+  if (!win) {
+    return false;
+  }
+  uint64_t src_addr = 0;
+  int pitch = 0;
+  int w = 0;
+  int h = 0;
+  {
+    MutexGuard lock(&g_guest_surfaces_mutex);
+    GuestWindowSurface* entry = FindSurfaceLocked(win);
+    if (!entry || !entry->pixels) {
+      return false;
+    }
+    src_addr = reinterpret_cast<uint64_t>(entry->pixels);
+    pitch = entry->surface.pitch;
+    w = entry->w;
+    h = entry->h;
+  }
+  return fexfn_pack_FEXWasmSDL2UploadWindowPixels(win, src_addr, pitch, w, h) == 0;
+}
+
+} // namespace
+
+extern "C" {
+
+const char* SDL_GetError(void) {
+  static __thread char err_buf[256] = {};
+  err_buf[0] = '\0';
+  (void)fexfn_pack_FEXWasmSDL2CopyError(reinterpret_cast<uint64_t>(err_buf), sizeof(err_buf));
+  return err_buf;
+}
+
+SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) {
+  if (!window) {
+    return nullptr;
+  }
+  int w = 0;
+  int h = 0;
+  if (fexfn_pack_FEXWasmSDL2GetWindowSize(window, reinterpret_cast<uint64_t>(&w),
+                                          reinterpret_cast<uint64_t>(&h)) != 0 ||
+      w <= 0 || h <= 0) {
+    return nullptr;
+  }
+  MutexGuard lock(&g_guest_surfaces_mutex);
+  if (GuestWindowSurface* existing = FindSurfaceLocked(window)) {
+    if (existing->w == w && existing->h == h) {
+      return &existing->surface;
+    }
+    RemoveSurfaceLocked(window);
+  }
+  auto* entry = static_cast<GuestWindowSurface*>(std::calloc(1, sizeof(GuestWindowSurface)));
+  if (!entry) {
+    return nullptr;
+  }
+  entry->pixels = static_cast<uint32_t*>(std::calloc(static_cast<size_t>(w) * static_cast<size_t>(h),
+                                                     sizeof(uint32_t)));
+  if (!entry->pixels || !AddSurfaceLocked(entry)) {
+    FreeGuestWindowSurface(entry);
+    return nullptr;
+  }
+  entry->window = window;
+  entry->w = w;
+  entry->h = h;
+  entry->format.format = SDL_PIXELFORMAT_ARGB8888;
+  entry->format.BitsPerPixel = 32;
+  entry->format.BytesPerPixel = 4;
+  entry->format.Rmask = 0x00FF0000u;
+  entry->format.Gmask = 0x0000FF00u;
+  entry->format.Bmask = 0x000000FFu;
+  entry->format.Amask = 0xFF000000u;
+  entry->surface.flags = 0;
+  entry->surface.format = &entry->format;
+  entry->surface.w = w;
+  entry->surface.h = h;
+  entry->surface.pitch = w * 4;
+  entry->surface.pixels = entry->pixels;
+  entry->surface.clip_rect = SDL_Rect{0, 0, w, h};
+  entry->surface.refcount = 1;
+  return &entry->surface;
+}
+
+int SDL_UpdateWindowSurface(SDL_Window* window) {
+  (void)SyncGuestSurface(window);
+  return fexfn_pack_SDL_UpdateWindowSurface(window);
+}
+
+int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int numrects) {
+  (void)SyncGuestSurface(window);
+  return fexfn_pack_SDL_UpdateWindowSurfaceRects(window, rects, numrects);
+}
+
+void SDL_DestroyWindow(SDL_Window* window) {
+  if (window) {
+    MutexGuard lock(&g_guest_surfaces_mutex);
+    RemoveSurfaceLocked(window);
+  }
+  fexfn_pack_SDL_DestroyWindow(window);
+}
+
+void SDL_Quit(void) {
+  {
+    MutexGuard lock(&g_guest_surfaces_mutex);
+    for (size_t i = 0; i < g_guest_surface_count; ++i) {
+      FreeGuestWindowSurface(g_guest_surfaces[i]);
+    }
+    std::free(g_guest_surfaces);
+    g_guest_surfaces = nullptr;
+    g_guest_surface_count = 0;
+  }
+  fexfn_pack_SDL_Quit();
+}
+
+} // extern "C"

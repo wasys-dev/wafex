@@ -46,15 +46,16 @@ if (FEX_LIBSDL2_THUNK_SIDE STREQUAL "host")
       -DARCHITECTURE_wasm64=1
       "-I${CMAKE_CURRENT_SOURCE_DIR}"
       "-isystem${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libSDL2_interface.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2ThinABI.h" "${FEX_THUNKGEN_HOST_ARGS_FILE}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libSDL2_interface.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2ThinABI.h" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2BridgeRuntime.h" "${FEX_THUNKGEN_HOST_ARGS_FILE}"
     VERBATIM)
 
   add_library(SDL2-host-64 SHARED libSDL2_Host.cpp SDL2BridgeRuntime.cpp "${_generated_interface}")
   set_target_properties(SDL2-host-64 PROPERTIES
-    OUTPUT_NAME SDL2-2.0-host
+    OUTPUT_NAME SDL2-host
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/HostLibs_64")
   target_compile_features(SDL2-host-64 PRIVATE cxx_std_20)
   target_compile_definitions(SDL2-host-64 PRIVATE ARCHITECTURE_wasm64=1)
+  set_source_files_properties(SDL2BridgeRuntime.cpp PROPERTIES COMPILE_OPTIONS "-fno-exceptions;-fno-rtti")
   target_include_directories(SDL2-host-64 PRIVATE
     "${_generated_dir}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -75,7 +76,7 @@ elseif (FEX_LIBSDL2_THUNK_SIDE STREQUAL "guest")
       -std=c++20 --target=x86_64-linux-gnu --sysroot "${FEX_X86_DEV_ROOTFS}"
       "-I${CMAKE_CURRENT_SOURCE_DIR}"
       "-isystem${FEX_SOURCE_ROOT}/ThunkLibs/include"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libSDL2_interface.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2ThinABI.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libSDL2_interface.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2ThinABI.h" "${CMAKE_CURRENT_SOURCE_DIR}/SDL2BridgeRuntime.h"
     VERBATIM)
 
   add_library(SDL2-guest SHARED libSDL2_Guest.cpp "${_generated_interface}")
@@ -87,6 +88,7 @@ elseif (FEX_LIBSDL2_THUNK_SIDE STREQUAL "guest")
     "${FEX_SOURCE_ROOT}/ThunkLibs/include")
   target_link_options(SDL2-guest PRIVATE "LINKER:-soname,libSDL2-2.0.so.0")
   target_link_options(SDL2-guest PRIVATE
+    "-Wl,--as-needed"
     "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libSDL2-guest.map")
   set_property(TARGET SDL2-guest APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/libSDL2-guest.map")

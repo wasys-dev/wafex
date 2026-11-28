@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  FexDispPixelFormat,
+  createDisplayImports,
+} from "../runtime/private-display/DisplayImports.js";
+import {
   FEX_GPU_ABI_VERSION,
   FEX_GPU_RING_HEADER_BYTES,
   FEX_GPU_RING_MAGIC,
@@ -180,4 +184,105 @@ test("command ring wrap-around with NOP tail padding and mock WebGPU/WebGL2 back
     ],
   );
   assert.equal(glCalls.length, 2);
+});
+
+test("GL clear + shader/buffer + draw_arrays + swap_buffers renders RGBA pixels onto DisplayImports", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(ev),
+  });
+  const dispHandle = disp.imports.fex_disp_v1.surface_create(
+    16,
+    16,
+    FexDispPixelFormat.ABGR8888,
+    BigInt(65536),
+    16 * 4,
+  );
+  assert.equal(dispHandle, 1);
+
+  const ringOffset = 1024;
+  const ringBytes = 512;
+  const stagingOffset = 4096;
+  const stagingBytes = 512;
+  initRing(memory, ringOffset, ringBytes);
+
+  // Stage 3 NDC triangle vertices (x, y) at staging+0
+  const stgView = new DataView(memory.buffer, stagingOffset, stagingBytes);
+  const verts = [0.0, 0.8, -0.8, -0.8, 0.8, -0.8];
+  for (let i = 0; i < verts.length; i++) stgView.setFloat32(i * 4, verts[i], true);
+
+  const gpu = createGpuImports({ memory, display: disp });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(dispHandle, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+  assert.equal(ctx, 1);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.VIEWPORT, 24);
+  v.setInt32(dataBase + cursor + 8, 0, true);
+  v.setInt32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 16, true);
+  v.setUint32(dataBase + cursor + 20, 16, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR_COLOR, 24);
+  v.setFloat32(dataBase + cursor + 8, 0.0, true);
+  v.setFloat32(dataBase + cursor + 12, 0.0, true);
+  v.setFloat32(dataBase + cursor + 16, 0.2, true);
+  v.setFloat32(dataBase + cursor + 20, 1.0, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR, 16);
+  v.setUint32(dataBase + cursor + 8, 0x4000, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, 24, true);
+  cursor += 32;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_PTR, 40);
+  v.setUint32(dataBase + cursor + 8, 0, true);
+  v.setInt32(dataBase + cursor + 12, 2, true);
+  v.setUint32(dataBase + cursor + 24, 8, true);
+  v.setUint32(dataBase + cursor + 28, 0, true);
+  v.setUint32(dataBase + cursor + 32, 1, true);
+  cursor += 40;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  v.setUint32(dataBase + cursor + 8, 4, true);
+  v.setInt32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 3, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.SWAP_BUFFERS, 16);
+  v.setInt32(dataBase + cursor + 8, dispHandle, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  cursor += 16;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(presented.length, 1);
+  assert.equal(presented[0].width, 16);
+  assert.equal(presented[0].height, 16);
+
+  // Corner pixel (0,0) has clear color [0, 0, 51, 255]
+  const px = presented[0].pixels;
+  assert.deepEqual(Array.from(px.subarray(0, 4)), [0, 0, 51, 255]);
+
+  // Center pixel (8, 8) was rasterized by the triangle (distinct non-clear color, alpha=255)
+  const centerOff = (8 * 16 + 8) * 4;
+  assert.equal(px[centerOff + 3], 255);
+  assert.notDeepEqual(Array.from(px.subarray(centerOff, centerOff + 4)), [0, 0, 51, 255]);
+
+  gpu.close();
+  disp.close();
 });

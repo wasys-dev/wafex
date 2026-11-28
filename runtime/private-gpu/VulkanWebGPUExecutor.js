@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
+
 export const FexGpuVulkanOpcode = Object.freeze({
   VK_CREATE_INSTANCE: 0x100,
   VK_CREATE_DEVICE: 0x101,
@@ -340,17 +342,21 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
 }
 
 /**
- * Direct VkCommandBuffer -> WebGPU executor.
+ * Direct VkCommandBuffer -> WebGPU executor (with deterministic software
+ * raster/clear/present fallback onto `display` when `device` is absent).
  */
 export function createVulkanWebGPUExecutor({
   device,
   canvasContext,
+  display,
   format = "bgra8unorm",
   nagaCompile,
   precompiledWgsl = new Map(),
   onPresent,
 } = {}) {
-  if (!device) throw new TypeError("createVulkanWebGPUExecutor requires a GPUDevice");
+  if (!device && !display) {
+    throw new TypeError("createVulkanWebGPUExecutor requires a GPUDevice or display");
+  }
 
   const wgslCache = new Map();
   const state = {
@@ -365,9 +371,126 @@ export function createVulkanWebGPUExecutor({
     pipelineLayouts: new Map(),
     bindGroups: new Map(),
     pipelines: new Map(),
+    activeSwapchainId: 0,
+    boundVertexBufferId: 0,
+    boundVertexOffset: 0,
+    inRenderPass: false,
+    softBuffers: new Map(),
+    softFramebuffers: new Map(),
   };
 
+  function getOrCreateSoftFramebuffer(swapchainId) {
+    const sc = state.swapchains.get(swapchainId);
+    const surf = display?.getSurface?.(sc?.dispHandle ?? 0);
+    const width = sc?.width || surf?.width || 64;
+    const height = sc?.height || surf?.height || 64;
+    let entry = state.softFramebuffers.get(swapchainId);
+    if (!entry || entry.width !== width || entry.height !== height) {
+      entry = { width, height, pixels: new Uint8Array(width * height * 4) };
+      state.softFramebuffers.set(swapchainId, entry);
+    }
+    return { entry, dispHandle: sc?.dispHandle ?? surf?.handle ?? 0 };
+  }
+
+  function executeBatchSoftware(commands) {
+    for (const cmd of commands) {
+      switch (cmd.type) {
+        case FexGpuVulkanOpcode.VK_CREATE_INSTANCE:
+          state.instances.add(cmd.instanceId);
+          break;
+        case FexGpuVulkanOpcode.VK_CREATE_DEVICE:
+          state.devices.add(cmd.deviceId);
+          break;
+        case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN:
+          state.swapchains.set(cmd.swapchainId, {
+            dispHandle: cmd.dispHandle,
+            width: cmd.width,
+            height: cmd.height,
+            format: cmd.format,
+          });
+          state.activeSwapchainId = cmd.swapchainId;
+          break;
+        case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
+          const compiled = compileSpirvToWgsl(cmd.code, {
+            stageHint: cmd.stageHint,
+            cache: wgslCache,
+            precompiledWgsl,
+            nagaCompile,
+          });
+          state.shaders.set(cmd.moduleId, { wgsl: compiled.wgsl, hash: compiled.hash });
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CREATE_BUFFER:
+          state.softBuffers.set(cmd.bufferId, new Uint8Array(Math.max(4, cmd.sizeBytes)));
+          break;
+        case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
+          let buf = state.softBuffers.get(cmd.bufferId);
+          if (!buf) {
+            buf = new Uint8Array(cmd.dstOffset + cmd.dataBytes);
+            state.softBuffers.set(cmd.bufferId, buf);
+          }
+          if (cmd.dstOffset + cmd.data.byteLength <= buf.byteLength) {
+            buf.set(cmd.data, cmd.dstOffset);
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE:
+          state.pipelines.set(cmd.pipelineId, { kind: "graphics" });
+          break;
+        case FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE:
+          state.pipelines.set(cmd.pipelineId, { kind: "compute" });
+          break;
+        case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS: {
+          state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
+          state.inRenderPass = true;
+          const { entry } = getOrCreateSoftFramebuffer(state.activeSwapchainId);
+          if (cmd.loadOp !== 0) {
+            clearRgbaBuffer(entry.pixels, entry.width, entry.height, null, cmd.r, cmd.g, cmd.b, cmd.a);
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS:
+          state.boundVertexBufferId = cmd.bufferId;
+          state.boundVertexOffset = cmd.offsetBytes;
+          break;
+        case FexGpuVulkanOpcode.VK_CMD_DRAW: {
+          if (state.inRenderPass) {
+            const { entry } = getOrCreateSoftFramebuffer(state.activeSwapchainId);
+            const vb = state.softBuffers.get(state.boundVertexBufferId) ?? null;
+            drawTrianglesToRgbaBuffer(entry.pixels, entry.width, entry.height, null, {
+              vertexBytes: vb,
+              stride: 8,
+              offset: state.boundVertexOffset,
+              first: cmd.firstVertex,
+              count: cmd.vertexCount,
+            });
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS:
+          state.inRenderPass = false;
+          break;
+        case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
+          const scId = cmd.swapchainId || state.activeSwapchainId;
+          const { entry, dispHandle } = getOrCreateSoftFramebuffer(scId);
+          if (display && dispHandle > 0) {
+            display.writeSurfaceRgba(dispHandle, entry.pixels, 0, 0, entry.width, entry.height);
+            display.imports.fex_disp_v1.surface_present(dispHandle, 0, 0, entry.width, entry.height, 1);
+          }
+          onPresent?.({ swapchainId: scId, imageIndex: cmd.imageIndex, dispHandle });
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+
   function executeBatch(commands) {
+    if (!device) {
+      executeBatchSoftware(commands);
+      return;
+    }
     const encoder = device.createCommandEncoder();
     let renderPass = null;
     let computePass = null;
