@@ -51,6 +51,13 @@ export const FexGpuOpcode = Object.freeze({
   REGISTER_UNIFORM: 0x2c,
   BIND_ATTRIB_LOCATION: 0x2d,
   ENABLE_VERTEX_ATTRIB: 0x2e,
+  GEN_FRAMEBUFFERS: 0x2f,
+  BIND_FRAMEBUFFER: 0x30,
+  FRAMEBUFFER_TEXTURE_2D: 0x31,
+  TEX_SUB_IMAGE_STAGING: 0x32,
+  DELETE_RESOURCE: 0x33,
+  CULL_FRONT_FACE: 0x34,
+  UNIFORM_1F_2F_3F: 0x35,
 });
 
 const EINVAL = 22;
@@ -428,6 +435,84 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) 
         flags,
         index: view.getUint32(offset + 8, true),
         enable: view.getUint32(offset + 12, true) !== 0,
+      };
+    case FexGpuOpcode.GEN_FRAMEBUFFERS:
+      if (sizeBytes < 16) throw new RangeError("truncated GEN_FRAMEBUFFERS packet");
+      return {
+        type,
+        flags,
+        fboId: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.BIND_FRAMEBUFFER:
+      if (sizeBytes < 16) throw new RangeError("truncated BIND_FRAMEBUFFER packet");
+      return {
+        type,
+        flags,
+        target: view.getUint32(offset + 8, true),
+        fboId: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.FRAMEBUFFER_TEXTURE_2D:
+      if (sizeBytes < 32) throw new RangeError("truncated FRAMEBUFFER_TEXTURE_2D packet");
+      return {
+        type,
+        flags,
+        target: view.getUint32(offset + 8, true),
+        attachment: view.getUint32(offset + 12, true),
+        textarget: view.getUint32(offset + 16, true),
+        textureId: view.getUint32(offset + 20, true),
+        level: view.getInt32(offset + 24, true),
+      };
+    case FexGpuOpcode.TEX_SUB_IMAGE_STAGING: {
+      if (sizeBytes < 56) throw new RangeError("truncated TEX_SUB_IMAGE_STAGING packet");
+      const stagingOffset = view.getUint32(offset + 44, true);
+      const dataBytes = view.getUint32(offset + 48, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("TEX_SUB_IMAGE_STAGING staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        textureId: view.getUint32(offset + 8, true),
+        target: view.getUint32(offset + 12, true),
+        level: view.getInt32(offset + 16, true),
+        xoffset: view.getInt32(offset + 20, true),
+        yoffset: view.getInt32(offset + 24, true),
+        width: view.getUint32(offset + 28, true),
+        height: view.getUint32(offset + 32, true),
+        format: view.getUint32(offset + 36, true),
+        texType: view.getUint32(offset + 40, true),
+        stagingOffset,
+        dataBytes,
+        data: sliceStaging(stagingOffset, dataBytes),
+      };
+    }
+    case FexGpuOpcode.DELETE_RESOURCE:
+      if (sizeBytes < 16) throw new RangeError("truncated DELETE_RESOURCE packet");
+      return {
+        type,
+        flags,
+        kind: view.getUint32(offset + 8, true),
+        id: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.CULL_FRONT_FACE:
+      if (sizeBytes < 16) throw new RangeError("truncated CULL_FRONT_FACE packet");
+      return {
+        type,
+        flags,
+        op: view.getUint32(offset + 8, true),
+        mode: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.UNIFORM_1F_2F_3F:
+      if (sizeBytes < 32) throw new RangeError("truncated UNIFORM_1F_2F_3F packet");
+      return {
+        type,
+        flags,
+        location: view.getInt32(offset + 8, true),
+        count: view.getUint32(offset + 12, true),
+        v0: view.getFloat32(offset + 16, true),
+        v1: view.getFloat32(offset + 20, true),
+        v2: view.getFloat32(offset + 24, true),
+        componentCount: view.getUint32(offset + 28, true),
       };
     default:
       if (isVulkanOpcode(type)) {
@@ -1026,6 +1111,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         buffers: new Map(),
         textures: new Map(),
         vaos: new Map(),
+        fbos: new Map(),
         uniformLocations: new Map(),
         activeProgramId: 0,
         viewport: { x: 0, y: 0, width: canvas?.width || 300, height: canvas?.height || 300 },
@@ -1040,6 +1126,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         for (const b of state.buffers.values()) gl.deleteBuffer?.(b);
         for (const t of state.textures.values()) gl.deleteTexture?.(t);
         for (const v of state.vaos.values()) gl.deleteVertexArray?.(v);
+        for (const f of state.fbos.values()) gl.deleteFramebuffer?.(f);
         contexts.delete(ctx.handle);
       }
     },
@@ -1249,6 +1336,96 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
               gl.disableVertexAttribArray?.(cmd.index);
             }
             break;
+          case FexGpuOpcode.GEN_FRAMEBUFFERS:
+            state.fbos.set(cmd.fboId, gl.createFramebuffer?.());
+            break;
+          case FexGpuOpcode.BIND_FRAMEBUFFER: {
+            if (cmd.fboId === 0) {
+              gl.bindFramebuffer?.(cmd.target, null);
+            } else {
+              let fbo = state.fbos.get(cmd.fboId);
+              if (!fbo) {
+                fbo = gl.createFramebuffer?.();
+                state.fbos.set(cmd.fboId, fbo);
+              }
+              gl.bindFramebuffer?.(cmd.target, fbo);
+            }
+            break;
+          }
+          case FexGpuOpcode.FRAMEBUFFER_TEXTURE_2D: {
+            const t = state.textures.get(cmd.textureId) ?? null;
+            gl.framebufferTexture2D?.(cmd.target, cmd.attachment, cmd.textarget, t, cmd.level);
+            break;
+          }
+          case FexGpuOpcode.TEX_SUB_IMAGE_STAGING: {
+            const t = state.textures.get(cmd.textureId);
+            if (t) gl.bindTexture?.(cmd.target, t);
+            gl.texSubImage2D?.(
+              cmd.target,
+              cmd.level,
+              cmd.xoffset,
+              cmd.yoffset,
+              cmd.width,
+              cmd.height,
+              cmd.format,
+              cmd.texType,
+              cmd.data,
+            );
+            break;
+          }
+          case FexGpuOpcode.DELETE_RESOURCE: {
+            if (cmd.kind === 1) {
+              const b = state.buffers.get(cmd.id);
+              if (b) {
+                gl.deleteBuffer?.(b);
+                state.buffers.delete(cmd.id);
+              }
+            } else if (cmd.kind === 2) {
+              const t = state.textures.get(cmd.id);
+              if (t) {
+                gl.deleteTexture?.(t);
+                state.textures.delete(cmd.id);
+              }
+            } else if (cmd.kind === 3) {
+              const s = state.shaders.get(cmd.id);
+              if (s) {
+                gl.deleteShader?.(s);
+                state.shaders.delete(cmd.id);
+              }
+            } else if (cmd.kind === 4) {
+              const p = state.programs.get(cmd.id);
+              if (p) {
+                gl.deleteProgram?.(p);
+                state.programs.delete(cmd.id);
+              }
+            } else if (cmd.kind === 5) {
+              const v = state.vaos.get(cmd.id);
+              if (v) {
+                gl.deleteVertexArray?.(v);
+                state.vaos.delete(cmd.id);
+              }
+            } else if (cmd.kind === 6) {
+              const f = state.fbos.get(cmd.id);
+              if (f) {
+                gl.deleteFramebuffer?.(f);
+                state.fbos.delete(cmd.id);
+              }
+            }
+            break;
+          }
+          case FexGpuOpcode.CULL_FRONT_FACE:
+            if (cmd.op === 1) gl.cullFace?.(cmd.mode);
+            else if (cmd.op === 2) gl.frontFace?.(cmd.mode);
+            break;
+          case FexGpuOpcode.UNIFORM_1F_2F_3F: {
+            const loc = state.uniformLocations.get(`${state.activeProgramId}:${cmd.location}`) ?? null;
+            if (loc !== null) {
+              if (cmd.componentCount === 1) gl.uniform1f?.(loc, cmd.v0);
+              else if (cmd.componentCount === 2) gl.uniform2f?.(loc, cmd.v0, cmd.v1);
+              else if (cmd.componentCount === 3) gl.uniform3f?.(loc, cmd.v0, cmd.v1, cmd.v2);
+            }
+            break;
+          }
           default:
             break;
         }

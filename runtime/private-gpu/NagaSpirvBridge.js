@@ -1,5 +1,242 @@
 // SPDX-License-Identifier: MIT
 
+const SPIRV_MAGIC = 0x07230203;
+const OP_TYPE_IMAGE = 25;
+const OP_TYPE_SAMPLER = 26;
+const OP_TYPE_SAMPLED_IMAGE = 27;
+const OP_TYPE_POINTER = 32;
+const OP_FUNCTION = 54;
+const OP_VARIABLE = 59;
+const OP_LOAD = 61;
+const OP_DECORATE = 71;
+const OP_SAMPLED_IMAGE = 86;
+const STORAGE_UNIFORM_CONSTANT = 0;
+const DEC_BINDING = 33;
+const DEC_DESCRIPTOR_SET = 34;
+
+function encodeWord(opcode, wordCount) {
+  return ((wordCount & 0xffff) << 16) | (opcode & 0xffff);
+}
+
+/**
+ * Split UniformConstant OpTypeSampledImage variables into separate OpTypeImage
+ * (Binding B) and OpTypeSampler (Binding B + 16) variables, rewriting OpLoad
+ * into OpLoad(image) + OpLoad(sampler) + OpSampledImage so naga spv-in can
+ * translate Vulkan combined-image-sampler shaders to WGSL.
+ *
+ * @param {Uint8Array | ArrayBufferView | ArrayBuffer} spvBytes
+ * @returns {Uint8Array}
+ */
+export function splitCombinedImageSamplers(spvBytes) {
+  let spv;
+  if (spvBytes instanceof Uint8Array) {
+    spv = spvBytes;
+  } else if (ArrayBuffer.isView(spvBytes)) {
+    spv = new Uint8Array(spvBytes.buffer, spvBytes.byteOffset, spvBytes.byteLength);
+  } else if (spvBytes instanceof ArrayBuffer) {
+    spv = new Uint8Array(spvBytes);
+  } else {
+    throw new TypeError("splitCombinedImageSamplers: expected Uint8Array or ArrayBuffer");
+  }
+
+  if (spv.byteLength < 20 || (spv.byteLength & 3) !== 0) {
+    return spv;
+  }
+  const view = new DataView(spv.buffer, spv.byteOffset, spv.byteLength);
+  if (view.getUint32(0, true) !== SPIRV_MAGIC) {
+    return spv;
+  }
+
+  const wordCountTotal = spv.byteLength >>> 2;
+  const words = new Uint32Array(wordCountTotal);
+  for (let i = 0; i < wordCountTotal; i++) {
+    words[i] = view.getUint32(i * 4, true);
+  }
+
+  let samplerTypeId = 0;
+  let samplerPtrTypeId = 0;
+  const sampledImageTypes = new Map(); // sampledImageTypeId -> imageTypeId
+  const ptrTypes = new Map(); // ptrTypeId -> { storageClass, pointeeTypeId }
+  const uniformConstPtrByPointee = new Map(); // pointeeTypeId -> ptrTypeId
+  const combinedVars = new Map(); // varId -> { imageTypeId, binding, descriptorSet, ... }
+  const varDecorations = new Map(); // varId -> { binding, descriptorSet }
+
+  let idx = 5;
+  while (idx < wordCountTotal) {
+    const wc = words[idx] >>> 16;
+    const op = words[idx] & 0xffff;
+    if (wc === 0 || idx + wc > wordCountTotal) {
+      return spv;
+    }
+    if (op === OP_TYPE_SAMPLER && wc >= 2) {
+      samplerTypeId = words[idx + 1];
+    } else if (op === OP_TYPE_SAMPLED_IMAGE && wc >= 3) {
+      sampledImageTypes.set(words[idx + 1], words[idx + 2]);
+    } else if (op === OP_TYPE_POINTER && wc >= 4) {
+      const id = words[idx + 1];
+      const sc = words[idx + 2];
+      const pointee = words[idx + 3];
+      ptrTypes.set(id, { storageClass: sc, pointeeTypeId: pointee });
+      if (sc === STORAGE_UNIFORM_CONSTANT && !uniformConstPtrByPointee.has(pointee)) {
+        uniformConstPtrByPointee.set(pointee, id);
+      }
+    } else if (op === OP_DECORATE && wc >= 4) {
+      const target = words[idx + 1];
+      const dec = words[idx + 2];
+      if (dec === DEC_BINDING || dec === DEC_DESCRIPTOR_SET) {
+        let info = varDecorations.get(target);
+        if (!info) {
+          info = { binding: 0, descriptorSet: 0 };
+          varDecorations.set(target, info);
+        }
+        if (dec === DEC_BINDING) info.binding = words[idx + 3];
+        else info.descriptorSet = words[idx + 3];
+      }
+    } else if (op === OP_VARIABLE && wc >= 4) {
+      const ptrTypeId = words[idx + 1];
+      const varId = words[idx + 2];
+      const sc = words[idx + 3];
+      if (sc === STORAGE_UNIFORM_CONSTANT) {
+        const ptrInfo = ptrTypes.get(ptrTypeId);
+        const imageTypeId = ptrInfo ? sampledImageTypes.get(ptrInfo.pointeeTypeId) : undefined;
+        if (imageTypeId !== undefined) {
+          const dec = varDecorations.get(varId) ?? { binding: 0, descriptorSet: 0 };
+          combinedVars.set(varId, {
+            imageTypeId,
+            binding: dec.binding,
+            descriptorSet: dec.descriptorSet,
+            imgPtrTypeId: 0,
+            imgVarId: 0,
+            smpVarId: 0,
+          });
+        }
+      }
+    } else if (op === OP_FUNCTION) {
+      break;
+    }
+    idx += wc;
+  }
+
+  if (combinedVars.size === 0) {
+    return spv;
+  }
+
+  let nextId = words[3];
+  const needEmitSamplerType = samplerTypeId === 0;
+  if (needEmitSamplerType) {
+    samplerTypeId = nextId++;
+  } else {
+    samplerPtrTypeId = uniformConstPtrByPointee.get(samplerTypeId) ?? 0;
+  }
+  const needEmitSamplerPtrType = samplerPtrTypeId === 0;
+  if (needEmitSamplerPtrType) {
+    samplerPtrTypeId = nextId++;
+  }
+
+  const newImgPtrTypes = new Map(); // imageTypeId -> ptrTypeId
+  for (const info of combinedVars.values()) {
+    let imgPtr = uniformConstPtrByPointee.get(info.imageTypeId) ?? newImgPtrTypes.get(info.imageTypeId);
+    if (!imgPtr) {
+      imgPtr = nextId++;
+      newImgPtrTypes.set(info.imageTypeId, imgPtr);
+    }
+    info.imgPtrTypeId = imgPtr;
+    info.imgVarId = nextId++;
+    info.smpVarId = nextId++;
+  }
+
+  const out = [words[0], words[1], words[2], 0, words[4]];
+  let emittedSamplerDecls = !needEmitSamplerType && !needEmitSamplerPtrType;
+  const emittedImgPtrTypes = new Set();
+
+  const emitSamplerDeclsIfNeeded = () => {
+    if (emittedSamplerDecls) return;
+    emittedSamplerDecls = true;
+    if (needEmitSamplerType) {
+      out.push(encodeWord(OP_TYPE_SAMPLER, 2), samplerTypeId);
+    }
+    if (needEmitSamplerPtrType) {
+      out.push(
+        encodeWord(OP_TYPE_POINTER, 4),
+        samplerPtrTypeId,
+        STORAGE_UNIFORM_CONSTANT,
+        samplerTypeId,
+      );
+    }
+  };
+
+  idx = 5;
+  while (idx < wordCountTotal) {
+    const wc = words[idx] >>> 16;
+    const op = words[idx] & 0xffff;
+
+    if (op === OP_DECORATE && wc >= 3 && combinedVars.has(words[idx + 1])) {
+      const info = combinedVars.get(words[idx + 1]);
+      const dec = words[idx + 2];
+      if (dec === DEC_BINDING && wc >= 4) {
+        out.push(encodeWord(OP_DECORATE, 4), info.imgVarId, DEC_BINDING, info.binding);
+        out.push(encodeWord(OP_DECORATE, 4), info.smpVarId, DEC_BINDING, info.binding + 16);
+      } else if (dec === DEC_DESCRIPTOR_SET && wc >= 4) {
+        out.push(encodeWord(OP_DECORATE, 4), info.imgVarId, DEC_DESCRIPTOR_SET, info.descriptorSet);
+        out.push(encodeWord(OP_DECORATE, 4), info.smpVarId, DEC_DESCRIPTOR_SET, info.descriptorSet);
+      } else {
+        out.push(words[idx], info.imgVarId);
+        for (let k = 2; k < wc; k++) out.push(words[idx + k]);
+      }
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_TYPE_SAMPLED_IMAGE || op === OP_FUNCTION) {
+      emitSamplerDeclsIfNeeded();
+    }
+
+    if (op === OP_VARIABLE && wc >= 4 && combinedVars.has(words[idx + 2])) {
+      emitSamplerDeclsIfNeeded();
+      const info = combinedVars.get(words[idx + 2]);
+      if (newImgPtrTypes.has(info.imageTypeId) && !emittedImgPtrTypes.has(info.imageTypeId)) {
+        emittedImgPtrTypes.add(info.imageTypeId);
+        out.push(
+          encodeWord(OP_TYPE_POINTER, 4),
+          info.imgPtrTypeId,
+          STORAGE_UNIFORM_CONSTANT,
+          info.imageTypeId,
+        );
+      }
+      out.push(encodeWord(OP_VARIABLE, 4), info.imgPtrTypeId, info.imgVarId, STORAGE_UNIFORM_CONSTANT);
+      out.push(encodeWord(OP_VARIABLE, 4), samplerPtrTypeId, info.smpVarId, STORAGE_UNIFORM_CONSTANT);
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_LOAD && wc >= 4 && combinedVars.has(words[idx + 3])) {
+      const resType = words[idx + 1];
+      const resId = words[idx + 2];
+      const info = combinedVars.get(words[idx + 3]);
+      const loadedImgId = nextId++;
+      const loadedSmpId = nextId++;
+      out.push(encodeWord(OP_LOAD, 4), info.imageTypeId, loadedImgId, info.imgVarId);
+      out.push(encodeWord(OP_LOAD, 4), samplerTypeId, loadedSmpId, info.smpVarId);
+      out.push(encodeWord(OP_SAMPLED_IMAGE, 5), resType, resId, loadedImgId, loadedSmpId);
+      idx += wc;
+      continue;
+    }
+
+    for (let k = 0; k < wc; k++) {
+      out.push(words[idx + k]);
+    }
+    idx += wc;
+  }
+
+  out[3] = nextId;
+  const result = new Uint8Array(out.length * 4);
+  const outView = new DataView(result.buffer);
+  for (let i = 0; i < out.length; i++) {
+    outView.setUint32(i * 4, out[i], true);
+  }
+  return result;
+}
+
 /**
  * Instantiate the zero-dependency naga-spv-wgsl Wasm module and return a
  * synchronous `nagaCompile(spvBytes)` callback compatible with
@@ -42,6 +279,8 @@ export function createNagaSpirvCompiler(wasmBytes) {
     if (spv.byteLength === 0) {
       throw new RangeError("nagaCompile: empty SPIR-V input");
     }
+
+    spv = splitCombinedImageSamplers(spv);
 
     const inPtr = alloc(spv.byteLength) >>> 0;
     const scratchPtr = alloc(8) >>> 0;

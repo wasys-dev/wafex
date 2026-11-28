@@ -38,7 +38,14 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_DESTROY_SHADER_MODULE = 0x118,
   FEX_GPU_VK_CMD_BIND_INDEX_BUFFER = 0x119,
   FEX_GPU_VK_CMD_DRAW_INDEXED = 0x11A,
+  FEX_GPU_VK_CMD_CREATE_SAMPLER = 0x11B,
+  FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE = 0x11C,
+  FEX_GPU_VK_CMD_SET_VIEWPORT = 0x11D,
+  FEX_GPU_VK_CMD_SET_SCISSOR = 0x11E,
+  FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING = 0x11F,
 };
+
+#define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
 
 typedef struct FexGpuVkCmdCreateInstance {
   FexGpuCmdHeader hdr;
@@ -249,6 +256,56 @@ typedef struct FexGpuVkCmdQueuePresent {
   uint32_t reserved;
 } FexGpuVkCmdQueuePresent;
 
+typedef struct FexGpuVkCmdCreateSampler {
+  FexGpuCmdHeader hdr;
+  uint32_t sampler_id;
+  uint32_t mag_filter;
+  uint32_t min_filter;
+  uint32_t mipmap_mode;
+  uint32_t address_u;
+  uint32_t address_v;
+} FexGpuVkCmdCreateSampler;
+
+typedef struct FexGpuVkCmdCopyBufferToImage {
+  FexGpuCmdHeader hdr;
+  uint32_t src_buffer_id;
+  uint32_t dst_image_id;
+  uint32_t src_offset;
+  uint32_t bytes_per_row;
+  uint32_t width;
+  uint32_t height;
+  uint32_t mip_level;
+  uint32_t array_layer;
+} FexGpuVkCmdCopyBufferToImage;
+
+typedef struct FexGpuVkCmdSetViewport {
+  FexGpuCmdHeader hdr;
+  float x;
+  float y;
+  float width;
+  float height;
+  float min_depth;
+  float max_depth;
+} FexGpuVkCmdSetViewport;
+
+typedef struct FexGpuVkCmdSetScissor {
+  FexGpuCmdHeader hdr;
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+} FexGpuVkCmdSetScissor;
+
+typedef struct FexGpuVkCmdUploadImageStaging {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t staging_offset;
+  uint32_t data_bytes;
+  uint32_t width;
+  uint32_t height;
+  uint32_t bytes_per_row;
+} FexGpuVkCmdUploadImageStaging;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -275,6 +332,11 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDispatch) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdEndRenderPass) == 8, "size 8");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueueSubmit) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueuePresent) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateSampler) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyBufferToImage) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetViewport) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetScissor) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadImageStaging) == 32, "size 32");
 
 #undef FEX_VK_STATIC_ASSERT
 

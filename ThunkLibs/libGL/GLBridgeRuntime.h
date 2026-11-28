@@ -61,6 +61,9 @@ typedef ptrdiff_t GLsizeiptr;
 #define GL_COMPILE_STATUS 0x8B81u
 #define GL_LINK_STATUS 0x8B82u
 #define GL_INFO_LOG_LENGTH 0x8B84u
+#define GL_FRAMEBUFFER 0x8D40u
+#define GL_COLOR_ATTACHMENT0 0x8CE0u
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5u
 
 void fex_glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
 void fex_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
@@ -109,6 +112,26 @@ void fex_glGetShaderiv(GLuint shader, GLenum pname, GLint* params);
 void fex_glGetProgramiv(GLuint program, GLenum pname, GLint* params);
 void fex_glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei* length, GLchar* infoLog);
 void fex_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, GLchar* infoLog);
+void fex_glGenFramebuffers(GLsizei n, GLuint* framebuffers);
+void fex_glBindFramebuffer(GLenum target, GLuint framebuffer);
+void fex_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture,
+                                GLint level);
+GLenum fex_glCheckFramebufferStatus(GLenum target);
+void fex_glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers);
+void fex_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+                         GLsizei height, GLenum format, GLenum type, const void* pixels);
+void fex_glDeleteBuffers(GLsizei n, const GLuint* buffers);
+void fex_glDeleteTextures(GLsizei n, const GLuint* textures);
+void fex_glDeleteShader(GLuint shader);
+void fex_glDeleteProgram(GLuint program);
+void fex_glDeleteVertexArrays(GLsizei n, const GLuint* arrays);
+void fex_glCullFace(GLenum mode);
+void fex_glFrontFace(GLenum mode);
+void fex_glUniform1f(GLint location, GLfloat v0);
+void fex_glUniform2f(GLint location, GLfloat v0, GLfloat v1);
+void fex_glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2);
+void fex_glUniform3fv(GLint location, GLsizei count, const GLfloat* value);
+void fex_glUniform1fv(GLint location, GLsizei count, const GLfloat* value);
 
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window);
 void fex_SDL_GL_DeleteContext(SDL_GLContext context);

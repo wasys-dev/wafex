@@ -173,6 +173,11 @@ static int fexfn_impl_libX11_fex_XFillRectangle(Display* display, Drawable d, GC
   return ::fex_XFillRectangle(display, d, gc, x, y, width, height);
 }
 
+static int fexfn_impl_libX11_fex_XResizeWindow(Display* display, Window w, unsigned int width,
+                                               unsigned int height) {
+  return ::fex_XResizeWindow(display, w, width, height);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libX11() {
   return exports;
 }

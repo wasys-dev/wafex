@@ -28,6 +28,11 @@
     XSetNormalHints;
     XFree;
     XLookupString;
+    XInitThreads;
+    XInternAtom;
+    XSetWMProtocols;
+    XChangeProperty;
+    XResizeWindow;
     fex_XOpenDisplay;
     fex_XCloseDisplay;
     fex_XDefaultScreen;

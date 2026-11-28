@@ -12,6 +12,7 @@ $end_info$
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstring>
 
 #include "thunkgen_guest_libX11.inl"
 
@@ -364,6 +365,55 @@ int XLookupString(XKeyEvent* event_struct, char* buffer_return, int bytes_buffer
     return 1;
   }
   return 0;
+}
+
+int XInitThreads(void) {
+  return 1;
+}
+
+Atom XInternAtom(Display* dpy, const char* atom_name, Bool only_if_exists) {
+  (void)dpy;
+  (void)only_if_exists;
+  if (!atom_name) {
+    return 0;
+  }
+  if (std::strcmp(atom_name, "WM_PROTOCOLS") == 0) {
+    return 1;
+  }
+  if (std::strcmp(atom_name, "WM_DELETE_WINDOW") == 0) {
+    return 2;
+  }
+  Atom h = 2166136261ul;
+  for (const char* p = atom_name; *p; ++p) {
+    h ^= static_cast<unsigned char>(*p);
+    h *= 16777619ul;
+  }
+  return (h == 0) ? 3ul : h;
+}
+
+int XSetWMProtocols(Display* dpy, Window w, Atom* protocols, int count) {
+  (void)dpy;
+  (void)w;
+  (void)protocols;
+  (void)count;
+  return 1;
+}
+
+int XChangeProperty(Display* dpy, Window w, Atom property, Atom type, int format, int mode,
+                    const unsigned char* data, int nelements) {
+  (void)dpy;
+  (void)w;
+  (void)property;
+  (void)type;
+  (void)format;
+  (void)mode;
+  (void)data;
+  (void)nelements;
+  return 1;
+}
+
+int XResizeWindow(Display* dpy, Window w, unsigned int width, unsigned int height) {
+  return fex_XResizeWindow(UnwrapDisplay(dpy), w, width, height);
 }
 
 } // extern "C"

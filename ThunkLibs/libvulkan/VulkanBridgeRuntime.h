@@ -3,6 +3,7 @@
 
 #include "VulkanBridgeABI.h"
 
+#include <cstddef>
 #include <cstdint>
 
 extern "C" {
@@ -36,6 +37,7 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_BUFFER_USAGE_INDEX_BUFFER_BIT 0x00000040u
 #define VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 0x00000080u
 
+#define VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1u
 #define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER 6u
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
 
@@ -91,6 +93,7 @@ typedef struct VkDescriptorSet_T* VkDescriptorSet;
 typedef struct VkImage_T* VkImage;
 typedef struct VkImageView_T* VkImageView;
 typedef struct VkSampler_T* VkSampler;
+typedef struct VkPipelineCache_T* VkPipelineCache;
 
 typedef struct VkApplicationInfo {
   uint32_t sType;
@@ -113,6 +116,18 @@ typedef struct VkInstanceCreateInfo {
   const char* const* ppEnabledExtensionNames;
 } VkInstanceCreateInfo;
 
+typedef struct alignas(8) VkPhysicalDeviceLimits {
+  uint8_t raw[504];
+} VkPhysicalDeviceLimits;
+
+typedef struct VkPhysicalDeviceSparseProperties {
+  VkBool32 residencyStandard2DBlockShape;
+  VkBool32 residencyStandard2DMultisampleBlockShape;
+  VkBool32 residencyStandard3DBlockShape;
+  VkBool32 residencyAlignedMipSize;
+  VkBool32 residencyNonResidentStrict;
+} VkPhysicalDeviceSparseProperties;
+
 typedef struct VkPhysicalDeviceProperties {
   uint32_t apiVersion;
   uint32_t driverVersion;
@@ -121,6 +136,8 @@ typedef struct VkPhysicalDeviceProperties {
   uint32_t deviceType;
   char deviceName[256];
   uint8_t pipelineCacheUUID[16];
+  VkPhysicalDeviceLimits limits;
+  VkPhysicalDeviceSparseProperties sparseProperties;
 } VkPhysicalDeviceProperties;
 
 typedef struct VkQueueFamilyProperties {
@@ -185,6 +202,14 @@ typedef struct VkSwapchainCreateInfoKHR {
   VkExtent2D imageExtent;
   uint32_t imageArrayLayers;
   VkFlags imageUsage;
+  uint32_t imageSharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
+  uint32_t preTransform;
+  uint32_t compositeAlpha;
+  uint32_t presentMode;
+  VkBool32 clipped;
+  VkSwapchainKHR oldSwapchain;
 } VkSwapchainCreateInfoKHR;
 
 typedef struct VkShaderModuleCreateInfo {
@@ -202,6 +227,8 @@ typedef struct VkBufferCreateInfo {
   VkDeviceSize size;
   VkFlags usage;
   uint32_t sharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
 } VkBufferCreateInfo;
 
 typedef struct VkMemoryAllocateInfo {
@@ -263,6 +290,12 @@ typedef struct VkDescriptorBufferInfo {
   VkDeviceSize range;
 } VkDescriptorBufferInfo;
 
+typedef struct VkDescriptorImageInfo {
+  VkSampler sampler;
+  VkImageView imageView;
+  uint32_t imageLayout;
+} VkDescriptorImageInfo;
+
 typedef struct VkWriteDescriptorSet {
   uint32_t sType;
   const void* pNext;
@@ -271,7 +304,7 @@ typedef struct VkWriteDescriptorSet {
   uint32_t dstArrayElement;
   uint32_t descriptorCount;
   uint32_t descriptorType;
-  const void* pImageInfo;
+  const VkDescriptorImageInfo* pImageInfo;
   const VkDescriptorBufferInfo* pBufferInfo;
   const void* pTexelBufferView;
 } VkWriteDescriptorSet;
@@ -335,6 +368,16 @@ typedef struct VkPipelineRasterizationStateCreateInfo {
   float lineWidth;
 } VkPipelineRasterizationStateCreateInfo;
 
+typedef struct VkStencilOpState {
+  uint32_t failOp;
+  uint32_t passOp;
+  uint32_t depthFailOp;
+  uint32_t compareOp;
+  uint32_t compareMask;
+  uint32_t writeMask;
+  uint32_t reference;
+} VkStencilOpState;
+
 typedef struct VkPipelineDepthStencilStateCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -344,6 +387,10 @@ typedef struct VkPipelineDepthStencilStateCreateInfo {
   uint32_t depthCompareOp;
   VkBool32 depthBoundsTestEnable;
   VkBool32 stencilTestEnable;
+  VkStencilOpState front;
+  VkStencilOpState back;
+  float minDepthBounds;
+  float maxDepthBounds;
 } VkPipelineDepthStencilStateCreateInfo;
 
 typedef struct VkGraphicsPipelineCreateInfo {
@@ -352,12 +399,20 @@ typedef struct VkGraphicsPipelineCreateInfo {
   VkFlags flags;
   uint32_t stageCount;
   const VkPipelineShaderStageCreateInfo* pStages;
+  const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
+  const void* pInputAssemblyState;
+  const void* pTessellationState;
+  const void* pViewportState;
+  const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
+  const void* pMultisampleState;
+  const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
+  const void* pColorBlendState;
+  const void* pDynamicState;
   VkPipelineLayout layout;
   VkRenderPass renderPass;
   uint32_t subpass;
-  const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
-  const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
-  const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
+  VkPipeline basePipelineHandle;
+  int32_t basePipelineIndex;
 } VkGraphicsPipelineCreateInfo;
 
 typedef struct VkComputePipelineCreateInfo {
@@ -366,7 +421,25 @@ typedef struct VkComputePipelineCreateInfo {
   VkFlags flags;
   VkPipelineShaderStageCreateInfo stage;
   VkPipelineLayout layout;
+  VkPipeline basePipelineHandle;
+  int32_t basePipelineIndex;
 } VkComputePipelineCreateInfo;
+
+#ifdef __cplusplus
+static_assert(sizeof(VkPhysicalDeviceProperties) == 824);
+static_assert(offsetof(VkPhysicalDeviceProperties, limits) == 296);
+static_assert(offsetof(VkPhysicalDeviceProperties, sparseProperties) == 800);
+static_assert(sizeof(VkSwapchainCreateInfoKHR) == 104);
+static_assert(sizeof(VkBufferCreateInfo) == 56);
+static_assert(sizeof(VkStencilOpState) == 28);
+static_assert(sizeof(VkPipelineDepthStencilStateCreateInfo) == 104);
+static_assert(sizeof(VkGraphicsPipelineCreateInfo) == 144);
+static_assert(offsetof(VkGraphicsPipelineCreateInfo, pVertexInputState) == 32);
+static_assert(offsetof(VkGraphicsPipelineCreateInfo, pRasterizationState) == 64);
+static_assert(offsetof(VkGraphicsPipelineCreateInfo, pDepthStencilState) == 80);
+static_assert(offsetof(VkGraphicsPipelineCreateInfo, layout) == 104);
+static_assert(sizeof(VkComputePipelineCreateInfo) == 96);
+#endif
 
 typedef struct VkCommandPoolCreateInfo {
   uint32_t sType;
@@ -613,6 +686,76 @@ typedef struct VkBufferImageCopy {
   VkExtent3D imageExtent;
 } VkBufferImageCopy;
 
+typedef struct VkBufferCopy {
+  VkDeviceSize srcOffset;
+  VkDeviceSize dstOffset;
+  VkDeviceSize size;
+} VkBufferCopy;
+
+typedef struct VkImageSubresource {
+  VkFlags aspectMask;
+  uint32_t mipLevel;
+  uint32_t arrayLayer;
+} VkImageSubresource;
+
+typedef struct VkSubresourceLayout {
+  VkDeviceSize offset;
+  VkDeviceSize size;
+  VkDeviceSize rowPitch;
+  VkDeviceSize arrayPitch;
+  VkDeviceSize depthPitch;
+} VkSubresourceLayout;
+
+typedef struct VkFormatProperties {
+  VkFlags linearTilingFeatures;
+  VkFlags optimalTilingFeatures;
+  VkFlags bufferFeatures;
+} VkFormatProperties;
+
+typedef struct VkFenceCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+} VkFenceCreateInfo;
+
+typedef struct VkSemaphoreCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+} VkSemaphoreCreateInfo;
+
+typedef struct VkRenderPassCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t attachmentCount;
+  const void* pAttachments;
+  uint32_t subpassCount;
+  const void* pSubpasses;
+  uint32_t dependencyCount;
+  const void* pDependencies;
+} VkRenderPassCreateInfo;
+
+typedef struct VkFramebufferCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkRenderPass renderPass;
+  uint32_t attachmentCount;
+  const VkImageView* pAttachments;
+  uint32_t width;
+  uint32_t height;
+  uint32_t layers;
+} VkFramebufferCreateInfo;
+
+typedef struct VkPipelineCacheCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  size_t initialDataSize;
+  const void* pInitialData;
+} VkPipelineCacheCreateInfo;
+
 VkResult fex_vkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, const void* pAllocator, VkInstance* pInstance);
 void fex_vkDestroyInstance(VkInstance instance, const void* pAllocator);
 VkResult fex_vkEnumeratePhysicalDevices(VkInstance instance, uint32_t* pPhysicalDeviceCount, VkPhysicalDevice* pPhysicalDevices);
@@ -696,6 +839,33 @@ void fex_vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, uint32_t srcStageMa
 void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount, const VkBufferImageCopy* pRegions);
 VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences, VkBool32 waitAll, uint64_t timeout);
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences);
+
+VkResult fex_vkCreateFence(VkDevice device, const VkFenceCreateInfo* pCreateInfo, const void* pAllocator, VkFence* pFence);
+void fex_vkDestroyFence(VkDevice device, VkFence fence, const void* pAllocator);
+VkResult fex_vkCreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo* pCreateInfo, const void* pAllocator, VkSemaphore* pSemaphore);
+void fex_vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, const void* pAllocator);
+VkResult fex_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* pCreateInfo, const void* pAllocator, VkRenderPass* pRenderPass);
+void fex_vkDestroyRenderPass(VkDevice device, VkRenderPass renderPass, const void* pAllocator);
+VkResult fex_vkCreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* pCreateInfo, const void* pAllocator, VkFramebuffer* pFramebuffer);
+void fex_vkDestroyFramebuffer(VkDevice device, VkFramebuffer framebuffer, const void* pAllocator);
+VkResult fex_vkCreatePipelineCache(VkDevice device, const VkPipelineCacheCreateInfo* pCreateInfo, const void* pAllocator, VkPipelineCache* pPipelineCache);
+void fex_vkDestroyPipelineCache(VkDevice device, VkPipelineCache pipelineCache, const void* pAllocator);
+void fex_vkDestroyPipeline(VkDevice device, VkPipeline pipeline, const void* pAllocator);
+void fex_vkDestroyPipelineLayout(VkDevice device, VkPipelineLayout pipelineLayout, const void* pAllocator);
+void fex_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const void* pAllocator);
+void fex_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const void* pAllocator);
+void fex_vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, const void* pAllocator);
+void fex_vkFreeMemory(VkDevice device, VkDeviceMemory memory, const void* pAllocator);
+void fex_vkFreeCommandBuffers(VkDevice device, VkCommandPool commandPool, uint32_t commandBufferCount, const VkCommandBuffer* pCommandBuffers);
+VkResult fex_vkResetCommandBuffer(VkCommandBuffer commandBuffer, VkFlags flags);
+VkResult fex_vkResetCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags flags);
+void fex_vkGetImageSubresourceLayout(VkDevice device, VkImage image, const VkImageSubresource* pSubresource, VkSubresourceLayout* pLayout);
+void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, uint32_t format, VkFormatProperties* pFormatProperties);
+VkBool32 fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, void* dpy, unsigned long visualID);
+VkBool32 fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, void* display);
+VkResult fex_vkEnumerateInstanceVersion(uint32_t* pApiVersion);
+VkResult fex_vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t* pPropertyCount, VkLayerProperties* pProperties);
+void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy* pRegions);
 
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName);
 PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName);

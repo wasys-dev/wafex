@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { createNagaSpirvCompiler } from "../runtime/private-gpu/NagaSpirvBridge.js";
+import { createNagaSpirvCompiler, splitCombinedImageSamplers } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import { compileSpirvToWgsl } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function findNagaWasmPath() {
@@ -116,4 +116,40 @@ void main() {
 test("naga-wasm rejects malformed SPIR-V cleanly", () => {
   const bad = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
   assert.throws(() => nagaCompile(bad), /naga spv parse error/);
+});
+
+test("splitCombinedImageSamplers splits sampler2D for naga-wasm and compiles vkcube shaders", () => {
+  const fsCombined = `#version 450
+layout(set = 0, binding = 1) uniform sampler2D uTex;
+layout(location = 0) in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+void main() {
+  fragColor = texture(uTex, vUv);
+}
+`;
+  const spv = compileGlslToSpirv(fsCombined, "frag");
+  const split = splitCombinedImageSamplers(spv);
+  assert.notEqual(split.byteLength, spv.byteLength);
+  const { wgsl } = compileSpirvToWgsl(spv, { nagaCompile });
+  assert.match(wgsl, /@group\(0\)\s*@binding\(1\)/);
+  assert.match(wgsl, /texture_2d<f32>/);
+  assert.match(wgsl, /@group\(0\)\s*@binding\(17\)/);
+  assert.match(wgsl, /sampler/);
+
+  if (fs.existsSync("/usr/bin/vkcube")) {
+    const bin = fs.readFileSync("/usr/bin/vkcube");
+    const vkVs = bin.subarray(0x19940, 0x19940 + 1560);
+    const vkFs = bin.subarray(0x19f60, 0x19f60 + 2644);
+    if (
+      vkVs.readUInt32LE(0) === 0x07230203 &&
+      vkFs.readUInt32LE(0) === 0x07230203
+    ) {
+      const vsWgsl = nagaCompile(vkVs);
+      const fsWgsl = nagaCompile(vkFs);
+      assert.match(vsWgsl, /@vertex/);
+      assert.match(fsWgsl, /@fragment/);
+      assert.match(fsWgsl, /@group\(0\)\s*@binding\(1\)/);
+      assert.match(fsWgsl, /@group\(0\)\s*@binding\(17\)/);
+    }
+  }
 });

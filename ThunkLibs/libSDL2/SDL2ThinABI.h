@@ -50,6 +50,19 @@ extern "C" {
 #define SDL_RELEASED 0
 #define SDL_PRESSED 1
 
+typedef enum SDL_BlendMode {
+  SDL_BLENDMODE_NONE = 0x00000000,
+  SDL_BLENDMODE_BLEND = 0x00000001,
+  SDL_BLENDMODE_ADD = 0x00000002,
+  SDL_BLENDMODE_MOD = 0x00000004,
+} SDL_BlendMode;
+
+typedef enum SDL_RendererFlip {
+  SDL_FLIP_NONE = 0x00000000,
+  SDL_FLIP_HORIZONTAL = 0x00000001,
+  SDL_FLIP_VERTICAL = 0x00000002,
+} SDL_RendererFlip;
+
 enum {
   SDL_FIRSTEVENT = 0,
   SDL_QUIT = 0x100,
@@ -210,6 +223,8 @@ const char* SDL_GetError(void);
 
 SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, uint32_t flags);
 void SDL_DestroyWindow(SDL_Window* window);
+void SDL_GetWindowSize(SDL_Window* window, int* w, int* h);
+void SDL_SetWindowTitle(SDL_Window* window, const char* title);
 SDL_Surface* SDL_GetWindowSurface(SDL_Window* window);
 int SDL_UpdateWindowSurface(SDL_Window* window);
 int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int numrects);
@@ -217,17 +232,27 @@ int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int 
 SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, int index, uint32_t flags);
 void SDL_DestroyRenderer(SDL_Renderer* renderer);
 int SDL_SetRenderDrawColor(SDL_Renderer* renderer, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+int SDL_SetRenderDrawBlendMode(SDL_Renderer* renderer, SDL_BlendMode blendMode);
 SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h);
 void SDL_DestroyTexture(SDL_Texture* texture);
 int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pixels, int pitch);
 int SDL_RenderClear(SDL_Renderer* renderer);
 int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* srcrect, const SDL_Rect* dstrect);
+int SDL_RenderCopyEx(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* srcrect,
+                     const SDL_Rect* dstrect, double angle, const SDL_Point* center,
+                     SDL_RendererFlip flip);
 void SDL_RenderPresent(SDL_Renderer* renderer);
 
 int SDL_PollEvent(SDL_Event* event);
+const uint8_t* SDL_GetKeyboardState(int* numkeys);
 uint32_t SDL_GetTicks(void);
 uint64_t SDL_GetTicks64(void);
 void SDL_Delay(uint32_t ms);
+
+int SDL_Vulkan_LoadLibrary(const char* path);
+int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount, const char** pNames);
+int SDL_Vulkan_CreateSurface(SDL_Window* window, void* instance, uint64_t* surface);
+void SDL_Vulkan_GetDrawableSize(SDL_Window* window, int* w, int* h);
 
 typedef void* SDL_GLContext;
 typedef enum SDL_GLattr {

@@ -302,6 +302,63 @@ void TestSharedInputRingClickAndKeyTranslation() {
   SDL_Quit();
 }
 
+void TestPhase1ExpandedAPIs() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) == 0);
+  SDL_Window* win = SDL_CreateWindow("phase1", 0, 0, 16, 12, SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+
+  int w = 0, h = 0;
+  SDL_GetWindowSize(win, &w, &h);
+  assert(w == 16 && h == 12);
+  SDL_SetWindowTitle(win, "phase1-renamed");
+
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+  assert(ren != nullptr);
+  assert(SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND) == 0);
+  SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 2, 2);
+  assert(tex != nullptr);
+  const uint32_t tex_px[4] = {0xFF112233u, 0xFF445566u, 0xFF778899u, 0xFFAABBCCu};
+  assert(SDL_UpdateTexture(tex, nullptr, tex_px, 8) == 0);
+  const SDL_Rect dst{0, 0, 4, 4};
+  assert(SDL_RenderCopyEx(ren, tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_HORIZONTAL) == 0);
+  SDL_RenderPresent(ren);
+
+  mock.pending_events = {{FEX_DISP_EVENT_KEY_DOWN, 10, 42, 0, 0, 0, 0, 0}};
+  SDL_Event ev{};
+  assert(SDL_PollEvent(&ev) == 1);
+  int numkeys = 0;
+  const uint8_t* keys = SDL_GetKeyboardState(&numkeys);
+  assert(keys != nullptr && numkeys == 512 && keys[42] == 1);
+
+  assert(SDL_Vulkan_LoadLibrary(nullptr) == 0);
+  unsigned int ext_count = 0;
+  assert(SDL_Vulkan_GetInstanceExtensions(win, &ext_count, nullptr) == 1 && ext_count == 2);
+  const char* exts[2] = {};
+  assert(SDL_Vulkan_GetInstanceExtensions(win, &ext_count, exts) == 1 && ext_count == 2);
+  assert(std::strcmp(exts[0], "VK_KHR_surface") == 0);
+  uint64_t vk_surf = 0;
+  assert(SDL_Vulkan_CreateSurface(win, nullptr, &vk_surf) == 1 && vk_surf != 0);
+  int dw = 0, dh = 0;
+  SDL_Vulkan_GetDrawableSize(win, &dw, &dh);
+  assert(dw == 16 && dh == 12);
+
+  SDL_DestroyTexture(tex);
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -309,5 +366,6 @@ int main() {
   TestEventQueueAndTimers();
   TestSDLGLContextLifecycle();
   TestSharedInputRingClickAndKeyTranslation();
+  TestPhase1ExpandedAPIs();
   return 0;
 }

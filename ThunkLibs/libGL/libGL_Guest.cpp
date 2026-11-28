@@ -65,4 +65,36 @@ void glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, GLcha
   if (length) *length = 0;
   if (infoLog && bufSize > 0) infoLog[0] = '\0';
 }
+void glGenFramebuffers(GLsizei n, GLuint* framebuffers) { fex_glGenFramebuffers(n, framebuffers); }
+void glBindFramebuffer(GLenum target, GLuint framebuffer) { fex_glBindFramebuffer(target, framebuffer); }
+void glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture,
+                            GLint level) {
+  fex_glFramebufferTexture2D(target, attachment, textarget, texture, level);
+}
+GLenum glCheckFramebufferStatus(GLenum target) { return fex_glCheckFramebufferStatus(target); }
+void glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers) {
+  fex_glDeleteFramebuffers(n, framebuffers);
+}
+void glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+                     GLsizei height, GLenum format, GLenum type, const void* pixels) {
+  fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+}
+void glDeleteBuffers(GLsizei n, const GLuint* buffers) { fex_glDeleteBuffers(n, buffers); }
+void glDeleteTextures(GLsizei n, const GLuint* textures) { fex_glDeleteTextures(n, textures); }
+void glDeleteShader(GLuint shader) { fex_glDeleteShader(shader); }
+void glDeleteProgram(GLuint program) { fex_glDeleteProgram(program); }
+void glDeleteVertexArrays(GLsizei n, const GLuint* arrays) { fex_glDeleteVertexArrays(n, arrays); }
+void glCullFace(GLenum mode) { fex_glCullFace(mode); }
+void glFrontFace(GLenum mode) { fex_glFrontFace(mode); }
+void glUniform1f(GLint location, GLfloat v0) { fex_glUniform1f(location, v0); }
+void glUniform2f(GLint location, GLfloat v0, GLfloat v1) { fex_glUniform2f(location, v0, v1); }
+void glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) {
+  fex_glUniform3f(location, v0, v1, v2);
+}
+void glUniform3fv(GLint location, GLsizei count, const GLfloat* value) {
+  fex_glUniform3fv(location, count, value);
+}
+void glUniform1fv(GLint location, GLsizei count, const GLfloat* value) {
+  fex_glUniform1fv(location, count, value);
+}
 } // extern "C"

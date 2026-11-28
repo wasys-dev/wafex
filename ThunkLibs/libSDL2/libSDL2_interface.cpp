@@ -27,6 +27,9 @@ template<>
 struct fex_gen_type<SDL_Texture> : fexgen::opaque_type {};
 
 template<>
+struct fex_gen_type<SDL_Point> : fexgen::opaque_type {};
+
+template<>
 struct fex_gen_config<&::SDL_Init> : fexgen::custom_host_impl {};
 
 template<>
@@ -117,4 +120,37 @@ struct fex_gen_config<&::FEXWasmSDL2GetWindowSize>
 
 template<>
 struct fex_gen_config<&::FEXWasmSDL2UploadWindowPixels>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_GetWindowSize> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetWindowTitle> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetRenderDrawBlendMode> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderCopyEx> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GetKeyboardState>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_Vulkan_LoadLibrary> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_Vulkan_GetInstanceExtensions>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_Vulkan_CreateSurface> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_Vulkan_GetDrawableSize> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::FEXWasmSDL2GetKeyboardState>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};

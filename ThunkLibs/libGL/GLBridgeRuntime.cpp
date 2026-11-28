@@ -101,9 +101,11 @@ struct GpuContextState {
   uint32_t next_buffer_id = 1;
   uint32_t next_texture_id = 1;
   uint32_t next_vao_id = 1;
+  uint32_t next_fbo_id = 1;
   uint32_t bound_array_buffer = 0;
   uint32_t bound_element_buffer = 0;
   uint32_t bound_texture_2d = 0;
+  uint32_t bound_framebuffer = 0;
   uint32_t current_program = 0;
   int32_t viewport[4] = {0, 0, 0, 0};
 
@@ -901,6 +903,194 @@ void fex_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, G
   if (infoLog && bufSize > 0) {
     infoLog[0] = '\0';
   }
+}
+
+void fex_glGenFramebuffers(GLsizei n, GLuint* framebuffers) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || n <= 0 || !framebuffers) {
+    return;
+  }
+  for (GLsizei i = 0; i < n; ++i) {
+    const uint32_t id = ctx->next_fbo_id++;
+    framebuffers[i] = id;
+    FexGpuCmdGenFramebuffers pkt{};
+    pkt.fbo_id = id;
+    ctx->Enqueue(FEX_GPU_CMD_GEN_FRAMEBUFFERS, pkt);
+  }
+}
+
+void fex_glBindFramebuffer(GLenum target, GLuint framebuffer) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  ctx->bound_framebuffer = framebuffer;
+  FexGpuCmdBindFramebuffer pkt{};
+  pkt.target = target;
+  pkt.fbo_id = framebuffer;
+  ctx->Enqueue(FEX_GPU_CMD_BIND_FRAMEBUFFER, pkt);
+}
+
+void fex_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture,
+                                GLint level) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdFramebufferTexture2D pkt{};
+  pkt.target = target;
+  pkt.attachment = attachment;
+  pkt.textarget = textarget;
+  pkt.texture_id = texture;
+  pkt.level = level;
+  ctx->Enqueue(FEX_GPU_CMD_FRAMEBUFFER_TEXTURE_2D, pkt);
+}
+
+GLenum fex_glCheckFramebufferStatus(GLenum target) {
+  (void)target;
+  return GL_FRAMEBUFFER_COMPLETE;
+}
+
+static void EmitDeleteResources(uint32_t kind, GLsizei n, const GLuint* ids) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || n <= 0 || !ids) {
+    return;
+  }
+  for (GLsizei i = 0; i < n; ++i) {
+    if (ids[i] == 0) {
+      continue;
+    }
+    FexGpuCmdDeleteResource pkt{};
+    pkt.kind = kind;
+    pkt.id = ids[i];
+    ctx->Enqueue(FEX_GPU_CMD_DELETE_RESOURCE, pkt);
+  }
+}
+
+void fex_glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers) {
+  EmitDeleteResources(6u, n, framebuffers);
+}
+
+void fex_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+                         GLsizei height, GLenum format, GLenum type, const void* pixels) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || width <= 0 || height <= 0) {
+    return;
+  }
+  uint32_t bpp = 4u;
+  if (format == 0x1907u) { // GL_RGB
+    bpp = 3u;
+  } else if (format == 0x1903u || format == 0x1906u || format == 0x1909u) { // GL_RED / GL_ALPHA / GL_LUMINANCE
+    bpp = 1u;
+  } else if (format == 0x190Au) { // GL_LUMINANCE_ALPHA
+    bpp = 2u;
+  }
+  const uint32_t data_bytes = static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * bpp;
+  const uint32_t off = pixels ? ctx->AllocStaging(pixels, data_bytes) : 0u;
+  if (pixels && off == UINT32_MAX) {
+    return;
+  }
+  FexGpuCmdTexSubImageStaging pkt{};
+  pkt.texture_id = ctx->bound_texture_2d;
+  pkt.target = target;
+  pkt.level = level;
+  pkt.xoffset = xoffset;
+  pkt.yoffset = yoffset;
+  pkt.width = static_cast<uint32_t>(width);
+  pkt.height = static_cast<uint32_t>(height);
+  pkt.format = format;
+  pkt.tex_type = type;
+  pkt.staging_offset = off;
+  pkt.data_bytes = pixels ? data_bytes : 0u;
+  ctx->Enqueue(FEX_GPU_CMD_TEX_SUB_IMAGE_STAGING, pkt);
+}
+
+void fex_glDeleteBuffers(GLsizei n, const GLuint* buffers) {
+  EmitDeleteResources(1u, n, buffers);
+}
+
+void fex_glDeleteTextures(GLsizei n, const GLuint* textures) {
+  EmitDeleteResources(2u, n, textures);
+}
+
+void fex_glDeleteShader(GLuint shader) {
+  if (shader != 0) {
+    EmitDeleteResources(3u, 1, &shader);
+  }
+}
+
+void fex_glDeleteProgram(GLuint program) {
+  if (program != 0) {
+    EmitDeleteResources(4u, 1, &program);
+  }
+}
+
+void fex_glDeleteVertexArrays(GLsizei n, const GLuint* arrays) {
+  EmitDeleteResources(5u, n, arrays);
+}
+
+void fex_glCullFace(GLenum mode) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdCullFrontFace pkt{};
+  pkt.op = 1u;
+  pkt.mode = mode;
+  ctx->Enqueue(FEX_GPU_CMD_CULL_FRONT_FACE, pkt);
+}
+
+void fex_glFrontFace(GLenum mode) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdCullFrontFace pkt{};
+  pkt.op = 2u;
+  pkt.mode = mode;
+  ctx->Enqueue(FEX_GPU_CMD_CULL_FRONT_FACE, pkt);
+}
+
+static void EmitUniform1f2f3f(GLint location, uint32_t count, float v0, float v1, float v2,
+                              uint32_t component_count) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || location < 0 || count == 0u) {
+    return;
+  }
+  FexGpuCmdUniform1f2f3f pkt{};
+  pkt.location = location;
+  pkt.count = count;
+  pkt.v0 = v0;
+  pkt.v1 = v1;
+  pkt.v2 = v2;
+  pkt.component_count = component_count;
+  ctx->Enqueue(FEX_GPU_CMD_UNIFORM_1F_2F_3F, pkt);
+}
+
+void fex_glUniform1f(GLint location, GLfloat v0) {
+  EmitUniform1f2f3f(location, 1u, v0, 0.0f, 0.0f, 1u);
+}
+
+void fex_glUniform2f(GLint location, GLfloat v0, GLfloat v1) {
+  EmitUniform1f2f3f(location, 1u, v0, v1, 0.0f, 2u);
+}
+
+void fex_glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) {
+  EmitUniform1f2f3f(location, 1u, v0, v1, v2, 3u);
+}
+
+void fex_glUniform3fv(GLint location, GLsizei count, const GLfloat* value) {
+  if (count <= 0 || !value) {
+    return;
+  }
+  EmitUniform1f2f3f(location, static_cast<uint32_t>(count), value[0], value[1], value[2], 3u);
+}
+
+void fex_glUniform1fv(GLint location, GLsizei count, const GLfloat* value) {
+  if (count <= 0 || !value) {
+    return;
+  }
+  EmitUniform1f2f3f(location, static_cast<uint32_t>(count), value[0], 0.0f, 0.0f, 1u);
 }
 
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window) {

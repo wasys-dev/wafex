@@ -463,4 +463,54 @@ int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
   return 0;
 }
 
+int fex_XResizeWindow(Display* display, Window w, unsigned int width, unsigned int height) {
+  if (!display || width == 0 || height == 0) {
+    return 0;
+  }
+  auto it = display->windows.find(w);
+  if (it == display->windows.end()) {
+    return 0;
+  }
+  auto* win = it->second;
+  const int new_w = static_cast<int>(width);
+  const int new_h = static_cast<int>(height);
+  if (new_w != win->width || new_h != win->height) {
+    const int new_stride = new_w * 4;
+    wl_shm_pool* new_pool = fex_wl_shm_create_pool(display->shm, -1, new_stride * new_h);
+    if (!new_pool) {
+      return 0;
+    }
+    wl_buffer* new_buf =
+        fex_wl_shm_pool_create_buffer(new_pool, 0, new_w, new_h, new_stride, WL_SHM_FORMAT_ARGB8888);
+    auto* new_pixels = static_cast<uint32_t*>(fex::wl::GetShmPoolData(new_pool));
+    if (!new_buf || !new_pixels) {
+      if (new_buf) fex_wl_buffer_destroy(new_buf);
+      fex_wl_shm_pool_destroy(new_pool);
+      return 0;
+    }
+    std::fill(new_pixels, new_pixels + static_cast<size_t>(new_w) * static_cast<size_t>(new_h),
+              0xFF000000u);
+    if (win->buffer) fex_wl_buffer_destroy(win->buffer);
+    if (win->pool) fex_wl_shm_pool_destroy(win->pool);
+    win->pool = new_pool;
+    win->buffer = new_buf;
+    win->pixels = new_pixels;
+    win->width = new_w;
+    win->height = new_h;
+    win->stride = new_stride;
+  }
+  XEvent cfg{};
+  cfg.type = X11_ConfigureNotify;
+  cfg.xconfigure.type = X11_ConfigureNotify;
+  cfg.xconfigure.display = display;
+  cfg.xconfigure.event = w;
+  cfg.xconfigure.window = w;
+  cfg.xconfigure.x = 0;
+  cfg.xconfigure.y = 0;
+  cfg.xconfigure.width = new_w;
+  cfg.xconfigure.height = new_h;
+  display->events.push_back(cfg);
+  return 0;
+}
+
 } // extern "C"

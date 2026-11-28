@@ -190,4 +190,35 @@ void SDL_Quit(void) {
   fexfn_pack_SDL_Quit();
 }
 
+const uint8_t* SDL_GetKeyboardState(int* numkeys) {
+  static uint8_t guest_keystate[512] = {};
+  int local_numkeys = 512;
+  (void)fexfn_pack_FEXWasmSDL2GetKeyboardState(
+      reinterpret_cast<uint64_t>(guest_keystate), sizeof(guest_keystate),
+      reinterpret_cast<uint64_t>(&local_numkeys));
+  if (numkeys) {
+    *numkeys = local_numkeys;
+  }
+  return guest_keystate;
+}
+
+int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount,
+                                     const char** pNames) {
+  (void)window;
+  static const char* const kExts[2] = {"VK_KHR_surface", "VK_KHR_xlib_surface"};
+  if (!pCount) {
+    return 0;
+  }
+  if (!pNames) {
+    *pCount = 2;
+    return 1;
+  }
+  const unsigned int n = (*pCount < 2u) ? *pCount : 2u;
+  for (unsigned int i = 0; i < n; ++i) {
+    pNames[i] = kExts[i];
+  }
+  *pCount = n;
+  return 1;
+}
+
 } // extern "C"

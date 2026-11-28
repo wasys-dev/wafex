@@ -408,6 +408,84 @@ void TestES2GearsGLAndEGLAdditions() {
   fex_eglTerminate(dpy);
 }
 
+void TestFBOAndResourceLifecycleOpcodes() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(11);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  GLuint fbo = 0;
+  fex_glGenFramebuffers(1, &fbo);
+  assert(fbo != 0u);
+  fex_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  GLuint tex = 0;
+  fex_glGenTextures(1, &tex);
+  fex_glBindTexture(GL_TEXTURE_2D, tex);
+  const uint8_t sub_px[2 * 2 * 4] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+  fex_glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 2, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, sub_px);
+  fex_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  assert(fex_glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+  fex_glCullFace(0x0405u);
+  fex_glFrontFace(0x0901u);
+  const float v3[3] = {1.0f, 2.0f, 3.0f};
+  const float v1[1] = {0.75f};
+  fex_glUniform1f(0, 0.5f);
+  fex_glUniform2f(1, 1.0f, 2.0f);
+  fex_glUniform3f(2, 3.0f, 4.0f, 5.0f);
+  fex_glUniform3fv(3, 1, v3);
+  fex_glUniform1fv(4, 1, v1);
+
+  GLuint buf = 1, vao = 1;
+  fex_glDeleteBuffers(1, &buf);
+  fex_glDeleteTextures(1, &tex);
+  fex_glDeleteShader(1);
+  fex_glDeleteProgram(1);
+  fex_glDeleteVertexArrays(1, &vao);
+  fex_glDeleteFramebuffers(1, &fbo);
+
+  fex_glFlush();
+  assert(mock.submit_calls == 1);
+
+  std::vector<uint16_t> opcodes;
+  for (const auto& p : mock.decoded) {
+    assert((p.size_bytes % FEX_GPU_CMD_ALIGN) == 0u);
+    opcodes.push_back(p.type);
+  }
+  const std::vector<uint16_t> expected = {
+      FEX_GPU_CMD_GEN_FRAMEBUFFERS,
+      FEX_GPU_CMD_BIND_FRAMEBUFFER,
+      FEX_GPU_CMD_CREATE_TEXTURE_2D,
+      FEX_GPU_CMD_TEX_SUB_IMAGE_STAGING,
+      FEX_GPU_CMD_FRAMEBUFFER_TEXTURE_2D,
+      FEX_GPU_CMD_CULL_FRONT_FACE,
+      FEX_GPU_CMD_CULL_FRONT_FACE,
+      FEX_GPU_CMD_UNIFORM_1F_2F_3F,
+      FEX_GPU_CMD_UNIFORM_1F_2F_3F,
+      FEX_GPU_CMD_UNIFORM_1F_2F_3F,
+      FEX_GPU_CMD_UNIFORM_1F_2F_3F,
+      FEX_GPU_CMD_UNIFORM_1F_2F_3F,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+      FEX_GPU_CMD_DELETE_RESOURCE,
+  };
+  assert(opcodes == expected);
+
+  fex::gpu::DestroyGpuContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -415,5 +493,6 @@ int main() {
   TestRingWrapAroundAndStagingBounds();
   TestExpandedGLOpcodesAndQueries();
   TestES2GearsGLAndEGLAdditions();
+  TestFBOAndResourceLifecycleOpcodes();
   return 0;
 }

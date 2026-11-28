@@ -84,3 +84,6 @@ struct fex_gen_config<&::fex_XSetForeground> : fexgen::custom_host_impl {};
 
 template<>
 struct fex_gen_config<&::fex_XFillRectangle> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::fex_XResizeWindow> : fexgen::custom_host_impl {};

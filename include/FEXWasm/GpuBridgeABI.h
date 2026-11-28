@@ -50,6 +50,13 @@ enum FexGpuOpcode {
   FEX_GPU_CMD_REGISTER_UNIFORM = 0x2C,
   FEX_GPU_CMD_BIND_ATTRIB_LOCATION = 0x2D,
   FEX_GPU_CMD_ENABLE_VERTEX_ATTRIB = 0x2E,
+  FEX_GPU_CMD_GEN_FRAMEBUFFERS = 0x2F,
+  FEX_GPU_CMD_BIND_FRAMEBUFFER = 0x30,
+  FEX_GPU_CMD_FRAMEBUFFER_TEXTURE_2D = 0x31,
+  FEX_GPU_CMD_TEX_SUB_IMAGE_STAGING = 0x32,
+  FEX_GPU_CMD_DELETE_RESOURCE = 0x33,
+  FEX_GPU_CMD_CULL_FRONT_FACE = 0x34,
+  FEX_GPU_CMD_UNIFORM_1F_2F_3F = 0x35,
 };
 
 #define FEX_GPU_GL_CMD_BIND_ATTRIB_LOCATION FEX_GPU_CMD_BIND_ATTRIB_LOCATION
@@ -286,6 +293,66 @@ typedef struct FexGpuCmdEnableVertexAttrib {
   uint32_t enable;
 } FexGpuCmdEnableVertexAttrib;
 
+typedef struct FexGpuCmdGenFramebuffers {
+  FexGpuCmdHeader hdr;
+  uint32_t fbo_id;
+  uint32_t reserved;
+} FexGpuCmdGenFramebuffers;
+
+typedef struct FexGpuCmdBindFramebuffer {
+  FexGpuCmdHeader hdr;
+  uint32_t target;
+  uint32_t fbo_id;
+} FexGpuCmdBindFramebuffer;
+
+typedef struct FexGpuCmdFramebufferTexture2D {
+  FexGpuCmdHeader hdr;
+  uint32_t target;
+  uint32_t attachment;
+  uint32_t textarget;
+  uint32_t texture_id;
+  int32_t level;
+  uint32_t reserved;
+} FexGpuCmdFramebufferTexture2D;
+
+typedef struct FexGpuCmdTexSubImageStaging {
+  FexGpuCmdHeader hdr;
+  uint32_t texture_id;
+  uint32_t target;
+  int32_t level;
+  int32_t xoffset;
+  int32_t yoffset;
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t tex_type;
+  uint32_t staging_offset;
+  uint32_t data_bytes;
+  uint32_t reserved;
+} FexGpuCmdTexSubImageStaging;
+
+typedef struct FexGpuCmdDeleteResource {
+  FexGpuCmdHeader hdr;
+  uint32_t kind;
+  uint32_t id;
+} FexGpuCmdDeleteResource;
+
+typedef struct FexGpuCmdCullFrontFace {
+  FexGpuCmdHeader hdr;
+  uint32_t op;
+  uint32_t mode;
+} FexGpuCmdCullFrontFace;
+
+typedef struct FexGpuCmdUniform1f2f3f {
+  FexGpuCmdHeader hdr;
+  int32_t location;
+  uint32_t count;
+  float v0;
+  float v1;
+  float v2;
+  uint32_t component_count;
+} FexGpuCmdUniform1f2f3f;
+
 #ifdef __cplusplus
 #define FEX_GPU_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -322,6 +389,13 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdVertexArray) == 16, "FexGpuCmdVertexArray 
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdRegisterUniform) == 24, "FexGpuCmdRegisterUniform must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdBindAttribLocation) == 24, "FexGpuCmdBindAttribLocation must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdEnableVertexAttrib) == 16, "FexGpuCmdEnableVertexAttrib must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdGenFramebuffers) == 16, "FexGpuCmdGenFramebuffers must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdBindFramebuffer) == 16, "FexGpuCmdBindFramebuffer must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdFramebufferTexture2D) == 32, "FexGpuCmdFramebufferTexture2D must be 32 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdTexSubImageStaging) == 56, "FexGpuCmdTexSubImageStaging must be 56 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDeleteResource) == 16, "FexGpuCmdDeleteResource must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdCullFrontFace) == 16, "FexGpuCmdCullFrontFace must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdUniform1f2f3f) == 32, "FexGpuCmdUniform1f2f3f must be 32 bytes");
 
 #undef FEX_GPU_STATIC_ASSERT
 

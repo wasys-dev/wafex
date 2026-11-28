@@ -316,6 +316,9 @@ int main(int Argc, char** Argv) {
     }
     FailAndPark("could not load guest arguments");
   }
+  if (getenv("DISPLAY") == NULL) {
+    (void)setenv("DISPLAY", ":0", 0);
+  }
   if (!GuestArgumentsFit(&GuestArguments, BinfmtArgv0, GuestPath)) {
     FailAndPark("guest argv and environment exceed ARG_MAX");
   }

@@ -274,6 +274,138 @@ static int fexfn_impl_libSDL2_SDL_GL_SetSwapInterval(int interval) {
   return ::SDL_GL_SetSwapInterval(interval);
 }
 
+static void fexfn_impl_libSDL2_SDL_GetWindowSize(SDL_Window* window, int* w, int* h) {
+  int lw = 0;
+  int lh = 0;
+  ::SDL_GetWindowSize(window, &lw, &lh);
+  if (w) {
+    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw));
+  }
+  if (h) {
+    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh));
+  }
+}
+
+static void fexfn_impl_libSDL2_SDL_SetWindowTitle(SDL_Window* window, const char* title) {
+  char title_buf[512] = {};
+  const char* host_title = nullptr;
+  if (title) {
+    size_t len = 0;
+    const auto res =
+        FEXWasmReadThunkString(title_buf, reinterpret_cast<uint64_t>(title), sizeof(title_buf), &len);
+    if (res == FEXWasmThunkStringReadResult::GuestFault) {
+      return;
+    }
+    host_title = (res == FEXWasmThunkStringReadResult::Success) ? title_buf : "";
+  }
+  ::SDL_SetWindowTitle(window, host_title);
+}
+
+static int fexfn_impl_libSDL2_SDL_SetRenderDrawBlendMode(SDL_Renderer* renderer,
+                                                         SDL_BlendMode blendMode) {
+  return ::SDL_SetRenderDrawBlendMode(renderer, blendMode);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderCopyEx(SDL_Renderer* renderer, SDL_Texture* texture,
+                                               const SDL_Rect* srcrect, const SDL_Rect* dstrect,
+                                               double angle, const SDL_Point* center,
+                                               SDL_RendererFlip flip) {
+  SDL_Rect local_src{};
+  SDL_Rect local_dst{};
+  SDL_Point local_center{};
+  const SDL_Rect* host_src = nullptr;
+  const SDL_Rect* host_dst = nullptr;
+  const SDL_Point* host_center = nullptr;
+  if (srcrect) {
+    if (!FEXWasmReadThunkArguments(&local_src, reinterpret_cast<uint64_t>(srcrect),
+                                   sizeof(local_src))) {
+      return -1;
+    }
+    host_src = &local_src;
+  }
+  if (dstrect) {
+    if (!FEXWasmReadThunkArguments(&local_dst, reinterpret_cast<uint64_t>(dstrect),
+                                   sizeof(local_dst))) {
+      return -1;
+    }
+    host_dst = &local_dst;
+  }
+  if (center) {
+    if (!FEXWasmReadThunkArguments(&local_center, reinterpret_cast<uint64_t>(center),
+                                   sizeof(local_center))) {
+      return -1;
+    }
+    host_center = &local_center;
+  }
+  return ::SDL_RenderCopyEx(renderer, texture, host_src, host_dst, angle, host_center, flip);
+}
+
+static const uint8_t* fexfn_impl_libSDL2_SDL_GetKeyboardState(int* numkeys) {
+  (void)numkeys;
+  return nullptr;
+}
+
+static int fexfn_impl_libSDL2_SDL_Vulkan_LoadLibrary(const char* path) {
+  char path_buf[512] = {};
+  const char* host_path = nullptr;
+  if (path) {
+    size_t len = 0;
+    const auto res =
+        FEXWasmReadThunkString(path_buf, reinterpret_cast<uint64_t>(path), sizeof(path_buf), &len);
+    if (res == FEXWasmThunkStringReadResult::GuestFault) {
+      return -1;
+    }
+    host_path = (res == FEXWasmThunkStringReadResult::Success) ? path_buf : "";
+  }
+  return ::SDL_Vulkan_LoadLibrary(host_path);
+}
+
+static int fexfn_impl_libSDL2_SDL_Vulkan_GetInstanceExtensions(SDL_Window* window,
+                                                               unsigned int* pCount,
+                                                               const char** pNames) {
+  (void)window;
+  (void)pCount;
+  (void)pNames;
+  return 1;
+}
+
+static int fexfn_impl_libSDL2_SDL_Vulkan_CreateSurface(SDL_Window* window, void* instance,
+                                                       uint64_t* surface) {
+  uint64_t local_surface = 0;
+  const int rc = ::SDL_Vulkan_CreateSurface(window, instance, &local_surface);
+  if (rc && surface &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(surface), &local_surface,
+                               sizeof(local_surface))) {
+    return 0;
+  }
+  return rc;
+}
+
+static void fexfn_impl_libSDL2_SDL_Vulkan_GetDrawableSize(SDL_Window* window, int* w, int* h) {
+  fexfn_impl_libSDL2_SDL_GetWindowSize(window, w, h);
+}
+
+static int fexfn_impl_libSDL2_FEXWasmSDL2GetKeyboardState(uint64_t dst_guest_addr,
+                                                          uint32_t capacity,
+                                                          uint64_t out_numkeys_guest_addr) {
+  uint8_t local_state[512] = {};
+  int numkeys = static_cast<int>(sizeof(local_state));
+  if (!fex::sdl2::CopyKeyboardState(local_state, sizeof(local_state), &numkeys)) {
+    return -1;
+  }
+  if (out_numkeys_guest_addr &&
+      !FEXWasmWriteThunkResult(out_numkeys_guest_addr, &numkeys, sizeof(numkeys))) {
+    return -1;
+  }
+  if (dst_guest_addr && capacity > 0) {
+    const size_t n = std::min<size_t>(capacity, sizeof(local_state));
+    if (!FEXWasmWriteThunkResult(dst_guest_addr, local_state, n)) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libSDL2() {
   return exports;
 }

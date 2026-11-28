@@ -103,12 +103,19 @@ int main() {
   fex_gpu_set_host_dispatch(&dispatch);
 
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXlibSurfaceKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXlibPresentationSupportKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdDispatch") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkGetSwapchainImagesKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdSetViewport") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCreateFence") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkGetImageSubresourceLayout") != nullptr);
+
+  uint32_t inst_ver = 0;
+  CHECK(fex_vkEnumerateInstanceVersion(&inst_ver) == VK_SUCCESS && inst_ver != 0);
 
   uint32_t inst_ext_count = 0;
   CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, nullptr) == VK_SUCCESS && inst_ext_count >= 4);
@@ -176,7 +183,11 @@ int main() {
   fex_vkGetDeviceQueue(dev, 0, 0, &queue);
   CHECK(queue != nullptr);
 
-  VkSwapchainCreateInfoKHR sci{0, nullptr, 0, nullptr, 2, VK_FORMAT_B8G8R8A8_UNORM, 0, {640, 480}, 1, 0};
+  VkSwapchainCreateInfoKHR sci{};
+  sci.minImageCount = 2;
+  sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  sci.imageExtent = {640, 480};
+  sci.imageArrayLayers = 1;
   VkSwapchainKHR swapchain = nullptr;
   CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &swapchain) == VK_SUCCESS);
 
@@ -202,12 +213,35 @@ int main() {
   VkSampler smp = nullptr;
   CHECK(fex_vkCreateSampler(dev, &smp_ci, nullptr, &smp) == VK_SUCCESS && smp != nullptr);
 
+  VkSubresourceLayout sub_layout{};
+  fex_vkGetImageSubresourceLayout(dev, tex_img, nullptr, &sub_layout);
+  CHECK(sub_layout.rowPitch == 64u * 4u);
+  void* img_mapped = nullptr;
+  CHECK(fex_vkMapMemory(dev, img_mem, 0, 64 * 4, 0, &img_mapped) == VK_SUCCESS && img_mapped != nullptr);
+  std::memset(img_mapped, 0xAA, 64 * 4);
+  VkMappedMemoryRange img_range{0, nullptr, img_mem, 0, 64 * 4};
+  CHECK(fex_vkFlushMappedMemoryRanges(dev, 1, &img_range) == VK_SUCCESS);
+  fex_vkUnmapMemory(dev, img_mem);
+
+  VkFence fence = nullptr;
+  VkSemaphore sem = nullptr;
+  VkRenderPass rp = nullptr;
+  VkFramebuffer fb = nullptr;
+  VkPipelineCache pc = nullptr;
+  CHECK(fex_vkCreateFence(dev, nullptr, nullptr, &fence) == VK_SUCCESS && fence != nullptr);
+  CHECK(fex_vkCreateSemaphore(dev, nullptr, nullptr, &sem) == VK_SUCCESS && sem != nullptr);
+  CHECK(fex_vkCreateRenderPass(dev, nullptr, nullptr, &rp) == VK_SUCCESS && rp != nullptr);
+  CHECK(fex_vkCreateFramebuffer(dev, nullptr, nullptr, &fb) == VK_SUCCESS && fb != nullptr);
+  CHECK(fex_vkCreatePipelineCache(dev, nullptr, nullptr, &pc) == VK_SUCCESS && pc != nullptr);
+
   uint32_t img_idx = 99;
   CHECK(fex_vkAcquireNextImageKHR(dev, swapchain, ~0ULL, nullptr, nullptr, &img_idx) == VK_SUCCESS);
   CHECK(img_idx == 0);
 
   // Mapped staging buffer write -> vkFlushMappedMemoryRanges
-  VkBufferCreateInfo bci{0, nullptr, 0, 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0};
+  VkBufferCreateInfo bci{};
+  bci.size = 64;
+  bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
   VkBuffer buf = nullptr;
   CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf) == VK_SUCCESS);
   VkMemoryAllocateInfo mai{0, nullptr, 64, 1};
@@ -251,12 +285,17 @@ int main() {
   VkWriteDescriptorSet wds{0, nullptr, dset, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &dbi, nullptr};
   fex_vkUpdateDescriptorSets(dev, 1, &wds, 0, nullptr);
 
+  VkDescriptorImageInfo dii{smp, tex_view, 0};
+  VkWriteDescriptorSet wds_img{0, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
+  fex_vkUpdateDescriptorSets(dev, 1, &wds_img, 0, nullptr);
+
   VkPipelineLayoutCreateInfo plci{0, nullptr, 0, 1, &dsl, 0, nullptr};
   VkPipelineLayout playout = nullptr;
   CHECK(fex_vkCreatePipelineLayout(dev, &plci, nullptr, &playout) == VK_SUCCESS);
 
-  VkComputePipelineCreateInfo cpci{
-      0, nullptr, 0, {0, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs_mod, "main", nullptr}, playout};
+  VkComputePipelineCreateInfo cpci{};
+  cpci.stage = {0, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs_mod, "main", nullptr};
+  cpci.layout = playout;
   VkPipeline compute_pipe = nullptr;
   CHECK(fex_vkCreateComputePipelines(dev, nullptr, 1, &cpci, nullptr, &compute_pipe) == VK_SUCCESS);
 
@@ -271,8 +310,17 @@ int main() {
   };
   VkPipelineVertexInputStateCreateInfo vi{0, nullptr, 0, 1, &vib, 2, via};
   VkPipelineRasterizationStateCreateInfo rs{0, nullptr, 0, VK_FALSE, VK_FALSE, 0, VK_CULL_MODE_BACK_BIT, 0, VK_FALSE, 0.0f, 0.0f, 0.0f, 1.0f};
-  VkPipelineDepthStencilStateCreateInfo ds{0, nullptr, 0, VK_TRUE, VK_TRUE, 1, VK_FALSE, VK_FALSE};
-  VkGraphicsPipelineCreateInfo gpci{0, nullptr, 0, 2, stages, playout, nullptr, 0, &vi, &rs, &ds};
+  VkPipelineDepthStencilStateCreateInfo ds{};
+  ds.depthTestEnable = VK_TRUE;
+  ds.depthWriteEnable = VK_TRUE;
+  ds.depthCompareOp = 1;
+  VkGraphicsPipelineCreateInfo gpci{};
+  gpci.stageCount = 2;
+  gpci.pStages = stages;
+  gpci.pVertexInputState = &vi;
+  gpci.pRasterizationState = &rs;
+  gpci.pDepthStencilState = &ds;
+  gpci.layout = playout;
   VkPipeline graphics_pipe = nullptr;
   CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1, &gpci, nullptr, &graphics_pipe) == VK_SUCCESS);
 
@@ -313,11 +361,16 @@ int main() {
   CHECK(mock.submit_calls == 1);
   CHECK(mock.last_flags == FEX_GPU_SUBMIT_NONE);
 
-  // Verify compute dispatch, 3D descriptor/index/draw_indexed, and graphics draw arrived!
-  bool saw_upload = false, saw_dispatch = false, saw_draw = false, saw_submit = false;
+  // Verify compute dispatch, 3D descriptor/index/draw_indexed, and vkcube opcodes arrived!
+  bool saw_upload = false, saw_img_upload = false, saw_sampler = false, saw_vp = false, saw_sc = false;
+  bool saw_dispatch = false, saw_draw = false, saw_submit = false;
   bool saw_bind_group = false, saw_bind_ds = false, saw_bind_idx = false, saw_draw_idx = false;
   for (const auto& c : mock.decoded) {
     if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) saw_upload = true;
+    if (c.type == FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING) saw_img_upload = true;
+    if (c.type == FEX_GPU_VK_CMD_CREATE_SAMPLER) saw_sampler = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_VIEWPORT) saw_vp = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_SCISSOR) saw_sc = true;
     if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) saw_bind_group = true;
     if (c.type == FEX_GPU_VK_CMD_BIND_BIND_GROUP) saw_bind_ds = true;
     if (c.type == FEX_GPU_VK_CMD_BIND_INDEX_BUFFER) saw_bind_idx = true;
@@ -326,7 +379,8 @@ int main() {
     if (c.type == FEX_GPU_VK_CMD_DRAW && c.w0 == 3u) saw_draw = true;
     if (c.type == FEX_GPU_VK_CMD_QUEUE_SUBMIT && c.w1 == 1u) saw_submit = true;
   }
-  CHECK(saw_upload && saw_bind_group && saw_bind_ds && saw_bind_idx && saw_draw_idx &&
+  CHECK(saw_upload && saw_img_upload && saw_sampler && saw_vp && saw_sc &&
+        saw_bind_group && saw_bind_ds && saw_bind_idx && saw_draw_idx &&
         saw_dispatch && saw_draw && saw_submit);
 
   fex_vkDestroyDescriptorPool(dev, dpool, nullptr);
@@ -343,6 +397,11 @@ int main() {
   CHECK(fex_vkResetFences(dev, 0, nullptr) == VK_SUCCESS);
   CHECK(fex_vkQueueWaitIdle(queue) == VK_SUCCESS);
   CHECK(fex_vkDeviceWaitIdle(dev) == VK_SUCCESS);
+  fex_vkDestroyPipelineCache(dev, pc, nullptr);
+  fex_vkDestroyFramebuffer(dev, fb, nullptr);
+  fex_vkDestroyRenderPass(dev, rp, nullptr);
+  fex_vkDestroySemaphore(dev, sem, nullptr);
+  fex_vkDestroyFence(dev, fence, nullptr);
   fex_vkDestroySampler(dev, smp, nullptr);
   fex_vkDestroyImageView(dev, tex_view, nullptr);
   fex_vkDestroyImage(dev, tex_img, nullptr);

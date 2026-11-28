@@ -171,6 +171,12 @@ int main() {
   fex_XSync(dpy, 0);
   CHECK(mock.commits == 3);
 
+  fex_XResizeWindow(dpy, win, 16, 10);
+  CHECK(fex_XPending(dpy) == 1);
+  XEvent resize_ev{};
+  CHECK(fex_XNextEvent(dpy, &resize_ev) == 0 && resize_ev.type == X11_ConfigureNotify &&
+        resize_ev.xconfigure.width == 16 && resize_ev.xconfigure.height == 10);
+
   static_assert(sizeof(XVisualInfo) == 64, "XVisualInfo must match x86-64 Xutil.h");
   // Event translation: KeyPress (Escape), MotionNotify, ButtonPress
   mock.pending_events = {

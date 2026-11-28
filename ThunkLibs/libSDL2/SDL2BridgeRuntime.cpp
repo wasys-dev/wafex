@@ -25,6 +25,7 @@ uint32_t g_next_window_id = 1;
 int32_t g_active_surface_handle = 0;
 std::chrono::steady_clock::time_point g_start_time = std::chrono::steady_clock::now();
 std::deque<SDL_Event> g_event_queue;
+uint8_t g_keyboard_state[512] = {};
 
 void SetErrorMessage(const char* msg) {
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
@@ -253,6 +254,7 @@ struct SDL_Window {
 struct SDL_Renderer {
   SDL_Window* window = nullptr;
   uint32_t flags = 0;
+  int blend_mode = SDL_BLENDMODE_NONE;
   uint8_t draw_r = 0;
   uint8_t draw_g = 0;
   uint8_t draw_b = 0;
@@ -282,6 +284,7 @@ void ResetBridgeStateForTesting() noexcept {
   g_active_surface_handle = 0;
   g_start_time = std::chrono::steady_clock::now();
   g_event_queue.clear();
+  std::memset(g_keyboard_state, 0, sizeof(g_keyboard_state));
 #if !defined(__wasm__)
   g_host_dispatch = FexDispHostDispatch{};
 #endif
@@ -322,6 +325,19 @@ uint32_t* GetWindowPixels(SDL_Window* window, int* w, int* h, int* pitch) noexce
 
 int GetTextureHeight(const SDL_Texture* texture) noexcept {
   return texture ? texture->h : 0;
+}
+
+bool CopyKeyboardState(uint8_t* out_state, size_t capacity, int* out_numkeys) noexcept {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (out_numkeys) {
+    *out_numkeys = static_cast<int>(sizeof(g_keyboard_state));
+  }
+  if (!out_state || capacity == 0) {
+    return false;
+  }
+  const size_t n = std::min(capacity, sizeof(g_keyboard_state));
+  std::memcpy(out_state, g_keyboard_state, n);
+  return true;
 }
 
 } // namespace fex::sdl2
@@ -682,7 +698,12 @@ int SDL_PollEvent(SDL_Event* event) {
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   for (uint32_t i = 0; i < clamped; ++i) {
     const uint32_t idx = (ring.head + i) % FEX_DISP_EVENT_RING_CAPACITY;
-    const SDL_Event translated = TranslateDispEvent(ring.events[idx], 1);
+    const FexDispEvent& raw_ev = ring.events[idx];
+    if (raw_ev.type == FEX_DISP_EVENT_KEY_DOWN || raw_ev.type == FEX_DISP_EVENT_KEY_UP) {
+      const uint32_t sc = static_cast<uint32_t>(raw_ev.key_or_button) & 0x1FFu;
+      g_keyboard_state[sc] = (raw_ev.type == FEX_DISP_EVENT_KEY_DOWN) ? 1u : 0u;
+    }
+    const SDL_Event translated = TranslateDispEvent(raw_ev, 1);
     if (translated.type != SDL_FIRSTEVENT) {
       g_event_queue.push_back(translated);
     }
@@ -905,6 +926,136 @@ int SDL_GL_SetSwapInterval(int interval) {
   }
 #endif
   return 0;
+}
+
+void SDL_GetWindowSize(SDL_Window* window, int* w, int* h) {
+  int lw = 0;
+  int lh = 0;
+  if (fex::sdl2::GetWindowDimensions(window, &lw, &lh)) {
+    if (w) *w = lw;
+    if (h) *h = lh;
+  } else {
+    if (w) *w = 0;
+    if (h) *h = 0;
+  }
+}
+
+void SDL_SetWindowTitle(SDL_Window* window, const char* title) {
+  if (window) {
+    window->title = title ? title : "";
+  }
+}
+
+int SDL_SetRenderDrawBlendMode(SDL_Renderer* renderer, SDL_BlendMode blendMode) {
+  if (!renderer) {
+    SetErrorMessage("SDL_SetRenderDrawBlendMode: null renderer");
+    return -1;
+  }
+  renderer->blend_mode = static_cast<int>(blendMode);
+  return 0;
+}
+
+int SDL_RenderCopyEx(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* srcrect,
+                     const SDL_Rect* dstrect, double angle, const SDL_Point* center,
+                     SDL_RendererFlip flip) {
+  (void)angle;
+  (void)center;
+  if (!renderer || !renderer->window || !texture) {
+    SetErrorMessage("SDL_RenderCopyEx: invalid arguments");
+    return -1;
+  }
+  if (flip == SDL_FLIP_NONE) {
+    return SDL_RenderCopy(renderer, texture, srcrect, dstrect);
+  }
+  const SDL_Rect src = srcrect ? *srcrect : SDL_Rect{0, 0, texture->w, texture->h};
+  const SDL_Rect dst = dstrect ? *dstrect : SDL_Rect{0, 0, renderer->window->w, renderer->window->h};
+  if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0) {
+    return 0;
+  }
+  if (src.x < 0 || src.y < 0 || src.x + src.w > texture->w || src.y + src.h > texture->h) {
+    SetErrorMessage("SDL_RenderCopyEx: srcrect out of bounds");
+    return -1;
+  }
+  const int clip_x0 = std::max(0, dst.x);
+  const int clip_y0 = std::max(0, dst.y);
+  const int clip_x1 = std::min(renderer->window->w, dst.x + dst.w);
+  const int clip_y1 = std::min(renderer->window->h, dst.y + dst.h);
+  if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
+    return 0;
+  }
+  const bool flip_h = (flip & SDL_FLIP_HORIZONTAL) != 0;
+  const bool flip_v = (flip & SDL_FLIP_VERTICAL) != 0;
+  for (int dy = clip_y0; dy < clip_y1; ++dy) {
+    int sy_rel = ((dy - dst.y) * src.h) / dst.h;
+    if (flip_v) sy_rel = (src.h - 1) - sy_rel;
+    const uint32_t* srow = texture->pixels.data() +
+                           static_cast<size_t>(src.y + sy_rel) * static_cast<size_t>(texture->w);
+    uint32_t* drow = renderer->window->pixels.data() +
+                     static_cast<size_t>(dy) * static_cast<size_t>(renderer->window->w);
+    for (int dx = clip_x0; dx < clip_x1; ++dx) {
+      int sx_rel = ((dx - dst.x) * src.w) / dst.w;
+      if (flip_h) sx_rel = (src.w - 1) - sx_rel;
+      drow[dx] = srow[src.x + sx_rel];
+    }
+  }
+  const SDL_Rect this_dirty{clip_x0, clip_y0, clip_x1 - clip_x0, clip_y1 - clip_y0};
+  if (!renderer->has_dirty) {
+    renderer->has_dirty = true;
+    renderer->dirty_rect = this_dirty;
+  } else {
+    const int ux0 = std::min(renderer->dirty_rect.x, this_dirty.x);
+    const int uy0 = std::min(renderer->dirty_rect.y, this_dirty.y);
+    const int ux1 = std::max(renderer->dirty_rect.x + renderer->dirty_rect.w,
+                             this_dirty.x + this_dirty.w);
+    const int uy1 = std::max(renderer->dirty_rect.y + renderer->dirty_rect.h,
+                             this_dirty.y + this_dirty.h);
+    renderer->dirty_rect = SDL_Rect{ux0, uy0, ux1 - ux0, uy1 - uy0};
+  }
+  return 0;
+}
+
+const uint8_t* SDL_GetKeyboardState(int* numkeys) {
+  if (numkeys) {
+    *numkeys = static_cast<int>(sizeof(g_keyboard_state));
+  }
+  return g_keyboard_state;
+}
+
+int SDL_Vulkan_LoadLibrary(const char* path) {
+  (void)path;
+  return 0;
+}
+
+int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount,
+                                     const char** pNames) {
+  (void)window;
+  static const char* const kExts[2] = {"VK_KHR_surface", "VK_KHR_xlib_surface"};
+  if (!pCount) {
+    return 0;
+  }
+  if (!pNames) {
+    *pCount = 2;
+    return 1;
+  }
+  const unsigned int n = std::min(*pCount, 2u);
+  for (unsigned int i = 0; i < n; ++i) {
+    pNames[i] = kExts[i];
+  }
+  *pCount = n;
+  return 1;
+}
+
+int SDL_Vulkan_CreateSurface(SDL_Window* window, void* instance, uint64_t* surface) {
+  (void)instance;
+  if (!window || !surface) {
+    return 0;
+  }
+  *surface = static_cast<uint64_t>(window->disp_handle > 0 ? window->disp_handle : 1);
+  return 1;
+}
+
+void SDL_Vulkan_GetDrawableSize(SDL_Window* window, int* w, int* h) {
+  SDL_GetWindowSize(window, w, h);
 }
 
 } // extern "C"

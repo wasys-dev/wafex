@@ -27,6 +27,15 @@
     SDL_GL_SwapWindow;
     SDL_GL_SetAttribute;
     SDL_GL_SetSwapInterval;
+    SDL_GetWindowSize;
+    SDL_SetWindowTitle;
+    SDL_SetRenderDrawBlendMode;
+    SDL_RenderCopyEx;
+    SDL_GetKeyboardState;
+    SDL_Vulkan_LoadLibrary;
+    SDL_Vulkan_GetInstanceExtensions;
+    SDL_Vulkan_CreateSurface;
+    SDL_Vulkan_GetDrawableSize;
   local:
     *;
 };

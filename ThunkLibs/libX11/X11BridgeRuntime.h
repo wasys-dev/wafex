@@ -13,6 +13,7 @@ typedef uintptr_t Window;
 typedef uintptr_t Drawable;
 typedef uintptr_t Colormap;
 typedef uintptr_t Pixmap;
+typedef unsigned long Atom;
 typedef unsigned long VisualID;
 typedef unsigned long KeySym;
 typedef struct Visual Visual;
@@ -170,6 +171,7 @@ Window fex_XRootWindow(Display* display, int screen_number);
 int fex_XSetForeground(Display* display, GC gc, unsigned long foreground);
 int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
                        unsigned int width, unsigned int height);
+int fex_XResizeWindow(Display* display, Window w, unsigned int width, unsigned int height);
 
 #ifdef __cplusplus
 } // extern "C"

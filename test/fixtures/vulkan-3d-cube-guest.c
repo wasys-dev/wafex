@@ -128,6 +128,14 @@ typedef struct VkSwapchainCreateInfoKHR {
   VkExtent2D imageExtent;
   uint32_t imageArrayLayers;
   VkFlags imageUsage;
+  uint32_t imageSharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
+  uint32_t preTransform;
+  uint32_t compositeAlpha;
+  uint32_t presentMode;
+  VkBool32 clipped;
+  VkSwapchainKHR oldSwapchain;
 } VkSwapchainCreateInfoKHR;
 
 typedef struct VkPresentInfoKHR {
@@ -156,6 +164,8 @@ typedef struct VkBufferCreateInfo {
   VkDeviceSize size;
   VkFlags usage;
   uint32_t sharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
 } VkBufferCreateInfo;
 
 typedef struct VkMemoryAllocateInfo {
@@ -289,6 +299,16 @@ typedef struct VkPipelineRasterizationStateCreateInfo {
   float lineWidth;
 } VkPipelineRasterizationStateCreateInfo;
 
+typedef struct VkStencilOpState {
+  uint32_t failOp;
+  uint32_t passOp;
+  uint32_t depthFailOp;
+  uint32_t compareOp;
+  uint32_t compareMask;
+  uint32_t writeMask;
+  uint32_t reference;
+} VkStencilOpState;
+
 typedef struct VkPipelineDepthStencilStateCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -298,6 +318,10 @@ typedef struct VkPipelineDepthStencilStateCreateInfo {
   uint32_t depthCompareOp;
   VkBool32 depthBoundsTestEnable;
   VkBool32 stencilTestEnable;
+  VkStencilOpState front;
+  VkStencilOpState back;
+  float minDepthBounds;
+  float maxDepthBounds;
 } VkPipelineDepthStencilStateCreateInfo;
 
 typedef struct VkGraphicsPipelineCreateInfo {
@@ -306,12 +330,20 @@ typedef struct VkGraphicsPipelineCreateInfo {
   VkFlags flags;
   uint32_t stageCount;
   const VkPipelineShaderStageCreateInfo* pStages;
+  const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
+  const void* pInputAssemblyState;
+  const void* pTessellationState;
+  const void* pViewportState;
+  const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
+  const void* pMultisampleState;
+  const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
+  const void* pColorBlendState;
+  const void* pDynamicState;
   VkPipelineLayout layout;
   VkRenderPass renderPass;
   uint32_t subpass;
-  const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
-  const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
-  const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
+  VkPipeline basePipelineHandle;
+  int32_t basePipelineIndex;
 } VkGraphicsPipelineCreateInfo;
 
 typedef struct VkCommandPoolCreateInfo {
@@ -696,8 +728,18 @@ int main(void) {
   VkPipelineRasterizationStateCreateInfo rs = {
       0, NULL, 0, VK_FALSE, VK_FALSE, 0, VK_CULL_MODE_NONE, 0, VK_FALSE, 0.0f, 0.0f, 0.0f, 1.0f};
   VkPipelineDepthStencilStateCreateInfo ds = {
-      0, NULL, 0, VK_TRUE, VK_TRUE, 1, VK_FALSE, VK_FALSE};
-  VkGraphicsPipelineCreateInfo gpci = {0, NULL, 0, 2, stages, playout, NULL, 0, &vi, &rs, &ds};
+      .depthTestEnable = VK_TRUE,
+      .depthWriteEnable = VK_TRUE,
+      .depthCompareOp = 1,
+  };
+  VkGraphicsPipelineCreateInfo gpci = {
+      .stageCount = 2,
+      .pStages = stages,
+      .pVertexInputState = &vi,
+      .pRasterizationState = &rs,
+      .pDepthStencilState = &ds,
+      .layout = playout,
+  };
   VkPipeline gfx_pipe = NULL;
   if (vkCreateGraphicsPipelines(dev, NULL, 1, &gpci, NULL, &gfx_pipe) != VK_SUCCESS || !gfx_pipe) {
     fprintf(stderr, "vkCreateGraphicsPipelines failed\n");

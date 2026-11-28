@@ -774,3 +774,144 @@ test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER 
   ]);
   gpu.close();
 });
+
+test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/frontFace, and uniform1f/2f/3f packets", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 1024;
+  const stagingOffset = 4096;
+  const stagingBytes = 1024;
+  initRing(memory, ringOffset, ringBytes);
+
+  const ops = [];
+  const mockGl = {
+    createFramebuffer: () => ({ fbo: true }),
+    bindFramebuffer: (target, fbo) => ops.push(["bindFramebuffer", target, Boolean(fbo)]),
+    deleteFramebuffer: () => ops.push(["deleteFramebuffer"]),
+    createTexture: () => ({ tex: true }),
+    bindTexture: (target, tex) => ops.push(["bindTexture", target, Boolean(tex)]),
+    deleteTexture: () => ops.push(["deleteTexture"]),
+    framebufferTexture2D: (target, att, texTarget, tex, level) =>
+      ops.push(["framebufferTexture2D", target, att, texTarget, Boolean(tex), level]),
+    texSubImage2D: (target, level, x, y, w, h, fmt, type, data) =>
+      ops.push(["texSubImage2D", target, level, x, y, w, h, fmt, type, data.byteLength]),
+    createProgram: () => ({ prog: true }),
+    useProgram: () => {},
+    getUniformLocation: (_p, name) => ({ name }),
+    uniform1f: (loc, v0) => ops.push(["uniform1f", loc.name, v0]),
+    uniform2f: (loc, v0, v1) => ops.push(["uniform2f", loc.name, v0, v1]),
+    uniform3f: (loc, v0, v1, v2) => ops.push(["uniform3f", loc.name, v0, v1, v2]),
+    cullFace: (mode) => ops.push(["cullFace", mode]),
+    frontFace: (mode) => ops.push(["frontFace", mode]),
+  };
+
+  const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 256, height: 256 } });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+
+  const uName = new TextEncoder().encode("uVec");
+  new Uint8Array(memory.buffer, stagingOffset, uName.byteLength).set(uName);
+  new Uint8Array(memory.buffer, stagingOffset + 64, 16).fill(0x55);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.USE_PROGRAM, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.REGISTER_UNIFORM, 24);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setInt32(dataBase + cursor + 12, 3, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, uName.byteLength, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_TEXTURE_2D, 16);
+  v.setUint32(dataBase + cursor + 8, 7, true);
+  v.setUint32(dataBase + cursor + 12, 0x0de1, true);
+  cursor += 16;
+
+  // 0x02F GEN_FRAMEBUFFERS
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.GEN_FRAMEBUFFERS, 16);
+  v.setUint32(dataBase + cursor + 8, 2, true);
+  cursor += 16;
+
+  // 0x030 BIND_FRAMEBUFFER
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_FRAMEBUFFER, 16);
+  v.setUint32(dataBase + cursor + 8, 0x8d40, true);
+  v.setUint32(dataBase + cursor + 12, 2, true);
+  cursor += 16;
+
+  // 0x031 FRAMEBUFFER_TEXTURE_2D
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.FRAMEBUFFER_TEXTURE_2D, 32);
+  v.setUint32(dataBase + cursor + 8, 0x8d40, true);
+  v.setUint32(dataBase + cursor + 12, 0x8ce0, true);
+  v.setUint32(dataBase + cursor + 16, 0x0de1, true);
+  v.setUint32(dataBase + cursor + 20, 7, true);
+  v.setInt32(dataBase + cursor + 24, 0, true);
+  cursor += 32;
+
+  // 0x032 TEX_SUB_IMAGE_STAGING (56B)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.TEX_SUB_IMAGE_STAGING, 56);
+  v.setUint32(dataBase + cursor + 8, 7, true);
+  v.setUint32(dataBase + cursor + 12, 0x0de1, true);
+  v.setInt32(dataBase + cursor + 16, 0, true);
+  v.setInt32(dataBase + cursor + 20, 2, true);
+  v.setInt32(dataBase + cursor + 24, 4, true);
+  v.setUint32(dataBase + cursor + 28, 2, true);
+  v.setUint32(dataBase + cursor + 32, 2, true);
+  v.setUint32(dataBase + cursor + 36, 0x1908, true);
+  v.setUint32(dataBase + cursor + 40, 0x1401, true);
+  v.setUint32(dataBase + cursor + 44, 64, true);
+  v.setUint32(dataBase + cursor + 48, 16, true);
+  cursor += 56;
+
+  // 0x034 CULL_FRONT_FACE (cullFace + frontFace)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CULL_FRONT_FACE, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 12, 0x0405, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CULL_FRONT_FACE, 16);
+  v.setUint32(dataBase + cursor + 8, 2, true);
+  v.setUint32(dataBase + cursor + 12, 0x0901, true);
+  cursor += 16;
+
+  // 0x035 UNIFORM_1F_2F_3F (componentCount=3)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_1F_2F_3F, 32);
+  v.setInt32(dataBase + cursor + 8, 3, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  v.setFloat32(dataBase + cursor + 16, 1.5, true);
+  v.setFloat32(dataBase + cursor + 20, 2.5, true);
+  v.setFloat32(dataBase + cursor + 24, 3.5, true);
+  v.setUint32(dataBase + cursor + 28, 3, true);
+  cursor += 32;
+
+  // 0x033 DELETE_RESOURCE (fbo=6, tex=2)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DELETE_RESOURCE, 16);
+  v.setUint32(dataBase + cursor + 8, 6, true);
+  v.setUint32(dataBase + cursor + 12, 2, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DELETE_RESOURCE, 16);
+  v.setUint32(dataBase + cursor + 8, 2, true);
+  v.setUint32(dataBase + cursor + 12, 7, true);
+  cursor += 16;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.ok(ops.some((o) => o[0] === "bindFramebuffer" && o[1] === 0x8d40 && o[2] === true));
+  assert.ok(ops.some((o) => o[0] === "framebufferTexture2D" && o[2] === 0x8ce0 && o[4] === true));
+  assert.ok(ops.some((o) => o[0] === "texSubImage2D" && o[3] === 2 && o[4] === 4 && o[9] === 16));
+  assert.ok(ops.some((o) => o[0] === "cullFace" && o[1] === 0x0405));
+  assert.ok(ops.some((o) => o[0] === "frontFace" && o[1] === 0x0901));
+  assert.ok(ops.some((o) => o[0] === "uniform3f" && o[1] === "uVec" && o[2] === 1.5 && o[3] === 2.5 && o[4] === 3.5));
+  assert.ok(ops.some((o) => o[0] === "deleteFramebuffer"));
+  assert.ok(ops.some((o) => o[0] === "deleteTexture"));
+  gpu.close();
+});
