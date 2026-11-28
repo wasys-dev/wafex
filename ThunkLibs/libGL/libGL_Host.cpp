@@ -268,6 +268,48 @@ static void fexfn_impl_libGL_fex_glGetIntegerv(GLenum pname, GLint* data) {
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(data), vals, count * sizeof(GLint));
 }
 
+static void fexfn_impl_libGL_fex_glBindAttribLocation(GLuint program, GLuint index, const GLchar* name) {
+  if (!name) {
+    return;
+  }
+  auto local_name = AllocHostBuf<char>(256);
+  if (!local_name) {
+    return;
+  }
+  size_t out_len = 0;
+  if (FEXWasmReadThunkString(local_name.get(), reinterpret_cast<uint64_t>(name), 256, &out_len) ==
+      FEXWasmThunkStringReadResult::GuestFault) {
+    return;
+  }
+  ::fex_glBindAttribLocation(program, index, local_name.get());
+}
+
+static void fexfn_impl_libGL_fex_glEnableVertexAttribArray(GLuint index) {
+  ::fex_glEnableVertexAttribArray(index);
+}
+
+static void fexfn_impl_libGL_fex_glDisableVertexAttribArray(GLuint index) {
+  ::fex_glDisableVertexAttribArray(index);
+}
+
+static void fexfn_impl_libGL_fex_glGetShaderiv(GLuint shader, GLenum pname, GLint* params) {
+  if (!params) {
+    return;
+  }
+  GLint val = 0;
+  ::fex_glGetShaderiv(shader, pname, &val);
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
+}
+
+static void fexfn_impl_libGL_fex_glGetProgramiv(GLuint program, GLenum pname, GLint* params) {
+  if (!params) {
+    return;
+  }
+  GLint val = 0;
+  ::fex_glGetProgramiv(program, pname, &val);
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(params), &val, sizeof(val));
+}
+
 extern "C" __attribute__((visibility("default"))) void* fex_gl_shared_create_context(int32_t disp_handle) {
   return fex::gpu::CreateGpuContext(disp_handle);
 }

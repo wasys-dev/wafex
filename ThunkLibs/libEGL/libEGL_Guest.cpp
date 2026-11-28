@@ -18,4 +18,21 @@ EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) { return fex_eglDestroy
 EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { return fex_eglMakeCurrent(d, dr, rd, c); }
 EGLBoolean eglSwapInterval(EGLDisplay d, EGLint i) { return fex_eglSwapInterval(d, i); }
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) { return fex_eglSwapBuffers(d, s); }
+EGLBoolean eglBindAPI(EGLenum api) { return fex_eglBindAPI(api); }
+EGLSurface eglCreatePixmapSurface(EGLDisplay d, EGLConfig c, uintptr_t p, const EGLint* a) {
+  return fex_eglCreatePixmapSurface(d, c, p, a);
+}
+EGLBoolean eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attr, EGLint* val) {
+  return fex_eglGetConfigAttrib(d, c, attr, val);
+}
+const char* eglQueryString(EGLDisplay d, EGLint name) {
+  if (!d) return nullptr;
+  switch (name) {
+    case EGL_VERSION: return "1.4";
+    case EGL_VENDOR: return "FEX-Wasm";
+    case EGL_EXTENSIONS: return "";
+    case EGL_CLIENT_APIS: return "OpenGL_ES";
+    default: return "";
+  }
+}
 } // extern "C"

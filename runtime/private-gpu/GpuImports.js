@@ -49,6 +49,8 @@ export const FexGpuOpcode = Object.freeze({
   GEN_VERTEX_ARRAYS: 0x2a,
   BIND_VERTEX_ARRAY: 0x2b,
   REGISTER_UNIFORM: 0x2c,
+  BIND_ATTRIB_LOCATION: 0x2d,
+  ENABLE_VERTEX_ATTRIB: 0x2e,
 });
 
 const EINVAL = 22;
@@ -402,6 +404,31 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) 
         nameBytes: sliceStaging(stagingOffset, nameLen),
       };
     }
+    case FexGpuOpcode.BIND_ATTRIB_LOCATION: {
+      if (sizeBytes < 24) throw new RangeError("truncated BIND_ATTRIB_LOCATION packet");
+      const stagingOffset = view.getUint32(offset + 16, true);
+      const nameLen = view.getUint32(offset + 20, true);
+      if (stagingOffset + nameLen > stagingView.byteLength) {
+        throw new RangeError("BIND_ATTRIB_LOCATION staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        programId: view.getUint32(offset + 8, true),
+        index: view.getUint32(offset + 12, true),
+        stagingOffset,
+        nameLen,
+        nameBytes: sliceStaging(stagingOffset, nameLen),
+      };
+    }
+    case FexGpuOpcode.ENABLE_VERTEX_ATTRIB:
+      if (sizeBytes < 16) throw new RangeError("truncated ENABLE_VERTEX_ATTRIB packet");
+      return {
+        type,
+        flags,
+        index: view.getUint32(offset + 8, true),
+        enable: view.getUint32(offset + 12, true) !== 0,
+      };
     default:
       if (isVulkanOpcode(type)) {
         return decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, (sv, off, len) =>
@@ -521,7 +548,9 @@ export function createSoftwareRasterBackend({ display, nagaCompile, onBatch, onS
             state.activeProgram = cmd.programId;
             break;
           case FexGpuOpcode.CREATE_BUFFER:
-            state.buffers.set(cmd.bufferId, new Uint8Array(0));
+            if (!state.buffers.has(cmd.bufferId)) {
+              state.buffers.set(cmd.bufferId, new Uint8Array(0));
+            }
             break;
           case FexGpuOpcode.BUFFER_DATA_STAGING:
             state.buffers.set(cmd.bufferId, cmd.data.slice());
@@ -536,7 +565,9 @@ export function createSoftwareRasterBackend({ display, nagaCompile, onBatch, onS
             };
             break;
           case FexGpuOpcode.CREATE_TEXTURE_2D:
-            state.textures.set(cmd.textureId, null);
+            if (!state.textures.has(cmd.textureId)) {
+              state.textures.set(cmd.textureId, null);
+            }
             break;
           case FexGpuOpcode.TEX_IMAGE_STAGING:
             state.textures.set(cmd.textureId, { width: cmd.width, height: cmd.height, data: cmd.data.slice() });
@@ -835,7 +866,9 @@ export function createWebGPUBackend({
             state.activeProgram = cmd.programId;
             break;
           case FexGpuOpcode.CREATE_BUFFER:
-            state.buffers.set(cmd.bufferId, null);
+            if (!state.buffers.has(cmd.bufferId)) {
+              state.buffers.set(cmd.bufferId, null);
+            }
             break;
           case FexGpuOpcode.BUFFER_DATA_STAGING: {
             const prev = state.buffers.get(cmd.bufferId);
@@ -863,7 +896,9 @@ export function createWebGPUBackend({
             }
             break;
           case FexGpuOpcode.CREATE_TEXTURE_2D:
-            state.textures.set(cmd.textureId, null);
+            if (!state.textures.has(cmd.textureId)) {
+              state.textures.set(cmd.textureId, null);
+            }
             break;
           case FexGpuOpcode.TEX_IMAGE_STAGING: {
             const prev = state.textures.get(cmd.textureId);
@@ -958,7 +993,13 @@ export function normalizeGlslTo300Es(source, shaderType) {
   } else {
     out = out.replace(/^\s*varying\s+/gm, "in ");
     if (/\bgl_FragColor\b/.test(out) && !/\bout\s+vec4\s+fex_FragColor\b/.test(out)) {
-      out = `out vec4 fex_FragColor;\n${out.replace(/\bgl_FragColor\b/g, "fex_FragColor")}`;
+      const replaced = out.replace(/\bgl_FragColor\b/g, "fex_FragColor");
+      const precMatch = replaced.match(/^(\s*precision\s+(?:lowp|mediump|highp)\s+float\s*;\s*\n)/);
+      if (precMatch) {
+        out = `${precMatch[1]}out vec4 fex_FragColor;\n${replaced.slice(precMatch[0].length)}`;
+      } else {
+        out = `out vec4 fex_FragColor;\n${replaced}`;
+      }
     }
   }
   const precision = isFragment && !/\bprecision\s+(?:lowp|mediump|highp)\s+float\b/.test(out)
@@ -987,7 +1028,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         vaos: new Map(),
         uniformLocations: new Map(),
         activeProgramId: 0,
-        viewport: { x: 0, y: 0, width: canvas?.width ?? 0, height: canvas?.height ?? 0 },
+        viewport: { x: 0, y: 0, width: canvas?.width || 300, height: canvas?.height || 300 },
         boundArrayBuffer: 0,
       });
     },
@@ -1048,9 +1089,20 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             state.activeProgramId = cmd.programId;
             gl.useProgram(state.programs.get(cmd.programId) ?? null);
             break;
-          case FexGpuOpcode.CREATE_BUFFER:
-            state.buffers.set(cmd.bufferId, gl.createBuffer());
+          case FexGpuOpcode.CREATE_BUFFER: {
+            if (cmd.bufferId === 0) {
+              gl.bindBuffer(cmd.target, null);
+            } else {
+              let b = state.buffers.get(cmd.bufferId);
+              if (!b) {
+                b = gl.createBuffer();
+                state.buffers.set(cmd.bufferId, b);
+              }
+              if (cmd.target === 0x8892) state.boundArrayBuffer = cmd.bufferId;
+              gl.bindBuffer(cmd.target, b);
+            }
             break;
+          }
           case FexGpuOpcode.BUFFER_DATA_STAGING: {
             const b = state.buffers.get(cmd.bufferId) ?? gl.createBuffer();
             state.buffers.set(cmd.bufferId, b);
@@ -1182,6 +1234,21 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             }
             break;
           }
+          case FexGpuOpcode.BIND_ATTRIB_LOCATION: {
+            const p = state.programs.get(cmd.programId);
+            const name = decoder.decode(cmd.nameBytes);
+            if (p && gl.bindAttribLocation) {
+              gl.bindAttribLocation(p, cmd.index, name);
+            }
+            break;
+          }
+          case FexGpuOpcode.ENABLE_VERTEX_ATTRIB:
+            if (cmd.enable) {
+              gl.enableVertexAttribArray?.(cmd.index);
+            } else {
+              gl.disableVertexAttribArray?.(cmd.index);
+            }
+            break;
           default:
             break;
         }

@@ -50,4 +50,19 @@ const GLubyte* glGetString(GLenum name) {
   return reinterpret_cast<const GLubyte*>(str_buf);
 }
 void glGetIntegerv(GLenum pname, GLint* data) { fex_glGetIntegerv(pname, data); }
+void glBindAttribLocation(GLuint program, GLuint index, const GLchar* name) { fex_glBindAttribLocation(program, index, name); }
+void glEnableVertexAttribArray(GLuint index) { fex_glEnableVertexAttribArray(index); }
+void glDisableVertexAttribArray(GLuint index) { fex_glDisableVertexAttribArray(index); }
+void glGetShaderiv(GLuint shader, GLenum pname, GLint* params) { fex_glGetShaderiv(shader, pname, params); }
+void glGetProgramiv(GLuint program, GLenum pname, GLint* params) { fex_glGetProgramiv(program, pname, params); }
+void glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei* length, GLchar* infoLog) {
+  (void)shader;
+  if (length) *length = 0;
+  if (infoLog && bufSize > 0) infoLog[0] = '\0';
+}
+void glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, GLchar* infoLog) {
+  (void)program;
+  if (length) *length = 0;
+  if (infoLog && bufSize > 0) infoLog[0] = '\0';
+}
 } // extern "C"

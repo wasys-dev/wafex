@@ -70,6 +70,21 @@ elseif (FEX_LIBGL_THUNK_SIDE STREQUAL "guest")
   set_property(TARGET GL-guest APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/libGL-guest.map")
   set_target_properties(GL-guest PROPERTIES NO_SONAME ON)
+
+  add_library(GLESv2-guest SHARED libGL_Guest.cpp "${_generated_interface}")
+  target_compile_features(GLESv2-guest PRIVATE cxx_std_20)
+  target_compile_definitions(GLESv2-guest PRIVATE GUEST_THUNK_LIBRARY)
+  target_include_directories(GLESv2-guest PRIVATE
+    "${_generated_dir}"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+    "${FEX_SOURCE_ROOT}/ThunkLibs/include")
+  target_link_options(GLESv2-guest PRIVATE "LINKER:-soname,libGLESv2.so.2")
+  target_link_options(GLESv2-guest PRIVATE
+    "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libGL-guest.map")
+  set_property(TARGET GLESv2-guest APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/libGL-guest.map")
+  set_target_properties(GLESv2-guest PROPERTIES NO_SONAME ON)
 else()
   add_library(fex_gl_bridge STATIC
     GLBridgeRuntime.cpp)

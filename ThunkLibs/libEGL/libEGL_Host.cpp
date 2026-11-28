@@ -73,6 +73,19 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglDestroyContext(EGLDisplay d, EGLConte
 static EGLBoolean fexfn_impl_libEGL_fex_eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { return ::fex_eglMakeCurrent(d, dr, rd, c); }
 static EGLBoolean fexfn_impl_libEGL_fex_eglSwapInterval(EGLDisplay d, EGLint i) { return ::fex_eglSwapInterval(d, i); }
 static EGLBoolean fexfn_impl_libEGL_fex_eglSwapBuffers(EGLDisplay d, EGLSurface s) { return ::fex_eglSwapBuffers(d, s); }
+static EGLBoolean fexfn_impl_libEGL_fex_eglBindAPI(EGLenum api) { return ::fex_eglBindAPI(api); }
+static EGLSurface fexfn_impl_libEGL_fex_eglCreatePixmapSurface(EGLDisplay d, EGLConfig c, uintptr_t p, const EGLint* a) {
+  return ::fex_eglCreatePixmapSurface(d, c, p, a);
+}
+static EGLBoolean fexfn_impl_libEGL_fex_eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attr, EGLint* val) {
+  EGLint local_val = 0;
+  const EGLBoolean ok = ::fex_eglGetConfigAttrib(d, c, attr, val ? &local_val : nullptr);
+  if (ok == EGL_TRUE && val &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+    return EGL_FALSE;
+  }
+  return ok;
+}
 
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libEGL() {
   return exports;

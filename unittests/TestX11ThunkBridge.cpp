@@ -132,6 +132,10 @@ int main() {
 
   fex_XMapWindow(dpy, win);
   CHECK(mock.commits == 1);
+  CHECK(fex_XPending(dpy) == 1);
+  XEvent cfg_ev{};
+  CHECK(fex_XNextEvent(dpy, &cfg_ev) == 0 && cfg_ev.type == X11_ConfigureNotify &&
+        cfg_ev.xconfigure.width == 12 && cfg_ev.xconfigure.height == 8);
 
   GC gc = fex_XCreateGC(dpy, win, 0, nullptr);
   CHECK(gc != nullptr);
@@ -167,15 +171,16 @@ int main() {
   fex_XSync(dpy, 0);
   CHECK(mock.commits == 3);
 
-  // Event translation: KeyPress, MotionNotify, ButtonPress
+  static_assert(sizeof(XVisualInfo) == 64, "XVisualInfo must match x86-64 Xutil.h");
+  // Event translation: KeyPress (Escape), MotionNotify, ButtonPress
   mock.pending_events = {
-      {FEX_WL_EVENT_KEY, 100, 0, 65, 1, 1, 0, 0},
+      {FEX_WL_EVENT_KEY, 100, 0, 27, 1, 1, 0, 0},
       {FEX_WL_EVENT_POINTER_MOTION, 101, 0, 0, 0, 2, 44, 55},
       {FEX_WL_EVENT_POINTER_BUTTON, 102, 0, 1, 1, 3, 0, 0},
   };
   CHECK(fex_XPending(dpy) == 3);
   XEvent ev{};
-  CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_KeyPress && ev.xkey.keycode == 65);
+  CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_KeyPress && ev.xkey.keycode == 27);
   CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_MotionNotify && ev.xmotion.x == 44 && ev.xmotion.y == 55);
   CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_ButtonPress && ev.xbutton.button == 1);
   CHECK(fex_XPending(dpy) == 0);

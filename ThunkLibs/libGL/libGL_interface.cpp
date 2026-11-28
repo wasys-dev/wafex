@@ -55,3 +55,8 @@ template<> struct fex_gen_config<&::fex_glGetError> : fexgen::custom_host_impl {
 int FEXWasmGLCopyString(GLenum name, uint64_t dst_guest_addr, uint32_t capacity);
 template<> struct fex_gen_config<&::FEXWasmGLCopyString> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glGetIntegerv> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glBindAttribLocation> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glEnableVertexAttribArray> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glDisableVertexAttribArray> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glGetShaderiv> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glGetProgramiv> : fexgen::custom_host_impl {};

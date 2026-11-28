@@ -207,61 +207,138 @@ VkResult vkEndCommandBuffer(VkCommandBuffer a) { return fex_vkEndCommandBuffer(a
 VkResult vkQueueSubmit(VkQueue a, uint32_t b, const VkSubmitInfo* c, VkFence d) { return fex_vkQueueSubmit(a, b, c, d); }
 VkResult vkQueueWaitIdle(VkQueue a) { return fex_vkQueueWaitIdle(a); }
 VkResult vkDeviceWaitIdle(VkDevice a) { return fex_vkDeviceWaitIdle(a); }
+VkResult vkEnumerateInstanceExtensionProperties(const char* a, uint32_t* b, VkExtensionProperties* c) { return fex_vkEnumerateInstanceExtensionProperties(a, b, c); }
+VkResult vkEnumerateInstanceLayerProperties(uint32_t* a, VkLayerProperties* b) { return fex_vkEnumerateInstanceLayerProperties(a, b); }
+VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice a, const char* b, uint32_t* c, VkExtensionProperties* d) { return fex_vkEnumerateDeviceExtensionProperties(a, b, c, d); }
+void vkGetPhysicalDeviceFeatures(VkPhysicalDevice a, VkPhysicalDeviceFeatures* b) { fex_vkGetPhysicalDeviceFeatures(a, b); }
+VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice a, uint32_t b, VkSurfaceKHR c, VkBool32* d) { return fex_vkGetPhysicalDeviceSurfaceSupportKHR(a, b, c, d); }
+VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice a, VkSurfaceKHR b, VkSurfaceCapabilitiesKHR* c) { return fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(a, b, c); }
+VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, VkSurfaceFormatKHR* d) { return fex_vkGetPhysicalDeviceSurfaceFormatsKHR(a, b, c, d); }
+VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, uint32_t* d) { return fex_vkGetPhysicalDeviceSurfacePresentModesKHR(a, b, c, d); }
+VkResult vkCreateHeadlessSurfaceEXT(VkInstance a, const VkHeadlessSurfaceCreateInfoEXT* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateHeadlessSurfaceEXT(a, b, c, d); }
+VkResult vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateXlibSurfaceKHR(a, b, c, d); }
+VkResult vkCreateWaylandSurfaceKHR(VkInstance a, const VkWaylandSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateWaylandSurfaceKHR(a, b, c, d); }
+void vkDestroySurfaceKHR(VkInstance a, VkSurfaceKHR b, const void* c) { fex_vkDestroySurfaceKHR(a, b, c); }
+VkResult vkGetSwapchainImagesKHR(VkDevice a, VkSwapchainKHR b, uint32_t* c, VkImage* d) { return fex_vkGetSwapchainImagesKHR(a, b, c, d); }
+VkResult vkCreateImage(VkDevice a, const VkImageCreateInfo* b, const void* c, VkImage* d) { return fex_vkCreateImage(a, b, c, d); }
+void vkDestroyImage(VkDevice a, VkImage b, const void* c) { fex_vkDestroyImage(a, b, c); }
+void vkGetImageMemoryRequirements(VkDevice a, VkImage b, VkMemoryRequirements* c) { fex_vkGetImageMemoryRequirements(a, b, c); }
+VkResult vkBindImageMemory(VkDevice a, VkImage b, VkDeviceMemory c, VkDeviceSize d) { return fex_vkBindImageMemory(a, b, c, d); }
+VkResult vkCreateImageView(VkDevice a, const VkImageViewCreateInfo* b, const void* c, VkImageView* d) { return fex_vkCreateImageView(a, b, c, d); }
+void vkDestroyImageView(VkDevice a, VkImageView b, const void* c) { fex_vkDestroyImageView(a, b, c); }
+VkResult vkCreateSampler(VkDevice a, const VkSamplerCreateInfo* b, const void* c, VkSampler* d) { return fex_vkCreateSampler(a, b, c, d); }
+void vkDestroySampler(VkDevice a, VkSampler b, const void* c) { fex_vkDestroySampler(a, b, c); }
+void vkGetBufferMemoryRequirements(VkDevice a, VkBuffer b, VkMemoryRequirements* c) { fex_vkGetBufferMemoryRequirements(a, b, c); }
+void vkCmdSetViewport(VkCommandBuffer a, uint32_t b, uint32_t c, const VkViewport* d) { fex_vkCmdSetViewport(a, b, c, d); }
+void vkCmdSetScissor(VkCommandBuffer a, uint32_t b, uint32_t c, const VkRect2D* d) { fex_vkCmdSetScissor(a, b, c, d); }
+void vkCmdPipelineBarrier(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, const void* f, uint32_t g, const void* h, uint32_t i, const VkImageMemoryBarrier* j) { fex_vkCmdPipelineBarrier(a, b, c, d, e, f, g, h, i, j); }
+void vkCmdCopyBufferToImage(VkCommandBuffer a, VkBuffer b, VkImage c, uint32_t d, uint32_t e, const VkBufferImageCopy* f) { fex_vkCmdCopyBufferToImage(a, b, c, d, e, f); }
+VkResult vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) { return fex_vkWaitForFences(a, b, c, d, e); }
+VkResult vkResetFences(VkDevice a, uint32_t b, const VkFence* c) { return fex_vkResetFences(a, b, c); }
+
+namespace {
+struct VkProcEntry {
+  const char* name;
+  PFN_vkVoidFunction fn;
+};
+
+static const VkProcEntry kDeviceProcs[] = {
+    {"vkDestroyDevice", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDevice)},
+    {"vkGetDeviceQueue", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceQueue)},
+    {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSwapchainKHR)},
+    {"vkGetSwapchainImagesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetSwapchainImagesKHR)},
+    {"vkAcquireNextImageKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkAcquireNextImageKHR)},
+    {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkQueuePresentKHR)},
+    {"vkCreateShaderModule", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateShaderModule)},
+    {"vkDestroyShaderModule", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyShaderModule)},
+    {"vkCreateBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateBuffer)},
+    {"vkGetBufferMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferMemoryRequirements)},
+    {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateImage)},
+    {"vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyImage)},
+    {"vkGetImageMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageMemoryRequirements)},
+    {"vkBindImageMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkBindImageMemory)},
+    {"vkCreateImageView", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateImageView)},
+    {"vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyImageView)},
+    {"vkCreateSampler", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSampler)},
+    {"vkDestroySampler", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySampler)},
+    {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateMemory)},
+    {"vkMapMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkMapMemory)},
+    {"vkUnmapMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory)},
+    {"vkFlushMappedMemoryRanges", reinterpret_cast<PFN_vkVoidFunction>(&vkFlushMappedMemoryRanges)},
+    {"vkBindBufferMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory)},
+    {"vkCreateDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorSetLayout)},
+    {"vkDestroyDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorSetLayout)},
+    {"vkCreateDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorPool)},
+    {"vkDestroyDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorPool)},
+    {"vkAllocateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateDescriptorSets)},
+    {"vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&vkUpdateDescriptorSets)},
+    {"vkCreatePipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkCreatePipelineLayout)},
+    {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateGraphicsPipelines)},
+    {"vkCreateComputePipelines", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateComputePipelines)},
+    {"vkCreateCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateCommandPool)},
+    {"vkAllocateCommandBuffers", reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateCommandBuffers)},
+    {"vkBeginCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkBeginCommandBuffer)},
+    {"vkCmdBindPipeline", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindPipeline)},
+    {"vkCmdBindDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindDescriptorSets)},
+    {"vkCmdBeginRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderPass)},
+    {"vkCmdBindVertexBuffers", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindVertexBuffers)},
+    {"vkCmdBindIndexBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindIndexBuffer)},
+    {"vkCmdSetViewport", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetViewport)},
+    {"vkCmdSetScissor", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetScissor)},
+    {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPipelineBarrier)},
+    {"vkCmdCopyBufferToImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBufferToImage)},
+    {"vkCmdDraw", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDraw)},
+    {"vkCmdDrawIndexed", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexed)},
+    {"vkCmdDispatch", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDispatch)},
+    {"vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderPass)},
+    {"vkEndCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkEndCommandBuffer)},
+    {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(&vkQueueSubmit)},
+    {"vkQueueWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&vkQueueWaitIdle)},
+    {"vkDeviceWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&vkDeviceWaitIdle)},
+    {"vkWaitForFences", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitForFences)},
+    {"vkResetFences", reinterpret_cast<PFN_vkVoidFunction>(&vkResetFences)},
+};
+
+static const VkProcEntry kInstanceProcs[] = {
+    {"vkCreateInstance", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateInstance)},
+    {"vkDestroyInstance", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyInstance)},
+    {"vkEnumerateInstanceExtensionProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkEnumerateInstanceExtensionProperties)},
+    {"vkEnumerateInstanceLayerProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkEnumerateInstanceLayerProperties)},
+    {"vkEnumeratePhysicalDevices", reinterpret_cast<PFN_vkVoidFunction>(&vkEnumeratePhysicalDevices)},
+    {"vkEnumerateDeviceExtensionProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkEnumerateDeviceExtensionProperties)},
+    {"vkGetPhysicalDeviceProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties)},
+    {"vkGetPhysicalDeviceFeatures", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFeatures)},
+    {"vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties)},
+    {"vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties)},
+    {"vkGetPhysicalDeviceSurfaceSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceSupportKHR)},
+    {"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceCapabilitiesKHR)},
+    {"vkGetPhysicalDeviceSurfaceFormatsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceFormatsKHR)},
+    {"vkGetPhysicalDeviceSurfacePresentModesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfacePresentModesKHR)},
+    {"vkCreateHeadlessSurfaceEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateHeadlessSurfaceEXT)},
+    {"vkCreateXlibSurfaceKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateXlibSurfaceKHR)},
+    {"vkCreateWaylandSurfaceKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateWaylandSurfaceKHR)},
+    {"vkDestroySurfaceKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySurfaceKHR)},
+    {"vkCreateDevice", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDevice)},
+};
+} // namespace
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName) {
   if (!pName) return nullptr;
-  const std::string_view n(pName);
-  if (n == "vkDestroyDevice") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDevice);
-  if (n == "vkGetDeviceQueue") return reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceQueue);
-  if (n == "vkCreateSwapchainKHR") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSwapchainKHR);
-  if (n == "vkAcquireNextImageKHR") return reinterpret_cast<PFN_vkVoidFunction>(&vkAcquireNextImageKHR);
-  if (n == "vkQueuePresentKHR") return reinterpret_cast<PFN_vkVoidFunction>(&vkQueuePresentKHR);
-  if (n == "vkCreateShaderModule") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateShaderModule);
-  if (n == "vkDestroyShaderModule") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyShaderModule);
-  if (n == "vkCreateBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateBuffer);
-  if (n == "vkAllocateMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateMemory);
-  if (n == "vkMapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkMapMemory);
-  if (n == "vkUnmapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory);
-  if (n == "vkFlushMappedMemoryRanges") return reinterpret_cast<PFN_vkVoidFunction>(&vkFlushMappedMemoryRanges);
-  if (n == "vkBindBufferMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory);
-  if (n == "vkCreateDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorSetLayout);
-  if (n == "vkDestroyDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorSetLayout);
-  if (n == "vkCreateDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorPool);
-  if (n == "vkDestroyDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorPool);
-  if (n == "vkAllocateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateDescriptorSets);
-  if (n == "vkUpdateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkUpdateDescriptorSets);
-  if (n == "vkCreatePipelineLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreatePipelineLayout);
-  if (n == "vkCreateGraphicsPipelines") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateGraphicsPipelines);
-  if (n == "vkCreateComputePipelines") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateComputePipelines);
-  if (n == "vkCreateCommandPool") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateCommandPool);
-  if (n == "vkAllocateCommandBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateCommandBuffers);
-  if (n == "vkBeginCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkBeginCommandBuffer);
-  if (n == "vkCmdBindPipeline") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindPipeline);
-  if (n == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindDescriptorSets);
-  if (n == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderPass);
-  if (n == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindVertexBuffers);
-  if (n == "vkCmdBindIndexBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindIndexBuffer);
-  if (n == "vkCmdDraw") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDraw);
-  if (n == "vkCmdDrawIndexed") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexed);
-  if (n == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDispatch);
-  if (n == "vkCmdEndRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderPass);
-  if (n == "vkEndCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkEndCommandBuffer);
-  if (n == "vkQueueSubmit") return reinterpret_cast<PFN_vkVoidFunction>(&vkQueueSubmit);
-  if (n == "vkQueueWaitIdle") return reinterpret_cast<PFN_vkVoidFunction>(&vkQueueWaitIdle);
-  if (n == "vkDeviceWaitIdle") return reinterpret_cast<PFN_vkVoidFunction>(&vkDeviceWaitIdle);
+  for (size_t i = 0; i < sizeof(kDeviceProcs) / sizeof(kDeviceProcs[0]); ++i) {
+    if (strcmp(pName, kDeviceProcs[i].name) == 0) {
+      return kDeviceProcs[i].fn;
+    }
+  }
   return nullptr;
 }
 
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName) {
   if (!pName) return nullptr;
-  const std::string_view n(pName);
-  if (n == "vkCreateInstance") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateInstance);
-  if (n == "vkDestroyInstance") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyInstance);
-  if (n == "vkEnumeratePhysicalDevices") return reinterpret_cast<PFN_vkVoidFunction>(&vkEnumeratePhysicalDevices);
-  if (n == "vkGetPhysicalDeviceProperties") return reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties);
-  if (n == "vkGetPhysicalDeviceQueueFamilyProperties") return reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties);
-  if (n == "vkGetPhysicalDeviceMemoryProperties") return reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties);
-  if (n == "vkCreateDevice") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDevice);
+  for (size_t i = 0; i < sizeof(kInstanceProcs) / sizeof(kInstanceProcs[0]); ++i) {
+    if (strcmp(pName, kInstanceProcs[i].name) == 0) {
+      return kInstanceProcs[i].fn;
+    }
+  }
   return vkGetDeviceProcAddr(nullptr, pName);
 }
 

@@ -291,33 +291,46 @@ function setupDisplayBridge() {
   });
 
   let presentCount = 0;
+  let dispRoundPresents = 0;
   let dispFirstPresentMs = 0;
   let gpuPresentCount = 0;
+  let gpuRoundPresents = 0;
   let gpuFirstPresentMs = 0;
   let gpuBackendLabel = "";
   const formatFps = (count, firstMs, nowMs) => {
     const dt = nowMs - firstMs;
     return count > 1 && dt > 0 ? ((count - 1) * 1000 / dt).toFixed(1) : "0.0";
   };
+  globalThis.__fexResetRoundFps = () => {
+    dispRoundPresents = 0;
+    dispFirstPresentMs = 0;
+    gpuRoundPresents = 0;
+    gpuFirstPresentMs = 0;
+  };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
       canvas.width = msg.width;
       canvas.height = msg.height;
       activeInputRing = msg.sharedInputRing;
+      dispRoundPresents = 0;
+      dispFirstPresentMs = 0;
       status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount})`;
     } else if (msg.type === "disp_surface_present") {
       const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
       ctx.putImageData(imageData, msg.x, msg.y);
       presentCount++;
+      dispRoundPresents++;
       const nowMs = performance.now();
-      if (presentCount === 1) dispFirstPresentMs = nowMs;
-      const fps = formatFps(presentCount, dispFirstPresentMs, nowMs);
+      if (dispRoundPresents === 1) dispFirstPresentMs = nowMs;
+      const fps = formatFps(dispRoundPresents, dispFirstPresentMs, nowMs);
       status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps})`;
     } else if (msg.type === "disp_surface_destroy") {
       activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
+      gpuRoundPresents = 0;
+      gpuFirstPresentMs = 0;
       gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount}`;
     } else if (msg.type === "gpu_frame_bitmap") {
       if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
@@ -327,9 +340,10 @@ function setupDisplayBridge() {
       ctx.drawImage(msg.bitmap, 0, 0);
       msg.bitmap.close();
       gpuPresentCount++;
+      gpuRoundPresents++;
       const nowMs = performance.now();
-      if (gpuPresentCount === 1) gpuFirstPresentMs = nowMs;
-      const fps = formatFps(gpuPresentCount, gpuFirstPresentMs, nowMs);
+      if (gpuRoundPresents === 1) gpuFirstPresentMs = nowMs;
+      const fps = formatFps(gpuRoundPresents, gpuFirstPresentMs, nowMs);
       if (!gpuBackendLabel && msg.backend) {
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
       }
@@ -371,6 +385,7 @@ try {
     createDisk = () => createWritableDisk(kernel, image);
   }
   await runRound(kernel, archive, 1, createDisk);
+  globalThis.__fexResetRoundFps?.();
   await runRound(kernel, archive, 2, createDisk);
   result.textContent = "PASS";
 } catch (error) {

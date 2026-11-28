@@ -48,7 +48,12 @@ enum FexGpuOpcode {
   FEX_GPU_CMD_GEN_VERTEX_ARRAYS = 0x2A,
   FEX_GPU_CMD_BIND_VERTEX_ARRAY = 0x2B,
   FEX_GPU_CMD_REGISTER_UNIFORM = 0x2C,
+  FEX_GPU_CMD_BIND_ATTRIB_LOCATION = 0x2D,
+  FEX_GPU_CMD_ENABLE_VERTEX_ATTRIB = 0x2E,
 };
+
+#define FEX_GPU_GL_CMD_BIND_ATTRIB_LOCATION FEX_GPU_CMD_BIND_ATTRIB_LOCATION
+#define FEX_GPU_GL_CMD_ENABLE_VERTEX_ATTRIB FEX_GPU_CMD_ENABLE_VERTEX_ATTRIB
 
 typedef struct FexGpuCmdRingHeader {
   uint32_t magic;
@@ -267,6 +272,20 @@ typedef struct FexGpuCmdRegisterUniform {
   uint32_t name_bytes;
 } FexGpuCmdRegisterUniform;
 
+typedef struct FexGpuCmdBindAttribLocation {
+  FexGpuCmdHeader hdr;
+  uint32_t program;
+  uint32_t index;
+  uint32_t name_staging_offset;
+  uint32_t name_len;
+} FexGpuCmdBindAttribLocation;
+
+typedef struct FexGpuCmdEnableVertexAttrib {
+  FexGpuCmdHeader hdr;
+  uint32_t index;
+  uint32_t enable;
+} FexGpuCmdEnableVertexAttrib;
+
 #ifdef __cplusplus
 #define FEX_GPU_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -301,6 +320,8 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdActiveTexture) == 16, "FexGpuCmdActiveText
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdTexParameteri) == 24, "FexGpuCmdTexParameteri must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdVertexArray) == 16, "FexGpuCmdVertexArray must be 16 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdRegisterUniform) == 24, "FexGpuCmdRegisterUniform must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdBindAttribLocation) == 24, "FexGpuCmdBindAttribLocation must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdEnableVertexAttrib) == 16, "FexGpuCmdEnableVertexAttrib must be 16 bytes");
 
 #undef FEX_GPU_STATIC_ASSERT
 

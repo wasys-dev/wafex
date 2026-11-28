@@ -342,11 +342,78 @@ void TestExpandedGLOpcodesAndQueries() {
   assert(mock.destroy_calls == 1);
 }
 
+void TestES2GearsGLAndEGLAdditions() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  EGLDisplay dpy = fex_eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  assert(dpy != EGL_NO_DISPLAY);
+  EGLint maj = 0, min = 0;
+  assert(fex_eglInitialize(dpy, &maj, &min) == EGL_TRUE);
+  assert(fex_eglBindAPI(EGL_OPENGL_ES_API) == EGL_TRUE);
+  EGLConfig cfg = nullptr;
+  EGLint num_cfg = 0;
+  assert(fex_eglChooseConfig(dpy, nullptr, &cfg, 1, &num_cfg) == EGL_TRUE && num_cfg == 1);
+  EGLint vis_id = 0, depth_sz = 0;
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_NATIVE_VISUAL_ID, &vis_id) == EGL_TRUE && vis_id == 0x21);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_DEPTH_SIZE, &depth_sz) == EGL_TRUE && depth_sz == 24);
+  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VERSION), "1.4") == 0);
+  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VENDOR), "FEX-Wasm") == 0);
+
+  EGLSurface surf = fex_eglCreateWindowSurface(dpy, cfg, 42, nullptr);
+  EGLContext ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
+  assert(surf != EGL_NO_SURFACE && ctx != EGL_NO_CONTEXT);
+  assert(fex_eglMakeCurrent(dpy, surf, surf, ctx) == EGL_TRUE);
+
+  const GLuint prog = fex_glCreateProgram();
+  fex_glBindAttribLocation(prog, 0, "position");
+  fex_glBindAttribLocation(prog, 1, "normal");
+  fex_glEnableVertexAttribArray(0);
+  fex_glEnableVertexAttribArray(1);
+  fex_glDisableVertexAttribArray(1);
+
+  GLint compiled = 0, linked = 0, log_len = -1;
+  fex_glGetShaderiv(1, GL_COMPILE_STATUS, &compiled);
+  fex_glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+  fex_glGetShaderiv(1, GL_INFO_LOG_LENGTH, &log_len);
+  assert(compiled == 1 && linked == 1 && log_len == 0);
+
+  char log_buf[16] = {'X'};
+  GLsizei out_len = 99;
+  fex_glGetShaderInfoLog(1, sizeof(log_buf), &out_len, log_buf);
+  assert(out_len == 0 && log_buf[0] == '\0');
+  fex_glGetProgramInfoLog(prog, sizeof(log_buf), &out_len, log_buf);
+  assert(out_len == 0 && log_buf[0] == '\0');
+
+  assert(fex_eglSwapBuffers(dpy, surf) == EGL_TRUE);
+  assert(mock.submit_calls == 1);
+  bool saw_bind_attrib = false;
+  bool saw_enable_attrib = false;
+  for (const auto& p : mock.decoded) {
+    if (p.type == FEX_GPU_GL_CMD_BIND_ATTRIB_LOCATION) saw_bind_attrib = true;
+    if (p.type == FEX_GPU_GL_CMD_ENABLE_VERTEX_ATTRIB) saw_enable_attrib = true;
+  }
+  assert(saw_bind_attrib && saw_enable_attrib);
+
+  fex_eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  fex_eglDestroyContext(dpy, ctx);
+  fex_eglDestroySurface(dpy, surf);
+  fex_eglTerminate(dpy);
+}
+
 } // namespace
 
 int main() {
   TestBatchedDrawAndSingleSubmit();
   TestRingWrapAroundAndStagingBounds();
   TestExpandedGLOpcodesAndQueries();
+  TestES2GearsGLAndEGLAdditions();
   return 0;
 }

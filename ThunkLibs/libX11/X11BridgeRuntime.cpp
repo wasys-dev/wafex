@@ -278,6 +278,18 @@ int fex_XMapWindow(Display* display, Window w) {
   fex_wl_surface_attach(win->surface, win->buffer, 0, 0);
   fex_wl_surface_damage(win->surface, 0, 0, win->width, win->height);
   fex_wl_surface_commit(win->surface);
+
+  XEvent cfg{};
+  cfg.type = X11_ConfigureNotify;
+  cfg.xconfigure.type = X11_ConfigureNotify;
+  cfg.xconfigure.display = display;
+  cfg.xconfigure.event = w;
+  cfg.xconfigure.window = w;
+  cfg.xconfigure.x = 0;
+  cfg.xconfigure.y = 0;
+  cfg.xconfigure.width = win->width;
+  cfg.xconfigure.height = win->height;
+  display->events.push_back(cfg);
   return 0;
 }
 

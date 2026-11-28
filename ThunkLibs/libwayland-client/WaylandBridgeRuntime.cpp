@@ -479,10 +479,8 @@ int fex_wl_display_dispatch(wl_display* display) {
   }
   FexWlEventRing ring{};
   ring.capacity = FEX_WL_EVENT_RING_CAPACITY;
-  const int32_t count = fex_wl_poll_events(
-      display->handle,
-      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&ring)),
-      FEX_WL_EVENT_RING_CAPACITY);
+  const int32_t count = fex::wl::PollDisplayEvents(
+      display, &ring, FEX_WL_EVENT_RING_CAPACITY);
   if (count <= 0) {
     return 0;
   }

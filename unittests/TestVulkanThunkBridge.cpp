@@ -103,8 +103,19 @@ int main() {
   fex_gpu_set_host_dispatch(&dispatch);
 
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXlibSurfaceKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdDispatch") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkGetSwapchainImagesKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdSetViewport") != nullptr);
+
+  uint32_t inst_ext_count = 0;
+  CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, nullptr) == VK_SUCCESS && inst_ext_count >= 4);
+  std::vector<VkExtensionProperties> inst_exts(inst_ext_count);
+  CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, inst_exts.data()) == VK_SUCCESS);
+  uint32_t layer_count = 99;
+  CHECK(fex_vkEnumerateInstanceLayerProperties(&layer_count, nullptr) == VK_SUCCESS && layer_count == 0);
 
   VkApplicationInfo app_info{0, nullptr, "vk-test", 1, "fex", 1, VK_MAKE_API_VERSION(0, 1, 2, 0)};
   VkInstanceCreateInfo ici{0, nullptr, 0, &app_info, 0, nullptr, 0, nullptr};
@@ -131,6 +142,29 @@ int main() {
   fex_vkGetPhysicalDeviceMemoryProperties(phys, &mem_props);
   CHECK(mem_props.memoryTypeCount == 2);
 
+  VkPhysicalDeviceFeatures feats{};
+  fex_vkGetPhysicalDeviceFeatures(phys, &feats);
+  uint32_t dev_ext_count = 0;
+  CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &dev_ext_count, nullptr) == VK_SUCCESS && dev_ext_count >= 1);
+  std::vector<VkExtensionProperties> dev_exts(dev_ext_count);
+  CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &dev_ext_count, dev_exts.data()) == VK_SUCCESS);
+
+  VkHeadlessSurfaceCreateInfoEXT hsci{0, nullptr, 0};
+  VkSurfaceKHR surface = nullptr;
+  CHECK(fex_vkCreateHeadlessSurfaceEXT(inst, &hsci, nullptr, &surface) == VK_SUCCESS && surface != nullptr);
+  VkBool32 surf_supported = VK_FALSE;
+  CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0, surface, &surf_supported) == VK_SUCCESS && surf_supported == VK_TRUE);
+  VkSurfaceCapabilitiesKHR surf_caps{};
+  CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &surf_caps) == VK_SUCCESS && surf_caps.minImageCount >= 2);
+  uint32_t fmt_count = 0;
+  CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, nullptr) == VK_SUCCESS && fmt_count >= 1);
+  std::vector<VkSurfaceFormatKHR> fmts(fmt_count);
+  CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, fmts.data()) == VK_SUCCESS);
+  uint32_t pm_count = 0;
+  CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, nullptr) == VK_SUCCESS && pm_count >= 1);
+  std::vector<uint32_t> pms(pm_count);
+  CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, pms.data()) == VK_SUCCESS);
+
   float qprio = 1.0f;
   VkDeviceQueueCreateInfo qci{0, nullptr, 0, 0, 1, &qprio};
   VkDeviceCreateInfo dci{0, nullptr, 0, 1, &qci, 0, nullptr, 0, nullptr, nullptr};
@@ -145,6 +179,28 @@ int main() {
   VkSwapchainCreateInfoKHR sci{0, nullptr, 0, nullptr, 2, VK_FORMAT_B8G8R8A8_UNORM, 0, {640, 480}, 1, 0};
   VkSwapchainKHR swapchain = nullptr;
   CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &swapchain) == VK_SUCCESS);
+
+  uint32_t sc_img_count = 0;
+  CHECK(fex_vkGetSwapchainImagesKHR(dev, swapchain, &sc_img_count, nullptr) == VK_SUCCESS && sc_img_count >= 2);
+  std::vector<VkImage> sc_imgs(sc_img_count);
+  CHECK(fex_vkGetSwapchainImagesKHR(dev, swapchain, &sc_img_count, sc_imgs.data()) == VK_SUCCESS && sc_imgs[0] != nullptr);
+
+  VkImageCreateInfo img_ci{0, nullptr, 0, 1, VK_FORMAT_B8G8R8A8_UNORM, {64, 64, 1}, 1, 1, 1, 0, 0x10u, 0, 0, nullptr, 0};
+  VkImage tex_img = nullptr;
+  CHECK(fex_vkCreateImage(dev, &img_ci, nullptr, &tex_img) == VK_SUCCESS && tex_img != nullptr);
+  VkMemoryRequirements img_req{};
+  fex_vkGetImageMemoryRequirements(dev, tex_img, &img_req);
+  CHECK(img_req.size >= 64 * 64 * 4);
+  VkMemoryAllocateInfo img_mai{0, nullptr, img_req.size, 0};
+  VkDeviceMemory img_mem = nullptr;
+  CHECK(fex_vkAllocateMemory(dev, &img_mai, nullptr, &img_mem) == VK_SUCCESS);
+  CHECK(fex_vkBindImageMemory(dev, tex_img, img_mem, 0) == VK_SUCCESS);
+  VkImageViewCreateInfo iv_ci{0, nullptr, 0, tex_img, 1, VK_FORMAT_B8G8R8A8_UNORM, {0, 0, 0, 0}, {1, 0, 1, 0, 1}};
+  VkImageView tex_view = nullptr;
+  CHECK(fex_vkCreateImageView(dev, &iv_ci, nullptr, &tex_view) == VK_SUCCESS && tex_view != nullptr);
+  VkSamplerCreateInfo smp_ci{0, nullptr, 0, 1, 1, 0, 0, 0, 0, 0.0f, VK_FALSE, 1.0f, VK_FALSE, 0, 0.0f, 1.0f, 0, VK_FALSE};
+  VkSampler smp = nullptr;
+  CHECK(fex_vkCreateSampler(dev, &smp_ci, nullptr, &smp) == VK_SUCCESS && smp != nullptr);
 
   uint32_t img_idx = 99;
   CHECK(fex_vkAcquireNextImageKHR(dev, swapchain, ~0ULL, nullptr, nullptr, &img_idx) == VK_SUCCESS);
@@ -237,6 +293,10 @@ int main() {
   VkRenderPassBeginInfo rpbi{0, nullptr, nullptr, nullptr, {{0, 0}, {640, 480}}, 1, &clear_val};
   fex_vkCmdBeginRenderPass(cmd, &rpbi, 0);
   fex_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipe);
+  VkViewport vp{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+  fex_vkCmdSetViewport(cmd, 0, 1, &vp);
+  VkRect2D sc_rect{{0, 0}, {640, 480}};
+  fex_vkCmdSetScissor(cmd, 0, 1, &sc_rect);
   fex_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, playout, 0, 1, &dset, 0, nullptr);
   VkDeviceSize voff = 0;
   fex_vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &voff);
@@ -279,13 +339,19 @@ int main() {
   CHECK(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
   CHECK(mock.decoded.back().type == FEX_GPU_VK_CMD_QUEUE_PRESENT);
 
+  CHECK(fex_vkWaitForFences(dev, 0, nullptr, VK_TRUE, ~0ULL) == VK_SUCCESS);
+  CHECK(fex_vkResetFences(dev, 0, nullptr) == VK_SUCCESS);
   CHECK(fex_vkQueueWaitIdle(queue) == VK_SUCCESS);
   CHECK(fex_vkDeviceWaitIdle(dev) == VK_SUCCESS);
+  fex_vkDestroySampler(dev, smp, nullptr);
+  fex_vkDestroyImageView(dev, tex_view, nullptr);
+  fex_vkDestroyImage(dev, tex_img, nullptr);
   fex_vkDestroyShaderModule(dev, cs_mod, nullptr);
   fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
   fex_vkDestroyShaderModule(dev, fs_mod, nullptr);
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
+  fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
 }

@@ -14,6 +14,7 @@ typedef uint64_t VkDeviceSize;
 typedef void (*PFN_vkVoidFunction)(void);
 
 #define VK_SUCCESS 0
+#define VK_INCOMPLETE 5
 #define VK_ERROR_OUT_OF_HOST_MEMORY (-1)
 #define VK_ERROR_INITIALIZATION_FAILED (-3)
 #define VK_ERROR_INVALID_EXTERNAL_HANDLE (-1000072003)
@@ -39,8 +40,14 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
 
 #define VK_FORMAT_B8G8R8A8_UNORM 44u
+#define VK_FORMAT_B8G8R8A8_SRGB 50u
 #define VK_FORMAT_R32G32_SFLOAT 103u
 #define VK_FORMAT_R32G32B32_SFLOAT 106u
+
+#define VK_MAX_EXTENSION_NAME_SIZE 256u
+#define VK_MAX_DESCRIPTION_SIZE 256u
+#define VK_PRESENT_MODE_IMMEDIATE_KHR 0u
+#define VK_PRESENT_MODE_FIFO_KHR 2u
 
 #define VK_INDEX_TYPE_UINT16 0u
 #define VK_INDEX_TYPE_UINT32 1u
@@ -81,6 +88,9 @@ typedef struct VkFence_T* VkFence;
 typedef struct VkDescriptorSetLayout_T* VkDescriptorSetLayout;
 typedef struct VkDescriptorPool_T* VkDescriptorPool;
 typedef struct VkDescriptorSet_T* VkDescriptorSet;
+typedef struct VkImage_T* VkImage;
+typedef struct VkImageView_T* VkImageView;
+typedef struct VkSampler_T* VkSampler;
 
 typedef struct VkApplicationInfo {
   uint32_t sType;
@@ -426,6 +436,183 @@ typedef struct VkPresentInfoKHR {
   VkResult* pResults;
 } VkPresentInfoKHR;
 
+typedef struct VkExtensionProperties {
+  char extensionName[VK_MAX_EXTENSION_NAME_SIZE];
+  uint32_t specVersion;
+} VkExtensionProperties;
+
+typedef struct VkLayerProperties {
+  char layerName[VK_MAX_EXTENSION_NAME_SIZE];
+  uint32_t specVersion;
+  uint32_t implementationVersion;
+  char description[VK_MAX_DESCRIPTION_SIZE];
+} VkLayerProperties;
+
+typedef struct VkPhysicalDeviceFeatures {
+  VkBool32 features[55];
+} VkPhysicalDeviceFeatures;
+
+typedef struct VkSurfaceCapabilitiesKHR {
+  uint32_t minImageCount;
+  uint32_t maxImageCount;
+  VkExtent2D currentExtent;
+  VkExtent2D minImageExtent;
+  VkExtent2D maxImageExtent;
+  uint32_t maxImageArrayLayers;
+  VkFlags supportedTransforms;
+  uint32_t currentTransform;
+  VkFlags supportedCompositeAlpha;
+  VkFlags supportedUsageFlags;
+} VkSurfaceCapabilitiesKHR;
+
+typedef struct VkSurfaceFormatKHR {
+  uint32_t format;
+  uint32_t colorSpace;
+} VkSurfaceFormatKHR;
+
+typedef struct VkHeadlessSurfaceCreateInfoEXT {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+} VkHeadlessSurfaceCreateInfoEXT;
+
+typedef struct VkXlibSurfaceCreateInfoKHR {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  void* dpy;
+  unsigned long window;
+} VkXlibSurfaceCreateInfoKHR;
+
+typedef struct VkWaylandSurfaceCreateInfoKHR {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  void* display;
+  void* surface;
+} VkWaylandSurfaceCreateInfoKHR;
+
+typedef struct VkMemoryRequirements {
+  VkDeviceSize size;
+  VkDeviceSize alignment;
+  uint32_t memoryTypeBits;
+} VkMemoryRequirements;
+
+typedef struct VkExtent3D {
+  uint32_t width;
+  uint32_t height;
+  uint32_t depth;
+} VkExtent3D;
+
+typedef struct VkOffset3D {
+  int32_t x;
+  int32_t y;
+  int32_t z;
+} VkOffset3D;
+
+typedef struct VkImageCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t imageType;
+  uint32_t format;
+  VkExtent3D extent;
+  uint32_t mipLevels;
+  uint32_t arrayLayers;
+  uint32_t samples;
+  uint32_t tiling;
+  VkFlags usage;
+  uint32_t sharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
+  uint32_t initialLayout;
+} VkImageCreateInfo;
+
+typedef struct VkComponentMapping {
+  uint32_t r;
+  uint32_t g;
+  uint32_t b;
+  uint32_t a;
+} VkComponentMapping;
+
+typedef struct VkImageSubresourceRange {
+  VkFlags aspectMask;
+  uint32_t baseMipLevel;
+  uint32_t levelCount;
+  uint32_t baseArrayLayer;
+  uint32_t layerCount;
+} VkImageSubresourceRange;
+
+typedef struct VkImageViewCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkImage image;
+  uint32_t viewType;
+  uint32_t format;
+  VkComponentMapping components;
+  VkImageSubresourceRange subresourceRange;
+} VkImageViewCreateInfo;
+
+typedef struct VkSamplerCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t magFilter;
+  uint32_t minFilter;
+  uint32_t mipmapMode;
+  uint32_t addressModeU;
+  uint32_t addressModeV;
+  uint32_t addressModeW;
+  float mipLodBias;
+  VkBool32 anisotropyEnable;
+  float maxAnisotropy;
+  VkBool32 compareEnable;
+  uint32_t compareOp;
+  float minLod;
+  float maxLod;
+  uint32_t borderColor;
+  VkBool32 unnormalizedCoordinates;
+} VkSamplerCreateInfo;
+
+typedef struct VkViewport {
+  float x;
+  float y;
+  float width;
+  float height;
+  float minDepth;
+  float maxDepth;
+} VkViewport;
+
+typedef struct VkImageMemoryBarrier {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags srcAccessMask;
+  VkFlags dstAccessMask;
+  uint32_t oldLayout;
+  uint32_t newLayout;
+  uint32_t srcQueueFamilyIndex;
+  uint32_t dstQueueFamilyIndex;
+  VkImage image;
+  VkImageSubresourceRange subresourceRange;
+} VkImageMemoryBarrier;
+
+typedef struct VkImageSubresourceLayers {
+  VkFlags aspectMask;
+  uint32_t mipLevel;
+  uint32_t baseArrayLayer;
+  uint32_t layerCount;
+} VkImageSubresourceLayers;
+
+typedef struct VkBufferImageCopy {
+  VkDeviceSize bufferOffset;
+  uint32_t bufferRowLength;
+  uint32_t bufferImageHeight;
+  VkImageSubresourceLayers imageSubresource;
+  VkOffset3D imageOffset;
+  VkExtent3D imageExtent;
+} VkBufferImageCopy;
+
 VkResult fex_vkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, const void* pAllocator, VkInstance* pInstance);
 void fex_vkDestroyInstance(VkInstance instance, const void* pAllocator);
 VkResult fex_vkEnumeratePhysicalDevices(VkInstance instance, uint32_t* pPhysicalDeviceCount, VkPhysicalDevice* pPhysicalDevices);
@@ -478,6 +665,37 @@ VkResult fex_vkEndCommandBuffer(VkCommandBuffer commandBuffer);
 VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits, VkFence fence);
 VkResult fex_vkQueueWaitIdle(VkQueue queue);
 VkResult fex_vkDeviceWaitIdle(VkDevice device);
+
+VkResult fex_vkEnumerateInstanceExtensionProperties(const char* pLayerName, uint32_t* pPropertyCount, VkExtensionProperties* pProperties);
+VkResult fex_vkEnumerateInstanceLayerProperties(uint32_t* pPropertyCount, VkLayerProperties* pProperties);
+VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice, const char* pLayerName, uint32_t* pPropertyCount, VkExtensionProperties* pProperties);
+void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures* pFeatures);
+
+VkResult fex_vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, VkSurfaceKHR surface, VkBool32* pSupported);
+VkResult fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* pSurfaceCapabilities);
+VkResult fex_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pSurfaceFormatCount, VkSurfaceFormatKHR* pSurfaceFormats);
+VkResult fex_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pPresentModeCount, uint32_t* pPresentModes);
+VkResult fex_vkCreateHeadlessSurfaceEXT(VkInstance instance, const VkHeadlessSurfaceCreateInfoEXT* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
+VkResult fex_vkCreateXlibSurfaceKHR(VkInstance instance, const VkXlibSurfaceCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
+VkResult fex_vkCreateWaylandSurfaceKHR(VkInstance instance, const VkWaylandSurfaceCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
+void fex_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const void* pAllocator);
+VkResult fex_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount, VkImage* pSwapchainImages);
+
+VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo, const void* pAllocator, VkImage* pImage);
+void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator);
+void fex_vkGetImageMemoryRequirements(VkDevice device, VkImage image, VkMemoryRequirements* pMemoryRequirements);
+VkResult fex_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize memoryOffset);
+VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCreateInfo, const void* pAllocator, VkImageView* pView);
+void fex_vkDestroyImageView(VkDevice device, VkImageView imageView, const void* pAllocator);
+VkResult fex_vkCreateSampler(VkDevice device, const VkSamplerCreateInfo* pCreateInfo, const void* pAllocator, VkSampler* pSampler);
+void fex_vkDestroySampler(VkDevice device, VkSampler sampler, const void* pAllocator);
+void fex_vkGetBufferMemoryRequirements(VkDevice device, VkBuffer buffer, VkMemoryRequirements* pMemoryRequirements);
+void fex_vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport, uint32_t viewportCount, const VkViewport* pViewports);
+void fex_vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor, uint32_t scissorCount, const VkRect2D* pScissors);
+void fex_vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, uint32_t srcStageMask, uint32_t dstStageMask, uint32_t dependencyFlags, uint32_t memoryBarrierCount, const void* pMemoryBarriers, uint32_t bufferMemoryBarrierCount, const void* pBufferMemoryBarriers, uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier* pImageMemoryBarriers);
+void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount, const VkBufferImageCopy* pRegions);
+VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences, VkBool32 waitAll, uint64_t timeout);
+VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences);
 
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName);
 PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName);

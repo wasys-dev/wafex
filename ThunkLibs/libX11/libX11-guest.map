@@ -21,6 +21,13 @@
     XSync;
     XPending;
     XNextEvent;
+    XGetVisualInfo;
+    XCreateColormap;
+    XCreateWindow;
+    XSetStandardProperties;
+    XSetNormalHints;
+    XFree;
+    XLookupString;
     fex_XOpenDisplay;
     fex_XCloseDisplay;
     fex_XDefaultScreen;

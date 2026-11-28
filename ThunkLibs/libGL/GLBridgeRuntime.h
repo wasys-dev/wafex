@@ -58,6 +58,9 @@ typedef ptrdiff_t GLsizeiptr;
 #define GL_CURRENT_PROGRAM 0x8B8Du
 #define GL_ARRAY_BUFFER_BINDING 0x8894u
 #define GL_TEXTURE_BINDING_2D 0x8069u
+#define GL_COMPILE_STATUS 0x8B81u
+#define GL_LINK_STATUS 0x8B82u
+#define GL_INFO_LOG_LENGTH 0x8B84u
 
 void fex_glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
 void fex_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
@@ -99,6 +102,13 @@ void fex_glBindVertexArray(GLuint array);
 GLenum fex_glGetError(void);
 const GLubyte* fex_glGetString(GLenum name);
 void fex_glGetIntegerv(GLenum pname, GLint* data);
+void fex_glBindAttribLocation(GLuint program, GLuint index, const GLchar* name);
+void fex_glEnableVertexAttribArray(GLuint index);
+void fex_glDisableVertexAttribArray(GLuint index);
+void fex_glGetShaderiv(GLuint shader, GLenum pname, GLint* params);
+void fex_glGetProgramiv(GLuint program, GLenum pname, GLint* params);
+void fex_glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei* length, GLchar* infoLog);
+void fex_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, GLchar* infoLog);
 
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window);
 void fex_SDL_GL_DeleteContext(SDL_GLContext context);

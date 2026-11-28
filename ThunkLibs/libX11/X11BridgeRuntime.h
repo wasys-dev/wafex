@@ -11,8 +11,28 @@ extern "C" {
 typedef struct Display Display;
 typedef uintptr_t Window;
 typedef uintptr_t Drawable;
+typedef uintptr_t Colormap;
+typedef uintptr_t Pixmap;
+typedef unsigned long VisualID;
+typedef unsigned long KeySym;
+typedef struct Visual Visual;
+typedef struct XSetWindowAttributes XSetWindowAttributes;
+typedef struct XSizeHints XSizeHints;
 typedef struct _XGC* GC;
 typedef int Bool;
+
+typedef struct XVisualInfo {
+  Visual* visual;
+  VisualID visualid;
+  int screen;
+  int depth;
+  int c_class;
+  unsigned long red_mask;
+  unsigned long green_mask;
+  unsigned long blue_mask;
+  int colormap_size;
+  int bits_per_rgb;
+} XVisualInfo;
 
 #define X11_KeyPress 2
 #define X11_KeyRelease 3

@@ -8,73 +8,200 @@ $end_info$
 #include "X11BridgeRuntime.h"
 #include "common/Guest.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #include "thunkgen_guest_libX11.inl"
 
 LOAD_LIB(libX11)
 
+namespace {
+
+constexpr uint32_t kGuestDisplayMagic = 0x46584450u;
+constexpr size_t kMaxGuestDisplays = 64;
+
+struct alignas(16) GuestXScreen {
+  uint8_t bytes[128];
+};
+static_assert(sizeof(GuestXScreen) == 128, "Screen size must match x86-64 Xlib");
+
+struct alignas(16) GuestXVisual {
+  void* ext_data;
+  unsigned long visualid;
+  int c_class;
+  int pad0;
+  unsigned long red_mask;
+  unsigned long green_mask;
+  unsigned long blue_mask;
+  int bits_per_rgb;
+  int map_entries;
+};
+
+struct alignas(16) GuestDisplayWrapper {
+  uint8_t xlib_display[296];
+  GuestXScreen screen;
+  GuestXVisual visual;
+  uint32_t magic;
+  Display* host_dpy;
+};
+static_assert(offsetof(GuestDisplayWrapper, xlib_display) == 0,
+              "xlib_display must sit at wrapper base");
+
+GuestDisplayWrapper* g_wrappers[kMaxGuestDisplays] = {};
+
+template <typename T>
+void WriteOffset(void* base, size_t offset, T value) {
+  std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(T));
+}
+
+void RegisterWrapper(GuestDisplayWrapper* wrapper) {
+  for (size_t i = 0; i < kMaxGuestDisplays; ++i) {
+    GuestDisplayWrapper* expected = nullptr;
+    if (__atomic_compare_exchange_n(&g_wrappers[i], &expected, wrapper, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      return;
+    }
+  }
+}
+
+GuestDisplayWrapper* FindWrapper(Display* display) {
+  if (!display) {
+    return nullptr;
+  }
+  auto* candidate = reinterpret_cast<GuestDisplayWrapper*>(display);
+  for (size_t i = 0; i < kMaxGuestDisplays; ++i) {
+    if (__atomic_load_n(&g_wrappers[i], __ATOMIC_ACQUIRE) == candidate) {
+      return (candidate->magic == kGuestDisplayMagic) ? candidate : nullptr;
+    }
+  }
+  return nullptr;
+}
+
+void UnregisterWrapper(GuestDisplayWrapper* wrapper) {
+  for (size_t i = 0; i < kMaxGuestDisplays; ++i) {
+    GuestDisplayWrapper* expected = wrapper;
+    if (__atomic_compare_exchange_n(&g_wrappers[i], &expected, nullptr, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      return;
+    }
+  }
+}
+
+Display* UnwrapDisplay(Display* display) {
+  if (auto* wrapper = FindWrapper(display)) {
+    return wrapper->host_dpy;
+  }
+  return display;
+}
+
+} // namespace
+
 extern "C" {
 
 Display* XOpenDisplay(const char* display_name) {
-  return fex_XOpenDisplay(display_name);
+  Display* host_dpy = fex_XOpenDisplay(display_name);
+  if (!host_dpy) {
+    return nullptr;
+  }
+  auto* wrapper = static_cast<GuestDisplayWrapper*>(std::calloc(1, sizeof(GuestDisplayWrapper)));
+  if (!wrapper) {
+    return host_dpy;
+  }
+  wrapper->magic = kGuestDisplayMagic;
+  wrapper->host_dpy = host_dpy;
+
+  wrapper->visual.visualid = 0x21ul;
+  wrapper->visual.c_class = 4;
+  wrapper->visual.red_mask = 0xff0000ul;
+  wrapper->visual.green_mask = 0x00ff00ul;
+  wrapper->visual.blue_mask = 0x0000fful;
+  wrapper->visual.bits_per_rgb = 8;
+  wrapper->visual.map_entries = 256;
+
+  // Populate x86-64 Xlib Screen fields read by guest macros (DefaultRootWindow, etc.).
+  WriteOffset<Display*>(&wrapper->screen, 8, reinterpret_cast<Display*>(wrapper));
+  WriteOffset<Window>(&wrapper->screen, 16, fex_XDefaultRootWindow(host_dpy));
+  WriteOffset<int>(&wrapper->screen, 24, 800);
+  WriteOffset<int>(&wrapper->screen, 28, 600);
+  WriteOffset<int>(&wrapper->screen, 56, 24);
+  WriteOffset<void*>(&wrapper->screen, 64, &wrapper->visual);
+  WriteOffset<Colormap>(&wrapper->screen, 80, 1);
+  WriteOffset<unsigned long>(&wrapper->screen, 88, 0x00fffffful);
+  WriteOffset<unsigned long>(&wrapper->screen, 96, 0x00000000ul);
+
+  // Populate x86-64 Xlib Display fields: default_screen (224), nscreens (228), screens (232).
+  WriteOffset<int>(wrapper->xlib_display, 224, 0);
+  WriteOffset<int>(wrapper->xlib_display, 228, 1);
+  WriteOffset<GuestXScreen*>(wrapper->xlib_display, 232, &wrapper->screen);
+
+  RegisterWrapper(wrapper);
+  return reinterpret_cast<Display*>(wrapper);
 }
 
 int XCloseDisplay(Display* display) {
-  return fex_XCloseDisplay(display);
+  auto* wrapper = FindWrapper(display);
+  if (!wrapper) {
+    return fex_XCloseDisplay(display);
+  }
+  Display* host_dpy = wrapper->host_dpy;
+  UnregisterWrapper(wrapper);
+  std::free(wrapper);
+  return fex_XCloseDisplay(host_dpy);
 }
 
 int XDefaultScreen(Display* display) {
-  return fex_XDefaultScreen(display);
+  return fex_XDefaultScreen(UnwrapDisplay(display));
 }
 
 Window XDefaultRootWindow(Display* display) {
-  return fex_XDefaultRootWindow(display);
+  return fex_XDefaultRootWindow(UnwrapDisplay(display));
 }
 
 Window XRootWindow(Display* display, int screen_number) {
-  return fex_XRootWindow(display, screen_number);
+  return fex_XRootWindow(UnwrapDisplay(display), screen_number);
 }
 
 Window XCreateSimpleWindow(Display* display, Window parent, int x, int y,
                            unsigned int width, unsigned int height,
                            unsigned int border_width, unsigned long border,
                            unsigned long background) {
-  return fex_XCreateSimpleWindow(display, parent, x, y, width, height, border_width, border,
-                                 background);
+  return fex_XCreateSimpleWindow(UnwrapDisplay(display), parent, x, y, width, height,
+                                 border_width, border, background);
 }
 
 int XDestroyWindow(Display* display, Window w) {
-  return fex_XDestroyWindow(display, w);
+  return fex_XDestroyWindow(UnwrapDisplay(display), w);
 }
 
 int XMapWindow(Display* display, Window w) {
-  return fex_XMapWindow(display, w);
+  return fex_XMapWindow(UnwrapDisplay(display), w);
 }
 
 int XStoreName(Display* display, Window w, const char* window_name) {
-  return fex_XStoreName(display, w, window_name);
+  return fex_XStoreName(UnwrapDisplay(display), w, window_name);
 }
 
 int XSelectInput(Display* display, Window w, long event_mask) {
-  return fex_XSelectInput(display, w, event_mask);
+  return fex_XSelectInput(UnwrapDisplay(display), w, event_mask);
 }
 
 GC XCreateGC(Display* display, Drawable d, unsigned long valuemask, const void* values) {
-  return fex_XCreateGC(display, d, valuemask, values);
+  return fex_XCreateGC(UnwrapDisplay(display), d, valuemask, values);
 }
 
 int XFreeGC(Display* display, GC gc) {
-  return fex_XFreeGC(display, gc);
+  return fex_XFreeGC(UnwrapDisplay(display), gc);
 }
 
 int XSetForeground(Display* display, GC gc, unsigned long foreground) {
-  return fex_XSetForeground(display, gc, foreground);
+  return fex_XSetForeground(UnwrapDisplay(display), gc, foreground);
 }
 
 int XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
                    unsigned int width, unsigned int height) {
-  return fex_XFillRectangle(display, d, gc, x, y, width, height);
+  return fex_XFillRectangle(UnwrapDisplay(display), d, gc, x, y, width, height);
 }
 
 XImage* XCreateImage(Display* display, void* visual, unsigned int depth, int format,
@@ -111,23 +238,132 @@ int XDestroyImage(XImage* img) {
 int XPutImage(Display* display, Drawable d, GC gc, XImage* image,
               int src_x, int src_y, int dest_x, int dest_y,
               unsigned int width, unsigned int height) {
-  return fex_XPutImage(display, d, gc, image, src_x, src_y, dest_x, dest_y, width, height);
+  return fex_XPutImage(UnwrapDisplay(display), d, gc, image, src_x, src_y, dest_x, dest_y, width,
+                       height);
 }
 
 int XFlush(Display* display) {
-  return fex_XFlush(display);
+  return fex_XFlush(UnwrapDisplay(display));
 }
 
 int XSync(Display* display, Bool discard) {
-  return fex_XSync(display, discard);
+  return fex_XSync(UnwrapDisplay(display), discard);
 }
 
 int XPending(Display* display) {
-  return fex_XPending(display);
+  return fex_XPending(UnwrapDisplay(display));
 }
 
 int XNextEvent(Display* display, XEvent* event_return) {
-  return fex_XNextEvent(display, event_return);
+  int res = fex_XNextEvent(UnwrapDisplay(display), event_return);
+  if (event_return && event_return->type != 0 && display) {
+    event_return->xkey.display = display;
+  }
+  return res;
+}
+
+XVisualInfo* XGetVisualInfo(Display* dpy, long vinfo_mask, XVisualInfo* vinfo_template,
+                            int* nitems_return) {
+  (void)dpy;
+  (void)vinfo_mask;
+  (void)vinfo_template;
+  auto* info = static_cast<XVisualInfo*>(std::calloc(1, sizeof(XVisualInfo)));
+  if (!info) {
+    if (nitems_return) {
+      *nitems_return = 0;
+    }
+    return nullptr;
+  }
+  info->visual = reinterpret_cast<Visual*>(static_cast<uintptr_t>(0x21u));
+  info->visualid = 0x21ul;
+  info->screen = 0;
+  info->depth = 24;
+  info->c_class = 4;
+  info->red_mask = 0xff0000ul;
+  info->green_mask = 0x00ff00ul;
+  info->blue_mask = 0x0000fful;
+  info->colormap_size = 256;
+  info->bits_per_rgb = 8;
+  if (nitems_return) {
+    *nitems_return = 1;
+  }
+  return info;
+}
+
+Colormap XCreateColormap(Display* dpy, Window w, Visual* visual, int alloc) {
+  (void)dpy;
+  (void)w;
+  (void)visual;
+  (void)alloc;
+  return 1;
+}
+
+Window XCreateWindow(Display* dpy, Window parent, int x, int y,
+                     unsigned int width, unsigned int height,
+                     unsigned int border_width, int depth, unsigned int clazz,
+                     Visual* visual, unsigned long valuemask,
+                     XSetWindowAttributes* attributes) {
+  (void)depth;
+  (void)clazz;
+  (void)visual;
+  (void)valuemask;
+  (void)attributes;
+  return fex_XCreateSimpleWindow(UnwrapDisplay(dpy), parent, x, y, width, height, border_width, 0,
+                                 0);
+}
+
+void XSetStandardProperties(Display* dpy, Window w, const char* window_name,
+                            const char* icon_name, Pixmap icon_pixmap,
+                            char** argv, int argc, XSizeHints* hints) {
+  (void)icon_name;
+  (void)icon_pixmap;
+  (void)argv;
+  (void)argc;
+  (void)hints;
+  if (window_name) {
+    (void)fex_XStoreName(UnwrapDisplay(dpy), w, window_name);
+  }
+}
+
+void XSetNormalHints(Display* dpy, Window w, XSizeHints* hints) {
+  (void)dpy;
+  (void)w;
+  (void)hints;
+}
+
+int XFree(void* data) {
+  std::free(data);
+  return 1;
+}
+
+int XLookupString(XKeyEvent* event_struct, char* buffer_return, int bytes_buffer,
+                  KeySym* keysym_return, void* status_in_out) {
+  (void)status_in_out;
+  if (keysym_return) {
+    *keysym_return = 0;
+  }
+  if (!event_struct) {
+    return 0;
+  }
+  if (event_struct->keycode == 27u) {
+    if (buffer_return && bytes_buffer > 0) {
+      buffer_return[0] = 0x1b;
+    }
+    if (keysym_return) {
+      *keysym_return = 0xff1bul;
+    }
+    return 1;
+  }
+  if (event_struct->keycode >= 32u && event_struct->keycode <= 126u) {
+    if (buffer_return && bytes_buffer > 0) {
+      buffer_return[0] = static_cast<char>(event_struct->keycode);
+    }
+    if (keysym_return) {
+      *keysym_return = static_cast<KeySym>(event_struct->keycode);
+    }
+    return 1;
+  }
+  return 0;
 }
 
 } // extern "C"

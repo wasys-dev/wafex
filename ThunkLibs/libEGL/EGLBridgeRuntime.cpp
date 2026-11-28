@@ -288,4 +288,78 @@ EGLBoolean fex_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
   return EGL_TRUE;
 }
 
+EGLBoolean fex_eglBindAPI(EGLenum api) {
+  (void)api;
+  return EGL_TRUE;
+}
+
+EGLSurface fex_eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config,
+                                      uintptr_t pixmap, const EGLint* attrib_list) {
+  (void)config;
+  (void)attrib_list;
+  auto* d = static_cast<FexEglDisplay*>(dpy);
+  if (!d || !d->initialized) {
+    return EGL_NO_SURFACE;
+  }
+  auto* surf = new FexEglSurface();
+  surf->dpy = d;
+  surf->disp_handle = (pixmap != 0) ? static_cast<int32_t>(pixmap & 0x7FFFFFFFu) : 1;
+  return static_cast<EGLSurface>(surf);
+}
+
+EGLBoolean fex_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
+                                  EGLint attribute, EGLint* value) {
+  (void)config;
+  auto* d = static_cast<FexEglDisplay*>(dpy);
+  if (!d || !d->initialized || !value) {
+    return EGL_FALSE;
+  }
+  switch (attribute) {
+    case EGL_NATIVE_VISUAL_ID:
+      *value = 0x21;
+      break;
+    case EGL_RED_SIZE:
+    case EGL_GREEN_SIZE:
+    case EGL_BLUE_SIZE:
+    case EGL_ALPHA_SIZE:
+      *value = 8;
+      break;
+    case EGL_DEPTH_SIZE:
+      *value = 24;
+      break;
+    case EGL_BUFFER_SIZE:
+      *value = 32;
+      break;
+    case EGL_SURFACE_TYPE:
+      *value = EGL_WINDOW_BIT;
+      break;
+    case EGL_RENDERABLE_TYPE:
+      *value = EGL_OPENGL_ES2_BIT;
+      break;
+    default:
+      *value = 0;
+      break;
+  }
+  return EGL_TRUE;
+}
+
+const char* fex_eglQueryString(EGLDisplay dpy, EGLint name) {
+  auto* d = static_cast<FexEglDisplay*>(dpy);
+  if (!d) {
+    return nullptr;
+  }
+  switch (name) {
+    case EGL_VERSION:
+      return "1.4";
+    case EGL_VENDOR:
+      return "FEX-Wasm";
+    case EGL_EXTENSIONS:
+      return "";
+    case EGL_CLIENT_APIS:
+      return "OpenGL_ES";
+    default:
+      return "";
+  }
+}
+
 } // extern "C"

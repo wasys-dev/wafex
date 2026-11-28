@@ -584,3 +584,193 @@ test("WebGL2 backend executes 0x020..0x02C state, VAO, texture, and REGISTER_UNI
   assert.ok(ops.some((o) => o[0] === "clear" && o[1] === 0x4100));
   gpu.close();
 });
+
+test("WebGL2 backend executes 0x02D BIND_ATTRIB_LOCATION, 0x02E ENABLE_VERTEX_ATTRIB, and normalizes es2gears_x11 shaders", () => {
+  const es2gearsVs = [
+    "attribute vec3 position;",
+    "attribute vec3 normal;",
+    "uniform mat4 ModelViewProjectionMatrix;",
+    "uniform mat4 NormalMatrix;",
+    "uniform vec4 LightSourcePosition;",
+    "uniform vec4 MaterialColor;",
+    "varying vec4 Color;",
+    "void main(void) {",
+    "  vec3 N = normalize(vec3(NormalMatrix * vec4(normal, 1.0)));",
+    "  vec3 L = normalize(LightSourcePosition.xyz);",
+    "  float diffuse = max(dot(N, L), 0.0);",
+    "  Color = vec4((0.2 + diffuse) * MaterialColor.xyz, MaterialColor.a);",
+    "  gl_Position = ModelViewProjectionMatrix * vec4(position, 1.0);",
+    "}",
+  ].join("\n");
+  const es2gearsFs = [
+    "precision mediump float;",
+    "varying vec4 Color;",
+    "void main(void) {",
+    "  gl_FragColor = Color;",
+    "}",
+  ].join("\n");
+
+  const vs300 = normalizeGlslTo300Es(es2gearsVs, 0x8b31);
+  const fs300 = normalizeGlslTo300Es(es2gearsFs, 0x8b30);
+  assert.ok(vs300.startsWith("#version 300 es\n"));
+  assert.ok(vs300.includes("in vec3 position;"));
+  assert.ok(vs300.includes("in vec3 normal;"));
+  assert.ok(vs300.includes("out vec4 Color;"));
+  assert.ok(fs300.startsWith("#version 300 es\nprecision mediump float;\nout vec4 fex_FragColor;\n"));
+  assert.ok(fs300.includes("in vec4 Color;"));
+  assert.ok(fs300.includes("fex_FragColor = Color;"));
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 1024;
+  const stagingOffset = 4096;
+  const stagingBytes = 1024;
+  initRing(memory, ringOffset, ringBytes);
+
+  const ops = [];
+  const mockGl = {
+    createShader: (t) => ({ t }),
+    shaderSource: (s, src) => ops.push(["shaderSource", s.t, src]),
+    compileShader: () => {},
+    createProgram: () => ({ kind: "prog" }),
+    attachShader: () => {},
+    linkProgram: () => ops.push(["linkProgram"]),
+    bindAttribLocation: (p, idx, name) => ops.push(["bindAttribLocation", Boolean(p), idx, name]),
+    enableVertexAttribArray: (idx) => ops.push(["enableVertexAttribArray", idx]),
+    disableVertexAttribArray: (idx) => ops.push(["disableVertexAttribArray", idx]),
+    bindVertexArray: (vao) => ops.push(["bindVertexArray", vao]),
+    createVertexArray: () => ({ vao: true }),
+    drawArrays: (mode, first, count) => ops.push(["drawArrays", mode, first, count]),
+  };
+
+  const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 300, height: 300 } });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+
+  const enc = new TextEncoder();
+  const posBytes = enc.encode("position");
+  const normBytes = enc.encode("normal");
+  new Uint8Array(memory.buffer, stagingOffset, posBytes.byteLength).set(posBytes);
+  new Uint8Array(memory.buffer, stagingOffset + 32, normBytes.byteLength).set(normBytes);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  // 0x02D BIND_ATTRIB_LOCATION(program=1, index=0, "position")
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_ATTRIB_LOCATION, 24);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, posBytes.byteLength, true);
+  cursor += 24;
+
+  // 0x02D BIND_ATTRIB_LOCATION(program=1, index=1, "normal")
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_ATTRIB_LOCATION, 24);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  v.setUint32(dataBase + cursor + 16, 32, true);
+  v.setUint32(dataBase + cursor + 20, normBytes.byteLength, true);
+  cursor += 24;
+
+  // 0x02E ENABLE_VERTEX_ATTRIB(index=0, enable=1)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
+  v.setUint32(dataBase + cursor + 8, 0, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  cursor += 16;
+
+  // 0x02E ENABLE_VERTEX_ATTRIB(index=1, enable=0)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE_VERTEX_ATTRIB, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  v.setUint32(dataBase + cursor + 12, 0, true);
+  cursor += 16;
+
+  // 0x02B BIND_VERTEX_ARRAY(0) -> default VAO (null)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_VERTEX_ARRAY, 16);
+  v.setUint32(dataBase + cursor + 8, 0, true);
+  cursor += 16;
+
+  // 0x00D DRAW_ARRAYS(GL_TRIANGLE_STRIP=5, first=0, count=42)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS, 24);
+  v.setUint32(dataBase + cursor + 8, 5, true);
+  v.setUint32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 42, true);
+  cursor += 24;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.ok(ops.some((o) => o[0] === "bindAttribLocation" && o[1] === true && o[2] === 0 && o[3] === "position"));
+  assert.ok(ops.some((o) => o[0] === "bindAttribLocation" && o[1] === true && o[2] === 1 && o[3] === "normal"));
+  assert.ok(ops.some((o) => o[0] === "enableVertexAttribArray" && o[1] === 0));
+  assert.ok(ops.some((o) => o[0] === "disableVertexAttribArray" && o[1] === 1));
+  assert.ok(ops.some((o) => o[0] === "bindVertexArray" && o[1] === null));
+  assert.ok(ops.some((o) => o[0] === "drawArrays" && o[1] === 5 && o[3] === 42));
+  gpu.close();
+});
+
+test("WebGL2 backend preserves existing buffer object on repeated CREATE_BUFFER bind", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 1024;
+  const stagingOffset = 4096;
+  const stagingBytes = 1024;
+  initRing(memory, ringOffset, ringBytes);
+
+  let createdCount = 0;
+  const binds = [];
+  const uploads = [];
+  const createdBuf = { id: "vbo1" };
+  const mockGl = {
+    createBuffer: () => {
+      createdCount += 1;
+      return createdCount === 1 ? createdBuf : { id: `unexpected_${createdCount}` };
+    },
+    deleteBuffer: () => {},
+    bindBuffer: (target, buf) => binds.push([target, buf]),
+    bufferData: (target, data, usage) => uploads.push([target, data.byteLength, usage]),
+  };
+
+  const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 300, height: 300 } });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+
+  new Uint8Array(memory.buffer, stagingOffset, 12).set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  // First CREATE_BUFFER (buffer_id=7, GL_ARRAY_BUFFER=0x8892)
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  v.setUint32(dataBase + cursor + 8, 7, true);
+  v.setUint32(dataBase + cursor + 12, 0x8892, true);
+  cursor += 16;
+
+  // BUFFER_DATA_STAGING for buffer_id=7
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  v.setUint32(dataBase + cursor + 8, 7, true);
+  v.setUint32(dataBase + cursor + 12, 0x8892, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, 12, true);
+  v.setUint32(dataBase + cursor + 24, 0x88e4, true);
+  cursor += 32;
+
+  // Subsequent re-bind via CREATE_BUFFER (buffer_id=7) must NOT call gl.createBuffer() again
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_BUFFER, 16);
+  v.setUint32(dataBase + cursor + 8, 7, true);
+  v.setUint32(dataBase + cursor + 12, 0x8892, true);
+  cursor += 16;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(createdCount, 1);
+  assert.equal(uploads.length, 1);
+  assert.deepEqual(uploads[0], [0x8892, 12, 0x88e4]);
+  assert.deepEqual(binds, [
+    [0x8892, createdBuf],
+    [0x8892, createdBuf],
+    [0x8892, createdBuf],
+  ]);
+  gpu.close();
+});

@@ -815,6 +815,94 @@ void fex_glGetIntegerv(GLenum pname, GLint* data) {
   }
 }
 
+void fex_glBindAttribLocation(GLuint program, GLuint index, const GLchar* name) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || program == 0 || !name) {
+    return;
+  }
+  const uint32_t name_len = static_cast<uint32_t>(std::strlen(name));
+  const uint32_t off = ctx->AllocStaging(name, name_len);
+  if (off == UINT32_MAX) {
+    return;
+  }
+  FexGpuCmdBindAttribLocation pkt{};
+  pkt.program = program;
+  pkt.index = index;
+  pkt.name_staging_offset = off;
+  pkt.name_len = name_len;
+  ctx->Enqueue(FEX_GPU_CMD_BIND_ATTRIB_LOCATION, pkt);
+}
+
+void fex_glEnableVertexAttribArray(GLuint index) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdEnableVertexAttrib pkt{};
+  pkt.index = index;
+  pkt.enable = 1u;
+  ctx->Enqueue(FEX_GPU_CMD_ENABLE_VERTEX_ATTRIB, pkt);
+}
+
+void fex_glDisableVertexAttribArray(GLuint index) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdEnableVertexAttrib pkt{};
+  pkt.index = index;
+  pkt.enable = 0u;
+  ctx->Enqueue(FEX_GPU_CMD_ENABLE_VERTEX_ATTRIB, pkt);
+}
+
+void fex_glGetShaderiv(GLuint shader, GLenum pname, GLint* params) {
+  (void)shader;
+  if (!params) {
+    return;
+  }
+  if (pname == GL_COMPILE_STATUS) {
+    *params = 1;
+  } else if (pname == GL_INFO_LOG_LENGTH) {
+    *params = 0;
+  } else {
+    *params = 0;
+  }
+}
+
+void fex_glGetProgramiv(GLuint program, GLenum pname, GLint* params) {
+  (void)program;
+  if (!params) {
+    return;
+  }
+  if (pname == GL_LINK_STATUS) {
+    *params = 1;
+  } else if (pname == GL_INFO_LOG_LENGTH) {
+    *params = 0;
+  } else {
+    *params = 0;
+  }
+}
+
+void fex_glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei* length, GLchar* infoLog) {
+  (void)shader;
+  if (length) {
+    *length = 0;
+  }
+  if (infoLog && bufSize > 0) {
+    infoLog[0] = '\0';
+  }
+}
+
+void fex_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei* length, GLchar* infoLog) {
+  (void)program;
+  if (length) {
+    *length = 0;
+  }
+  if (infoLog && bufSize > 0) {
+    infoLog[0] = '\0';
+  }
+}
+
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window) {
   (void)window;
   auto* ctx = fex::gpu::CreateGpuContext(1);

@@ -27,3 +27,6 @@ template<> struct fex_gen_config<&::fex_eglDestroyContext> : fexgen::custom_host
 template<> struct fex_gen_config<&::fex_eglMakeCurrent> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_eglSwapInterval> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_eglSwapBuffers> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_eglBindAPI> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_eglCreatePixmapSurface> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_eglGetConfigAttrib> : fexgen::custom_host_impl {};
