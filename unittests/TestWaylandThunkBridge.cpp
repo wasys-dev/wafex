@@ -228,8 +228,9 @@ int main() {
   ::close(fd);
   CHECK(pool != nullptr);
 
-  auto* pixels = static_cast<uint32_t*>(fex::wl::GetShmPoolData(pool));
+  auto* pixels = static_cast<uint32_t*>(fex_wl_shm_pool_get_data(pool));
   CHECK(pixels != nullptr);
+  CHECK(pixels == fex::wl::GetShmPoolData(pool));
   for (uint32_t i = 0; i < 48u; ++i) {
     pixels[i] = 0xFF000000u | (i * 0x050301u);
   }
@@ -246,6 +247,11 @@ int main() {
   CHECK(mock.attached_w == 8 && mock.attached_h == 6);
   CHECK(mock.dmg_x == 2 && mock.dmg_y == 1 && mock.dmg_w == 4 && mock.dmg_h == 3);
   CHECK(mock.committed_checksum == expected_hash);
+
+  // Also verify host upload helper updates surface attached pixels cleanly
+  std::vector<uint32_t> uploaded(8 * 6, 0xFF112233u);
+  CHECK(fex::wl::SetSurfaceAttachedPixels(surf, uploaded.data(), 8, 6, 32,
+                                          WL_SHM_FORMAT_ARGB8888) == 0);
 
   // Event dispatch round-trip
   const int32_t sid = fex::wl::GetSurfaceId(surf);

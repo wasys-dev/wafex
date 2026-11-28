@@ -1,0 +1,34 @@
+{
+  global:
+    fex_wl_compositor_interface;
+    fex_wl_shm_interface;
+    fex_wl_seat_interface;
+    fex_xdg_wm_base_interface;
+    fex_wl_display_connect;
+    fex_wl_display_disconnect;
+    fex_wl_display_dispatch;
+    fex_wl_display_roundtrip;
+    fex_wl_display_get_registry;
+    fex_wl_registry_add_listener;
+    fex_wl_registry_bind;
+    fex_wl_compositor_create_surface;
+    fex_wl_surface_attach;
+    fex_wl_surface_damage;
+    fex_wl_surface_commit;
+    fex_wl_surface_destroy;
+    fex_wl_shm_create_pool;
+    fex_wl_shm_pool_get_data;
+    fex_wl_shm_pool_create_buffer;
+    fex_wl_shm_pool_destroy;
+    fex_wl_buffer_destroy;
+    fex_xdg_wm_base_get_xdg_surface;
+    fex_xdg_surface_get_toplevel;
+    fex_xdg_toplevel_set_title;
+    fex_xdg_toplevel_add_listener;
+    fex_wl_seat_get_keyboard;
+    fex_wl_seat_get_pointer;
+    fex_wl_keyboard_add_listener;
+    fex_wl_pointer_add_listener;
+  local:
+    *;
+};

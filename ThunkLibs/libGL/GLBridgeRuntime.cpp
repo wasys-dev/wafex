@@ -672,6 +672,16 @@ GLint fex_glGetUniformLocation(GLuint program, const GLchar* name) {
   }
   const GLint loc = static_cast<GLint>(map.size());
   map.emplace(key, loc);
+  const uint32_t name_bytes = static_cast<uint32_t>(key.size());
+  const uint32_t off = ctx->AllocStaging(key.data(), name_bytes);
+  if (off != UINT32_MAX) {
+    FexGpuCmdRegisterUniform pkt{};
+    pkt.program_id = program;
+    pkt.location = loc;
+    pkt.staging_offset = off;
+    pkt.name_bytes = name_bytes;
+    ctx->Enqueue(FEX_GPU_CMD_REGISTER_UNIFORM, pkt);
+  }
   return loc;
 }
 

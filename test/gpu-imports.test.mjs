@@ -450,3 +450,137 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
   assert.equal(capturedPipelineDesc.vertex.buffers[0].arrayStride, 8);
   assert.equal(capturedPipelineDesc.vertex.buffers[0].attributes[0].format, "float32x2");
 });
+
+test("WebGL2 backend executes 0x020..0x02C state, VAO, texture, and REGISTER_UNIFORM packets", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const ringOffset = 1024;
+  const ringBytes = 1024;
+  const stagingOffset = 4096;
+  const stagingBytes = 1024;
+  initRing(memory, ringOffset, ringBytes);
+
+  const ops = [];
+  const mockProg = { id: 10 };
+  const mockLoc = { name: "uMVP" };
+  const mockGl = {
+    enable: (c) => ops.push(["enable", c]),
+    disable: (c) => ops.push(["disable", c]),
+    depthFunc: (f) => ops.push(["depthFunc", f]),
+    blendFunc: (s, d) => ops.push(["blendFunc", s, d]),
+    scissor: (x, y, w, h) => ops.push(["scissor", x, y, w, h]),
+    createProgram: () => mockProg,
+    deleteProgram: () => {},
+    useProgram: (p) => ops.push(["useProgram", p?.id ?? 0]),
+    getUniformLocation: (_p, name) => (name === "uMVP" ? mockLoc : null),
+    uniformMatrix4fv: (loc, trans, floats) => ops.push(["uniformMatrix4fv", loc === mockLoc, trans, floats.length, floats[0]]),
+    uniform4fv: (loc, vals) => ops.push(["uniform4fv", loc === mockLoc, Array.from(vals)]),
+    uniform1i: (loc, v0) => ops.push(["uniform1i", loc === mockLoc, v0]),
+    activeTexture: (u) => ops.push(["activeTexture", u]),
+    createTexture: () => ({ tex: 1 }),
+    deleteTexture: () => {},
+    bindTexture: (t, tex) => ops.push(["bindTexture", t, Boolean(tex)]),
+    texParameteri: (t, p, v) => ops.push(["texParameteri", t, p, v]),
+    createVertexArray: () => ({ vao: 1 }),
+    deleteVertexArray: () => {},
+    bindVertexArray: (v) => ops.push(["bindVertexArray", Boolean(v)]),
+    clear: (m) => ops.push(["clear", m]),
+    flush: () => ops.push(["flush"]),
+  };
+
+  const gpu = createGpuImports({ memory, gl: mockGl, canvas: { width: 256, height: 256 } });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);
+
+  // Stage "uMVP" at staging+0 (4 bytes) and 16 floats at staging+16 (64 bytes)
+  new TextEncoder().encodeInto("uMVP", new Uint8Array(memory.buffer, stagingOffset, 16));
+  const stg = new DataView(memory.buffer, stagingOffset, stagingBytes);
+  stg.setFloat32(16, 2.5, true);
+
+  const dataBase = ringOffset + FEX_GPU_RING_HEADER_BYTES;
+  const v = new DataView(memory.buffer);
+  let cursor = 0;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.ENABLE, 16);
+  v.setUint32(dataBase + cursor + 8, 0x0b71, true); // GL_DEPTH_TEST
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DEPTH_FUNC, 16);
+  v.setUint32(dataBase + cursor + 8, 0x0201, true); // GL_LESS
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BLEND_FUNC, 16);
+  v.setUint32(dataBase + cursor + 8, 0x0302, true);
+  v.setUint32(dataBase + cursor + 12, 0x0303, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.SCISSOR, 24);
+  v.setInt32(dataBase + cursor + 8, 1, true);
+  v.setInt32(dataBase + cursor + 12, 2, true);
+  v.setUint32(dataBase + cursor + 16, 100, true);
+  v.setUint32(dataBase + cursor + 20, 120, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.GEN_VERTEX_ARRAYS, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.BIND_VERTEX_ARRAY, 16);
+  v.setUint32(dataBase + cursor + 8, 1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_PROGRAM, 16);
+  v.setUint32(dataBase + cursor + 8, 10, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.USE_PROGRAM, 16);
+  v.setUint32(dataBase + cursor + 8, 10, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.REGISTER_UNIFORM, 24);
+  v.setUint32(dataBase + cursor + 8, 10, true);
+  v.setInt32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 0, true);
+  v.setUint32(dataBase + cursor + 20, 4, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+  v.setInt32(dataBase + cursor + 8, 0, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  v.setUint8(dataBase + cursor + 16, 0);
+  v.setUint32(dataBase + cursor + 20, 16, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.UNIFORM_1I, 16);
+  v.setInt32(dataBase + cursor + 8, 0, true);
+  v.setInt32(dataBase + cursor + 12, 3, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.ACTIVE_TEXTURE, 16);
+  v.setUint32(dataBase + cursor + 8, 0x84c0, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CREATE_TEXTURE_2D, 16);
+  v.setUint32(dataBase + cursor + 8, 5, true);
+  v.setUint32(dataBase + cursor + 12, 0x0de1, true);
+  cursor += 16;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.TEX_PARAMETERI, 24);
+  v.setUint32(dataBase + cursor + 8, 0x0de1, true);
+  v.setUint32(dataBase + cursor + 12, 0x2801, true);
+  v.setInt32(dataBase + cursor + 16, 0x2600, true);
+  cursor += 24;
+
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.CLEAR, 16);
+  v.setUint32(dataBase + cursor + 8, 0x4100, true);
+  cursor += 16;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.ok(ops.some((o) => o[0] === "enable" && o[1] === 0x0b71));
+  assert.ok(ops.some((o) => o[0] === "depthFunc" && o[1] === 0x0201));
+  assert.ok(ops.some((o) => o[0] === "bindVertexArray" && o[1] === true));
+  assert.ok(ops.some((o) => o[0] === "uniformMatrix4fv" && o[1] === true && o[3] === 16 && o[4] === 2.5));
+  assert.ok(ops.some((o) => o[0] === "uniform1i" && o[1] === true && o[2] === 3));
+  assert.ok(ops.some((o) => o[0] === "texParameteri" && o[1] === 0x0de1 && o[3] === 0x2600));
+  assert.ok(ops.some((o) => o[0] === "clear" && o[1] === 0x4100));
+  gpu.close();
+});

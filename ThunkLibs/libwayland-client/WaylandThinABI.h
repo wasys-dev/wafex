@@ -73,6 +73,7 @@ void fex_wl_surface_commit(wl_surface* surface);
 void fex_wl_surface_destroy(wl_surface* surface);
 
 wl_shm_pool* fex_wl_shm_create_pool(wl_shm* shm, int32_t fd, int32_t size);
+void* fex_wl_shm_pool_get_data(wl_shm_pool* pool);
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
                                          int32_t height, int32_t stride, uint32_t format);
 void fex_wl_shm_pool_destroy(wl_shm_pool* pool);

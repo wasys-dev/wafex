@@ -36,6 +36,19 @@ export const FexGpuOpcode = Object.freeze({
   DRAW_ARRAYS: 13,
   DRAW_ELEMENTS: 14,
   SWAP_BUFFERS: 15,
+  ENABLE: 0x20,
+  DISABLE: 0x21,
+  DEPTH_FUNC: 0x22,
+  BLEND_FUNC: 0x23,
+  SCISSOR: 0x24,
+  UNIFORM_MAT4FV: 0x25,
+  UNIFORM_4FV: 0x26,
+  UNIFORM_1I: 0x27,
+  ACTIVE_TEXTURE: 0x28,
+  TEX_PARAMETERI: 0x29,
+  GEN_VERTEX_ARRAYS: 0x2a,
+  BIND_VERTEX_ARRAY: 0x2b,
+  REGISTER_UNIFORM: 0x2c,
 });
 
 const EINVAL = 22;
@@ -271,6 +284,124 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) 
         dispHandle: view.getInt32(offset + 8, true),
         swapInterval: view.getUint32(offset + 12, true),
       };
+    case FexGpuOpcode.ENABLE:
+    case FexGpuOpcode.DISABLE:
+      if (sizeBytes < 16) throw new RangeError("truncated ENABLE/DISABLE packet");
+      return {
+        type,
+        flags,
+        cap: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.DEPTH_FUNC:
+      if (sizeBytes < 16) throw new RangeError("truncated DEPTH_FUNC packet");
+      return {
+        type,
+        flags,
+        func: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.BLEND_FUNC:
+      if (sizeBytes < 16) throw new RangeError("truncated BLEND_FUNC packet");
+      return {
+        type,
+        flags,
+        sfactor: view.getUint32(offset + 8, true),
+        dfactor: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.SCISSOR:
+      if (sizeBytes < 24) throw new RangeError("truncated SCISSOR packet");
+      return {
+        type,
+        flags,
+        x: view.getInt32(offset + 8, true),
+        y: view.getInt32(offset + 12, true),
+        width: view.getUint32(offset + 16, true),
+        height: view.getUint32(offset + 20, true),
+      };
+    case FexGpuOpcode.UNIFORM_MAT4FV: {
+      if (sizeBytes < 24) throw new RangeError("truncated UNIFORM_MAT4FV packet");
+      const count = view.getUint32(offset + 12, true);
+      const stagingOffset = view.getUint32(offset + 20, true);
+      const byteLen = count * 16 * 4;
+      if (stagingOffset + byteLen > stagingView.byteLength) {
+        throw new RangeError("UNIFORM_MAT4FV staging out of bounds");
+      }
+      const bytes = sliceStaging(stagingOffset, byteLen);
+      const floats = new Float32Array(count * 16);
+      const fv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let i = 0; i < count * 16; i++) floats[i] = fv.getFloat32(i * 4, true);
+      return {
+        type,
+        flags,
+        location: view.getInt32(offset + 8, true),
+        count,
+        transpose: view.getUint8(offset + 16) !== 0,
+        stagingOffset,
+        floats,
+      };
+    }
+    case FexGpuOpcode.UNIFORM_4FV:
+      if (sizeBytes < 32) throw new RangeError("truncated UNIFORM_4FV packet");
+      return {
+        type,
+        flags,
+        location: view.getInt32(offset + 8, true),
+        count: view.getUint32(offset + 12, true),
+        values: new Float32Array([
+          view.getFloat32(offset + 16, true),
+          view.getFloat32(offset + 20, true),
+          view.getFloat32(offset + 24, true),
+          view.getFloat32(offset + 28, true),
+        ]),
+      };
+    case FexGpuOpcode.UNIFORM_1I:
+      if (sizeBytes < 16) throw new RangeError("truncated UNIFORM_1I packet");
+      return {
+        type,
+        flags,
+        location: view.getInt32(offset + 8, true),
+        v0: view.getInt32(offset + 12, true),
+      };
+    case FexGpuOpcode.ACTIVE_TEXTURE:
+      if (sizeBytes < 16) throw new RangeError("truncated ACTIVE_TEXTURE packet");
+      return {
+        type,
+        flags,
+        textureUnit: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.TEX_PARAMETERI:
+      if (sizeBytes < 24) throw new RangeError("truncated TEX_PARAMETERI packet");
+      return {
+        type,
+        flags,
+        target: view.getUint32(offset + 8, true),
+        pname: view.getUint32(offset + 12, true),
+        param: view.getInt32(offset + 16, true),
+      };
+    case FexGpuOpcode.GEN_VERTEX_ARRAYS:
+    case FexGpuOpcode.BIND_VERTEX_ARRAY:
+      if (sizeBytes < 16) throw new RangeError("truncated VERTEX_ARRAY packet");
+      return {
+        type,
+        flags,
+        vaoId: view.getUint32(offset + 8, true),
+      };
+    case FexGpuOpcode.REGISTER_UNIFORM: {
+      if (sizeBytes < 24) throw new RangeError("truncated REGISTER_UNIFORM packet");
+      const stagingOffset = view.getUint32(offset + 16, true);
+      const nameLen = view.getUint32(offset + 20, true);
+      if (stagingOffset + nameLen > stagingView.byteLength) {
+        throw new RangeError("REGISTER_UNIFORM staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        programId: view.getUint32(offset + 8, true),
+        location: view.getInt32(offset + 12, true),
+        stagingOffset,
+        nameLen,
+        nameBytes: sliceStaging(stagingOffset, nameLen),
+      };
+    }
     default:
       if (isVulkanOpcode(type)) {
         return decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, (sv, off, len) =>
@@ -850,6 +981,9 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         programs: new Map(),
         buffers: new Map(),
         textures: new Map(),
+        vaos: new Map(),
+        uniformLocations: new Map(),
+        activeProgramId: 0,
         viewport: { x: 0, y: 0, width: canvas?.width ?? 0, height: canvas?.height ?? 0 },
         boundArrayBuffer: 0,
       });
@@ -857,10 +991,11 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
     destroyContext(ctx) {
       const state = contexts.get(ctx.handle);
       if (state) {
-        for (const s of state.shaders.values()) gl.deleteShader(s);
-        for (const p of state.programs.values()) gl.deleteProgram(p);
-        for (const b of state.buffers.values()) gl.deleteBuffer(b);
-        for (const t of state.textures.values()) gl.deleteTexture(t);
+        for (const s of state.shaders.values()) gl.deleteShader?.(s);
+        for (const p of state.programs.values()) gl.deleteProgram?.(p);
+        for (const b of state.buffers.values()) gl.deleteBuffer?.(b);
+        for (const t of state.textures.values()) gl.deleteTexture?.(t);
+        for (const v of state.vaos.values()) gl.deleteVertexArray?.(v);
         contexts.delete(ctx.handle);
       }
     },
@@ -907,6 +1042,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           }
           case FexGpuOpcode.USE_PROGRAM:
+            state.activeProgramId = cmd.programId;
             gl.useProgram(state.programs.get(cmd.programId) ?? null);
             break;
           case FexGpuOpcode.CREATE_BUFFER:
@@ -932,9 +1068,19 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             gl.vertexAttribPointer(cmd.index, cmd.size, cmd.attribType, cmd.normalized, cmd.stride, cmd.offset);
             break;
           }
-          case FexGpuOpcode.CREATE_TEXTURE_2D:
-            state.textures.set(cmd.textureId, gl.createTexture());
+          case FexGpuOpcode.CREATE_TEXTURE_2D: {
+            if (cmd.textureId === 0) {
+              gl.bindTexture(cmd.target, null);
+            } else {
+              let t = state.textures.get(cmd.textureId);
+              if (!t) {
+                t = gl.createTexture();
+                state.textures.set(cmd.textureId, t);
+              }
+              gl.bindTexture(cmd.target, t);
+            }
             break;
+          }
           case FexGpuOpcode.TEX_IMAGE_STAGING: {
             const t = state.textures.get(cmd.textureId) ?? gl.createTexture();
             state.textures.set(cmd.textureId, t);
@@ -970,6 +1116,69 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
               height: canvas?.height ?? state.viewport.height,
             });
             break;
+          case FexGpuOpcode.ENABLE:
+            gl.enable(cmd.cap);
+            break;
+          case FexGpuOpcode.DISABLE:
+            gl.disable(cmd.cap);
+            break;
+          case FexGpuOpcode.DEPTH_FUNC:
+            gl.depthFunc(cmd.func);
+            break;
+          case FexGpuOpcode.BLEND_FUNC:
+            gl.blendFunc(cmd.sfactor, cmd.dfactor);
+            break;
+          case FexGpuOpcode.SCISSOR:
+            gl.scissor(cmd.x, cmd.y, cmd.width, cmd.height);
+            break;
+          case FexGpuOpcode.REGISTER_UNIFORM: {
+            const p = state.programs.get(cmd.programId);
+            const name = decoder.decode(cmd.nameBytes);
+            if (p && gl.getUniformLocation) {
+              const loc = gl.getUniformLocation(p, name);
+              if (loc !== null && loc !== undefined) {
+                state.uniformLocations.set(`${cmd.programId}:${cmd.location}`, loc);
+              }
+            }
+            break;
+          }
+          case FexGpuOpcode.UNIFORM_MAT4FV: {
+            const loc = state.uniformLocations.get(`${state.activeProgramId}:${cmd.location}`) ?? null;
+            if (loc !== null) gl.uniformMatrix4fv(loc, cmd.transpose, cmd.floats);
+            break;
+          }
+          case FexGpuOpcode.UNIFORM_4FV: {
+            const loc = state.uniformLocations.get(`${state.activeProgramId}:${cmd.location}`) ?? null;
+            if (loc !== null) gl.uniform4fv(loc, cmd.values);
+            break;
+          }
+          case FexGpuOpcode.UNIFORM_1I: {
+            const loc = state.uniformLocations.get(`${state.activeProgramId}:${cmd.location}`) ?? null;
+            if (loc !== null) gl.uniform1i(loc, cmd.v0);
+            break;
+          }
+          case FexGpuOpcode.ACTIVE_TEXTURE:
+            gl.activeTexture(cmd.textureUnit);
+            break;
+          case FexGpuOpcode.TEX_PARAMETERI:
+            gl.texParameteri(cmd.target, cmd.pname, cmd.param);
+            break;
+          case FexGpuOpcode.GEN_VERTEX_ARRAYS:
+            state.vaos.set(cmd.vaoId, gl.createVertexArray());
+            break;
+          case FexGpuOpcode.BIND_VERTEX_ARRAY: {
+            if (cmd.vaoId === 0) {
+              gl.bindVertexArray(null);
+            } else {
+              let vao = state.vaos.get(cmd.vaoId);
+              if (!vao) {
+                vao = gl.createVertexArray();
+                state.vaos.set(cmd.vaoId, vao);
+              }
+              gl.bindVertexArray(vao);
+            }
+            break;
+          }
           default:
             break;
         }

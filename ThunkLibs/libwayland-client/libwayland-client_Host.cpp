@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+/*
+$info$
+tags: thunklibs|wayland-client
+$end_info$
+*/
+
+#include "WaylandBridgeRuntime.h"
+#include "common/Host.h"
+#include "FEXWasm/ThunkArguments.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+#include "thunkgen_host_libwayland-client.inl"
+
+namespace {
+
+struct FreeDeleter {
+  void operator()(void* p) const noexcept { std::free(p); }
+};
+
+template <typename T>
+using HostBuf = std::unique_ptr<T[], FreeDeleter>;
+
+template <typename T>
+HostBuf<T> AllocHostBuf(size_t count) noexcept {
+  if (count == 0) {
+    return {};
+  }
+  return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
+}
+
+bool ReadGuestCString(const char* guest_str, char* out_buf, size_t capacity,
+                      const char** out_ptr) noexcept {
+  if (!guest_str) {
+    *out_ptr = nullptr;
+    return true;
+  }
+  size_t len = 0;
+  const auto res = FEXWasmReadThunkString(
+      out_buf, reinterpret_cast<uint64_t>(guest_str), capacity, &len);
+  if (res == FEXWasmThunkStringReadResult::GuestFault) {
+    return false;
+  }
+  *out_ptr = (res == FEXWasmThunkStringReadResult::Success) ? out_buf : "";
+  return true;
+}
+
+} // namespace
+
+static wl_display* fexfn_impl_libwayland_client_fex_wl_display_connect(const char* name) {
+  char name_buf[256] = {};
+  const char* host_name = nullptr;
+  if (!ReadGuestCString(name, name_buf, sizeof(name_buf), &host_name)) {
+    return nullptr;
+  }
+  return ::fex_wl_display_connect(host_name);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_display_disconnect(wl_display* display) {
+  ::fex_wl_display_disconnect(display);
+}
+
+static int fexfn_impl_libwayland_client_fex_wl_display_dispatch(wl_display* display) {
+  return ::fex_wl_display_dispatch(display);
+}
+
+static int fexfn_impl_libwayland_client_fex_wl_display_roundtrip(wl_display* display) {
+  return ::fex_wl_display_roundtrip(display);
+}
+
+static wl_registry* fexfn_impl_libwayland_client_fex_wl_display_get_registry(wl_display* display) {
+  return ::fex_wl_display_get_registry(display);
+}
+
+static int fexfn_impl_libwayland_client_fex_wl_registry_add_listener(
+    wl_registry* registry, const wl_registry_listener* listener, void* data) {
+  (void)listener;
+  (void)data;
+  return registry ? 0 : -1;
+}
+
+static void* fexfn_impl_libwayland_client_fex_wl_registry_bind(wl_registry* registry,
+                                                               uint32_t name,
+                                                               const wl_interface* interface,
+                                                               uint32_t version) {
+  if (!registry || !interface) {
+    return nullptr;
+  }
+  wl_interface local_iface{};
+  if (!FEXWasmReadThunkArguments(&local_iface, reinterpret_cast<uint64_t>(interface),
+                                 sizeof(local_iface))) {
+    return nullptr;
+  }
+  char iface_name_buf[128] = {};
+  const char* host_iface_name = nullptr;
+  if (!ReadGuestCString(local_iface.name, iface_name_buf, sizeof(iface_name_buf),
+                        &host_iface_name) ||
+      !host_iface_name) {
+    return nullptr;
+  }
+  const wl_interface host_iface{host_iface_name, local_iface.version};
+  return ::fex_wl_registry_bind(registry, name, &host_iface, version);
+}
+
+static wl_surface* fexfn_impl_libwayland_client_fex_wl_compositor_create_surface(
+    wl_compositor* compositor) {
+  return ::fex_wl_compositor_create_surface(compositor);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_surface_attach(wl_surface* surface,
+                                                               wl_buffer* buffer, int32_t x,
+                                                               int32_t y) {
+  ::fex_wl_surface_attach(surface, buffer, x, y);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_surface_damage(wl_surface* surface, int32_t x,
+                                                               int32_t y, int32_t width,
+                                                               int32_t height) {
+  ::fex_wl_surface_damage(surface, x, y, width, height);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_surface_commit(wl_surface* surface) {
+  ::fex_wl_surface_commit(surface);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_surface_destroy(wl_surface* surface) {
+  ::fex_wl_surface_destroy(surface);
+}
+
+static wl_shm_pool* fexfn_impl_libwayland_client_fex_wl_shm_create_pool(wl_shm* shm, int32_t fd,
+                                                                        int32_t size) {
+  return ::fex_wl_shm_create_pool(shm, fd, size);
+}
+
+static void* fexfn_impl_libwayland_client_fex_wl_shm_pool_get_data(wl_shm_pool* pool) {
+  return ::fex_wl_shm_pool_get_data(pool);
+}
+
+static wl_buffer* fexfn_impl_libwayland_client_fex_wl_shm_pool_create_buffer(
+    wl_shm_pool* pool, int32_t offset, int32_t width, int32_t height, int32_t stride,
+    uint32_t format) {
+  return ::fex_wl_shm_pool_create_buffer(pool, offset, width, height, stride, format);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_shm_pool_destroy(wl_shm_pool* pool) {
+  ::fex_wl_shm_pool_destroy(pool);
+}
+
+static void fexfn_impl_libwayland_client_fex_wl_buffer_destroy(wl_buffer* buffer) {
+  ::fex_wl_buffer_destroy(buffer);
+}
+
+static xdg_surface* fexfn_impl_libwayland_client_fex_xdg_wm_base_get_xdg_surface(
+    xdg_wm_base* wm_base, wl_surface* surface) {
+  return ::fex_xdg_wm_base_get_xdg_surface(wm_base, surface);
+}
+
+static xdg_toplevel* fexfn_impl_libwayland_client_fex_xdg_surface_get_toplevel(
+    xdg_surface* xdg_surf) {
+  return ::fex_xdg_surface_get_toplevel(xdg_surf);
+}
+
+static void fexfn_impl_libwayland_client_fex_xdg_toplevel_set_title(xdg_toplevel* toplevel,
+                                                                    const char* title) {
+  char title_buf[512] = {};
+  const char* host_title = nullptr;
+  if (!ReadGuestCString(title, title_buf, sizeof(title_buf), &host_title)) {
+    return;
+  }
+  ::fex_xdg_toplevel_set_title(toplevel, host_title);
+}
+
+static int fexfn_impl_libwayland_client_fex_xdg_toplevel_add_listener(
+    xdg_toplevel* toplevel, const xdg_toplevel_listener* listener, void* data) {
+  (void)listener;
+  (void)data;
+  return toplevel ? 0 : -1;
+}
+
+static wl_keyboard* fexfn_impl_libwayland_client_fex_wl_seat_get_keyboard(wl_seat* seat) {
+  return ::fex_wl_seat_get_keyboard(seat);
+}
+
+static wl_pointer* fexfn_impl_libwayland_client_fex_wl_seat_get_pointer(wl_seat* seat) {
+  return ::fex_wl_seat_get_pointer(seat);
+}
+
+static int fexfn_impl_libwayland_client_fex_wl_keyboard_add_listener(
+    wl_keyboard* keyboard, const wl_keyboard_listener* listener, void* data) {
+  (void)listener;
+  (void)data;
+  return keyboard ? 0 : -1;
+}
+
+static int fexfn_impl_libwayland_client_fex_wl_pointer_add_listener(
+    wl_pointer* pointer, const wl_pointer_listener* listener, void* data) {
+  (void)listener;
+  (void)data;
+  return pointer ? 0 : -1;
+}
+
+static int fexfn_impl_libwayland_client_FEXWasmWaylandUploadSurfacePixels(
+    wl_surface* surface, uint64_t src_pixels_guest_addr, int32_t width, int32_t height,
+    int32_t stride, uint32_t format) {
+  if (!surface || !src_pixels_guest_addr || width <= 0 || height <= 0 || stride < width * 4) {
+    return -1;
+  }
+  const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);
+  auto local_pixels = AllocHostBuf<uint8_t>(total_bytes);
+  if (!local_pixels ||
+      !FEXWasmReadThunkArguments(local_pixels.get(), src_pixels_guest_addr, total_bytes)) {
+    return -1;
+  }
+  return fex::wl::SetSurfaceAttachedPixels(surface, local_pixels.get(), width, height, stride,
+                                           format);
+}
+
+static int fexfn_impl_libwayland_client_FEXWasmWaylandPollEvents(wl_display* display,
+                                                                 uint64_t out_ring_guest_addr,
+                                                                 uint32_t max_events) {
+  if (!display || !out_ring_guest_addr || max_events == 0) {
+    return 0;
+  }
+  FexWlEventRing local_ring{};
+  const int count = fex::wl::PollDisplayEvents(display, &local_ring, max_events);
+  if (count > 0 &&
+      !FEXWasmWriteThunkResult(out_ring_guest_addr, &local_ring, sizeof(local_ring))) {
+    return -1;
+  }
+  return count;
+}
+
+extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libwayland_client() {
+  return exports;
+}

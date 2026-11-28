@@ -163,11 +163,11 @@ test("batched Vulkan compute dispatch + graphics render-pass + present in one QU
     v.setUint32(o + 8, 20, true);
     v.setUint32(o + 12, 32, true);
   });
-  pushPkt(FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 24, (o) => {
+  pushPkt(FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 32, (o) => {
     v.setUint32(o + 8, 20, true);
-    v.setUint32(o + 12, 0, true);
-    v.setUint32(o + 16, 192, true);
-    v.setUint32(o + 20, 32, true);
+    v.setUint32(o + 12, 192, true);
+    v.setBigUint64(o + 16, 0n, true);
+    v.setBigUint64(o + 24, 32n, true);
   });
   pushPkt(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 24, (o) => {
     v.setUint32(o + 8, 30, true);
@@ -363,14 +363,16 @@ test("Vulkan render-pass + draw + submit + present produces RGBA pixels on Displ
   v.setUint32(dataBase + off + 20, 16, true);
   off += 32;
 
-  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 32);
+  writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40);
   v.setUint32(dataBase + off + 8, 1, true);
-  v.setUint32(dataBase + off + 12, 1, true); // clear
-  v.setFloat32(dataBase + off + 16, 0.2, true);
-  v.setFloat32(dataBase + off + 20, 0.4, true);
-  v.setFloat32(dataBase + off + 24, 0.6, true);
-  v.setFloat32(dataBase + off + 28, 1.0, true);
-  off += 32;
+  v.setUint32(dataBase + off + 12, 1, true);
+  v.setUint32(dataBase + off + 16, 16, true);
+  v.setUint32(dataBase + off + 20, 16, true);
+  v.setFloat32(dataBase + off + 24, 0.2, true);
+  v.setFloat32(dataBase + off + 28, 0.4, true);
+  v.setFloat32(dataBase + off + 32, 0.6, true);
+  v.setFloat32(dataBase + off + 36, 1.0, true);
+  off += 40;
 
   writeHdr(v, dataBase + off, FexGpuVulkanOpcode.VK_CMD_DRAW, 24);
   v.setUint32(dataBase + off + 8, 3, true);

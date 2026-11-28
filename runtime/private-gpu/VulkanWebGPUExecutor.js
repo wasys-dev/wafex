@@ -26,6 +26,9 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_END_RENDER_PASS: 0x113,
   VK_QUEUE_SUBMIT: 0x114,
   VK_QUEUE_PRESENT: 0x115,
+  VK_DESTROY_INSTANCE: 0x116,
+  VK_DESTROY_DEVICE: 0x117,
+  VK_DESTROY_SHADER_MODULE: 0x118,
 });
 
 export const SPIRV_MAGIC = 0x07230203;
@@ -158,8 +161,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
       return {
         type,
         flags,
-        instanceId: view.getUint32(offset + 8, true),
-        deviceId: view.getUint32(offset + 12, true),
+        deviceId: view.getUint32(offset + 8, true),
+        instanceId: view.getUint32(offset + 12, true),
       };
     case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN:
       return {
@@ -187,18 +190,22 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         code: sliceStaging(stagingOffset, codeBytes),
       };
     }
-    case FexGpuVulkanOpcode.VK_CREATE_BUFFER:
+    case FexGpuVulkanOpcode.VK_CREATE_BUFFER: {
+      const is32 = sizeBytes >= 32;
       return {
         type,
         flags,
         bufferId: view.getUint32(offset + 8, true),
-        sizeBytes: view.getUint32(offset + 12, true),
-        usage: view.getUint32(offset + 16, true),
-        memFlags: view.getUint32(offset + 20, true),
+        deviceId: view.getUint32(offset + 12, true),
+        sizeBytes: is32 ? Number(view.getBigUint64(offset + 16, true)) : view.getUint32(offset + 12, true),
+        usage: is32 ? view.getUint32(offset + 24, true) : view.getUint32(offset + 16, true),
       };
+    }
     case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
-      const stagingOffset = view.getUint32(offset + 16, true);
-      const dataBytes = view.getUint32(offset + 20, true);
+      const is32 = sizeBytes >= 32;
+      const stagingOffset = is32 ? view.getUint32(offset + 12, true) : view.getUint32(offset + 16, true);
+      const dstOffset = is32 ? Number(view.getBigUint64(offset + 16, true)) : view.getUint32(offset + 12, true);
+      const dataBytes = is32 ? Number(view.getBigUint64(offset + 24, true)) : view.getUint32(offset + 20, true);
       if (stagingOffset + dataBytes > stagingView.byteLength) {
         throw new RangeError("VK_UPLOAD_STAGING out of bounds");
       }
@@ -206,7 +213,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         type,
         flags,
         bufferId: view.getUint32(offset + 8, true),
-        dstOffset: view.getUint32(offset + 12, true),
+        dstOffset,
         stagingOffset,
         dataBytes,
         data: sliceStaging(stagingOffset, dataBytes),
@@ -277,6 +284,22 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         csModuleId: view.getUint32(offset + 16, true),
       };
     case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS:
+      if (sizeBytes >= 40) {
+        return {
+          type,
+          flags,
+          swapchainId: 0,
+          renderPassId: view.getUint32(offset + 8, true),
+          framebufferId: view.getUint32(offset + 12, true),
+          width: view.getUint32(offset + 16, true),
+          height: view.getUint32(offset + 20, true),
+          loadOp: 1,
+          r: view.getFloat32(offset + 24, true),
+          g: view.getFloat32(offset + 28, true),
+          b: view.getFloat32(offset + 32, true),
+          a: view.getFloat32(offset + 36, true),
+        };
+      }
       return {
         type,
         flags,
@@ -303,6 +326,16 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         groupId: view.getUint32(offset + 16, true),
       };
     case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS:
+      if (sizeBytes >= 32) {
+        return {
+          type,
+          flags,
+          firstBinding: view.getUint32(offset + 8, true),
+          bindingCount: view.getUint32(offset + 12, true),
+          bufferId: view.getUint32(offset + 16, true),
+          offsetBytes: Number(view.getBigUint64(offset + 24, true)),
+        };
+      }
       return {
         type,
         flags,
@@ -342,6 +375,18 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         flags,
         swapchainId: view.getUint32(offset + 8, true),
         imageIndex: view.getUint32(offset + 12, true),
+        dispHandle: sizeBytes >= 24 ? view.getInt32(offset + 16, true) : 0,
+      };
+    case FexGpuVulkanOpcode.VK_DESTROY_INSTANCE:
+      return { type, flags, instanceId: view.getUint32(offset + 8, true) };
+    case FexGpuVulkanOpcode.VK_DESTROY_DEVICE:
+      return { type, flags, deviceId: view.getUint32(offset + 8, true) };
+    case FexGpuVulkanOpcode.VK_DESTROY_SHADER_MODULE:
+      return {
+        type,
+        flags,
+        moduleId: view.getUint32(offset + 8, true),
+        deviceId: view.getUint32(offset + 12, true),
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -703,11 +748,21 @@ export function createVulkanWebGPUExecutor({
           onPresent?.({
             swapchainId: scId,
             imageIndex: cmd.imageIndex,
+            dispHandle: cmd.dispHandle || sc?.dispHandle || 0,
             width: sc?.width || canvas?.width || 0,
             height: sc?.height || canvas?.height || 0,
           });
           break;
         }
+        case FexGpuVulkanOpcode.VK_DESTROY_INSTANCE:
+          state.instances.delete(cmd.instanceId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_DEVICE:
+          state.devices.delete(cmd.deviceId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_SHADER_MODULE:
+          state.shaders.delete(cmd.moduleId);
+          break;
         default:
           break;
       }

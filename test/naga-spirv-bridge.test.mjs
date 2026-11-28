@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+import { createNagaSpirvCompiler } from "../runtime/private-gpu/NagaSpirvBridge.js";
+import { compileSpirvToWgsl } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+
+function findNagaWasmPath() {
+  if (process.env.NAGA_SPV_WGSL_WASM) {
+    return process.env.NAGA_SPV_WGSL_WASM;
+  }
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../naga-target/wasm32-unknown-unknown/release/naga_spv_wgsl.wasm"),
+    "/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/.swarm-tmp/x87-fwait/naga-target/wasm32-unknown-unknown/release/naga_spv_wgsl.wasm",
+    "/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/.swarm-tmp/naga_spv_wgsl.wasm",
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error(`naga_spv_wgsl.wasm not found; searched: ${candidates.join(", ")}`);
+}
+
+function compileGlslToSpirv(source, ext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "naga-spv-test-"));
+  const inPath = path.join(dir, `shader.${ext}`);
+  const outPath = path.join(dir, `shader.spv`);
+  try {
+    fs.writeFileSync(inPath, source, "utf8");
+    execFileSync("/usr/bin/glslangValidator", ["-V", inPath, "-o", outPath], {
+      stdio: "pipe",
+    });
+    return new Uint8Array(fs.readFileSync(outPath));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const wasmBytes = fs.readFileSync(findNagaWasmPath());
+const nagaCompile = createNagaSpirvCompiler(wasmBytes);
+
+test("naga-wasm compiles complex vertex shader with UBO mat4 and vec3/vec2 attributes", () => {
+  const vs = `#version 450
+layout(set = 0, binding = 0) uniform UBO {
+  mat4 mvp;
+  vec4 tint;
+} ubo;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+layout(location = 0) out vec2 vUv;
+layout(location = 1) out vec4 vTint;
+void main() {
+  gl_Position = ubo.mvp * vec4(aPos, 1.0);
+  vUv = aUv;
+  vTint = ubo.tint;
+}
+`;
+  const spv = compileGlslToSpirv(vs, "vert");
+  const { wgsl } = compileSpirvToWgsl(spv, { nagaCompile });
+  assert.match(wgsl, /@vertex/);
+  assert.match(wgsl, /@group\(0\)\s*@binding\(0\)/);
+  assert.match(wgsl, /var<uniform>/);
+  assert.match(wgsl, /mat4x4<f32>/);
+  assert.match(wgsl, /@builtin\(position\)/);
+});
+
+test("naga-wasm compiles complex fragment shader with texture2D/sampler2D and for loop", () => {
+  const fsSrc = `#version 450
+layout(set = 0, binding = 1) uniform texture2D uTex;
+layout(set = 0, binding = 2) uniform sampler uSamp;
+layout(location = 0) in vec2 vUv;
+layout(location = 1) in vec4 vTint;
+layout(location = 0) out vec4 fragColor;
+void main() {
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < 4; ++i) {
+    float f = float(i) * 0.25;
+    acc += texture(sampler2D(uTex, uSamp), vUv + vec2(f, 0.0)) * 0.25;
+  }
+  fragColor = acc * vTint;
+}
+`;
+  const spv = compileGlslToSpirv(fsSrc, "frag");
+  const { wgsl } = compileSpirvToWgsl(spv, { nagaCompile });
+  assert.match(wgsl, /@fragment/);
+  assert.match(wgsl, /texture_2d<f32>/);
+  assert.match(wgsl, /sampler/);
+  assert.match(wgsl, /loop\s*\{|for\s*\(/);
+});
+
+test("naga-wasm compiles compute shader with storage buffer and loop", () => {
+  const cs = `#version 450
+layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) buffer Data {
+  uint values[];
+} buf;
+void main() {
+  uint idx = gl_GlobalInvocationID.x;
+  uint sum = 0u;
+  for (uint i = 0u; i < 4u; ++i) {
+    sum += buf.values[idx] + i;
+  }
+  buf.values[idx] = sum;
+}
+`;
+  const spv = compileGlslToSpirv(cs, "comp");
+  const { wgsl } = compileSpirvToWgsl(spv, { nagaCompile });
+  assert.match(wgsl, /@compute/);
+  assert.match(wgsl, /@workgroup_size\(8,\s*1,\s*1\)/);
+  assert.match(wgsl, /var<storage,\s*read_write>/);
+});
+
+test("naga-wasm rejects malformed SPIR-V cleanly", () => {
+  const bad = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  assert.throws(() => nagaCompile(bad), /naga spv parse error/);
+});

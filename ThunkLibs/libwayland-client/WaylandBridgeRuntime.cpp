@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "WaylandBridgeRuntime.h"
+#if defined(__wasm__)
+#include "FEXWasm/DisplayBridgeABI.h"
+#endif
 
 #include <sys/mman.h>
 
@@ -16,6 +19,77 @@ std::mutex g_wl_mutex;
 
 #if !defined(__wasm__)
 FexWlHostDispatch g_wl_host_dispatch{};
+#else
+std::vector<wl_surface*> g_wasm_surfaces;
+int32_t g_wasm_next_display_id = 1;
+int32_t g_wasm_next_pool_id = 1;
+int32_t g_wasm_next_surface_id = 1;
+
+uint32_t ConvertWlPixelToARGB8888(uint32_t wl_format, const uint8_t* p) noexcept {
+  uint32_t v = 0;
+  std::memcpy(&v, p, sizeof(v));
+  switch (wl_format) {
+    case WL_SHM_FORMAT_ARGB8888:
+      return v;
+    case WL_SHM_FORMAT_XRGB8888:
+      return 0xFF000000u | (v & 0x00FFFFFFu);
+    case WL_SHM_FORMAT_RGBA8888: {
+      // Byte order R, G, B, A on little-endian -> u32 = A<<24|B<<16|G<<8|R,
+      // or packed R<<24|G<<16|B<<8|A. Match DisplayImports/SDL2: treat u32 bits.
+      const uint8_t r = static_cast<uint8_t>((v >> 24) & 0xFFu);
+      const uint8_t g = static_cast<uint8_t>((v >> 16) & 0xFFu);
+      const uint8_t b = static_cast<uint8_t>((v >> 8) & 0xFFu);
+      const uint8_t a = static_cast<uint8_t>(v & 0xFFu);
+      return (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) |
+             (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+    }
+    case WL_SHM_FORMAT_ABGR8888: {
+      const uint8_t a = static_cast<uint8_t>((v >> 24) & 0xFFu);
+      const uint8_t b = static_cast<uint8_t>((v >> 16) & 0xFFu);
+      const uint8_t g = static_cast<uint8_t>((v >> 8) & 0xFFu);
+      const uint8_t r = static_cast<uint8_t>(v & 0xFFu);
+      return (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) |
+             (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+    }
+    default:
+      return v;
+  }
+}
+
+FexWlEvent TranslateDispEventToWl(const FexDispEvent& ev, int32_t surface_id) noexcept {
+  FexWlEvent out{};
+  out.timestamp_ms = ev.timestamp_ms;
+  out.surface_id = surface_id;
+  out.x = ev.x;
+  out.y = ev.y;
+  switch (ev.type) {
+    case FEX_DISP_EVENT_QUIT:
+      out.type = FEX_WL_EVENT_CLOSE;
+      break;
+    case FEX_DISP_EVENT_KEY_DOWN:
+    case FEX_DISP_EVENT_KEY_UP:
+      out.type = FEX_WL_EVENT_KEY;
+      out.key_or_button = static_cast<uint32_t>(ev.key_or_button);
+      out.state = (ev.type == FEX_DISP_EVENT_KEY_DOWN) ? 1u : 0u;
+      break;
+    case FEX_DISP_EVENT_MOUSE_MOTION:
+      out.type = FEX_WL_EVENT_POINTER_MOTION;
+      break;
+    case FEX_DISP_EVENT_MOUSE_BUTTON_DOWN:
+    case FEX_DISP_EVENT_MOUSE_BUTTON_UP:
+      out.type = FEX_WL_EVENT_POINTER_BUTTON;
+      out.key_or_button = static_cast<uint32_t>(ev.key_or_button);
+      out.state = (ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_DOWN) ? 1u : 0u;
+      break;
+    case FEX_DISP_EVENT_WINDOW_RESIZE:
+      out.type = FEX_WL_EVENT_CONFIGURE;
+      break;
+    default:
+      out.type = FEX_WL_EVENT_NONE;
+      break;
+  }
+  return out;
+}
 #endif
 
 } // namespace
@@ -151,6 +225,31 @@ int32_t fex_wl_poll_events(int32_t display_handle, uint64_t ring_ptr, uint32_t m
 }
 
 } // extern "C"
+#else
+extern "C" {
+int32_t fex_wl_connect(uint64_t, uint32_t) {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  return g_wasm_next_display_id++;
+}
+int32_t fex_wl_disconnect(int32_t) { return 0; }
+int32_t fex_wl_flush(int32_t) { return 0; }
+int32_t fex_wl_roundtrip(int32_t) { return 0; }
+int32_t fex_wl_create_shm_pool(int32_t, uint64_t, uint32_t) {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  return g_wasm_next_pool_id++;
+}
+int32_t fex_wl_create_surface(int32_t) {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  return g_wasm_next_surface_id++;
+}
+int32_t fex_wl_attach_buffer(int32_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t) {
+  return 0;
+}
+int32_t fex_wl_damage_surface(int32_t, int32_t, int32_t, int32_t, int32_t) { return 0; }
+int32_t fex_wl_commit_surface(int32_t) { return 0; }
+int32_t fex_wl_set_toplevel_title(int32_t, uint64_t, uint32_t) { return 0; }
+int32_t fex_wl_poll_events(int32_t, uint64_t, uint32_t) { return 0; }
+} // extern "C"
 #endif
 
 struct wl_compositor {
@@ -209,6 +308,16 @@ struct wl_buffer {
 struct wl_surface {
   wl_display* display = nullptr;
   int32_t surface_id = 0;
+  int32_t disp_handle = 0;
+  uint32_t disp_w = 0;
+  uint32_t disp_h = 0;
+  std::vector<uint32_t> disp_pixels;
+  uint32_t attached_w = 0;
+  uint32_t attached_h = 0;
+  uint32_t attached_stride = 0;
+  uint32_t attached_format = 0;
+  std::vector<uint8_t> attached_pixels;
+  bool has_attached = false;
 };
 
 struct xdg_surface {
@@ -246,6 +355,70 @@ void* GetShmPoolData(wl_shm_pool* pool) noexcept {
 
 int32_t GetSurfaceId(const wl_surface* surface) noexcept {
   return surface ? surface->surface_id : 0;
+}
+
+int SetSurfaceAttachedPixels(wl_surface* surface, const void* pixels, int32_t width,
+                             int32_t height, int32_t stride, uint32_t format) noexcept {
+  if (!surface || !pixels || width <= 0 || height <= 0 || stride < width * 4) {
+    return -1;
+  }
+  const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);
+  surface->attached_pixels.resize(total_bytes);
+  std::memcpy(surface->attached_pixels.data(), pixels, total_bytes);
+  surface->attached_w = static_cast<uint32_t>(width);
+  surface->attached_h = static_cast<uint32_t>(height);
+  surface->attached_stride = static_cast<uint32_t>(stride);
+  surface->attached_format = format;
+  surface->has_attached = true;
+  return 0;
+}
+
+int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
+                      uint32_t max_events) noexcept {
+  if (!display || !out_ring || max_events == 0) {
+    return 0;
+  }
+#if defined(__wasm__)
+  int32_t active_disp = 0;
+  int32_t active_sid = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    for (wl_surface* s : g_wasm_surfaces) {
+      if (s && s->display == display && s->disp_handle > 0) {
+        active_disp = s->disp_handle;
+        active_sid = s->surface_id;
+        break;
+      }
+    }
+  }
+  if (active_disp <= 0) {
+    return 0;
+  }
+  FexDispEventRing disp_ring{};
+  fex_disp_event_ring_init(&disp_ring, FEX_DISP_EVENT_RING_CAPACITY);
+  const uint32_t clamped_max = std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY);
+  const int32_t count =
+      fex_disp_poll_events(active_disp, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
+  if (count <= 0) {
+    return 0;
+  }
+  out_ring->head = 0;
+  out_ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
+  uint32_t written = 0;
+  FexDispEvent ev{};
+  while (written < clamped_max && fex_disp_event_ring_pop(&disp_ring, &ev)) {
+    const FexWlEvent wl_ev = TranslateDispEventToWl(ev, active_sid);
+    if (wl_ev.type != FEX_WL_EVENT_NONE) {
+      out_ring->events[written++] = wl_ev;
+    }
+  }
+  out_ring->tail = written;
+  return static_cast<int>(written);
+#else
+  out_ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
+  return fex_wl_poll_events(display->handle, reinterpret_cast<uint64_t>(out_ring),
+                            std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY));
+#endif
 }
 
 } // namespace fex::wl
@@ -403,6 +576,12 @@ wl_surface* fex_wl_compositor_create_surface(wl_compositor* compositor) {
   auto* surf = new wl_surface();
   surf->display = compositor->display;
   surf->surface_id = sid;
+#if defined(__wasm__)
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    g_wasm_surfaces.push_back(surf);
+  }
+#endif
   return surf;
 }
 
@@ -413,6 +592,8 @@ void fex_wl_surface_attach(wl_surface* surface, wl_buffer* buffer, int32_t x, in
     return;
   }
   const uint8_t* pixels = buffer->pool->mapped + buffer->offset;
+  fex::wl::SetSurfaceAttachedPixels(surface, pixels, buffer->width, buffer->height, buffer->stride,
+                                    buffer->format);
   fex_wl_attach_buffer(surface->surface_id,
                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pixels)),
                        static_cast<uint32_t>(buffer->width),
@@ -433,10 +614,54 @@ void fex_wl_surface_commit(wl_surface* surface) {
   if (!surface) {
     return;
   }
+#if defined(__wasm__)
+  if (surface->has_attached && surface->attached_w > 0 && surface->attached_h > 0) {
+    const uint32_t w = surface->attached_w;
+    const uint32_t h = surface->attached_h;
+    const uint32_t stride = surface->attached_stride;
+    surface->disp_pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    for (uint32_t row = 0; row < h; ++row) {
+      const uint8_t* src_row =
+          surface->attached_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(stride);
+      uint32_t* dst_row = surface->disp_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(w);
+      for (uint32_t col = 0; col < w; ++col) {
+        dst_row[col] = ConvertWlPixelToARGB8888(surface->attached_format, src_row + col * 4u);
+      }
+    }
+    if (surface->disp_handle > 0 && (surface->disp_w != w || surface->disp_h != h)) {
+      fex_disp_surface_destroy(surface->disp_handle);
+      surface->disp_handle = 0;
+    }
+    if (surface->disp_handle <= 0) {
+      surface->disp_handle = fex_disp_surface_create(
+          w, h, FEX_DISP_FORMAT_ARGB8888,
+          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(surface->disp_pixels.data())), w * 4u);
+      surface->disp_w = w;
+      surface->disp_h = h;
+    }
+    if (surface->disp_handle > 0) {
+      fex_disp_surface_present(surface->disp_handle, 0, 0, w, h, 0);
+    }
+  }
+#endif
   fex_wl_commit_surface(surface->surface_id);
 }
 
 void fex_wl_surface_destroy(wl_surface* surface) {
+  if (!surface) {
+    return;
+  }
+#if defined(__wasm__)
+  if (surface->disp_handle > 0) {
+    fex_disp_surface_destroy(surface->disp_handle);
+    surface->disp_handle = 0;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    g_wasm_surfaces.erase(std::remove(g_wasm_surfaces.begin(), g_wasm_surfaces.end(), surface),
+                          g_wasm_surfaces.end());
+  }
+#endif
   delete surface;
 }
 
@@ -473,6 +698,10 @@ wl_shm_pool* fex_wl_shm_create_pool(wl_shm* shm, int32_t fd, int32_t size) {
     return nullptr;
   }
   return pool;
+}
+
+void* fex_wl_shm_pool_get_data(wl_shm_pool* pool) {
+  return fex::wl::GetShmPoolData(pool);
 }
 
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
