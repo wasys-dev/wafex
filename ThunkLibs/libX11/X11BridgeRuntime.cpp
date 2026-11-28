@@ -390,4 +390,65 @@ int fex_XNextEvent(Display* display, XEvent* event_return) {
   return 0;
 }
 
+int fex_XSync(Display* display, Bool discard) {
+  (void)discard;
+  return fex_XFlush(display);
+}
+
+int fex_XDefaultScreen(Display* display) {
+  (void)display;
+  return 0;
+}
+
+Window fex_XRootWindow(Display* display, int screen_number) {
+  (void)screen_number;
+  return fex_XDefaultRootWindow(display);
+}
+
+int fex_XSetForeground(Display* display, GC gc, unsigned long foreground) {
+  (void)display;
+  if (gc) {
+    gc->foreground = foreground;
+  }
+  return 0;
+}
+
+int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
+                       unsigned int width, unsigned int height) {
+  if (!display || width == 0 || height == 0) {
+    return 0;
+  }
+  auto it = display->windows.find(d);
+  if (it == display->windows.end()) {
+    return 0;
+  }
+  auto* win = it->second;
+  const int x0 = std::max(0, x);
+  const int y0 = std::max(0, y);
+  const int x1 = std::min(win->width, x + static_cast<int>(width));
+  const int y1 = std::min(win->height, y + static_cast<int>(height));
+  if (x0 >= x1 || y0 >= y1) {
+    return 0;
+  }
+  const uint32_t fg =
+      0xFF000000u | static_cast<uint32_t>((gc ? gc->foreground : 0xFFFFFFFFul) & 0x00FFFFFFul);
+  for (int row = y0; row < y1; ++row) {
+    uint32_t* dst_row = win->pixels + static_cast<size_t>(row) * static_cast<size_t>(win->width);
+    std::fill(dst_row + x0, dst_row + x1, fg);
+  }
+  if (!win->dirty) {
+    win->dirty = true;
+    win->dmg_x0 = x0;
+    win->dmg_y0 = y0;
+    win->dmg_x1 = x1;
+    win->dmg_y1 = y1;
+  } else {
+    win->dmg_x0 = std::min(win->dmg_x0, x0);
+    win->dmg_y0 = std::min(win->dmg_y0, y0);
+    win->dmg_x1 = std::max(win->dmg_x1, x1);
+    win->dmg_y1 = std::max(win->dmg_y1, y1);
+  }
+  return 0;
+}
+
 } // extern "C"

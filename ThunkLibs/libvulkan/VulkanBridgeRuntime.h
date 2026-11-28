@@ -30,8 +30,24 @@ typedef void (*PFN_vkVoidFunction)(void);
 
 #define VK_BUFFER_USAGE_TRANSFER_SRC_BIT 0x00000001u
 #define VK_BUFFER_USAGE_TRANSFER_DST_BIT 0x00000002u
+#define VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT 0x00000010u
 #define VK_BUFFER_USAGE_STORAGE_BUFFER_BIT 0x00000020u
+#define VK_BUFFER_USAGE_INDEX_BUFFER_BIT 0x00000040u
 #define VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 0x00000080u
+
+#define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER 6u
+#define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
+
+#define VK_FORMAT_B8G8R8A8_UNORM 44u
+#define VK_FORMAT_R32G32_SFLOAT 103u
+#define VK_FORMAT_R32G32B32_SFLOAT 106u
+
+#define VK_INDEX_TYPE_UINT16 0u
+#define VK_INDEX_TYPE_UINT32 1u
+
+#define VK_CULL_MODE_NONE 0u
+#define VK_CULL_MODE_FRONT_BIT 1u
+#define VK_CULL_MODE_BACK_BIT 2u
 
 #define VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT 0x00000001u
 #define VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT 0x00000002u
@@ -62,6 +78,9 @@ typedef struct VkSwapchainKHR_T* VkSwapchainKHR;
 typedef struct VkSurfaceKHR_T* VkSurfaceKHR;
 typedef struct VkSemaphore_T* VkSemaphore;
 typedef struct VkFence_T* VkFence;
+typedef struct VkDescriptorSetLayout_T* VkDescriptorSetLayout;
+typedef struct VkDescriptorPool_T* VkDescriptorPool;
+typedef struct VkDescriptorSet_T* VkDescriptorSet;
 
 typedef struct VkApplicationInfo {
   uint32_t sType;
@@ -190,12 +209,69 @@ typedef struct VkMappedMemoryRange {
   VkDeviceSize size;
 } VkMappedMemoryRange;
 
+typedef struct VkDescriptorSetLayoutBinding {
+  uint32_t binding;
+  uint32_t descriptorType;
+  uint32_t descriptorCount;
+  VkFlags stageFlags;
+  const void* pImmutableSamplers;
+} VkDescriptorSetLayoutBinding;
+
+typedef struct VkDescriptorSetLayoutCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t bindingCount;
+  const VkDescriptorSetLayoutBinding* pBindings;
+} VkDescriptorSetLayoutCreateInfo;
+
+typedef struct VkDescriptorPoolSize {
+  uint32_t type;
+  uint32_t descriptorCount;
+} VkDescriptorPoolSize;
+
+typedef struct VkDescriptorPoolCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t maxSets;
+  uint32_t poolSizeCount;
+  const VkDescriptorPoolSize* pPoolSizes;
+} VkDescriptorPoolCreateInfo;
+
+typedef struct VkDescriptorSetAllocateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkDescriptorPool descriptorPool;
+  uint32_t descriptorSetCount;
+  const VkDescriptorSetLayout* pSetLayouts;
+} VkDescriptorSetAllocateInfo;
+
+typedef struct VkDescriptorBufferInfo {
+  VkBuffer buffer;
+  VkDeviceSize offset;
+  VkDeviceSize range;
+} VkDescriptorBufferInfo;
+
+typedef struct VkWriteDescriptorSet {
+  uint32_t sType;
+  const void* pNext;
+  VkDescriptorSet dstSet;
+  uint32_t dstBinding;
+  uint32_t dstArrayElement;
+  uint32_t descriptorCount;
+  uint32_t descriptorType;
+  const void* pImageInfo;
+  const VkDescriptorBufferInfo* pBufferInfo;
+  const void* pTexelBufferView;
+} VkWriteDescriptorSet;
+
 typedef struct VkPipelineLayoutCreateInfo {
   uint32_t sType;
   const void* pNext;
   VkFlags flags;
   uint32_t setLayoutCount;
-  const void* pSetLayouts;
+  const VkDescriptorSetLayout* pSetLayouts;
   uint32_t pushConstantRangeCount;
   const void* pPushConstantRanges;
 } VkPipelineLayoutCreateInfo;
@@ -210,6 +286,56 @@ typedef struct VkPipelineShaderStageCreateInfo {
   const void* pSpecializationInfo;
 } VkPipelineShaderStageCreateInfo;
 
+typedef struct VkVertexInputBindingDescription {
+  uint32_t binding;
+  uint32_t stride;
+  uint32_t inputRate;
+} VkVertexInputBindingDescription;
+
+typedef struct VkVertexInputAttributeDescription {
+  uint32_t location;
+  uint32_t binding;
+  uint32_t format;
+  uint32_t offset;
+} VkVertexInputAttributeDescription;
+
+typedef struct VkPipelineVertexInputStateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t vertexBindingDescriptionCount;
+  const VkVertexInputBindingDescription* pVertexBindingDescriptions;
+  uint32_t vertexAttributeDescriptionCount;
+  const VkVertexInputAttributeDescription* pVertexAttributeDescriptions;
+} VkPipelineVertexInputStateCreateInfo;
+
+typedef struct VkPipelineRasterizationStateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkBool32 depthClampEnable;
+  VkBool32 rasterizerDiscardEnable;
+  uint32_t polygonMode;
+  VkFlags cullMode;
+  uint32_t frontFace;
+  VkBool32 depthBiasEnable;
+  float depthBiasConstantFactor;
+  float depthBiasClamp;
+  float depthBiasSlopeFactor;
+  float lineWidth;
+} VkPipelineRasterizationStateCreateInfo;
+
+typedef struct VkPipelineDepthStencilStateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkBool32 depthTestEnable;
+  VkBool32 depthWriteEnable;
+  uint32_t depthCompareOp;
+  VkBool32 depthBoundsTestEnable;
+  VkBool32 stencilTestEnable;
+} VkPipelineDepthStencilStateCreateInfo;
+
 typedef struct VkGraphicsPipelineCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -219,6 +345,9 @@ typedef struct VkGraphicsPipelineCreateInfo {
   VkPipelineLayout layout;
   VkRenderPass renderPass;
   uint32_t subpass;
+  const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
+  const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
+  const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
 } VkGraphicsPipelineCreateInfo;
 
 typedef struct VkComputePipelineCreateInfo {
@@ -321,6 +450,13 @@ VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCoun
 VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset, VkDeviceSize size, const void* srcData);
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize memoryOffset);
 
+VkResult fex_vkCreateDescriptorSetLayout(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo, const void* pAllocator, VkDescriptorSetLayout* pSetLayout);
+void fex_vkDestroyDescriptorSetLayout(VkDevice device, VkDescriptorSetLayout descriptorSetLayout, const void* pAllocator);
+VkResult fex_vkCreateDescriptorPool(VkDevice device, const VkDescriptorPoolCreateInfo* pCreateInfo, const void* pAllocator, VkDescriptorPool* pDescriptorPool);
+void fex_vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool, const void* pAllocator);
+VkResult fex_vkAllocateDescriptorSets(VkDevice device, const VkDescriptorSetAllocateInfo* pAllocateInfo, VkDescriptorSet* pDescriptorSets);
+void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount, const VkWriteDescriptorSet* pDescriptorWrites, uint32_t descriptorCopyCount, const void* pDescriptorCopies);
+
 VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreateInfo* pCreateInfo, const void* pAllocator, VkPipelineLayout* pPipelineLayout);
 VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache, uint32_t createInfoCount, const VkGraphicsPipelineCreateInfo* pCreateInfos, const void* pAllocator, VkPipeline* pPipelines);
 VkResult fex_vkCreateComputePipelines(VkDevice device, void* pipelineCache, uint32_t createInfoCount, const VkComputePipelineCreateInfo* pCreateInfos, const void* pAllocator, VkPipeline* pPipelines);
@@ -329,9 +465,12 @@ VkResult fex_vkCreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo*
 VkResult fex_vkAllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo* pAllocateInfo, VkCommandBuffer* pCommandBuffers);
 VkResult fex_vkBeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo* pBeginInfo);
 void fex_vkCmdBindPipeline(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint, VkPipeline pipeline);
+void fex_vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint, VkPipelineLayout layout, uint32_t firstSet, uint32_t descriptorSetCount, const VkDescriptorSet* pDescriptorSets, uint32_t dynamicOffsetCount, const uint32_t* pDynamicOffsets);
 void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin, uint32_t contents);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
+void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+void fex_vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance);
 void fex_vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ);
 void fex_vkCmdEndRenderPass(VkCommandBuffer commandBuffer);
 VkResult fex_vkEndCommandBuffer(VkCommandBuffer commandBuffer);

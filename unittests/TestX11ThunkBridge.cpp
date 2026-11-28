@@ -123,7 +123,9 @@ int main() {
   Display* dpy = fex_XOpenDisplay(":0");
   CHECK(dpy != nullptr);
 
-  Window win = fex_XCreateSimpleWindow(dpy, fex_XDefaultRootWindow(dpy), 0, 0, 12, 8, 0, 0, 0x102030);
+  CHECK(fex_XDefaultScreen(dpy) == 0);
+  Window win = fex_XCreateSimpleWindow(
+      dpy, fex_XRootWindow(dpy, 0), 0, 0, 12, 8, 0, 0, 0x102030);
   CHECK(win != 0);
   fex_XStoreName(dpy, win, "FEX X11 Window");
   CHECK(mock.title == "FEX X11 Window");
@@ -159,6 +161,11 @@ int main() {
     }
   }
   CHECK(mock.committed_checksum == ComputeChecksum(expected.data(), 12, 8));
+
+  fex_XSetForeground(dpy, gc, 0x00AABBCCul);
+  fex_XFillRectangle(dpy, win, gc, 0, 0, 2, 2);
+  fex_XSync(dpy, 0);
+  CHECK(mock.commits == 3);
 
   // Event translation: KeyPress, MotionNotify, ButtonPress
   mock.pending_events = {

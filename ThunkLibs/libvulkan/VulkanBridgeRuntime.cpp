@@ -229,6 +229,19 @@ struct VkPipelineLayout_T {
   uint32_t id = 0;
 };
 
+struct VkDescriptorSetLayout_T {
+  uint32_t id = 0;
+};
+
+struct VkDescriptorPool_T {
+  uint32_t id = 0;
+};
+
+struct VkDescriptorSet_T {
+  uint32_t id = 0;
+  uint32_t layout_id = 0;
+};
+
 struct VkPipeline_T {
   uint32_t id = 0;
 };
@@ -653,6 +666,90 @@ VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory
   return VK_SUCCESS;
 }
 
+VkResult fex_vkCreateDescriptorSetLayout(VkDevice device,
+                                          const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
+                                          const void* pAllocator,
+                                          VkDescriptorSetLayout* pSetLayout) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pSetLayout) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* layout = new VkDescriptorSetLayout_T();
+  layout->id = device->next_resource_id++;
+  *pSetLayout = layout;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyDescriptorSetLayout(VkDevice device, VkDescriptorSetLayout descriptorSetLayout,
+                                      const void* pAllocator) {
+  (void)device;
+  (void)pAllocator;
+  delete descriptorSetLayout;
+}
+
+VkResult fex_vkCreateDescriptorPool(VkDevice device,
+                                    const VkDescriptorPoolCreateInfo* pCreateInfo,
+                                    const void* pAllocator,
+                                    VkDescriptorPool* pDescriptorPool) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pDescriptorPool) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* pool = new VkDescriptorPool_T();
+  pool->id = device->next_resource_id++;
+  *pDescriptorPool = pool;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
+                                 const void* pAllocator) {
+  (void)device;
+  (void)pAllocator;
+  delete descriptorPool;
+}
+
+VkResult fex_vkAllocateDescriptorSets(VkDevice device,
+                                      const VkDescriptorSetAllocateInfo* pAllocateInfo,
+                                      VkDescriptorSet* pDescriptorSets) {
+  if (!device || !pAllocateInfo || !pDescriptorSets) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < pAllocateInfo->descriptorSetCount; ++i) {
+    auto* ds = new VkDescriptorSet_T();
+    ds->id = device->next_resource_id++;
+    ds->layout_id = (pAllocateInfo->pSetLayouts && pAllocateInfo->pSetLayouts[i])
+                        ? pAllocateInfo->pSetLayouts[i]->id
+                        : 0u;
+    pDescriptorSets[i] = ds;
+  }
+  return VK_SUCCESS;
+}
+
+void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+                                const VkWriteDescriptorSet* pDescriptorWrites,
+                                uint32_t descriptorCopyCount, const void* pDescriptorCopies) {
+  (void)descriptorCopyCount;
+  (void)pDescriptorCopies;
+  if (!device || (!pDescriptorWrites && descriptorWriteCount > 0)) {
+    return;
+  }
+  for (uint32_t i = 0; i < descriptorWriteCount; ++i) {
+    const auto& w = pDescriptorWrites[i];
+    if ((w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+         w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) &&
+        w.pBufferInfo && w.dstSet) {
+      FexGpuVkCmdCreateBindGroup pkt{};
+      pkt.bind_group_id = w.dstSet->id;
+      pkt.layout_id = w.dstSet->layout_id;
+      pkt.binding = w.dstBinding;
+      pkt.buffer_id = w.pBufferInfo[0].buffer ? w.pBufferInfo[0].buffer->id : 0u;
+      pkt.offset = w.pBufferInfo[0].offset;
+      pkt.range = w.pBufferInfo[0].range;
+      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt);
+    }
+  }
+}
+
 VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreateInfo* pCreateInfo,
                                     const void* pAllocator, VkPipelineLayout* pPipelineLayout) {
   (void)pAllocator;
@@ -665,6 +762,10 @@ VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreat
   pkt.layout_id = layout->id;
   pkt.device_id = device->id;
   pkt.set_layout_count = pCreateInfo->setLayoutCount;
+  pkt.set_layout0 = (pCreateInfo->setLayoutCount > 0 && pCreateInfo->pSetLayouts &&
+                     pCreateInfo->pSetLayouts[0])
+                        ? pCreateInfo->pSetLayouts[0]->id
+                        : 0u;
   device->Enqueue(FEX_GPU_VK_CMD_CREATE_PIPELINE_LAYOUT, pkt);
   *pPipelineLayout = layout;
   return VK_SUCCESS;
@@ -691,6 +792,35 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
         pkt.vs_shader_id = st.module->id;
       } else if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT && st.module) {
         pkt.fs_shader_id = st.module->id;
+      }
+    }
+    if (const auto* vi = pCreateInfos[i].pVertexInputState) {
+      if (vi->vertexBindingDescriptionCount > 0 && vi->pVertexBindingDescriptions) {
+        pkt.vertex_stride = vi->pVertexBindingDescriptions[0].stride;
+      }
+      if (vi->vertexAttributeDescriptionCount > 0 && vi->pVertexAttributeDescriptions) {
+        for (uint32_t a = 0; a < vi->vertexAttributeDescriptionCount; ++a) {
+          const auto& attr = vi->pVertexAttributeDescriptions[a];
+          if (attr.location == 0 && attr.format == VK_FORMAT_R32G32B32_SFLOAT) {
+            pkt.attrib_mask |= 1u;
+          } else if (attr.location == 1 && attr.format == VK_FORMAT_R32G32B32_SFLOAT) {
+            pkt.attrib_mask |= 2u;
+          } else if (attr.location == 1 && attr.format == VK_FORMAT_R32G32_SFLOAT) {
+            pkt.attrib_mask |= 4u;
+          }
+        }
+      }
+    }
+    if (const auto* ds = pCreateInfos[i].pDepthStencilState) {
+      pkt.depth_enable = ds->depthTestEnable ? 1u : 0u;
+    }
+    if (const auto* rs = pCreateInfos[i].pRasterizationState) {
+      if ((rs->cullMode & VK_CULL_MODE_BACK_BIT) != 0u) {
+        pkt.cull_mode = 2u;
+      } else if ((rs->cullMode & VK_CULL_MODE_FRONT_BIT) != 0u) {
+        pkt.cull_mode = 1u;
+      } else {
+        pkt.cull_mode = 0u;
       }
     }
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE, pkt);
@@ -768,6 +898,26 @@ void fex_vkCmdBindPipeline(VkCommandBuffer commandBuffer, uint32_t pipelineBindP
   commandBuffer->Record(FEX_GPU_VK_CMD_BIND_PIPELINE, pkt);
 }
 
+void fex_vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint,
+                                 VkPipelineLayout layout, uint32_t firstSet,
+                                 uint32_t descriptorSetCount,
+                                 const VkDescriptorSet* pDescriptorSets,
+                                 uint32_t dynamicOffsetCount, const uint32_t* pDynamicOffsets) {
+  (void)layout;
+  (void)dynamicOffsetCount;
+  (void)pDynamicOffsets;
+  if (!commandBuffer || !commandBuffer->recording || !pDescriptorSets) {
+    return;
+  }
+  for (uint32_t i = 0; i < descriptorSetCount; ++i) {
+    FexGpuVkCmdBindBindGroup pkt{};
+    pkt.bind_point = pipelineBindPoint;
+    pkt.set_index = firstSet + i;
+    pkt.bind_group_id = pDescriptorSets[i] ? pDescriptorSets[i]->id : 0u;
+    commandBuffer->Record(FEX_GPU_VK_CMD_BIND_BIND_GROUP, pkt);
+  }
+}
+
 void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
                               const VkRenderPassBeginInfo* pRenderPassBegin, uint32_t contents) {
   (void)contents;
@@ -801,6 +951,18 @@ void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBin
   commandBuffer->Record(FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS, pkt);
 }
 
+void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer,
+                              VkDeviceSize offset, uint32_t indexType) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdBindIndexBuffer pkt{};
+  pkt.buffer_id = buffer ? buffer->id : 0u;
+  pkt.index_type = indexType;
+  pkt.offset = offset;
+  commandBuffer->Record(FEX_GPU_VK_CMD_BIND_INDEX_BUFFER, pkt);
+}
+
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount,
                    uint32_t firstVertex, uint32_t firstInstance) {
   if (!commandBuffer || !commandBuffer->recording) {
@@ -812,6 +974,21 @@ void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t
   pkt.first_vertex = firstVertex;
   pkt.first_instance = firstInstance;
   commandBuffer->Record(FEX_GPU_VK_CMD_DRAW, pkt);
+}
+
+void fex_vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
+                          uint32_t instanceCount, uint32_t firstIndex,
+                          int32_t vertexOffset, uint32_t firstInstance) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDrawIndexed pkt{};
+  pkt.index_count = indexCount;
+  pkt.instance_count = instanceCount;
+  pkt.first_index = firstIndex;
+  pkt.vertex_offset = vertexOffset;
+  pkt.first_instance = firstInstance;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DRAW_INDEXED, pkt);
 }
 
 void fex_vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX,
@@ -931,6 +1108,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkUnmapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkUnmapMemory);
   if (name == "vkFlushMappedMemoryRanges") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkFlushMappedMemoryRanges);
   if (name == "vkBindBufferMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBindBufferMemory);
+  if (name == "vkCreateDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateDescriptorSetLayout);
+  if (name == "vkDestroyDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyDescriptorSetLayout);
+  if (name == "vkCreateDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateDescriptorPool);
+  if (name == "vkDestroyDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyDescriptorPool);
+  if (name == "vkAllocateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkAllocateDescriptorSets);
+  if (name == "vkUpdateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkUpdateDescriptorSets);
   if (name == "vkCreatePipelineLayout") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreatePipelineLayout);
   if (name == "vkCreateGraphicsPipelines") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateGraphicsPipelines);
   if (name == "vkCreateComputePipelines") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateComputePipelines);
@@ -938,9 +1121,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkAllocateCommandBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkAllocateCommandBuffers);
   if (name == "vkBeginCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBeginCommandBuffer);
   if (name == "vkCmdBindPipeline") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindPipeline);
+  if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);
+  if (name == "vkCmdBindIndexBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindIndexBuffer);
   if (name == "vkCmdDraw") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDraw);
+  if (name == "vkCmdDrawIndexed") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDrawIndexed);
   if (name == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDispatch);
   if (name == "vkCmdEndRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndRenderPass);
   if (name == "vkEndCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEndCommandBuffer);

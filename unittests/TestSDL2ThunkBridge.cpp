@@ -266,11 +266,48 @@ void TestSDLGLContextLifecycle() {
   SDL_Quit();
 }
 
+void TestSharedInputRingClickAndKeyTranslation() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) == 0);
+  SDL_Window* win = SDL_CreateWindow("input-test", 0, 0, 128, 128, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+
+  mock.pending_events = {
+      {FEX_DISP_EVENT_MOUSE_BUTTON_DOWN, 200, 1, 0, 48, 64, 0, 0},
+      {FEX_DISP_EVENT_KEY_DOWN, 210, 'K', 0x02, 0, 0, 0, 0},
+  };
+
+  SDL_Event ev{};
+  assert(SDL_PollEvent(&ev) == 1);
+  assert(ev.type == 0x401u && ev.type == SDL_MOUSEBUTTONDOWN);
+  assert(ev.button.button == 1 && ev.button.x == 48 && ev.button.y == 64);
+
+  assert(SDL_PollEvent(&ev) == 1);
+  assert(ev.type == 0x300u && ev.type == SDL_KEYDOWN);
+  assert(ev.key.keysym.scancode == 'K' && ev.key.keysym.sym == 'K');
+  assert(SDL_PollEvent(&ev) == 0);
+
+  SDL_Delay(5);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
   TestPixelBufferAndRenderPipeline();
   TestEventQueueAndTimers();
   TestSDLGLContextLifecycle();
+  TestSharedInputRingClickAndKeyTranslation();
   return 0;
 }

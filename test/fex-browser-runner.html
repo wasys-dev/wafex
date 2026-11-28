@@ -245,7 +245,12 @@ function setupDisplayBridge() {
 
   const canvasCoords = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    return { x: Math.round(ev.clientX - rect.left), y: Math.round(ev.clientY - rect.top) };
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+    return {
+      x: Math.round((ev.clientX - rect.left) * scaleX),
+      y: Math.round((ev.clientY - rect.top) * scaleY),
+    };
   };
 
   canvas.addEventListener("mousemove", (ev) => {
@@ -286,8 +291,14 @@ function setupDisplayBridge() {
   });
 
   let presentCount = 0;
+  let dispFirstPresentMs = 0;
   let gpuPresentCount = 0;
+  let gpuFirstPresentMs = 0;
   let gpuBackendLabel = "";
+  const formatFps = (count, firstMs, nowMs) => {
+    const dt = nowMs - firstMs;
+    return count > 1 && dt > 0 ? ((count - 1) * 1000 / dt).toFixed(1) : "0.0";
+  };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
       canvas.width = msg.width;
@@ -298,8 +309,12 @@ function setupDisplayBridge() {
       const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
       ctx.putImageData(imageData, msg.x, msg.y);
       presentCount++;
-      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount})`;
+      const nowMs = performance.now();
+      if (presentCount === 1) dispFirstPresentMs = nowMs;
+      const fps = formatFps(presentCount, dispFirstPresentMs, nowMs);
+      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps})`;
     } else if (msg.type === "disp_surface_destroy") {
+      activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
@@ -312,10 +327,13 @@ function setupDisplayBridge() {
       ctx.drawImage(msg.bitmap, 0, 0);
       msg.bitmap.close();
       gpuPresentCount++;
+      const nowMs = performance.now();
+      if (gpuPresentCount === 1) gpuFirstPresentMs = nowMs;
+      const fps = formatFps(gpuPresentCount, gpuFirstPresentMs, nowMs);
       if (!gpuBackendLabel && msg.backend) {
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
       }
-      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount} (${canvas.width}x${canvas.height})`;
+      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`;
     }
   };
 }

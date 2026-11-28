@@ -33,6 +33,7 @@ export function createVulkanWebGPUExecutor(options: {
 }): {
   state: unknown;
   wgslCache: Map<string, string>;
+  shaderCompiler: "naga" | "builtin";
   executeBatch(commands: Array<Record<string, unknown>>): void;
   destroy(): void;
 };

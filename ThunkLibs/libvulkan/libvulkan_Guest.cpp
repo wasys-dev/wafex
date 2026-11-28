@@ -182,6 +182,12 @@ VkResult vkFlushMappedMemoryRanges(VkDevice a, uint32_t b, const VkMappedMemoryR
   return VK_SUCCESS;
 }
 VkResult vkBindBufferMemory(VkDevice a, VkBuffer b, VkDeviceMemory c, VkDeviceSize d) { return fex_vkBindBufferMemory(a, b, c, d); }
+VkResult vkCreateDescriptorSetLayout(VkDevice a, const VkDescriptorSetLayoutCreateInfo* b, const void* c, VkDescriptorSetLayout* d) { return fex_vkCreateDescriptorSetLayout(a, b, c, d); }
+void vkDestroyDescriptorSetLayout(VkDevice a, VkDescriptorSetLayout b, const void* c) { fex_vkDestroyDescriptorSetLayout(a, b, c); }
+VkResult vkCreateDescriptorPool(VkDevice a, const VkDescriptorPoolCreateInfo* b, const void* c, VkDescriptorPool* d) { return fex_vkCreateDescriptorPool(a, b, c, d); }
+void vkDestroyDescriptorPool(VkDevice a, VkDescriptorPool b, const void* c) { fex_vkDestroyDescriptorPool(a, b, c); }
+VkResult vkAllocateDescriptorSets(VkDevice a, const VkDescriptorSetAllocateInfo* b, VkDescriptorSet* c) { return fex_vkAllocateDescriptorSets(a, b, c); }
+void vkUpdateDescriptorSets(VkDevice a, uint32_t b, const VkWriteDescriptorSet* c, uint32_t d, const void* e) { fex_vkUpdateDescriptorSets(a, b, c, d, e); }
 VkResult vkCreatePipelineLayout(VkDevice a, const VkPipelineLayoutCreateInfo* b, const void* c, VkPipelineLayout* d) { return fex_vkCreatePipelineLayout(a, b, c, d); }
 VkResult vkCreateGraphicsPipelines(VkDevice a, void* b, uint32_t c, const VkGraphicsPipelineCreateInfo* d, const void* e, VkPipeline* f) { return fex_vkCreateGraphicsPipelines(a, b, c, d, e, f); }
 VkResult vkCreateComputePipelines(VkDevice a, void* b, uint32_t c, const VkComputePipelineCreateInfo* d, const void* e, VkPipeline* f) { return fex_vkCreateComputePipelines(a, b, c, d, e, f); }
@@ -189,9 +195,12 @@ VkResult vkCreateCommandPool(VkDevice a, const VkCommandPoolCreateInfo* b, const
 VkResult vkAllocateCommandBuffers(VkDevice a, const VkCommandBufferAllocateInfo* b, VkCommandBuffer* c) { return fex_vkAllocateCommandBuffers(a, b, c); }
 VkResult vkBeginCommandBuffer(VkCommandBuffer a, const VkCommandBufferBeginInfo* b) { return fex_vkBeginCommandBuffer(a, b); }
 void vkCmdBindPipeline(VkCommandBuffer a, uint32_t b, VkPipeline c) { fex_vkCmdBindPipeline(a, b, c); }
+void vkCmdBindDescriptorSets(VkCommandBuffer a, uint32_t b, VkPipelineLayout c, uint32_t d, uint32_t e, const VkDescriptorSet* f, uint32_t g, const uint32_t* h) { fex_vkCmdBindDescriptorSets(a, b, c, d, e, f, g, h); }
 void vkCmdBeginRenderPass(VkCommandBuffer a, const VkRenderPassBeginInfo* b, uint32_t c) { fex_vkCmdBeginRenderPass(a, b, c); }
 void vkCmdBindVertexBuffers(VkCommandBuffer a, uint32_t b, uint32_t c, const VkBuffer* d, const VkDeviceSize* e) { fex_vkCmdBindVertexBuffers(a, b, c, d, e); }
+void vkCmdBindIndexBuffer(VkCommandBuffer a, VkBuffer b, VkDeviceSize c, uint32_t d) { fex_vkCmdBindIndexBuffer(a, b, c, d); }
 void vkCmdDraw(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) { fex_vkCmdDraw(a, b, c, d, e); }
+void vkCmdDrawIndexed(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, int32_t e, uint32_t f) { fex_vkCmdDrawIndexed(a, b, c, d, e, f); }
 void vkCmdDispatch(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d) { fex_vkCmdDispatch(a, b, c, d); }
 void vkCmdEndRenderPass(VkCommandBuffer a) { fex_vkCmdEndRenderPass(a); }
 VkResult vkEndCommandBuffer(VkCommandBuffer a) { return fex_vkEndCommandBuffer(a); }
@@ -215,6 +224,12 @@ PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName) {
   if (n == "vkUnmapMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory);
   if (n == "vkFlushMappedMemoryRanges") return reinterpret_cast<PFN_vkVoidFunction>(&vkFlushMappedMemoryRanges);
   if (n == "vkBindBufferMemory") return reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory);
+  if (n == "vkCreateDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorSetLayout);
+  if (n == "vkDestroyDescriptorSetLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorSetLayout);
+  if (n == "vkCreateDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorPool);
+  if (n == "vkDestroyDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorPool);
+  if (n == "vkAllocateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateDescriptorSets);
+  if (n == "vkUpdateDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkUpdateDescriptorSets);
   if (n == "vkCreatePipelineLayout") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreatePipelineLayout);
   if (n == "vkCreateGraphicsPipelines") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateGraphicsPipelines);
   if (n == "vkCreateComputePipelines") return reinterpret_cast<PFN_vkVoidFunction>(&vkCreateComputePipelines);
@@ -222,9 +237,12 @@ PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName) {
   if (n == "vkAllocateCommandBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateCommandBuffers);
   if (n == "vkBeginCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkBeginCommandBuffer);
   if (n == "vkCmdBindPipeline") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindPipeline);
+  if (n == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindDescriptorSets);
   if (n == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderPass);
   if (n == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindVertexBuffers);
+  if (n == "vkCmdBindIndexBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindIndexBuffer);
   if (n == "vkCmdDraw") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDraw);
+  if (n == "vkCmdDrawIndexed") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexed);
   if (n == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDispatch);
   if (n == "vkCmdEndRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderPass);
   if (n == "vkEndCommandBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&vkEndCommandBuffer);

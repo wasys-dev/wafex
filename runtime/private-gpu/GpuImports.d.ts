@@ -19,6 +19,7 @@ export interface GpuSwapBuffersEvent {
 export interface GpuBackendInfo {
   kind: "webgpu" | "webgl2" | "software" | "trace" | string;
   detail: string;
+  shaderCompiler?: "naga" | "builtin";
 }
 
 export function createGpuImports(options: {
@@ -33,6 +34,7 @@ export function createGpuImports(options: {
   glDetail?: string;
   format?: string;
   detail?: string;
+  nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
   onResize?: (width: number, height: number) => void;
   onBatch?: (event: GpuBatchEvent) => void;
   onSwapBuffers?: (event: GpuSwapBuffersEvent) => void;

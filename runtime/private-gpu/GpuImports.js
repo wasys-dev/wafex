@@ -440,11 +440,12 @@ function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, ou
  * Deterministic software raster / clear / present backend for headless or
  * no-WebGPU environments, updating the bound `fex_disp_v1` surface framebuffer.
  */
-export function createSoftwareRasterBackend({ display, onBatch, onSwapBuffers } = {}) {
+export function createSoftwareRasterBackend({ display, nagaCompile, onBatch, onSwapBuffers } = {}) {
   const contexts = new Map();
   const vulkanExecutor = display
     ? createVulkanWebGPUExecutor({
         display,
+        nagaCompile,
         onPresent: onSwapBuffers,
       })
     : null;
@@ -632,6 +633,7 @@ export function createWebGPUBackend({
   glDetail,
   format = "bgra8unorm",
   detail = "webgpu",
+  nagaCompile,
   onResize,
   onSwapBuffers,
 } = {}) {
@@ -653,6 +655,7 @@ export function createWebGPUBackend({
     canvas,
     display,
     format,
+    nagaCompile,
     onPresent: (ev) =>
       onSwapBuffers?.({
         ...ev,
@@ -1202,6 +1205,7 @@ export function createGpuImports({
   glDetail,
   format = "bgra8unorm",
   detail,
+  nagaCompile,
   onResize,
   onBatch,
   onSwapBuffers,
@@ -1224,6 +1228,7 @@ export function createGpuImports({
           glDetail,
           format,
           detail: detail ?? "webgpu",
+          nagaCompile,
           onResize,
           onSwapBuffers,
         })
@@ -1236,7 +1241,7 @@ export function createGpuImports({
             onSwapBuffers,
           })
         : display
-          ? createSoftwareRasterBackend({ display, onBatch, onSwapBuffers })
+          ? createSoftwareRasterBackend({ display, nagaCompile, onBatch, onSwapBuffers })
           : createTraceBackend({ onBatch, onSwapBuffers }));
 
   const backendInfo = {
@@ -1245,6 +1250,7 @@ export function createGpuImports({
       activeBackend.detail ??
       detail ??
       (activeBackend.kind === "software" ? "headless-software-rasterizer" : activeBackend.kind ?? "trace"),
+    shaderCompiler: typeof nagaCompile === "function" ? "naga" : "builtin",
   };
 
   const stagingSlab = createStagingSlab();

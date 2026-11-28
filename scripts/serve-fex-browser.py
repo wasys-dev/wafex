@@ -161,6 +161,11 @@ def main():
         action="store_true",
         help="Enable opt-in fex_gpu_v1 WebGPU/WebGL2 command-ring execution mode.",
     )
+    parser.add_argument(
+        "--naga-wasm",
+        type=Path,
+        help="Optional path to naga_spv_wgsl.wasm served at /naga_spv_wgsl.wasm.",
+    )
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -217,6 +222,11 @@ def main():
             "/kernel/vmlinux.wasm": (vmlinux.resolve(strict=True), "application/wasm"),
             "/bytes.js": (bytes_module.resolve(strict=True), JS_TYPE),
         }
+        if args.naga_wasm is not None:
+            naga_wasm = args.naga_wasm.resolve(strict=True)
+            if not naga_wasm.is_file():
+                parser.error("--naga-wasm must be a regular file")
+            assets["/naga_spv_wgsl.wasm"] = (naga_wasm, "application/wasm")
         if any(not path.is_file() for path, _ in assets.values()):
             parser.error("the page, initramfs, vmlinux and bytes module must be regular files")
         if disk_input is not None:

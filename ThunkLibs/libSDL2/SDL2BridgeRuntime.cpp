@@ -710,7 +710,8 @@ uint32_t SDL_GetTicks(void) {
 
 void SDL_Delay(uint32_t ms) {
   if (ms > 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    const uint32_t bounded_ms = std::min<uint32_t>(ms, 1000u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(bounded_ms));
   }
 }
 

@@ -33,6 +33,9 @@ template<> struct fex_gen_type<VkSwapchainKHR_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkSurfaceKHR_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkSemaphore_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkFence_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDescriptorSetLayout_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDescriptorPool_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDescriptorSet_T> : fexgen::opaque_type {};
 
 template<> struct fex_gen_config<&::fex_vkCreateInstance> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkDestroyInstance> : fexgen::custom_host_impl {};
@@ -55,6 +58,12 @@ template<> struct fex_gen_config<&::fex_vkUnmapMemory> : fexgen::custom_host_imp
 template<> struct fex_gen_config<&::fex_vkFlushMappedMemoryRanges> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkUploadMappedRange> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkBindBufferMemory> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateDescriptorSetLayout> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyDescriptorSetLayout> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateDescriptorPool> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyDescriptorPool> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkAllocateDescriptorSets> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkUpdateDescriptorSets> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreatePipelineLayout> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateGraphicsPipelines> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateComputePipelines> : fexgen::custom_host_impl {};
@@ -62,9 +71,12 @@ template<> struct fex_gen_config<&::fex_vkCreateCommandPool> : fexgen::custom_ho
 template<> struct fex_gen_config<&::fex_vkAllocateCommandBuffers> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkBeginCommandBuffer> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdBindPipeline> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBindDescriptorSets> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdBeginRenderPass> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdBindVertexBuffers> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBindIndexBuffer> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdDraw> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDrawIndexed> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdDispatch> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdEndRenderPass> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkEndCommandBuffer> : fexgen::custom_host_impl {};

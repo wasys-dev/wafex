@@ -506,3 +506,241 @@ test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_
   gpu.close();
   void api;
 });
+
+test("Vulkan 3D ABI: 0x10A/0x10B(40B+24B)/0x10F/0x119/0x11A, depth attachment, and nagaCompile caching", () => {
+  const calls = [];
+  const createdBuffers = [];
+  const createdTextures = [];
+  const createdPipelines = [];
+  const createdBindGroups = [];
+  const renderPassDescs = [];
+  let nagaCalls = 0;
+
+  const mockDevice = {
+    queue: {
+      writeBuffer: (_buf, dst, data) => {
+        assert.equal(
+          typeof SharedArrayBuffer !== "undefined" && data.buffer instanceof SharedArrayBuffer,
+          false,
+          "writeBuffer must receive non-shared Uint8Array",
+        );
+        calls.push(["writeBuffer", dst, data.byteLength]);
+      },
+      submit: (cmds) => calls.push(["submit", cmds.length]),
+    },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => {
+      createdBuffers.push(desc);
+      return { desc, destroy() {} };
+    },
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { desc, createView: () => ({ texDesc: desc }), destroy() {} };
+    },
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return { bindGroupDesc: desc };
+    },
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return {
+        kind: "graphics",
+        desc,
+        getBindGroupLayout: (setIdx) => ({ setIdx }),
+      };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPassDescs.push(desc);
+        return {
+          setPipeline: (p) => calls.push(["setPipeline", Boolean(p.desc.depthStencil)]),
+          setBindGroup: (setIdx, bg) => calls.push(["setBindGroup", setIdx, Boolean(bg.bindGroupDesc)]),
+          setVertexBuffer: (slot, _b, off) => calls.push(["setVertexBuffer", slot, off]),
+          setIndexBuffer: (_b, fmt, off) => calls.push(["setIndexBuffer", fmt, off]),
+          drawIndexed: (idxCnt, instCnt, firstIdx, vtxOff, firstInst) =>
+            calls.push(["drawIndexed", idxCnt, instCnt, firstIdx, vtxOff, firstInst]),
+          end: () => calls.push(["endRenderPass"]),
+        };
+      },
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const nagaCompile = (_bytes, info) => {
+    nagaCalls++;
+    return info?.executionModel === 4
+      ? "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+      : "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
+  };
+
+  const gpu = createGpuImports({
+    memory,
+    gpuDevice: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 256, height: 256 },
+    detail: "lovelace",
+    nagaCompile,
+  });
+  assert.equal(gpu.backendInfo.kind, "webgpu");
+  assert.equal(gpu.backendInfo.detail, "lovelace");
+  assert.equal(gpu.backendInfo.shaderCompiler, "naga");
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 256, height: 256 },
+    nagaCompile,
+  });
+  assert.equal(exec.shaderCompiler, "naga");
+
+  const staging = new Uint8Array(512);
+  const vsBytes = makeDummySpirv(0);
+  const fsBytes = makeDummySpirv(4);
+  staging.set(vsBytes, 0);
+  staging.set(fsBytes, 64);
+  staging.set(new Uint8Array(64), 128);
+
+  const ring = new Uint8Array(1024);
+  const v = new DataView(ring.buffer);
+  const packets = [];
+  let off = 0;
+  const pushPkt = (type, size, fill) => {
+    writeHdr(v, off, type, size);
+    fill(off);
+    packets.push(decodeVulkanCommand(v, off, type, 0, size, staging));
+    off += size;
+  };
+
+  // Duplicate VS shader module IDs to verify WGSL cache hits nagaCompile once per unique SPIR-V
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, (o) => {
+    v.setUint32(o + 8, 1, true);
+    v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 0, true);
+    v.setUint32(o + 20, vsBytes.byteLength, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, (o) => {
+    v.setUint32(o + 8, 2, true);
+    v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 0, true);
+    v.setUint32(o + 20, vsBytes.byteLength, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, (o) => {
+    v.setUint32(o + 8, 3, true);
+    v.setUint32(o + 12, 4, true);
+    v.setUint32(o + 16, 64, true);
+    v.setUint32(o + 20, fsBytes.byteLength, true);
+  });
+  // UBO (0x10), Vertex (0x80), Index (0x40)
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 32, (o) => {
+    v.setUint32(o + 8, 10, true);
+    v.setUint32(o + 12, 1, true);
+    v.setBigUint64(o + 16, 64n, true);
+    v.setUint32(o + 24, 0x10, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 32, (o) => {
+    v.setUint32(o + 8, 11, true);
+    v.setUint32(o + 12, 1, true);
+    v.setBigUint64(o + 16, 128n, true);
+    v.setUint32(o + 24, 0xc0, true); // VERTEX | INDEX
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 32, (o) => {
+    v.setUint32(o + 8, 10, true);
+    v.setUint32(o + 12, 128, true);
+    v.setBigUint64(o + 16, 0n, true);
+    v.setBigUint64(o + 24, 64n, true);
+  });
+  // 0x10A 40-byte CREATE_BIND_GROUP
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 40, (o) => {
+    v.setUint32(o + 8, 20, true); // group_id
+    v.setUint32(o + 12, 1, true); // layout_id
+    v.setUint32(o + 16, 0, true); // binding
+    v.setUint32(o + 20, 10, true); // buffer_id
+    v.setBigUint64(o + 24, 0n, true); // offset
+    v.setBigUint64(o + 32, 64n, true); // range
+  });
+  // 0x10B legacy 24-byte pipeline (no depth)
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 24, (o) => {
+    v.setUint32(o + 8, 30, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 1, true);
+    v.setUint32(o + 20, 3, true);
+  });
+  // 0x10B 40-byte 3D pipeline (pos+uv stride=20, attrib_mask=0x5, depth=1, cull=back(2))
+  pushPkt(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, (o) => {
+    v.setUint32(o + 8, 31, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 2, true);
+    v.setUint32(o + 20, 3, true);
+    v.setUint32(o + 24, 20, true); // vertex_stride
+    v.setUint32(o + 28, 0x5, true); // bit0 (pos float32x3 @0) + bit2 (uv float32x2 @12)
+    v.setUint32(o + 32, 1, true); // depth_enable
+    v.setUint32(o + 36, 2, true); // cull_mode = back
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, (o) => {
+    v.setUint32(o + 8, 1, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 256, true);
+    v.setUint32(o + 20, 256, true);
+    v.setFloat32(o + 36, 1.0, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, (o) => {
+    v.setUint32(o + 8, 0, true);
+    v.setUint32(o + 12, 31, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, 24, (o) => {
+    v.setUint32(o + 8, 0, true);
+    v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 20, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, 32, (o) => {
+    v.setUint32(o + 8, 0, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 11, true);
+    v.setBigUint64(o + 24, 0n, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, 24, (o) => {
+    v.setUint32(o + 8, 11, true);
+    v.setUint32(o + 12, 0, true); // uint16
+    v.setBigUint64(o + 16, 64n, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, 32, (o) => {
+    v.setUint32(o + 8, 36, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 0, true);
+    v.setInt32(o + 20, -2, true); // negative int32 vertex_offset
+    v.setUint32(o + 24, 0, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, () => {});
+  pushPkt(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, () => {});
+
+  exec.executeBatch(packets);
+
+  assert.equal(nagaCalls, 2, "identical VS SPIR-V should hit WGSL cache");
+  assert.equal(createdBuffers[0].usage, 0x0040 | 0x0008); // UNIFORM | COPY_DST
+  assert.equal(createdBuffers[1].usage, 0x0020 | 0x0010 | 0x0008); // VERTEX | INDEX | COPY_DST
+  assert.equal(createdPipelines[0].depthStencil, undefined);
+  assert.equal(createdPipelines[1].primitive.cullMode, "back");
+  assert.equal(createdPipelines[1].depthStencil.format, "depth24plus");
+  assert.deepEqual(createdPipelines[1].vertex.buffers, [
+    {
+      arrayStride: 20,
+      stepMode: "vertex",
+      attributes: [
+        { shaderLocation: 0, format: "float32x3", offset: 0 },
+        { shaderLocation: 1, format: "float32x2", offset: 12 },
+      ],
+    },
+  ]);
+  assert.equal(createdTextures.length, 1);
+  assert.equal(createdTextures[0].format, "depth24plus");
+  assert.ok(renderPassDescs[0].depthStencilAttachment);
+  assert.equal(createdBindGroups.length, 1);
+  assert.equal(createdBindGroups[0].entries[0].binding, 0);
+  assert.equal(createdBindGroups[0].entries[0].resource.size, 64);
+  assert.ok(calls.some((c) => c[0] === "setIndexBuffer" && c[1] === "uint16" && c[2] === 64));
+  assert.ok(calls.some((c) => c[0] === "drawIndexed" && c[1] === 36 && c[4] === -2));
+
+  exec.destroy();
+  gpu.close();
+});

@@ -361,7 +361,7 @@ test("normalizeGlslTo300Es, WebGL2 VERTEX_ATTRIB_PTR+DRAW_ARRAYS, WebGPU vertex 
     detail: "MockGL",
     onSwapBuffers: (ev) => swaps.push(ev),
   });
-  assert.deepEqual(gpu.backendInfo, { kind: "webgl2", detail: "MockGL" });
+  assert.deepEqual(gpu.backendInfo, { kind: "webgl2", detail: "MockGL", shaderCompiler: "builtin" });
 
   const api = gpu.imports.fex_gpu_v1;
   const ctx = api.context_create(1, BigInt(ringOffset), ringBytes, BigInt(stagingOffset), stagingBytes);

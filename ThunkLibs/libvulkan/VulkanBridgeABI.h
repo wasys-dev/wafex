@@ -36,6 +36,8 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_DESTROY_INSTANCE = 0x116,
   FEX_GPU_VK_CMD_DESTROY_DEVICE = 0x117,
   FEX_GPU_VK_CMD_DESTROY_SHADER_MODULE = 0x118,
+  FEX_GPU_VK_CMD_BIND_INDEX_BUFFER = 0x119,
+  FEX_GPU_VK_CMD_DRAW_INDEXED = 0x11A,
 };
 
 typedef struct FexGpuVkCmdCreateInstance {
@@ -129,12 +131,26 @@ typedef struct FexGpuVkCmdCreatePipelineLayout {
   uint32_t set_layout0;
 } FexGpuVkCmdCreatePipelineLayout;
 
+typedef struct FexGpuVkCmdCreateBindGroup {
+  FexGpuCmdHeader hdr;
+  uint32_t bind_group_id;
+  uint32_t layout_id;
+  uint32_t binding;
+  uint32_t buffer_id;
+  uint64_t offset;
+  uint64_t range;
+} FexGpuVkCmdCreateBindGroup;
+
 typedef struct FexGpuVkCmdCreateGraphicsPipeline {
   FexGpuCmdHeader hdr;
   uint32_t pipeline_id;
   uint32_t layout_id;
   uint32_t vs_shader_id;
   uint32_t fs_shader_id;
+  uint32_t vertex_stride;
+  uint32_t attrib_mask;
+  uint32_t depth_enable;
+  uint32_t cull_mode;
 } FexGpuVkCmdCreateGraphicsPipeline;
 
 typedef struct FexGpuVkCmdCreateComputePipeline {
@@ -163,6 +179,14 @@ typedef struct FexGpuVkCmdBindPipeline {
   uint32_t pipeline_id;
 } FexGpuVkCmdBindPipeline;
 
+typedef struct FexGpuVkCmdBindBindGroup {
+  FexGpuCmdHeader hdr;
+  uint32_t bind_point;
+  uint32_t set_index;
+  uint32_t bind_group_id;
+  uint32_t reserved;
+} FexGpuVkCmdBindBindGroup;
+
 typedef struct FexGpuVkCmdBindVertexBuffers {
   FexGpuCmdHeader hdr;
   uint32_t first_binding;
@@ -172,6 +196,13 @@ typedef struct FexGpuVkCmdBindVertexBuffers {
   uint64_t offset;
 } FexGpuVkCmdBindVertexBuffers;
 
+typedef struct FexGpuVkCmdBindIndexBuffer {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t index_type;
+  uint64_t offset;
+} FexGpuVkCmdBindIndexBuffer;
+
 typedef struct FexGpuVkCmdDraw {
   FexGpuCmdHeader hdr;
   uint32_t vertex_count;
@@ -179,6 +210,16 @@ typedef struct FexGpuVkCmdDraw {
   uint32_t first_vertex;
   uint32_t first_instance;
 } FexGpuVkCmdDraw;
+
+typedef struct FexGpuVkCmdDrawIndexed {
+  FexGpuCmdHeader hdr;
+  uint32_t index_count;
+  uint32_t instance_count;
+  uint32_t first_index;
+  int32_t vertex_offset;
+  uint32_t first_instance;
+  uint32_t reserved;
+} FexGpuVkCmdDrawIndexed;
 
 typedef struct FexGpuVkCmdDispatch {
   FexGpuCmdHeader hdr;
@@ -220,12 +261,16 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateSwapchain) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateShaderModule) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBuffer) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadStaging) == 32, "size 32");
-FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBindGroup) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateComputePipeline) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRenderPass) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindPipeline) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindBindGroup) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindVertexBuffers) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindIndexBuffer) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDraw) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDrawIndexed) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDispatch) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdEndRenderPass) == 8, "size 8");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueueSubmit) == 24, "size 24");

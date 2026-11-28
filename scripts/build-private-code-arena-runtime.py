@@ -26,7 +26,7 @@ DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_ev
 DISP_SOURCES = ("DisplayImports",)
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
-GPU_SOURCES = ("GpuImports", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
+GPU_SOURCES = ("GpuImports", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
 
 def replace_once(source, needle, replacement):
@@ -546,6 +546,7 @@ def patch_gpu_kernel(source):
         anchor
         + '''
 import { createGpuImports } from "./private-gpu/GpuImports.js";
+import { createNagaSpirvCompiler } from "./private-gpu/NagaSpirvBridge.js";
 
 interface GpuOffscreenLike {
   width: number;
@@ -557,6 +558,7 @@ interface GpuOffscreenLike {
 let prewarmedGpuDevice: any = null;
 let prewarmedGpuFormat = "bgra8unorm";
 let prewarmedAdapterDetail = "";
+let prewarmedNagaCompile: ((bytes: Uint8Array, info?: unknown) => string) | undefined = undefined;
 let prewarmGpuDone = false;
 let prewarmGpuReady: Promise<void> | null = null;
 {
@@ -564,7 +566,7 @@ let prewarmGpuReady: Promise<void> | null = null;
     navigator?: { gpu?: { requestAdapter?: (opts?: { forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
   }).navigator;
   if (gNav?.gpu?.requestAdapter) {
-    const prewarmTask = gNav.gpu
+    const gpuTask = gNav.gpu
       .requestAdapter()
       .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
       .then(async (adapter) => {
@@ -578,8 +580,20 @@ let prewarmGpuReady: Promise<void> | null = null;
         );
       })
       .catch(() => {});
+    const fetchFn = (globalThis as { fetch?: (input: string) => Promise<{ ok: boolean; arrayBuffer(): Promise<ArrayBuffer> }> }).fetch;
+    const nagaTask = typeof fetchFn === "function"
+      ? fetchFn("/naga_spv_wgsl.wasm")
+          .then(async (res) => {
+            if (!res?.ok) return;
+            const bytes = await res.arrayBuffer();
+            if (bytes && bytes.byteLength > 0) {
+              prewarmedNagaCompile = createNagaSpirvCompiler(bytes);
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve();
     prewarmGpuReady = Promise.race([
-      prewarmTask,
+      Promise.allSettled([gpuTask, nagaTask]).then(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, 1000)),
     ]).finally(() => {
       prewarmGpuDone = true;
@@ -593,7 +607,7 @@ let prewarmGpuReady: Promise<void> | null = null;
     replace_once(
         worker,
         anchor,
-        '''  | { type: "gpu_backend_info"; backend: string; detail: string }
+        '''  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string }
   | {
       type: "gpu_frame_bitmap";
       bitmap: ImageBitmap;
@@ -676,6 +690,7 @@ const retire_active_gpus = () => {
             glDetail,
             format: prewarmedGpuFormat,
             detail: webgpuCtx ? (prewarmedAdapterDetail || "webgpu") : glDetail,
+            nagaCompile: prewarmedNagaCompile,
             onSwapBuffers(ev) {{
               if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {{
                 webgl2Ctx.flush?.();
@@ -718,6 +733,7 @@ const retire_active_gpus = () => {
           type: "gpu_backend_info",
           backend: gpuBridge.backendInfo.kind,
           detail: gpuBridge.backendInfo.detail,
+          shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
         }});
         active_gpu_retires.add(() => gpuBridge?.retire());
       }}

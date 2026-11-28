@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#ifdef __cplusplus
 #include <cstdint>
-
 extern "C" {
+#else
+#include <stdint.h>
+#endif
 
 typedef struct Display Display;
 typedef uintptr_t Window;
@@ -139,7 +142,15 @@ int fex_XPutImage(Display* display, Drawable d, GC gc, XImage* image,
                   int src_x, int src_y, int dest_x, int dest_y,
                   unsigned int width, unsigned int height);
 int fex_XFlush(Display* display);
+int fex_XSync(Display* display, Bool discard);
 int fex_XPending(Display* display);
 int fex_XNextEvent(Display* display, XEvent* event_return);
+int fex_XDefaultScreen(Display* display);
+Window fex_XRootWindow(Display* display, int screen_number);
+int fex_XSetForeground(Display* display, GC gc, unsigned long foreground);
+int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
+                       unsigned int width, unsigned int height);
 
+#ifdef __cplusplus
 } // extern "C"
+#endif
