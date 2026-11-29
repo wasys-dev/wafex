@@ -121,6 +121,12 @@ struct ClientApp {
   wl_shm* shm = nullptr;
   wl_seat* seat = nullptr;
   xdg_wm_base* wm_base = nullptr;
+  void* output = nullptr;
+  wl_subcompositor* subcompositor = nullptr;
+  wl_data_device_manager* data_device_manager = nullptr;
+  uint32_t output_ver = 0;
+  uint32_t subcomp_ver = 0;
+  uint32_t ddm_ver = 0;
 
   int32_t cfg_w = 0, cfg_h = 0;
   bool closed = false;
@@ -143,6 +149,20 @@ void OnGlobal(void* data, wl_registry* reg, uint32_t name, const char* iface, ui
   } else if (std::strcmp(iface, "xdg_wm_base") == 0) {
     app->wm_base = static_cast<xdg_wm_base*>(
         fex_wl_registry_bind(reg, name, &fex_xdg_wm_base_interface, ver));
+  } else if (std::strcmp(iface, "wl_output") == 0) {
+    static const wl_interface output_iface{"wl_output", 3};
+    app->output_ver = ver;
+    app->output = fex_wl_registry_bind(reg, name, &output_iface, ver);
+  } else if (std::strcmp(iface, "wl_subcompositor") == 0) {
+    static const wl_interface subcomp_iface{"wl_subcompositor", 1};
+    app->subcomp_ver = ver;
+    app->subcompositor = static_cast<wl_subcompositor*>(
+        fex_wl_registry_bind(reg, name, &subcomp_iface, ver));
+  } else if (std::strcmp(iface, "wl_data_device_manager") == 0) {
+    static const wl_interface ddm_iface{"wl_data_device_manager", 3};
+    app->ddm_ver = ver;
+    app->data_device_manager = static_cast<wl_data_device_manager*>(
+        fex_wl_registry_bind(reg, name, &ddm_iface, ver));
   }
 }
 
@@ -201,6 +221,9 @@ int main() {
   CHECK(fex_wl_display_roundtrip(dpy) == 0);
   CHECK(mock.roundtrips == 1);
   CHECK(app.compositor && app.shm && app.seat && app.wm_base);
+  CHECK(app.output && app.output_ver == 3u);
+  CHECK(app.subcompositor && app.subcomp_ver == 1u);
+  CHECK(app.data_device_manager && app.ddm_ver == 3u);
 
   wl_surface* surf = fex_wl_compositor_create_surface(app.compositor);
   CHECK(surf != nullptr);

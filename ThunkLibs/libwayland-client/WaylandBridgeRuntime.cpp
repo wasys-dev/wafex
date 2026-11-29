@@ -330,6 +330,18 @@ struct xdg_toplevel {
   void* data = nullptr;
 };
 
+struct wl_output {
+  wl_display* display = nullptr;
+};
+
+struct wl_subcompositor {
+  int dummy = 0;
+};
+
+struct wl_data_device_manager {
+  int dummy = 0;
+};
+
 struct wl_display {
   int32_t handle = 0;
   wl_registry registry{};
@@ -337,6 +349,9 @@ struct wl_display {
   wl_shm shm{};
   wl_seat seat{};
   xdg_wm_base wm_base{};
+  wl_output output{};
+  wl_subcompositor subcompositor{};
+  wl_data_device_manager data_device_manager{};
   std::vector<xdg_toplevel*> toplevels;
 };
 
@@ -443,6 +458,7 @@ wl_display* fex_wl_display_connect(const char* name) {
   dpy->shm.display = dpy;
   dpy->seat.display = dpy;
   dpy->wm_base.display = dpy;
+  dpy->output.display = dpy;
   return dpy;
 }
 
@@ -467,6 +483,9 @@ int fex_wl_display_roundtrip(wl_display* display) {
     cb(ud, &display->registry, 2, "wl_shm", 1);
     cb(ud, &display->registry, 3, "wl_seat", 5);
     cb(ud, &display->registry, 4, "xdg_wm_base", 2);
+    cb(ud, &display->registry, 5, "wl_output", 3);
+    cb(ud, &display->registry, 6, "wl_subcompositor", 1);
+    cb(ud, &display->registry, 7, "wl_data_device_manager", 3);
   }
   return fex_wl_roundtrip(display->handle);
 }
@@ -558,6 +577,9 @@ void* fex_wl_registry_bind(wl_registry* registry, uint32_t name, const wl_interf
   if (iface == "wl_shm") return &registry->display->shm;
   if (iface == "wl_seat") return &registry->display->seat;
   if (iface == "xdg_wm_base") return &registry->display->wm_base;
+  if (iface == "wl_output") return &registry->display->output;
+  if (iface == "wl_subcompositor") return &registry->display->subcompositor;
+  if (iface == "wl_data_device_manager") return &registry->display->data_device_manager;
   return nullptr;
 }
 
@@ -799,10 +821,6 @@ int fex_wl_pointer_add_listener(wl_pointer* pointer, const wl_pointer_listener* 
   return 0;
 }
 
-struct wl_subcompositor {
-  int dummy = 0;
-};
-
 struct wl_subsurface {
   wl_surface* surface = nullptr;
   wl_surface* parent = nullptr;
@@ -810,10 +828,6 @@ struct wl_subsurface {
   int32_t y = 0;
   bool sync = true;
   uint32_t z_order = 0;
-};
-
-struct wl_data_device_manager {
-  int dummy = 0;
 };
 
 struct wl_data_source {
