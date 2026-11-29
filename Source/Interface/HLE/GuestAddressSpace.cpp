@@ -12,10 +12,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <sys/mman.h>
 #include <utility>
 
 namespace FEXCore::CPU {
@@ -616,6 +618,73 @@ int WasmGuestAddressSpace::CaptureForkWipeRanges(std::vector<ForkWipeRange>& Out
       }
     }
     Output.swap(Captured);
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -ENOMEM;
+  } catch (const std::length_error&) {
+    return -ENOMEM;
+  }
+}
+
+int WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork(std::unique_ptr<WasmGuestAddressSpace>& Out) const noexcept {
+  Out.reset();
+  std::vector<Mapping> ParentMappings;
+  bool PermissionsEnabled {};
+  const int CaptureResult = CaptureMappings(ParentMappings, &PermissionsEnabled);
+  if (CaptureResult != 0) {
+    return CaptureResult;
+  }
+
+  try {
+    std::vector<Mapping> ChildMappings;
+    ChildMappings.reserve(ParentMappings.size());
+    for (const auto& Region : ParentMappings) {
+      if (Region.DontFork) {
+        continue;
+      }
+      Mapping Copy = Region;
+      const bool ShouldPrivateCopy =
+        !Region.Shared && !Region.LazyUnbacked && !Region.BusError && !Region.AuxiliaryReadBacking &&
+        (Region.Protection & Write) != 0 && Region.Length > 0 && Region.BackingBase.has_value();
+      if (ShouldPrivateCopy) {
+        if (Region.Length > std::numeric_limits<std::size_t>::max()) {
+          return -ENOMEM;
+        }
+        const std::size_t CopyLength = static_cast<std::size_t>(Region.Length);
+        void* CopyPtr = ::mmap(nullptr, CopyLength, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (CopyPtr == MAP_FAILED) {
+          const int Error = errno;
+          return Error > 0 ? -Error : -ENOMEM;
+        }
+        std::shared_ptr<void> CopyOwner(CopyPtr, [CopyLength](void* Ptr) noexcept {
+          if (Ptr != nullptr && Ptr != MAP_FAILED) {
+            (void)::munmap(Ptr, CopyLength);
+          }
+        });
+        if (!Region.WipeOnFork) {
+          const auto* Src = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(*Region.BackingBase));
+          std::memcpy(CopyPtr, Src, CopyLength);
+        }
+        Copy.BackingBase = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(CopyPtr));
+        Copy.BackingOwner = std::move(CopyOwner);
+        Copy.PrivateFileState.reset();
+      }
+      ChildMappings.push_back(std::move(Copy));
+    }
+
+    auto Child = std::make_unique<WasmGuestAddressSpace>();
+    if (PermissionsEnabled || !ChildMappings.empty()) {
+      PreparedMappings Prepared;
+      const int PrepResult = Child->PrepareMappings(ChildMappings, Prepared);
+      if (PrepResult != 0) {
+        return PrepResult;
+      }
+      const int PubResult = Child->PublishMappings(std::move(Prepared));
+      if (PubResult != 0) {
+        return PubResult;
+      }
+    }
+    Out = std::move(Child);
     return 0;
   } catch (const std::bad_alloc&) {
     return -ENOMEM;
