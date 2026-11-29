@@ -300,6 +300,10 @@ struct VkDescriptorSetLayout_T {
   uint32_t id = 0;
 };
 
+struct VkDescriptorUpdateTemplate_T {
+  std::vector<VkDescriptorUpdateTemplateEntry> entries;
+};
+
 struct VkDescriptorPool_T {
   uint32_t id = 0;
 };
@@ -1567,7 +1571,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
   if (!pPropertyCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  constexpr uint32_t kCount = 4u;
+  constexpr uint32_t kCount = 6u;
   if (!pProperties) {
     *pPropertyCount = kCount;
     return VK_SUCCESS;
@@ -1581,6 +1585,8 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_KHR_timeline_semaphore", 2u},
       {"VK_KHR_dynamic_rendering", 1u},
       {"VK_EXT_extended_dynamic_state", 1u},
+      {"VK_KHR_copy_commands2", 1u},
+      {"VK_KHR_descriptor_update_template", 1u},
   };
   const uint32_t n = std::min(*pPropertyCount, kCount);
   for (uint32_t i = 0; i < n; ++i) {
@@ -2021,6 +2027,63 @@ void fex_vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, uint32_t srcStageMa
   (void)pImageMemoryBarriers;
 }
 
+namespace {
+void ComputeFormatCopyLayout(uint32_t vk_format, uint32_t row_texels, uint32_t slice_rows,
+                             uint32_t& out_bpr, uint32_t& out_slice_bytes, bool& out_compressed) {
+  out_compressed = false;
+  switch (vk_format) {
+    case 9u: // R8_UNORM
+      out_bpr = row_texels * 1u;
+      out_slice_bytes = out_bpr * slice_rows;
+      return;
+    case 16u:  // R8G8_UNORM
+    case 76u:  // R16_SFLOAT
+    case 124u: // D16_UNORM
+      out_bpr = row_texels * 2u;
+      out_slice_bytes = out_bpr * slice_rows;
+      return;
+    case 97u:  // R16G16B16A16_SFLOAT
+    case 103u: // R32G32_SFLOAT
+    case 130u: // D32_SFLOAT_S8_UINT
+      out_bpr = row_texels * 8u;
+      out_slice_bytes = out_bpr * slice_rows;
+      return;
+    case 109u: // R32G32B32A32_SFLOAT
+      out_bpr = row_texels * 16u;
+      out_slice_bytes = out_bpr * slice_rows;
+      return;
+    case 131u: // BC1_RGB_UNORM
+    case 132u: // BC1_RGB_SRGB
+    case 133u: // BC1_RGBA_UNORM
+    case 134u: // BC1_RGBA_SRGB
+    case 139u: // BC4_UNORM
+    case 140u: // BC4_SNORM
+      out_compressed = true;
+      out_bpr = ((row_texels + 3u) / 4u) * 8u;
+      out_slice_bytes = out_bpr * std::max<uint32_t>(1u, (slice_rows + 3u) / 4u);
+      return;
+    case 135u: // BC2_UNORM
+    case 136u: // BC2_SRGB
+    case 137u: // BC3_UNORM
+    case 138u: // BC3_SRGB
+    case 141u: // BC5_UNORM
+    case 142u: // BC5_SNORM
+    case 143u: // BC6H_UFLOAT
+    case 144u: // BC6H_SFLOAT
+    case 145u: // BC7_UNORM
+    case 146u: // BC7_SRGB
+      out_compressed = true;
+      out_bpr = ((row_texels + 3u) / 4u) * 16u;
+      out_slice_bytes = out_bpr * std::max<uint32_t>(1u, (slice_rows + 3u) / 4u);
+      return;
+    default:
+      out_bpr = row_texels * 4u;
+      out_slice_bytes = out_bpr * slice_rows;
+      return;
+  }
+}
+} // namespace
+
 void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer,
                                 VkImage dstImage, uint32_t dstImageLayout,
                                 uint32_t regionCount, const VkBufferImageCopy* pRegions) {
@@ -2028,19 +2091,29 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
   if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
     return;
   }
+  const uint32_t vk_format = dstImage ? dstImage->format : 0u;
   for (uint32_t i = 0; i < regionCount; ++i) {
     const auto& r = pRegions[i];
-    FexGpuVkCmdCopyBufferToImage pkt{};
-    pkt.src_buffer_id = srcBuffer ? srcBuffer->id : 0u;
-    pkt.dst_image_id = dstImage ? dstImage->id : 0u;
-    pkt.src_offset = static_cast<uint32_t>(r.bufferOffset);
     const uint32_t row_texels = r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width;
-    pkt.bytes_per_row = row_texels * 4u;
-    pkt.width = r.imageExtent.width;
-    pkt.height = r.imageExtent.height;
-    pkt.mip_level = r.imageSubresource.mipLevel;
-    pkt.array_layer = r.imageSubresource.baseArrayLayer;
-    commandBuffer->Record(FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE, pkt);
+    const uint32_t slice_rows = r.bufferImageHeight ? r.bufferImageHeight : r.imageExtent.height;
+    uint32_t bpr = 0u;
+    uint32_t slice_bytes = 0u;
+    bool compressed = false;
+    ComputeFormatCopyLayout(vk_format, row_texels, slice_rows, bpr, slice_bytes, compressed);
+    const uint32_t layers = std::max<uint32_t>(1u, r.imageSubresource.layerCount);
+    const uint16_t flags = compressed ? FEX_GPU_VK_COPY_FLAG_BLOCK_COMPRESSED : 0u;
+    for (uint32_t l = 0; l < layers; ++l) {
+      FexGpuVkCmdCopyBufferToImage pkt{};
+      pkt.src_buffer_id = srcBuffer ? srcBuffer->id : 0u;
+      pkt.dst_image_id = dstImage ? dstImage->id : 0u;
+      pkt.src_offset = static_cast<uint32_t>(r.bufferOffset) + l * slice_bytes;
+      pkt.bytes_per_row = bpr;
+      pkt.width = r.imageExtent.width;
+      pkt.height = r.imageExtent.height;
+      pkt.mip_level = r.imageSubresource.mipLevel;
+      pkt.array_layer = r.imageSubresource.baseArrayLayer + l;
+      commandBuffer->Record(FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE, pkt, flags);
+    }
   }
 }
 
@@ -2698,6 +2771,143 @@ void fex_vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stenc
   RecordExtendedDynamicState(commandBuffer, 6u, stencilTestEnable);
 }
 
+VkResult fex_vkCreateDescriptorUpdateTemplate(VkDevice device,
+                                              const VkDescriptorUpdateTemplateCreateInfo* pCreateInfo,
+                                              const void* pAllocator,
+                                              VkDescriptorUpdateTemplate* pDescriptorUpdateTemplate) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pDescriptorUpdateTemplate) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* tmpl = new VkDescriptorUpdateTemplate_T();
+  if (pCreateInfo->descriptorUpdateEntryCount > 0u && pCreateInfo->pDescriptorUpdateEntries) {
+    tmpl->entries.assign(pCreateInfo->pDescriptorUpdateEntries,
+                         pCreateInfo->pDescriptorUpdateEntries +
+                             pCreateInfo->descriptorUpdateEntryCount);
+  }
+  *pDescriptorUpdateTemplate = tmpl;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyDescriptorUpdateTemplate(VkDevice device,
+                                           VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+                                           const void* pAllocator) {
+  (void)device;
+  (void)pAllocator;
+  delete descriptorUpdateTemplate;
+}
+
+size_t fex_vkGetDescriptorUpdateTemplateDataSize(VkDescriptorUpdateTemplate descriptorUpdateTemplate) {
+  if (!descriptorUpdateTemplate) {
+    return 0u;
+  }
+  size_t max_end = 0u;
+  for (const auto& e : descriptorUpdateTemplate->entries) {
+    const uint32_t dt = e.descriptorType;
+    const size_t item_sz =
+        (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+         dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+         dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+            ? sizeof(VkDescriptorBufferInfo)
+            : sizeof(VkDescriptorImageInfo);
+    const size_t count = e.descriptorCount ? e.descriptorCount : 1u;
+    const size_t last_off = e.offset + (count - 1u) * e.stride;
+    if (last_off + item_sz > max_end) {
+      max_end = last_off + item_sz;
+    }
+  }
+  return max_end;
+}
+
+void fex_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet descriptorSet,
+                                           VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+                                           const void* pData) {
+  if (!device || !descriptorSet || !descriptorUpdateTemplate || !pData) {
+    return;
+  }
+  const auto* base = static_cast<const uint8_t*>(pData);
+  for (const auto& e : descriptorUpdateTemplate->entries) {
+    const uint32_t count = e.descriptorCount ? e.descriptorCount : 1u;
+    const uint32_t dt = e.descriptorType;
+    const bool is_buf = (dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                         dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                         dt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                         dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+    for (uint32_t d = 0u; d < count; ++d) {
+      const uint8_t* ptr = base + e.offset + static_cast<size_t>(d) * e.stride;
+      VkWriteDescriptorSet w{};
+      w.dstSet = descriptorSet;
+      w.dstBinding = e.dstBinding;
+      w.dstArrayElement = e.dstArrayElement + d;
+      w.descriptorCount = 1u;
+      w.descriptorType = dt;
+      if (is_buf) {
+        w.pBufferInfo = reinterpret_cast<const VkDescriptorBufferInfo*>(ptr);
+      } else {
+        w.pImageInfo = reinterpret_cast<const VkDescriptorImageInfo*>(ptr);
+      }
+      fex_vkUpdateDescriptorSets(device, 1u, &w, 0u, nullptr);
+    }
+  }
+}
+
+void fex_vkCmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+                                 const VkCopyBufferToImageInfo2* pCopyBufferToImageInfo) {
+  if (!pCopyBufferToImageInfo || pCopyBufferToImageInfo->regionCount == 0u ||
+      !pCopyBufferToImageInfo->pRegions) {
+    return;
+  }
+  std::vector<VkBufferImageCopy> regs(pCopyBufferToImageInfo->regionCount);
+  for (uint32_t i = 0; i < pCopyBufferToImageInfo->regionCount; ++i) {
+    const auto& r2 = pCopyBufferToImageInfo->pRegions[i];
+    regs[i].bufferOffset = r2.bufferOffset;
+    regs[i].bufferRowLength = r2.bufferRowLength;
+    regs[i].bufferImageHeight = r2.bufferImageHeight;
+    regs[i].imageSubresource = r2.imageSubresource;
+    regs[i].imageOffset = r2.imageOffset;
+    regs[i].imageExtent = r2.imageExtent;
+  }
+  fex_vkCmdCopyBufferToImage(commandBuffer, pCopyBufferToImageInfo->srcBuffer,
+                             pCopyBufferToImageInfo->dstImage,
+                             pCopyBufferToImageInfo->dstImageLayout,
+                             pCopyBufferToImageInfo->regionCount, regs.data());
+}
+
+void fex_vkCmdCopyBuffer2(VkCommandBuffer commandBuffer,
+                          const VkCopyBufferInfo2* pCopyBufferInfo) {
+  if (!pCopyBufferInfo || pCopyBufferInfo->regionCount == 0u || !pCopyBufferInfo->pRegions) {
+    return;
+  }
+  std::vector<VkBufferCopy> regs(pCopyBufferInfo->regionCount);
+  for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; ++i) {
+    const auto& r2 = pCopyBufferInfo->pRegions[i];
+    regs[i].srcOffset = r2.srcOffset;
+    regs[i].dstOffset = r2.dstOffset;
+    regs[i].size = r2.size;
+  }
+  fex_vkCmdCopyBuffer(commandBuffer, pCopyBufferInfo->srcBuffer, pCopyBufferInfo->dstBuffer,
+                      pCopyBufferInfo->regionCount, regs.data());
+}
+
+void fex_vkCmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2* pBlitImageInfo) {
+  if (!pBlitImageInfo || pBlitImageInfo->regionCount == 0u || !pBlitImageInfo->pRegions) {
+    return;
+  }
+  std::vector<VkImageBlit> regs(pBlitImageInfo->regionCount);
+  for (uint32_t i = 0; i < pBlitImageInfo->regionCount; ++i) {
+    const auto& r2 = pBlitImageInfo->pRegions[i];
+    regs[i].srcSubresource = r2.srcSubresource;
+    regs[i].srcOffsets[0] = r2.srcOffsets[0];
+    regs[i].srcOffsets[1] = r2.srcOffsets[1];
+    regs[i].dstSubresource = r2.dstSubresource;
+    regs[i].dstOffsets[0] = r2.dstOffsets[0];
+    regs[i].dstOffsets[1] = r2.dstOffsets[1];
+  }
+  fex_vkCmdBlitImage(commandBuffer, pBlitImageInfo->srcImage, pBlitImageInfo->srcImageLayout,
+                     pBlitImageInfo->dstImage, pBlitImageInfo->dstImageLayout,
+                     pBlitImageInfo->regionCount, regs.data(), pBlitImageInfo->filter);
+}
+
 void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
                             VkFlags stageFlags, uint32_t offset, uint32_t size,
                             const void* pValues) {
@@ -2893,6 +3103,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCmdSetDepthWriteEnable" || name == "vkCmdSetDepthWriteEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthWriteEnable);
   if (name == "vkCmdSetDepthCompareOp" || name == "vkCmdSetDepthCompareOpEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthCompareOp);
   if (name == "vkCmdSetStencilTestEnable" || name == "vkCmdSetStencilTestEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetStencilTestEnable);
+  if (name == "vkCreateDescriptorUpdateTemplate" || name == "vkCreateDescriptorUpdateTemplateKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateDescriptorUpdateTemplate);
+  if (name == "vkDestroyDescriptorUpdateTemplate" || name == "vkDestroyDescriptorUpdateTemplateKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyDescriptorUpdateTemplate);
+  if (name == "vkUpdateDescriptorSetWithTemplate" || name == "vkUpdateDescriptorSetWithTemplateKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkUpdateDescriptorSetWithTemplate);
+  if (name == "vkCmdCopyBufferToImage2" || name == "vkCmdCopyBufferToImage2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyBufferToImage2);
+  if (name == "vkCmdCopyBuffer2" || name == "vkCmdCopyBuffer2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyBuffer2);
+  if (name == "vkCmdBlitImage2" || name == "vkCmdBlitImage2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBlitImage2);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

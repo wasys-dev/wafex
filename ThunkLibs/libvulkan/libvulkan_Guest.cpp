@@ -379,6 +379,47 @@ void vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice a, uint32_t b, VkForm
 void vkGetPhysicalDeviceFormatProperties2KHR(VkPhysicalDevice a, uint32_t b, VkFormatProperties2* c) {
   fex_vkGetPhysicalDeviceFormatProperties2(a, b, c);
 }
+VkResult vkCreateDescriptorUpdateTemplate(VkDevice a, const VkDescriptorUpdateTemplateCreateInfo* b,
+                                          const void* c, VkDescriptorUpdateTemplate* d) {
+  return fex_vkCreateDescriptorUpdateTemplate(a, b, c, d);
+}
+VkResult vkCreateDescriptorUpdateTemplateKHR(VkDevice a,
+                                             const VkDescriptorUpdateTemplateCreateInfo* b,
+                                             const void* c, VkDescriptorUpdateTemplate* d) {
+  return fex_vkCreateDescriptorUpdateTemplate(a, b, c, d);
+}
+void vkDestroyDescriptorUpdateTemplate(VkDevice a, VkDescriptorUpdateTemplate b, const void* c) {
+  fex_vkDestroyDescriptorUpdateTemplate(a, b, c);
+}
+void vkDestroyDescriptorUpdateTemplateKHR(VkDevice a, VkDescriptorUpdateTemplate b, const void* c) {
+  fex_vkDestroyDescriptorUpdateTemplate(a, b, c);
+}
+void vkUpdateDescriptorSetWithTemplate(VkDevice a, VkDescriptorSet b,
+                                       VkDescriptorUpdateTemplate c, const void* d) {
+  fex_vkUpdateDescriptorSetWithTemplate(a, b, c, d);
+}
+void vkUpdateDescriptorSetWithTemplateKHR(VkDevice a, VkDescriptorSet b,
+                                          VkDescriptorUpdateTemplate c, const void* d) {
+  fex_vkUpdateDescriptorSetWithTemplate(a, b, c, d);
+}
+void vkCmdCopyBufferToImage2(VkCommandBuffer a, const VkCopyBufferToImageInfo2* b) {
+  fex_vkCmdCopyBufferToImage2(a, b);
+}
+void vkCmdCopyBufferToImage2KHR(VkCommandBuffer a, const VkCopyBufferToImageInfo2* b) {
+  fex_vkCmdCopyBufferToImage2(a, b);
+}
+void vkCmdCopyBuffer2(VkCommandBuffer a, const VkCopyBufferInfo2* b) {
+  fex_vkCmdCopyBuffer2(a, b);
+}
+void vkCmdCopyBuffer2KHR(VkCommandBuffer a, const VkCopyBufferInfo2* b) {
+  fex_vkCmdCopyBuffer2(a, b);
+}
+void vkCmdBlitImage2(VkCommandBuffer a, const VkBlitImageInfo2* b) {
+  fex_vkCmdBlitImage2(a, b);
+}
+void vkCmdBlitImage2KHR(VkCommandBuffer a, const VkBlitImageInfo2* b) {
+  fex_vkCmdBlitImage2(a, b);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -500,6 +541,18 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdSetDepthCompareOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthCompareOpEXT)},
     {"vkCmdSetStencilTestEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnable)},
     {"vkCmdSetStencilTestEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnableEXT)},
+    {"vkCreateDescriptorUpdateTemplate", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorUpdateTemplate)},
+    {"vkCreateDescriptorUpdateTemplateKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorUpdateTemplateKHR)},
+    {"vkDestroyDescriptorUpdateTemplate", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorUpdateTemplate)},
+    {"vkDestroyDescriptorUpdateTemplateKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorUpdateTemplateKHR)},
+    {"vkUpdateDescriptorSetWithTemplate", reinterpret_cast<PFN_vkVoidFunction>(&vkUpdateDescriptorSetWithTemplate)},
+    {"vkUpdateDescriptorSetWithTemplateKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkUpdateDescriptorSetWithTemplateKHR)},
+    {"vkCmdCopyBufferToImage2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBufferToImage2)},
+    {"vkCmdCopyBufferToImage2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBufferToImage2KHR)},
+    {"vkCmdCopyBuffer2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBuffer2)},
+    {"vkCmdCopyBuffer2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBuffer2KHR)},
+    {"vkCmdBlitImage2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBlitImage2)},
+    {"vkCmdBlitImage2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBlitImage2KHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {

@@ -111,6 +111,7 @@ typedef struct VkBuffer_T* VkBuffer;
 typedef struct VkDeviceMemory_T* VkDeviceMemory;
 typedef struct VkShaderModule_T* VkShaderModule;
 typedef struct VkPipelineLayout_T* VkPipelineLayout;
+typedef struct VkDescriptorUpdateTemplate_T* VkDescriptorUpdateTemplate;
 typedef struct VkPipeline_T* VkPipeline;
 typedef struct VkRenderPass_T* VkRenderPass;
 typedef struct VkFramebuffer_T* VkFramebuffer;
@@ -864,6 +865,87 @@ typedef struct VkFormatProperties2 {
   VkFormatProperties formatProperties;
 } VkFormatProperties2;
 
+typedef struct VkDescriptorUpdateTemplateEntry {
+  uint32_t dstBinding;
+  uint32_t dstArrayElement;
+  uint32_t descriptorCount;
+  uint32_t descriptorType;
+  size_t offset;
+  size_t stride;
+} VkDescriptorUpdateTemplateEntry;
+
+typedef struct VkDescriptorUpdateTemplateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t descriptorUpdateEntryCount;
+  const VkDescriptorUpdateTemplateEntry* pDescriptorUpdateEntries;
+  uint32_t templateType;
+  VkDescriptorSetLayout descriptorSetLayout;
+  uint32_t pipelineBindPoint;
+  VkPipelineLayout pipelineLayout;
+  uint32_t set;
+} VkDescriptorUpdateTemplateCreateInfo;
+
+typedef struct VkBufferImageCopy2 {
+  uint32_t sType;
+  const void* pNext;
+  VkDeviceSize bufferOffset;
+  uint32_t bufferRowLength;
+  uint32_t bufferImageHeight;
+  VkImageSubresourceLayers imageSubresource;
+  VkOffset3D imageOffset;
+  VkExtent3D imageExtent;
+} VkBufferImageCopy2;
+
+typedef struct VkCopyBufferToImageInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkBuffer srcBuffer;
+  VkImage dstImage;
+  uint32_t dstImageLayout;
+  uint32_t regionCount;
+  const VkBufferImageCopy2* pRegions;
+} VkCopyBufferToImageInfo2;
+
+typedef struct VkBufferCopy2 {
+  uint32_t sType;
+  const void* pNext;
+  VkDeviceSize srcOffset;
+  VkDeviceSize dstOffset;
+  VkDeviceSize size;
+} VkBufferCopy2;
+
+typedef struct VkCopyBufferInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkBuffer srcBuffer;
+  VkBuffer dstBuffer;
+  uint32_t regionCount;
+  const VkBufferCopy2* pRegions;
+} VkCopyBufferInfo2;
+
+typedef struct VkImageBlit2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImageSubresourceLayers srcSubresource;
+  VkOffset3D srcOffsets[2];
+  VkImageSubresourceLayers dstSubresource;
+  VkOffset3D dstOffsets[2];
+} VkImageBlit2;
+
+typedef struct VkBlitImageInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImage srcImage;
+  uint32_t srcImageLayout;
+  VkImage dstImage;
+  uint32_t dstImageLayout;
+  uint32_t regionCount;
+  const VkImageBlit2* pRegions;
+  uint32_t filter;
+} VkBlitImageInfo2;
+
 typedef struct VkFenceCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -1014,6 +1096,13 @@ void fex_vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stenc
 void fex_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures2* pFeatures);
 void fex_vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceProperties2* pProperties);
 void fex_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice, uint32_t format, VkFormatProperties2* pFormatProperties);
+VkResult fex_vkCreateDescriptorUpdateTemplate(VkDevice device, const VkDescriptorUpdateTemplateCreateInfo* pCreateInfo, const void* pAllocator, VkDescriptorUpdateTemplate* pDescriptorUpdateTemplate);
+void fex_vkDestroyDescriptorUpdateTemplate(VkDevice device, VkDescriptorUpdateTemplate descriptorUpdateTemplate, const void* pAllocator);
+void fex_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet descriptorSet, VkDescriptorUpdateTemplate descriptorUpdateTemplate, const void* pData);
+size_t fex_vkGetDescriptorUpdateTemplateDataSize(VkDescriptorUpdateTemplate descriptorUpdateTemplate);
+void fex_vkCmdCopyBufferToImage2(VkCommandBuffer commandBuffer, const VkCopyBufferToImageInfo2* pCopyBufferToImageInfo);
+void fex_vkCmdCopyBuffer2(VkCommandBuffer commandBuffer, const VkCopyBufferInfo2* pCopyBufferInfo);
+void fex_vkCmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2* pBlitImageInfo);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
