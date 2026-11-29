@@ -775,7 +775,7 @@ print(json.dumps({"copied": copied}))
     const userReg = fs.readFileSync(path.join(prefixDir, "user.reg"), "utf8");
     assert.match(userReg, /^#arch=win64$/m);
     assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\] 1700000000/);
-    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\] 1700000000\n"Graphics"="x11,wayland"/);
+    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\] 1700000000\n"Graphics"="wayland,x11"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -843,6 +843,55 @@ test("assemble-wine-rootfs.py maps libEGL guest thunk to libEGL.so.1 and symlink
       fs.readlinkSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/libEGL.so")),
       "libEGL.so.1",
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py overwrites pre-existing deb SONAME symlinks with guest thunk files and creates dev symlinks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-thunk-overlay-"));
+  try {
+    const thunkDir = path.join(tmpDir, "thunks");
+    const workDir = path.join(tmpDir, "work");
+    const rootfsLibDir = path.join(workDir, "rootfs/usr/lib/x86_64-linux-gnu");
+    fs.mkdirSync(thunkDir, { recursive: true });
+    fs.mkdirSync(rootfsLibDir, { recursive: true });
+
+    const thunkSpecs = [
+      ["libwayland-client-guest.so", "libwayland-client.so.0", "libwayland-client.so.0.22.0", "libwayland-client.so", "THUNK_WL"],
+      ["libvulkan-guest.so", "libvulkan.so.1", "libvulkan.so.1.3.275", "libvulkan.so", "THUNK_VK"],
+      ["libEGL-guest.so", "libEGL.so.1", "libEGL.so.1.1.0", "libEGL.so", "THUNK_EGL"],
+      ["libX11-guest.so", "libX11.so.6", "libX11.so.6.4.0", "libX11.so", "THUNK_X11"],
+      ["libGL-guest.so", "libGL.so.1", "libGL.so.1.7.0", "libGL.so", "THUNK_GL"],
+    ];
+
+    for (const [guestName, soname, debRealName, _devLink, payload] of thunkSpecs) {
+      fs.writeFileSync(path.join(thunkDir, guestName), payload);
+      fs.writeFileSync(path.join(rootfsLibDir, debRealName), `UBUNTU_${debRealName}`);
+      fs.symlinkSync(debRealName, path.join(rootfsLibDir, soname));
+    }
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--thunk-dir",
+        thunkDir,
+      ],
+      { encoding: "utf8" },
+    );
+
+    for (const [_guestName, soname, debRealName, devLink, payload] of thunkSpecs) {
+      const sonamePath = path.join(rootfsLibDir, soname);
+      const st = fs.lstatSync(sonamePath);
+      assert.ok(st.isFile(), `${soname} must be a regular file`);
+      assert.ok(!st.isSymbolicLink(), `${soname} must not remain a symlink`);
+      assert.equal(fs.readFileSync(sonamePath, "utf8"), payload);
+      assert.equal(fs.readFileSync(path.join(rootfsLibDir, debRealName), "utf8"), `UBUNTU_${debRealName}`);
+      assert.equal(fs.readlinkSync(path.join(rootfsLibDir, devLink)), soname);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

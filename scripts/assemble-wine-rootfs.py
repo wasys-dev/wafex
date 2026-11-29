@@ -36,7 +36,16 @@ GUEST_THUNK_SONAME_MAP = {
     "libasound": "libasound.so.2",
     "libdecor-0": "libdecor-0.so.0",
     "libEGL": "libEGL.so.1",
+    "libX11": "libX11.so.6",
+    "libGL": "libGL.so.1",
 }
+GUEST_THUNK_DEV_SYMLINKS = (
+    ("libX11.so", "libX11.so.6"),
+    ("libGL.so", "libGL.so.1"),
+    ("libEGL.so", "libEGL.so.1"),
+    ("libvulkan.so", "libvulkan.so.1"),
+    ("libwayland-client.so", "libwayland-client.so.0"),
+)
 WINE_LAUNCHER_SYMLINKS = (
     ("usr/bin/wine64", "../lib/wine/wine64"),
     ("usr/bin/wine", "../lib/wine/wine64"),
@@ -82,6 +91,36 @@ def guest_thunk_target_name(filename: str) -> str:
     return filename
 
 
+def stage_thunks(rootfs: Path, host_thunks, guest_thunks):
+    host_dir = rootfs / "usr/local/lib/fex-emu/HostThunks"
+    guest_dir = rootfs / "usr/lib/x86_64-linux-gnu"
+    host_dir.mkdir(parents=True, exist_ok=True)
+    guest_dir.mkdir(parents=True, exist_ok=True)
+
+    staged_host = []
+    for src in host_thunks:
+        dst = host_dir / src.name
+        dst.unlink(missing_ok=True)
+        shutil.copy2(src, dst)
+        staged_host.append(str(dst.relative_to(rootfs)))
+
+    staged_guest = []
+    for src in guest_thunks:
+        target_name = guest_thunk_target_name(src.name)
+        dst = guest_dir / target_name
+        dst.unlink(missing_ok=True)
+        shutil.copy2(src, dst)
+        staged_guest.append(str(dst.relative_to(rootfs)))
+
+    for dev_link, soname in GUEST_THUNK_DEV_SYMLINKS:
+        soname_path = guest_dir / soname
+        link_path = guest_dir / dev_link
+        if (soname_path.exists() or soname_path.is_symlink()) and not link_path.exists() and not link_path.is_symlink():
+            link_path.symlink_to(soname)
+
+    return staged_host, staged_guest
+
+
 def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     for rel in (
         "bin",
@@ -101,18 +140,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     ):
         (rootfs / rel).mkdir(parents=True, exist_ok=True)
 
-    staged_host = []
-    for src in host_thunks:
-        dst = rootfs / "usr/local/lib/fex-emu/HostThunks" / src.name
-        shutil.copy2(src, dst)
-        staged_host.append(str(dst.relative_to(rootfs)))
-
-    staged_guest = []
-    for src in guest_thunks:
-        target_name = guest_thunk_target_name(src.name)
-        dst = rootfs / "usr/lib/x86_64-linux-gnu" / target_name
-        shutil.copy2(src, dst)
-        staged_guest.append(str(dst.relative_to(rootfs)))
+    staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks)
 
     (rootfs / "etc/ld.so.conf").write_text(
         "/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/wine\n",
@@ -193,7 +221,7 @@ def resolve_apt_packages(packages):
     return parse_apt_depends_output(out)
 
 
-def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
+def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets, graphics_drivers: str = "wayland,x11"):
     dxvk_extract = rootfs / "usr/local/share/dxvk"
     dxvk_extract.mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-xf", str(tarball), "-C", str(dxvk_extract)], check=True)
@@ -218,7 +246,7 @@ def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
     if staged_dlls:
         override_prefixes = preseeded_targets if preseeded_targets else ("root/.wine", "tmp/wineprefix")
         for prefix_rel in override_prefixes:
-            ensure_dxvk_user_reg_overrides(rootfs / prefix_rel)
+            ensure_dxvk_user_reg_overrides(rootfs / prefix_rel, graphics_drivers=graphics_drivers)
     return staged_dlls
 
 
@@ -260,7 +288,7 @@ def _ensure_reg_section_entries(lines: list[str], section_header: str, entries: 
             insert_offset += 1
 
 
-def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
+def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):
     prefix_dir.mkdir(parents=True, exist_ok=True)
     user_reg = prefix_dir / "user.reg"
     if user_reg.is_file():
@@ -276,7 +304,7 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
     _ensure_reg_section_entries(
         lines,
         "[Software\\\\Wine\\\\Drivers]",
-        (("Graphics", "x11,wayland"),),
+        (("Graphics", graphics_drivers),),
     )
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -428,6 +456,7 @@ def main():
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
+    parser.add_argument("--graphics-drivers", default="wayland,x11", help='Wine Graphics driver order in user.reg (default: "wayland,x11").')
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
@@ -454,7 +483,7 @@ def main():
     if not args.dry_run:
         work_dir.mkdir(parents=True, exist_ok=True)
         debs_dir.mkdir(parents=True, exist_ok=True)
-        staged_host, staged_guest = stage_rootfs(rootfs, host_thunks, guest_thunks)
+        stage_rootfs(rootfs, [], [])
 
         if args.download_apt:
             pkgs = resolve_apt_packages(apt_packages)
@@ -469,6 +498,7 @@ def main():
                 extracted_debs.append(deb.name)
 
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
+        staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks)
         created_ld_link = ensure_dynamic_linker_symlink(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
         created_wine_paths = ensure_wine_paths(rootfs)
@@ -487,7 +517,7 @@ def main():
 
         staged_dxvk_dlls = []
         if dxvk_tarball_path is not None:
-            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets)
+            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets, graphics_drivers=args.graphics_drivers)
 
         ensure_wine_zlib_dll(rootfs)
 
