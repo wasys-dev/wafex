@@ -603,6 +603,7 @@ target_sources(FEXWasmLinuxRuntimeSources INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestKcmp.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestLandlock.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMemoryLock.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestSyscallUserDispatch.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMiscSyscalls.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestFanotify.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/HLE/GuestMountQuery.cpp"
@@ -779,6 +780,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
+
+  add_executable(TestGuestSyscallUserDispatch
+    unittests/TestGuestSyscallUserDispatch.cpp
+    Source/Interface/HLE/GuestSyscallUserDispatch.cpp)
+  target_include_directories(TestGuestSyscallUserDispatch PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestSyscallUserDispatch COMMAND TestGuestSyscallUserDispatch)
 
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestSyscallUserDispatch.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (!(cond)) {                                                                   \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                                  \
+    }                                                                                \
+  } while (0)
+
+namespace {
+uint64_t g_fault_addr = 0;
+} // namespace
+
+extern "C" int FEXWasmCopyFromUser(void* Dest, const void* Src, std::size_t Size) {
+  const auto Addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(Src));
+  if (!Src || (g_fault_addr != 0 && Addr == g_fault_addr)) {
+    return -EFAULT;
+  }
+  std::memcpy(Dest, Src, Size);
+  return 0;
+}
+
+int main() {
+  auto* FrameA = reinterpret_cast<FEXCore::Core::CpuStateFrame*>(uintptr_t{0x1001});
+  auto* FrameB = reinterpret_cast<FEXCore::Core::CpuStateFrame*>(uintptr_t{0x2002});
+
+  // Disabled by default.
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+
+  // Invalid mode or overflow rejected with -EINVAL.
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 2, 0, 0, 0) == static_cast<uint64_t>(-EINVAL));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, std::numeric_limits<uint64_t>::max() - 8, 16, 0) ==
+        static_cast<uint64_t>(-EINVAL));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0x1000, 0, 0) == static_cast<uint64_t>(-EINVAL));
+
+  // Unreadable selector fails validation.
+  uint8_t selector = 1;
+  g_fault_addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(&selector));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0x700000ULL, 0x1000ULL, g_fault_addr) ==
+        static_cast<uint64_t>(-EINVAL));
+  g_fault_addr = 0;
+
+  // Enable SUD with allowed dispatcher range [0x700000, 0x701000) and selector.
+  const uint64_t SelAddr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(&selector));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0x700000ULL, 0x1000ULL, SelAddr) == 0);
+
+  // Inside allowed range -> always allowed regardless of selector.
+  selector = 1;
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x700000ULL) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x700FFFULL) == 0);
+
+  // Outside allowed range -> follows selector (1 = block/SIGSYS, 0 = allow, 2 = block/SIGSYS).
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x701000ULL) == 1);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
+  selector = 0;
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+  selector = 2;
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
+
+  // Per-thread isolation: FrameB is unaffected by FrameA.
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameB, 0x400000ULL) == 0);
+
+  // Clear / PR_SYS_DISPATCH_OFF disables SUD.
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0, 0) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+
+  // Clear on thread exit/exec.
+  selector = 1;
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0, 0, SelAddr) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
+  FEXWasmClearSyscallUserDispatchForThread(FrameA);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+
+  return 0;
+}
