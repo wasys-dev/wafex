@@ -170,6 +170,8 @@ test("createIndexedDbWgslCache hydrates createVulkanWebGPUExecutor with in-memor
   const hash = hashSpirvWords(vs);
   const preWgsl = "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
   await cache.set(hash, preWgsl);
+  await cache.flush();
+  assert.ok(cache.size() >= 1);
   assert.equal(await cache.get(hash), preWgsl);
 
   let nagaCalls = 0;

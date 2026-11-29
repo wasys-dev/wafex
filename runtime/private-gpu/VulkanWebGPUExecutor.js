@@ -38,6 +38,9 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_SET_SCISSOR: 0x11e,
   VK_UPLOAD_IMAGE_STAGING: 0x11f,
   VK_CMD_PUSH_CONSTANTS: 0x120,
+  VK_CMD_COPY_BUFFER: 0x121,
+  VK_CMD_COPY_IMAGE: 0x122,
+  VK_CMD_SET_VERTEX_LAYOUT: 0x123,
 });
 
 export const SPIRV_MAGIC = 0x07230203;
@@ -406,6 +409,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         bindPoint: view.getUint32(offset + 8, true),
         setIndex: view.getUint32(offset + 12, true),
         groupId: view.getUint32(offset + 16, true),
+        dynamicOffset: (flags & 2) !== 0 && sizeBytes >= 24 ? view.getUint32(offset + 20, true) : 0,
       };
     case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS:
       if (sizeBytes >= 32) {
@@ -600,6 +604,70 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         data: sliceStaging(stagingOffset, dataBytes),
       };
     }
+    case FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER:
+      return {
+        type,
+        flags,
+        srcBufferId: view.getUint32(offset + 8, true),
+        dstBufferId: view.getUint32(offset + 12, true),
+        srcOffset: Number(view.getBigUint64(offset + 16, true)),
+        dstOffset: Number(view.getBigUint64(offset + 24, true)),
+        sizeBytes: Number(view.getBigUint64(offset + 32, true)),
+      };
+    case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE:
+      return {
+        type,
+        flags,
+        srcImageId: view.getUint32(offset + 8, true),
+        dstImageId: view.getUint32(offset + 12, true),
+        width: view.getUint32(offset + 16, true),
+        height: view.getUint32(offset + 20, true),
+        srcX: view.getUint32(offset + 24, true),
+        srcY: view.getUint32(offset + 28, true),
+        dstX: view.getUint32(offset + 32, true),
+        dstY: view.getUint32(offset + 36, true),
+      };
+    case FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT: {
+      const pipelineId = view.getUint32(offset + 8, true);
+      const stagingOffset = view.getUint32(offset + 12, true);
+      const bindingCount = view.getUint16(offset + 16, true);
+      const attribCount = view.getUint16(offset + 18, true);
+      const dataBytes = view.getUint32(offset + 20, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("VK_CMD_SET_VERTEX_LAYOUT staging out of bounds");
+      }
+      const payload = sliceStaging(stagingOffset, dataBytes);
+      const pv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      const bindings = [];
+      let p = 0;
+      for (let i = 0; i < bindingCount && p + 12 <= pv.byteLength; i++, p += 12) {
+        bindings.push({
+          binding: pv.getUint32(p + 0, true),
+          stride: pv.getUint32(p + 4, true),
+          inputRate: pv.getUint32(p + 8, true),
+        });
+      }
+      const attributes = [];
+      for (let i = 0; i < attribCount && p + 16 <= pv.byteLength; i++, p += 16) {
+        attributes.push({
+          location: pv.getUint32(p + 0, true),
+          binding: pv.getUint32(p + 4, true),
+          vkFormat: pv.getUint32(p + 8, true),
+          offset: pv.getUint32(p + 12, true),
+        });
+      }
+      return {
+        type,
+        flags,
+        pipelineId,
+        stagingOffset,
+        bindingCount,
+        attribCount,
+        dataBytes,
+        bindings,
+        attributes,
+      };
+    }
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
   }
@@ -658,6 +726,7 @@ export function createVulkanWebGPUExecutor({
     imageViews: new Map(),
     samplers: new Map(),
     setLayouts: new Map(),
+    vertexLayouts: new Map(),
     pipelineLayouts: new Map(),
     bindGroups: new Map(),
     pipelines: new Map(),
@@ -1030,14 +1099,14 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CREATE_BUFFER: {
           const prev = state.buffers.get(cmd.bufferId);
           prev?.destroy?.();
-          let usage = 0x0008; // GPUBufferUsage.COPY_DST
+          let usage = 0x0008 | 0x0004; // GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
           const vkUsage = cmd.usage | 0;
           if (vkUsage & 0x10) usage |= 0x0040; // UNIFORM
           if (vkUsage & 0x20) usage |= 0x0080; // STORAGE
           if (vkUsage & 0x40) usage |= 0x0010; // INDEX
           if (vkUsage & 0x80) usage |= 0x0020; // VERTEX
-          if (usage === 0x0008) {
-            usage = 0x0080 | 0x0040 | 0x0020 | 0x0010 | 0x0008;
+          if (usage === (0x0008 | 0x0004)) {
+            usage = 0x0080 | 0x0040 | 0x0020 | 0x0010 | 0x0008 | 0x0004;
           }
           const buf = device.createBuffer({
             size: Math.max(4, (cmd.sizeBytes + 3) & ~3),
@@ -1063,7 +1132,7 @@ export function createVulkanWebGPUExecutor({
           const tex = device.createTexture({
             size: [Math.max(1, cmd.width), Math.max(1, cmd.height), 1],
             format: texFormat,
-            usage: 0x0010 | 0x0004 | 0x0002, // RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_DST
+            usage: 0x0010 | 0x0004 | 0x0002 | 0x0001, // RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_DST | COPY_SRC
           });
           state.images.set(cmd.imageId, tex);
           break;
@@ -1168,6 +1237,13 @@ export function createVulkanWebGPUExecutor({
           }
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT: {
+          state.vertexLayouts.set(cmd.pipelineId, {
+            bindings: cmd.bindings || [],
+            attributes: cmd.attributes || [],
+          });
+          break;
+        }
         case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE: {
           const vs = state.shaders.get(cmd.vsModuleId);
           const fs = state.shaders.get(cmd.fsModuleId);
@@ -1175,8 +1251,32 @@ export function createVulkanWebGPUExecutor({
           const pFlags = cmd.flags | 0;
           const separateLoc1 = (pFlags & 0x10) !== 0;
           const loc1SameStride = (pFlags & 0x20) !== 0;
+          const customLayout = state.vertexLayouts.get(cmd.pipelineId);
           let vertexBuffers;
-          if (separateLoc1 && (mask & 0x1) && (mask & (0x2 | 0x4 | 0x8))) {
+          if (customLayout && customLayout.bindings.length > 0) {
+            const VK_FORMAT_TO_GPU = {
+              37: "unorm8x4",
+              98: "uint32",
+              100: "float32",
+              101: "uint32x2",
+              103: "float32x2",
+              106: "float32x3",
+              107: "uint32x4",
+              109: "float32x4",
+            };
+            const sortedBindings = [...customLayout.bindings].sort((a, b) => a.binding - b.binding);
+            vertexBuffers = sortedBindings.map((b) => ({
+              arrayStride: b.stride,
+              stepMode: b.inputRate === 1 ? "instance" : "vertex",
+              attributes: customLayout.attributes
+                .filter((a) => a.binding === b.binding)
+                .map((a) => ({
+                  shaderLocation: a.location,
+                  format: VK_FORMAT_TO_GPU[a.vkFormat] || "float32x4",
+                  offset: a.offset,
+                })),
+            }));
+          } else if (separateLoc1 && (mask & 0x1) && (mask & (0x2 | 0x4 | 0x8))) {
             const loc1Fmt = (mask & 0x8) ? "float32x4" : (mask & 0x4) ? "float32x2" : "float32x3";
             const defaultLoc1Stride = (mask & 0x8) ? 16 : (mask & 0x4) ? 8 : 12;
             const loc1Stride = loc1SameStride ? (cmd.vertexStride || defaultLoc1Stride) : defaultLoc1Stride;
@@ -1295,7 +1395,12 @@ export function createVulkanWebGPUExecutor({
           endCompute();
           endRender();
           state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
-          const view = canvasContext?.getCurrentTexture?.().createView?.() ?? {};
+          const isOffscreen = (cmd.flags & 1) !== 0 && cmd.framebufferId;
+          const offscreenView = isOffscreen
+            ? (state.imageViews.get(cmd.framebufferId) ??
+              state.images.get(cmd.framebufferId)?.createView?.())
+            : null;
+          const view = offscreenView ?? (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
           const sc = state.swapchains.get(state.activeSwapchainId);
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
@@ -1384,7 +1489,11 @@ export function createVulkanWebGPUExecutor({
               perSet.set(cmd.setIndex, boundObj);
             }
           }
-          targetPass.setBindGroup(cmd.setIndex, boundObj);
+          if ((cmd.flags & 2) !== 0) {
+            targetPass.setBindGroup(cmd.setIndex, boundObj, [cmd.dynamicOffset | 0]);
+          } else {
+            targetPass.setBindGroup(cmd.setIndex, boundObj);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
@@ -1490,6 +1599,38 @@ export function createVulkanWebGPUExecutor({
           }
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER: {
+          endCompute();
+          endRender();
+          const srcBuf = state.buffers.get(cmd.srcBufferId);
+          const dstBuf = state.buffers.get(cmd.dstBufferId);
+          if (srcBuf && dstBuf && cmd.sizeBytes > 0) {
+            ensureEncoder().copyBufferToBuffer?.(
+              srcBuf,
+              cmd.srcOffset,
+              dstBuf,
+              cmd.dstOffset,
+              cmd.sizeBytes,
+            );
+            didRecordEncoderWork = true;
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE: {
+          endCompute();
+          endRender();
+          const srcTex = state.images.get(cmd.srcImageId);
+          const dstTex = state.images.get(cmd.dstImageId);
+          if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
+            ensureEncoder().copyTextureToTexture?.(
+              { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
+              { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
+              { width: cmd.width, height: cmd.height, depthOrArrayLayers: 1 },
+            );
+            didRecordEncoderWork = true;
+          }
+          break;
+        }
         default:
           break;
       }
@@ -1511,6 +1652,7 @@ export function createVulkanWebGPUExecutor({
     state.images.clear();
     state.pipelines.clear();
     state.shaders.clear();
+    state.vertexLayouts.clear();
   }
 
   return {

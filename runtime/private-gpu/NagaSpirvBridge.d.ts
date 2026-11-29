@@ -18,4 +18,6 @@ export function createIndexedDbWgslCache(dbName?: string): {
   get(hash: string): Promise<string | undefined>;
   set(hash: string, wgsl: string): Promise<void>;
   loadAll(targetMap?: Map<string, string>): Promise<number>;
+  size(): number;
+  flush(): Promise<void>;
 };
