@@ -57,6 +57,23 @@ test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_re
     assert.match(table, /\| Benchmark \| Metric \| Before \| After \| Delta \|/);
     assert.match(table, /\| display_buffer_reuse \|/);
     assert.match(table, /\| code_arena_module_cache \|/);
+
+    const mdCompare = execFileSync(
+      process.execPath,
+      [BENCH_SCRIPT, "--suite", "node", "--samples", "1", "--compare", beforePath, "--summary-markdown"],
+      { encoding: "utf8" },
+    );
+    assert.match(mdCompare, /\| Benchmark \| Metric \| Before \| After \| Delta \|/);
+    assert.match(mdCompare, /\| gpu_submit_batch_latency \|/);
+    assert.match(mdCompare, /\| audio_pcm_ring_throughput \|/);
+
+    const mdStandalone = execFileSync(
+      process.execPath,
+      [BENCH_SCRIPT, "--suite", "node", "--samples", "1", "--summary-markdown"],
+      { encoding: "utf8" },
+    );
+    assert.match(mdStandalone, /\| Benchmark \| Metric \| Value \|/);
+    assert.match(mdStandalone, /\| gpu_submit_batch_latency \|/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

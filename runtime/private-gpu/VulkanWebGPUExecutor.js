@@ -2124,55 +2124,67 @@ export function createVulkanWebGPUExecutor({
             typeof device.createBindGroup === "function" &&
             typeof targetPipeline?.getBindGroupLayout === "function"
           ) {
-            let perSet = bg.gpuBindGroups.get(targetPipeline);
-            if (!perSet) {
-              perSet = new Map();
-              bg.gpuBindGroups.set(targetPipeline, perSet);
-            }
-            boundObj = perSet.get(cmd.setIndex);
-            if (boundObj) {
+            if (
+              bg.lastPipeline === targetPipeline &&
+              bg.lastSetIndex === cmd.setIndex &&
+              bg.lastGpuBindGroup
+            ) {
+              boundObj = bg.lastGpuBindGroup;
               state.stats.bindGroupCacheHits++;
             } else {
-              const layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
-              const entries = [];
-              const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
-              for (const e of bg.entriesByBinding.values()) {
-                if (e.kind === "textureView" || e.kind === "storageTextureView") {
-                  const view =
-                    state.imageViews.get(e.viewId) ??
-                    state.images.get(e.viewId)?.createView?.();
-                  if (view) {
-                    entries.push({ binding: e.binding, resource: view });
-                    sigParts.push(`${e.binding}:v:${e.viewId}`);
-                  }
-                } else if (e.kind === "sampler") {
-                  const smp = state.samplers.get(e.samplerId);
-                  if (smp) {
-                    entries.push({ binding: e.binding, resource: smp });
-                    sigParts.push(`${e.binding}:s:${e.samplerId}`);
-                  }
-                } else {
-                  const gpuBuf = state.buffers.get(e.bufferId);
-                  const resource = {
-                    buffer: gpuBuf,
-                    offset: e.offset || 0,
-                    ...(e.range > 0 && Number.isSafeInteger(e.range)
-                      ? { size: e.range }
-                      : {}),
-                  };
-                  entries.push({ binding: e.binding, resource });
-                  sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
-                }
+              let perSet = bg.gpuBindGroups.get(targetPipeline);
+              if (!perSet) {
+                perSet = new Map();
+                bg.gpuBindGroups.set(targetPipeline, perSet);
               }
-              const bgSig = `${sigParts.join("|")}@${layout?.__id ?? ""}`;
-              boundObj = state.bindGroupCache.get(bgSig);
+              boundObj = perSet.get(cmd.setIndex);
               if (boundObj) {
                 state.stats.bindGroupCacheHits++;
               } else {
-                boundObj = device.createBindGroup({ layout, entries });
-                state.bindGroupCache.set(bgSig, boundObj);
+                const layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
+                const entries = [];
+                const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
+                for (const e of bg.entriesByBinding.values()) {
+                  if (e.kind === "textureView" || e.kind === "storageTextureView") {
+                    const view =
+                      state.imageViews.get(e.viewId) ??
+                      state.images.get(e.viewId)?.createView?.();
+                    if (view) {
+                      entries.push({ binding: e.binding, resource: view });
+                      sigParts.push(`${e.binding}:v:${e.viewId}`);
+                    }
+                  } else if (e.kind === "sampler") {
+                    const smp = state.samplers.get(e.samplerId);
+                    if (smp) {
+                      entries.push({ binding: e.binding, resource: smp });
+                      sigParts.push(`${e.binding}:s:${e.samplerId}`);
+                    }
+                  } else {
+                    const gpuBuf = state.buffers.get(e.bufferId);
+                    const resource = {
+                      buffer: gpuBuf,
+                      offset: e.offset || 0,
+                      ...(e.range > 0 && Number.isSafeInteger(e.range)
+                        ? { size: e.range }
+                        : {}),
+                    };
+                    entries.push({ binding: e.binding, resource });
+                    sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                  }
+                }
+                const bgSig = `${sigParts.join("|")}@${layout?.__id ?? ""}`;
+                boundObj = state.bindGroupCache.get(bgSig);
+                if (boundObj) {
+                  state.stats.bindGroupCacheHits++;
+                } else {
+                  boundObj = device.createBindGroup({ layout, entries });
+                  state.bindGroupCache.set(bgSig, boundObj);
+                }
+                perSet.set(cmd.setIndex, boundObj);
               }
-              perSet.set(cmd.setIndex, boundObj);
+              bg.lastPipeline = targetPipeline;
+              bg.lastSetIndex = cmd.setIndex;
+              bg.lastGpuBindGroup = boundObj;
             }
           }
           if ((cmd.flags & 2) !== 0) {
