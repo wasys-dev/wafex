@@ -166,3 +166,9 @@ template<> struct fex_gen_config<&::fex_vkCmdSetStencilTestEnable> : fexgen::cus
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceFeatures2> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceProperties2> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceFormatProperties2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateDescriptorUpdateTemplate> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroyDescriptorUpdateTemplate> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkUpdateDescriptorSetWithTemplate> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdCopyBufferToImage2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdCopyBuffer2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBlitImage2> : fexgen::custom_host_impl {};

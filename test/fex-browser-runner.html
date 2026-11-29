@@ -25,6 +25,7 @@ const cpuArgument = params.get("cpus") ?? "1";
 const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
 const diskMode = params.get("disk");
+const pointerLockEnabled = params.get("pointerLock") === "1";
 const bootTimeout = 60_000;
 const runtimeArgument = params.get("runtimeSeconds") ?? "60";
 const runtimeSeconds = Number(runtimeArgument);
@@ -155,7 +156,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let machine;
   let bootConsole;
   try {
-    if (createDisk) devices.push(createDisk());
+    if (createDisk) devices.push(await createDisk());
     if (devices.some((device) => typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
@@ -359,6 +360,11 @@ function setupDisplayBridge(
     const { x, y } = canvasCoords(ev);
     pushToSharedRing({ type: 5, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
   });
+  canvas.addEventListener("click", () => {
+    if (pointerLockEnabled) {
+      canvas.requestPointerLock?.();
+    }
+  });
   canvas.addEventListener("mouseup", (ev) => {
     const { x, y } = canvasCoords(ev);
     pushToSharedRing({ type: 6, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
@@ -545,6 +551,27 @@ const updateWorkerGpuEnv = (workerGpuBackend) => {
   envCheckModule.renderEnvDiagnosticsBanner?.(envDiagnosticsEl, updated);
 };
 
+let fallbackClipboardText = "";
+globalThis.__fexClipboard = {
+  async readText() {
+    try {
+      if (typeof navigator !== "undefined" && navigator?.clipboard?.readText) {
+        return await navigator.clipboard.readText();
+      }
+    } catch {}
+    return fallbackClipboardText;
+  },
+  async writeText(text) {
+    const normalized = String(text ?? "");
+    fallbackClipboardText = normalized;
+    try {
+      if (typeof navigator !== "undefined" && navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(normalized);
+      }
+    } catch {}
+  },
+};
+
 if (displayEnabled || gpuEnabled || audioEnabled) {
   setupDisplayBridge(
     createGpuDisplayPresenterFn,
@@ -569,8 +596,8 @@ try {
   if (expectedStage !== null && (!expectedStage || expectedStage.length > 4096 || /[\r\n]/.test(expectedStage))) {
     throw new Error("stage must be one nonempty console line");
   }
-  if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4") {
-    throw new Error("disk mode must be snapshot or data-ext4");
+  if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4" && diskMode !== "opfs") {
+    throw new Error("disk mode must be snapshot, data-ext4, or opfs");
   }
   if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
       runtimeSeconds < 1 || runtimeSeconds > 600) {
@@ -590,6 +617,33 @@ try {
   } else if (diskMode === "data-ext4") {
     const image = await loadDisk();
     createDisk = () => createWritableDisk(kernel, image);
+  } else if (diskMode === "opfs") {
+    const { createOpfsBlockDevice } = await bounded(
+      import("/kernel/dist/private-display/OpfsBlockDevice.js"), bootTimeout, "OPFS block device module import",
+    );
+    const image = await loadDisk();
+    createDisk = async () => {
+      const opfsDevice = await createOpfsBlockDevice({
+        name: "fex-disk.img",
+        capacity: image.byteLength,
+        initialImage: image,
+      });
+      return kernel.blockDevice({
+        capacity: opfsDevice.capacity,
+        read(offset, target) {
+          return opfsDevice.read(offset, target);
+        },
+        write(offset, source) {
+          return opfsDevice.write(offset, source);
+        },
+        flush() {
+          void opfsDevice.flush();
+        },
+        close() {
+          void opfsDevice.close();
+        },
+      });
+    };
   }
   await runRound(kernel, archive, 1, createDisk);
   globalThis.__fexResetRoundFps?.();

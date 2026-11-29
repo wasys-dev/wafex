@@ -882,6 +882,75 @@ int main() {
   fex_vkDestroyImageView(dev, cube_view, nullptr);
   fex_vkDestroyImage(dev, cube_img, nullptr);
 
+  // Wave 7: CopyBufferToImage (arrayLayer=1, mipLevel=1, BC7 compressed flags=1),
+  // DescriptorUpdateTemplate, and CopyCommands2.
+  mock.decoded.clear();
+  VkImage bc7_img = nullptr;
+  VkImageCreateInfo bc7_ci{0, nullptr, 0, 1, 145u /* BC7_UNORM */, {16, 16, 1},
+                           2, 2, 1, 0, 0x10u, 0, 0, nullptr, 0};
+  CHECK(fex_vkCreateImage(dev, &bc7_ci, nullptr, &bc7_img) == VK_SUCCESS && bc7_img != nullptr);
+
+  VkDescriptorUpdateTemplateEntry tmpl_entries[2]{
+      {0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0, sizeof(VkDescriptorBufferInfo)},
+      {1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sizeof(VkDescriptorBufferInfo),
+       sizeof(VkDescriptorImageInfo)},
+  };
+  VkDescriptorUpdateTemplateCreateInfo tmpl_ci{0, nullptr, 0, 2, tmpl_entries, 0, dsl, 0, playout, 0};
+  VkDescriptorUpdateTemplate tmpl = nullptr;
+  CHECK(fex_vkCreateDescriptorUpdateTemplate(dev, &tmpl_ci, nullptr, &tmpl) == VK_SUCCESS &&
+        tmpl != nullptr);
+  struct TemplateData {
+    VkDescriptorBufferInfo buf;
+    VkDescriptorImageInfo img;
+  } tdata{{buf, 0, 64}, {nullptr, tex_view, 0}};
+  fex_vkUpdateDescriptorSetWithTemplate(dev, dset, tmpl, &tdata);
+
+  VkCommandBuffer w7_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w7_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w7_cmd, &cbbi) == VK_SUCCESS);
+  VkBufferImageCopy bc7_copy{0, 0, 0, {0x1u, 1, 1, 1}, {0, 0, 0}, {8, 8, 1}};
+  fex_vkCmdCopyBufferToImage(w7_cmd, buf, bc7_img, 0, 1, &bc7_copy);
+
+  VkBufferImageCopy2 c2_reg{0, nullptr, 0, 0, 0, {0x1u, 0, 0, 1}, {0, 0, 0}, {4, 4, 1}};
+  VkCopyBufferToImageInfo2 c2_info{0, nullptr, buf, bc7_img, 0, 1, &c2_reg};
+  fex_vkCmdCopyBufferToImage2(w7_cmd, &c2_info);
+
+  VkBufferCopy2 b2_reg{0, nullptr, 0, 16, 32};
+  VkCopyBufferInfo2 b2_info{0, nullptr, buf, buf, 1, &b2_reg};
+  fex_vkCmdCopyBuffer2(w7_cmd, &b2_info);
+
+  VkImageBlit2 bl2_reg{0, nullptr, {0x1u, 0, 0, 1}, {{0, 0, 0}, {8, 8, 1}},
+                       {0x1u, 0, 0, 1}, {{0, 0, 0}, {16, 16, 1}}};
+  VkBlitImageInfo2 bl2_info{0, nullptr, tex_img, 0, bc7_img, 0, 1, &bl2_reg, 1u};
+  fex_vkCmdBlitImage2(w7_cmd, &bl2_info);
+  CHECK(fex_vkEndCommandBuffer(w7_cmd) == VK_SUCCESS);
+
+  VkSubmitInfo w7_sub{0, nullptr, 0, nullptr, nullptr, 1, &w7_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w7_sub, nullptr) == VK_SUCCESS);
+
+  uint32_t bc7_copy_count = 0u;
+  bool saw_copy_buf2 = false, saw_blit2 = false, saw_tmpl_sampled = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE &&
+        (c.flags & FEX_GPU_VK_COPY_FLAG_BLOCK_COMPRESSED) != 0u) {
+      ++bc7_copy_count;
+    }
+    if (c.type == FEX_GPU_VK_CMD_COPY_BUFFER) saw_copy_buf2 = true;
+    if (c.type == FEX_GPU_VK_CMD_BLIT_IMAGE && (c.flags & FEX_GPU_VK_BLIT_FILTER_LINEAR) != 0u) {
+      saw_blit2 = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP &&
+        (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY) != 0u) {
+      saw_tmpl_sampled = true;
+    }
+  }
+  CHECK(bc7_copy_count == 2u && saw_copy_buf2 && saw_blit2 && saw_tmpl_sampled);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkUpdateDescriptorSetWithTemplateKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdCopyBufferToImage2KHR") != nullptr);
+
+  fex_vkDestroyDescriptorUpdateTemplate(dev, tmpl, nullptr);
+  fex_vkDestroyImage(dev, bc7_img, nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);
