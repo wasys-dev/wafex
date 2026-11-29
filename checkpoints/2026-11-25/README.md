@@ -5655,3 +5655,20 @@ machine and both devices closed, page and browser closed):
     2. `ContextRuntime.cpp:75` unconditionally overwrote `Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();` inside `GetWasmCodeManager`, clobbering `PrivateCopy=1` `ChildAddressSpace` back to the parent's address space and causing `services.exe` children to fault (`BorrowedFault: sig=11 rip=0xffffff54431f addr=0x8`).
   - **Phase 6 Median-of-5 (`bench-w31.json`)**: `gpu_command_ring_throughput` **`4.30B packets/s`**, `code_arena_module_cache` **`176211.14 publishes/s`**, `display_imports_blit` **`114218.83 GiB/s`**, `opfs_block_device_io` **`1155.09 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 32 — `PrivateCopy` `BorrowedFault` Eliminated (`0` Faults!), `Xwayland` Connected (`W32_XWAYLAND_ALIVE=1`), `VectorShiftOps` Opt & `GpuImports` MRU
+- **Commits**: `fex-wasm-jit` octopus (`9016ed5`, `a0b2abd`, `6077a27`, `72d67b1`); `HighCWu/distro` `e5ad563` (local merged).
+- **Worker Deliverables**:
+  - `@code-cache` (`9016ed5`): Guarded `Thread->CurrentFrame->WasmAddressSpace` in `ContextImpl::GetWasmCodeManager` (`Source/Interface/Context/ContextRuntime.cpp`) so `PrivateCopy=1` borrowed fork children keep their isolated `ChildAddressSpace` across compiled Wasm blocks; added `as`/`parent_as` to `[fex-fork] BorrowedFault` (`GuestFork.cpp`) and regression tests (`TestBorrowedPrivateFork.cpp`).
+  - `@mntns-ioctl` (`a0b2abd`): Extracted `stage_thunks()` in `scripts/assemble-wine-rootfs.py` and ran it AFTER `.deb` extraction, unlinking `.deb` SONAME symlinks before copying guest thunks (`libwayland-client.so.0`, `libvulkan.so.1`, `libEGL.so.1`, `libX11.so.6`, `libGL.so.1`), plus dev symlinks and `"Graphics"="wayland,x11"` default (`17/17`).
+  - `@x87-fwait` (`6077a27`): Replaced 19B `V128Const(Low64Mask); V128And()` with 6B `EmitClearUpper64`, 18B `V128Const(ZeroVector)` with 4B `EmitZeroVector`, and elided shift-by-0 self-moves in `Source/Interface/Core/JIT/VectorShiftOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`72d67b1`): Added 1-entry MRU resource & context lookup caches and numeric `uniformLocations` keys in `runtime/private-gpu/GpuImports.js` (`12/12`).
+  - `@public-ntfs` (`e5ad563` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/double-fork-exec-runtime/` (`DOUBLE_FORK_EXEC_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`110/110`** Passed (`2.54 sec`, `0` fail).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=276.8 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w32.ext4` + `Xwayland :0 -noreset -ac -shm` + `notepad.exe`)**:
+    - **ZERO `[fex-fork] BorrowedFault: sig=11`** across all `services.exe` children!
+    - **`W32_XWAYLAND_UP=1 W32_XWAYLAND_ALIVE=1`** (`Xwayland` connected cleanly to our `libwayland-client.so.0` guest thunk!), pinning the final `Xwayland` startup blocker: `XKB: Failed to compile keymap` / `Fatal server error: Failed to activate virtual core keyboard: 2` (`xkbcomp` execution / `-xkbdir` / `/var/lib/xkb` or missing `libX11` symbol for `xkbcomp`) -> fix in Wave 33.
+  - **Phase 6 Median-of-5 (`bench-w32.json` vs `bench-baseline-w11.json`)**: `code_arena_module_cache` **`182919.19 publishes/s`**, `wasm_js_boundary_latency` **`5.36 ns/call`** (`-60.90%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.17%`), `gpu_command_ring_throughput` **`3.68B packets/s`** (`+143.75%`), `display_imports_blit` **`75427.92 GiB/s`** (`+768.89%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
