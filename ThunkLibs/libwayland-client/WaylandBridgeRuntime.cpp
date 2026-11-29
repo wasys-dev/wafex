@@ -865,6 +865,7 @@ struct wl_subsurface {
 
 struct wl_data_source {
   std::vector<std::string> mime_types;
+  std::string clipboard_text;
 };
 
 struct wl_data_device {
@@ -988,6 +989,12 @@ int fex_wl_data_device_add_listener(wl_data_device* device, void (**listener)(vo
 
 void fex_wl_data_source_offer(wl_data_source* source, const char* mime_type) {
   if (!source || !mime_type) return;
+  static constexpr char kClipPrefix[] = "__fex_clipboard_utf8__:";
+  static constexpr size_t kClipPrefixLen = sizeof(kClipPrefix) - 1;
+  if (std::strncmp(mime_type, kClipPrefix, kClipPrefixLen) == 0) {
+    source->clipboard_text.assign(mime_type + kClipPrefixLen);
+    return;
+  }
   source->mime_types.emplace_back(mime_type);
 }
 
@@ -1033,6 +1040,9 @@ void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* so
   std::string copy;
   {
     std::lock_guard<std::mutex> lock(g_wl_mutex);
+    if (source && !source->clipboard_text.empty()) {
+      g_wl_clipboard_text = source->clipboard_text;
+    }
     copy = g_wl_clipboard_text;
   }
   (void)fex_disp_clipboard_set(

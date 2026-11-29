@@ -38,6 +38,7 @@
     fex_wl_seat_get_pointer;
     fex_wl_keyboard_add_listener;
     fex_wl_pointer_add_listener;
+    fex_wl_clipboard_set_text;
     wl_display_connect;
     wl_display_disconnect;
     wl_display_dispatch;
@@ -47,6 +48,9 @@
     wl_display_flush;
     wl_display_get_fd;
     wl_display_prepare_read;
+    wl_display_prepare_read_queue;
+    wl_display_create_queue;
+    wl_event_queue_destroy;
     wl_display_read_events;
     wl_display_cancel_read;
     wl_display_roundtrip;
@@ -57,6 +61,8 @@
     wl_proxy_destroy;
     wl_proxy_get_version;
     wl_proxy_get_id;
+    wl_proxy_get_class;
+    wl_proxy_set_queue;
     wl_proxy_set_tag;
     wl_proxy_get_tag;
     wl_proxy_marshal;
