@@ -606,7 +606,7 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth != 0) {
     return ErrorResult(EOPNOTSUPP);
   }
-  if (Parent->ExecutionThread != nullptr || !Handler->TM.IsOnlyWasmThread(Parent)) {
+  if (Parent->ExecutionThread || !Handler->TM.IsOnlyWasmThread(Parent)) {
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
     if (!SharesMemory && !CreatePIDFD && Frame->WasmAddressSpace != nullptr) {
       return LaunchBorrowedChild(Frame, GuestStackPointer, /*PrivateCopy=*/true, Flags, Args.child_tid);

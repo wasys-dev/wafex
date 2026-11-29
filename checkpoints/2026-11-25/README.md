@@ -5525,3 +5525,18 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS)**: `services.exe` (`003c`) still logs `Auto-start service ... failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) — indicating `services.exe` either uses `clone` without `CLONE_VFORK | CLONE_VM` (e.g. `fork()`) or hits an address-space/virtual-memory limit when spawning `winedevice.exe` (to inspect in Wave 24).
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w23.json`)**: `naga_spirv_bridge_compile` **`1.00 us/op`** (`-93.81%` vs W11!), `opfs_block_device_io` **`1164.03 MiB/s`** (`+59.05%`), `display_imports_blit` **`104063.48 GiB/s`** (`+1098.76%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.77%`), `display_swizzle_throughput` **`4803.69 MiB/s`**, `vulkan_bindgroup_cache_hit` **`527586.16 batches/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 24 — Private-Copy Borrowed MT `fork()`, `MoveOps` Opt, `NagaSpirvBridge` `0.62 us/op` (`-96.16%`) & `vkcube` 247.9 fps
+- **Commits**: `fex-wasm-jit` octopus (`3aeee3e`, `e1909bc`, `aafb188`, `53b40e0`) + `GuestFork.cpp:609` fix; `HighCWu/distro` `b25d052` (`4d264ce`).
+- **Worker Deliverables**:
+  - `@code-cache` (`3aeee3e` + `GuestFork.cpp:609` fix): Implemented `WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork` (`GuestAddressSpace.{h,cpp}`) and private-copy multithreaded borrowed `fork()` / nested double-fork (`GuestFork.cpp`) + `unittests/TestBorrowedPrivateFork.cpp` (`BorrowedPrivateFork` `1/1`).
+  - `@x87-fwait` (`e1909bc`): Compile-time `Op_EntrypointOffset` masking, 64-bit self-load/store/copy elision, constant `Op_Copy` folding, and `i16Bit` `Op_ByteSwap` mask elision in `Source/Interface/Core/JIT/MoveOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@mntns-ioctl` (`aafb188`): Added `--dxvk-probe PATH` staging `tmp/wineprefix/drive_c/dxvk_probe.exe` in `scripts/assemble-wine-rootfs.py` + `test/wine-rootfs-assembler.test.mjs` (`12/12`).
+  - `@remap-alias` (`53b40e0`): Zero-copy 32-bit FNV-1a word hashing, 1-entry MRU cache, and `ensureMemoryViews` reuse in `runtime/private-gpu/NagaSpirvBridge.js` + `test/naga-spirv-bridge.test.mjs` (`10/10`).
+  - `@public-ntfs` (`4d264ce` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/mt-double-fork-exec-runtime/` (`MT_DOUBLE_FORK_EXEC_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`101/101`** Passed (`2.04 sec`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=247.9 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS)**: `services.exe` (`003c`) still logs `Auto-start service ... failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) — confirming error `8` is NOT `posix_spawn`/`fork()` rejection; next step is inspecting `CreateProcessW`/`NtCreateUserProcess` / `services.exe` `fork`/memory limit in Wave 25.
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w24.json`)**: `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.16%` vs W11!), `display_imports_blit` **`115759.29 GiB/s`** (`+1233.49%`), `display_swizzle_throughput` **`4854.36 MiB/s`**, `code_arena_module_cache` **`122500.15 publishes/s`**, `opfs_block_device_io` **`1109.84 MiB/s`** (`+51.65%`), `wasm_js_boundary_latency` **`5.38 ns/call`** (`-60.77%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
