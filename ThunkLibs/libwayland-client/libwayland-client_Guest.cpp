@@ -2023,8 +2023,4 @@ int fex_wl_data_device_add_listener(wl_data_device*, void (**)(void), void*) {
   return 0;
 }
 
-void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
-  fexfn_pack_fex_wl_clipboard_set_text(text, len);
-}
-
 } // extern "C"

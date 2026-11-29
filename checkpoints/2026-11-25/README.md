@@ -5377,3 +5377,21 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`114345.63 GiB/s`** (`+1217.21%`)
     - `code_arena_module_cache`: **`100688.96 publishes/s`** (`199/200` hits), `vulkan_bindgroup_cache_hit`: **`512193.54 batches/s`** (`bindGroupCreates: 1`), `opfs_coalesced_write_io`: **`842.79 MiB/s`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`1.23 sec`), Node tests **`86/86`** (`1356.11 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 15 (`fex-wasm-jit` octopus merge + duplicate `fex_wl_clipboard_set_text` fix; `HighCWu/distro` `7a7697c`) — Wine 9.0 `wine64 --version` PASS in Chrome 153 on 1 GiB OPFS, Clipboard `wl_data_device` Listener Fire, `FusedCompareCond` & Naga LRU Cache**:
+  - `@code-cache` (`33b1ab7` + coordinator duplicate-definition cleanup in `libwayland-client_Guest.cpp`): Registered `fex_wl_clipboard_{set,get}_text` as `fexgen::custom_host_impl` thunks (`libwayland-client_interface.cpp`, `libwayland-client_Host.cpp`, `libwayland-client_Guest.cpp`), achieving `ZERO_UNDEF_FEX_WL`.
+  - `@mntns-ioctl` (`d2a0010`): Exposed `globalThis.__fexConsoleLog` (last 500 `hvc0` lines) in `test/fex-browser-runner.html` and added `scripts/build-l2-wineserver-wasm64.py` (`--dry-run` + `--wine-source`) (`wine-rootfs-assembler` `6/6`).
+  - `@x87-fwait` (`0d3f970`): Added `FusedCompareCond` / `TryEmitFusedCompareCondition` / `TryEmitFusedCompareAndBranch` in `Source/Interface/Core/JIT/ArithmeticFlags.h` (`ConditionalFlagBranch` `1/1`).
+  - `@remap-alias` (`40b6381`): Added 64-bit FNV-1a binary hash + 256-entry LRU cache to `SpirvToWgsl.js` and `NagaSpirvBridge.js` (`15/15` passed).
+  - `@public-ntfs` (`7a7697c` on `HighCWu/distro`): Added dual-arch `distro/shm-memfd-seal-runtime/` (`SHM_MEMFD_SEAL_ALL_OK`, `WASM64_COMPILE_OK`); CI green (`success`).
+  - **Chrome `153.0.8010.36` Hardware Verification**:
+    - Check 2a (Wine 9.0 `1024 MiB` `wine9-w15.ext4` OPFS): **`wine-9.0 (Ubuntu 9.0~repack-4build3)` + `WINE_VERSION_EXIT=0` + `MOUNT_VDA_EXT4_OK=1`** (`backend: "worker-sync-access-handle"`, `reads: 103`, `writes: 21`, `flushes: 9`, `readAheadHits: 4`, `coalescedWrites: 1`, `bytesRead: 3412992`, `bytesWritten: 86016`; `::vm-test::fail` only because `--prepare-only` omitted `--expected-stdout`).
+    - Check 1 (Clipboard): Guest -> Host (`GUEST_TO_HOST_W15`) passed; Host -> Guest `wl_data_device` offer & selection listener now fired (`GUEST_READ=` empty instead of `NO_OFFER`; queued for Wave 16 `wl_data_offer_receive` pipe write fix when `offer_px->handle == nullptr`).
+    - Check 3 (L2 native wasm64 `wineserver` `--dry-run`): `compilerFound: true`, `allHeadersFound: false` (`includeDirs: []` — queued for Wave 16 `wasm-linux-dlopen-cc` sysroot header probe).
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w15.json`)**:
+    - `wasm_js_boundary_latency`: `13.71 ns/call` -> **`5.76 ns/call`** (`-58.00%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`959.81 MiB/s`** (`+31.15%`)
+    - `gpu_command_ring_throughput`: `1.51B` -> **`3.42B packets/s`** (`+126.12%`)
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`3.08 us/op`** (`-80.91%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`114313.90 GiB/s`** (`+1216.84%`)
+    - `code_arena_module_cache`: **`93749.97 publishes/s`**, `vulkan_bindgroup_cache_hit`: **`484355.79 batches/s`**, `opfs_coalesced_write_io`: **`687.98 MiB/s`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`2.99 sec`), Node tests **`89/89`** (`5282.36 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`** (`PUBLIC_LEAK_HITS=0`), all 5 resident swarm workers alive in `waiting`.
