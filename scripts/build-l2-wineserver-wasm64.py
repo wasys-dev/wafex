@@ -134,6 +134,33 @@ def probe_sdk(sdk_root: Path):
     }
 
 
+def create_patched_wasm64_configure(configure_script: Path, build_dir: Path) -> Path:
+    text = configure_script.read_text(encoding="utf-8", errors="replace")
+    # Turn -mabi=ms fatal as_fn_error checks into warnings for pure-POSIX wasm64 server builds.
+    lines = text.splitlines(keepends=True)
+    patched_lines = []
+    in_mabi_ms_window = 0
+    for line in lines:
+        if "mabi=ms" in line:
+            in_mabi_ms_window = 12
+        if in_mabi_ms_window > 0:
+            if "as_fn_error" in line:
+                line = re.sub(
+                    r"as_fn_error[^\n;]*",
+                    'printf "%s\\n" "WARNING: ignoring -mabi=ms for wasm64 server"',
+                    line,
+                )
+                in_mabi_ms_window = 0
+            else:
+                in_mabi_ms_window -= 1
+        patched_lines.append(line)
+
+    patched_path = build_dir / "configure-wasm64"
+    patched_path.write_text("".join(patched_lines), encoding="utf-8")
+    patched_path.chmod(0o755)
+    return patched_path
+
+
 def run_logged(cmd, cwd: Path):
     proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
     if proc.returncode == 0:
@@ -186,6 +213,7 @@ def main():
             "wasm64Server": None,
         },
         "wineserverBinary": None,
+        "fileOutput": None,
         "errorTail": None,
         "buildSucceeded": None,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -245,9 +273,10 @@ def main():
         else:
             wasm_server_dir = build_dir / "wasm64-server"
             wasm_server_dir.mkdir(parents=True, exist_ok=True)
+            patched_configure = create_patched_wasm64_configure(configure_script, build_dir)
             ok2, err2 = run_logged(
                 [
-                    str(configure_script),
+                    str(patched_configure),
                     "--host=x86_64-unknown-linux-musl",
                     f"--with-wine-tools={host_tools_dir}",
                     "--enable-win64",
@@ -255,7 +284,7 @@ def main():
                     "--without-freetype",
                     "--without-mingw",
                     f"CC={probe['compiler']}",
-                    "CFLAGS=-O2",
+                    "CFLAGS=-O2 -D_GNU_SOURCE",
                 ],
                 wasm_server_dir,
             )
@@ -271,7 +300,16 @@ def main():
                 report["errorTail"] = err2
             else:
                 wineserver_bin = wasm_server_dir / "server" / "wineserver"
-                report["wineserverBinary"] = str(wineserver_bin) if wineserver_bin.is_file() else None
+                if wineserver_bin.is_file():
+                    report["wineserverBinary"] = str(wineserver_bin)
+                    file_proc = subprocess.run(
+                        ["file", str(wineserver_bin)],
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    if file_proc.returncode == 0:
+                        report["fileOutput"] = file_proc.stdout.strip()
         report["buildSucceeded"] = not build_failed
 
     if args.output_json is not None:

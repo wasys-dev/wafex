@@ -245,8 +245,16 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
       "WINE REGISTRY Version 2\n",
     );
     assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/root/.wine/.update-timestamp"), "utf8"),
+      "disable\n",
+    );
+    assert.equal(
       fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8"),
       "WINE REGISTRY Version 2\n",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/.update-timestamp"), "utf8"),
+      "disable\n",
     );
 
     const helpOut = execFileSync(
@@ -492,6 +500,37 @@ EOF
     assert.equal(report.stages.wasm64Server.status, "ok");
     assert.equal(report.wineserverBinary, path.join(buildDir, "wasm64-server/server/wineserver"));
     assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "wasm-wineserver");
+    assert.ok(fs.existsSync(path.join(buildDir, "configure-wasm64")));
+    assert.equal(typeof report.fileOutput, "string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py stages --wineserver-wasm64 as executable", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wineserver-stage-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const wsBin = path.join(tmpDir, "wineserver-wasm64");
+    fs.writeFileSync(wsBin, "\x00asm\x01\x00\x00\x00");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--wineserver-wasm64",
+        wsBin,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.wineserverWasm64, "usr/local/bin/wineserver-wasm64");
+    const staged = path.join(workDir, "rootfs/usr/local/bin/wineserver-wasm64");
+    assert.ok((fs.statSync(staged).mode & 0o111) !== 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

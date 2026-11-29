@@ -216,6 +216,7 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
         dst = rootfs / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+        (dst / ".update-timestamp").write_text("disable\n", encoding="utf-8")
         staged.append(rel)
     return staged
 
@@ -266,6 +267,7 @@ def main():
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
+    parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
     args = parser.parse_args()
@@ -319,6 +321,15 @@ def main():
         if dxvk_tarball_path is not None:
             staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets)
 
+        staged_wineserver_wasm64 = None
+        if args.wineserver_wasm64 is not None:
+            ws_src = args.wineserver_wasm64.resolve(strict=True)
+            ws_dst = rootfs / "usr/local/bin/wineserver-wasm64"
+            ws_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ws_src, ws_dst)
+            ws_dst.chmod(0o755)
+            staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64"
+
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
@@ -334,6 +345,7 @@ def main():
         preseeded_targets = ["root/.wine", "tmp/wineprefix"] if args.preseed_prefix is not None else []
         staged_dxvk_dlls = []
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
+        staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
 
     manifest = {
         "schemaVersion": 1,
@@ -351,6 +363,7 @@ def main():
         "dxvkDlls": staged_dxvk_dlls,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
+        "wineserverWasm64": staged_wineserver_wasm64,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
