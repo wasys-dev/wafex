@@ -34,6 +34,7 @@ export async function createOpfsBlockDevice(options = {}) {
     initialImage = null,
     storageRoot = null,
     sectorSize = 512,
+    reset = false,
   } = options;
 
   if (typeof name !== "string" || name.length === 0) {
@@ -74,7 +75,7 @@ export async function createOpfsBlockDevice(options = {}) {
     backend = "sync-access-handle";
     syncHandle = await fileHandle.createSyncAccessHandle();
     const existingSize = syncHandle.getSize();
-    if (existingSize === capacity) {
+    if (!reset && existingSize === capacity) {
       syncHandle.read(cache, { at: 0 });
     } else {
       syncHandle.truncate(capacity);
@@ -87,7 +88,7 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   } else {
     const file = await fileHandle.getFile();
-    if (file.size === capacity) {
+    if (!reset && file.size === capacity) {
       const existing = new Uint8Array(await file.arrayBuffer());
       cache.set(existing, 0);
     } else {
@@ -196,6 +197,21 @@ export async function createOpfsBlockDevice(options = {}) {
       writes += 1;
       bytesWritten += source.byteLength;
       return source.byteLength;
+    },
+    writeZeroes(offset, length) {
+      ensureOpen();
+      validateSpan(offset, length, capacity, sectorSize, "writeZeroes");
+      if (length > 0) {
+        cache.fill(0, offset, offset + length);
+        const startSector = offset / sectorSize;
+        const sectorCount = length / sectorSize;
+        for (let i = 0; i < sectorCount; i++) {
+          dirtySectors.add(startSector + i);
+        }
+      }
+      writes += 1;
+      bytesWritten += length;
+      return length;
     },
     async flush() {
       ensureOpen();

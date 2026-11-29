@@ -21,6 +21,7 @@ export interface OpfsBlockDevice {
   readonly capacity: number;
   read(offset: number, target: Uint8Array): number;
   write(offset: number, source: Uint8Array): number;
+  writeZeroes(offset: number, length: number): number;
   flush(): Promise<void>;
   close(): Promise<void>;
   getStats(): OpfsBlockDeviceStats;
@@ -52,4 +53,5 @@ export function createOpfsBlockDevice(options?: {
   initialImage?: Uint8Array | ArrayBuffer | null;
   storageRoot?: OpfsStorageRootLike | null;
   sectorSize?: number;
+  reset?: boolean;
 }): Promise<OpfsBlockDevice>;

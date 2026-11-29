@@ -25,6 +25,8 @@ const cpuArgument = params.get("cpus") ?? "1";
 const cpus = Number(cpuArgument);
 const expectedStage = params.get("stage");
 const diskMode = params.get("disk");
+const opfsNameParam = params.get("opfsName");
+const opfsReset = params.get("opfsReset") === "1";
 const pointerLockEnabled = params.get("pointerLock") === "1";
 const bootTimeout = 60_000;
 const runtimeArgument = params.get("runtimeSeconds") ?? "60";
@@ -156,7 +158,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let machine;
   let bootConsole;
   try {
-    if (createDisk) devices.push(await createDisk());
+    if (createDisk) devices.push(await createDisk(round));
     if (devices.some((device) => typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
@@ -618,15 +620,21 @@ try {
     const image = await loadDisk();
     createDisk = () => createWritableDisk(kernel, image);
   } else if (diskMode === "opfs") {
+    const opfsName = opfsNameParam ?? "fex-disk.img";
+    if (!/^[A-Za-z0-9._-]+$/.test(opfsName) || opfsName === "." || opfsName === "..") {
+      throw new Error("opfsName must be a safe filename");
+    }
     const { createOpfsBlockDevice } = await bounded(
       import("/kernel/dist/private-display/OpfsBlockDevice.js"), bootTimeout, "OPFS block device module import",
     );
     const image = await loadDisk();
-    createDisk = async () => {
+    globalThis.__fexOpfsStats = [];
+    createDisk = async (round) => {
       const opfsDevice = await createOpfsBlockDevice({
-        name: "fex-disk.img",
+        name: opfsName,
         capacity: image.byteLength,
         initialImage: image,
+        reset: opfsReset && round === 1,
       });
       return kernel.blockDevice({
         capacity: opfsDevice.capacity,
@@ -636,11 +644,16 @@ try {
         write(offset, source) {
           return opfsDevice.write(offset, source);
         },
+        writeZeroes(offset, length) {
+          return opfsDevice.writeZeroes(offset, length);
+        },
         flush() {
-          void opfsDevice.flush();
+          return opfsDevice.flush();
         },
         close() {
-          void opfsDevice.close();
+          return opfsDevice.close().then(() => {
+            globalThis.__fexOpfsStats.push({ ...opfsDevice.getStats(), round, opfsName });
+          });
         },
       });
     };
