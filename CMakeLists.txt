@@ -789,6 +789,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestSyscallUserDispatch COMMAND TestGuestSyscallUserDispatch)
 
+  add_executable(TestSharedFileIpcSync
+    unittests/TestSharedFileIpcSync.cpp
+    Source/Interface/HLE/AnonymousMapping.cpp
+    Source/Interface/HLE/GuestAddressSpace.cpp
+    Source/Interface/HLE/GuestBacking.cpp
+    Source/Interface/HLE/SharedAnonymousBacking.cpp
+    Source/Interface/HLE/SharedFileBacking.cpp)
+  target_include_directories(TestSharedFileIpcSync PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME SharedFileIpcSync COMMAND TestSharedFileIpcSync)
+
   add_executable(TestGuestAddressSpaceLazyReserve
     unittests/TestGuestAddressSpaceLazyReserve.cpp
     Source/Interface/HLE/AnonymousMapping.cpp

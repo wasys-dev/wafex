@@ -21,6 +21,11 @@ std::uint64_t FEXWasmGuestSyncFile(FEXCore::Core::CpuStateFrame* Frame, std::int
 std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::int64_t Offset,
                                         std::int64_t Length, std::uint32_t Flags);
 
+// Flushes dirty writable MAP_SHARED file pages before IPC send/write, and refreshes
+// initialized MAP_SHARED file pages from host backing after IPC recv/read/mmap.
+void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+
 namespace FEX::HLE {
 // Flush guest-dirty bytes in mappings matching one regular-file range. The
 // caller serializes VMA/file mutation; this routine never holds the guest

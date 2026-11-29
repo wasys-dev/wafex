@@ -3,6 +3,7 @@
 
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestFileReadSync.h"
 #include "FEXWasm/GuestFileMutation.h"
@@ -646,11 +647,24 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
-  return GuestRead(Frame, FD, Buffer, Count,
-                   [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); });
+  const uint64_t Res = GuestRead(Frame, FD, Buffer, Count,
+                                 [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); });
+  if (static_cast<int64_t>(Res) >= 0) {
+    struct stat St {};
+    if (::fstat(static_cast<int>(FD), &St) == 0 && !S_ISREG(St.st_mode)) {
+      FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+    }
+  }
+  return Res;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+  {
+    struct stat St {};
+    if (::fstat(static_cast<int>(FD), &St) == 0 && !S_ISREG(St.st_mode)) {
+      FEXWasmSyncSharedMappingsForIpcSend(Frame);
+    }
+  }
   return GuestWrite(Frame, FD, Buffer, Count,
                     [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); });
 }
