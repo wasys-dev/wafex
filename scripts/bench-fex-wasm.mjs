@@ -31,6 +31,7 @@ function parseArgs(argv) {
     suite: "node",
     output: null,
     compare: null,
+    summaryMarkdown: false,
     browserJson: null,
     samples: 5,
   };
@@ -41,7 +42,15 @@ function parseArgs(argv) {
     } else if (a === "--output") {
       args.output = argv[++i];
     } else if (a === "--compare") {
-      args.compare = [argv[++i], argv[++i]];
+      const first = argv[++i];
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        args.compare = [first, argv[++i]];
+      } else {
+        args.compare = [first];
+      }
+    } else if (a === "--summary-markdown") {
+      args.summaryMarkdown = true;
     } else if (a === "--browser-json") {
       args.browserJson = argv[++i];
     } else if (a === "--samples") {
@@ -78,9 +87,7 @@ async function sampleMedian(fn, samples) {
   };
 }
 
-function formatDeltaTable(beforePath, afterPath) {
-  const before = JSON.parse(fs.readFileSync(beforePath, "utf8"));
-  const after = JSON.parse(fs.readFileSync(afterPath, "utf8"));
+function formatDeltaTableFromReports(before, after) {
   const names = new Set([
     ...Object.keys(before.benchmarks || {}),
     ...Object.keys(after.benchmarks || {}),
@@ -104,6 +111,25 @@ function formatDeltaTable(beforePath, afterPath) {
     lines.push(
       `| ${name} | ${metric} (${unit}) | ${bVal !== undefined ? bVal.toFixed(2) : "N/A"} | ${aVal !== undefined ? aVal.toFixed(2) : "N/A"} | ${delta} |`,
     );
+  }
+  return lines.join("\n");
+}
+
+function formatDeltaTable(beforePath, afterPath) {
+  const before = JSON.parse(fs.readFileSync(beforePath, "utf8"));
+  const after = JSON.parse(fs.readFileSync(afterPath, "utf8"));
+  return formatDeltaTableFromReports(before, after);
+}
+
+function formatSummaryMarkdown(report) {
+  const lines = [
+    "| Benchmark | Metric | Value |",
+    "| --- | --- | ---: |",
+  ];
+  for (const name of Object.keys(report.benchmarks || {}).sort()) {
+    const entry = report.benchmarks[name];
+    const val = typeof entry?.value === "number" ? entry.value.toFixed(2) : "N/A";
+    lines.push(`| ${name} | ${entry?.metric ?? "-"} (${entry?.unit ?? ""}) | ${val} |`);
   }
   return lines.join("\n");
 }
@@ -668,7 +694,7 @@ function benchAudioPcmRingThroughput() {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.compare) {
+  if (args.compare && args.compare.length === 2) {
     console.log(formatDeltaTable(args.compare[0], args.compare[1]));
     return;
   }
@@ -710,7 +736,16 @@ async function main() {
     fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
     fs.writeFileSync(args.output, jsonText + "\n", "utf8");
   }
-  console.log(jsonText);
+  if (args.summaryMarkdown) {
+    if (args.compare && args.compare.length === 1) {
+      const baseline = JSON.parse(fs.readFileSync(args.compare[0], "utf8"));
+      console.log(formatDeltaTableFromReports(baseline, report));
+    } else {
+      console.log(formatSummaryMarkdown(report));
+    }
+  } else {
+    console.log(jsonText);
+  }
 }
 
 main().catch((err) => {
