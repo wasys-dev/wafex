@@ -641,7 +641,25 @@ test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine
     );
 
     assert.ok(fs.statSync(path.join(rootfsDir, "usr/lib/wine")).isDirectory());
+    assert.ok(!fs.lstatSync(path.join(rootfsDir, "usr/lib/wine")).isSymbolicLink());
     assert.ok(fs.statSync(path.join(rootfsDir, "usr/share/wine/nls")).isDirectory());
+    assert.equal(
+      fs.readlinkSync(path.join(rootfsDir, "usr/local/share/wine")),
+      "../../share/wine",
+    );
+    fs.writeFileSync(path.join(rootfsDir, "usr/share/wine/nls/l_intl.nls"), "NLS");
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/local/share/wine/nls/l_intl.nls"), "utf8"),
+      "NLS",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/local/bin/../share/wine/nls/l_intl.nls"), "utf8"),
+      "NLS",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/lib/wine/../../share/wine/nls/l_intl.nls"), "utf8"),
+      "NLS",
+    );
 
     const wrapperPath = path.join(rootfsDir, "usr/local/bin/wine-fast-run");
     const wrapperText = fs.readFileSync(wrapperPath, "utf8");
@@ -678,7 +696,7 @@ test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine
       [
         "-c",
         `
-import importlib.util, json
+import importlib.util, json, shutil
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
 mod = importlib.util.module_from_spec(spec)
@@ -686,7 +704,7 @@ spec.loader.exec_module(mod)
 rootfs = Path(${JSON.stringify(rootfsDir)})
 (rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-unix").mkdir(parents=True, exist_ok=True)
 (rootfs / "usr/lib/wine/x86_64-unix").unlink(missing_ok=True)
-(rootfs / "usr/share/wine/nls").rmdir()
+shutil.rmtree(rootfs / "usr/share/wine/nls")
 (rootfs / "usr/share/wine/nls").symlink_to("/nonexistent/nls")
 created = mod.ensure_wine_paths(rootfs)
 print(json.dumps({"created": created}))

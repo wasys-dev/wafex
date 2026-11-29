@@ -94,6 +94,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "usr/lib/x86_64-linux-gnu",
         "usr/local/bin",
         "usr/local/lib/fex-emu/HostThunks",
+        "usr/local/share",
         "usr/local/share/dxvk",
         "usr/share/wine/nls",
     ):
@@ -321,15 +322,29 @@ def ensure_wine_launcher_symlinks(rootfs: Path):
 
 def ensure_wine_paths(rootfs: Path):
     created = []
-    for rel in ("usr/lib/wine", "usr/share/wine/nls"):
-        p = rootfs / rel
-        if p.is_symlink() and not p.exists():
-            p.unlink()
-        if not p.exists():
-            p.mkdir(parents=True, exist_ok=True)
-            created.append(rel)
-    multiarch_wine = rootfs / "usr/lib/x86_64-linux-gnu/wine"
     wine_lib = rootfs / "usr/lib/wine"
+    if wine_lib.is_symlink():
+        wine_lib.unlink()
+    if not wine_lib.exists():
+        wine_lib.mkdir(parents=True, exist_ok=True)
+        created.append("usr/lib/wine")
+
+    nls_dir = rootfs / "usr/share/wine/nls"
+    if nls_dir.is_symlink() and not nls_dir.exists():
+        nls_dir.unlink()
+    if not nls_dir.exists():
+        nls_dir.mkdir(parents=True, exist_ok=True)
+        created.append("usr/share/wine/nls")
+
+    local_share_wine = rootfs / "usr/local/share/wine"
+    local_share_wine.parent.mkdir(parents=True, exist_ok=True)
+    if local_share_wine.is_symlink() and not local_share_wine.exists():
+        local_share_wine.unlink()
+    if not local_share_wine.exists() and not local_share_wine.is_symlink():
+        local_share_wine.symlink_to("../../share/wine")
+        created.append("usr/local/share/wine -> ../../share/wine")
+
+    multiarch_wine = rootfs / "usr/lib/x86_64-linux-gnu/wine"
     if multiarch_wine.is_dir() and wine_lib.is_dir():
         for sub in ("x86_64-unix", "x86_64-windows"):
             src = multiarch_wine / sub
