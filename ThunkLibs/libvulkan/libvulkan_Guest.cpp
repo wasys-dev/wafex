@@ -655,6 +655,38 @@ void vkDestroySamplerYcbcrConversion(VkDevice a, VkSamplerYcbcrConversion b, con
 void vkDestroySamplerYcbcrConversionKHR(VkDevice a, VkSamplerYcbcrConversion b, const void* c) {
   fex_vkDestroySamplerYcbcrConversion(a, b, c);
 }
+void vkCmdBindVertexBuffers2(VkCommandBuffer a, uint32_t b, uint32_t c, const VkBuffer* d,
+                             const VkDeviceSize* e, const VkDeviceSize* f,
+                             const VkDeviceSize* g) {
+  fex_vkCmdBindVertexBuffers2(a, b, c, d, e, f, g);
+}
+void vkCmdBindVertexBuffers2EXT(VkCommandBuffer a, uint32_t b, uint32_t c, const VkBuffer* d,
+                                const VkDeviceSize* e, const VkDeviceSize* f,
+                                const VkDeviceSize* g) {
+  fex_vkCmdBindVertexBuffers2(a, b, c, d, e, f, g);
+}
+void vkCmdSetPatchControlPointsEXT(VkCommandBuffer a, uint32_t b) {
+  fex_vkCmdSetPatchControlPointsEXT(a, b);
+}
+void vkCmdSetRasterizerDiscardEnable(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetRasterizerDiscardEnable(a, b);
+}
+void vkCmdSetRasterizerDiscardEnableEXT(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetRasterizerDiscardEnable(a, b);
+}
+void vkCmdSetDepthBiasEnable(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetDepthBiasEnable(a, b);
+}
+void vkCmdSetDepthBiasEnableEXT(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetDepthBiasEnable(a, b);
+}
+void vkCmdSetLogicOpEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetLogicOpEXT(a, b); }
+void vkCmdSetPrimitiveRestartEnable(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetPrimitiveRestartEnable(a, b);
+}
+void vkCmdSetPrimitiveRestartEnableEXT(VkCommandBuffer a, VkBool32 b) {
+  fex_vkCmdSetPrimitiveRestartEnable(a, b);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -841,6 +873,16 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCreateSamplerYcbcrConversionKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSamplerYcbcrConversionKHR)},
     {"vkDestroySamplerYcbcrConversion", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySamplerYcbcrConversion)},
     {"vkDestroySamplerYcbcrConversionKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySamplerYcbcrConversionKHR)},
+    {"vkCmdBindVertexBuffers2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindVertexBuffers2)},
+    {"vkCmdBindVertexBuffers2EXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindVertexBuffers2EXT)},
+    {"vkCmdSetPatchControlPointsEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPatchControlPointsEXT)},
+    {"vkCmdSetRasterizerDiscardEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetRasterizerDiscardEnable)},
+    {"vkCmdSetRasterizerDiscardEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetRasterizerDiscardEnableEXT)},
+    {"vkCmdSetDepthBiasEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBiasEnable)},
+    {"vkCmdSetDepthBiasEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBiasEnableEXT)},
+    {"vkCmdSetLogicOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetLogicOpEXT)},
+    {"vkCmdSetPrimitiveRestartEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveRestartEnable)},
+    {"vkCmdSetPrimitiveRestartEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveRestartEnableEXT)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {

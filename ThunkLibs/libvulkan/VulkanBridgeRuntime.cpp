@@ -1547,6 +1547,10 @@ VkResult fex_vkEnumerateInstanceExtensionProperties(const char* pLayerName,
       {"VK_KHR_xlib_surface", 6u},
       {"VK_KHR_wayland_surface", 6u},
       {"VK_EXT_headless_surface", 1u},
+      {"VK_KHR_get_physical_device_properties2", 2u},
+      {"VK_KHR_external_memory_capabilities", 1u},
+      {"VK_KHR_external_semaphore_capabilities", 1u},
+      {"VK_KHR_external_fence_capabilities", 1u},
   };
   constexpr uint32_t kCount = sizeof(kExts) / sizeof(kExts[0]);
   if (!pProperties) {
@@ -1583,30 +1587,40 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
   if (!pPropertyCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  constexpr uint32_t kCount = 13u;
-  if (!pProperties) {
-    *pPropertyCount = kCount;
-    return VK_SUCCESS;
-  }
   struct ExtEntry {
     const char* name;
     uint32_t version;
   };
-  static constexpr ExtEntry kExts[kCount] = {
+  static constexpr ExtEntry kExts[] = {
       {"VK_KHR_swapchain", 70u},
       {"VK_KHR_timeline_semaphore", 2u},
       {"VK_KHR_dynamic_rendering", 1u},
       {"VK_EXT_extended_dynamic_state", 1u},
+      {"VK_EXT_extended_dynamic_state2", 1u},
       {"VK_KHR_copy_commands2", 1u},
       {"VK_KHR_descriptor_update_template", 1u},
       {"VK_KHR_synchronization2", 1u},
       {"VK_KHR_create_renderpass2", 1u},
       {"VK_KHR_maintenance2", 1u},
+      {"VK_KHR_maintenance3", 1u},
+      {"VK_KHR_bind_memory2", 1u},
+      {"VK_KHR_get_memory_requirements2", 1u},
+      {"VK_KHR_dedicated_allocation", 3u},
+      {"VK_KHR_external_memory", 1u},
+      {"VK_KHR_external_semaphore", 1u},
+      {"VK_KHR_external_fence", 1u},
+      {"VK_KHR_swapchain_mutable_format", 1u},
+      {"VK_KHR_image_format_list", 1u},
       {"VK_EXT_vertex_attribute_divisor", 3u},
       {"VK_EXT_depth_clip_enable", 1u},
       {"VK_EXT_custom_border_color", 12u},
       {"VK_EXT_robustness2", 1u},
   };
+  constexpr uint32_t kCount = sizeof(kExts) / sizeof(kExts[0]);
+  if (!pProperties) {
+    *pPropertyCount = kCount;
+    return VK_SUCCESS;
+  }
   const uint32_t n = std::min(*pPropertyCount, kCount);
   for (uint32_t i = 0; i < n; ++i) {
     std::memset(&pProperties[i], 0, sizeof(VkExtensionProperties));
@@ -1727,6 +1741,12 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
       bda->bufferDeviceAddress = VK_TRUE;
       bda->bufferDeviceAddressCaptureReplay = VK_FALSE;
       bda->bufferDeviceAddressMultiDevice = VK_FALSE;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT) {
+      auto* eds2 = static_cast<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT*>(cur);
+      eds2->extendedDynamicState2 = VK_TRUE;
+      eds2->extendedDynamicState2LogicOp = VK_TRUE;
+      eds2->extendedDynamicState2PatchControlPoints = VK_TRUE;
     }
     cur = hdr->pNext;
   }
@@ -3844,6 +3864,42 @@ void fex_vkDestroySamplerYcbcrConversion(VkDevice device,
   delete ycbcrConversion;
 }
 
+void fex_vkCmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBinding,
+                                 uint32_t bindingCount, const VkBuffer* pBuffers,
+                                 const VkDeviceSize* pOffsets, const VkDeviceSize* pSizes,
+                                 const VkDeviceSize* pStrides) {
+  (void)pSizes;
+  (void)pStrides;
+  fex_vkCmdBindVertexBuffers(commandBuffer, firstBinding, bindingCount, pBuffers, pOffsets);
+}
+
+void fex_vkCmdSetPatchControlPointsEXT(VkCommandBuffer commandBuffer, uint32_t patchControlPoints) {
+  (void)commandBuffer;
+  (void)patchControlPoints;
+}
+
+void fex_vkCmdSetRasterizerDiscardEnable(VkCommandBuffer commandBuffer,
+                                         VkBool32 rasterizerDiscardEnable) {
+  (void)commandBuffer;
+  (void)rasterizerDiscardEnable;
+}
+
+void fex_vkCmdSetDepthBiasEnable(VkCommandBuffer commandBuffer, VkBool32 depthBiasEnable) {
+  (void)commandBuffer;
+  (void)depthBiasEnable;
+}
+
+void fex_vkCmdSetLogicOpEXT(VkCommandBuffer commandBuffer, uint32_t logicOp) {
+  (void)commandBuffer;
+  (void)logicOp;
+}
+
+void fex_vkCmdSetPrimitiveRestartEnable(VkCommandBuffer commandBuffer,
+                                        VkBool32 primitiveRestartEnable) {
+  (void)commandBuffer;
+  (void)primitiveRestartEnable;
+}
+
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
   (void)instance;
   if (!pName) {
@@ -4018,6 +4074,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkResetDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkResetDescriptorPool);
   if (name == "vkCreateSamplerYcbcrConversion" || name == "vkCreateSamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateSamplerYcbcrConversion);
   if (name == "vkDestroySamplerYcbcrConversion" || name == "vkDestroySamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroySamplerYcbcrConversion);
+  if (name == "vkCmdBindVertexBuffers2" || name == "vkCmdBindVertexBuffers2EXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers2);
+  if (name == "vkCmdSetPatchControlPointsEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetPatchControlPointsEXT);
+  if (name == "vkCmdSetRasterizerDiscardEnable" || name == "vkCmdSetRasterizerDiscardEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetRasterizerDiscardEnable);
+  if (name == "vkCmdSetDepthBiasEnable" || name == "vkCmdSetDepthBiasEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthBiasEnable);
+  if (name == "vkCmdSetLogicOpEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetLogicOpEXT);
+  if (name == "vkCmdSetPrimitiveRestartEnable" || name == "vkCmdSetPrimitiveRestartEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetPrimitiveRestartEnable);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);
