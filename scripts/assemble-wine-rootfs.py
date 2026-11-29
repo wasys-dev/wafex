@@ -90,10 +90,12 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "sys",
         "tmp",
         "usr/bin",
+        "usr/lib/wine",
         "usr/lib/x86_64-linux-gnu",
         "usr/local/bin",
         "usr/local/lib/fex-emu/HostThunks",
         "usr/local/share/dxvk",
+        "usr/share/wine/nls",
     ):
         (rootfs / rel).mkdir(parents=True, exist_ok=True)
 
@@ -127,7 +129,11 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
-        'export WINESERVER="${WINESERVER:-/usr/bin/wineserver}"\n'
+        'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ]; then\n'
+        '  export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
+        'else\n'
+        '  export WINESERVER="${WINESERVER:-/usr/bin/wineserver}"\n'
+        'fi\n'
         'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
         'exec "${WINELOADER}" "$@"\n',
         encoding="utf-8",
@@ -313,6 +319,27 @@ def ensure_wine_launcher_symlinks(rootfs: Path):
     return created
 
 
+def ensure_wine_paths(rootfs: Path):
+    created = []
+    for rel in ("usr/lib/wine", "usr/share/wine/nls"):
+        p = rootfs / rel
+        if p.is_symlink() and not p.exists():
+            p.unlink()
+        if not p.exists():
+            p.mkdir(parents=True, exist_ok=True)
+            created.append(rel)
+    multiarch_wine = rootfs / "usr/lib/x86_64-linux-gnu/wine"
+    wine_lib = rootfs / "usr/lib/wine"
+    if multiarch_wine.is_dir() and wine_lib.is_dir():
+        for sub in ("x86_64-unix", "x86_64-windows"):
+            src = multiarch_wine / sub
+            dst = wine_lib / sub
+            if src.is_dir() and not dst.exists() and not dst.is_symlink():
+                dst.symlink_to(f"/usr/lib/x86_64-linux-gnu/wine/{sub}")
+                created.append(f"usr/lib/wine/{sub} -> /usr/lib/x86_64-linux-gnu/wine/{sub}")
+    return created
+
+
 def ensure_multiarch_soname_symlinks(rootfs: Path):
     created = []
     soname_re = re.compile(r"^(lib.+\.so\.[0-9]+)\..+$")
@@ -384,6 +411,7 @@ def main():
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
         created_ld_link = ensure_dynamic_linker_symlink(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
+        created_wine_paths = ensure_wine_paths(rootfs)
 
         preseeded_targets = []
         if args.preseed_prefix is not None:
