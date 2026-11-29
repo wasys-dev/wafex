@@ -5359,3 +5359,21 @@ machine and both devices closed, page and browser closed):
     - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`9.98 us/op`** (`-38.23%`).
     - `gpu_command_ring_throughput`: `1.51B` -> **`1.62B packets/s`** (`+6.89%`).
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`1.43 sec`), Node tests **`84/84`** (`882.07 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 14 (`fex-wasm-jit` octopus `5cf2b0e`; `HighCWu/distro` `b49cce2`) — `vkcube --wsi wayland` PASS Restored, Eager `display_init`, `TailCache` MRU & Phase 6 Median-of-5 Benchmarks**:
+  - `@x87-fwait` (`b1a3f8c`): Added the 6 missing `fex_vk*` thunkgen declarations & host bindings in `libvulkan_interface.cpp` + `libvulkan_Host.cpp` (`fex_vkCmdBindVertexBuffers2`, `fex_vkCmdSetPatchControlPointsEXT`, `fex_vkCmdSetRasterizerDiscardEnable`, `fex_vkCmdSetDepthBiasEnable`, `fex_vkCmdSetLogicOpEXT`, `fex_vkCmdSetPrimitiveRestartEnable`), eliminating all undefined `fex_vk*` symbols (`ZERO_UNDEF_FEX_VK`).
+  - `@mntns-ioctl` (`a4446fe`): Wired `PersistentCodeCache` into `ARENA_SOURCES` and called `ensureDisplayBridge()` eagerly in `build-private-code-arena-runtime.py` (`display-imports` `8/8`).
+  - `@code-cache` (`c30d456`): Added 1-entry MRU `LastEntry` + `FastHits` fast-path in `Source/FEXWasm/TailCache.h` (`TailCache` `1/1`).
+  - `@remap-alias` (`2d81190` + `import.meta.url` fix in `test/bench-fex-wasm.test.mjs`): Added `--samples N` median sampling (1 warmup + `N` measured runs) and `display_buffer_reuse` benchmark to `scripts/bench-fex-wasm.mjs`.
+  - `@public-ntfs` (`b49cce2` on `HighCWu/distro`): Added dual-arch `distro/futex-pi-robust-runtime/` (`FUTEX_ROBUST_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` Hardware Verification**:
+    - Check 2 (`/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`): **`RESULT: PASS`** (`PAGE_ERRORS: []`).
+    - Check 1 (Clipboard): Guest -> Host (`GUEST_TO_HOST_W14`) passed; Host -> Guest `GUEST_READ=NO_OFFER` queued for Wave 15 `WaylandBridgeRuntime.cpp` `fex_disp_clipboard_get` import audit.
+    - Check 3 (Wine 9.0 pre-seeded 1 GiB OPFS `ext4`): Host pre-seeding + `--preseed-prefix` staged `root/.wine` + `tmp/wineprefix`; Chrome 153 timed out at 220s on `wine64 --version` + `cmd.exe` (queued for Wave 15 isolated `wine64 --version` + live `#log` capture).
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w14.json`)**:
+    - `wasm_js_boundary_latency`: `13.71 ns/call` -> **`5.49 ns/call`** (`-59.92%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`948.52 MiB/s`** (`+29.61%`)
+    - `gpu_command_ring_throughput`: `1.51B` -> **`3.52B packets/s`** (`+132.63%`)
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`2.55 us/op`** (`-84.23%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`114345.63 GiB/s`** (`+1217.21%`)
+    - `code_arena_module_cache`: **`100688.96 publishes/s`** (`199/200` hits), `vulkan_bindgroup_cache_hit`: **`512193.54 batches/s`** (`bindGroupCreates: 1`), `opfs_coalesced_write_io`: **`842.79 MiB/s`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`1.23 sec`), Node tests **`86/86`** (`1356.11 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.

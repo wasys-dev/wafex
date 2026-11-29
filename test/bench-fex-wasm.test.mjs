@@ -5,8 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-const BENCH_SCRIPT = path.resolve("scripts/bench-fex-wasm.mjs");
+const BENCH_SCRIPT = fileURLToPath(new URL("../scripts/bench-fex-wasm.mjs", import.meta.url));
 
 test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_reuse, and --compare", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-test-"));
