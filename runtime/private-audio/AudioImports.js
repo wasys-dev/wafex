@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: MIT
+
+export const FEX_AUDIO_ABI_VERSION = 1;
+export const FEX_AUDIO_RING_HEADER_BYTES = 32;
+
+export const FexAudioFormat = Object.freeze({
+  S16LE: 1,
+  F32LE: 2,
+  S32LE: 3,
+});
+
+export const FexAudioStreamFlags = Object.freeze({
+  NONE: 0,
+  PAUSED: 1 << 0,
+});
+
+const EINVAL = 22;
+const ENOMEM = 12;
+const EBADF = 9;
+const MAX_STREAM_HANDLE = 0x7fffffff;
+
+function sampleByteSize(format) {
+  switch (format >>> 0) {
+    case FexAudioFormat.S16LE:
+      return 2;
+    case FexAudioFormat.F32LE:
+    case FexAudioFormat.S32LE:
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function refreshSharedMemory(memory, endBytes) {
+  let buffer = memory.buffer;
+  if (
+    typeof SharedArrayBuffer !== "undefined" &&
+    buffer instanceof SharedArrayBuffer &&
+    endBytes > buffer.byteLength
+  ) {
+    try {
+      memory.grow(0n);
+    } catch {
+      try {
+        memory.grow(0);
+      } catch {
+        // Ignore if growth/refresh is unavailable in this environment.
+      }
+    }
+    buffer = memory.buffer;
+  }
+  return buffer;
+}
+
+function toGuestOffset(ptr) {
+  const n = typeof ptr === "bigint" ? Number(ptr) : Number(ptr);
+  if (!Number.isFinite(n) || n < 0 || !Number.isSafeInteger(n)) {
+    return -1;
+  }
+  return n;
+}
+
+export function createAudioImports(options) {
+  const {
+    memory,
+    onStreamOpen,
+    onStreamWrite,
+    onStreamPause,
+    onStreamClose,
+    maxStreams = 16,
+  } = options || {};
+
+  if (!memory || !(memory instanceof WebAssembly.Memory)) {
+    throw new TypeError("createAudioImports requires a WebAssembly.Memory");
+  }
+
+  const streams = new Map();
+  let nextHandle = 1;
+
+  function allocateHandle() {
+    for (let i = 0; i < MAX_STREAM_HANDLE; i += 1) {
+      const candidate = nextHandle;
+      nextHandle = candidate >= MAX_STREAM_HANDLE ? 1 : candidate + 1;
+      if (!streams.has(candidate)) {
+        return candidate;
+      }
+    }
+    return 0;
+  }
+
+  function stream_open(sampleRate, channels, format, ringGuestPtr, capacityBytes) {
+    const rate = sampleRate >>> 0;
+    const ch = channels >>> 0;
+    const fmt = format >>> 0;
+    const cap = capacityBytes >>> 0;
+    const bps = sampleByteSize(fmt);
+    const frameBytes = bps * ch;
+
+    if (rate < 8000 || rate > 384000 || ch === 0 || ch > 16 || bps === 0 || cap === 0) {
+      return -EINVAL;
+    }
+    if ((cap % frameBytes) !== 0) {
+      return -EINVAL;
+    }
+    if (streams.size >= maxStreams) {
+      return -ENOMEM;
+    }
+    const ringOffset = toGuestOffset(ringGuestPtr);
+    const totalBytes = FEX_AUDIO_RING_HEADER_BYTES + cap;
+    const buffer = refreshSharedMemory(memory, ringOffset + totalBytes);
+    if (ringOffset <= 0 || ringOffset + totalBytes > buffer.byteLength) {
+      return -EINVAL;
+    }
+
+    const handle = allocateHandle();
+    if (handle <= 0) {
+      return -ENOMEM;
+    }
+
+    const view = new DataView(buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    view.setUint32(0, 0, true); // write_pos
+    view.setUint32(4, 0, true); // read_pos
+    view.setUint32(8, cap, true); // capacity_bytes
+    view.setUint32(12, frameBytes, true); // frame_bytes
+    view.setUint32(16, rate, true); // sample_rate
+    view.setUint32(20, ch, true); // channels
+    view.setUint32(24, fmt, true); // format
+    view.setUint32(28, 0, true); // underrun_count
+
+    const stream = {
+      handle,
+      sampleRate: rate,
+      channels: ch,
+      format: fmt,
+      frameBytes,
+      ringOffset,
+      capacityBytes: cap,
+      paused: false,
+      totalBytesWritten: 0,
+      totalBytesConsumed: 0,
+      underrunCount: 0,
+    };
+    streams.set(handle, stream);
+
+    if (typeof onStreamOpen === "function") {
+      onStreamOpen({
+        handle,
+        sampleRate: rate,
+        channels: ch,
+        format: fmt,
+        frameBytes,
+        capacityBytes: cap,
+      });
+    }
+    return handle;
+  }
+
+  function stream_write_notify(handle, bytesWritten) {
+    const stream = streams.get(handle);
+    if (!stream) {
+      return -EBADF;
+    }
+    const written = bytesWritten >>> 0;
+    stream.totalBytesWritten += written;
+
+    const buffer = refreshSharedMemory(
+      memory,
+      stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
+    );
+    const view = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    const writePos = view.getUint32(0, true);
+    const readPos = view.getUint32(4, true);
+    const queuedBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
+
+    if (typeof onStreamWrite === "function") {
+      onStreamWrite({
+        handle,
+        bytesWritten: written,
+        queuedBytes,
+      });
+    }
+    return queuedBytes;
+  }
+
+  function stream_pause(handle, paused) {
+    const stream = streams.get(handle);
+    if (!stream) {
+      return -EBADF;
+    }
+    stream.paused = (paused >>> 0) !== 0;
+    if (typeof onStreamPause === "function") {
+      onStreamPause({ handle, paused: stream.paused });
+    }
+    return 0;
+  }
+
+  function stream_close(handle) {
+    const stream = streams.get(handle);
+    if (!stream) {
+      return -EBADF;
+    }
+    streams.delete(handle);
+    if (typeof onStreamClose === "function") {
+      onStreamClose({ handle });
+    }
+    return 0;
+  }
+
+  function consumeFrames(handle, maxFrames) {
+    const stream = streams.get(handle);
+    if (!stream) {
+      return null;
+    }
+    const reqFrames = maxFrames >>> 0;
+    const buffer = refreshSharedMemory(
+      memory,
+      stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
+    );
+    const header = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    const writePos = header.getUint32(0, true);
+    const readPos = header.getUint32(4, true);
+    const availableBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
+    const availableFrames = Math.floor(availableBytes / stream.frameBytes);
+
+    if (stream.paused) {
+      return {
+        framesRead: 0,
+        bytesRead: 0,
+        underrun: false,
+        pcm: new Uint8Array(0),
+      };
+    }
+
+    const framesRead = Math.min(reqFrames, availableFrames);
+    const bytesRead = framesRead * stream.frameBytes;
+    const underrun = framesRead < reqFrames;
+    if (underrun) {
+      stream.underrunCount += 1;
+      header.setUint32(28, stream.underrunCount >>> 0, true);
+    }
+
+    const pcm = new Uint8Array(bytesRead);
+    if (bytesRead > 0) {
+      const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+      const start = (readPos % stream.capacityBytes) >>> 0;
+      const firstLen = Math.min(bytesRead, stream.capacityBytes - start);
+      pcm.set(new Uint8Array(buffer, dataBase + start, firstLen), 0);
+      if (firstLen < bytesRead) {
+        const secondLen = bytesRead - firstLen;
+        pcm.set(new Uint8Array(buffer, dataBase, secondLen), firstLen);
+      }
+      header.setUint32(4, (readPos + bytesRead) >>> 0, true);
+      stream.totalBytesConsumed += bytesRead;
+    }
+
+    return {
+      framesRead,
+      bytesRead,
+      underrun,
+      pcm,
+    };
+  }
+
+  function retire() {
+    for (const handle of Array.from(streams.keys())) {
+      stream_close(handle);
+    }
+  }
+
+  return {
+    imports: {
+      fex_audio_v1: {
+        stream_open,
+        stream_write_notify,
+        stream_pause,
+        stream_close,
+      },
+    },
+    getStream(handle) {
+      const s = streams.get(handle);
+      if (!s) return undefined;
+      return {
+        handle: s.handle,
+        sampleRate: s.sampleRate,
+        channels: s.channels,
+        format: s.format,
+        frameBytes: s.frameBytes,
+        capacityBytes: s.capacityBytes,
+        paused: s.paused,
+        totalBytesWritten: s.totalBytesWritten,
+        totalBytesConsumed: s.totalBytesConsumed,
+        underrunCount: s.underrunCount,
+      };
+    },
+    consumeFrames,
+    retire,
+    close: retire,
+  };
+}

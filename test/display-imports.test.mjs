@@ -12,6 +12,7 @@ import {
   createSharedInputRing,
   pushEventToSharedRing,
 } from "../runtime/private-display/DisplayImports.js";
+import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
 
 function makeRingInMemory(memory, offset, capacity) {
   const view = new DataView(memory.buffer, offset);
@@ -141,4 +142,88 @@ test("poll_events drains both sharedInputRing and pushEvent into FexDispEventRin
   assert.equal(ev1.timestampMs, 12345);
 
   disp.close();
+});
+
+test("GpuDisplayPresenter uses WebGL2 texSubImage2D quad and falls back to Canvas2D", () => {
+  const glCalls = [];
+  const mockGl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_ALIGNMENT: 0x0cf5,
+    TRIANGLE_STRIP: 0x0005,
+    createShader: (t) => ({ t }),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    deleteShader: () => {},
+    createProgram: () => ({ id: 1 }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => "",
+    deleteProgram: () => glCalls.push(["deleteProgram"]),
+    getUniformLocation: () => ({ loc: 0 }),
+    createTexture: () => ({ tex: 1 }),
+    bindTexture: (t, tex) => glCalls.push(["bindTexture", t, Boolean(tex)]),
+    texParameteri: () => {},
+    texImage2D: (t, lvl, intFmt, w, h) => glCalls.push(["texImage2D", w, h]),
+    pixelStorei: (p, v) => glCalls.push(["pixelStorei", p, v]),
+    texSubImage2D: (t, lvl, x, y, w, h, fmt, type, px) =>
+      glCalls.push(["texSubImage2D", x, y, w, h, px.byteLength]),
+    viewport: (x, y, w, h) => glCalls.push(["viewport", w, h]),
+    useProgram: () => glCalls.push(["useProgram"]),
+    activeTexture: () => {},
+    uniform1i: () => {},
+    drawArrays: (mode, first, count) => glCalls.push(["drawArrays", mode, first, count]),
+    deleteTexture: () => glCalls.push(["deleteTexture"]),
+  };
+  const glCanvas = {
+    width: 0,
+    height: 0,
+    getContext: (id) => (id === "webgl2" ? mockGl : null),
+  };
+
+  const glPresenter = createGpuDisplayPresenter({ canvas: glCanvas });
+  assert.equal(glPresenter.backend, "webgl2");
+  assert.equal(glPresenter.disp_surface_create(1, 16, 12), true);
+  assert.equal(glCanvas.width, 16);
+  assert.equal(glCanvas.height, 12);
+  const patch = new Uint8Array(2 * 3 * 4).fill(0xaa);
+  assert.equal(glPresenter.disp_surface_present(1, 4, 5, 2, 3, patch), true);
+  assert.ok(glCalls.some((c) => c[0] === "texSubImage2D" && c[1] === 4 && c[2] === 5 && c[3] === 2 && c[4] === 3));
+  assert.ok(glCalls.some((c) => c[0] === "drawArrays" && c[3] === 4));
+  assert.equal(glPresenter.getStats().presentCount, 1);
+  assert.equal(glPresenter.disp_surface_destroy(1), true);
+  glPresenter.destroy();
+
+  const putCalls = [];
+  const mock2d = {
+    createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: (img, x, y) => putCalls.push({ x, y, w: img.width, h: img.height, len: img.data.length }),
+  };
+  const canvas2d = {
+    width: 0,
+    height: 0,
+    getContext: (id) => (id === "2d" ? mock2d : null),
+  };
+  const c2dPresenter = createGpuDisplayPresenter({ canvas: canvas2d });
+  assert.equal(c2dPresenter.backend, "canvas2d");
+  assert.equal(c2dPresenter.disp_surface_create(2, 8, 8), true);
+  assert.equal(c2dPresenter.disp_surface_present(2, 1, 2, 2, 2, new Uint8Array(16)), true);
+  assert.equal(putCalls.length, 1);
+  assert.deepEqual(putCalls[0], { x: 1, y: 2, w: 2, h: 2, len: 16 });
+  c2dPresenter.destroy();
 });
