@@ -371,3 +371,34 @@ test("build-private-code-arena-runtime.py calls ensureDisplayBridge() eagerly an
   assert.match(buildPy, /ARENA_SOURCES\s*=\s*\([^)]*"PersistentCodeCache"/);
   assert.match(buildPy, /extraHostFunctions\.set\(\s*"\{DISP_NAMESPACE\}"[\s\S]*?\);\s*ensureDisplayBridge\(\);/);
 });
+
+test("DisplayImports ARGB8888 and XRGB8888 swizzle matches byte-exact RGBA for aligned and unaligned addresses", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(new Uint8Array(ev.pixels)),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const memBytes = new Uint8Array(memory.buffer);
+
+  // Aligned ARGB8888 (offset 1024, stride 8)
+  const h1 = api.surface_create(2, 1, FexDispPixelFormat.ARGB8888, 1024n, 8);
+  memBytes.set([0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd], 1024);
+  assert.equal(api.surface_present(h1, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[0]), [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]);
+
+  // Aligned XRGB8888 (forces alpha=0xFF)
+  const h2 = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 2048n, 8);
+  memBytes.set([0x10, 0x20, 0x30, 0x00, 0x40, 0x50, 0x60, 0x12], 2048);
+  assert.equal(api.surface_present(h2, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[1]), [0x30, 0x20, 0x10, 0xff, 0x60, 0x50, 0x40, 0xff]);
+
+  // Unaligned XRGB8888 (offset 3073, stride 9)
+  const h3 = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 3073n, 9);
+  memBytes.set([0x01, 0x02, 0x03, 0x00, 0x04, 0x05, 0x06, 0x77], 3073);
+  assert.equal(api.surface_present(h3, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[2]), [0x03, 0x02, 0x01, 0xff, 0x06, 0x05, 0x04, 0xff]);
+
+  disp.close();
+});

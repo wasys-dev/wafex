@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,15 @@ REQUIRED_IPC_HEADERS = (
     "sys/eventfd.h",
     "sys/signalfd.h",
     "sys/socket.h",
+)
+PROBE_SOURCE = (
+    "#include <sys/epoll.h>\n"
+    "#include <sys/eventfd.h>\n"
+    "#include <sys/signalfd.h>\n"
+    "#include <sys/socket.h>\n"
+    "#ifndef SCM_RIGHTS\n"
+    "#error missing SCM_RIGHTS\n"
+    "#endif\n"
 )
 
 
@@ -75,6 +85,38 @@ def probe_sdk(sdk_root: Path):
         headers[hdr] = str(found_path) if found_path else None
 
     all_headers_found = all(headers[h] is not None for h in REQUIRED_IPC_HEADERS)
+    if (
+        compiler is not None
+        and (not all_headers_found or not scm_rights_found)
+        and os.access(compiler, os.X_OK)
+        and compiler.stat().st_size > 0
+    ):
+        proc = subprocess.run(
+            [str(compiler), "-E", "-x", "c", "-"],
+            input=PROBE_SOURCE,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            scm_rights_found = True
+            seen_inc = {str(d) for d in include_dirs}
+            marker_re = re.compile(r'^#\s+\d+\s+"([^"]+)"')
+            for line in proc.stdout.splitlines():
+                match = marker_re.match(line)
+                if not match:
+                    continue
+                inc_path = match.group(1)
+                for hdr in REQUIRED_IPC_HEADERS:
+                    if headers[hdr] is None and (inc_path.endswith("/" + hdr) or inc_path == hdr):
+                        headers[hdr] = inc_path
+                        if inc_path.endswith("/" + hdr):
+                            inc_root = inc_path[: -(len(hdr) + 1)]
+                            if inc_root and inc_root not in seen_inc:
+                                seen_inc.add(inc_root)
+                                include_dirs.append(Path(inc_root))
+            all_headers_found = all(headers[h] is not None for h in REQUIRED_IPC_HEADERS)
+
     ready = compiler is not None and all_headers_found and scm_rights_found
     return {
         "schemaVersion": 1,

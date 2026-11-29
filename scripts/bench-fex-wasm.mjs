@@ -503,8 +503,13 @@ function benchDisplayBufferReuse() {
   const src = new Uint8Array(memory.buffer, 4096, frameBytes);
   const tFresh0 = performance.now();
   for (let i = 0; i < iterations; i++) {
-    const fresh = new Uint8Array(frameBytes);
-    fresh.set(src);
+    const fresh = new Uint8ClampedArray(frameBytes);
+    for (let p = 0; p < frameBytes; p += 4) {
+      fresh[p] = src[p + 2];
+      fresh[p + 1] = src[p + 1];
+      fresh[p + 2] = src[p];
+      fresh[p + 3] = src[p + 3];
+    }
     lastPixels = fresh;
   }
   const freshMs = Math.max(0.001, performance.now() - tFresh0);
@@ -518,6 +523,39 @@ function benchDisplayBufferReuse() {
     iterations,
     durationMs: reusedMs,
     details: { reusedMs, freshMs },
+  };
+}
+
+function benchDisplaySwizzleThroughput() {
+  const width = 1280;
+  const height = 720;
+  const frameBytes = width * height * 4;
+  const pages = Math.ceil((4096 + frameBytes) / 65536);
+  const memory = new WebAssembly.Memory({ initial: pages });
+  new Uint8Array(memory.buffer, 4096, frameBytes).fill(0x5a);
+  const disp = createDisplayImports({
+    memory,
+    onSurfaceCreate: () => {},
+    onPresent: () => {},
+    onSurfaceDestroy: () => {},
+  });
+  const fexDisp = disp.imports.fex_disp_v1;
+  const handle = fexDisp.surface_create(width, height, 1, 4096n, width * 4);
+  const iterations = 60;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    fexDisp.surface_present(handle, 0, 0, width, height, 0);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  fexDisp.surface_destroy(handle);
+  const totalMiB = (iterations * frameBytes) / (1024 * 1024);
+  return {
+    metric: "display_swizzle_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { width, height },
   };
 }
 
@@ -538,6 +576,7 @@ async function main() {
     vulkan_bindgroup_cache_hit: await sampleMedian(benchVulkanBindGroupCacheHit, args.samples),
     code_arena_module_cache: await sampleMedian(benchCodeArenaModuleCache, args.samples),
     display_buffer_reuse: await sampleMedian(benchDisplayBufferReuse, args.samples),
+    display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
   };
 
   let browser = null;

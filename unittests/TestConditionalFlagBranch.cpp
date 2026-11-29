@@ -276,6 +276,34 @@ void TestFusedCompareAndBranchAndByteSavings() {
   assert(!FEXCore::CPU::Wasm64::TryEmitFusedCompareAndBranch(BadDepth, 64, 0, 0, 1, 5));
   assert(FinishInstructionBytes(BadDepth).empty());
 }
+
+void TestZeroComparisonPeepholeInConditionalBranch() {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::ValType;
+
+  FunctionEmitter Fn{{ValType::I64}};
+  Fn.Block();
+  Fn.LocalGet(0);
+  Fn.I64Const(0);
+  Fn.I64Eq();
+  Fn.If();
+  assert(Fn.Br(1));
+  Fn.End();
+  Fn.End();
+
+  const std::vector<uint8_t> Expected = {
+    static_cast<uint8_t>(CodeEmitter::Wasm::Block),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+    static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+    static_cast<uint8_t>(CodeEmitter::Wasm::I64Eqz),
+    static_cast<uint8_t>(CodeEmitter::Wasm::If),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Br), 1,
+    static_cast<uint8_t>(CodeEmitter::Wasm::End),
+    static_cast<uint8_t>(CodeEmitter::Wasm::End),
+  };
+  assert(FinishInstructionBytes(Fn) == Expected);
+}
 } // namespace
 
 int main() {
@@ -283,5 +311,6 @@ int main() {
   TestCarryArithmeticWidthsAndGarbageUpperBits();
   TestFusedCompareConditionOpcodes();
   TestFusedCompareAndBranchAndByteSavings();
+  TestZeroComparisonPeepholeInConditionalBranch();
   return 0;
 }

@@ -304,3 +304,113 @@ test("build-l2-wineserver-wasm64.py --dry-run probes SDK compiler + IPC headers 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-l2-wineserver-wasm64.py falls back to executable compiler preprocessor probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wineserver-cc-probe-"));
+  try {
+    const sdkRoot = path.join(tmpDir, "sdk");
+    const binDir = path.join(sdkRoot, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const ccPath = path.join(binDir, "wasm-linux-dlopen-cc");
+    fs.writeFileSync(
+      ccPath,
+      `#!/bin/sh
+cat >/dev/null
+echo '# 1 "/nix/store/mock-musl/include/sys/epoll.h"'
+echo '# 1 "/nix/store/mock-musl/include/sys/eventfd.h"'
+echo '# 1 "/nix/store/mock-musl/include/sys/signalfd.h"'
+echo '# 1 "/nix/store/mock-musl/include/sys/socket.h"'
+exit 0
+`,
+    );
+    fs.chmodSync(ccPath, 0o755);
+
+    const outJson = path.join(tmpDir, "probe.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-l2-wineserver-wasm64.py"),
+        "--dry-run",
+        "--sdk-root",
+        sdkRoot,
+        "--output-json",
+        outJson,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const report = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    assert.equal(report.ready, true);
+    assert.equal(report.allHeadersFound, true);
+    assert.equal(report.scmRightsFound, true);
+    assert.equal(report.headers["sys/epoll.h"], "/nix/store/mock-musl/include/sys/epoll.h");
+    assert.ok(report.includeDirs.includes("/nix/store/mock-musl/include"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py stages DXVK DLLs into usr/share/dxvk/x64 and preseeded prefix system32", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-dxvk-test-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const preseedDir = path.join(tmpDir, "preseed");
+    const dxvkSrc = path.join(tmpDir, "dxvk-src");
+    const dxvkX64 = path.join(dxvkSrc, "dxvk-2.4.1/x64");
+    fs.mkdirSync(preseedDir, { recursive: true });
+    fs.mkdirSync(dxvkX64, { recursive: true });
+    fs.writeFileSync(path.join(preseedDir, "system.reg"), "REG\n");
+    for (const dll of ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]) {
+      fs.writeFileSync(path.join(dxvkX64, dll), `MZ-${dll}`);
+    }
+    const tarball = path.join(tmpDir, "dxvk-2.4.1.tar.gz");
+    execFileSync("tar", ["-czf", tarball, "-C", dxvkSrc, "dxvk-2.4.1"]);
+
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--preseed-prefix",
+        preseedDir,
+        "--dxvk-tarball",
+        tarball,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.deepEqual(manifest.dxvkDlls, [
+      "usr/share/dxvk/x64/d3d9.dll",
+      "usr/share/dxvk/x64/d3d10core.dll",
+      "usr/share/dxvk/x64/d3d11.dll",
+      "usr/share/dxvk/x64/dxgi.dll",
+    ]);
+
+    for (const dll of ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]) {
+      assert.equal(
+        fs.readFileSync(path.join(workDir, "rootfs/usr/share/dxvk/x64", dll), "utf8"),
+        `MZ-${dll}`,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(workDir, "rootfs/root/.wine/drive_c/windows/system32", dll), "utf8"),
+        `MZ-${dll}`,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/drive_c/windows/system32", dll), "utf8"),
+        `MZ-${dll}`,
+      );
+    }
+
+    const fastRunText = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunText, /WINEARCH="\$\{WINEARCH:-win64\}"/);
+    assert.match(fastRunText, /WINEDEBUG="\$\{WINEDEBUG:--all\}"/);
+    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

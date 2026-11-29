@@ -623,6 +623,88 @@ void TestSimdV128AndLocalTeePeephole() {
   }
 }
 
+void TestZeroConstPeepholes() {
+  using namespace CodeEmitter;
+
+  // 1. I32Const(0); I32Eq() -> I32Eqz() (0x45), saving 2 bytes.
+  {
+    FunctionEmitter Fn{{ValType::I32}};
+    Fn.LocalGet(0);
+    Fn.I32Const(0);
+    Fn.I32Eq();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {0x00, 0x20, 0x00, 0x45, 0x0F, 0x0B};
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // 2. I64Const(0); I64Eq() -> I64Eqz() (0x50), saving 2 bytes.
+  {
+    FunctionEmitter Fn{{ValType::I64}};
+    Fn.LocalGet(0);
+    Fn.I64Const(0);
+    Fn.I64Eq();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {0x00, 0x20, 0x00, 0x50, 0x0F, 0x0B};
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // 3. I32Const(0); I32Add() -> no-op, saving 3 bytes.
+  {
+    FunctionEmitter Fn{{ValType::I32}};
+    Fn.LocalGet(0);
+    Fn.I32Const(0);
+    Fn.I32Add();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {0x00, 0x20, 0x00, 0x0F, 0x0B};
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // 4. I64Const(0); I64Add() -> no-op, saving 3 bytes.
+  {
+    FunctionEmitter Fn{{ValType::I64}};
+    Fn.LocalGet(0);
+    Fn.I64Const(0);
+    Fn.I64Add();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {0x00, 0x20, 0x00, 0x0F, 0x0B};
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // 5. Non-zero constants and control-flow barriers must NOT fold.
+  {
+    FunctionEmitter Fn{{ValType::I64}};
+    Fn.LocalGet(0);
+    Fn.I64Const(1);
+    Fn.I64Add();
+    Fn.I64Const(0);
+    Fn.Call(0);
+    Fn.I64Add();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {
+        0x00,
+        0x20, 0x00,
+        0x42, 0x01,
+        0x7C,
+        0x42, 0x00,
+        0x10, 0x00,
+        0x7C,
+        0x0F,
+        0x0B,
+    };
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -639,6 +721,7 @@ int main() {
   TestSelectOpcode();
   TestFunctionImportsAndAbsoluteIndices();
   TestSimdV128AndLocalTeePeephole();
+  TestZeroConstPeepholes();
   printf("TestEmitter: all pass\n");
   return 0;
 }

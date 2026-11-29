@@ -49,6 +49,7 @@ export const FexDispPixelFormat = Object.freeze({
   ARGB8888: 1,
   RGBA8888: 2,
   ABGR8888: 3,
+  XRGB8888: 4,
 });
 
 export const FexDispPresentFlags = Object.freeze({
@@ -189,6 +190,11 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
   if (scratch) {
     if (!scratch.rgbaBuffer || scratch.rgbaBuffer.byteLength < needed) {
       scratch.rgbaBuffer = new Uint8Array(needed);
+      scratch.rgbaU32 = new Uint32Array(
+        scratch.rgbaBuffer.buffer,
+        scratch.rgbaBuffer.byteOffset,
+        scratch.rgbaBuffer.byteLength >>> 2,
+      );
     }
     out = scratch.rgbaBuffer.subarray(0, needed);
   } else {
@@ -209,6 +215,23 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
   }
 
   if (format === FexDispPixelFormat.ARGB8888) {
+    if ((src.byteOffset & 3) === 0 && (strideBytes & 3) === 0) {
+      const srcU32 =
+        scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
+      const dstU32 =
+        scratch?.rgbaU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
+      const srcStrideU32 = strideBytes >>> 2;
+      for (let row = 0; row < rh; row++) {
+        const sBase = (ry + row) * srcStrideU32 + rx;
+        const dBase = row * rw;
+        for (let col = 0; col < rw; col++) {
+          const px = srcU32[sBase + col];
+          dstU32[dBase + col] =
+            ((px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16)) >>> 0;
+        }
+      }
+      return out;
+    }
     for (let row = 0; row < rh; row++) {
       let s = (ry + row) * strideBytes + rx * 4;
       let d = row * dstRowBytes;
@@ -217,6 +240,43 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
         out[d + 1] = src[s + 1];
         out[d + 2] = src[s];
         out[d + 3] = src[s + 3];
+        s += 4;
+        d += 4;
+      }
+    }
+    return out;
+  }
+
+  if (format === FexDispPixelFormat.XRGB8888) {
+    if ((src.byteOffset & 3) === 0 && (strideBytes & 3) === 0) {
+      const srcU32 =
+        scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
+      const dstU32 =
+        scratch?.rgbaU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
+      const srcStrideU32 = strideBytes >>> 2;
+      for (let row = 0; row < rh; row++) {
+        const sBase = (ry + row) * srcStrideU32 + rx;
+        const dBase = row * rw;
+        for (let col = 0; col < rw; col++) {
+          const px = srcU32[sBase + col];
+          dstU32[dBase + col] =
+            ((px & 0x0000ff00) |
+              ((px & 0x00ff0000) >>> 16) |
+              ((px & 0x000000ff) << 16) |
+              0xff000000) >>>
+            0;
+        }
+      }
+      return out;
+    }
+    for (let row = 0; row < rh; row++) {
+      let s = (ry + row) * strideBytes + rx * 4;
+      let d = row * dstRowBytes;
+      for (let col = 0; col < rw; col++) {
+        out[d] = src[s + 2];
+        out[d + 1] = src[s + 1];
+        out[d + 2] = src[s];
+        out[d + 3] = 0xff;
         s += 4;
         d += 4;
       }
@@ -293,7 +353,7 @@ export function createDisplayImports({
       w > maxWidth ||
       h > maxHeight ||
       fmt < FexDispPixelFormat.ARGB8888 ||
-      fmt > FexDispPixelFormat.ABGR8888 ||
+      fmt > FexDispPixelFormat.XRGB8888 ||
       stride < w * 4 ||
       typeof shmGuestPtr !== "bigint" ||
       shmGuestPtr < 0n
@@ -374,6 +434,10 @@ export function createDisplayImports({
     if (surface.shmBuffer !== buffer) {
       surface.shmBuffer = buffer;
       surface.shmView = new Uint8Array(buffer, surface.shmAddr, surface.byteLength);
+      surface.shmU32 =
+        (surface.shmAddr & 3) === 0 && (surface.strideBytes & 3) === 0
+          ? new Uint32Array(buffer, surface.shmAddr, surface.byteLength >>> 2)
+          : null;
     }
     const src = surface.shmView;
     const pixels = copyDirtyRectPixels(

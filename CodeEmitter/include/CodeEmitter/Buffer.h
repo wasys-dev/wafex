@@ -88,6 +88,12 @@ public:
     Data[Offset] = V;
   }
 
+  void Truncate(size_t NewSize) {
+    if (NewSize < Data.size()) {
+      Data.resize(NewSize);
+    }
+  }
+
   void Clear() {
     Data.clear();
   }
