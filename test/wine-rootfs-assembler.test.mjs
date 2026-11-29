@@ -47,7 +47,7 @@ test("assemble-wine-rootfs.py --dry-run writes valid manifest and rejects unsafe
     assert.equal(manifest.schemaVersion, 1);
     assert.equal(manifest.dryRun, true);
     assert.equal(manifest.sizeMib, 256);
-    assert.equal(manifest.shTarget, "dash");
+    assert.equal(manifest.shTarget, "/usr/bin/dash");
     assert.deepEqual(manifest.hostThunks, ["usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"]);
     assert.deepEqual(manifest.guestThunks, [
       "usr/lib/x86_64-linux-gnu/libvulkan.so.1",
@@ -229,7 +229,7 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.wineFastRun, "usr/local/bin/wine-fast-run");
-    assert.deepEqual(manifest.preseededTargets, ["root/.wine", "tmp/wineprefix"]);
+    assert.deepEqual(manifest.preseededTargets, ["tmp/wineprefix"]);
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const fastRunText = fs.readFileSync(fastRunPath, "utf8");
@@ -240,14 +240,8 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
     assert.match(fastRunText, /WINEDLLPATH=/);
     assert.ok((fs.statSync(fastRunPath).mode & 0o111) !== 0);
 
-    assert.equal(
-      fs.readFileSync(path.join(workDir, "rootfs/root/.wine/system.reg"), "utf8"),
-      "WINE REGISTRY Version 2\n",
-    );
-    assert.equal(
-      fs.readFileSync(path.join(workDir, "rootfs/root/.wine/.update-timestamp"), "utf8"),
-      "disable\n",
-    );
+    assert.equal(fs.readlinkSync(path.join(workDir, "rootfs/bin/sh")), "/usr/bin/dash");
+    assert.equal(fs.readlinkSync(path.join(workDir, "rootfs/root/.wine")), "/tmp/wineprefix");
     assert.equal(
       fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8"),
       "WINE REGISTRY Version 2\n",
@@ -256,6 +250,22 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
       fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/.update-timestamp"), "utf8"),
       "disable\n",
     );
+
+    // Re-running with --preseed-prefix must be idempotent (no Errno 17).
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--preseed-prefix",
+        preseedDir,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fs.readlinkSync(path.join(workDir, "rootfs/root/.wine")), "/tmp/wineprefix");
 
     const helpOut = execFileSync(
       "python3",
@@ -405,10 +415,6 @@ test("assemble-wine-rootfs.py stages DXVK DLLs into usr/share/dxvk/x64 and prese
         `MZ-${dll}`,
       );
       assert.equal(
-        fs.readFileSync(path.join(workDir, "rootfs/root/.wine/drive_c/windows/system32", dll), "utf8"),
-        `MZ-${dll}`,
-      );
-      assert.equal(
         fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/drive_c/windows/system32", dll), "utf8"),
         `MZ-${dll}`,
       );
@@ -419,12 +425,10 @@ test("assemble-wine-rootfs.py stages DXVK DLLs into usr/share/dxvk/x64 and prese
     assert.match(fastRunText, /WINEDEBUG="\$\{WINEDEBUG:--all\}"/);
     assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n/);
 
-    for (const prefixRel of ["root/.wine", "tmp/wineprefix"]) {
-      const userReg = fs.readFileSync(path.join(workDir, "rootfs", prefixRel, "user.reg"), "utf8");
-      assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]/);
-      for (const key of ["d3d9", "d3d10core", "d3d11", "dxgi"]) {
-        assert.match(userReg, new RegExp(`"${key}"="native,builtin"`));
-      }
+    const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]/);
+    for (const key of ["d3d9", "d3d10core", "d3d11", "dxgi"]) {
+      assert.match(userReg, new RegExp(`"${key}"="native,builtin"`));
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -544,6 +548,41 @@ test("assemble-wine-rootfs.py stages --wineserver-wasm64 as executable", () => {
     assert.equal(manifest.wineserverWasm64, "usr/local/bin/wineserver-wasm64");
     const staged = path.join(workDir, "rootfs/usr/local/bin/wineserver-wasm64");
     assert.ok((fs.statSync(staged).mode & 0o111) !== 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py creates lib64/ld-linux-x86-64.so.2 symlink and passes -O ^metadata_csum", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-ld-link-test-"));
+  try {
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json, pathlib
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+rootfs = pathlib.Path(${JSON.stringify(tmpDir)})
+(rootfs / "usr/lib/x86_64-linux-gnu").mkdir(parents=True, exist_ok=True)
+(rootfs / "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").write_bytes(b"")
+created = mod.ensure_dynamic_linker_symlink(rootfs)
+print(json.dumps({"created": created}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(pyOut);
+    assert.equal(parsed.created, "lib64/ld-linux-x86-64.so.2 -> /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2");
+    assert.equal(
+      fs.readlinkSync(path.join(tmpDir, "lib64/ld-linux-x86-64.so.2")),
+      "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    );
+    const asmPy = fs.readFileSync(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"), "utf8");
+    assert.match(asmPy, /"-O",\s*"\^metadata_csum"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
