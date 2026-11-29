@@ -133,7 +133,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ]; then\n'
         '  export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
         'else\n'
-        '  export WINESERVER="${WINESERVER:-/usr/bin/wineserver}"\n'
+        '  export WINESERVER="${WINESERVER:-/usr/lib/wine/wineserver64}"\n'
         'fi\n'
         'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
         'exec "${WINELOADER}" "$@"\n',
@@ -218,16 +218,7 @@ def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
     return staged_dlls
 
 
-def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
-    prefix_dir.mkdir(parents=True, exist_ok=True)
-    user_reg = prefix_dir / "user.reg"
-    override_keys = ("d3d9", "d3d10core", "d3d11", "dxgi")
-    if user_reg.is_file():
-        lines = user_reg.read_text(encoding="utf-8", errors="replace").splitlines()
-    else:
-        lines = ["WINE REGISTRY Version 2", ""]
-
-    section_header = "[Software\\\\Wine\\\\DllOverrides]"
+def _ensure_reg_section_entries(lines: list[str], section_header: str, entries: tuple[tuple[str, str], ...]):
     section_idx = None
     for idx, line in enumerate(lines):
         if line.strip().lower() == section_header.lower():
@@ -238,30 +229,68 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
         if lines and lines[-1] != "":
             lines.append("")
         lines.append(section_header)
-        for key in override_keys:
-            lines.append(f'"{key}"="native,builtin"')
-    else:
-        end_idx = len(lines)
-        for idx in range(section_idx + 1, len(lines)):
-            if lines[idx].strip().startswith("["):
-                end_idx = idx
-                break
-        existing = {}
-        for idx in range(section_idx + 1, end_idx):
-            stripped = lines[idx].strip()
-            for key in override_keys:
-                if stripped.startswith(f'"{key}"='):
-                    existing[key] = idx
-        insert_offset = end_idx
-        for key in override_keys:
-            entry = f'"{key}"="native,builtin"'
-            if key in existing:
-                lines[existing[key]] = entry
-            else:
-                lines.insert(insert_offset, entry)
-                insert_offset += 1
+        for key, value in entries:
+            lines.append(f'"{key}"="{value}"')
+        return
 
+    end_idx = len(lines)
+    for idx in range(section_idx + 1, len(lines)):
+        if lines[idx].strip().startswith("["):
+            end_idx = idx
+            break
+    existing = {}
+    for idx in range(section_idx + 1, end_idx):
+        stripped = lines[idx].strip()
+        for key, _ in entries:
+            if stripped.startswith(f'"{key}"='):
+                existing[key] = idx
+    insert_offset = end_idx
+    for key, value in entries:
+        entry = f'"{key}"="{value}"'
+        if key in existing:
+            lines[existing[key]] = entry
+        else:
+            lines.insert(insert_offset, entry)
+            insert_offset += 1
+
+
+def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
+    prefix_dir.mkdir(parents=True, exist_ok=True)
+    user_reg = prefix_dir / "user.reg"
+    if user_reg.is_file():
+        lines = user_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+    else:
+        lines = ["WINE REGISTRY Version 2", ""]
+
+    _ensure_reg_section_entries(
+        lines,
+        "[Software\\\\Wine\\\\DllOverrides]",
+        (("d3d9", "native,builtin"), ("d3d10core", "native,builtin"), ("d3d11", "native,builtin"), ("dxgi", "native,builtin")),
+    )
+    _ensure_reg_section_entries(
+        lines,
+        "[Software\\\\Wine\\\\Drivers]",
+        (("Graphics", "wayland,x11"),),
+    )
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def ensure_wine_zlib_dll(rootfs: Path):
+    src = rootfs / "usr/x86_64-w64-mingw32/lib/zlib1.dll"
+    if not src.is_file():
+        return []
+    copied = []
+    wine_win64 = rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-windows"
+    wine_win64.mkdir(parents=True, exist_ok=True)
+    dst_wine = wine_win64 / "zlib1.dll"
+    shutil.copy2(src, dst_wine)
+    copied.append("usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll")
+
+    sys32 = rootfs / "tmp/wineprefix/drive_c/windows/system32"
+    if sys32.is_dir():
+        shutil.copy2(src, sys32 / "zlib1.dll")
+        copied.append("tmp/wineprefix/drive_c/windows/system32/zlib1.dll")
+    return copied
 
 
 def remove_path_if_exists(path: Path):
@@ -443,6 +472,8 @@ def main():
         staged_dxvk_dlls = []
         if dxvk_tarball_path is not None:
             staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets)
+
+        ensure_wine_zlib_dll(rootfs)
 
         staged_wineserver_wasm64 = None
         if args.wineserver_wasm64 is not None:

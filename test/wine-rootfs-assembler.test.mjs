@@ -675,7 +675,7 @@ test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine
         env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv" },
       },
     ).trim();
-    assert.equal(defaultOut, "/usr/bin/wineserver");
+    assert.equal(defaultOut, "/usr/lib/wine/wineserver64");
 
     const wasm64Out = execFileSync(
       "sh",
@@ -721,6 +721,57 @@ print(json.dumps({"created": created}))
       "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
     );
     void printenvBin;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py sets Graphics=wayland,x11 in user.reg and copies mingw zlib1.dll", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-drivers-zlib-"));
+  try {
+    const rootfsDir = path.join(tmpDir, "rootfs");
+    const prefixDir = path.join(rootfsDir, "tmp/wineprefix");
+    const sys32Dir = path.join(prefixDir, "drive_c/windows/system32");
+    fs.mkdirSync(sys32Dir, { recursive: true });
+    const mingwZlib = path.join(rootfsDir, "usr/x86_64-w64-mingw32/lib/zlib1.dll");
+    fs.mkdirSync(path.dirname(mingwZlib), { recursive: true });
+    fs.writeFileSync(mingwZlib, "ZLIB_DLL_BYTES");
+
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+rootfs = Path(${JSON.stringify(rootfsDir)})
+mod.ensure_dxvk_user_reg_overrides(rootfs / "tmp/wineprefix")
+copied = mod.ensure_wine_zlib_dll(rootfs)
+print(json.dumps({"copied": copied}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(pyOut);
+    assert.deepEqual(parsed.copied, [
+      "usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll",
+      "tmp/wineprefix/drive_c/windows/system32/zlib1.dll",
+    ]);
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll"), "utf8"),
+      "ZLIB_DLL_BYTES",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(sys32Dir, "zlib1.dll"), "utf8"),
+      "ZLIB_DLL_BYTES",
+    );
+
+    const userReg = fs.readFileSync(path.join(prefixDir, "user.reg"), "utf8");
+    assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]/);
+    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\]\n"Graphics"="wayland,x11"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

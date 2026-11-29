@@ -136,11 +136,6 @@ namespace {
     Function.V128And();
   }
 
-  void EmitMaskLow64(CodeEmitter::FunctionEmitter& Function) {
-    Function.V128Const(std::array<uint8_t, 16> {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
-    Function.V128And();
-  }
-
   void EmitGPRLaneValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
                         uint32_t Width, uint64_t GuestEntry) {
     EmitValue(Function, IR, Value, GuestEntry);
@@ -243,24 +238,27 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
     if (RegisterWidth == 256) {
       const uint32_t SourceWidth = VectorSourceBitWidth(IR, Op->DestVector, RegisterWidth, "VInsGPR destination");
       Require(SourceWidth == RegisterWidth, "Wasm64 VInsGPR destination must provide all {} bits", RegisterWidth);
-      EmitVectorHalf(Function, IR, Op->DestVector, SourceWidth, 0, "VInsGPR");
-      Function.LocalSet(WasmMemoryVectorLocal);
-      EmitVectorHalf(Function, IR, Op->DestVector, SourceWidth, 1, "VInsGPR");
-      Function.LocalSet(WasmSystemVectorLocal);
-
       const uint32_t LanesPerHalf = 128 / Width;
       const bool HighHalf = Op->DestIdx >= LanesPerHalf;
       const uint8_t Lane = static_cast<uint8_t>(HighHalf ? Op->DestIdx - LanesPerHalf : Op->DestIdx);
-      const uint32_t VectorLocal = HighHalf ? WasmSystemVectorLocal : WasmMemoryVectorLocal;
-      Function.LocalGet(VectorLocal);
+      const uint32_t SrcLow = VectorHalfLocal(Op->DestVector, 0, IR, "VInsGPR");
+      const uint32_t SrcHigh = VectorHalfLocal(Op->DestVector, 1, IR, "VInsGPR");
+      const uint32_t DestLow = VectorDestinationLocal(CodeNode);
+      const uint32_t DestHigh = VectorDestinationHighLocal(CodeNode);
+
+      const uint32_t TargetSrc = HighHalf ? SrcHigh : SrcLow;
+      const uint32_t TargetDest = HighHalf ? DestHigh : DestLow;
+      const uint32_t UnmodifiedSrc = HighHalf ? SrcLow : SrcHigh;
+      const uint32_t UnmodifiedDest = HighHalf ? DestLow : DestHigh;
+
+      Function.LocalGet(TargetSrc);
       EmitGPRLaneValue(Function, IR, Op->Src, Width, GuestEntry);
       EmitReplaceLane(Function, Width, Lane);
-      Function.LocalSet(VectorLocal);
-
-      Function.LocalGet(WasmMemoryVectorLocal);
-      Function.LocalSet(VectorDestinationLocal(CodeNode));
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalSet(VectorDestinationHighLocal(CodeNode));
+      Function.LocalSet(TargetDest);
+      if (UnmodifiedSrc != UnmodifiedDest) {
+        Function.LocalGet(UnmodifiedSrc);
+        Function.LocalSet(UnmodifiedDest);
+      }
       return;
     }
     Require(RegisterWidth == 128, "Wasm64 VInsGPR currently supports 128-bit vectors outside the paired i256 path");
@@ -288,29 +286,32 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
     if (RegisterWidth == 256) {
       Require(DestSourceWidth == RegisterWidth,
               "Wasm64 VInsElement destination must provide all {} bits to preserve unmodified lanes", RegisterWidth);
-      EmitVectorHalf(Function, IR, Op->DestVector, DestSourceWidth, 0, "VInsElement destination");
-      Function.LocalSet(WasmMemoryVectorLocal);
-      EmitVectorHalf(Function, IR, Op->DestVector, DestSourceWidth, 1, "VInsElement destination");
-      Function.LocalSet(WasmSystemVectorLocal);
-
       const uint32_t LanesPerHalf = 128 / Width;
       const uint32_t SourceHalf = Op->SrcIdx / LanesPerHalf;
       const uint8_t SourceLane = static_cast<uint8_t>(Op->SrcIdx % LanesPerHalf);
       const bool DestHighHalf = Op->DestIdx >= LanesPerHalf;
       const uint8_t DestLane = static_cast<uint8_t>(DestHighHalf ? Op->DestIdx - LanesPerHalf : Op->DestIdx);
-      const uint32_t DestLocal = DestHighHalf ? WasmSystemVectorLocal : WasmMemoryVectorLocal;
+
+      const uint32_t SrcLow = VectorHalfLocal(Op->DestVector, 0, IR, "VInsElement destination");
+      const uint32_t SrcHigh = VectorHalfLocal(Op->DestVector, 1, IR, "VInsElement destination");
+      const uint32_t DestLow = VectorDestinationLocal(CodeNode);
+      const uint32_t DestHigh = VectorDestinationHighLocal(CodeNode);
+
+      const uint32_t TargetSrc = DestHighHalf ? SrcHigh : SrcLow;
+      const uint32_t TargetDest = DestHighHalf ? DestHigh : DestLow;
+      const uint32_t UnmodifiedSrc = DestHighHalf ? SrcLow : SrcHigh;
+      const uint32_t UnmodifiedDest = DestHighHalf ? DestLow : DestHigh;
       const uint32_t SourceLocal = VectorHalfLocal(Op->SrcVector, SourceHalf, IR, "VInsElement source");
 
-      Function.LocalGet(DestLocal);
+      Function.LocalGet(TargetSrc);
       Function.LocalGet(SourceLocal);
       EmitExtractLane(Function, Width, SourceLane);
       EmitReplaceLane(Function, Width, DestLane);
-      Function.LocalSet(DestLocal);
-
-      Function.LocalGet(WasmMemoryVectorLocal);
-      Function.LocalSet(VectorDestinationLocal(CodeNode));
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalSet(VectorDestinationHighLocal(CodeNode));
+      Function.LocalSet(TargetDest);
+      if (UnmodifiedSrc != UnmodifiedDest) {
+        Function.LocalGet(UnmodifiedSrc);
+        Function.LocalSet(UnmodifiedDest);
+      }
       return;
     }
 
@@ -320,12 +321,10 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
     if (IROp->Size == IR::OpSize::i64Bit) {
       const uint32_t DestinationSourceWidth = DestSourceWidth;
       EmitFPRValue(Function, IR, Op->DestVector);
-      // A typed narrow destination contributes only its declared low bits;
-      // discard stale local bytes, and restrict the result to the low 64 bits.
+      // A typed narrow 32-bit destination contributes only its low 32 bits;
+      // the upper 64 bits are cleared by EmitClearVectorUpper64 below.
       if (DestinationSourceWidth == 32) {
         EmitMaskLow32(Function);
-      } else {
-        EmitMaskLow64(Function);
       }
       EmitFPRValue(Function, IR, Op->SrcVector);
     } else {
@@ -369,8 +368,7 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
     EmitExtractLane(Function, Width, Op->Index);
     EmitSplat(Function, Width);
     if (IROp->Size == IR::OpSize::i64Bit) {
-      Function.I64Const(0);
-      Require(Function.I64x2ReplaceLane(1), "Wasm64 VDupElement could not clear its 64-bit result upper half");
+      EmitClearVectorUpper64(Function);
     }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;

@@ -4,6 +4,24 @@ import { lowerPushConstantsWgsl } from "./NagaSpirvBridge.js";
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
 import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 
+const VK_COMPARE_OPS = Object.freeze([
+  "never",
+  "less",
+  "equal",
+  "less-equal",
+  "greater",
+  "not-equal",
+  "greater-equal",
+  "always",
+]);
+const VK_TOPOLOGIES = Object.freeze([
+  "point-list",
+  "line-list",
+  "line-strip",
+  "triangle-list",
+  "triangle-strip",
+]);
+
 export const FexGpuVulkanOpcode = Object.freeze({
   VK_CREATE_INSTANCE: 0x100,
   VK_CREATE_DEVICE: 0x101,
@@ -1028,7 +1046,74 @@ export function createVulkanWebGPUExecutor({
     inRenderPass: false,
     softBuffers: new Map(),
     softFramebuffers: new Map(),
+    mruBufferId: -1,
+    mruBuffer: null,
+    mruPipelineId: -1,
+    mruPipeline: null,
+    mruBindGroupId: -1,
+    mruBindGroup: null,
+    mruImageId: -1,
+    mruImage: null,
+    mruImageViewId: -1,
+    mruImageView: null,
+    mruSwapchainId: -1,
+    mruSwapchain: null,
   };
+
+  function getBufferFast(id) {
+    if (id === state.mruBufferId && state.mruBuffer !== null) return state.mruBuffer;
+    const v = state.buffers.get(id);
+    if (v !== undefined) {
+      state.mruBufferId = id;
+      state.mruBuffer = v;
+    }
+    return v;
+  }
+  function getPipelineFast(id) {
+    if (id === state.mruPipelineId && state.mruPipeline !== null) return state.mruPipeline;
+    const v = state.pipelines.get(id);
+    if (v !== undefined) {
+      state.mruPipelineId = id;
+      state.mruPipeline = v;
+    }
+    return v;
+  }
+  function getBindGroupFast(id) {
+    if (id === state.mruBindGroupId && state.mruBindGroup !== null) return state.mruBindGroup;
+    const v = state.bindGroups.get(id);
+    if (v !== undefined) {
+      state.mruBindGroupId = id;
+      state.mruBindGroup = v;
+    }
+    return v;
+  }
+  function getImageFast(id) {
+    if (id === state.mruImageId && state.mruImage !== null) return state.mruImage;
+    const v = state.images.get(id);
+    if (v !== undefined) {
+      state.mruImageId = id;
+      state.mruImage = v;
+    }
+    return v;
+  }
+  function getImageViewFast(id) {
+    if (id === state.mruImageViewId && state.mruImageView !== null) return state.mruImageView;
+    const v = state.imageViews.get(id);
+    if (v !== undefined) {
+      state.mruImageViewId = id;
+      state.mruImageView = v;
+    }
+    return v;
+  }
+  function getSwapchainFast(id) {
+    if (id === state.mruSwapchainId && state.mruSwapchain !== null) return state.mruSwapchain;
+    const v = state.swapchains.get(id);
+    if (v !== undefined) {
+      state.mruSwapchainId = id;
+      state.mruSwapchain = v;
+    }
+    return v;
+  }
 
   function getOrCreateSoftFramebuffer(swapchainId) {
     const sc = state.swapchains.get(swapchainId);
@@ -1072,7 +1157,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         if (next.type === FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE && next.bindPoint !== 1) {
-          if (state.pipelines.get(next.pipelineId)?.depthEnable) return true;
+          if (getPipelineFast(next.pipelineId)?.depthEnable) return true;
         }
       }
       return false;
@@ -1095,6 +1180,7 @@ export function createVulkanWebGPUExecutor({
             height: cmd.height,
             format: cmd.format,
           });
+          if (state.mruSwapchainId === cmd.swapchainId) state.mruSwapchainId = -1;
           state.activeSwapchainId = cmd.swapchainId;
           break;
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
@@ -1436,7 +1522,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         if (next.type === FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE && next.bindPoint !== 1) {
-          if (state.pipelines.get(next.pipelineId)?.depthEnable) return true;
+          if (getPipelineFast(next.pipelineId)?.depthEnable) return true;
         }
       }
       return false;
@@ -1459,6 +1545,7 @@ export function createVulkanWebGPUExecutor({
             height: cmd.height,
             format: cmd.format,
           });
+          if (state.mruSwapchainId === cmd.swapchainId) state.mruSwapchainId = -1;
           state.activeSwapchainId = cmd.swapchainId;
           if (cmd.width > 0 && cmd.height > 0 && canvas) {
             if (canvas.width !== cmd.width || canvas.height !== cmd.height) {
@@ -1508,6 +1595,8 @@ export function createVulkanWebGPUExecutor({
             usage,
           });
           state.buffers.set(cmd.bufferId, buf);
+          state.mruBufferId = cmd.bufferId;
+          state.mruBuffer = buf;
           state.bufferSizes.set(cmd.bufferId, alignedSize);
           state.bufferShadow.delete(cmd.bufferId);
           break;
@@ -1552,6 +1641,7 @@ export function createVulkanWebGPUExecutor({
             ...(cmd.samples > 1 ? { sampleCount: cmd.samples } : {}),
           });
           state.images.set(cmd.imageId, tex);
+          if (state.mruImageId === cmd.imageId) state.mruImageId = -1;
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.format,
@@ -1597,6 +1687,7 @@ export function createVulkanWebGPUExecutor({
             ...(isCube ? { textureBindingViewDimensions: "cube" } : {}),
           });
           state.images.set(cmd.imageId, tex);
+          if (state.mruImageId === cmd.imageId) state.mruImageId = -1;
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.vkFormat,
@@ -1610,12 +1701,13 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW: {
-          const tex = state.images.get(cmd.imageId);
+          const tex = getImageFast(cmd.imageId);
           state.imageViews.set(cmd.viewId, tex?.createView ? tex.createView() : {});
+          if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT: {
-          const tex = state.images.get(cmd.imageId);
+          const tex = getImageFast(cmd.imageId);
           const VIEW_TYPES = ["1d", "2d", "3d", "cube", "1d-array", "2d-array", "cube-array"];
           const dimension = VIEW_TYPES[cmd.viewType] || "2d";
           const aspect =
@@ -1635,6 +1727,7 @@ export function createVulkanWebGPUExecutor({
               : {}),
           };
           state.imageViews.set(cmd.viewId, tex?.createView ? tex.createView(viewDesc) : {});
+          if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_SAMPLER: {
@@ -1759,6 +1852,9 @@ export function createVulkanWebGPUExecutor({
           } else {
             bg.layoutId = cmd.layoutId;
             bg.gpuBindGroups = new WeakMap();
+            bg.lastPipeline = null;
+            bg.lastSetIndex = -1;
+            bg.lastGpuBindGroup = null;
           }
           if ((cmd.flags & 1) !== 0) {
             const binding = cmd.binding ?? 0;
@@ -1989,6 +2085,7 @@ export function createVulkanWebGPUExecutor({
             depthEnable,
             pushConstantGroup,
           });
+          if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE: {
@@ -2002,6 +2099,7 @@ export function createVulkanWebGPUExecutor({
             pipeline,
             pushConstantGroup: cs?.pushConstantGroup ?? null,
           });
+          if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS: {
@@ -2010,11 +2108,11 @@ export function createVulkanWebGPUExecutor({
           state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
           const isOffscreen = (cmd.flags & 1) !== 0 && cmd.framebufferId;
           const offscreenView = isOffscreen
-            ? (state.imageViews.get(cmd.framebufferId) ??
-              state.images.get(cmd.framebufferId)?.createView?.())
+            ? (getImageViewFast(cmd.framebufferId) ??
+              getImageFast(cmd.framebufferId)?.createView?.())
             : null;
           const view = offscreenView ?? (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
-          const sc = state.swapchains.get(state.activeSwapchainId);
+          const sc = getSwapchainFast(state.activeSwapchainId);
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
           const useDepth = renderPassUsesDepth(cmdIndex);
@@ -2094,7 +2192,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE: {
-          const entry = state.pipelines.get(cmd.pipelineId);
+          const entry = getPipelineFast(cmd.pipelineId);
           if (!entry) break;
           if (cmd.bindPoint === 1) {
             activeComputePipeline = entry.pipeline;
@@ -2111,7 +2209,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP: {
-          const bg = state.bindGroups.get(cmd.groupId);
+          const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
           const targetPass =
             cmd.bindPoint === 1 ? computePass : renderPass;
@@ -2195,14 +2293,14 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           if (renderPass && buf) {
             renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
           }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           if (renderPass && buf && typeof renderPass.setIndexBuffer === "function") {
             renderPass.setIndexBuffer(
               buf,
@@ -2247,7 +2345,7 @@ export function createVulkanWebGPUExecutor({
           didDrawSincePush = true;
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           if (renderPass && buf && typeof renderPass.drawIndirect === "function") {
             resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
             const stride = cmd.stride || 16;
@@ -2259,7 +2357,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           if (renderPass && buf && typeof renderPass.drawIndexedIndirect === "function") {
             resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
             const stride = cmd.stride || 20;
@@ -2271,7 +2369,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           if (buf) {
             const pass = ensureCompute();
             if (typeof pass.dispatchWorkgroupsIndirect === "function") {
@@ -2292,23 +2390,8 @@ export function createVulkanWebGPUExecutor({
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE: {
-          const COMPARE_OPS = [
-            "never",
-            "less",
-            "equal",
-            "less-equal",
-            "greater",
-            "not-equal",
-            "greater-equal",
-            "always",
-          ];
-          const TOPOLOGIES = [
-            "point-list",
-            "line-list",
-            "line-strip",
-            "triangle-list",
-            "triangle-strip",
-          ];
+          const COMPARE_OPS = VK_COMPARE_OPS;
+          const TOPOLOGIES = VK_TOPOLOGIES;
           switch (cmd.stateKind) {
             case 0:
               dynamicState.cullMode =
@@ -2933,6 +3016,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.renderPipelineCache.clear();
     state.shaders.clear();
     state.vertexLayouts.clear();
+    state.mruBufferId = -1;
+    state.mruBuffer = null;
+    state.mruPipelineId = -1;
+    state.mruPipeline = null;
+    state.mruBindGroupId = -1;
+    state.mruBindGroup = null;
+    state.mruImageId = -1;
+    state.mruImage = null;
+    state.mruImageViewId = -1;
+    state.mruImageView = null;
+    state.mruSwapchainId = -1;
+    state.mruSwapchain = null;
   }
 
   function getStats() {

@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestMemoryCache.h"
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -160,6 +161,59 @@ int main() {
   *GrandchildRW = 0xBEEF0002U;
   CHECK(*ChildRW == 0xCAFEBABEU);
   CHECK(*ParentRW == 0xDEAD0001U);
+
+  // Writable MAP_PRIVATE regular-file mapping with FileSource, PrivateFileState, and non-zero PrivateFileImageOffset.
+  {
+    const int FileFD = ::memfd_create("fex-borrowed-private-file", MFD_CLOEXEC);
+    CHECK(FileFD >= 0);
+    CHECK(::ftruncate(FileFD, 8192) == 0);
+    auto SourceInfo = WasmGuestBacking::OpenFileSource(FileFD, false, true);
+    CHECK(SourceInfo.has_value());
+    auto PrivateState = WasmGuestPrivateFileState::Create(8192, 8192);
+    auto FileBacking = WasmGuestBacking::Allocate(4096);
+    CHECK(PrivateState && FileBacking);
+    auto* ParentFilePtr = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(FileBacking->HostBase()));
+    *ParentFilePtr = 0x76543210U;
+
+    WasmGuestAddressSpace FileParent;
+    WasmGuestAddressSpace::Mapping FileMap {
+      .Base = 0x70000ULL,
+      .Length = 4096,
+      .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write,
+      .BackingBase = FileBacking->HostBase(),
+      .BackingOwner = FileBacking,
+      .Shared = false,
+      .FileSource = SourceInfo->FileSource,
+      .FileOffset = 4096,
+      .PrivateFileState = PrivateState,
+      .PrivateFileImageOffset = 4096,
+    };
+    WasmGuestAddressSpace::PreparedMappings PreparedFile;
+    CHECK(FileParent.PrepareMappings({&FileMap, 1}, PreparedFile) == 0);
+    CHECK(FileParent.PublishMappings(std::move(PreparedFile)) == 0);
+
+    std::unique_ptr<WasmGuestAddressSpace> FileChild;
+    CHECK(FileParent.ClonePrivateCopyForBorrowedFork(FileChild) == 0);
+    CHECK(FileChild != nullptr);
+    std::vector<WasmGuestAddressSpace::Mapping> FileChildMaps;
+    CHECK(FileChild->CaptureMappings(FileChildMaps) == 0);
+    CHECK(FileChildMaps.size() == 1);
+    CHECK(FileChildMaps[0].FileSource == nullptr);
+    CHECK(FileChildMaps[0].FileOffset == 0);
+    CHECK(FileChildMaps[0].PrivateFileState == nullptr);
+    CHECK(FileChildMaps[0].PrivateFileImageOffset == 0);
+    CHECK(FileChildMaps[0].BackingBase.has_value());
+    CHECK(*FileChildMaps[0].BackingBase != FileBacking->HostBase());
+
+    auto* ChildFilePtr = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(*FileChildMaps[0].BackingBase));
+    CHECK(*ChildFilePtr == 0x76543210U);
+    *ChildFilePtr = 0x0FEDCBA9U;
+    CHECK(*ParentFilePtr == 0x76543210U);
+    *ParentFilePtr = 0x13579BDFU;
+    CHECK(*ChildFilePtr == 0x0FEDCBA9U);
+
+    ::close(FileFD);
+  }
 
   return 0;
 }
