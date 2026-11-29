@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace FEXCore::CPU {
 
@@ -26,17 +27,27 @@ inline void FEXWasmBumpTailCacheEpoch() noexcept {
 struct WasmTailCache {
   uint64_t LocalEpoch {};
   uint64_t FastHits {};
-  WasmTailCacheEntry LastEntry {};
+  WasmTailCacheEntry LastEntry0 {};
+  WasmTailCacheEntry LastEntry1 {};
   std::array<WasmTailCacheEntry, WasmTailCacheSize> Entries {};
 
   static constexpr size_t Index(uint64_t GuestRIP) noexcept {
     return static_cast<size_t>((GuestRIP ^ (GuestRIP >> 12)) & (WasmTailCacheSize - 1));
   }
 
+  void Clear() noexcept {
+    Entries.fill({});
+    LastEntry0 = {};
+    LastEntry1 = {};
+    LocalEpoch = 0;
+    FastHits = 0;
+  }
+
   void Sync(uint64_t Epoch) noexcept {
     if (LocalEpoch != Epoch) {
       Entries.fill({});
-      LastEntry = {};
+      LastEntry0 = {};
+      LastEntry1 = {};
       LocalEpoch = Epoch;
     }
   }
@@ -46,13 +57,19 @@ struct WasmTailCache {
       Sync(CurrentEpoch);
       return 0;
     }
-    if (__builtin_expect(LastEntry.GuestRIP == GuestRIP && LastEntry.Slot != 0, 1)) {
+    if (__builtin_expect(LastEntry0.GuestRIP == GuestRIP && LastEntry0.Slot != 0, 1)) {
       ++FastHits;
-      return LastEntry.Slot;
+      return LastEntry0.Slot;
+    }
+    if (LastEntry1.GuestRIP == GuestRIP && LastEntry1.Slot != 0) {
+      ++FastHits;
+      std::swap(LastEntry0, LastEntry1);
+      return LastEntry0.Slot;
     }
     const auto& Entry = Entries[Index(GuestRIP)];
     if (Entry.GuestRIP == GuestRIP && Entry.Slot != 0) {
-      LastEntry = Entry;
+      LastEntry1 = LastEntry0;
+      LastEntry0 = Entry;
       return Entry.Slot;
     }
     return 0;
@@ -67,7 +84,10 @@ struct WasmTailCache {
     if (Slot != 0) {
       const WasmTailCacheEntry Entry {GuestRIP, Slot};
       Entries[Index(GuestRIP)] = Entry;
-      LastEntry = Entry;
+      if (LastEntry0.GuestRIP != GuestRIP) {
+        LastEntry1 = LastEntry0;
+      }
+      LastEntry0 = Entry;
     }
   }
 };

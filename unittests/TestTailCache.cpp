@@ -42,10 +42,9 @@ int main() {
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
   assert(Cache.Lookup(0x401000, E2) == 0);
 
-  // MRU last-hit fast-path + micro-benchmark.
+  // 2-entry MRU last-hit fast-path + micro-benchmark.
   Cache.Insert(0x501000, 111, E2, E2);
   Cache.Insert(0x502000, 222, E2, E2);
-  // First lookup of 0x501000 misses MRU (LastEntry was 0x502000), hits L1, promotes MRU.
   assert(Cache.Lookup(0x501000, E2) == 111);
   const uint64_t BeforeFastHits = Cache.FastHits;
   const auto T0 = std::chrono::steady_clock::now();
@@ -60,11 +59,21 @@ int main() {
       std::chrono::duration<double, std::nano>(T1 - T0).count() / 100000.0;
   std::printf("TestTailCache: MRU 100k lookups = %.2f ns/op\n", NsPerLookup);
 
-  // Epoch bump invalidates MRU fast-path as well.
+  // Alternating 2-RIP lookups achieve >= 99% FastHits over 1000 lookups.
+  const uint64_t AltBefore = Cache.FastHits;
+  for (uint32_t i = 0; i < 1000; ++i) {
+    const uint64_t rip = (i & 1u) ? 0x502000 : 0x501000;
+    const uint64_t expected = (i & 1u) ? 222 : 111;
+    assert(Cache.Lookup(rip, E2) == expected);
+  }
+  assert(Cache.FastHits - AltBefore >= 990);
+
+  // Epoch bump invalidates both MRU fast-path entries as well.
   FEXWasmBumpTailCacheEpoch();
   const uint64_t E3 = GlobalWasmTailCacheEpoch.load();
   assert(Cache.Lookup(0x501000, E3) == 0);
-  assert(Cache.LastEntry.GuestRIP == 0);
+  assert(Cache.LastEntry0.GuestRIP == 0);
+  assert(Cache.LastEntry1.GuestRIP == 0);
 
   return 0;
 }
