@@ -995,3 +995,49 @@ test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps
   ]);
   gpu.close();
 });
+
+test("GpuImports reuses ring/staging typed-array views across multiple submits", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const ringAddr = 4096;
+  const ringBytes = 4096;
+  const stgAddr = 8192;
+  const stgBytes = 4096;
+  const dataOffset = 32;
+  const dataBytes = ringBytes - dataOffset;
+
+  const dv = new DataView(memory.buffer, ringAddr, ringBytes);
+  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(8, dataOffset, true);
+  dv.setUint32(12, dataBytes, true);
+  dv.setUint32(16, 0, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, 0, true);
+
+  let batches = 0;
+  const gpu = createGpuImports({
+    memory,
+    backend: {
+      kind: "trace",
+      createContext() {},
+      destroyContext() {},
+      executeBatch(_ctx, commands) {
+        if (commands.length > 0) batches++;
+      },
+    },
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx > 0);
+
+  for (let i = 0; i < 4; i++) {
+    const readOff = dv.getUint32(16, true);
+    const abs = ringAddr + dataOffset + readOff;
+    const full = new DataView(memory.buffer);
+    writeHeader(full, abs, FexGpuOpcode.CLEAR, 16);
+    full.setUint32(abs + 8, 0x4000, true);
+    assert.equal(api.submit(ctx, readOff + 16, FexGpuSubmitFlags.NONE), 0);
+  }
+  assert.equal(batches, 4);
+  gpu.close();
+});
