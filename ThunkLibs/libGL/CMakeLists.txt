@@ -56,9 +56,10 @@ elseif (FEX_LIBGL_THUNK_SIDE STREQUAL "guest")
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libGL_interface.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/GLBridgeRuntime.h"
     VERBATIM)
 
-  add_library(GL-guest SHARED libGL_Guest.cpp "${_generated_interface}")
+  add_library(GL-guest SHARED libGL_Guest.cpp libGL_LegacyStubs_Guest.cpp "${_generated_interface}")
   target_compile_features(GL-guest PRIVATE cxx_std_20)
   target_compile_definitions(GL-guest PRIVATE GUEST_THUNK_LIBRARY)
+  target_compile_options(GL-guest PRIVATE -fno-exceptions -fno-rtti)
   target_include_directories(GL-guest PRIVATE
     "${_generated_dir}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
