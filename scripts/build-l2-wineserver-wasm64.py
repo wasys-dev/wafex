@@ -161,6 +161,43 @@ def create_patched_wasm64_configure(configure_script: Path, build_dir: Path) -> 
     return patched_path
 
 
+def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_dir: Path) -> Path:
+    compat_header = build_dir / "wasm64-server-compat.h"
+    compat_header.write_text(
+        "#ifndef FEX_WASM64_SERVER_COMPAT_H\n"
+        "#define FEX_WASM64_SERVER_COMPAT_H\n"
+        "#include <errno.h>\n"
+        "#ifdef __wasm__\n"
+        "struct user {\n"
+        "  unsigned long int u_debugreg[8];\n"
+        "};\n"
+        "static inline int fork(void) {\n"
+        "  errno = ENOSYS;\n"
+        "  return -1;\n"
+        "}\n"
+        "#endif\n"
+        "#endif\n",
+        encoding="utf-8",
+    )
+
+    winnt_src = wine_src / "include" / "winnt.h"
+    if winnt_src.is_file():
+        src = winnt_src.read_text(encoding="utf-8", errors="replace")
+        src = src.replace(
+            "#if defined(__x86_64__) || defined(__i386__)\n    for (;;) __asm__",
+            "#if defined(__wasm__)\n    __builtin_trap();\n#elif defined(__x86_64__) || defined(__i386__)\n    for (;;) __asm__",
+        )
+        src = src.replace(
+            "#if defined(__x86_64__) && !defined(__arm64ec__)\n    unsigned char ret;\n    __asm__",
+            "#if defined(__x86_64__) && !defined(__arm64ec__) && !defined(__wasm__)\n    unsigned char ret;\n    __asm__",
+        )
+        winnt_dst = wasm_server_dir / "include" / "winnt.h"
+        winnt_dst.parent.mkdir(parents=True, exist_ok=True)
+        winnt_dst.write_text(src, encoding="utf-8")
+
+    return compat_header
+
+
 def run_logged(cmd, cwd: Path):
     proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
     if proc.returncode == 0:
@@ -274,6 +311,7 @@ def main():
             wasm_server_dir = build_dir / "wasm64-server"
             wasm_server_dir.mkdir(parents=True, exist_ok=True)
             patched_configure = create_patched_wasm64_configure(configure_script, build_dir)
+            compat_header = prepare_wasm64_server_overlay(wine_src, build_dir, wasm_server_dir)
             ok2, err2 = run_logged(
                 [
                     str(patched_configure),
@@ -313,7 +351,7 @@ def main():
                     "--without-freetype",
                     "--without-mingw",
                     f"CC={probe['compiler']}",
-                    "CFLAGS=-O2 -D_GNU_SOURCE",
+                    f"CFLAGS=-O2 -D_GNU_SOURCE -include {compat_header}",
                 ],
                 wasm_server_dir,
             )
