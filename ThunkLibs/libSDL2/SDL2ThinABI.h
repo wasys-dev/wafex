@@ -220,21 +220,40 @@ typedef union SDL_Event {
 int SDL_Init(uint32_t flags);
 void SDL_Quit(void);
 const char* SDL_GetError(void);
+void SDL_ClearError(void);
+int SDL_SetHint(const char* name, const char* value);
+const char* SDL_GetHint(const char* name);
 
 SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, uint32_t flags);
 void SDL_DestroyWindow(SDL_Window* window);
 void SDL_GetWindowSize(SDL_Window* window, int* w, int* h);
+void SDL_SetWindowSize(SDL_Window* window, int w, int h);
 void SDL_SetWindowTitle(SDL_Window* window, const char* title);
 SDL_Surface* SDL_GetWindowSurface(SDL_Window* window);
 int SDL_UpdateWindowSurface(SDL_Window* window);
 int SDL_UpdateWindowSurfaceRects(SDL_Window* window, const SDL_Rect* rects, int numrects);
 
+SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int depth,
+                                  uint32_t Rmask, uint32_t Gmask, uint32_t Bmask, uint32_t Amask);
+void SDL_FreeSurface(SDL_Surface* surface);
+
 SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, int index, uint32_t flags);
 void SDL_DestroyRenderer(SDL_Renderer* renderer);
+int SDL_RenderSetLogicalSize(SDL_Renderer* renderer, int w, int h);
 int SDL_SetRenderDrawColor(SDL_Renderer* renderer, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int SDL_SetRenderDrawBlendMode(SDL_Renderer* renderer, SDL_BlendMode blendMode);
+int SDL_RenderDrawPoint(SDL_Renderer* renderer, int x, int y);
+int SDL_RenderDrawLine(SDL_Renderer* renderer, int x1, int y1, int x2, int y2);
+int SDL_RenderDrawRect(SDL_Renderer* renderer, const SDL_Rect* rect);
 SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h);
+SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer* renderer, SDL_Surface* surface);
 void SDL_DestroyTexture(SDL_Texture* texture);
+int SDL_SetTextureBlendMode(SDL_Texture* texture, SDL_BlendMode blendMode);
+int SDL_SetTextureAlphaMod(SDL_Texture* texture, uint8_t alpha);
+int SDL_SetTextureColorMod(SDL_Texture* texture, uint8_t r, uint8_t g, uint8_t b);
+int SDL_QueryTexture(SDL_Texture* texture, uint32_t* format, int* access, int* w, int* h);
+int SDL_LockTexture(SDL_Texture* texture, const SDL_Rect* rect, void** pixels, int* pitch);
+void SDL_UnlockTexture(SDL_Texture* texture);
 int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pixels, int pitch);
 int SDL_RenderClear(SDL_Renderer* renderer);
 int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* srcrect, const SDL_Rect* dstrect);
@@ -245,9 +264,38 @@ void SDL_RenderPresent(SDL_Renderer* renderer);
 
 int SDL_PollEvent(SDL_Event* event);
 const uint8_t* SDL_GetKeyboardState(int* numkeys);
+uint32_t SDL_GetMouseState(int* x, int* y);
+int SDL_ShowCursor(int toggle);
+int SDL_SetRelativeMouseMode(int enabled);
+void SDL_StartTextInput(void);
+void SDL_StopTextInput(void);
 uint32_t SDL_GetTicks(void);
 uint64_t SDL_GetTicks64(void);
+uint64_t SDL_GetPerformanceCounter(void);
+uint64_t SDL_GetPerformanceFrequency(void);
 void SDL_Delay(uint32_t ms);
+
+typedef uint32_t SDL_AudioDeviceID;
+typedef struct SDL_AudioSpec {
+  int freq;
+  uint16_t format;
+  uint8_t channels;
+  uint8_t silence;
+  uint16_t samples;
+  uint16_t padding;
+  uint32_t size;
+  void (*callback)(void* userdata, uint8_t* stream, int len);
+  void* userdata;
+} SDL_AudioSpec;
+
+SDL_AudioDeviceID SDL_OpenAudioDevice(const char* device, int iscapture,
+                                      const SDL_AudioSpec* desired, SDL_AudioSpec* obtained,
+                                      int allowed_changes);
+void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on);
+int SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data, uint32_t len);
+uint32_t SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev);
+void SDL_ClearQueuedAudio(SDL_AudioDeviceID dev);
+void SDL_CloseAudioDevice(SDL_AudioDeviceID dev);
 
 int SDL_Vulkan_LoadLibrary(const char* path);
 int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount, const char** pNames);

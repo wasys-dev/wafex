@@ -30,6 +30,9 @@ template<>
 struct fex_gen_type<SDL_Point> : fexgen::opaque_type {};
 
 template<>
+struct fex_gen_type<SDL_AudioSpec> : fexgen::opaque_type {};
+
+template<>
 struct fex_gen_config<&::SDL_Init> : fexgen::custom_host_impl {};
 
 template<>
@@ -154,3 +157,79 @@ struct fex_gen_config<&::SDL_Vulkan_GetDrawableSize> : fexgen::custom_host_impl 
 template<>
 struct fex_gen_config<&::FEXWasmSDL2GetKeyboardState>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_ClearError> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetHint> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::FEXWasmSDL2CopyHint>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_SetWindowSize> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderSetLogicalSize> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderDrawPoint> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderDrawLine> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderDrawRect> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetTextureBlendMode> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetTextureAlphaMod> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetTextureColorMod> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_QueryTexture> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GetMouseState> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_ShowCursor> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_SetRelativeMouseMode> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_StartTextInput> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_StopTextInput> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GetPerformanceCounter> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GetPerformanceFrequency> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_OpenAudioDevice> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_PauseAudioDevice> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_QueueAudio> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_GetQueuedAudioSize> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_ClearQueuedAudio> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_CloseAudioDevice> : fexgen::custom_host_impl {};
