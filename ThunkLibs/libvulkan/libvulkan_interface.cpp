@@ -218,3 +218,9 @@ template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceExternalBufferPropert
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceExternalFenceProperties> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateSamplerYcbcrConversion> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkDestroySamplerYcbcrConversion> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBindVertexBuffers2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetPatchControlPointsEXT> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetRasterizerDiscardEnable> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetDepthBiasEnable> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetLogicOpEXT> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetPrimitiveRestartEnable> : fexgen::custom_host_impl {};

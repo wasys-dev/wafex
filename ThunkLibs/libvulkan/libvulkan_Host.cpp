@@ -2992,6 +2992,76 @@ static void fexfn_impl_libvulkan_fex_vkDestroySamplerYcbcrConversion(
   ::fex_vkDestroySamplerYcbcrConversion(a, b, nullptr);
 }
 
+static void fexfn_impl_libvulkan_fex_vkCmdBindVertexBuffers2(
+    VkCommandBuffer a, uint32_t b, uint32_t c, const VkBuffer* d, const VkDeviceSize* e,
+    const VkDeviceSize* f, const VkDeviceSize* g) {
+  if (!d || c == 0) {
+    return;
+  }
+  auto local_bufs = AllocHostBuf<VkBuffer>(c);
+  if (!local_bufs ||
+      !FEXWasmReadThunkArguments(local_bufs.get(), reinterpret_cast<uint64_t>(d),
+                                 static_cast<size_t>(c) * sizeof(VkBuffer))) {
+    return;
+  }
+  HostBuf<VkDeviceSize> local_offsets;
+  const VkDeviceSize* off_ptr = nullptr;
+  if (e) {
+    local_offsets = AllocHostBuf<VkDeviceSize>(c);
+    if (!local_offsets ||
+        !FEXWasmReadThunkArguments(local_offsets.get(), reinterpret_cast<uint64_t>(e),
+                                   static_cast<size_t>(c) * sizeof(VkDeviceSize))) {
+      return;
+    }
+    off_ptr = local_offsets.get();
+  }
+  HostBuf<VkDeviceSize> local_sizes;
+  const VkDeviceSize* sz_ptr = nullptr;
+  if (f) {
+    local_sizes = AllocHostBuf<VkDeviceSize>(c);
+    if (!local_sizes ||
+        !FEXWasmReadThunkArguments(local_sizes.get(), reinterpret_cast<uint64_t>(f),
+                                   static_cast<size_t>(c) * sizeof(VkDeviceSize))) {
+      return;
+    }
+    sz_ptr = local_sizes.get();
+  }
+  HostBuf<VkDeviceSize> local_strides;
+  const VkDeviceSize* str_ptr = nullptr;
+  if (g) {
+    local_strides = AllocHostBuf<VkDeviceSize>(c);
+    if (!local_strides ||
+        !FEXWasmReadThunkArguments(local_strides.get(), reinterpret_cast<uint64_t>(g),
+                                   static_cast<size_t>(c) * sizeof(VkDeviceSize))) {
+      return;
+    }
+    str_ptr = local_strides.get();
+  }
+  ::fex_vkCmdBindVertexBuffers2(a, b, c, local_bufs.get(), off_ptr, sz_ptr, str_ptr);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetPatchControlPointsEXT(VkCommandBuffer a, uint32_t b) {
+  ::fex_vkCmdSetPatchControlPointsEXT(a, b);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetRasterizerDiscardEnable(VkCommandBuffer a,
+                                                                     VkBool32 b) {
+  ::fex_vkCmdSetRasterizerDiscardEnable(a, b);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetDepthBiasEnable(VkCommandBuffer a, VkBool32 b) {
+  ::fex_vkCmdSetDepthBiasEnable(a, b);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetLogicOpEXT(VkCommandBuffer a, uint32_t b) {
+  ::fex_vkCmdSetLogicOpEXT(a, b);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetPrimitiveRestartEnable(VkCommandBuffer a,
+                                                                    VkBool32 b) {
+  ::fex_vkCmdSetPrimitiveRestartEnable(a, b);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libvulkan() {
   return exports;
 }
