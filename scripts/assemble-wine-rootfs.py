@@ -18,10 +18,26 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GUEST_THUNK_PREFIXES = (
     "libvulkan",
     "libwayland-client",
+    "libwayland-egl",
     "libX11",
     "libasound",
+    "libdecor-0",
     "libGL",
     "libEGL",
+)
+GUEST_THUNK_SONAME_MAP = {
+    "libvulkan": "libvulkan.so.1",
+    "libwayland-client": "libwayland-client.so.0",
+    "libwayland-egl": "libwayland-egl.so.1",
+    "libasound": "libasound.so.2",
+    "libdecor-0": "libdecor-0.so.0",
+}
+WINE_LAUNCHER_SYMLINKS = (
+    ("usr/bin/wine64", "../lib/wine/wine64"),
+    ("usr/bin/wine", "../lib/wine/wine64"),
+    ("usr/bin/wineserver", "../lib/wine/wineserver64"),
+    ("usr/lib/wine/wineserver", "wineserver64"),
+    ("usr/bin/wineboot", "../lib/wine/wineapploader"),
 )
 DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash")
 
@@ -54,6 +70,13 @@ def discover_thunks(thunk_dir: Path | None):
     return host_thunks, guest_thunks
 
 
+def guest_thunk_target_name(filename: str) -> str:
+    for prefix, soname in GUEST_THUNK_SONAME_MAP.items():
+        if filename.startswith(prefix):
+            return soname
+    return filename
+
+
 def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     for rel in (
         "bin",
@@ -77,9 +100,15 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
 
     staged_guest = []
     for src in guest_thunks:
-        dst = rootfs / "usr/lib/x86_64-linux-gnu" / src.name
+        target_name = guest_thunk_target_name(src.name)
+        dst = rootfs / "usr/lib/x86_64-linux-gnu" / target_name
         shutil.copy2(src, dst)
         staged_guest.append(str(dst.relative_to(rootfs)))
+
+    (rootfs / "etc/ld.so.conf").write_text(
+        "/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/wine\n",
+        encoding="utf-8",
+    )
 
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
@@ -127,6 +156,20 @@ def resolve_apt_packages(packages):
     ]
     out = subprocess.check_output(cmd, text=True)
     return parse_apt_depends_output(out)
+
+
+def ensure_wine_launcher_symlinks(rootfs: Path):
+    created = []
+    for link_rel, target in WINE_LAUNCHER_SYMLINKS:
+        link_path = rootfs / link_rel
+        target_path = (link_path.parent / target)
+        if not target_path.exists() and not target_path.is_symlink():
+            continue
+        if not link_path.exists() and not link_path.is_symlink():
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            link_path.symlink_to(target)
+            created.append(f"{link_rel} -> {target}")
+    return created
 
 
 def ensure_multiarch_soname_symlinks(rootfs: Path):
@@ -194,6 +237,7 @@ def main():
                 extracted_debs.append(deb.name)
 
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
+        created_wine_links = ensure_wine_launcher_symlinks(rootfs)
 
         if args.dxvk_tarball is not None:
             tarball = args.dxvk_tarball.resolve(strict=True)
@@ -208,7 +252,7 @@ def main():
             )
     else:
         staged_host = [f"usr/local/lib/fex-emu/HostThunks/{p.name}" for p in host_thunks]
-        staged_guest = [f"usr/lib/x86_64-linux-gnu/{p.name}" for p in guest_thunks]
+        staged_guest = [f"usr/lib/x86_64-linux-gnu/{guest_thunk_target_name(p.name)}" for p in guest_thunks]
         if args.local_debs is not None and args.local_debs.is_dir():
             extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
 

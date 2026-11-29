@@ -215,12 +215,19 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   const maxPages = Math.max(1, Math.floor(maxCachedBytes / pageSize));
+  const totalPages = Math.ceil(capacity / pageSize);
   const pageCache = new Map();
   const dirtySectors = new Set();
+  const prefetchedPages = new Set();
+  const inFlightPrefetches = new Map();
   let closed = false;
   let evictions = 0;
   let cacheHits = 0;
   let cacheMisses = 0;
+  let readAheadHits = 0;
+  let coalescedWrites = 0;
+  let lastReadPageIndex = -1;
+  let consecutiveSeqReads = 0;
   let reads = 0;
   let writes = 0;
   let flushes = 0;
@@ -252,35 +259,73 @@ export async function createOpfsBlockDevice(options = {}) {
         dirtySectors.delete(startSector + i);
       }
     };
+
+    // Coalesce contiguous dirty pages into single write spans.
+    const runs = [];
+    let currentRun = [entries[0]];
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i][0] === currentRun[currentRun.length - 1][0] + 1) {
+        currentRun.push(entries[i]);
+      } else {
+        runs.push(currentRun);
+        currentRun = [entries[i]];
+      }
+    }
+    runs.push(currentRun);
+
+    const buildRunBuffer = (run) => {
+      if (run.length === 1) {
+        return run[0][1].data.slice();
+      }
+      coalescedWrites += 1;
+      let totalBytes = 0;
+      for (const [, entry] of run) totalBytes += entry.data.byteLength;
+      const combined = new Uint8Array(totalBytes);
+      let off = 0;
+      for (const [, entry] of run) {
+        combined.set(entry.data, off);
+        off += entry.data.byteLength;
+      }
+      return combined;
+    };
+
     if (worker) {
-      for (const [pageIndex, entry] of entries) {
-        const copy = entry.data.slice();
-        await workerCall({ op: "write", offset: pageIndex * pageSize, buffer: copy.buffer }, [copy.buffer]);
-        entry.dirty = false;
-        clearPageSectors(pageIndex, entry.data.byteLength);
+      for (const run of runs) {
+        const buf = buildRunBuffer(run);
+        await workerCall({ op: "write", offset: run[0][0] * pageSize, buffer: buf.buffer }, [buf.buffer]);
+        for (const [pageIndex, entry] of run) {
+          entry.dirty = false;
+          clearPageSectors(pageIndex, entry.data.byteLength);
+        }
       }
       await workerCall({ op: "flush" });
       return;
     }
     if (syncHandle) {
-      for (const [pageIndex, entry] of entries) {
-        syncHandle.write(entry.data, { at: pageIndex * pageSize });
-        entry.dirty = false;
-        clearPageSectors(pageIndex, entry.data.byteLength);
+      for (const run of runs) {
+        const buf = buildRunBuffer(run);
+        syncHandle.write(buf, { at: run[0][0] * pageSize });
+        for (const [pageIndex, entry] of run) {
+          entry.dirty = false;
+          clearPageSectors(pageIndex, entry.data.byteLength);
+        }
       }
       syncHandle.flush();
       return;
     }
     const writable = await fileHandle.createWritable({ keepExistingData: true });
     try {
-      for (const [pageIndex, entry] of entries) {
+      for (const run of runs) {
+        const buf = buildRunBuffer(run);
         await writable.write({
           type: "write",
-          position: pageIndex * pageSize,
-          data: entry.data.slice(),
+          position: run[0][0] * pageSize,
+          data: buf,
         });
-        entry.dirty = false;
-        clearPageSectors(pageIndex, entry.data.byteLength);
+        for (const [pageIndex, entry] of run) {
+          entry.dirty = false;
+          clearPageSectors(pageIndex, entry.data.byteLength);
+        }
       }
     } finally {
       await writable.close();
@@ -343,14 +388,46 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   }
 
+  function scheduleReadAhead(lastPage) {
+    if (closed || maxPages <= 2) return;
+    for (let ahead = 1; ahead <= 2; ahead++) {
+      const p = lastPage + ahead;
+      if (p >= totalPages || pageCache.has(p) || inFlightPrefetches.has(p)) continue;
+      if (pageCache.size + inFlightPrefetches.size >= maxPages) break;
+      const promise = loadPage(p)
+        .then(() => {
+          if (!closed && pageCache.has(p)) {
+            prefetchedPages.add(p);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlightPrefetches.delete(p);
+        });
+      inFlightPrefetches.set(p, promise);
+    }
+  }
+
   function applyRead(offset, target, countHits) {
     let cursor = offset;
     let dstOff = 0;
     let remaining = target.byteLength;
+    const firstPage = Math.floor(offset / pageSize);
+    const lastPage = Math.floor((offset + target.byteLength - 1) / pageSize);
+    if (firstPage === lastReadPageIndex + 1) {
+      consecutiveSeqReads += 1;
+    } else if (firstPage !== lastReadPageIndex) {
+      consecutiveSeqReads = 0;
+    }
+    lastReadPageIndex = lastPage;
+
     while (remaining > 0) {
       const pageIndex = Math.floor(cursor / pageSize);
       const pageOffset = cursor - pageIndex * pageSize;
       const entry = pageCache.get(pageIndex);
+      if (prefetchedPages.delete(pageIndex)) {
+        readAheadHits += 1;
+      }
       if (countHits) {
         cacheHits += 1;
         touchPage(pageIndex, entry);
@@ -363,6 +440,9 @@ export async function createOpfsBlockDevice(options = {}) {
     }
     reads += 1;
     bytesRead += target.byteLength;
+    if (consecutiveSeqReads >= 1) {
+      scheduleReadAhead(lastPage);
+    }
     return target.byteLength;
   }
 
@@ -423,6 +503,9 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   async function flushInternal() {
+    if (inFlightPrefetches.size > 0) {
+      await Promise.allSettled(inFlightPrefetches.values());
+    }
     const dirtyEntries = [];
     for (const [pageIndex, entry] of pageCache.entries()) {
       if (entry.dirty) {
@@ -549,6 +632,8 @@ export async function createOpfsBlockDevice(options = {}) {
         evictions,
         cacheHits,
         cacheMisses,
+        readAheadHits,
+        coalescedWrites,
         reads,
         writes,
         flushes,
