@@ -79,6 +79,11 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES 1000071004u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES 1000168000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 1000059006u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES 1000156004u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES 1000161001u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES 1000161002u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES 1000257000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES 1000094000u
 #define VK_SEMAPHORE_TYPE_BINARY 0u
 #define VK_SEMAPHORE_TYPE_TIMELINE 1u
 #ifndef VK_TIMEOUT
@@ -134,6 +139,7 @@ typedef struct VkShaderModule_T* VkShaderModule;
 typedef struct VkPipelineLayout_T* VkPipelineLayout;
 typedef struct VkDescriptorUpdateTemplate_T* VkDescriptorUpdateTemplate;
 typedef struct VkQueryPool_T* VkQueryPool;
+typedef struct VkSamplerYcbcrConversion_T* VkSamplerYcbcrConversion;
 typedef struct VkPipeline_T* VkPipeline;
 typedef struct VkRenderPass_T* VkRenderPass;
 typedef struct VkFramebuffer_T* VkFramebuffer;
@@ -918,6 +924,102 @@ typedef struct VkPhysicalDeviceMaintenance3Properties {
   VkDeviceSize maxMemoryAllocationSize;
 } VkPhysicalDeviceMaintenance3Properties;
 
+typedef struct VkPhysicalDeviceSamplerYcbcrConversionFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 samplerYcbcrConversion;
+} VkPhysicalDeviceSamplerYcbcrConversionFeatures;
+
+typedef struct VkPhysicalDeviceDescriptorIndexingFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 fields[20];
+} VkPhysicalDeviceDescriptorIndexingFeatures;
+
+typedef struct VkPhysicalDeviceBufferDeviceAddressFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 bufferDeviceAddress;
+  VkBool32 bufferDeviceAddressCaptureReplay;
+  VkBool32 bufferDeviceAddressMultiDevice;
+} VkPhysicalDeviceBufferDeviceAddressFeatures;
+
+typedef struct VkPhysicalDeviceSubgroupProperties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t subgroupSize;
+  VkFlags supportedStages;
+  VkFlags supportedOperations;
+  VkBool32 quadOperationsInAllStages;
+} VkPhysicalDeviceSubgroupProperties;
+
+typedef struct VkPhysicalDeviceDescriptorIndexingProperties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t fields[23];
+} VkPhysicalDeviceDescriptorIndexingProperties;
+
+typedef struct VkPhysicalDeviceExternalSemaphoreInfo {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t handleType;
+} VkPhysicalDeviceExternalSemaphoreInfo;
+
+typedef struct VkExternalSemaphoreProperties {
+  uint32_t sType;
+  void* pNext;
+  VkFlags exportFromImportedHandleTypes;
+  VkFlags compatibleHandleTypes;
+  VkFlags externalSemaphoreFeatures;
+} VkExternalSemaphoreProperties;
+
+typedef struct VkPhysicalDeviceExternalBufferInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkFlags usage;
+  uint32_t handleType;
+} VkPhysicalDeviceExternalBufferInfo;
+
+typedef struct VkExternalMemoryProperties {
+  VkFlags externalMemoryFeatures;
+  VkFlags exportFromImportedHandleTypes;
+  VkFlags compatibleHandleTypes;
+} VkExternalMemoryProperties;
+
+typedef struct VkExternalBufferProperties {
+  uint32_t sType;
+  void* pNext;
+  VkExternalMemoryProperties externalMemoryProperties;
+} VkExternalBufferProperties;
+
+typedef struct VkPhysicalDeviceExternalFenceInfo {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t handleType;
+} VkPhysicalDeviceExternalFenceInfo;
+
+typedef struct VkExternalFenceProperties {
+  uint32_t sType;
+  void* pNext;
+  VkFlags exportFromImportedHandleTypes;
+  VkFlags compatibleHandleTypes;
+  VkFlags externalFenceFeatures;
+} VkExternalFenceProperties;
+
+typedef struct VkSamplerYcbcrConversionCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t format;
+  uint32_t ycbcrModel;
+  uint32_t ycbcrRange;
+  uint32_t components[4];
+  uint32_t xChromaOffset;
+  uint32_t yChromaOffset;
+  uint32_t chromaFilter;
+  VkBool32 forceExplicitReconstruction;
+} VkSamplerYcbcrConversionCreateInfo;
+
 typedef struct VkSurfaceCapabilitiesKHR {
   uint32_t minImageCount;
   uint32_t maxImageCount;
@@ -1581,6 +1683,15 @@ VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount, const 
 VkResult fex_vkBindImageMemory2(VkDevice device, uint32_t bindInfoCount, const VkBindImageMemoryInfo* pBindInfos);
 void fex_vkGetDescriptorSetLayoutSupport(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo, VkDescriptorSetLayoutSupport* pSupport);
 void fex_vkTrimCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags flags);
+VkResult fex_vkGetPipelineCacheData(VkDevice device, VkPipelineCache pipelineCache, size_t* pDataSize, void* pData);
+VkResult fex_vkMergePipelineCaches(VkDevice device, VkPipelineCache dstCache, uint32_t srcCacheCount, const VkPipelineCache* pSrcCaches);
+VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence);
+VkResult fex_vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool, VkFlags flags);
+void fex_vkGetPhysicalDeviceExternalSemaphoreProperties(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalSemaphoreInfo* pExternalSemaphoreInfo, VkExternalSemaphoreProperties* pExternalSemaphoreProperties);
+void fex_vkGetPhysicalDeviceExternalBufferProperties(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalBufferInfo* pExternalBufferInfo, VkExternalBufferProperties* pExternalBufferProperties);
+void fex_vkGetPhysicalDeviceExternalFenceProperties(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalFenceInfo* pExternalFenceInfo, VkExternalFenceProperties* pExternalFenceProperties);
+VkResult fex_vkCreateSamplerYcbcrConversion(VkDevice device, const VkSamplerYcbcrConversionCreateInfo* pCreateInfo, const void* pAllocator, VkSamplerYcbcrConversion* pYcbcrConversion);
+void fex_vkDestroySamplerYcbcrConversion(VkDevice device, VkSamplerYcbcrConversion ycbcrConversion, const void* pAllocator);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);

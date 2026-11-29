@@ -600,6 +600,61 @@ void vkTrimCommandPool(VkDevice a, VkCommandPool b, VkFlags c) {
 void vkTrimCommandPoolKHR(VkDevice a, VkCommandPool b, VkFlags c) {
   fex_vkTrimCommandPool(a, b, c);
 }
+VkResult vkGetPipelineCacheData(VkDevice a, VkPipelineCache b, size_t* c, void* d) {
+  return fex_vkGetPipelineCacheData(a, b, c, d);
+}
+VkResult vkMergePipelineCaches(VkDevice a, VkPipelineCache b, uint32_t c,
+                               const VkPipelineCache* d) {
+  return fex_vkMergePipelineCaches(a, b, c, d);
+}
+VkResult vkGetFenceStatus(VkDevice a, VkFence b) { return fex_vkGetFenceStatus(a, b); }
+VkResult vkResetDescriptorPool(VkDevice a, VkDescriptorPool b, VkFlags c) {
+  return fex_vkResetDescriptorPool(a, b, c);
+}
+void vkGetPhysicalDeviceExternalSemaphoreProperties(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalSemaphoreInfo* b,
+    VkExternalSemaphoreProperties* c) {
+  fex_vkGetPhysicalDeviceExternalSemaphoreProperties(a, b, c);
+}
+void vkGetPhysicalDeviceExternalSemaphorePropertiesKHR(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalSemaphoreInfo* b,
+    VkExternalSemaphoreProperties* c) {
+  fex_vkGetPhysicalDeviceExternalSemaphoreProperties(a, b, c);
+}
+void vkGetPhysicalDeviceExternalBufferProperties(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalBufferInfo* b,
+    VkExternalBufferProperties* c) {
+  fex_vkGetPhysicalDeviceExternalBufferProperties(a, b, c);
+}
+void vkGetPhysicalDeviceExternalBufferPropertiesKHR(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalBufferInfo* b,
+    VkExternalBufferProperties* c) {
+  fex_vkGetPhysicalDeviceExternalBufferProperties(a, b, c);
+}
+void vkGetPhysicalDeviceExternalFenceProperties(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalFenceInfo* b,
+    VkExternalFenceProperties* c) {
+  fex_vkGetPhysicalDeviceExternalFenceProperties(a, b, c);
+}
+void vkGetPhysicalDeviceExternalFencePropertiesKHR(
+    VkPhysicalDevice a, const VkPhysicalDeviceExternalFenceInfo* b,
+    VkExternalFenceProperties* c) {
+  fex_vkGetPhysicalDeviceExternalFenceProperties(a, b, c);
+}
+VkResult vkCreateSamplerYcbcrConversion(VkDevice a, const VkSamplerYcbcrConversionCreateInfo* b,
+                                        const void* c, VkSamplerYcbcrConversion* d) {
+  return fex_vkCreateSamplerYcbcrConversion(a, b, c, d);
+}
+VkResult vkCreateSamplerYcbcrConversionKHR(VkDevice a, const VkSamplerYcbcrConversionCreateInfo* b,
+                                           const void* c, VkSamplerYcbcrConversion* d) {
+  return fex_vkCreateSamplerYcbcrConversion(a, b, c, d);
+}
+void vkDestroySamplerYcbcrConversion(VkDevice a, VkSamplerYcbcrConversion b, const void* c) {
+  fex_vkDestroySamplerYcbcrConversion(a, b, c);
+}
+void vkDestroySamplerYcbcrConversionKHR(VkDevice a, VkSamplerYcbcrConversion b, const void* c) {
+  fex_vkDestroySamplerYcbcrConversion(a, b, c);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -778,6 +833,14 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkGetDescriptorSetLayoutSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDescriptorSetLayoutSupportKHR)},
     {"vkTrimCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&vkTrimCommandPool)},
     {"vkTrimCommandPoolKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkTrimCommandPoolKHR)},
+    {"vkGetPipelineCacheData", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPipelineCacheData)},
+    {"vkMergePipelineCaches", reinterpret_cast<PFN_vkVoidFunction>(&vkMergePipelineCaches)},
+    {"vkGetFenceStatus", reinterpret_cast<PFN_vkVoidFunction>(&vkGetFenceStatus)},
+    {"vkResetDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&vkResetDescriptorPool)},
+    {"vkCreateSamplerYcbcrConversion", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSamplerYcbcrConversion)},
+    {"vkCreateSamplerYcbcrConversionKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSamplerYcbcrConversionKHR)},
+    {"vkDestroySamplerYcbcrConversion", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySamplerYcbcrConversion)},
+    {"vkDestroySamplerYcbcrConversionKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySamplerYcbcrConversionKHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
@@ -806,6 +869,12 @@ static const VkProcEntry kInstanceProcs[] = {
     {"vkGetPhysicalDeviceQueueFamilyProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties2KHR)},
     {"vkGetPhysicalDeviceImageFormatProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceImageFormatProperties2)},
     {"vkGetPhysicalDeviceImageFormatProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceImageFormatProperties2KHR)},
+    {"vkGetPhysicalDeviceExternalSemaphoreProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalSemaphoreProperties)},
+    {"vkGetPhysicalDeviceExternalSemaphorePropertiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)},
+    {"vkGetPhysicalDeviceExternalBufferProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalBufferProperties)},
+    {"vkGetPhysicalDeviceExternalBufferPropertiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalBufferPropertiesKHR)},
+    {"vkGetPhysicalDeviceExternalFenceProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalFenceProperties)},
+    {"vkGetPhysicalDeviceExternalFencePropertiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalFencePropertiesKHR)},
     {"vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties)},
     {"vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties)},
     {"vkGetPhysicalDeviceSurfaceSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceSupportKHR)},

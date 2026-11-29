@@ -1116,6 +1116,70 @@ int main() {
   CHECK(fex_vkGetDeviceProcAddr(dev, "vkBindBufferMemory2KHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetDescriptorSetLayoutSupportKHR") != nullptr);
 
+  // Wave 10: GTK4 Vulkan entrypoints + Mesa Zink pNext & external properties.
+  size_t cache_sz = 0u;
+  CHECK(fex_vkGetPipelineCacheData(dev, pc, &cache_sz, nullptr) == VK_SUCCESS && cache_sz == 32u);
+  uint8_t small_buf[16]{};
+  size_t small_sz = 16u;
+  CHECK(fex_vkGetPipelineCacheData(dev, pc, &small_sz, small_buf) == 5 /* VK_INCOMPLETE */);
+  uint8_t cache_buf[32]{};
+  CHECK(fex_vkGetPipelineCacheData(dev, pc, &cache_sz, cache_buf) == VK_SUCCESS && cache_sz == 32u);
+  uint32_t hdr_words[4]{};
+  std::memcpy(hdr_words, cache_buf, sizeof(hdr_words));
+  CHECK(hdr_words[0] == 32u && hdr_words[1] == 1u && hdr_words[2] == 0x10DEu &&
+        hdr_words[3] == 0x2684u && cache_buf[16] == 0xFEu && cache_buf[31] == 0xFEu);
+
+  CHECK(fex_vkMergePipelineCaches(dev, pc, 0u, nullptr) == VK_SUCCESS);
+  CHECK(fex_vkGetFenceStatus(dev, fence) == VK_SUCCESS);
+  CHECK(fex_vkResetDescriptorPool(dev, dpool, 0u) == VK_SUCCESS);
+
+  VkPhysicalDeviceExternalSemaphoreInfo ext_sem_in{0, nullptr, 1u};
+  VkExternalSemaphoreProperties ext_sem_out{123u, nullptr, 0xFFu, 0xFFu, 0xFFu};
+  fex_vkGetPhysicalDeviceExternalSemaphoreProperties(phys, &ext_sem_in, &ext_sem_out);
+  CHECK(ext_sem_out.sType == 123u && ext_sem_out.exportFromImportedHandleTypes == 0u &&
+        ext_sem_out.compatibleHandleTypes == 0u && ext_sem_out.externalSemaphoreFeatures == 0u);
+
+  VkPhysicalDeviceExternalBufferInfo ext_buf_in{0, nullptr, 0u, 0x10u, 1u};
+  VkExternalBufferProperties ext_buf_out{124u, nullptr, {0xFFu, 0xFFu, 0xFFu}};
+  fex_vkGetPhysicalDeviceExternalBufferProperties(phys, &ext_buf_in, &ext_buf_out);
+  CHECK(ext_buf_out.sType == 124u &&
+        ext_buf_out.externalMemoryProperties.externalMemoryFeatures == 0u);
+
+  VkPhysicalDeviceExternalFenceInfo ext_fnc_in{0, nullptr, 1u};
+  VkExternalFenceProperties ext_fnc_out{125u, nullptr, 0xFFu, 0xFFu, 0xFFu};
+  fex_vkGetPhysicalDeviceExternalFenceProperties(phys, &ext_fnc_in, &ext_fnc_out);
+  CHECK(ext_fnc_out.sType == 125u && ext_fnc_out.externalFenceFeatures == 0u);
+
+  VkSamplerYcbcrConversion ycbcr = nullptr;
+  VkSamplerYcbcrConversionCreateInfo ycbcr_ci{};
+  CHECK(fex_vkCreateSamplerYcbcrConversion(dev, &ycbcr_ci, nullptr, &ycbcr) == VK_SUCCESS &&
+        ycbcr != nullptr);
+  fex_vkDestroySamplerYcbcrConversion(dev, ycbcr, nullptr);
+
+  VkPhysicalDeviceSamplerYcbcrConversionFeatures yc_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES, nullptr, 0};
+  VkPhysicalDeviceDescriptorIndexingFeatures di_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, &yc_f, {}};
+  VkPhysicalDeviceBufferDeviceAddressFeatures bda_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &di_f, 0, 0, 0};
+  VkPhysicalDeviceFeatures2 f2_w10{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &bda_f, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w10);
+  CHECK(yc_f.samplerYcbcrConversion == VK_TRUE && di_f.fields[19] == VK_TRUE &&
+        bda_f.bufferDeviceAddress == VK_TRUE);
+
+  VkPhysicalDeviceSubgroupProperties sg_p{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, nullptr, 0, 0, 0, 0};
+  VkPhysicalDeviceDescriptorIndexingProperties di_p{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES, &sg_p, {}};
+  VkPhysicalDeviceProperties2 p2_w10{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &di_p, {}};
+  fex_vkGetPhysicalDeviceProperties2(phys, &p2_w10);
+  CHECK(sg_p.subgroupSize == 32u && di_p.fields[0] == 4096u);
+
+  CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetPipelineCacheData") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCreateSamplerYcbcrConversionKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetImageSubresourceLayout") != nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);

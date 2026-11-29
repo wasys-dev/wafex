@@ -312,6 +312,10 @@ struct VkQueryPool_T {
   std::vector<uint8_t> available;
 };
 
+struct VkSamplerYcbcrConversion_T {
+  uint32_t id = 0;
+};
+
 struct VkDescriptorPool_T {
   uint32_t id = 0;
 };
@@ -1708,6 +1712,21 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
       auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
       tf->transformFeedback = VK_FALSE;
       tf->geometryStreams = VK_FALSE;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
+      auto* yc = static_cast<VkPhysicalDeviceSamplerYcbcrConversionFeatures*>(cur);
+      yc->samplerYcbcrConversion = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES) {
+      auto* di = static_cast<VkPhysicalDeviceDescriptorIndexingFeatures*>(cur);
+      std::memset(di->fields, 0, sizeof(di->fields));
+      di->fields[1] = VK_TRUE;  // shaderSampledImageArrayNonUniformIndexing
+      di->fields[12] = VK_TRUE; // descriptorBindingPartiallyBound
+      di->fields[19] = VK_TRUE; // runtimeDescriptorArray
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES) {
+      auto* bda = static_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(cur);
+      bda->bufferDeviceAddress = VK_TRUE;
+      bda->bufferDeviceAddressCaptureReplay = VK_FALSE;
+      bda->bufferDeviceAddressMultiDevice = VK_FALSE;
     }
     cur = hdr->pNext;
   }
@@ -1790,6 +1809,21 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       auto* m3 = static_cast<VkPhysicalDeviceMaintenance3Properties*>(cur);
       m3->maxPerSetDescriptors = 1024u;
       m3->maxMemoryAllocationSize = 256ull * 1024ull * 1024ull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES) {
+      auto* sg = static_cast<VkPhysicalDeviceSubgroupProperties*>(cur);
+      sg->subgroupSize = 32u;
+      sg->supportedStages = 0x3Fu;
+      sg->supportedOperations = 0x7Fu;
+      sg->quadOperationsInAllStages = VK_FALSE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES) {
+      auto* di = static_cast<VkPhysicalDeviceDescriptorIndexingProperties*>(cur);
+      std::memset(di->fields, 0, sizeof(di->fields));
+      di->fields[0] = 4096u; // maxUpdateAfterBindDescriptorsInAllPools
+      di->fields[4] = 1024u; // maxPerStageDescriptorUpdateAfterBindSamplers
+      di->fields[5] = 1024u; // maxPerStageDescriptorUpdateAfterBindUniformBuffers
+      di->fields[6] = 1024u; // maxPerStageDescriptorUpdateAfterBindStorageBuffers
+      di->fields[7] = 1024u; // maxPerStageDescriptorUpdateAfterBindSampledImages
+      di->fields[8] = 1024u; // maxPerStageDescriptorUpdateAfterBindStorageImages
     }
     cur = hdr->pNext;
   }
@@ -3697,6 +3731,119 @@ void fex_vkTrimCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags f
   (void)flags;
 }
 
+VkResult fex_vkGetPipelineCacheData(VkDevice device, VkPipelineCache pipelineCache,
+                                    size_t* pDataSize, void* pData) {
+  (void)device;
+  (void)pipelineCache;
+  if (!pDataSize) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  constexpr size_t kHeaderSize = 32u;
+  if (!pData) {
+    *pDataSize = kHeaderSize;
+    return VK_SUCCESS;
+  }
+  if (*pDataSize < kHeaderSize) {
+    *pDataSize = 0u;
+    return 5; // VK_INCOMPLETE
+  }
+  uint8_t header[kHeaderSize]{};
+  const uint32_t words[4] = {32u, 1u, 0x10DEu, 0x2684u};
+  std::memcpy(header, words, sizeof(words));
+  std::memset(header + 16, 0xFE, 16u);
+  std::memcpy(pData, header, kHeaderSize);
+  *pDataSize = kHeaderSize;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkMergePipelineCaches(VkDevice device, VkPipelineCache dstCache,
+                                   uint32_t srcCacheCount, const VkPipelineCache* pSrcCaches) {
+  (void)device;
+  (void)dstCache;
+  (void)srcCacheCount;
+  (void)pSrcCaches;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence) {
+  (void)device;
+  (void)fence;
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
+                                   VkFlags flags) {
+  (void)device;
+  (void)descriptorPool;
+  (void)flags;
+  return VK_SUCCESS;
+}
+
+void fex_vkGetPhysicalDeviceExternalSemaphoreProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalSemaphoreInfo* pExternalSemaphoreInfo,
+    VkExternalSemaphoreProperties* pExternalSemaphoreProperties) {
+  (void)physicalDevice;
+  (void)pExternalSemaphoreInfo;
+  if (!pExternalSemaphoreProperties) {
+    return;
+  }
+  pExternalSemaphoreProperties->exportFromImportedHandleTypes = 0u;
+  pExternalSemaphoreProperties->compatibleHandleTypes = 0u;
+  pExternalSemaphoreProperties->externalSemaphoreFeatures = 0u;
+}
+
+void fex_vkGetPhysicalDeviceExternalBufferProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalBufferInfo* pExternalBufferInfo,
+    VkExternalBufferProperties* pExternalBufferProperties) {
+  (void)physicalDevice;
+  (void)pExternalBufferInfo;
+  if (!pExternalBufferProperties) {
+    return;
+  }
+  pExternalBufferProperties->externalMemoryProperties.externalMemoryFeatures = 0u;
+  pExternalBufferProperties->externalMemoryProperties.exportFromImportedHandleTypes = 0u;
+  pExternalBufferProperties->externalMemoryProperties.compatibleHandleTypes = 0u;
+}
+
+void fex_vkGetPhysicalDeviceExternalFenceProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalFenceInfo* pExternalFenceInfo,
+    VkExternalFenceProperties* pExternalFenceProperties) {
+  (void)physicalDevice;
+  (void)pExternalFenceInfo;
+  if (!pExternalFenceProperties) {
+    return;
+  }
+  pExternalFenceProperties->exportFromImportedHandleTypes = 0u;
+  pExternalFenceProperties->compatibleHandleTypes = 0u;
+  pExternalFenceProperties->externalFenceFeatures = 0u;
+}
+
+VkResult fex_vkCreateSamplerYcbcrConversion(VkDevice device,
+                                            const VkSamplerYcbcrConversionCreateInfo* pCreateInfo,
+                                            const void* pAllocator,
+                                            VkSamplerYcbcrConversion* pYcbcrConversion) {
+  (void)pCreateInfo;
+  (void)pAllocator;
+  if (!device || !pYcbcrConversion) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* conv = new VkSamplerYcbcrConversion_T();
+  conv->id = device->next_resource_id++;
+  *pYcbcrConversion = conv;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroySamplerYcbcrConversion(VkDevice device,
+                                         VkSamplerYcbcrConversion ycbcrConversion,
+                                         const void* pAllocator) {
+  (void)device;
+  (void)pAllocator;
+  delete ycbcrConversion;
+}
+
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
   (void)instance;
   if (!pName) {
@@ -3720,6 +3867,9 @@ PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pN
   if (name == "vkGetPhysicalDeviceMemoryProperties2" || name == "vkGetPhysicalDeviceMemoryProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties2);
   if (name == "vkGetPhysicalDeviceQueueFamilyProperties2" || name == "vkGetPhysicalDeviceQueueFamilyProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties2);
   if (name == "vkGetPhysicalDeviceImageFormatProperties2" || name == "vkGetPhysicalDeviceImageFormatProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceImageFormatProperties2);
+  if (name == "vkGetPhysicalDeviceExternalSemaphoreProperties" || name == "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceExternalSemaphoreProperties);
+  if (name == "vkGetPhysicalDeviceExternalBufferProperties" || name == "vkGetPhysicalDeviceExternalBufferPropertiesKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceExternalBufferProperties);
+  if (name == "vkGetPhysicalDeviceExternalFenceProperties" || name == "vkGetPhysicalDeviceExternalFencePropertiesKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceExternalFenceProperties);
   if (name == "vkGetPhysicalDeviceQueueFamilyProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties);
   if (name == "vkGetPhysicalDeviceMemoryProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties);
   if (name == "vkGetPhysicalDeviceSurfaceSupportKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceSurfaceSupportKHR);
@@ -3862,6 +4012,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkBindImageMemory2" || name == "vkBindImageMemory2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBindImageMemory2);
   if (name == "vkGetDescriptorSetLayoutSupport" || name == "vkGetDescriptorSetLayoutSupportKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetDescriptorSetLayoutSupport);
   if (name == "vkTrimCommandPool" || name == "vkTrimCommandPoolKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkTrimCommandPool);
+  if (name == "vkGetPipelineCacheData") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPipelineCacheData);
+  if (name == "vkMergePipelineCaches") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkMergePipelineCaches);
+  if (name == "vkGetFenceStatus") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetFenceStatus);
+  if (name == "vkResetDescriptorPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkResetDescriptorPool);
+  if (name == "vkCreateSamplerYcbcrConversion" || name == "vkCreateSamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateSamplerYcbcrConversion);
+  if (name == "vkDestroySamplerYcbcrConversion" || name == "vkDestroySamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroySamplerYcbcrConversion);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

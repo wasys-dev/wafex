@@ -42,6 +42,7 @@ template<> struct fex_gen_type<VkSampler_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkPipelineCache_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkDescriptorUpdateTemplate_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkQueryPool_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkSamplerYcbcrConversion_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkClearValue> : fexgen::assume_compatible_data_layout {};
 template<> struct fex_gen_type<VkClearColorValue> : fexgen::assume_compatible_data_layout {};
 
@@ -208,3 +209,12 @@ template<> struct fex_gen_config<&::fex_vkBindBufferMemory2> : fexgen::custom_ho
 template<> struct fex_gen_config<&::fex_vkBindImageMemory2> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetDescriptorSetLayoutSupport> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkTrimCommandPool> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPipelineCacheData> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkMergePipelineCaches> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetFenceStatus> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkResetDescriptorPool> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceExternalSemaphoreProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceExternalBufferProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceExternalFenceProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateSamplerYcbcrConversion> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkDestroySamplerYcbcrConversion> : fexgen::custom_host_impl {};
