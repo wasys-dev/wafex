@@ -715,25 +715,25 @@ public:
     Body.Emit8(Wasm::I32Add);
   }
   void I32Sub() {
-    Body.Emit8(Wasm::I32Sub);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Sub);
   }
   void I32And() {
     Body.Emit8(Wasm::I32And);
   }
   void I32Or() {
-    Body.Emit8(Wasm::I32Or);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Or);
   }
   void I32Xor() {
-    Body.Emit8(Wasm::I32Xor);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Xor);
   }
   void I32Shl() {
-    Body.Emit8(Wasm::I32Shl);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32Shl);
   }
   void I32ShrU() {
-    Body.Emit8(Wasm::I32ShrU);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32ShrU);
   }
   void I32ShrS() {
-    Body.Emit8(Wasm::I32ShrS);
+    EmitBinaryOrElideZero(ZeroConstKind::I32, Wasm::I32ShrS);
   }
   void I32Rotr() {
     Body.Emit8(Wasm::I32Rotr);
@@ -748,13 +748,10 @@ public:
     Body.Emit8(Wasm::I64Popcnt);
   }
   void I64Add() {
-    if (TryFoldZeroConst(ZeroConstKind::I64)) {
-      return;
-    }
-    Body.Emit8(Wasm::I64Add);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Add);
   }
   void I64Sub() {
-    Body.Emit8(Wasm::I64Sub);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Sub);
   }
   void I64Mul() {
     Body.Emit8(Wasm::I64Mul);
@@ -880,19 +877,19 @@ public:
     Body.Emit8(Wasm::I64And);
   }
   void I64Or() {
-    Body.Emit8(Wasm::I64Or);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Or);
   }
   void I64Xor() {
-    Body.Emit8(Wasm::I64Xor);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Xor);
   }
   void I64Shl() {
-    Body.Emit8(Wasm::I64Shl);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64Shl);
   }
   void I64ShrU() {
-    Body.Emit8(Wasm::I64ShrU);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64ShrU);
   }
   void I64ShrS() {
-    Body.Emit8(Wasm::I64ShrS);
+    EmitBinaryOrElideZero(ZeroConstKind::I64, Wasm::I64ShrS);
   }
   void I64Rotr() {
     Body.Emit8(Wasm::I64Rotr);
@@ -1307,6 +1304,13 @@ private:
     }
     ResetPeepholeTrackers();
     return false;
+  }
+
+  void EmitBinaryOrElideZero(ZeroConstKind ExpectedKind, uint8_t Opcode) {
+    if (TryFoldZeroConst(ExpectedKind)) {
+      return;
+    }
+    Body.Emit8(Opcode);
   }
 
   CodeBuffer Body;
