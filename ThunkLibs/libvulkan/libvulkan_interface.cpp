@@ -40,6 +40,7 @@ template<> struct fex_gen_type<VkImage_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkImageView_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkSampler_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkPipelineCache_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkDescriptorUpdateTemplate_T> : fexgen::opaque_type {};
 
 template<> struct fex_gen_config<&::fex_vkCreateInstance> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkDestroyInstance> : fexgen::custom_host_impl {};
