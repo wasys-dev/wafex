@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestThreadArea.h"
+#include "FEXWasm/GuestThreadSegments.h"
+#include "FEXWasm/SignalFrame64.h"
+#include "FEXWasm/UserMemory.h"
+
+#include <ArchHelpers/UContext.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Utils/LogManager.h>
+#include <LinuxSyscalls/ThreadManager.h>
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <signal.h>
+
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (!(cond)) {                                                                   \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                                  \
+    }                                                                                \
+  } while (0)
+
+namespace FEXCore::CPU {
+WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame*) noexcept {}
+WasmGuestExecutionScope::~WasmGuestExecutionScope() = default;
+} // namespace FEXCore::CPU
+
+namespace FEXCore::Allocator {
+void aligned_free(void* Ptr) {
+  std::free(Ptr);
+}
+} // namespace FEXCore::Allocator
+
+namespace LogMan::Throw {
+void MFmtImpl(DebugLevels, const char*, const fmt::v12::basic_format_args<fmt::v12::context>&) {
+  std::abort();
+}
+} // namespace LogMan::Throw
+
+extern "C" int FEXWasmCopyFromUser(void* Dst, const void* Src, std::size_t Size) {
+  if (Dst == nullptr || Src == nullptr) {
+    return EFAULT;
+  }
+  std::memcpy(Dst, Src, Size);
+  return 0;
+}
+
+extern "C" int FEXWasmCopyToUser(void* Dst, const void* Src, std::size_t Size) {
+  if (Dst == nullptr || Src == nullptr) {
+    return EFAULT;
+  }
+  std::memcpy(Dst, Src, Size);
+  return 0;
+}
+
+namespace {
+constexpr std::uint64_t AlignDown(std::uint64_t Value, std::size_t Alignment) noexcept {
+  return Value & ~(static_cast<std::uint64_t>(Alignment) - 1);
+}
+
+struct UserDesc32 {
+  std::uint32_t EntryNumber;
+  std::uint32_t BaseAddress;
+  std::uint32_t Limit;
+  std::uint32_t Flags;
+};
+
+void TestSignalFrame64OffsetsAndContents() {
+  static_assert(offsetof(FEXCore::x86_64::ucontext_t, uc_mcontext) == 40);
+  static_assert(FEXCore::x86_64::FEX_REG_RAX == 13);
+  static_assert(FEXCore::x86_64::FEX_REG_RSP == 15);
+  static_assert(FEXCore::x86_64::FEX_REG_RIP == 16);
+  static_assert(FEXCore::x86_64::FEX_REG_ERR == 19);
+  static_assert(FEXCore::x86_64::FEX_REG_CR2 == 22);
+
+  alignas(64) std::array<std::uint8_t, 8192> GuestStack {};
+  const auto StackBase = reinterpret_cast<std::uint64_t>(GuestStack.data());
+  const std::uint64_t OriginalSP = StackBase + GuestStack.size();
+
+  std::uint64_t Cursor = OriginalSP - 128;
+  Cursor -= sizeof(std::uint64_t);
+  Cursor = AlignDown(Cursor, alignof(std::uint64_t));
+  const std::uint64_t HostStackLocation = Cursor;
+
+  Cursor -= sizeof(FEXCore::x86_64::xstate);
+  Cursor = AlignDown(Cursor, std::max<std::size_t>(alignof(FEXCore::x86_64::xstate), 64));
+  const std::uint64_t FPStateLocation = Cursor;
+
+  Cursor -= sizeof(siginfo_t);
+  Cursor = AlignDown(Cursor, alignof(siginfo_t));
+  const std::uint64_t SigInfoLocation = Cursor;
+
+  Cursor -= sizeof(FEXCore::x86_64::ucontext_t);
+  Cursor = AlignDown(Cursor, std::max<std::size_t>(alignof(FEXCore::x86_64::ucontext_t), 16));
+  const std::uint64_t UContextLocation = Cursor;
+
+  const std::uint64_t FrameStart = UContextLocation - sizeof(std::uint64_t);
+  const std::uint64_t FrameEnd = HostStackLocation + sizeof(std::uint64_t);
+
+  const FEX::HLE::WasmSignalFrame64Layout Layout {
+    .GuestStackLowerBound = StackBase,
+    .OriginalGuestSP = OriginalSP,
+    .FrameStart = FrameStart,
+    .FrameEnd = FrameEnd,
+    .RestorerLocation = FrameStart,
+    .RestorerValue = 0x7ff000001234ULL,
+    .UContextLocation = UContextLocation,
+    .SigInfoLocation = SigInfoLocation,
+    .FPStateLocation = FPStateLocation,
+    .HostStackLocation = HostStackLocation,
+  };
+
+  alignas(16) FEXCore::x86_64::ucontext_t UContext {};
+  UContext.uc_flags = FEXCore::x86_64::UC_FP_XSTATE | FEXCore::x86_64::UC_SIGCONTEXT_SS | FEXCore::x86_64::UC_STRICT_RESTORE_SS;
+  UContext.uc_mcontext.fpregs = reinterpret_cast<FEXCore::x86_64::_libc_fpstate*>(FPStateLocation);
+  UContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP] = 0x00007ff612345678ULL;
+  UContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RAX] = 0xCAFEBABE11223344ULL;
+  UContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RSP] = OriginalSP;
+  UContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_ERR] = 0x7ULL; // present + write + user
+  UContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_CR2] = 0x00000000DEAD0010ULL;
+
+  siginfo_t SigInfo {};
+  SigInfo.si_signo = SIGSEGV;
+  SigInfo.si_code = SEGV_ACCERR;
+  SigInfo.si_addr = reinterpret_cast<void*>(0x00000000DEAD0010ULL);
+
+  alignas(64) FEXCore::x86_64::xstate XState {};
+  FEXCore::Core::CpuStateFrame Frame {};
+
+  CHECK(FEXWasmCommitSignalFrame64(&Frame, &Layout, &UContext, sizeof(UContext), &SigInfo, sizeof(SigInfo), &XState, sizeof(XState)) == 0);
+
+  std::uint64_t CommittedRestorer {};
+  std::memcpy(&CommittedRestorer, reinterpret_cast<const void*>(FrameStart), sizeof(CommittedRestorer));
+  CHECK(CommittedRestorer == Layout.RestorerValue);
+
+  FEXCore::x86_64::ucontext_t CommittedUContext {};
+  std::memcpy(&CommittedUContext, reinterpret_cast<const void*>(UContextLocation), sizeof(CommittedUContext));
+  CHECK(CommittedUContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP] == 0x00007ff612345678ULL);
+  CHECK(CommittedUContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RAX] == 0xCAFEBABE11223344ULL);
+  CHECK(CommittedUContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RSP] == OriginalSP);
+  CHECK(CommittedUContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_ERR] == 0x7ULL);
+  CHECK(CommittedUContext.uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_CR2] == 0x00000000DEAD0010ULL);
+
+  siginfo_t CommittedSigInfo {};
+  std::memcpy(&CommittedSigInfo, reinterpret_cast<const void*>(SigInfoLocation), sizeof(CommittedSigInfo));
+  CHECK(CommittedSigInfo.si_signo == SIGSEGV);
+  CHECK(CommittedSigInfo.si_code == SEGV_ACCERR);
+  CHECK(CommittedSigInfo.si_addr == reinterpret_cast<void*>(0x00000000DEAD0010ULL));
+
+  FEXCore::x86_64::xstate CommittedXState {};
+  std::memcpy(&CommittedXState, reinterpret_cast<const void*>(FPStateLocation), sizeof(CommittedXState));
+  CHECK(CommittedXState.fpstate.sw_reserved.magic1 == FEXCore::x86_64::fpx_sw_bytes::FP_XSTATE_MAGIC_1);
+  CHECK(CommittedXState.magic2.pad == FEXCore::x86_64::fpx_sw_bytes::FP_XSTATE_MAGIC_2);
+
+  std::uint64_t CommittedHostStackSlot = 123;
+  std::memcpy(&CommittedHostStackSlot, reinterpret_cast<const void*>(HostStackLocation), sizeof(CommittedHostStackSlot));
+  CHECK(CommittedHostStackSlot == 0);
+}
+
+void TestThreadAreaAndSignalEntrySegments() {
+  FEX::HLE::ThreadStateObject Thread {};
+  FEXCore::Core::CpuStateFrame Frame {};
+  Thread.Thread = reinterpret_cast<FEXCore::Core::InternalThreadState*>(&Frame); // unused by tested helpers
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Thread.gdt;
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = nullptr;
+
+  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  CHECK(Frame.State.cs_idx == 0x33);
+  CHECK(Frame.State.ss_idx == 0x2b);
+
+  // Set TEB-like 64-bit FS/GS bases, plus a 32-bit TLS slot via GuestThreadArea.
+  constexpr std::uint64_t TebFsBase = 0x00007ff000112000ULL;
+  constexpr std::uint64_t TebGsBase = 0x00007ff000224000ULL;
+  Frame.State.fs_idx = 0;
+  Frame.State.gs_idx = 0;
+  Frame.State.fs_cached = TebFsBase;
+  Frame.State.gs_cached = TebGsBase;
+
+  // Allocate TLS entry 12 via FEXWasmGuestSetThreadArea32 and verify fs/gs preservation.
+  UserDesc32 Desc {
+    .EntryNumber = UINT32_MAX,
+    .BaseAddress = 0x12345000U,
+    .Limit = 0xFFFFFU,
+    .Flags = (1U << 0) | (1U << 4) | (1U << 6), // seg_32bit | limit_in_pages | useable
+  };
+  CHECK(FEXWasmGuestSetThreadArea32(&Frame, reinterpret_cast<std::uint64_t>(&Desc)) == 0);
+  CHECK(Desc.EntryNumber == 12);
+
+  UserDesc32 ReadBack {
+    .EntryNumber = 12,
+  };
+  CHECK(FEXWasmGuestGetThreadArea32(&Frame, reinterpret_cast<std::uint64_t>(&ReadBack)) == 0);
+  CHECK(ReadBack.BaseAddress == 0x12345000U);
+  CHECK(Frame.State.fs_cached == TebFsBase);
+  CHECK(Frame.State.gs_cached == TebGsBase);
+
+  // 64-bit signal entry must set CS=0x33, fix invalid SS to 0x2b, and retain FS/GS bases.
+  Frame.State.cs_idx = 0;
+  Frame.State.ss_idx = 0;
+  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
+  CHECK(Frame.State.cs_idx == 0x33);
+  CHECK(Frame.State.ss_idx == 0x2b);
+  CHECK(Frame.State.fs_cached == TebFsBase);
+  CHECK(Frame.State.gs_cached == TebGsBase);
+
+  // 32-bit signal entry must set CS=0x23, SS/DS/ES=0x2b, and retain FS/GS bases & selectors.
+  Frame.State.fs_idx = static_cast<std::uint16_t>((12U << 3) | 3U);
+  Frame.State.fs_cached = 0x12345000ULL;
+  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, false);
+  CHECK(Frame.State.cs_idx == 0x23);
+  CHECK(Frame.State.ss_idx == 0x2b);
+  CHECK(Frame.State.ds_idx == 0x2b);
+  CHECK(Frame.State.es_idx == 0x2b);
+  CHECK(Frame.State.fs_idx == static_cast<std::uint16_t>((12U << 3) | 3U));
+  CHECK(Frame.State.fs_cached == 0x12345000ULL);
+  CHECK(Frame.State.gs_cached == TebGsBase);
+}
+} // namespace
+
+int main() {
+  TestSignalFrame64OffsetsAndContents();
+  TestThreadAreaAndSignalEntrySegments();
+  std::printf("TestWineSehContext: all checks passed\n");
+  return 0;
+}
