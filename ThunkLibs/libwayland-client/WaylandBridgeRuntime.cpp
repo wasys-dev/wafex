@@ -914,4 +914,85 @@ void fex_wl_data_offer_destroy(wl_data_offer* offer) {
   delete offer;
 }
 
+struct xdg_positioner {
+  xdg_wm_base* wm_base = nullptr;
+  int32_t width = 0;
+  int32_t height = 0;
+  int32_t anchor_x = 0;
+  int32_t anchor_y = 0;
+  int32_t anchor_w = 0;
+  int32_t anchor_h = 0;
+  uint32_t anchor = 0;
+  uint32_t gravity = 0;
+  int32_t offset_x = 0;
+  int32_t offset_y = 0;
+};
+
+struct xdg_popup {
+  xdg_surface* xdg_surf = nullptr;
+  xdg_surface* parent = nullptr;
+  int32_t x = 0;
+  int32_t y = 0;
+  int32_t width = 1;
+  int32_t height = 1;
+};
+
+xdg_positioner* fex_xdg_wm_base_create_positioner(xdg_wm_base* wm_base) {
+  auto* pos = new xdg_positioner();
+  pos->wm_base = wm_base;
+  return pos;
+}
+
+void fex_xdg_positioner_set_size(xdg_positioner* positioner, int32_t width, int32_t height) {
+  if (!positioner) return;
+  positioner->width = width;
+  positioner->height = height;
+}
+
+void fex_xdg_positioner_set_anchor_rect(xdg_positioner* positioner, int32_t x, int32_t y,
+                                        int32_t width, int32_t height) {
+  if (!positioner) return;
+  positioner->anchor_x = x;
+  positioner->anchor_y = y;
+  positioner->anchor_w = width;
+  positioner->anchor_h = height;
+}
+
+void fex_xdg_positioner_set_anchor(xdg_positioner* positioner, uint32_t anchor) {
+  if (positioner) positioner->anchor = anchor;
+}
+
+void fex_xdg_positioner_set_gravity(xdg_positioner* positioner, uint32_t gravity) {
+  if (positioner) positioner->gravity = gravity;
+}
+
+void fex_xdg_positioner_set_offset(xdg_positioner* positioner, int32_t x, int32_t y) {
+  if (!positioner) return;
+  positioner->offset_x = x;
+  positioner->offset_y = y;
+}
+
+void fex_xdg_positioner_destroy(xdg_positioner* positioner) {
+  delete positioner;
+}
+
+xdg_popup* fex_xdg_surface_get_popup(xdg_surface* xdg_surf, xdg_surface* parent,
+                                     xdg_positioner* positioner) {
+  if (!xdg_surf) return nullptr;
+  auto* popup = new xdg_popup();
+  popup->xdg_surf = xdg_surf;
+  popup->parent = parent;
+  if (positioner) {
+    popup->x = positioner->anchor_x + positioner->offset_x;
+    popup->y = positioner->anchor_y + positioner->offset_y;
+    popup->width = positioner->width > 0 ? positioner->width : 1;
+    popup->height = positioner->height > 0 ? positioner->height : 1;
+  }
+  return popup;
+}
+
+void fex_xdg_popup_destroy(xdg_popup* popup) {
+  delete popup;
+}
+
 } // extern "C"

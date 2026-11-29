@@ -300,6 +300,40 @@ static void fexfn_impl_libwayland_client_fex_wl_data_offer_receive(
 static void fexfn_impl_libwayland_client_fex_wl_data_offer_destroy(wl_data_offer* offer) {
   ::fex_wl_data_offer_destroy(offer);
 }
+static xdg_positioner* fexfn_impl_libwayland_client_fex_xdg_wm_base_create_positioner(
+    xdg_wm_base* wm_base) {
+  return ::fex_xdg_wm_base_create_positioner(wm_base);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_set_size(
+    xdg_positioner* positioner, int32_t width, int32_t height) {
+  ::fex_xdg_positioner_set_size(positioner, width, height);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_set_anchor_rect(
+    xdg_positioner* positioner, int32_t x, int32_t y, int32_t width, int32_t height) {
+  ::fex_xdg_positioner_set_anchor_rect(positioner, x, y, width, height);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_set_anchor(
+    xdg_positioner* positioner, uint32_t anchor) {
+  ::fex_xdg_positioner_set_anchor(positioner, anchor);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_set_gravity(
+    xdg_positioner* positioner, uint32_t gravity) {
+  ::fex_xdg_positioner_set_gravity(positioner, gravity);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_set_offset(
+    xdg_positioner* positioner, int32_t x, int32_t y) {
+  ::fex_xdg_positioner_set_offset(positioner, x, y);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_positioner_destroy(xdg_positioner* positioner) {
+  ::fex_xdg_positioner_destroy(positioner);
+}
+static xdg_popup* fexfn_impl_libwayland_client_fex_xdg_surface_get_popup(
+    xdg_surface* xdg_surf, xdg_surface* parent, xdg_positioner* positioner) {
+  return ::fex_xdg_surface_get_popup(xdg_surf, parent, positioner);
+}
+static void fexfn_impl_libwayland_client_fex_xdg_popup_destroy(xdg_popup* popup) {
+  ::fex_xdg_popup_destroy(popup);
+}
 
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libwayland_client() {
   return exports;

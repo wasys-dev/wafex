@@ -294,6 +294,20 @@ int main() {
   fex_wl_data_device_set_selection(ddev, dsrc, 42u);
   fex_wl_data_source_destroy(dsrc);
 
+  xdg_surface* xdg_parent = fex_xdg_wm_base_get_xdg_surface(nullptr, w1);
+  xdg_surface* xdg_pop_surf = fex_xdg_wm_base_get_xdg_surface(nullptr, w2);
+  xdg_positioner* pos = fex_xdg_wm_base_create_positioner(nullptr);
+  CHECK(xdg_parent != nullptr && xdg_pop_surf != nullptr && pos != nullptr);
+  fex_xdg_positioner_set_size(pos, 180, 90);
+  fex_xdg_positioner_set_anchor_rect(pos, 8, 12, 32, 20);
+  fex_xdg_positioner_set_anchor(pos, 1u);
+  fex_xdg_positioner_set_gravity(pos, 2u);
+  fex_xdg_positioner_set_offset(pos, 4, 6);
+  xdg_popup* popup = fex_xdg_surface_get_popup(xdg_pop_surf, xdg_parent, pos);
+  CHECK(popup != nullptr);
+  fex_xdg_popup_destroy(popup);
+  fex_xdg_positioner_destroy(pos);
+
   fex_wl_surface_destroy(child);
   fex_wl_surface_destroy(w2);
   fex_wl_surface_destroy(w1);

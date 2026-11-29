@@ -14,6 +14,20 @@ struct wl_data_device_manager;
 struct wl_data_device;
 struct wl_data_source;
 struct wl_data_offer;
+struct xdg_positioner;
+struct xdg_popup;
+
+xdg_positioner* fex_xdg_wm_base_create_positioner(xdg_wm_base* wm_base);
+void fex_xdg_positioner_set_size(xdg_positioner* positioner, int32_t width, int32_t height);
+void fex_xdg_positioner_set_anchor_rect(xdg_positioner* positioner, int32_t x, int32_t y,
+                                        int32_t width, int32_t height);
+void fex_xdg_positioner_set_anchor(xdg_positioner* positioner, uint32_t anchor);
+void fex_xdg_positioner_set_gravity(xdg_positioner* positioner, uint32_t gravity);
+void fex_xdg_positioner_set_offset(xdg_positioner* positioner, int32_t x, int32_t y);
+void fex_xdg_positioner_destroy(xdg_positioner* positioner);
+xdg_popup* fex_xdg_surface_get_popup(xdg_surface* xdg_surf, xdg_surface* parent,
+                                     xdg_positioner* positioner);
+void fex_xdg_popup_destroy(xdg_popup* popup);
 
 wl_subsurface* fex_wl_subcompositor_get_subsurface(wl_subcompositor* subcompositor,
                                                    wl_surface* surface, wl_surface* parent);

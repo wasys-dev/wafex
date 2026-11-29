@@ -25,6 +25,15 @@
     fex_xdg_surface_get_toplevel;
     fex_xdg_toplevel_set_title;
     fex_xdg_toplevel_add_listener;
+    fex_xdg_wm_base_create_positioner;
+    fex_xdg_positioner_set_size;
+    fex_xdg_positioner_set_anchor_rect;
+    fex_xdg_positioner_set_anchor;
+    fex_xdg_positioner_set_gravity;
+    fex_xdg_positioner_set_offset;
+    fex_xdg_positioner_destroy;
+    fex_xdg_surface_get_popup;
+    fex_xdg_popup_destroy;
     fex_wl_seat_get_keyboard;
     fex_wl_seat_get_pointer;
     fex_wl_keyboard_add_listener;
@@ -33,6 +42,8 @@
     wl_display_disconnect;
     wl_display_dispatch;
     wl_display_dispatch_pending;
+    wl_display_dispatch_queue;
+    wl_display_dispatch_queue_pending;
     wl_display_flush;
     wl_display_get_fd;
     wl_display_prepare_read;

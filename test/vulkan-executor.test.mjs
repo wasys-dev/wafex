@@ -1523,3 +1523,133 @@ test("Vulkan 0x10D loadOp=load, 0x10A storage buffer, 0x106 mipLevels/samples, a
   ]);
   exec.destroy();
 });
+
+test("Vulkan 0x124 blitImage, 0x125 MRT render pass, and multi-set 0..3 binding", () => {
+  const ops = [];
+  const createdPipelines = [];
+  let nextTexId = 1;
+  const mockDevice = {
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createTexture: (desc) => ({ id: nextTexId++, desc, createView: () => ({ texId: nextTexId - 1 }), destroy() {} }),
+    createSampler: (desc) => ({ desc }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { kind: "graphics", desc, getBindGroupLayout: (s) => ({ s }) };
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => ops.push(["copyTex", src.texture.id, dst.texture.id, size.width, size.height]),
+      beginRenderPass: (desc) => {
+        ops.push(["beginRenderPass", desc.colorAttachments.length, Boolean(desc.depthStencilAttachment), desc.colorAttachments[0]?.loadOp]);
+        return {
+          setPipeline: () => {},
+          setViewport: (...a) => ops.push(["setViewport", ...a]),
+          setScissorRect: (...a) => ops.push(["setScissorRect", ...a]),
+          setBindGroup: (idx) => ops.push(["setBindGroup", idx]),
+          draw: (vc) => ops.push(["draw", vc]),
+          end: () => ops.push(["endRenderPass"]),
+        };
+      },
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+
+  const vsBytes = new TextEncoder().encode(
+    "// WGSL\n@group(0) @binding(0) var<uniform> u0: vec4<f32>;\n@vertex fn main() -> @builtin(position) vec4<f32> { return u0; }\n",
+  );
+  const fsMrtBytes = new TextEncoder().encode(
+    "// WGSL\nstruct FsOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn main() -> FsOut { var o: FsOut; o.c0 = vec4<f32>(1.0); o.c1 = vec4<f32>(0.5); return o; }\n",
+  );
+  const staging = new Uint8Array(1024);
+  staging.set(vsBytes, 0);
+  staging.set(fsMrtBytes, 256);
+
+  const ring = new Uint8Array(1024);
+  const v = new DataView(ring.buffer);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, flags, fill) => {
+    writeHdr(v, off, type, size, flags);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, flags, size, staging));
+    off += size;
+  };
+
+  // Images: 1 (src 64x64), 2 (dst 64x64), 3 (dst scaled 128x128), 4 (depth 64x64)
+  for (const [id, w, h] of [[1, 64, 64], [2, 64, 64], [3, 128, 128], [4, 64, 64]]) {
+    push(FexGpuVulkanOpcode.VK_CREATE_IMAGE, 28, 1, (o) => {
+      v.setUint32(o + 8, id, true); v.setUint32(o + 12, w, true); v.setUint32(o + 16, h, true);
+    });
+  }
+  // Buffers & bind groups for set 0..3
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 24, 0, (o) => {
+    v.setUint32(o + 8, 5, true); v.setUint32(o + 12, 64, true); v.setUint32(o + 16, 0x10, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 32, 0, (o) => {
+    v.setUint32(o + 8, 6, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 20, 5, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 20, vsBytes.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 12, 4, true); v.setUint32(o + 16, 256, true); v.setUint32(o + 20, fsMrtBytes.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 20, 2, true);
+  });
+
+  // 0x125 MRT render pass (2 color + depth)
+  push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, 56, 2, (o) => {
+    v.setUint32(o + 8, 2, true);
+    v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 2, true);
+    v.setUint32(o + 28, 4, true);
+    v.setUint32(o + 32, 64, true);
+    v.setUint32(o + 36, 64, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 10, true);
+  });
+  for (let s = 0; s < 4; s++) {
+    push(FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, 24, 0, (o) => {
+      v.setUint32(o + 8, 0, true); v.setUint32(o + 12, s, true); v.setUint32(o + 16, 6, true);
+    });
+  }
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, 0, () => {});
+
+  // 0x124 same-size blit (1 -> 2)
+  push(FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, 48, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 2, true);
+    v.setInt32(o + 24, 64, true); v.setInt32(o + 28, 64, true);
+    v.setInt32(o + 40, 64, true); v.setInt32(o + 44, 64, true);
+  });
+  // 0x124 scaled linear blit (1 -> 3)
+  push(FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, 48, 1, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 3, true);
+    v.setInt32(o + 24, 64, true); v.setInt32(o + 28, 64, true);
+    v.setInt32(o + 40, 128, true); v.setInt32(o + 44, 128, true);
+  });
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, 0, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.equal(createdPipelines[0].fragment.targets.length, 2);
+  assert.ok(ops.some((op) => op[0] === "beginRenderPass" && op[1] === 2 && op[2] === true && op[3] === "clear"));
+  for (let s = 0; s < 4; s++) {
+    assert.ok(ops.some((op) => op[0] === "setBindGroup" && op[1] === s));
+  }
+  assert.ok(ops.some((op) => op[0] === "copyTex" && op[1] === 1 && op[2] === 2 && op[3] === 64 && op[4] === 64));
+  assert.ok(ops.some((op) => op[0] === "setViewport" && op[3] === 128 && op[4] === 128));
+  exec.destroy();
+});

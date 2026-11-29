@@ -90,6 +90,12 @@ template<>
 struct fex_gen_type<wl_data_offer> : fexgen::opaque_type {};
 
 template<>
+struct fex_gen_type<xdg_positioner> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<xdg_popup> : fexgen::opaque_type {};
+
+template<>
 struct fex_gen_config<&::fex_wl_display_connect> : fexgen::custom_host_impl {};
 
 template<>
@@ -201,3 +207,12 @@ template<> struct fex_gen_config<&::fex_wl_data_source_destroy> : fexgen::custom
 template<> struct fex_gen_config<&::fex_wl_data_device_set_selection> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_wl_data_offer_receive> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_wl_data_offer_destroy> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_wm_base_create_positioner> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_set_size> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_set_anchor_rect> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_set_anchor> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_set_gravity> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_set_offset> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_positioner_destroy> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_surface_get_popup> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_xdg_popup_destroy> : fexgen::custom_host_impl {};

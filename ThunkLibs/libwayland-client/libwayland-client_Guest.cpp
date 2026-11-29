@@ -659,6 +659,8 @@ enum GuestProxyKind {
   PROXY_XDG_WM_BASE,
   PROXY_XDG_SURFACE,
   PROXY_XDG_TOPLEVEL,
+  PROXY_XDG_POSITIONER,
+  PROXY_XDG_POPUP,
 };
 
 struct GuestWlProxy {
@@ -938,6 +940,16 @@ void wl_display_cancel_read(wl_display* display) {
   (void)display;
 }
 
+int wl_display_dispatch_queue_pending(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_dispatch_pending(display);
+}
+
+int wl_display_dispatch_queue(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_dispatch(display);
+}
+
 int wl_display_dispatch_pending(wl_display* display) {
   if (!display) return -1;
   wl_display* real_disp = UnwrapDisplay(display);
@@ -1139,7 +1151,12 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
       break;
     }
     case PROXY_XDG_WM_BASE: {
-      if (opcode == 2u) { // get_xdg_surface
+      if (opcode == 1u) { // create_positioner
+        (void)va_arg(ap, void*);
+        xdg_positioner* pos = fex_xdg_wm_base_create_positioner(static_cast<xdg_wm_base*>(px->handle));
+        ret = reinterpret_cast<struct wl_proxy*>(
+            AllocProxy(PROXY_XDG_POSITIONER, pos, px->version, px->real_display));
+      } else if (opcode == 2u) { // get_xdg_surface
         (void)va_arg(ap, void*);
         void* surf_arg = va_arg(ap, void*);
         GuestWlProxy* surf_px = nullptr;
@@ -1162,6 +1179,57 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         GuestWlProxy* tl_px = AllocProxy(PROXY_XDG_TOPLEVEL, tl, px->version, px->real_display);
         if (tl_px) px->child_toplevel = tl_px;
         ret = reinterpret_cast<struct wl_proxy*>(tl_px);
+      } else if (opcode == 2u) { // get_popup
+        (void)va_arg(ap, void*);
+        void* parent_arg = va_arg(ap, void*);
+        void* pos_arg = va_arg(ap, void*);
+        GuestWlProxy* parent_px = nullptr;
+        GuestWlProxy* pos_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          parent_px = FindProxyLocked(parent_arg);
+          pos_px = FindProxyLocked(pos_arg);
+        }
+        xdg_surface* real_parent = parent_px ? static_cast<xdg_surface*>(parent_px->handle)
+                                             : static_cast<xdg_surface*>(parent_arg);
+        xdg_positioner* real_pos = pos_px ? static_cast<xdg_positioner*>(pos_px->handle)
+                                          : static_cast<xdg_positioner*>(pos_arg);
+        xdg_popup* popup = fex_xdg_surface_get_popup(static_cast<xdg_surface*>(px->handle),
+                                                     real_parent, real_pos);
+        ret = reinterpret_cast<struct wl_proxy*>(
+            AllocProxy(PROXY_XDG_POPUP, popup, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_XDG_POSITIONER: {
+      if (opcode == 0u && px->handle) { // destroy
+        fex_xdg_positioner_destroy(static_cast<xdg_positioner*>(px->handle));
+      } else if (opcode == 1u && px->handle) { // set_size
+        const int32_t w = va_arg(ap, int32_t);
+        const int32_t h = va_arg(ap, int32_t);
+        fex_xdg_positioner_set_size(static_cast<xdg_positioner*>(px->handle), w, h);
+      } else if (opcode == 2u && px->handle) { // set_anchor_rect
+        const int32_t x = va_arg(ap, int32_t);
+        const int32_t y = va_arg(ap, int32_t);
+        const int32_t w = va_arg(ap, int32_t);
+        const int32_t h = va_arg(ap, int32_t);
+        fex_xdg_positioner_set_anchor_rect(static_cast<xdg_positioner*>(px->handle), x, y, w, h);
+      } else if (opcode == 3u && px->handle) { // set_anchor
+        const uint32_t anchor = va_arg(ap, uint32_t);
+        fex_xdg_positioner_set_anchor(static_cast<xdg_positioner*>(px->handle), anchor);
+      } else if (opcode == 4u && px->handle) { // set_gravity
+        const uint32_t gravity = va_arg(ap, uint32_t);
+        fex_xdg_positioner_set_gravity(static_cast<xdg_positioner*>(px->handle), gravity);
+      } else if (opcode == 6u && px->handle) { // set_offset
+        const int32_t x = va_arg(ap, int32_t);
+        const int32_t y = va_arg(ap, int32_t);
+        fex_xdg_positioner_set_offset(static_cast<xdg_positioner*>(px->handle), x, y);
+      }
+      break;
+    }
+    case PROXY_XDG_POPUP: {
+      if (opcode == 0u && px->handle) { // destroy
+        fex_xdg_popup_destroy(static_cast<xdg_popup*>(px->handle));
       }
       break;
     }
