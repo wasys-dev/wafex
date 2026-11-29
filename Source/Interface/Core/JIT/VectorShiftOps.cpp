@@ -6,8 +6,15 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr std::array<uint8_t, 16> ZeroVector {};
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  void EmitZeroVector(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(0);
+    Function.I64x2Splat();
+  }
+
+  void EmitClearUpper64(CodeEmitter::FunctionEmitter& Function, const char* Operation) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
+  }
 
   enum class ShiftKind {
     Left,
@@ -92,7 +99,7 @@ namespace {
   void EmitVectorShiftHalf(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t LaneBytes, ShiftKind Kind,
                            uint32_t Shift, bool ProducesZero, const char* Operation) {
     if (ProducesZero) {
-      Function.V128Const(ZeroVector);
+      EmitZeroVector(Function);
       return;
     }
 
@@ -117,40 +124,59 @@ namespace {
       Shift = LaneBits - 1;
     }
 
+    const bool ProducesZero = Kind != ShiftKind::ArithmeticRight && Op->BitShift >= LaneBits;
     if (IROp->Size == IR::OpSize::i256Bit) {
       const IR::PhysicalRegister Source = AllocatedI256ShiftSource(Context.IR, Op->Vector, Operation);
+      const uint32_t SourceLow = LocalForRegister(Source);
+      const uint32_t SourceHigh = HighLocalForRegister(Source);
       const uint32_t DestinationLow = AllocatedI256ShiftDestinationLocal(CodeNode, Operation);
       const uint32_t DestinationHigh = HighLocalForRegister(IR::PhysicalRegister(CodeNode));
-      const bool ProducesZero = Kind != ShiftKind::ArithmeticRight && Op->BitShift >= LaneBits;
+
+      if (!ProducesZero && Shift == 0 && SourceLow == DestinationLow && SourceHigh == DestinationHigh) {
+        return;
+      }
 
       // Leave both halves on the Wasm operand stack before writing either
       // destination local. This preserves the source when the shift is tied
       // and the destination aliases it.
-      EmitVectorShiftHalf(Context.Function, LocalForRegister(Source), LaneBytes, Kind, Shift, ProducesZero, Operation);
-      EmitVectorShiftHalf(Context.Function, HighLocalForRegister(Source), LaneBytes, Kind, Shift, ProducesZero, Operation);
+      EmitVectorShiftHalf(Context.Function, SourceLow, LaneBytes, Kind, Shift, ProducesZero, Operation);
+      EmitVectorShiftHalf(Context.Function, SourceHigh, LaneBytes, Kind, Shift, ProducesZero, Operation);
       Context.Function.LocalSet(DestinationHigh);
       Context.Function.LocalSet(DestinationLow);
       return;
     }
 
-    if (Kind != ShiftKind::ArithmeticRight && Op->BitShift >= LaneBits) {
-      Context.Function.V128Const(ZeroVector);
-    } else {
-      EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
-      if (Shift != 0) {
-        Context.Function.I32Const(static_cast<int32_t>(Shift));
-        EmitLaneShift(Context.Function, LaneBytes, Kind, Operation);
+    const uint32_t DestLocal = ShiftDestinationLocal(CodeNode);
+    if (ProducesZero) {
+      EmitZeroVector(Context.Function);
+      Context.Function.LocalSet(DestLocal);
+      return;
+    }
+
+    if (Shift == 0 && IROp->Size == IR::OpSize::i128Bit && !Op->Vector.IsInvalid()) {
+      const IR::PhysicalRegister SrcReg =
+        Op->Vector.IsImmediate() ? IR::PhysicalRegister(Op->Vector) : IR::PhysicalRegister(Context.IR.GetNode(Op->Vector));
+      const bool ValidSourceSize =
+        Op->Vector.IsImmediate() || Context.IR.GetOp<IR::IROp_Header>(Op->Vector)->Size == IR::OpSize::i128Bit;
+      if (ValidSourceSize && (SrcReg.AsRegClass() == IR::RegClass::FPR || SrcReg.AsRegClass() == IR::RegClass::FPRFixed) &&
+          LocalForRegister(SrcReg) == DestLocal) {
+        return;
       }
+    }
+
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+    if (Shift != 0) {
+      Context.Function.I32Const(static_cast<int32_t>(Shift));
+      EmitLaneShift(Context.Function, LaneBytes, Kind, Operation);
     }
 
     if (IROp->Size == IR::OpSize::i64Bit) {
       // SIMD operators work on the full Wasm v128 local. FEX's 64-bit result
       // only defines the low half, so clear any stale high-half bits after
       // both the shift and the zero-shift copy path.
-      Context.Function.V128Const(Low64Mask);
-      Context.Function.V128And();
+      EmitClearUpper64(Context.Function, Operation);
     }
-    Context.Function.LocalSet(ShiftDestinationLocal(CodeNode));
+    Context.Function.LocalSet(DestLocal);
   }
 } // namespace
 
