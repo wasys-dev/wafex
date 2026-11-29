@@ -384,10 +384,15 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
         }
         return count;
       },
+      size() {
+        return mem.size;
+      },
+      async flush() {},
     };
   }
 
   let dbPromise = null;
+  const pendingWrites = new Set();
   const openDb = () => {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
@@ -427,16 +432,32 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
     },
     async set(hash, wgsl) {
       mem.set(hash, wgsl);
+      const writePromise = (async () => {
+        try {
+          const db = await openDb();
+          await new Promise((resolve) => {
+            const tx = db.transaction("wgsl", "readwrite");
+            tx.objectStore("wgsl").put({ hash, wgsl });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
+        } catch {
+          // Ignore IDB write errors; in-memory cache remains populated.
+        }
+      })();
+      pendingWrites.add(writePromise);
       try {
-        const db = await openDb();
-        await new Promise((resolve) => {
-          const tx = db.transaction("wgsl", "readwrite");
-          tx.objectStore("wgsl").put({ hash, wgsl });
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
-        });
-      } catch {
-        // Ignore IDB write errors; in-memory cache remains populated.
+        await writePromise;
+      } finally {
+        pendingWrites.delete(writePromise);
+      }
+    },
+    size() {
+      return mem.size;
+    },
+    async flush() {
+      while (pendingWrites.size > 0) {
+        await Promise.allSettled([...pendingWrites]);
       }
     },
     async loadAll(targetMap) {

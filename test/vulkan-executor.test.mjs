@@ -717,8 +717,8 @@ test("Vulkan 3D ABI: 0x10A/0x10B(40B+24B)/0x10F/0x119/0x11A, depth attachment, a
   exec.executeBatch(packets);
 
   assert.equal(nagaCalls, 2, "identical VS SPIR-V should hit WGSL cache");
-  assert.equal(createdBuffers[0].usage, 0x0040 | 0x0008); // UNIFORM | COPY_DST
-  assert.equal(createdBuffers[1].usage, 0x0020 | 0x0010 | 0x0008); // VERTEX | INDEX | COPY_DST
+  assert.equal(createdBuffers[0].usage, 0x0040 | 0x0008 | 0x0004); // UNIFORM | COPY_DST | COPY_SRC
+  assert.equal(createdBuffers[1].usage, 0x0020 | 0x0010 | 0x0008 | 0x0004); // VERTEX | INDEX | COPY_DST | COPY_SRC
   assert.equal(createdPipelines[0].depthStencil, undefined);
   assert.equal(createdPipelines[1].primitive.cullMode, "back");
   assert.equal(createdPipelines[1].depthStencil.format, "depth24plus");
@@ -1259,5 +1259,144 @@ test("Vulkan 0x10B flag 0x10 creates 2 vertex buffer slots and preserves partial
   assert.equal(writes[1].bufId, 2);
   assert.equal(writes[1].values[0], 11.0, "partial push constant update must retain earlier bytes");
   assert.equal(writes[1].values[4], 22.0);
+  exec.destroy();
+});
+
+test("Vulkan 0x121..0x123 copy/vertexLayout, offscreen 0x10D, and dynamicOffset 0x10F", () => {
+  const pipelines = [];
+  const bufferUsages = [];
+  const texUsages = [];
+  const copyBufCalls = [];
+  const copyTexCalls = [];
+  const beginPassViews = [];
+  const bindGroupCalls = [];
+  let bufIdSeq = 1;
+  let texIdSeq = 1;
+
+  const mockDevice = {
+    queue: { submit() {}, writeBuffer() {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => {
+      bufferUsages.push(desc.usage);
+      return { id: bufIdSeq++, destroy() {} };
+    },
+    createTexture: (desc) => {
+      const id = texIdSeq++;
+      texUsages.push(desc.usage);
+      return { id, createView: () => ({ viewForTexId: id }), destroy() {} };
+    },
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      pipelines.push(desc);
+      return { getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (...args) => copyBufCalls.push(args),
+      copyTextureToTexture: (...args) => copyTexCalls.push(args),
+      beginRenderPass: (desc) => {
+        beginPassViews.push(desc.colorAttachments[0].view);
+        return {
+          setPipeline() {},
+          setBindGroup: (...args) => bindGroupCalls.push(args),
+          setVertexBuffer() {},
+          draw() {},
+          end() {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({ swapchainView: true }) }) },
+  });
+
+  const spv = new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n");
+  const staging = new Uint8Array(1024);
+  staging.set(spv, 0);
+  const sv = new DataView(staging.buffer);
+  // 0x123 payload at offset 256: 2 bindings (24B) + 3 attribs (48B) = 72B.
+  sv.setUint32(256 + 0, 0, true); sv.setUint32(256 + 4, 32, true); sv.setUint32(256 + 8, 0, true);
+  sv.setUint32(256 + 12, 1, true); sv.setUint32(256 + 16, 16, true); sv.setUint32(256 + 20, 1, true);
+  sv.setUint32(256 + 24, 0, true); sv.setUint32(256 + 28, 0, true); sv.setUint32(256 + 32, 106, true); sv.setUint32(256 + 36, 0, true);
+  sv.setUint32(256 + 40, 1, true); sv.setUint32(256 + 44, 0, true); sv.setUint32(256 + 48, 37, true); sv.setUint32(256 + 52, 12, true);
+  sv.setUint32(256 + 56, 2, true); sv.setUint32(256 + 60, 1, true); sv.setUint32(256 + 64, 109, true); sv.setUint32(256 + 68, 0, true);
+
+  const ring = new ArrayBuffer(512);
+  const v = new DataView(ring);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, flags, fill) => {
+    writeHdr(v, off, type, size, flags);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, flags, size, staging));
+    off += size;
+  };
+
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 20, spv.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 32, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 128n, true); v.setUint32(o + 24, 0x80, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 32, 0, (o) => {
+    v.setUint32(o + 8, 11, true); v.setBigUint64(o + 16, 128n, true); v.setUint32(o + 24, 0x10, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE, 32, 0, (o) => {
+    v.setUint32(o + 8, 20, true); v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true); v.setUint32(o + 24, 37, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE, 32, 0, (o) => {
+    v.setUint32(o + 8, 21, true); v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true); v.setUint32(o + 24, 37, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT, 24, 0, (o) => {
+    v.setUint32(o + 8, 50, true); v.setUint32(o + 12, 256, true);
+    v.setUint16(o + 16, 2, true); v.setUint16(o + 18, 3, true); v.setUint32(o + 20, 72, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, 0, (o) => {
+    v.setUint32(o + 8, 50, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 20, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, 40, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setUint32(o + 12, 11, true);
+    v.setBigUint64(o + 16, 8n, true); v.setBigUint64(o + 24, 16n, true); v.setBigUint64(o + 32, 64n, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, 40, 0, (o) => {
+    v.setUint32(o + 8, 20, true); v.setUint32(o + 12, 21, true);
+    v.setUint32(o + 16, 32, true); v.setUint32(o + 20, 32, true);
+    v.setUint32(o + 24, 4, true); v.setUint32(o + 28, 4, true);
+    v.setUint32(o + 32, 8, true); v.setUint32(o + 36, 8, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 40, 0, (o) => {
+    v.setUint32(o + 8, 60, true); v.setUint32(o + 16, 11, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, 1, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 20, true);
+    v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 50, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, 24, 2, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 60, true); v.setUint32(o + 20, 256, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, 0, () => {});
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, 0, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.ok((bufferUsages[0] & 0x0004) !== 0, "buffer must include COPY_SRC");
+  assert.ok((texUsages[0] & 0x0001) !== 0, "texture must include COPY_SRC");
+  assert.equal(pipelines[0].vertex.buffers.length, 2);
+  assert.equal(pipelines[0].vertex.buffers[0].stepMode, "vertex");
+  assert.equal(pipelines[0].vertex.buffers[0].attributes[1].format, "unorm8x4");
+  assert.equal(pipelines[0].vertex.buffers[1].stepMode, "instance");
+  assert.equal(pipelines[0].vertex.buffers[1].attributes[0].format, "float32x4");
+  assert.equal(copyBufCalls.length, 1);
+  assert.equal(copyBufCalls[0][4], 64);
+  assert.equal(copyTexCalls.length, 1);
+  assert.equal(copyTexCalls[0][2].width, 32);
+  assert.equal(beginPassViews[0].viewForTexId, 1);
+  assert.deepEqual(bindGroupCalls[0][2], [256]);
   exec.destroy();
 });
