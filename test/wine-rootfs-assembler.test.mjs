@@ -667,6 +667,7 @@ test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine
     assert.match(wrapperText, /\/usr\/local\/bin\/wineserver-wasm64/);
     assert.match(wrapperText, /FONTCONFIG_FILE/);
     assert.match(wrapperText, /\/etc\/fonts\/fonts\.conf/);
+    assert.match(wrapperText, /\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix/);
 
     const printenvBin = "/usr/bin/env";
     const defaultOut = execFileSync(
@@ -772,8 +773,9 @@ print(json.dumps({"copied": copied}))
     );
 
     const userReg = fs.readFileSync(path.join(prefixDir, "user.reg"), "utf8");
-    assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]/);
-    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\]\n"Graphics"="wayland,x11"/);
+    assert.match(userReg, /^#arch=win64$/m);
+    assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\] 1700000000/);
+    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\] 1700000000\n"Graphics"="wayland,x11"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
