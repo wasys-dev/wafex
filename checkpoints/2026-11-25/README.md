@@ -5415,3 +5415,21 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`110009.96 GiB/s`** (`+1167.26%`)
     - `display_buffer_reuse`: **`1.74x`**, `display_swizzle_throughput`: **`4023.93 MiB/s`**, `code_arena_module_cache`: **`97766.28 publishes/s`**, `vulkan_bindgroup_cache_hit`: **`514809.53 batches/s`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.56 sec`), Node tests **`92/92`** (`7525.60 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 17 (`fex-wasm-jit` octopus `5e5b451`; `HighCWu/distro` `e3eea3a`) — Wine 9.0 `wineserver` + `wineboot.exe` + `ntdll.dll` Live Execution in Chrome 153, L2 `hostTools` OK, 2-Entry Micro-TLB, Peephole Elision & `5.27B packets/s`**:
+  - `@mntns-ioctl` (`a1ae723`): Added `--download-wine-source` and two-stage out-of-tree cross-build (`hostTools` + `wasm64Server`) to `scripts/build-l2-wineserver-wasm64.py` (`wine-rootfs-assembler` `9/9`).
+  - `@code-cache` (`34d81b1`): Upgraded `WasmMemoryPageCache` in `Source/FEXWasm/GuestMemoryCache.h` to a 2-entry MRU micro-TLB (`LastEntry0`, `LastEntry1`) (`GuestMemoryCache` `1/1`, `>= 99%` 2-page hit rate).
+  - `@x87-fwait` (`5dfb2f1`): Extended `FunctionEmitter` zero-const peephole elision (`EmitBinaryOrElideZero`) in `CodeEmitter/include/CodeEmitter/Emitter.h` to 12 `I32`/`I64` `Sub`/`Or`/`Xor`/`Shl`/`ShrU`/`ShrS` identity ops (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`ab702d7`): Cached `ctx.copyStagingFn` in `GpuImports.js`, packed integer/template cache keys + hit counters in `VulkanWebGPUExecutor.js`, and added `gpu_submit_batch_latency` (`2.82 us/batch`) in `scripts/bench-fex-wasm.mjs` (`32/32`).
+  - `@public-ntfs` (`e3eea3a` on `HighCWu/distro`): Added dual-arch `distro/signalfd-epoll-edge-runtime/` (`SIGNALFD_EPOLL_EDGE_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` & L2 Cross-Build Verification**:
+    - Check 1 (Wine 9.0 diagnostic trace on `1280 MiB` `wine9-w17.ext4` OPFS): Proved **`wineserver`**, **`wineboot.exe`** (`NtCreateUserProcess L"\\??\\C:\\windows\\system32\\wineboot.exe" pid 0028 tid 002c`), **`ntdll.dll`**, **`apisetschema.dll`**, PEB/TEB setup, and `wineserver` `create_file`/`create_mapping`/`map_image_view`/`init_process_done`/`select` IPC running inside Chrome 153 (`PAGE_ERRORS: []`, timed out at 60s watchdog during `wineboot.exe` boot).
+    - Check 2 (L2 native wasm64 `wineserver` cross-build): Stage 1 `hostTools` succeeded (`"status": "ok"`); Stage 2 `wasm64Server` pinned exact `configure` blocker (`checking for working -mabi=ms... no` under `--host=x86_64-unknown-linux-musl`, queued for Wave 18).
+    - Check 4 (`/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`): **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=232.1 (640x480)`, `PAGE_ERRORS: []`.
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w17.json`)**:
+    - `wasm_js_boundary_latency`: `13.71 ns/call` -> **`5.29 ns/call`** (`-61.43%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`1041.57 MiB/s`** (`+42.32%`)
+    - `gpu_command_ring_throughput`: `1.51B` -> **`5.27B packets/s`** (`+248.59%`)
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`3.13 us/op`** (`-80.65%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`108360.68 GiB/s`** (`+1148.26%`)
+    - `display_buffer_reuse`: **`1.86x`**, `display_swizzle_throughput`: **`4080.27 MiB/s`**, `code_arena_module_cache`: **`108744.06 publishes/s`**, `gpu_submit_batch_latency`: **`2.82 us/batch`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.13 sec`), Node tests **`94/94`** (`8461.45 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, 4-repo audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
