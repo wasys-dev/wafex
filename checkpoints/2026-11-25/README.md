@@ -5638,3 +5638,20 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 + Xwayland Check 2b**: `Xwayland :0` started (`W30_XWAYLAND_UP=1`) and pinned exact missing symlink `libEGL.so.1 -> libEGL-guest.so` (`libepoxy`: `Couldn't open libEGL.so.1`); also observed intermittent `read_nls_file` on `/mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` -> stage `libEGL.so.1 -> libEGL-guest.so` + `/usr/lib/wine` / `WINELOADER` path fix in Wave 31.
   - **Phase 6 Median-of-5 (`bench-w30.json` vs `bench-baseline-w11.json`)**: `code_arena_module_cache` **`178522.33 publishes/s`** (`+60.7%` vs W29), `wasm_js_boundary_latency` **`5.41 ns/call`** (`-60.50%`), `gpu_command_ring_throughput` **`4.12B packets/s`** (`+172.32%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.11%`), `opfs_block_device_io` **`1160.70 MiB/s`** (`+58.60%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 31 — `libEGL` Core Exports (`eglGetError`), `OpfsBlockDevice` >1 GiB Reset Fix, `VectorNarrowOps` Opt & Wine Check 2a Root-Cause Pinning
+- **Commits**: `fex-wasm-jit` octopus (`0b298e6`, `64671d6`, `8b57b21`, `63a2e0a`); `HighCWu/distro` `99d153b` (local merged, push hit transient `gnutls_handshake()`).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`0b298e6`): Added `"libEGL": "libEGL.so.1"` + `libEGL.so -> libEGL.so.1` in `scripts/assemble-wine-rootfs.py` (`16/16`).
+  - `@code-cache` (`64671d6`): Implemented and exported 10 core EGL 1.4/1.5 symbols (`eglGetError`, `eglQueryAPI`, `eglGetCurrent*`, `eglWait*`, `eglReleaseThread`, `eglGetConfigs`) in `ThunkLibs/libEGL/libEGL_Guest.cpp`.
+  - `@x87-fwait` (`8b57b21`): Optimized `Source/Interface/Core/JIT/VectorNarrowOps.cpp` (`I8x16Shuffle` compaction, `Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`63a2e0a`): Fixed `OpfsBlockDevice.js` >1 GiB `reset: true` seeding (`truncate(0)` before `truncate(capacity)`, await `inFlightPrefetches`, clear `prefetchedPages`/`dirtySectors` in `close()`, `9/9`).
+  - `@public-ntfs` (`99d153b` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/large-file-mmap-runtime/`.
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`108/108`** Passed (`2.23 sec`, `0` fail); **Guest thunks**: `eglGetError` exported, `MISSING_WL=0`, `LIBSTDCPP_CNT=0`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `279.6 fps`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w31.ext4` 1920 MiB + `Xwayland :0` + `notepad.exe`)**: Ran to completion (`::vm-test::pass`), pinning two exact root causes for Wave 32:
+    1. `scripts/assemble-wine-rootfs.py` extracted Ubuntu `.deb`s *after* `stage_rootfs()`, so `.deb` symlinks (`libwayland-client.so.0`, `libEGL.so.1`, etc.) overwrote our guest thunks, causing `Xwayland` to hit the real Ubuntu `libwayland-client.so.0` (`could not connect to wayland server`);
+    2. `ContextRuntime.cpp:75` unconditionally overwrote `Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();` inside `GetWasmCodeManager`, clobbering `PrivateCopy=1` `ChildAddressSpace` back to the parent's address space and causing `services.exe` children to fault (`BorrowedFault: sig=11 rip=0xffffff54431f addr=0x8`).
+  - **Phase 6 Median-of-5 (`bench-w31.json`)**: `gpu_command_ring_throughput` **`4.30B packets/s`**, `code_arena_module_cache` **`176211.14 publishes/s`**, `display_imports_blit` **`114218.83 GiB/s`**, `opfs_block_device_io` **`1155.09 MiB/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
