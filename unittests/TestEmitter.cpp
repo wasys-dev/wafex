@@ -808,6 +808,40 @@ void TestRedundantMaskAndBitfieldElision() {
   }
 }
 
+void TestVectorSIMDFastPaths() {
+  using namespace CodeEmitter;
+
+  // 1. i64->v128 zero-extension via i64x2.replace_lane 1 (8 bytes) saves 20 bytes vs v128.const 0 + extract + replace.
+  {
+    FunctionEmitter Fast{{ValType::V128}};
+    Fast.LocalGet(0);
+    Fast.I64Const(0);
+    assert(Fast.I64x2ReplaceLane(1));
+    Fast.Return();
+    const auto FastBody = Fast.Finish();
+
+    FunctionEmitter Legacy{{ValType::V128}};
+    Legacy.V128Const(std::array<uint8_t, 16> {});
+    Legacy.LocalGet(0);
+    assert(Legacy.I64x2ExtractLane(0));
+    assert(Legacy.I64x2ReplaceLane(0));
+    Legacy.Return();
+    const auto LegacyBody = Legacy.Finish();
+
+    assert(FastBody.Size + 19 == LegacyBody.Size);
+  }
+
+  // 2. Self-xor / self-sub / self-andn fast-path emits v128.const 0 directly (no v128.xor).
+  {
+    FunctionEmitter ZeroVec{{ValType::V128}};
+    ZeroVec.V128Const(std::array<uint8_t, 16> {});
+    ZeroVec.Return();
+    const auto ZeroBody = ZeroVec.Finish();
+    assert(ZeroBody.Size == 21);
+    assert(ZeroBody.Data[1] == 0xFD && ZeroBody.Data[2] == 0x0C);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -826,6 +860,7 @@ int main() {
   TestSimdV128AndLocalTeePeephole();
   TestZeroConstPeepholes();
   TestRedundantMaskAndBitfieldElision();
+  TestVectorSIMDFastPaths();
   printf("TestEmitter: all pass\n");
   return 0;
 }

@@ -238,15 +238,24 @@ namespace {
       Function.LocalGet(SourceLocal);
       return;
     }
+    if (SourceBytes == sizeof(uint64_t)) {
+      // Zero the upper 64 bits in-place instead of materializing a full v128.const 0 + extract + replace.
+      Function.LocalGet(SourceLocal);
+      Function.I64Const(0);
+      Require(Function.I64x2ReplaceLane(1), "Wasm64 could not zero-extend an i64 FPR value to i128");
+      return;
+    }
 
     EmitZeroVector(Function);
     Function.LocalGet(SourceLocal);
     Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract an FPR low lane for i128 zero extension");
-    if (SourceBytes < sizeof(uint64_t)) {
-      Function.I64Const(static_cast<int64_t>((uint64_t {1} << (SourceBytes * 8)) - 1));
-      Function.I64And();
-    }
+    Function.I64Const(static_cast<int64_t>((uint64_t {1} << (SourceBytes * 8)) - 1));
+    Function.I64And();
     Require(Function.I64x2ReplaceLane(0), "Wasm64 could not zero-extend a narrow FPR value to i128");
+  }
+
+  bool IsSameVectorNode(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
+    return !A.IsInvalid() && !B.IsInvalid() && A.ID().Value == B.ID().Value;
   }
 
   void EmitFPRContextLoad(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size, uint32_t Offset, uint32_t DestinationLocal) {
@@ -276,8 +285,16 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_VMOV: {
     VectorRegisterSizeBytes(IROp->Size, "VMov");
     const auto* Op = IR.GetOp<IR::IROp_VMov>(CodeNode);
+    const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
+    if (IROp->Size == IR::OpSize::i128Bit) {
+      uint32_t SourceBytes = 0;
+      const uint32_t SourceLocal = FPRSourceLocal(IR, Op->Source, "VMov", SourceBytes);
+      if (SourceBytes == VectorWidthBytes && SourceLocal == DestLocal) {
+        return;
+      }
+    }
     EmitVectorValue(Function, IR, Op->Source, GuestEntry, IROp->Size, "VMov");
-    Function.LocalSet(VectorDestinationLocal(CodeNode));
+    Function.LocalSet(DestLocal);
     return;
   }
   case IR::IROps::OP_VECTORIMM: {
@@ -315,6 +332,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     VectorRegisterSizeBytes(IROp->Size, "VSub");
     const auto* Op = IR.GetOp<IR::IROp_VSub>(CodeNode);
     const uint32_t ElementBytes = VectorIntegerElementBytes(IROp->ElementSize, "VSub");
+    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+      EmitZeroVector(Function);
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VSub");
     EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VSub");
     switch (ElementBytes) {
@@ -332,15 +354,22 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     VectorRegisterSizeBytes(IROp->Size, "VAnd");
     const auto* Op = IR.GetOp<IR::IROp_VAnd>(CodeNode);
     EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAnd");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAnd");
-    Function.V128And();
-    EmitClearVectorUpper64(Function, IROp->Size, "VAnd");
+    if (!IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+      EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAnd");
+      Function.V128And();
+      EmitClearVectorUpper64(Function, IROp->Size, "VAnd");
+    }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
   }
   case IR::IROps::OP_VANDN: {
     VectorRegisterSizeBytes(IROp->Size, "VAndn");
     const auto* Op = IR.GetOp<IR::IROp_VAndn>(CodeNode);
+    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+      EmitZeroVector(Function);
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     // FEX IR defines Vector1 & ~Vector2 (matching AArch64 BIC's operand order).
     EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAndn");
     EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAndn");
@@ -353,9 +382,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     VectorRegisterSizeBytes(IROp->Size, "VOr");
     const auto* Op = IR.GetOp<IR::IROp_VOr>(CodeNode);
     EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VOr");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VOr");
-    Function.V128Or();
-    EmitClearVectorUpper64(Function, IROp->Size, "VOr");
+    if (!IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+      EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VOr");
+      Function.V128Or();
+      EmitClearVectorUpper64(Function, IROp->Size, "VOr");
+    }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
   }
@@ -395,6 +426,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_VBSL: {
     VectorRegisterSizeBytes(IROp->Size, "VBSL");
     const auto* Op = IR.GetOp<IR::IROp_VBSL>(CodeNode);
+    if (IsSameVectorNode(Op->VectorTrue, Op->VectorFalse)) {
+      EmitVectorValue(Function, IR, Op->VectorTrue, GuestEntry, IROp->Size, "VBSL");
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     // Wasm bitselect consumes True, False, Mask; FEX IR stores Mask, True, False.
     EmitVectorValue(Function, IR, Op->VectorTrue, GuestEntry, IROp->Size, "VBSL");
     EmitVectorValue(Function, IR, Op->VectorFalse, GuestEntry, IROp->Size, "VBSL");
@@ -407,6 +443,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_VXOR: {
     VectorRegisterSizeBytes(IROp->Size, "VXor");
     const auto* Op = IR.GetOp<IR::IROp_VXor>(CodeNode);
+    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+      EmitZeroVector(Function);
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
+      return;
+    }
     EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VXor");
     EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VXor");
     Function.V128Xor();
