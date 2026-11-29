@@ -154,6 +154,9 @@ export async function createOpfsBlockDevice(options = {}) {
       syncHandle = await fileHandle.createSyncAccessHandle();
       const existingSize = syncHandle.getSize();
       if (reset || existingSize !== capacity) {
+        if (reset && existingSize > 0) {
+          syncHandle.truncate(0);
+        }
         syncHandle.truncate(capacity);
         if (seedBytes !== null) {
           syncHandle.write(seedBytes, { at: 0 });
@@ -393,6 +396,11 @@ export async function createOpfsBlockDevice(options = {}) {
       const loaded = new Uint8Array(await slice.arrayBuffer());
       data.set(loaded, 0);
     }
+    const already = pageCache.get(pageIndex);
+    if (already) {
+      touchPage(pageIndex, already);
+      return already;
+    }
     const entry = { data, dirty: false };
     touchPage(pageIndex, entry);
     return entry;
@@ -411,6 +419,10 @@ export async function createOpfsBlockDevice(options = {}) {
 
   async function ensurePagesLoaded(firstPage, lastPage) {
     for (let p = firstPage; p <= lastPage; p++) {
+      const inflight = inFlightPrefetches.get(p);
+      if (inflight) {
+        await inflight;
+      }
       const existing = pageCache.get(p);
       if (existing) {
         cacheHits += 1;
@@ -659,6 +671,9 @@ export async function createOpfsBlockDevice(options = {}) {
           }
         }
         pageCache.clear();
+        prefetchedPages.clear();
+        inFlightPrefetches.clear();
+        dirtySectors.clear();
         lastPageIndex = -1;
         lastPageBuf = null;
       }
