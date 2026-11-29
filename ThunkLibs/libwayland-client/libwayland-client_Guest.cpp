@@ -14,6 +14,7 @@ $end_info$
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "thunkgen_guest_libwayland-client.inl"
@@ -344,46 +345,69 @@ int fex_wl_display_dispatch(wl_display* display) {
     switch (ev.type) {
       case FEX_WL_EVENT_CONFIGURE:
       case FEX_WL_EVENT_CLOSE: {
-        MutexGuard lock(&g_wl_guest_mutex);
-        for (size_t j = 0; j < g_toplevel_count; ++j) {
-          GuestToplevelEntry* tl = g_toplevels[j];
-          if (!tl) continue;
-          if (ev.type == FEX_WL_EVENT_CONFIGURE && tl->listener.configure) {
-            tl->listener.configure(tl->data, tl->toplevel, ev.x, ev.y, nullptr);
-          } else if (ev.type == FEX_WL_EVENT_CLOSE && tl->listener.close) {
-            tl->listener.close(tl->data, tl->toplevel);
+        GuestToplevelEntry snaps[8]{};
+        size_t n = 0;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          for (size_t j = 0; j < g_toplevel_count && n < 8; ++j) {
+            if (g_toplevels[j]) snaps[n++] = *g_toplevels[j];
+          }
+        }
+        for (size_t j = 0; j < n; ++j) {
+          if (ev.type == FEX_WL_EVENT_CONFIGURE && snaps[j].listener.configure) {
+            snaps[j].listener.configure(snaps[j].data, snaps[j].toplevel, ev.x, ev.y, nullptr);
+          } else if (ev.type == FEX_WL_EVENT_CLOSE && snaps[j].listener.close) {
+            snaps[j].listener.close(snaps[j].data, snaps[j].toplevel);
           }
         }
         break;
       }
       case FEX_WL_EVENT_KEY: {
-        MutexGuard lock(&g_wl_guest_mutex);
-        for (size_t j = 0; j < g_keyboard_count; ++j) {
-          GuestKeyboardEntry* kb = g_keyboards[j];
-          if (kb && kb->listener.key) {
-            kb->listener.key(kb->data, kb->keyboard, ev.serial, ev.timestamp_ms,
-                             ev.key_or_button, ev.state);
+        GuestKeyboardEntry snaps[8]{};
+        size_t n = 0;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          for (size_t j = 0; j < g_keyboard_count && n < 8; ++j) {
+            if (g_keyboards[j]) snaps[n++] = *g_keyboards[j];
+          }
+        }
+        for (size_t j = 0; j < n; ++j) {
+          if (snaps[j].listener.key) {
+            snaps[j].listener.key(snaps[j].data, snaps[j].keyboard, ev.serial, ev.timestamp_ms,
+                                  ev.key_or_button, ev.state);
           }
         }
         break;
       }
       case FEX_WL_EVENT_POINTER_MOTION: {
-        MutexGuard lock(&g_wl_guest_mutex);
-        for (size_t j = 0; j < g_pointer_count; ++j) {
-          GuestPointerEntry* ptr = g_pointers[j];
-          if (ptr && ptr->listener.motion) {
-            ptr->listener.motion(ptr->data, ptr->pointer, ev.timestamp_ms, ev.x, ev.y);
+        GuestPointerEntry snaps[8]{};
+        size_t n = 0;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          for (size_t j = 0; j < g_pointer_count && n < 8; ++j) {
+            if (g_pointers[j]) snaps[n++] = *g_pointers[j];
+          }
+        }
+        for (size_t j = 0; j < n; ++j) {
+          if (snaps[j].listener.motion) {
+            snaps[j].listener.motion(snaps[j].data, snaps[j].pointer, ev.timestamp_ms, ev.x, ev.y);
           }
         }
         break;
       }
       case FEX_WL_EVENT_POINTER_BUTTON: {
-        MutexGuard lock(&g_wl_guest_mutex);
-        for (size_t j = 0; j < g_pointer_count; ++j) {
-          GuestPointerEntry* ptr = g_pointers[j];
-          if (ptr && ptr->listener.button) {
-            ptr->listener.button(ptr->data, ptr->pointer, ev.serial, ev.timestamp_ms,
-                                 ev.key_or_button, ev.state);
+        GuestPointerEntry snaps[8]{};
+        size_t n = 0;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          for (size_t j = 0; j < g_pointer_count && n < 8; ++j) {
+            if (g_pointers[j]) snaps[n++] = *g_pointers[j];
+          }
+        }
+        for (size_t j = 0; j < n; ++j) {
+          if (snaps[j].listener.button) {
+            snaps[j].listener.button(snaps[j].data, snaps[j].pointer, ev.serial, ev.timestamp_ms,
+                                     ev.key_or_button, ev.state);
           }
         }
         break;
@@ -592,28 +616,28 @@ struct wl_std_array {
 #define WL_IFACE_DEF(sym, ver) \
   const wl_std_interface sym = {#sym == nullptr ? "" : nullptr, ver, 0, nullptr, 0, nullptr}
 
-const wl_std_interface wl_display_interface = {"wl_display", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_registry_interface = {"wl_registry", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_callback_interface = {"wl_callback", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_compositor_interface = {"wl_compositor", 4, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_shm_pool_interface = {"wl_shm_pool", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_shm_interface = {"wl_shm", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_buffer_interface = {"wl_buffer", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_data_offer_interface = {"wl_data_offer", 3, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_data_source_interface = {"wl_data_source", 3, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_data_device_interface = {"wl_data_device", 3, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_data_device_manager_interface = {"wl_data_device_manager", 3, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_shell_interface = {"wl_shell", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_shell_surface_interface = {"wl_shell_surface", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_surface_interface = {"wl_surface", 4, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_seat_interface = {"wl_seat", 5, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_pointer_interface = {"wl_pointer", 5, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_keyboard_interface = {"wl_keyboard", 5, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_touch_interface = {"wl_touch", 5, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_output_interface = {"wl_output", 3, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_region_interface = {"wl_region", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_subcompositor_interface = {"wl_subcompositor", 1, 0, nullptr, 0, nullptr};
-const wl_std_interface wl_subsurface_interface = {"wl_subsurface", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_display_interface = {"wl_display", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_registry_interface = {"wl_registry", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_callback_interface = {"wl_callback", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_compositor_interface = {"wl_compositor", 4, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_shm_pool_interface = {"wl_shm_pool", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_shm_interface = {"wl_shm", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_buffer_interface = {"wl_buffer", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_data_offer_interface = {"wl_data_offer", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_data_source_interface = {"wl_data_source", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_data_device_interface = {"wl_data_device", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_data_device_manager_interface = {"wl_data_device_manager", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_shell_interface = {"wl_shell", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_shell_surface_interface = {"wl_shell_surface", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_surface_interface = {"wl_surface", 4, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_seat_interface = {"wl_seat", 5, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_pointer_interface = {"wl_pointer", 5, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_keyboard_interface = {"wl_keyboard", 5, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_touch_interface = {"wl_touch", 5, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_output_interface = {"wl_output", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_region_interface = {"wl_region", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_subcompositor_interface = {"wl_subcompositor", 1, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_subsurface_interface = {"wl_subsurface", 1, 0, nullptr, 0, nullptr};
 
 } // extern "C"
 
@@ -650,6 +674,8 @@ struct GuestWlProxy {
   GuestWlProxy* child_toplevel;
   bool configured_sent;
   bool done_pending;
+  bool globals_sent;
+  bool keymap_pending;
   int pipe_fds[2];
 };
 
@@ -727,9 +753,40 @@ void ForwardRegistryRemove(void* data, wl_registry*, uint32_t name) {
 void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (px && px->listener && px->listener[3]) {
+    uint32_t norm_key = key;
+    if (norm_key == 27u || norm_key == 0xff1bu || norm_key == 9u) {
+      norm_key = 1u;
+    }
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
-    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, key, state);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, norm_key, state);
   }
+}
+
+void SendMinimalXkbKeymap(GuestWlProxy* px) noexcept {
+  if (!px || !px->listener || !px->listener[0]) {
+    return;
+  }
+  static const char kMinimalXkbKeymap[] =
+      "xkb_keymap {\n"
+      "  xkb_keycodes { minimum = 8; maximum = 255; <ESC> = 9; };\n"
+      "  xkb_types { type \"ONE_LEVEL\" { modifiers = none; }; };\n"
+      "  xkb_compatibility { interpret Any { action = NoAction(); }; };\n"
+      "  xkb_symbols { key <ESC> { [ Escape ] }; };\n"
+      "};\n";
+  const size_t map_size = sizeof(kMinimalXkbKeymap);
+  int fd = ::memfd_create("fex-xkb-keymap", MFD_CLOEXEC);
+  if (fd < 0) {
+    return;
+  }
+  size_t written = 0;
+  while (written < map_size) {
+    const ssize_t n = ::write(fd, kMinimalXkbKeymap + written, map_size - written);
+    if (n <= 0) break;
+    written += static_cast<size_t>(n);
+  }
+  ::lseek(fd, 0, SEEK_SET);
+  using KeymapFn = void (*)(void*, void*, uint32_t, int32_t, uint32_t);
+  reinterpret_cast<KeymapFn>(px->listener[0])(px->user_data, px, 1u, fd, static_cast<uint32_t>(map_size));
 }
 
 void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int32_t y) {
@@ -748,15 +805,38 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
   }
 }
 
+void EnsureRegistryGlobalsSent(wl_display* real_disp) noexcept {
+  bool need_roundtrip = false;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    for (size_t i = 0; i < g_proxy_count; ++i) {
+      GuestWlProxy* p = g_proxies[i];
+      if (p && p->real_display == real_disp && p->kind == PROXY_REGISTRY && p->listener && !p->globals_sent) {
+        p->globals_sent = true;
+        need_roundtrip = true;
+      }
+    }
+  }
+  if (need_roundtrip) {
+    (void)fex_wl_display_roundtrip(real_disp);
+  }
+}
+
 void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
   for (;;) {
     GuestWlProxy* cb = nullptr;
     GuestWlProxy* xs = nullptr;
+    GuestWlProxy* kb = nullptr;
     {
       MutexGuard lock(&g_wl_guest_mutex);
       for (size_t i = 0; i < g_proxy_count; ++i) {
         GuestWlProxy* p = g_proxies[i];
         if (!p || p->real_display != real_disp) continue;
+        if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) {
+          p->keymap_pending = false;
+          kb = p;
+          break;
+        }
         if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) {
           p->done_pending = false;
           cb = p;
@@ -768,6 +848,10 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
           break;
         }
       }
+    }
+    if (kb) {
+      SendMinimalXkbKeymap(kb);
+      continue;
     }
     if (cb) {
       using DoneFn = void (*)(void*, void*, uint32_t);
@@ -832,6 +916,8 @@ int wl_display_get_fd(wl_display* display) {
     if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
       return -1;
     }
+    const char wake = 'w';
+    (void)::write(px->pipe_fds[1], &wake, 1);
   }
   return px->pipe_fds[0];
 }
@@ -855,13 +941,17 @@ void wl_display_cancel_read(wl_display* display) {
 int wl_display_dispatch_pending(wl_display* display) {
   if (!display) return -1;
   wl_display* real_disp = UnwrapDisplay(display);
+  EnsureRegistryGlobalsSent(real_disp);
   FlushPendingGuestEvents(real_disp);
-  return 0;
+  const int n = fex_wl_display_dispatch(real_disp);
+  FlushPendingGuestEvents(real_disp);
+  return n < 0 ? -1 : n;
 }
 
 int wl_display_dispatch(wl_display* display) {
   if (!display) return -1;
   wl_display* real_disp = UnwrapDisplay(display);
+  EnsureRegistryGlobalsSent(real_disp);
   FlushPendingGuestEvents(real_disp);
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
@@ -871,6 +961,15 @@ int wl_display_dispatch(wl_display* display) {
 int wl_display_roundtrip(wl_display* display) {
   if (!display) return -1;
   wl_display* real_disp = UnwrapDisplay(display);
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    for (size_t i = 0; i < g_proxy_count; ++i) {
+      GuestWlProxy* p = g_proxies[i];
+      if (p && p->real_display == real_disp && p->kind == PROXY_REGISTRY && p->listener) {
+        p->globals_sent = true;
+      }
+    }
+  }
   const int rc = fex_wl_display_roundtrip(real_disp);
   FlushPendingGuestEvents(real_disp);
   return rc < 0 ? -1 : 0;
@@ -892,6 +991,10 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
     using CapFn = void (*)(void*, void*, uint32_t);
     reinterpret_cast<CapFn>(px->listener[0])(px->user_data, px, 3u);
   } else if (px->kind == PROXY_KEYBOARD && px->handle) {
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      px->keymap_pending = true;
+    }
     const wl_keyboard_listener fwd{&ForwardKeyboardKey};
     (void)fex_wl_keyboard_add_listener(static_cast<wl_keyboard*>(px->handle), &fwd, px);
   } else if (px->kind == PROXY_POINTER && px->handle) {

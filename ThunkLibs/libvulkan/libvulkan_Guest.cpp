@@ -294,6 +294,15 @@ VkResult vkResetCommandBuffer(VkCommandBuffer a, VkFlags b) { return fex_vkReset
 VkResult vkResetCommandPool(VkDevice a, VkCommandPool b, VkFlags c) { return fex_vkResetCommandPool(a, b, c); }
 void vkGetImageSubresourceLayout(VkDevice a, VkImage b, const VkImageSubresource* c, VkSubresourceLayout* d) { fex_vkGetImageSubresourceLayout(a, b, c, d); }
 void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice a, uint32_t b, VkFormatProperties* c) { fex_vkGetPhysicalDeviceFormatProperties(a, b, c); }
+void vkCmdPushConstants(VkCommandBuffer a, VkPipelineLayout b, VkFlags c, uint32_t d, uint32_t e, const void* f) {
+  fex_vkCmdPushConstants(a, b, c, d, e, f);
+}
+void vkCmdUpdateBuffer(VkCommandBuffer a, VkBuffer b, uint64_t c, uint64_t d, const void* e) {
+  fex_vkCmdUpdateBuffer(a, b, c, d, e);
+}
+void vkGetDeviceQueue2(VkDevice a, const VkDeviceQueueInfo2* b, VkQueue* c) {
+  fex_vkGetDeviceQueue2(a, b, c);
+}
 VkBool32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, unsigned long d) { return fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(a, b, c, d); }
 VkBool32 vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c) { return fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(a, b, c); }
 VkResult vkEnumerateInstanceVersion(uint32_t* a) { return fex_vkEnumerateInstanceVersion(a); }
@@ -386,6 +395,9 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkResetCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&vkResetCommandPool)},
     {"vkGetImageSubresourceLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSubresourceLayout)},
     {"vkCmdCopyBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBuffer)},
+    {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPushConstants)},
+    {"vkCmdUpdateBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdUpdateBuffer)},
+    {"vkGetDeviceQueue2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceQueue2)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {

@@ -237,6 +237,42 @@ export function splitCombinedImageSamplers(spvBytes) {
   return result;
 }
 
+const PUSH_CONST_RE = /\bvar\s*<\s*(?:push_constant|immediate)\s*>\s*([A-Za-z0-9_]+)\s*:\s*([^;]+);/g;
+const PUSH_GROUP_TAG_RE = /\/\/\s*fex_push_group=(\d+)/;
+
+/**
+ * Rewrite Naga's `var<immediate>` / `var<push_constant>` declarations into
+ * WebGPU-compatible `@group(N) @binding(0) var<uniform>` declarations, choosing
+ * the lowest unused bind group index >= 1.
+ *
+ * @param {string} wgsl
+ * @returns {{ wgsl: string, pushConstantGroup: number | null }}
+ */
+export function lowerPushConstantsWgsl(wgsl) {
+  if (typeof wgsl !== "string") {
+    return { wgsl, pushConstantGroup: null };
+  }
+  const tagMatch = wgsl.match(PUSH_GROUP_TAG_RE);
+  if (tagMatch) {
+    return { wgsl, pushConstantGroup: Number(tagMatch[1]) };
+  }
+  PUSH_CONST_RE.lastIndex = 0;
+  if (!PUSH_CONST_RE.test(wgsl)) {
+    return { wgsl, pushConstantGroup: null };
+  }
+  let pushGroup = 1;
+  while (new RegExp(`@group\\s*\\(\\s*${pushGroup}\\s*\\)`).test(wgsl)) {
+    pushGroup++;
+  }
+  PUSH_CONST_RE.lastIndex = 0;
+  const rewritten =
+    wgsl.replace(
+      PUSH_CONST_RE,
+      `@group(${pushGroup}) @binding(0)\nvar<uniform> $1: $2;`,
+    ) + `\n// fex_push_group=${pushGroup}\n`;
+  return { wgsl: rewritten, pushConstantGroup: pushGroup };
+}
+
 /**
  * Instantiate the zero-dependency naga-spv-wgsl Wasm module and return a
  * synchronous `nagaCompile(spvBytes)` callback compatible with
@@ -316,7 +352,7 @@ export function createNagaSpirvCompiler(wasmBytes) {
     if (rc !== 0) {
       throw new Error(text || `naga spv_to_wgsl failed with code ${rc}`);
     }
-    return text;
+    return lowerPushConstantsWgsl(text).wgsl;
   };
 }
 

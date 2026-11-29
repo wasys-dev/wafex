@@ -43,6 +43,7 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_SET_VIEWPORT = 0x11D,
   FEX_GPU_VK_CMD_SET_SCISSOR = 0x11E,
   FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING = 0x11F,
+  FEX_GPU_VK_CMD_PUSH_CONSTANTS = 0x120,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -306,6 +307,16 @@ typedef struct FexGpuVkCmdUploadImageStaging {
   uint32_t bytes_per_row;
 } FexGpuVkCmdUploadImageStaging;
 
+typedef struct FexGpuVkCmdPushConstants {
+  FexGpuCmdHeader hdr;
+  uint32_t layout_id;
+  uint32_t stage_flags;
+  uint32_t dst_offset;
+  uint32_t data_bytes;
+  uint32_t staging_offset;
+  uint32_t reserved;
+} FexGpuVkCmdPushConstants;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -337,6 +348,7 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyBufferToImage) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetViewport) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetScissor) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadImageStaging) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdPushConstants) == 32, "size 32");
 
 #undef FEX_VK_STATIC_ASSERT
 

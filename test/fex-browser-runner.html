@@ -329,12 +329,14 @@ function setupDisplayBridge() {
       activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
+      if (msg.sharedInputRing) activeInputRing = msg.sharedInputRing;
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
       gpuCompilerLabel = msg.shaderCompiler ? String(msg.shaderCompiler) : "";
+      const cacheTag = msg.wgslCache ? ` cache=${msg.wgslCache}(${msg.wgslCacheEntries ?? 0})` : "";
       gpuRoundPresents = 0;
       gpuFirstPresentMs = 0;
       const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
-      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag} presents=${gpuPresentCount}`;
+      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${cacheTag} presents=${gpuPresentCount}`;
     } else if (msg.type === "gpu_frame_bitmap") {
       if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
         canvas.width = msg.width;

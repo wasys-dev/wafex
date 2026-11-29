@@ -206,7 +206,8 @@ EGLSurface fex_eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config,
   }
   auto* surf = new FexEglSurface();
   surf->dpy = d;
-  surf->disp_handle = (win != 0) ? static_cast<int32_t>(win & 0x7FFFFFFFu) : 1;
+  const int32_t masked = static_cast<int32_t>(win & 0x7FFFFFFFu);
+  surf->disp_handle = (win != 0 && masked > 0) ? masked : 1;
   return static_cast<EGLSurface>(surf);
 }
 
@@ -303,7 +304,8 @@ EGLSurface fex_eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config,
   }
   auto* surf = new FexEglSurface();
   surf->dpy = d;
-  surf->disp_handle = (pixmap != 0) ? static_cast<int32_t>(pixmap & 0x7FFFFFFFu) : 1;
+  const int32_t masked = static_cast<int32_t>(pixmap & 0x7FFFFFFFu);
+  surf->disp_handle = (pixmap != 0 && masked > 0) ? masked : 1;
   return static_cast<EGLSurface>(surf);
 }
 
@@ -327,14 +329,20 @@ EGLBoolean fex_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
     case EGL_DEPTH_SIZE:
       *value = 24;
       break;
+    case EGL_STENCIL_SIZE:
+      *value = 8;
+      break;
+    case EGL_CONFIG_ID:
+      *value = 1;
+      break;
     case EGL_BUFFER_SIZE:
       *value = 32;
       break;
     case EGL_SURFACE_TYPE:
-      *value = EGL_WINDOW_BIT;
+      *value = EGL_WINDOW_BIT | EGL_PBUFFER_BIT | EGL_PIXMAP_BIT;
       break;
     case EGL_RENDERABLE_TYPE:
-      *value = EGL_OPENGL_ES2_BIT;
+      *value = EGL_OPENGL_ES2_BIT | EGL_OPENGL_BIT;
       break;
     default:
       *value = 0;
@@ -344,19 +352,21 @@ EGLBoolean fex_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
 }
 
 const char* fex_eglQueryString(EGLDisplay dpy, EGLint name) {
+  if (name == EGL_EXTENSIONS) {
+    return "EGL_KHR_surfaceless_context EGL_EXT_platform_wayland EGL_KHR_platform_wayland "
+           "EGL_EXT_platform_x11 EGL_KHR_get_all_proc_addresses";
+  }
   auto* d = static_cast<FexEglDisplay*>(dpy);
   if (!d) {
     return nullptr;
   }
   switch (name) {
     case EGL_VERSION:
-      return "1.4";
+      return "1.5";
     case EGL_VENDOR:
       return "FEX-Wasm";
-    case EGL_EXTENSIONS:
-      return "";
     case EGL_CLIENT_APIS:
-      return "OpenGL_ES";
+      return "OpenGL_ES OpenGL";
     default:
       return "";
   }

@@ -45,6 +45,10 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_FORMAT_B8G8R8A8_SRGB 50u
 #define VK_FORMAT_R32G32_SFLOAT 103u
 #define VK_FORMAT_R32G32B32_SFLOAT 106u
+#define VK_FORMAT_R32G32B32A32_SFLOAT 109u
+#define VK_PRIMITIVE_TOPOLOGY_LINE_LIST 1u
+#define VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP 4u
+#define VK_FRONT_FACE_CLOCKWISE 1u
 
 #define VK_MAX_EXTENSION_NAME_SIZE 256u
 #define VK_MAX_DESCRIPTION_SIZE 256u
@@ -393,6 +397,44 @@ typedef struct VkPipelineDepthStencilStateCreateInfo {
   float maxDepthBounds;
 } VkPipelineDepthStencilStateCreateInfo;
 
+typedef struct VkPipelineInputAssemblyStateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t topology;
+  VkBool32 primitiveRestartEnable;
+} VkPipelineInputAssemblyStateCreateInfo;
+
+typedef struct VkPipelineColorBlendAttachmentState {
+  VkBool32 blendEnable;
+  uint32_t srcColorBlendFactor;
+  uint32_t dstColorBlendFactor;
+  uint32_t colorBlendOp;
+  uint32_t srcAlphaBlendFactor;
+  uint32_t dstAlphaBlendFactor;
+  uint32_t alphaBlendOp;
+  uint32_t colorWriteMask;
+} VkPipelineColorBlendAttachmentState;
+
+typedef struct VkPipelineColorBlendStateCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkBool32 logicOpEnable;
+  uint32_t logicOp;
+  uint32_t attachmentCount;
+  const VkPipelineColorBlendAttachmentState* pAttachments;
+  float blendConstants[4];
+} VkPipelineColorBlendStateCreateInfo;
+
+typedef struct VkDeviceQueueInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t queueFamilyIndex;
+  uint32_t queueIndex;
+} VkDeviceQueueInfo2;
+
 typedef struct VkGraphicsPipelineCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -400,13 +442,13 @@ typedef struct VkGraphicsPipelineCreateInfo {
   uint32_t stageCount;
   const VkPipelineShaderStageCreateInfo* pStages;
   const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
-  const void* pInputAssemblyState;
+  const VkPipelineInputAssemblyStateCreateInfo* pInputAssemblyState;
   const void* pTessellationState;
   const void* pViewportState;
   const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
   const void* pMultisampleState;
   const VkPipelineDepthStencilStateCreateInfo* pDepthStencilState;
-  const void* pColorBlendState;
+  const VkPipelineColorBlendStateCreateInfo* pColorBlendState;
   const void* pDynamicState;
   VkPipelineLayout layout;
   VkRenderPass renderPass;
@@ -866,6 +908,9 @@ VkBool32 fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice p
 VkResult fex_vkEnumerateInstanceVersion(uint32_t* pApiVersion);
 VkResult fex_vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t* pPropertyCount, VkLayerProperties* pProperties);
 void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy* pRegions);
+void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout, VkFlags stageFlags, uint32_t offset, uint32_t size, const void* pValues);
+void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, uint64_t dstOffset, uint64_t dataSize, const void* pData);
+void fex_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo, VkQueue* pQueue);
 
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName);
 PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName);

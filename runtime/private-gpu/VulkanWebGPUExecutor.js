@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { lowerPushConstantsWgsl } from "./NagaSpirvBridge.js";
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
 import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 
@@ -107,12 +108,26 @@ export function compileSpirvToWgsl(
 ) {
   const hash = hashSpirvWords(bytes);
   const cached = cache.get(hash);
-  if (cached) return { hash, wgsl: cached, cached: true };
+  if (cached) {
+    const lowered = lowerPushConstantsWgsl(cached);
+    return {
+      hash,
+      wgsl: lowered.wgsl,
+      pushConstantGroup: lowered.pushConstantGroup,
+      cached: true,
+    };
+  }
 
   const precompiled = precompiledWgsl.get(hash);
   if (typeof precompiled === "string") {
-    cache.set(hash, precompiled);
-    return { hash, wgsl: precompiled, cached: false };
+    const lowered = lowerPushConstantsWgsl(precompiled);
+    cache.set(hash, lowered.wgsl);
+    return {
+      hash,
+      wgsl: lowered.wgsl,
+      pushConstantGroup: lowered.pushConstantGroup,
+      cached: false,
+    };
   }
 
   // Fast-path: allow direct "// WGSL" UTF-8 text modules during bringup.
@@ -123,9 +138,14 @@ export function compileSpirvToWgsl(
     bytes[2] === 0x20 &&
     bytes[3] === 0x57
   ) {
-    const wgsl = new TextDecoder().decode(bytes);
-    cache.set(hash, wgsl);
-    return { hash, wgsl, cached: false };
+    const lowered = lowerPushConstantsWgsl(new TextDecoder().decode(bytes));
+    cache.set(hash, lowered.wgsl);
+    return {
+      hash,
+      wgsl: lowered.wgsl,
+      pushConstantGroup: lowered.pushConstantGroup,
+      cached: false,
+    };
   }
 
   const info = inspectSpirvHeader(bytes);
@@ -149,11 +169,19 @@ export function compileSpirvToWgsl(
     wgsl = `@vertex fn main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }`;
   }
 
+  const lowered = lowerPushConstantsWgsl(wgsl);
+  wgsl = lowered.wgsl;
   cache.set(hash, wgsl);
   if (persistentCache && typeof persistentCache.set === "function") {
     Promise.resolve(persistentCache.set(hash, wgsl)).catch(() => {});
   }
-  return { hash, wgsl, cached: false, info };
+  return {
+    hash,
+    wgsl,
+    pushConstantGroup: lowered.pushConstantGroup,
+    cached: false,
+    info,
+  };
 }
 
 export function isVulkanOpcode(type) {
@@ -638,6 +666,8 @@ export function createVulkanWebGPUExecutor({
     depthHeight: 0,
     pushConstantBuffer: null,
     pushConstantSize: 0,
+    pushConstantSlots: [],
+    pushConstantBindGroups: new WeakMap(),
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
     boundVertexOffset: 0,
@@ -820,8 +850,13 @@ export function createVulkanWebGPUExecutor({
     let renderPass = null;
     let computePass = null;
     let activeGraphicsPipeline = null;
+    let activeGraphicsPipelineEntry = null;
     let activeComputePipeline = null;
+    let pushSlotIndex = 0;
+    let didDrawSincePush = false;
     let didRecordEncoderWork = false;
+    let shadowPushData = new Uint8Array(256);
+    let shadowPushLen = 0;
 
     const ensureEncoder = () => {
       if (!encoder) {
@@ -837,6 +872,9 @@ export function createVulkanWebGPUExecutor({
       }
       encoder = null;
       didRecordEncoderWork = false;
+      pushSlotIndex = 0;
+      didDrawSincePush = false;
+      shadowPushLen = 0;
     };
     const endCompute = () => {
       if (computePass) {
@@ -851,6 +889,54 @@ export function createVulkanWebGPUExecutor({
         renderPass = null;
       }
       activeGraphicsPipeline = null;
+      activeGraphicsPipelineEntry = null;
+    };
+    const getPushBuffer = (slotIdx, minBytes = 256) => {
+      const needed = Math.max(256, ((minBytes + 255) & ~255));
+      let slot = state.pushConstantSlots[slotIdx];
+      if (!slot || slot.size < needed) {
+        slot?.buffer?.destroy?.();
+        const buffer = device.createBuffer({
+          size: needed,
+          usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
+        });
+        slot = { buffer, size: needed };
+        state.pushConstantSlots[slotIdx] = slot;
+        state.pushConstantBindGroups = new WeakMap();
+        if (slotIdx === 0) {
+          state.pushConstantBuffer = buffer;
+          state.pushConstantSize = needed;
+        }
+      }
+      return slot.buffer;
+    };
+    const bindPushConstantsIfNeeded = (pass, pipelineEntry) => {
+      const pushGroup = pipelineEntry?.pushConstantGroup;
+      if (
+        !pass ||
+        pushGroup === null ||
+        pushGroup === undefined ||
+        typeof device.createBindGroup !== "function" ||
+        typeof pipelineEntry.pipeline?.getBindGroupLayout !== "function"
+      ) {
+        return;
+      }
+      const buf = getPushBuffer(pushSlotIndex);
+      let perSlot = state.pushConstantBindGroups.get(pipelineEntry.pipeline);
+      if (!perSlot) {
+        perSlot = new Map();
+        state.pushConstantBindGroups.set(pipelineEntry.pipeline, perSlot);
+      }
+      const key = `${pushSlotIndex}:${pushGroup}`;
+      let bg = perSlot.get(key);
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: pipelineEntry.pipeline.getBindGroupLayout(pushGroup),
+          entries: [{ binding: 0, resource: { buffer: buf } }],
+        });
+        perSlot.set(key, bg);
+      }
+      pass.setBindGroup(pushGroup, bg);
     };
     const ensureCompute = () => {
       endRender();
@@ -933,7 +1019,12 @@ export function createVulkanWebGPUExecutor({
             nagaCompile,
           });
           const module = device.createShaderModule({ code: compiled.wgsl });
-          state.shaders.set(cmd.moduleId, { module, wgsl: compiled.wgsl, hash: compiled.hash });
+          state.shaders.set(cmd.moduleId, {
+            module,
+            wgsl: compiled.wgsl,
+            hash: compiled.hash,
+            pushConstantGroup: compiled.pushConstantGroup ?? null,
+          });
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_BUFFER: {
@@ -1080,36 +1171,57 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE: {
           const vs = state.shaders.get(cmd.vsModuleId);
           const fs = state.shaders.get(cmd.fsModuleId);
-          const attributes = [];
           const mask = cmd.attribMask | 0;
-          if (mask & 0x1) {
-            attributes.push({ shaderLocation: 0, format: "float32x3", offset: 0 });
+          const pFlags = cmd.flags | 0;
+          const separateLoc1 = (pFlags & 0x10) !== 0;
+          const loc1SameStride = (pFlags & 0x20) !== 0;
+          let vertexBuffers;
+          if (separateLoc1 && (mask & 0x1) && (mask & (0x2 | 0x4 | 0x8))) {
+            const loc1Fmt = (mask & 0x8) ? "float32x4" : (mask & 0x4) ? "float32x2" : "float32x3";
+            const defaultLoc1Stride = (mask & 0x8) ? 16 : (mask & 0x4) ? 8 : 12;
+            const loc1Stride = loc1SameStride ? (cmd.vertexStride || defaultLoc1Stride) : defaultLoc1Stride;
+            vertexBuffers = [
+              {
+                arrayStride: cmd.vertexStride || 12,
+                stepMode: "vertex",
+                attributes: [{ shaderLocation: 0, format: "float32x3", offset: 0 }],
+              },
+              {
+                arrayStride: loc1Stride,
+                stepMode: "vertex",
+                attributes: [{ shaderLocation: 1, format: loc1Fmt, offset: 0 }],
+              },
+            ];
+          } else {
+            const attributes = [];
+            if (mask & 0x1) {
+              attributes.push({ shaderLocation: 0, format: "float32x3", offset: 0 });
+            }
+            if (mask & 0x2) {
+              attributes.push({ shaderLocation: 1, format: "float32x3", offset: 12 });
+            } else if (mask & 0x4) {
+              attributes.push({ shaderLocation: 1, format: "float32x2", offset: 12 });
+            } else if (mask & 0x8) {
+              attributes.push({ shaderLocation: 1, format: "float32x4", offset: 12 });
+            }
+            if (mask & 0x10) {
+              const loc2Off = (mask & 0x8) ? 28 : (mask & 0x2) ? 24 : (mask & 0x4) ? 20 : 12;
+              attributes.push({ shaderLocation: 2, format: "float32x2", offset: loc2Off });
+            }
+            vertexBuffers =
+              attributes.length > 0
+                ? [
+                    {
+                      arrayStride: cmd.vertexStride || 12,
+                      stepMode: "vertex",
+                      attributes,
+                    },
+                  ]
+                : undefined;
           }
-          if (mask & 0x2) {
-            attributes.push({ shaderLocation: 1, format: "float32x3", offset: 12 });
-          } else if (mask & 0x4) {
-            attributes.push({ shaderLocation: 1, format: "float32x2", offset: 12 });
-          } else if (mask & 0x8) {
-            attributes.push({ shaderLocation: 1, format: "float32x4", offset: 12 });
-          }
-          if (mask & 0x10) {
-            const loc2Off = (mask & 0x8) ? 28 : (mask & 0x2) ? 24 : (mask & 0x4) ? 20 : 12;
-            attributes.push({ shaderLocation: 2, format: "float32x2", offset: loc2Off });
-          }
-          const vertexBuffers =
-            attributes.length > 0
-              ? [
-                  {
-                    arrayStride: cmd.vertexStride || 12,
-                    stepMode: "vertex",
-                    attributes,
-                  },
-                ]
-              : undefined;
           const depthEnable = Boolean(cmd.depthEnable);
           const cullMode =
             cmd.cullMode === 1 ? "front" : cmd.cullMode === 2 ? "back" : "none";
-          const pFlags = cmd.flags | 0;
           const alphaBlend = (pFlags & 1) !== 0;
           const topoBits = (pFlags >>> 1) & 3;
           const topology =
@@ -1161,10 +1273,12 @@ export function createVulkanWebGPUExecutor({
               : {}),
           };
           const pipeline = device.createRenderPipeline(pipelineDesc);
+          const pushConstantGroup = vs?.pushConstantGroup ?? fs?.pushConstantGroup ?? null;
           state.pipelines.set(cmd.pipelineId, {
             kind: "graphics",
             pipeline,
             depthEnable,
+            pushConstantGroup,
           });
           break;
         }
@@ -1216,7 +1330,9 @@ export function createVulkanWebGPUExecutor({
             ensureCompute().setPipeline(entry.pipeline);
           } else if (renderPass) {
             activeGraphicsPipeline = entry.pipeline;
+            activeGraphicsPipelineEntry = entry;
             renderPass.setPipeline(entry.pipeline);
+            bindPushConstantsIfNeeded(renderPass, entry);
           }
           break;
         }
@@ -1292,6 +1408,7 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
           if (renderPass) {
             renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
+            didDrawSincePush = true;
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
@@ -1303,6 +1420,7 @@ export function createVulkanWebGPUExecutor({
               cmd.vertexOffset,
               cmd.firstInstance,
             );
+            didDrawSincePush = true;
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
@@ -1347,21 +1465,28 @@ export function createVulkanWebGPUExecutor({
           state.shaders.delete(cmd.moduleId);
           break;
         case FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS: {
-          const needed = Math.max(256, ((cmd.dstOffset + cmd.dataBytes + 255) & ~255));
-          if (!state.pushConstantBuffer || state.pushConstantSize < needed) {
-            state.pushConstantBuffer?.destroy?.();
-            state.pushConstantBuffer = device.createBuffer({
-              size: needed,
-              usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
-            });
-            state.pushConstantSize = needed;
+          if (didDrawSincePush) {
+            pushSlotIndex++;
+            didDrawSincePush = false;
           }
-          if (state.pushConstantBuffer && cmd.data.byteLength > 0) {
-            device.queue.writeBuffer(
-              state.pushConstantBuffer,
-              cmd.dstOffset,
-              copyNonShared(cmd.data),
-            );
+          const endByte = cmd.dstOffset + cmd.dataBytes;
+          if (endByte > shadowPushData.byteLength) {
+            const grown = new Uint8Array(Math.max(endByte, shadowPushData.byteLength * 2));
+            grown.set(shadowPushData.subarray(0, shadowPushLen));
+            shadowPushData = grown;
+          }
+          if (cmd.data.byteLength > 0) {
+            shadowPushData.set(cmd.data, cmd.dstOffset);
+          }
+          if (endByte > shadowPushLen) {
+            shadowPushLen = endByte;
+          }
+          const buf = getPushBuffer(pushSlotIndex, shadowPushLen || endByte);
+          if (buf && shadowPushLen > 0) {
+            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, shadowPushLen)));
+          }
+          if (renderPass && activeGraphicsPipelineEntry) {
+            bindPushConstantsIfNeeded(renderPass, activeGraphicsPipelineEntry);
           }
           break;
         }
@@ -1378,7 +1503,8 @@ export function createVulkanWebGPUExecutor({
     for (const tex of state.images.values()) tex?.destroy?.();
     state.depthTexture?.destroy?.();
     state.depthTexture = null;
-    state.pushConstantBuffer?.destroy?.();
+    for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();
+    state.pushConstantSlots = [];
     state.pushConstantBuffer = null;
     state.pushConstantSize = 0;
     state.buffers.clear();

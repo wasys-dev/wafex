@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import {
   createIndexedDbWgslCache,
   createNagaSpirvCompiler,
+  lowerPushConstantsWgsl,
   splitCombinedImageSamplers,
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import {
@@ -190,4 +191,26 @@ test("createIndexedDbWgslCache hydrates createVulkanWebGPUExecutor with in-memor
   assert.equal(res.wgsl, preWgsl);
   assert.equal(nagaCalls, 0);
   exec.destroy();
+});
+
+test("lowerPushConstantsWgsl rewrites var<immediate>/var<push_constant> and compiles vkgears SPIR-V", () => {
+  const sample = `@group(0) @binding(0) var<uniform> ubo: mat4x4<f32>;\nvar<push_constant> pc: vec4<f32>;\n`;
+  const lowered = lowerPushConstantsWgsl(sample);
+  assert.equal(lowered.pushConstantGroup, 1);
+  assert.match(lowered.wgsl, /@group\(1\)\s*@binding\(0\)\s*var<uniform>\s+pc:\s*vec4<f32>;/);
+  assert.equal(lowerPushConstantsWgsl(lowered.wgsl).pushConstantGroup, 1);
+
+  if (fs.existsSync("/usr/bin/vkgears")) {
+    const bin = fs.readFileSync("/usr/bin/vkgears");
+    const fsSpv = bin.subarray(0xe060, 0xe060 + 380);
+    const vsSpv = bin.subarray(0xe1e0, 0xe1e0 + 2288);
+    if (fsSpv.readUInt32LE(0) === 0x07230203 && vsSpv.readUInt32LE(0) === 0x07230203) {
+      const vsWgsl = nagaCompile(vsSpv);
+      const fsWgsl = nagaCompile(fsSpv);
+      assert.doesNotMatch(vsWgsl, /var<(?:immediate|push_constant)>/);
+      assert.match(vsWgsl, /@group\(0\)\s*@binding\(0\)/);
+      assert.match(vsWgsl, /@group\(1\)\s*@binding\(0\)\s*var<uniform>/);
+      assert.match(fsWgsl, /@fragment/);
+    }
+  }
 });

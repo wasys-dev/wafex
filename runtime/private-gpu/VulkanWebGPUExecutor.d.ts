@@ -17,6 +17,7 @@ export function compileSpirvToWgsl(
     stageHint?: number;
     cache?: Map<string, string>;
     precompiledWgsl?: Map<string, string>;
+    persistentCache?: unknown;
     nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
   },
 ): { hash: string; wgsl: string; cached: boolean; info?: unknown };
@@ -29,6 +30,7 @@ export function createVulkanWebGPUExecutor(options: {
   format?: string;
   nagaCompile?: (bytes: Uint8Array, info: unknown) => string;
   precompiledWgsl?: Map<string, string>;
+  persistentCache?: unknown;
   onPresent?: (ev: { swapchainId: number; imageIndex: number; dispHandle?: number; width?: number; height?: number }) => void;
 }): {
   state: unknown;

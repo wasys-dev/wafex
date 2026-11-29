@@ -21,6 +21,7 @@ struct DecodedPacket {
 
 struct MockGpuState {
   int32_t next_ctx = 100;
+  int32_t last_disp_handle = 0;
   int create_calls = 0;
   int destroy_calls = 0;
   int submit_calls = 0;
@@ -33,9 +34,9 @@ struct MockGpuState {
 
 int32_t MockCreate(int32_t disp_handle, uint64_t cmd_ring_ptr, uint32_t cmd_ring_bytes,
                    uint64_t staging_ptr, uint32_t staging_bytes, void* userdata) {
-  (void)disp_handle;
   (void)cmd_ring_bytes;
   auto* st = static_cast<MockGpuState*>(userdata);
+  st->last_disp_handle = disp_handle;
   ++st->create_calls;
   st->ring_hdr = reinterpret_cast<FexGpuCmdRingHeader*>(static_cast<uintptr_t>(cmd_ring_ptr));
   st->staging = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(staging_ptr));
@@ -361,11 +362,33 @@ void TestES2GearsGLAndEGLAdditions() {
   EGLConfig cfg = nullptr;
   EGLint num_cfg = 0;
   assert(fex_eglChooseConfig(dpy, nullptr, &cfg, 1, &num_cfg) == EGL_TRUE && num_cfg == 1);
-  EGLint vis_id = 0, depth_sz = 0;
+  EGLint vis_id = 0, depth_sz = 0, stencil_sz = 0, cfg_id = 0, surf_type = 0, rend_type = 0;
   assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_NATIVE_VISUAL_ID, &vis_id) == EGL_TRUE && vis_id == 0x21);
   assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_DEPTH_SIZE, &depth_sz) == EGL_TRUE && depth_sz == 24);
-  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VERSION), "1.4") == 0);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_STENCIL_SIZE, &stencil_sz) == EGL_TRUE && stencil_sz == 8);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_CONFIG_ID, &cfg_id) == EGL_TRUE && cfg_id == 1);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_SURFACE_TYPE, &surf_type) == EGL_TRUE &&
+         (surf_type & EGL_WINDOW_BIT) != 0);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_RENDERABLE_TYPE, &rend_type) == EGL_TRUE &&
+         (rend_type & EGL_OPENGL_ES2_BIT) != 0);
+  assert(std::strcmp(fex_eglQueryString(dpy, EGL_VERSION), "1.5") == 0);
   assert(std::strcmp(fex_eglQueryString(dpy, EGL_VENDOR), "FEX-Wasm") == 0);
+  assert(std::strstr(fex_eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS),
+                     "EGL_KHR_platform_wayland") != nullptr);
+  assert(std::strstr(fex_eglQueryString(dpy, EGL_CLIENT_APIS), "OpenGL_ES") != nullptr);
+
+  // Pointer-aligned EGLNativeWindowType with low 31 bits == 0 must yield non-zero disp_handle
+  EGLSurface aligned_surf =
+      fex_eglCreateWindowSurface(dpy, cfg, static_cast<EGLNativeWindowType>(0x100000000ull), nullptr);
+  assert(aligned_surf != EGL_NO_SURFACE);
+  EGLContext aligned_ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
+  assert(aligned_ctx != EGL_NO_CONTEXT);
+  assert(fex_eglMakeCurrent(dpy, aligned_surf, aligned_surf, aligned_ctx) == EGL_TRUE);
+  assert(mock.last_disp_handle == 1);
+  assert(fex_eglSwapBuffers(dpy, aligned_surf) == EGL_TRUE);
+  assert(fex_eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) == EGL_TRUE);
+  assert(fex_eglDestroyContext(dpy, aligned_ctx) == EGL_TRUE);
+  assert(fex_eglDestroySurface(dpy, aligned_surf) == EGL_TRUE);
 
   EGLSurface surf = fex_eglCreateWindowSurface(dpy, cfg, 42, nullptr);
   EGLContext ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
@@ -393,7 +416,7 @@ void TestES2GearsGLAndEGLAdditions() {
   assert(out_len == 0 && log_buf[0] == '\0');
 
   assert(fex_eglSwapBuffers(dpy, surf) == EGL_TRUE);
-  assert(mock.submit_calls == 1);
+  assert(mock.submit_calls == 2);
   bool saw_bind_attrib = false;
   bool saw_enable_attrib = false;
   for (const auto& p : mock.decoded) {

@@ -391,14 +391,12 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
       }
     }
   }
-  if (active_disp <= 0) {
-    return 0;
-  }
+  const int32_t poll_handle = (active_disp > 0) ? active_disp : 0;
   FexDispEventRing disp_ring{};
   fex_disp_event_ring_init(&disp_ring, FEX_DISP_EVENT_RING_CAPACITY);
   const uint32_t clamped_max = std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY);
   const int32_t count =
-      fex_disp_poll_events(active_disp, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
+      fex_disp_poll_events(poll_handle, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
   if (count <= 0) {
     return 0;
   }

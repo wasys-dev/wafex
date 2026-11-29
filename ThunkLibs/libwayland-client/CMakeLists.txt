@@ -138,6 +138,21 @@ elseif(FEX_LIBWAYLAND_CLIENT_THUNK_SIDE STREQUAL "guest")
     "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libwayland-egl-guest.map")
   set_property(TARGET wayland-egl-guest APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/libwayland-egl-guest.map")
+
+  add_library(libdecor-0-guest SHARED
+    libdecor-0_Guest.cpp)
+  target_compile_features(libdecor-0-guest PRIVATE cxx_std_20)
+  target_compile_options(libdecor-0-guest PRIVATE -fno-exceptions -fno-rtti)
+  target_link_libraries(libdecor-0-guest PRIVATE wayland-client-guest)
+  set_target_properties(libdecor-0-guest PROPERTIES
+    OUTPUT_NAME decor-0
+    NO_SONAME ON)
+  target_link_options(libdecor-0-guest PRIVATE
+    -Wl,--as-needed
+    "LINKER:-soname,libdecor-0.so.0"
+    "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libdecor-0-guest.map")
+  set_property(TARGET libdecor-0-guest APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/libdecor-0-guest.map")
 else()
   message(FATAL_ERROR "Unsupported FEX_LIBWAYLAND_CLIENT_THUNK_SIDE: ${FEX_LIBWAYLAND_CLIENT_THUNK_SIDE}")
 endif()

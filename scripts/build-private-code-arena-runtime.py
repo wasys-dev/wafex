@@ -546,7 +546,7 @@ def patch_gpu_kernel(source):
         anchor
         + '''
 import { createGpuImports } from "./private-gpu/GpuImports.js";
-import { createNagaSpirvCompiler } from "./private-gpu/NagaSpirvBridge.js";
+import { createIndexedDbWgslCache, createNagaSpirvCompiler } from "./private-gpu/NagaSpirvBridge.js";
 
 interface GpuOffscreenLike {
   width: number;
@@ -559,6 +559,8 @@ let prewarmedGpuDevice: any = null;
 let prewarmedGpuFormat = "bgra8unorm";
 let prewarmedAdapterDetail = "";
 let prewarmedNagaCompile: ((bytes: Uint8Array, info?: unknown) => string) | undefined = undefined;
+const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
+let prewarmedWgslHydrated = 0;
 let prewarmGpuDone = false;
 let prewarmGpuReady: Promise<void> | null = null;
 {
@@ -592,8 +594,14 @@ let prewarmGpuReady: Promise<void> | null = null;
           })
           .catch(() => {})
       : Promise.resolve();
+    const idbTask = prewarmedWgslCache
+      .loadAll()
+      .then((count: number) => {
+        prewarmedWgslHydrated = count;
+      })
+      .catch(() => {});
     prewarmGpuReady = Promise.race([
-      Promise.allSettled([gpuTask, nagaTask]).then(() => undefined),
+      Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, 1000)),
     ]).finally(() => {
       prewarmGpuDone = true;
@@ -607,7 +615,7 @@ let prewarmGpuReady: Promise<void> | null = null;
     replace_once(
         worker,
         anchor,
-        '''  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string }
+        '''  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string; wgslCache?: string; wgslCacheEntries?: number; sharedInputRing?: SharedArrayBuffer | ArrayBuffer }
   | {
       type: "gpu_frame_bitmap";
       bitmap: ImageBitmap;
@@ -691,6 +699,7 @@ const retire_active_gpus = () => {
             format: prewarmedGpuFormat,
             detail: webgpuCtx ? (prewarmedAdapterDetail || "webgpu") : glDetail,
             nagaCompile: prewarmedNagaCompile,
+            persistentCache: prewarmedWgslCache,
             onSwapBuffers(ev) {{
               if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {{
                 webgl2Ctx.flush?.();
@@ -729,11 +738,15 @@ const retire_active_gpus = () => {
             detail: "headless-software-rasterizer",
           }});
         }}
+        const dispForInput = getDisplayForGpu?.() as {{ sharedInputRing?: SharedArrayBuffer | ArrayBuffer }} | undefined;
         postMessage({{
           type: "gpu_backend_info",
           backend: gpuBridge.backendInfo.kind,
           detail: gpuBridge.backendInfo.detail,
           shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
+          wgslCache: prewarmedWgslCache.backend,
+          wgslCacheEntries: prewarmedWgslHydrated,
+          sharedInputRing: dispForInput?.sharedInputRing,
         }});
         active_gpu_retires.add(() => gpuBridge?.retire());
       }}

@@ -552,12 +552,13 @@ function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, ou
  * Deterministic software raster / clear / present backend for headless or
  * no-WebGPU environments, updating the bound `fex_disp_v1` surface framebuffer.
  */
-export function createSoftwareRasterBackend({ display, nagaCompile, onBatch, onSwapBuffers } = {}) {
+export function createSoftwareRasterBackend({ display, nagaCompile, persistentCache, onBatch, onSwapBuffers } = {}) {
   const contexts = new Map();
   const vulkanExecutor = display
     ? createVulkanWebGPUExecutor({
         display,
         nagaCompile,
+        persistentCache,
         onPresent: onSwapBuffers,
       })
     : null;
@@ -750,6 +751,7 @@ export function createWebGPUBackend({
   format = "bgra8unorm",
   detail = "webgpu",
   nagaCompile,
+  persistentCache,
   onResize,
   onSwapBuffers,
 } = {}) {
@@ -772,6 +774,7 @@ export function createWebGPUBackend({
     display,
     format,
     nagaCompile,
+    persistentCache,
     onPresent: (ev) =>
       onSwapBuffers?.({
         ...ev,
@@ -1450,6 +1453,7 @@ export function createGpuImports({
   format = "bgra8unorm",
   detail,
   nagaCompile,
+  persistentCache,
   onResize,
   onBatch,
   onSwapBuffers,
@@ -1473,6 +1477,7 @@ export function createGpuImports({
           format,
           detail: detail ?? "webgpu",
           nagaCompile,
+          persistentCache,
           onResize,
           onSwapBuffers,
         })
@@ -1485,7 +1490,7 @@ export function createGpuImports({
             onSwapBuffers,
           })
         : display
-          ? createSoftwareRasterBackend({ display, nagaCompile, onBatch, onSwapBuffers })
+          ? createSoftwareRasterBackend({ display, nagaCompile, persistentCache, onBatch, onSwapBuffers })
           : createTraceBackend({ onBatch, onSwapBuffers }));
 
   const backendInfo = {

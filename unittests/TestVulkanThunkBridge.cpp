@@ -20,6 +20,7 @@ namespace {
 
 struct DecodedVkCmd {
   uint16_t type = 0;
+  uint16_t flags = 0;
   uint32_t size_bytes = 0;
   uint32_t w0 = 0;
   uint32_t w1 = 0;
@@ -76,6 +77,7 @@ int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, vo
     if (pkt.type != FEX_GPU_CMD_NOP) {
       DecodedVkCmd cmd{};
       cmd.type = pkt.type;
+      cmd.flags = pkt.flags;
       cmd.size_bytes = pkt.size_bytes;
       if (pkt.size_bytes >= 16u) {
         std::memcpy(&cmd.w0, data + r + 8u, sizeof(uint32_t));
@@ -397,6 +399,121 @@ int main() {
   CHECK(fex_vkResetFences(dev, 0, nullptr) == VK_SUCCESS);
   CHECK(fex_vkQueueWaitIdle(queue) == VK_SUCCESS);
   CHECK(fex_vkDeviceWaitIdle(dev) == VK_SUCCESS);
+
+  // Test vkgears additions: vkGetDeviceQueue2, pipeline flags/attribs, vkCmdPushConstants (0x120), vkCmdUpdateBuffer (0x105).
+  VkQueue q2 = nullptr;
+  VkDeviceQueueInfo2 qi2{0, nullptr, 0, 0, 0};
+  fex_vkGetDeviceQueue2(dev, &qi2, &q2);
+  CHECK(q2 != nullptr);
+
+  VkVertexInputBindingDescription vb_desc{0, 36, 0};
+  VkVertexInputAttributeDescription va_descs[3] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 12},
+      {2, 0, VK_FORMAT_R32G32_SFLOAT, 28},
+  };
+  VkPipelineVertexInputStateCreateInfo vi2{0, nullptr, 0, 1, &vb_desc, 3, va_descs};
+  VkPipelineInputAssemblyStateCreateInfo ia2{0, nullptr, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 0};
+  VkPipelineRasterizationStateCreateInfo rs2{0, nullptr, 0, 0, 0, 0, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_CLOCKWISE, 0, 0, 0, 0, 1.0f};
+  VkPipelineColorBlendAttachmentState cba2{VK_TRUE, 0, 0, 0, 0, 0, 0, 0xF};
+  VkPipelineColorBlendStateCreateInfo cb2{0, nullptr, 0, 0, 0, 1, &cba2, {0, 0, 0, 0}};
+  VkPipelineShaderStageCreateInfo stages2[2] = {
+      {0, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main"},
+      {0, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main"},
+  };
+  VkGraphicsPipelineCreateInfo gpci2{0, nullptr, 0, 2, stages2, &vi2, &ia2, nullptr, nullptr, &rs2, nullptr, nullptr, &cb2, nullptr, playout, rp, 0, nullptr, -1};
+  VkPipeline pipe2 = nullptr;
+  CHECK(fex_vkCreateGraphicsPipelines(dev, pc, 1, &gpci2, nullptr, &pipe2) == VK_SUCCESS && pipe2 != nullptr);
+
+  const float pc_vals[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+  fex_vkCmdPushConstants(cmd, playout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc_vals), pc_vals);
+  const uint32_t upd_vals[2] = {0x11223344u, 0x55667788u};
+  fex_vkCmdUpdateBuffer(cmd, buf, 16, sizeof(upd_vals), upd_vals);
+  CHECK(fex_vkQueueSubmit(queue, 1, &submit_info, nullptr) == VK_SUCCESS);
+
+  bool saw_push = false, saw_pipe2 = false;
+  int upd_count = 0;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_PUSH_CONSTANTS && c.w0 != 0u) saw_push = true;
+    if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING && c.w0 != 0u) ++upd_count;
+    if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE &&
+        (c.flags & 0xFu) == (1u | (1u << 1u) | 8u)) {
+      saw_pipe2 = true;
+    }
+  }
+  CHECK(saw_push && upd_count >= 2 && saw_pipe2);
+  fex_vkDestroyPipeline(dev, pipe2, nullptr);
+
+  // Test 2-binding vertex input + recorded vkCmdBindVertexBuffers(count=2), vkCmdPushConstants, vkCmdUpdateBuffer.
+  VkVertexInputBindingDescription vb_sep[2] = {{0, 24, 0}, {1, 24, 0}};
+  VkVertexInputAttributeDescription va_sep[2] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+      {1, 1, VK_FORMAT_R32G32B32_SFLOAT, 0},
+  };
+  VkPipelineVertexInputStateCreateInfo vi_sep{0, nullptr, 0, 2, vb_sep, 2, va_sep};
+  VkGraphicsPipelineCreateInfo gpci_sep{0, nullptr, 0, 2, stages2, &vi_sep, &ia2, nullptr, nullptr, &rs2, nullptr, nullptr, nullptr, nullptr, playout, rp, 0, nullptr, -1};
+  VkPipeline pipe_sep = nullptr;
+  CHECK(fex_vkCreateGraphicsPipelines(dev, pc, 1, &gpci_sep, nullptr, &pipe_sep) == VK_SUCCESS && pipe_sep != nullptr);
+
+  mock.decoded.clear();
+  VkCommandBufferBeginInfo cbi_sep{0, nullptr, 0, nullptr};
+  CHECK(fex_vkBeginCommandBuffer(cmd, &cbi_sep) == VK_SUCCESS);
+  VkBuffer vbs_sep[2] = {buf, buf};
+  VkDeviceSize vboffs_sep[2] = {0, 128};
+  fex_vkCmdBindVertexBuffers(cmd, 0, 2, vbs_sep, vboffs_sep);
+  fex_vkCmdUpdateBuffer(cmd, buf, 64, sizeof(upd_vals), upd_vals);
+  fex_vkCmdPushConstants(cmd, playout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc_vals), pc_vals);
+  CHECK(fex_vkEndCommandBuffer(cmd) == VK_SUCCESS);
+  CHECK(fex_vkQueueSubmit(queue, 1, &submit_info, nullptr) == VK_SUCCESS);
+
+  bool saw_sep_pipe = false, saw_same_stride = false, saw_vb0 = false, saw_vb1 = false, saw_rec_push = false, saw_rec_upd = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE && (c.flags & 0x10u) != 0u) {
+      saw_sep_pipe = true;
+      if ((c.flags & 0x20u) != 0u) saw_same_stride = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS && c.w0 == 0u) saw_vb0 = true;
+    if (c.type == FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS && c.w0 == 1u) saw_vb1 = true;
+    if (c.type == FEX_GPU_VK_CMD_PUSH_CONSTANTS) saw_rec_push = true;
+    if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) saw_rec_upd = true;
+  }
+  CHECK(saw_sep_pipe && saw_same_stride && saw_vb0 && saw_vb1 && saw_rec_push && saw_rec_upd);
+  fex_vkDestroyPipeline(dev, pipe_sep, nullptr);
+
+  // Test vkMapMemory + vkUploadMappedRange + vkUnmapMemory BEFORE vkBindBufferMemory.
+  mock.decoded.clear();
+  VkBuffer pre_buf = nullptr;
+  VkBufferCreateInfo pre_bci{0, nullptr, 0, 64, 0x80u, 0, 0, nullptr};
+  CHECK(fex_vkCreateBuffer(dev, &pre_bci, nullptr, &pre_buf) == VK_SUCCESS && pre_buf != nullptr);
+  CHECK(fex_vkDeviceWaitIdle(dev) == VK_SUCCESS);
+  uint32_t pre_buf_id = 0;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER && c.w0 != 0u) {
+      pre_buf_id = c.w0;
+    }
+  }
+  CHECK(pre_buf_id != 0u);
+  VkDeviceMemory pre_mem = nullptr;
+  VkMemoryAllocateInfo pre_mai{0, nullptr, 64, 0};
+  CHECK(fex_vkAllocateMemory(dev, &pre_mai, nullptr, &pre_mem) == VK_SUCCESS && pre_mem != nullptr);
+  const float pre_verts[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+  void* pre_mapped = nullptr;
+  CHECK(fex_vkMapMemory(dev, pre_mem, 0, 64, 0, &pre_mapped) == VK_SUCCESS);
+  CHECK(fex_vkUploadMappedRange(dev, pre_mem, 0, sizeof(pre_verts), pre_verts) == VK_SUCCESS);
+  fex_vkUnmapMemory(dev, pre_mem);
+  mock.decoded.clear();
+  CHECK(fex_vkBindBufferMemory(dev, pre_buf, pre_mem, 0) == VK_SUCCESS);
+  CHECK(fex_vkQueueSubmit(queue, 1, &submit_info, nullptr) == VK_SUCCESS);
+  bool saw_post_bind_upload = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING && c.w0 == pre_buf_id) {
+      saw_post_bind_upload = true;
+    }
+  }
+  CHECK(saw_post_bind_upload);
+  fex_vkDestroyBuffer(dev, pre_buf, nullptr);
+  fex_vkFreeMemory(dev, pre_mem, nullptr);
+
   fex_vkDestroyPipelineCache(dev, pc, nullptr);
   fex_vkDestroyFramebuffer(dev, fb, nullptr);
   fex_vkDestroyRenderPass(dev, rp, nullptr);
