@@ -5656,6 +5656,21 @@ machine and both devices closed, page and browser closed):
   - **Phase 6 Median-of-5 (`bench-w31.json`)**: `gpu_command_ring_throughput` **`4.30B packets/s`**, `code_arena_module_cache` **`176211.14 publishes/s`**, `display_imports_blit` **`114218.83 GiB/s`**, `opfs_block_device_io` **`1155.09 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
 
+## Wave 33 — `libX11.so.6` Real X11 Preserved, `wl_buffer.release`, `VectorBitMaskOps` Opt, `AudioImports` MRU & `vkcube` 370.4 fps
+- **Commits**: `fex-wasm-jit` octopus (`79c9b59`, `acee16f`, `9e9e76f`, `6d413a4`); `HighCWu/distro` `0a84f9a` (local merged).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`acee16f`): Preserved Ubuntu's real `libX11.so.6` when `--include-xwayland` / `libX11.so.6.*` exists, added `0o1777` `xkb/compiled` & `var/lib/xkb` dirs, and defaulted `"Graphics"="x11,wayland"` (`17/17`).
+  - `@code-cache` (`79c9b59`): Added `wl_buffer.release` delivery on `wl_surface.commit` in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` (`WaylandThunkBridge` `1/1`, `MISSING_WL=0`, `LIBSTDCPP_CNT=0`).
+  - `@x87-fwait` (`9e9e76f`): Kept `i256Bit` low bitmask on Wasm operand stack and elided 128-bit `ResultMask` in `Source/Interface/Core/JIT/VectorBitMaskOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`6d413a4`): Added 1-entry MRU stream lookup cache & cached `sampleBytes` in `runtime/private-audio/AudioImports.js` (`5/5`).
+  - `@public-ntfs` (`0a84f9a` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/popen-subshell-pipe-runtime/` (`POPEN_SUBSHELL_PIPE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`111/111`** Passed (`2.69 sec`, `0` fail).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=370.4 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w33.ext4` + `Xwayland :0 -noreset -ac -shm -geometry 800x600`)**: `Xwayland` passed Wayland connect and XKB init (`Xwayland wl/xdg/libdecor imports: 48, missing: []`), pinning exact stack trace `Xwayland+0x4c60d -> wl_proxy_marshal_flags -> libwayland-client_Guest -> Xwayland+0x4eaf8` (`Segmentation fault at address 0xffffffffffffffe8`, `-24` `container_of` on a NULL/unmatched proxy) for Wave 34.
+  - **Phase 6 Median-of-5 (`bench-w33.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1237.87 MiB/s`** (`+69.14%`), `gpu_command_ring_throughput` **`4.23B packets/s`** (`+179.76%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.19%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.75%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
 ## Wave 32 — `PrivateCopy` `BorrowedFault` Eliminated (`0` Faults!), `Xwayland` Connected (`W32_XWAYLAND_ALIVE=1`), `VectorShiftOps` Opt & `GpuImports` MRU
 - **Commits**: `fex-wasm-jit` octopus (`9016ed5`, `a0b2abd`, `6077a27`, `72d67b1`); `HighCWu/distro` `e5ad563` (local merged).
 - **Worker Deliverables**:
@@ -5671,4 +5686,19 @@ machine and both devices closed, page and browser closed):
     - **ZERO `[fex-fork] BorrowedFault: sig=11`** across all `services.exe` children!
     - **`W32_XWAYLAND_UP=1 W32_XWAYLAND_ALIVE=1`** (`Xwayland` connected cleanly to our `libwayland-client.so.0` guest thunk!), pinning the final `Xwayland` startup blocker: `XKB: Failed to compile keymap` / `Fatal server error: Failed to activate virtual core keyboard: 2` (`xkbcomp` execution / `-xkbdir` / `/var/lib/xkb` or missing `libX11` symbol for `xkbcomp`) -> fix in Wave 33.
   - **Phase 6 Median-of-5 (`bench-w32.json` vs `bench-baseline-w11.json`)**: `code_arena_module_cache` **`182919.19 publishes/s`**, `wasm_js_boundary_latency` **`5.36 ns/call`** (`-60.90%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.17%`), `gpu_command_ring_throughput` **`3.68B packets/s`** (`+143.75%`), `display_imports_blit` **`75427.92 GiB/s`** (`+768.89%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 33 — `libX11.so.6` Real X11 Preserved, `wl_buffer.release`, `VectorBitMaskOps` Opt, `AudioImports` MRU & `vkcube` 370.4 fps
+- **Commits**: `fex-wasm-jit` octopus (`79c9b59`, `acee16f`, `9e9e76f`, `6d413a4`); `HighCWu/distro` `0a84f9a` (local merged).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`acee16f`): Preserved Ubuntu's real `libX11.so.6` when `--include-xwayland` / `libX11.so.6.*` exists, added `0o1777` `xkb/compiled` & `var/lib/xkb` dirs, and defaulted `"Graphics"="x11,wayland"` (`17/17`).
+  - `@code-cache` (`79c9b59`): Added `wl_buffer.release` delivery on `wl_surface.commit` in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` (`WaylandThunkBridge` `1/1`, `MISSING_WL=0`, `LIBSTDCPP_CNT=0`).
+  - `@x87-fwait` (`9e9e76f`): Kept `i256Bit` low bitmask on Wasm operand stack and elided 128-bit `ResultMask` in `Source/Interface/Core/JIT/VectorBitMaskOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`6d413a4`): Added 1-entry MRU stream lookup cache & cached `sampleBytes` in `runtime/private-audio/AudioImports.js` (`5/5`).
+  - `@public-ntfs` (`0a84f9a` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/popen-subshell-pipe-runtime/` (`POPEN_SUBSHELL_PIPE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`111/111`** Passed (`2.69 sec`, `0` fail).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=370.4 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w33.ext4` + `Xwayland :0 -noreset -ac -shm -geometry 800x600`)**: `Xwayland` passed Wayland connect and XKB init (`Xwayland wl/xdg/libdecor imports: 48, missing: []`), pinning exact stack trace `Xwayland+0x4c60d -> wl_proxy_marshal_flags -> libwayland-client_Guest -> Xwayland+0x4eaf8` (`Segmentation fault at address 0xffffffffffffffe8`, `-24` `container_of` on a NULL/unmatched proxy) for Wave 34.
+  - **Phase 6 Median-of-5 (`bench-w33.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1237.87 MiB/s`** (`+69.14%`), `gpu_command_ring_throughput` **`4.23B packets/s`** (`+179.76%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.19%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.75%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
