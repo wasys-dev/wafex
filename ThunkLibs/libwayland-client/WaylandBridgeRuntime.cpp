@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "WaylandBridgeRuntime.h"
-#if defined(__wasm__)
 #include "FEXWasm/DisplayBridgeABI.h"
-#endif
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -15,9 +13,13 @@
 #include <string>
 #include <vector>
 
+struct wl_data_device;
+
 namespace {
 
 std::mutex g_wl_mutex;
+std::string g_wl_clipboard_text;
+std::vector<wl_data_device*> g_data_devices;
 
 #if !defined(__wasm__)
 FexWlHostDispatch g_wl_host_dispatch{};
@@ -95,6 +97,11 @@ FexWlEvent TranslateDispEventToWl(const FexDispEvent& ev, int32_t surface_id) no
 #endif
 
 } // namespace
+
+extern "C" {
+static bool SyncHostClipboard() noexcept;
+static void NotifyDataDevicesClipboardChanged() noexcept;
+}
 
 #if !defined(__wasm__)
 extern "C" {
@@ -224,6 +231,16 @@ int32_t fex_wl_poll_events(int32_t display_handle, uint64_t ring_ptr, uint32_t m
     d = g_wl_host_dispatch;
   }
   return d.poll_events ? d.poll_events(display_handle, ring_ptr, max_events, d.userdata) : 0;
+}
+
+__attribute__((weak))
+int32_t fex_disp_clipboard_set(uint64_t, uint32_t) {
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_disp_clipboard_get(uint64_t, uint32_t) {
+  return 0;
 }
 
 } // extern "C"
@@ -363,6 +380,8 @@ void ResetWaylandBridgeForTesting() noexcept {
 #if !defined(__wasm__)
   std::lock_guard<std::mutex> lock(g_wl_mutex);
   g_wl_host_dispatch = FexWlHostDispatch{};
+  g_wl_clipboard_text.clear();
+  g_data_devices.clear();
 #endif
 }
 
@@ -504,6 +523,9 @@ int fex_wl_display_roundtrip(wl_display* display) {
 int fex_wl_display_dispatch(wl_display* display) {
   if (!display) {
     return -1;
+  }
+  if (SyncHostClipboard()) {
+    NotifyDataDevicesClipboardChanged();
   }
   FexWlEventRing ring{};
   ring.capacity = FEX_WL_EVENT_RING_CAPACITY;
@@ -849,6 +871,8 @@ struct wl_data_device {
   wl_seat* seat = nullptr;
   wl_data_source* selection = nullptr;
   uint32_t selection_serial = 0;
+  void (**listener)(void) = nullptr;
+  void* data = nullptr;
 };
 
 struct wl_data_offer {
@@ -856,7 +880,46 @@ struct wl_data_offer {
 };
 
 static uint32_t g_next_subsurface_z = 1;
-static std::string g_wl_clipboard_text;
+
+static bool SyncHostClipboard() noexcept {
+  std::vector<char> buf(65536);
+  const int32_t n = fex_disp_clipboard_get(
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf.data())),
+      static_cast<uint32_t>(buf.size() - 1));
+  if (n <= 0) {
+    return false;
+  }
+  const size_t len = std::min<size_t>(static_cast<size_t>(n), buf.size() - 1);
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  if (g_wl_clipboard_text.size() == len &&
+      std::memcmp(g_wl_clipboard_text.data(), buf.data(), len) == 0) {
+    return false;
+  }
+  g_wl_clipboard_text.assign(buf.data(), len);
+  return true;
+}
+
+static void NotifyDataDevicesClipboardChanged() noexcept {
+  std::vector<wl_data_device*> devs;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    devs = g_data_devices;
+  }
+  for (wl_data_device* dev : devs) {
+    if (!dev || !dev->listener) continue;
+    auto* offer = new wl_data_offer();
+    offer->mime_types.emplace_back("text/plain;charset=utf-8");
+    offer->mime_types.emplace_back("UTF8_STRING");
+    if (dev->listener[0]) {
+      using OfferFn = void (*)(void*, wl_data_device*, wl_data_offer*);
+      reinterpret_cast<OfferFn>(dev->listener[0])(dev->data, dev, offer);
+    }
+    if (dev->listener[5]) {
+      using SelFn = void (*)(void*, wl_data_device*, wl_data_offer*);
+      reinterpret_cast<SelFn>(dev->listener[5])(dev->data, dev, offer);
+    }
+  }
+}
 
 wl_subsurface* fex_wl_subcompositor_get_subsurface(wl_subcompositor* subcompositor,
                                                    wl_surface* surface, wl_surface* parent) {
@@ -911,7 +974,16 @@ wl_data_device* fex_wl_data_device_manager_get_data_device(wl_data_device_manage
   (void)mgr;
   auto* dev = new wl_data_device();
   dev->seat = seat;
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  g_data_devices.push_back(dev);
   return dev;
+}
+
+int fex_wl_data_device_add_listener(wl_data_device* device, void (**listener)(void), void* data) {
+  if (!device || !listener) return -1;
+  device->listener = listener;
+  device->data = data;
+  return 0;
 }
 
 void fex_wl_data_source_offer(wl_data_source* source, const char* mime_type) {
@@ -924,15 +996,23 @@ void fex_wl_data_source_destroy(wl_data_source* source) {
 }
 
 void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
-  std::lock_guard<std::mutex> lock(g_wl_mutex);
-  if (text && len > 0) {
-    g_wl_clipboard_text.assign(text, len);
-  } else {
-    g_wl_clipboard_text.clear();
+  std::string copy;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    if (text && len > 0) {
+      g_wl_clipboard_text.assign(text, len);
+    } else {
+      g_wl_clipboard_text.clear();
+    }
+    copy = g_wl_clipboard_text;
   }
+  (void)fex_disp_clipboard_set(
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(copy.data())),
+      static_cast<uint32_t>(copy.size()));
 }
 
 uint32_t fex_wl_clipboard_get_text(char* out_buf, uint32_t max_len) {
+  (void)SyncHostClipboard();
   std::lock_guard<std::mutex> lock(g_wl_mutex);
   const uint32_t len = static_cast<uint32_t>(g_wl_clipboard_text.size());
   if (out_buf && max_len > 0) {
@@ -950,6 +1030,14 @@ void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* so
   if (!device) return;
   device->selection = source;
   device->selection_serial = serial;
+  std::string copy;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    copy = g_wl_clipboard_text;
+  }
+  (void)fex_disp_clipboard_set(
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(copy.data())),
+      static_cast<uint32_t>(copy.size()));
 }
 
 void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd) {
@@ -958,6 +1046,7 @@ void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int3
   if (fd < 0) {
     return;
   }
+  (void)SyncHostClipboard();
   std::string text;
   {
     std::lock_guard<std::mutex> lock(g_wl_mutex);

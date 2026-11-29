@@ -49,6 +49,27 @@ struct MockWlHostState {
   std::vector<FexWlEvent> pending_events;
 };
 
+static std::string g_mock_host_clipboard;
+static int g_mock_clipboard_set_calls = 0;
+
+extern "C" int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len) {
+  ++g_mock_clipboard_set_calls;
+  const auto* p = reinterpret_cast<const char*>(static_cast<uintptr_t>(utf8_ptr));
+  g_mock_host_clipboard = (p && utf8_len > 0) ? std::string(p, utf8_len) : std::string();
+  return static_cast<int32_t>(utf8_len);
+}
+
+extern "C" int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap) {
+  auto* dst = reinterpret_cast<char*>(static_cast<uintptr_t>(out_ptr));
+  if (!dst || out_cap == 0) return 0;
+  const uint32_t n = static_cast<uint32_t>(
+      std::min<size_t>(g_mock_host_clipboard.size(), static_cast<size_t>(out_cap)));
+  if (n > 0) {
+    std::memcpy(dst, g_mock_host_clipboard.data(), n);
+  }
+  return static_cast<int32_t>(n);
+}
+
 int32_t MockConnect(uint64_t, uint32_t, void* ud) {
   return static_cast<MockWlHostState*>(ud)->next_display++;
 }
@@ -319,18 +340,43 @@ int main() {
   fex_wl_data_source_offer(dsrc, "text/plain;charset=utf-8");
   fex_wl_clipboard_set_text("hello-wayland-utf8", 18u);
   fex_wl_data_device_set_selection(ddev, dsrc, 42u);
+  CHECK(g_mock_clipboard_set_calls >= 2);
+  CHECK(g_mock_host_clipboard == "hello-wayland-utf8");
   {
+    struct DataDevState {
+      wl_data_offer* last_offer = nullptr;
+      wl_data_offer* last_sel = nullptr;
+    } dd_state{};
+    static void (*dd_listener[6])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, wl_data_device*, wl_data_offer* o) {
+          static_cast<DataDevState*>(d)->last_offer = o;
+        }),
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, wl_data_device*, wl_data_offer* o) {
+          static_cast<DataDevState*>(d)->last_sel = o;
+        }),
+    };
+    CHECK(fex_wl_data_device_add_listener(ddev, dd_listener, &dd_state) == 0);
+    g_mock_host_clipboard = "from-browser-host-utf8";
+    CHECK(fex_wl_display_dispatch(dpy) >= 0);
+    CHECK(dd_state.last_offer != nullptr);
+    CHECK(dd_state.last_offer == dd_state.last_sel);
+
     char clip_buf[64]{};
-    CHECK(fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf)) == 18u);
-    CHECK(std::strcmp(clip_buf, "hello-wayland-utf8") == 0);
+    CHECK(fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf)) == 22u);
+    CHECK(std::strcmp(clip_buf, "from-browser-host-utf8") == 0);
     int clip_pipe[2]{-1, -1};
     CHECK(::pipe(clip_pipe) == 0);
-    fex_wl_data_offer_receive(nullptr, "text/plain;charset=utf-8", clip_pipe[1]);
+    fex_wl_data_offer_receive(dd_state.last_sel, "text/plain;charset=utf-8", clip_pipe[1]);
     char read_buf[64]{};
     const ssize_t got = ::read(clip_pipe[0], read_buf, sizeof(read_buf));
-    CHECK(got == 18);
-    CHECK(std::memcmp(read_buf, "hello-wayland-utf8", 18) == 0);
+    CHECK(got == 22);
+    CHECK(std::memcmp(read_buf, "from-browser-host-utf8", 22) == 0);
     ::close(clip_pipe[0]);
+    fex_wl_data_offer_destroy(dd_state.last_sel);
   }
   fex_wl_data_source_destroy(dsrc);
 

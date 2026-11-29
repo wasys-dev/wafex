@@ -3,6 +3,25 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstring>
+#include <string>
+
+static std::string g_abi_test_clip;
+
+extern "C" int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len) {
+  const auto* p = reinterpret_cast<const char*>(static_cast<uintptr_t>(utf8_ptr));
+  g_abi_test_clip = (p && utf8_len > 0) ? std::string(p, utf8_len) : std::string();
+  return static_cast<int32_t>(utf8_len);
+}
+
+extern "C" int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap) {
+  auto* dst = reinterpret_cast<char*>(static_cast<uintptr_t>(out_ptr));
+  if (!dst || out_cap == 0) return 0;
+  const uint32_t n = static_cast<uint32_t>(
+      g_abi_test_clip.size() < out_cap ? g_abi_test_clip.size() : out_cap);
+  if (n > 0) std::memcpy(dst, g_abi_test_clip.data(), n);
+  return static_cast<int32_t>(n);
+}
 
 int main() {
   static_assert(sizeof(FEXDispPresentRect) == 24);
@@ -58,6 +77,16 @@ int main() {
   }
   assert(fex_disp_event_ring_available(&Ring) == 0);
   assert(fex_disp_event_ring_pop(&Ring, &Out) == 0);
+
+  const char* sample = "clip-abi-utf8";
+  assert(fex_disp_clipboard_set(
+             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sample)),
+             static_cast<uint32_t>(std::strlen(sample))) == 13);
+  char got[32]{};
+  assert(fex_disp_clipboard_get(
+             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(got)),
+             sizeof(got)) == 13);
+  assert(std::strcmp(got, sample) == 0);
 
   return 0;
 }
