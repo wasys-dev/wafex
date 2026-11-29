@@ -722,6 +722,7 @@ struct GuestWlProxy {
   wl_display* real_display;
   GuestWlProxy* parent_surface;
   GuestWlProxy* child_toplevel;
+  GuestWlProxy* attached_buffer;
   bool is_wrapper;
   bool configured_sent;
   bool done_pending;
@@ -729,6 +730,7 @@ struct GuestWlProxy {
   bool keymap_pending;
   bool output_info_pending;
   bool shm_formats_pending;
+  bool release_pending;
   bool pointer_entered;
   bool keyboard_entered;
   int32_t preferred_width;
@@ -780,6 +782,11 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
         g_proxies[i] = g_proxies[g_proxy_count - 1];
         --g_proxy_count;
         break;
+      }
+    }
+    for (size_t i = 0; i < g_proxy_count; ++i) {
+      if (g_proxies[i] && g_proxies[i]->attached_buffer == px) {
+        g_proxies[i]->attached_buffer = nullptr;
       }
     }
   }
@@ -1046,12 +1053,18 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     GuestWlProxy* kb_enter_surf = nullptr;
     GuestWlProxy* out = nullptr;
     GuestWlProxy* shm = nullptr;
+    GuestWlProxy* rel = nullptr;
     {
       MutexGuard lock(&g_wl_guest_mutex);
       GuestWlProxy* active_surf = FindActiveSurfaceLocked(real_disp);
       for (size_t i = 0; i < g_proxy_count; ++i) {
         GuestWlProxy* p = g_proxies[i];
         if (!p || p->real_display != real_disp) continue;
+        if (p->kind == PROXY_BUFFER && p->release_pending && p->listener && p->listener[0]) {
+          p->release_pending = false;
+          rel = p;
+          break;
+        }
         if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) {
           p->shm_formats_pending = false;
           shm = p;
@@ -1085,6 +1098,11 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
           break;
         }
       }
+    }
+    if (rel) {
+      using RelFn = void (*)(void*, void*);
+      reinterpret_cast<RelFn>(rel->listener[0])(rel->user_data, rel);
+      continue;
     }
     if (shm) {
       using ShmFmtFn = void (*)(void*, void*, uint32_t);
@@ -1220,6 +1238,7 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
     GuestWlProxy* p = g_proxies[i];
     if (!p || p->real_display != real_disp) continue;
     if (p->kind == PROXY_REGISTRY && p->listener && !p->globals_sent) return true;
+    if (p->kind == PROXY_BUFFER && p->release_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) return true;
     if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) return true;
@@ -1841,6 +1860,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
           buf_px = FindProxyLocked(buf_arg);
         }
         wl_buffer* real_buf = buf_px ? static_cast<wl_buffer*>(buf_px->handle) : static_cast<wl_buffer*>(buf_arg);
+        px->attached_buffer = buf_px;
         fex_wl_surface_attach(static_cast<wl_surface*>(px->handle), real_buf, x, y);
       } else if (opcode == 2u || opcode == 9u) { // damage / damage_buffer
         const int32_t x = reader.NextI32();
@@ -1857,6 +1877,13 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         (void)reader.NextPtr();
       } else if (opcode == 6u) { // commit
         fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          if (px->attached_buffer && FindProxyLocked(px->attached_buffer) != nullptr) {
+            px->attached_buffer->release_pending = true;
+          }
+          px->attached_buffer = nullptr;
+        }
         FlushPendingGuestEvents(px->real_display);
       } else if (opcode == 7u || opcode == 8u) { // set_buffer_transform / set_buffer_scale
         (void)reader.NextI32();

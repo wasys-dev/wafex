@@ -458,5 +458,15 @@ int main() {
   constexpr uint32_t kShmFormatXrgb8888 = 1u;
   CHECK(kShmFormatArgb8888 == 0u && kShmFormatXrgb8888 == 1u);
 
+  // Verify wl_buffer.release listener slot 0 ABI signature.
+  bool released = false;
+  void (*buf_listener[1])(void) = {
+      reinterpret_cast<void (*)(void)>(+[](void* data, void*) {
+        *static_cast<bool*>(data) = true;
+      }),
+  };
+  reinterpret_cast<void (*)(void*, void*)>(buf_listener[0])(&released, nullptr);
+  CHECK(released);
+
   return 0;
 }
