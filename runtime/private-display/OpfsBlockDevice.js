@@ -299,9 +299,9 @@ export async function createOpfsBlockDevice(options = {}) {
     }
     runs.push(currentRun);
 
-    const buildRunBuffer = (run) => {
+    const buildRunBuffer = (run, forTransfer = false) => {
       if (run.length === 1) {
-        return run[0][1].data.slice();
+        return forTransfer ? run[0][1].data.slice() : run[0][1].data;
       }
       coalescedWrites += 1;
       let totalBytes = 0;
@@ -317,7 +317,7 @@ export async function createOpfsBlockDevice(options = {}) {
 
     if (worker) {
       for (const run of runs) {
-        const buf = buildRunBuffer(run);
+        const buf = buildRunBuffer(run, true);
         await workerCall({ op: "write", offset: run[0][0] * pageSize, buffer: buf.buffer }, [buf.buffer]);
         for (const [pageIndex, entry] of run) {
           entry.dirty = false;
@@ -443,11 +443,9 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   function applyRead(offset, target, countHits) {
-    let cursor = offset;
-    let dstOff = 0;
-    let remaining = target.byteLength;
+    const len = target.byteLength;
     const firstPage = Math.floor(offset / pageSize);
-    const lastPage = Math.floor((offset + target.byteLength - 1) / pageSize);
+    const lastPage = Math.floor((offset + len - 1) / pageSize);
     if (firstPage === lastReadPageIndex + 1) {
       consecutiveSeqReads += 1;
     } else if (firstPage !== lastReadPageIndex) {
@@ -455,64 +453,95 @@ export async function createOpfsBlockDevice(options = {}) {
     }
     lastReadPageIndex = lastPage;
 
-    while (remaining > 0) {
-      const pageIndex = Math.floor(cursor / pageSize);
-      const pageOffset = cursor - pageIndex * pageSize;
-      const entry = getPage(pageIndex, countHits);
-      if (prefetchedPages.delete(pageIndex)) {
+    if (firstPage === lastPage) {
+      const pageOffset = offset - firstPage * pageSize;
+      const entry = getPage(firstPage, countHits);
+      if (prefetchedPages.size > 0 && prefetchedPages.delete(firstPage)) {
         readAheadHits += 1;
       }
-      const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
-      target.set(entry.data.subarray(pageOffset, pageOffset + chunkLen), dstOff);
-      cursor += chunkLen;
-      dstOff += chunkLen;
-      remaining -= chunkLen;
+      target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+    } else {
+      let cursor = offset;
+      let dstOff = 0;
+      let remaining = len;
+      while (remaining > 0) {
+        const pageIndex = Math.floor(cursor / pageSize);
+        const pageOffset = cursor - pageIndex * pageSize;
+        const entry = getPage(pageIndex, countHits);
+        if (prefetchedPages.size > 0 && prefetchedPages.delete(pageIndex)) {
+          readAheadHits += 1;
+        }
+        const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
+        target.set(entry.data.subarray(pageOffset, pageOffset + chunkLen), dstOff);
+        cursor += chunkLen;
+        dstOff += chunkLen;
+        remaining -= chunkLen;
+      }
     }
     reads += 1;
-    bytesRead += target.byteLength;
+    bytesRead += len;
     if (consecutiveSeqReads >= 1) {
       scheduleReadAhead(lastPage);
     }
-    return target.byteLength;
+    return len;
   }
 
   function applyWrite(offset, source, countHits) {
-    let cursor = offset;
-    let srcOff = 0;
-    let remaining = source.byteLength;
-    while (remaining > 0) {
-      const pageIndex = Math.floor(cursor / pageSize);
-      const pageOffset = cursor - pageIndex * pageSize;
-      const entry = getPage(pageIndex, countHits);
-      const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
-      entry.data.set(source.subarray(srcOff, srcOff + chunkLen), pageOffset);
+    const len = source.byteLength;
+    const firstPage = Math.floor(offset / pageSize);
+    const lastPage = Math.floor((offset + len - 1) / pageSize);
+    if (firstPage === lastPage) {
+      const pageOffset = offset - firstPage * pageSize;
+      const entry = getPage(firstPage, countHits);
+      entry.data.set(source, pageOffset);
       entry.dirty = true;
-      cursor += chunkLen;
-      srcOff += chunkLen;
-      remaining -= chunkLen;
+    } else {
+      let cursor = offset;
+      let srcOff = 0;
+      let remaining = len;
+      while (remaining > 0) {
+        const pageIndex = Math.floor(cursor / pageSize);
+        const pageOffset = cursor - pageIndex * pageSize;
+        const entry = getPage(pageIndex, countHits);
+        const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
+        entry.data.set(source.subarray(srcOff, srcOff + chunkLen), pageOffset);
+        entry.dirty = true;
+        cursor += chunkLen;
+        srcOff += chunkLen;
+        remaining -= chunkLen;
+      }
     }
     const startSector = offset / sectorSize;
-    const sectorCount = source.byteLength / sectorSize;
+    const sectorCount = len / sectorSize;
     for (let i = 0; i < sectorCount; i++) {
       dirtySectors.add(startSector + i);
     }
     writes += 1;
-    bytesWritten += source.byteLength;
-    return source.byteLength;
+    bytesWritten += len;
+    return len;
   }
 
   function applyWriteZeroes(offset, length, countHits) {
-    let cursor = offset;
-    let remaining = length;
-    while (remaining > 0) {
-      const pageIndex = Math.floor(cursor / pageSize);
-      const pageOffset = cursor - pageIndex * pageSize;
-      const entry = getPage(pageIndex, countHits);
-      const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
-      entry.data.fill(0, pageOffset, pageOffset + chunkLen);
+    const firstPage = Math.floor(offset / pageSize);
+    const lastPage = Math.floor((offset + length - 1) / pageSize);
+    if (firstPage === lastPage) {
+      const pageOffset = offset - firstPage * pageSize;
+      const entry = getPage(firstPage, countHits);
+      entry.data.fill(0, pageOffset, pageOffset + length);
       entry.dirty = true;
-      cursor += chunkLen;
-      remaining -= chunkLen;
+    } else {
+      let cursor = offset;
+      let remaining = length;
+      while (remaining > 0) {
+        const pageIndex = Math.floor(cursor / pageSize);
+        const pageOffset = cursor - pageIndex * pageSize;
+        const entry = getPage(pageIndex, countHits);
+        const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
+        entry.data.fill(0, pageOffset, pageOffset + chunkLen);
+        entry.dirty = true;
+        cursor += chunkLen;
+        remaining -= chunkLen;
+      }
     }
     const startSector = offset / sectorSize;
     const sectorCount = length / sectorSize;

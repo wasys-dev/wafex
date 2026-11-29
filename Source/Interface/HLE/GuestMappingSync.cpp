@@ -484,3 +484,121 @@ FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, 
 
   return FoundUnmappedGap ? ErrorResult(ENOMEM) : 0;
 }
+
+void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
+    return;
+  }
+
+  auto& AddressSpace = *Frame->WasmAddressSpace;
+  bool PermissionsEnabled = false;
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
+  }
+  if (!PermissionsEnabled) {
+    return;
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  if (AddressSpace.CaptureMappings(Mappings) != 0) {
+    return;
+  }
+
+  for (const auto& Mapping : Mappings) {
+    if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource ||
+        (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) == 0) {
+      continue;
+    }
+    if (Mapping.SharedFileChunk) {
+      (void)WriteBackSharedMappingRange(Mapping, Mapping.Base, Mapping.FileOffset, Mapping.Length, false);
+    }
+    if (Mapping.AuxiliaryReadBacking && Mapping.AuxiliaryReadBacking->IsWritable()) {
+      (void)Mapping.AuxiliaryReadBacking->Flush();
+    }
+  }
+}
+
+void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  auto* Handler = FEX::HLE::_SyscallHandler;
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
+    return;
+  }
+
+  auto& AddressSpace = *Frame->WasmAddressSpace;
+  bool PermissionsEnabled = false;
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
+  }
+  if (!PermissionsEnabled) {
+    return;
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  if (AddressSpace.CaptureMappings(Mappings) != 0) {
+    return;
+  }
+
+  std::array<std::byte, 65536> ReadBuffer {};
+  for (const auto& Mapping : Mappings) {
+    if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
+        Mapping.Length == 0 || Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
+      continue;
+    }
+    const int SourceFD = Mapping.FileSource->GetFileDescriptor();
+    if (SourceFD < 0) {
+      continue;
+    }
+    struct stat FileStatus {};
+    if (::fstat(SourceFD, &FileStatus) != 0 || FileStatus.st_size <= 0) {
+      continue;
+    }
+    const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
+    if (Mapping.FileOffset >= FileSize) {
+      continue;
+    }
+
+    std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
+    if (AddressSpace.GetSharedFileBacking().CollectFileChunks(
+          Mapping.FileSource->GetDevice(), Mapping.FileSource->GetInode(), FileChunks) != 0 ||
+        FileChunks.empty()) {
+      continue;
+    }
+
+    const std::uint64_t RangeEnd = std::min<std::uint64_t>(FileSize, Mapping.FileOffset + Mapping.Length);
+    std::uint64_t Cursor = Mapping.FileOffset;
+    while (Cursor < RangeEnd) {
+      const std::size_t ChunkBytes = static_cast<std::size_t>(std::min<std::uint64_t>(ReadBuffer.size(), RangeEnd - Cursor));
+      std::size_t TotalRead = 0;
+      while (TotalRead < ChunkBytes) {
+        if (Cursor + TotalRead > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
+          break;
+        }
+        const ssize_t ReadResult = ::pread(
+          SourceFD, ReadBuffer.data() + TotalRead, ChunkBytes - TotalRead, static_cast<off_t>(Cursor + TotalRead));
+        if (ReadResult > 0) {
+          TotalRead += static_cast<std::size_t>(ReadResult);
+        } else if (ReadResult < 0 && errno == EINTR) {
+          continue;
+        } else {
+          break;
+        }
+      }
+      if (TotalRead > 0) {
+        FEXCore::CPU::WasmGuestMemoryGuard Guard;
+        AddressSpace.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(
+          FileChunks, Cursor, std::span<const std::byte>(ReadBuffer.data(), TotalRead));
+      }
+      if (TotalRead < ChunkBytes) {
+        break;
+      }
+      Cursor += TotalRead;
+    }
+  }
+}

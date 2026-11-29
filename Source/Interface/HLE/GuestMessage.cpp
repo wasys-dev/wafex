@@ -6,6 +6,7 @@
 #include "GuestMessageInternal.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
@@ -505,6 +506,7 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   // though the wasm64 kernel ABI uses 64-bit fields. Pass an explicit x64
   // user_msghdr to the real Linux syscall instead of that lossy wrapper.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
+  FEXWasmSyncSharedMappingsForIpcSend(Frame);
   const long Result =
     FEXWasm::HostSyscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
                          static_cast<long>(HostFlags));
@@ -1056,6 +1058,7 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   if (!FinishReceiveMessage(Frame, Prepared, static_cast<uint64_t>(Result), Flags, FinishError)) {
     return ErrorResult(FinishError);
   }
+  FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
   return static_cast<uint64_t>(Result);
 }
 
@@ -1147,6 +1150,7 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   const bool GuestBatchContinues = PreparedCount < MessageCount;
   const uint32_t HostFlags =
     (ABI == GuestMessageABI::X86_32 ? OriginalFlags & ~MsgCmsgCompat : OriginalFlags) | (GuestBatchContinues ? MsgBatch : 0);
+  FEXWasmSyncSharedMappingsForIpcSend(Frame);
   const long Result =
     FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages.get())),
                          static_cast<long>(PreparedCount), static_cast<long>(HostFlags));

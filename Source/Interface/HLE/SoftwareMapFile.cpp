@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "FEXWasm/GuestFileMappings.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/FileVerity.h"
 #include "FEXWasm/PrivateFileMapping.h"
@@ -303,6 +304,9 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   // Releasing the previous snapshot may drop auxiliary backing leases and do
   // blocking IPC. Keep that work outside both the memory guard and VMA lock.
   RetiredSnapshot.reset();
+  if (Shared) {
+    FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+  }
   Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
   if (LateMetadata) {
     auto InvalidationLock = FEXCore::GuardSignalDeferringSectionWithFallback(ContextImpl->GetCodeInvalidationMutex(), Thread);

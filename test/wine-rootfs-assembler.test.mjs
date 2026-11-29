@@ -418,6 +418,14 @@ test("assemble-wine-rootfs.py stages DXVK DLLs into usr/share/dxvk/x64 and prese
     assert.match(fastRunText, /WINEARCH="\$\{WINEARCH:-win64\}"/);
     assert.match(fastRunText, /WINEDEBUG="\$\{WINEDEBUG:--all\}"/);
     assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n/);
+
+    for (const prefixRel of ["root/.wine", "tmp/wineprefix"]) {
+      const userReg = fs.readFileSync(path.join(workDir, "rootfs", prefixRel, "user.reg"), "utf8");
+      assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]/);
+      for (const key of ["d3d9", "d3d10core", "d3d11", "dxgi"]) {
+        assert.match(userReg, new RegExp(`"${key}"="native,builtin"`));
+      }
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

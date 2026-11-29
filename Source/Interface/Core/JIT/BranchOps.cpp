@@ -19,12 +19,13 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   case IR::CondClass::FNU: Condition = IR::CondClass::VC; break;
   default: break;
   }
+  if (Condition == IR::CondClass::AL) {
+    Function.I32Const(1);
+    return;
+  }
+
   constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
-  Function.LocalSet(WasmScratchLocal0);
-  const auto Bit = [&](uint32_t Shift, bool Invert = false) {
-    Function.LocalGet(WasmScratchLocal0);
+  const auto EmitBitFromTop = [&](uint32_t Shift, bool Invert = false) {
     Function.I64Const(Shift);
     Function.I64ShrU();
     Function.I64Const(1);
@@ -34,15 +35,28 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
       Function.I64Xor();
     }
   };
+
+  Function.LocalGet(WasmStateParameter);
+  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+
   switch (Condition) {
-  case IR::CondClass::EQ: Bit(30); break;
-  case IR::CondClass::NEQ: Bit(30, true); break;
-  case IR::CondClass::UGE: Bit(29); break;
-  case IR::CondClass::ULT: Bit(29, true); break;
-  case IR::CondClass::MI: Bit(31); break;
-  case IR::CondClass::PL: Bit(31, true); break;
-  case IR::CondClass::VS: Bit(28); break;
-  case IR::CondClass::VC: Bit(28, true); break;
+  case IR::CondClass::EQ: EmitBitFromTop(30); Function.I32WrapI64(); return;
+  case IR::CondClass::NEQ: EmitBitFromTop(30, true); Function.I32WrapI64(); return;
+  case IR::CondClass::UGE: EmitBitFromTop(29); Function.I32WrapI64(); return;
+  case IR::CondClass::ULT: EmitBitFromTop(29, true); Function.I32WrapI64(); return;
+  case IR::CondClass::MI: EmitBitFromTop(31); Function.I32WrapI64(); return;
+  case IR::CondClass::PL: EmitBitFromTop(31, true); Function.I32WrapI64(); return;
+  case IR::CondClass::VS: EmitBitFromTop(28); Function.I32WrapI64(); return;
+  case IR::CondClass::VC: EmitBitFromTop(28, true); Function.I32WrapI64(); return;
+  default: break;
+  }
+
+  Function.LocalSet(WasmScratchLocal0);
+  const auto Bit = [&](uint32_t Shift, bool Invert = false) {
+    Function.LocalGet(WasmScratchLocal0);
+    EmitBitFromTop(Shift, Invert);
+  };
+  switch (Condition) {
   case IR::CondClass::UGT:
   case IR::CondClass::ULE:
     Bit(29, Condition == IR::CondClass::ULE);
@@ -72,7 +86,6 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
       Function.I64Or();
     }
     break;
-  case IR::CondClass::AL: Function.I64Const(1); break;
   default: ERROR_AND_DIE_FMT("Wasm64 does not implement NZCV condition {}", static_cast<uint32_t>(Condition));
   }
   Function.I32WrapI64();
@@ -152,43 +165,43 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
     return;
   }
 
+  if (!SignedOverflow) {
+    EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
+    EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
+    Function.I64Sub();
+    Function.I64Const(0);
+    if (SignSet) {
+      Function.I64LtS();
+    } else {
+      Function.I64GeS();
+    }
+    return;
+  }
+
   EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal0);
   EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
   Function.LocalSet(WasmScratchLocal1);
 
-  if (SignedOverflow) {
-    // ((a ^ b) & (a ^ (a - b)))[Width - 1] is subtraction overflow.
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Sub();
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Xor();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I64Xor();
-    Function.I64And();
-    Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << (Width - 1)));
-    Function.I64And();
-    Function.I64Eqz();
-    // Eqz is true for no overflow. VS wants overflow; VC wants no overflow.
-    if (SignSet) {
-      Function.I32Eqz();
-    }
-    return;
-  }
-
+  // ((a ^ b) & (a ^ (a - b)))[Width - 1] is subtraction overflow.
   Function.LocalGet(WasmScratchLocal0);
   Function.LocalGet(WasmScratchLocal1);
   Function.I64Sub();
-  Function.I64Const(0);
+  Function.LocalSet(WasmArithmeticResultLocal);
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64Xor();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.I64Xor();
+  Function.I64And();
+  Function.I64Const(std::bit_cast<int64_t>(uint64_t {1} << (Width - 1)));
+  Function.I64And();
+  Function.I64Eqz();
+  // Eqz is true for no overflow. VS wants overflow; VC wants no overflow.
   if (SignSet) {
-    Function.I64LtS();
-  } else {
-    Function.I64GeS();
+    Function.I32Eqz();
   }
 }
 
@@ -340,14 +353,16 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
   const uint32_t TrueTargetIndex = GetBlockIndex(Jump->TrueBlock, "conditional true branch");
   const uint32_t FalseTargetIndex = GetBlockIndex(Jump->FalseBlock, "conditional false branch");
-  EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
-  Function.If();
-  Function.I64Const(TrueTargetIndex);
-  Function.LocalSet(WasmBlockIndexLocal);
-  Function.Else();
-  Function.I64Const(FalseTargetIndex);
-  Function.LocalSet(WasmBlockIndexLocal);
-  Function.End();
+  if (TrueTargetIndex == FalseTargetIndex) {
+    Function.I64Const(TrueTargetIndex);
+    Function.LocalSet(WasmBlockIndexLocal);
+  } else {
+    Function.I64Const(TrueTargetIndex);
+    Function.I64Const(FalseTargetIndex);
+    EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+    Function.Select();
+    Function.LocalSet(WasmBlockIndexLocal);
+  }
   const uint32_t ControlDepth = Function.CurrentControlDepth();
   Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR conditional requires an open dispatch loop");
   Require(Function.Br(ControlDepth - DispatchLoopDepth), "Wasm64 could not branch from an IR conditional back to its dispatch loop");

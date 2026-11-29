@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSocket.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -201,6 +202,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
     return ErrorResult(EFAULT);
   }
 
+  FEXWasmSyncSharedMappingsForIpcSend(Frame);
   const ssize_t Result = ::sendto(FD, HostBuffer, Amount, Flags, HostAddressPointer, HostAddressLength);
   if (Result < 0) {
     return ErrorResult(errno);
@@ -285,6 +287,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::C
     }
   }
 
+  FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
   return static_cast<uint64_t>(Result);
 }
 
