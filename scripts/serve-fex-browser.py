@@ -144,6 +144,9 @@ def main():
     disk_options = parser.add_mutually_exclusive_group()
     disk_options.add_argument("--disk-image", type=Path, help="Read-only snapshot image, up to 64 MiB.")
     disk_options.add_argument("--data-ext4", type=Path, help="Ext4 source for fresh writable copies, up to 64 MiB.")
+    disk_options.add_argument("--opfs-ext4", type=Path, help="Ext4 source for OPFS-backed persistent disk, up to 64 MiB.")
+    parser.add_argument("--opfs-name", metavar="NAME", help="OPFS backing file name when using --opfs-ext4.")
+    parser.add_argument("--opfs-reset", action="store_true", help="Reset OPFS backing on round 1 when using --opfs-ext4.")
     parser.add_argument("--expected-stage", metavar="LINE", help="Exact user console line before each pass.")
     parser.add_argument(
         "--runtime-timeout-seconds", type=int, default=60, metavar="SECONDS",
@@ -188,8 +191,22 @@ def main():
     if args.enable_gpu:
         query["gpu"] = "1"
     inputs = (args.initramfs, args.vmlinux, args.kernel_dist, args.bytes_module)
-    disk_input = args.disk_image if args.disk_image is not None else args.data_ext4
-    disk_mode = "snapshot" if args.disk_image is not None else "data-ext4"
+    if args.disk_image is not None:
+        disk_input = args.disk_image
+        disk_mode = "snapshot"
+    elif args.data_ext4 is not None:
+        disk_input = args.data_ext4
+        disk_mode = "data-ext4"
+    elif args.opfs_ext4 is not None:
+        disk_input = args.opfs_ext4
+        disk_mode = "opfs"
+    else:
+        disk_input = None
+        disk_mode = None
+    if args.opfs_name is not None:
+        query["opfsName"] = args.opfs_name
+    if args.opfs_reset:
+        query["opfsReset"] = "1"
     if args.bundle_manifest is not None:
         if any(value is not None for value in (*inputs, disk_input)):
             parser.error("--bundle-manifest cannot be combined with manual asset or disk options")

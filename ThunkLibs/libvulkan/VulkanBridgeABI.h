@@ -57,6 +57,13 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_CREATE_IMAGE_EXT = 0x12B,
   FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT = 0x12C,
   FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE = 0x12D,
+  FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER = 0x12E,
+  FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE = 0x12F,
+  FEX_GPU_VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE = 0x130,
+  FEX_GPU_VK_CMD_CLEAR_ATTACHMENTS = 0x131,
+  FEX_GPU_VK_CMD_RESOLVE_IMAGE = 0x132,
+  FEX_GPU_VK_CMD_SET_DEPTH_BIAS = 0x133,
+  FEX_GPU_VK_CMD_QUERY_OP = 0x134,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -473,6 +480,88 @@ typedef struct FexGpuVkCmdSetExtendedDynamicState {
   uint32_t reserved;
 } FexGpuVkCmdSetExtendedDynamicState;
 
+typedef struct FexGpuVkCmdCopyImageToBuffer {
+  FexGpuCmdHeader hdr;
+  uint32_t src_image_id;
+  uint32_t dst_buffer_id;
+  uint32_t dst_offset;
+  uint32_t bytes_per_row;
+  uint32_t width;
+  uint32_t height;
+  uint32_t mip_level;
+  uint32_t array_layer;
+} FexGpuVkCmdCopyImageToBuffer;
+
+typedef struct FexGpuVkCmdClearColorImage {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t base_mip_level;
+  uint32_t level_count;
+  uint32_t base_array_layer;
+  float r;
+  float g;
+  float b;
+  float a;
+} FexGpuVkCmdClearColorImage;
+
+typedef struct FexGpuVkCmdClearDepthStencilImage {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t aspect_mask;
+  float depth;
+  uint32_t stencil;
+  uint32_t base_mip_level;
+  uint32_t base_array_layer;
+} FexGpuVkCmdClearDepthStencilImage;
+
+typedef struct FexGpuVkCmdClearAttachments {
+  FexGpuCmdHeader hdr;
+  uint32_t aspect_mask;
+  uint32_t color_attachment;
+  float r;
+  float g;
+  float b;
+  float a;
+  float depth;
+  uint32_t stencil;
+  int32_t rect_x;
+  int32_t rect_y;
+  uint32_t rect_w;
+  uint32_t rect_h;
+} FexGpuVkCmdClearAttachments;
+
+typedef struct FexGpuVkCmdResolveImage {
+  FexGpuCmdHeader hdr;
+  uint32_t src_image_id;
+  uint32_t dst_image_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t src_x;
+  uint32_t src_y;
+  uint32_t dst_x;
+  uint32_t dst_y;
+  uint32_t src_mip_layer;
+  uint32_t dst_mip_layer;
+} FexGpuVkCmdResolveImage;
+
+typedef struct FexGpuVkCmdSetDepthBias {
+  FexGpuCmdHeader hdr;
+  float constant_factor;
+  float clamp;
+  float slope_factor;
+  uint32_t reserved;
+} FexGpuVkCmdSetDepthBias;
+
+typedef struct FexGpuVkCmdQueryOp {
+  FexGpuCmdHeader hdr;
+  uint32_t op_kind;
+  uint32_t pool_id;
+  uint32_t query_type;
+  uint32_t first_query;
+  uint32_t query_count;
+  uint32_t flags;
+} FexGpuVkCmdQueryOp;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -518,6 +607,13 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetStencilReference) == 16, "size 16");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateImageExt) == 48, "size 48");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateImageViewExt) == 48, "size 48");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetExtendedDynamicState) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyImageToBuffer) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdClearColorImage) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdClearDepthStencilImage) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdClearAttachments) == 56, "size 56");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdResolveImage) == 48, "size 48");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetDepthBias) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueryOp) == 32, "size 32");
 
 #undef FEX_VK_STATIC_ASSERT
 

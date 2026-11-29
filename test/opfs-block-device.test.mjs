@@ -224,3 +224,60 @@ test("OpfsBlockDevice re-seeds on capacity mismatch, enforces bounds, and flushe
   assert.equal(out[0], 0x55);
   await dev3.close();
 });
+
+test("OpfsBlockDevice writeZeroes and reset option work across reopens", async () => {
+  for (const supportSyncAccessHandle of [false, true]) {
+    const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle });
+    const seed = new Uint8Array(2048).fill(0x5a);
+
+    const dev1 = await createOpfsBlockDevice({
+      name: "zero-reset.img",
+      capacity: 2048,
+      initialImage: seed,
+      storageRoot,
+    });
+    assert.equal(dev1.getStats().seededFromInitial, true);
+    assert.equal(dev1.writeZeroes(512, 1024), 1024);
+    assert.equal(dev1.getStats().dirtySectorCount, 2);
+
+    assert.throws(() => dev1.writeZeroes(128, 512), RangeError);
+    assert.throws(() => dev1.writeZeroes(512, 100), RangeError);
+    assert.throws(() => dev1.writeZeroes(2048, 512), RangeError);
+
+    await dev1.close();
+    assert.throws(() => dev1.writeZeroes(0, 512), /closed/);
+
+    // Reopen with reset: false preserves zeroed sectors.
+    const dev2 = await createOpfsBlockDevice({
+      name: "zero-reset.img",
+      capacity: 2048,
+      initialImage: seed,
+      storageRoot,
+      reset: false,
+    });
+    assert.equal(dev2.getStats().seededFromInitial, false);
+    const buf = new Uint8Array(512);
+    dev2.read(0, buf);
+    assert.equal(buf[0], 0x5a);
+    dev2.read(512, buf);
+    assert.equal(buf[0], 0x00);
+    dev2.read(1024, buf);
+    assert.equal(buf[0], 0x00);
+    dev2.read(1536, buf);
+    assert.equal(buf[0], 0x5a);
+    await dev2.close();
+
+    // Reopen with reset: true re-seeds from initialImage.
+    const dev3 = await createOpfsBlockDevice({
+      name: "zero-reset.img",
+      capacity: 2048,
+      initialImage: seed,
+      storageRoot,
+      reset: true,
+    });
+    assert.equal(dev3.getStats().seededFromInitial, true);
+    dev3.read(512, buf);
+    assert.equal(buf[0], 0x5a);
+    await dev3.close();
+  }
+});

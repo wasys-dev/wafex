@@ -1944,6 +1944,57 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceFeatures2(VkPhysicalDevi
         eds.pNext = saved;
         (void)FEXWasmWriteThunkResult(cur_addr, &eds, sizeof(eds));
       }
+    } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
+      VkPhysicalDeviceSynchronization2Features s2{};
+      if (FEXWasmReadThunkArguments(&s2, cur_addr, sizeof(s2))) {
+        void* saved = s2.pNext;
+        s2.pNext = nullptr;
+        VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &s2, {}};
+        ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+        s2.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &s2, sizeof(s2));
+      }
+    } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
+      VkPhysicalDeviceDepthClipEnableFeaturesEXT dc{};
+      if (FEXWasmReadThunkArguments(&dc, cur_addr, sizeof(dc))) {
+        void* saved = dc.pNext;
+        dc.pNext = nullptr;
+        VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &dc, {}};
+        ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+        dc.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &dc, sizeof(dc));
+      }
+    } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT) {
+      VkPhysicalDeviceCustomBorderColorFeaturesEXT cb{};
+      if (FEXWasmReadThunkArguments(&cb, cur_addr, sizeof(cb))) {
+        void* saved = cb.pNext;
+        cb.pNext = nullptr;
+        VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &cb, {}};
+        ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+        cb.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &cb, sizeof(cb));
+      }
+    } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
+      VkPhysicalDeviceRobustness2FeaturesEXT r2{};
+      if (FEXWasmReadThunkArguments(&r2, cur_addr, sizeof(r2))) {
+        void* saved = r2.pNext;
+        r2.pNext = nullptr;
+        VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &r2, {}};
+        ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+        r2.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &r2, sizeof(r2));
+      }
+    } else if (hdr.sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT) {
+      VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT vad{};
+      if (FEXWasmReadThunkArguments(&vad, cur_addr, sizeof(vad))) {
+        void* saved = vad.pNext;
+        vad.pNext = nullptr;
+        VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &vad, {}};
+        ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+        vad.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &vad, sizeof(vad));
+      }
     }
     cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
   }
@@ -1963,6 +2014,50 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceProperties2(
   ::fex_vkGetPhysicalDeviceProperties2(a, &local_p2);
   local_p2.pNext = guest_pnext;
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(b), &local_p2, sizeof(local_p2));
+
+  uint64_t cur_addr = reinterpret_cast<uint64_t>(guest_pnext);
+  while (cur_addr) {
+    struct BaseOut {
+      uint32_t sType;
+      void* pNext;
+    } hdr{};
+    if (!FEXWasmReadThunkArguments(&hdr, cur_addr, sizeof(hdr))) {
+      break;
+    }
+    if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT) {
+      VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT vad{};
+      if (FEXWasmReadThunkArguments(&vad, cur_addr, sizeof(vad))) {
+        void* saved = vad.pNext;
+        vad.pNext = nullptr;
+        VkPhysicalDeviceProperties2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &vad, {}};
+        ::fex_vkGetPhysicalDeviceProperties2(a, &tmp);
+        vad.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &vad, sizeof(vad));
+      }
+    } else if (hdr.sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT) {
+      VkPhysicalDeviceCustomBorderColorPropertiesEXT cb{};
+      if (FEXWasmReadThunkArguments(&cb, cur_addr, sizeof(cb))) {
+        void* saved = cb.pNext;
+        cb.pNext = nullptr;
+        VkPhysicalDeviceProperties2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cb, {}};
+        ::fex_vkGetPhysicalDeviceProperties2(a, &tmp);
+        cb.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &cb, sizeof(cb));
+      }
+    } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT) {
+      VkPhysicalDeviceRobustness2PropertiesEXT r2{};
+      if (FEXWasmReadThunkArguments(&r2, cur_addr, sizeof(r2))) {
+        void* saved = r2.pNext;
+        r2.pNext = nullptr;
+        VkPhysicalDeviceProperties2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &r2, {}};
+        ::fex_vkGetPhysicalDeviceProperties2(a, &tmp);
+        r2.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &r2, sizeof(r2));
+      }
+    }
+    cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
+  }
 }
 
 static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceFormatProperties2(
@@ -2114,6 +2209,339 @@ static void fexfn_impl_libvulkan_fex_vkCmdBlitImage2(VkCommandBuffer a, const Vk
     local_info.pRegions = nullptr;
   }
   ::fex_vkCmdBlitImage2(a, &local_info);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdPipelineBarrier2(VkCommandBuffer a,
+                                                           const VkDependencyInfo* b) {
+  ::fex_vkCmdPipelineBarrier2(a, b);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit2(VkQueue a, uint32_t b,
+                                                        const VkSubmitInfo2* c, VkFence d) {
+  if (b > 0 && !c) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  HostBuf<VkSubmitInfo2> local_subs;
+  HostBuf<HostBuf<VkCommandBufferSubmitInfo>> local_cbs;
+  HostBuf<HostBuf<VkSemaphoreSubmitInfo>> local_waits;
+  HostBuf<HostBuf<VkSemaphoreSubmitInfo>> local_sigs;
+  if (b > 0) {
+    local_subs = AllocHostBuf<VkSubmitInfo2>(b);
+    local_cbs = HostBuf<HostBuf<VkCommandBufferSubmitInfo>>{static_cast<HostBuf<VkCommandBufferSubmitInfo>*>(std::calloc(b, sizeof(HostBuf<VkCommandBufferSubmitInfo>)))};
+    local_waits = HostBuf<HostBuf<VkSemaphoreSubmitInfo>>{static_cast<HostBuf<VkSemaphoreSubmitInfo>*>(std::calloc(b, sizeof(HostBuf<VkSemaphoreSubmitInfo>)))};
+    local_sigs = HostBuf<HostBuf<VkSemaphoreSubmitInfo>>{static_cast<HostBuf<VkSemaphoreSubmitInfo>*>(std::calloc(b, sizeof(HostBuf<VkSemaphoreSubmitInfo>)))};
+    if (!local_subs || !local_cbs || !local_waits || !local_sigs ||
+        !FEXWasmReadThunkArguments(local_subs.get(), reinterpret_cast<uint64_t>(c),
+                                   static_cast<size_t>(b) * sizeof(VkSubmitInfo2))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    for (uint32_t s = 0; s < b; ++s) {
+      if (local_subs[s].commandBufferInfoCount > 0 && local_subs[s].pCommandBufferInfos) {
+        local_cbs[s] = AllocHostBuf<VkCommandBufferSubmitInfo>(local_subs[s].commandBufferInfoCount);
+        if (!local_cbs[s] ||
+            !FEXWasmReadThunkArguments(local_cbs[s].get(),
+                                       reinterpret_cast<uint64_t>(local_subs[s].pCommandBufferInfos),
+                                       local_subs[s].commandBufferInfoCount *
+                                           sizeof(VkCommandBufferSubmitInfo))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_subs[s].pCommandBufferInfos = local_cbs[s].get();
+      }
+      if (local_subs[s].waitSemaphoreInfoCount > 0 && local_subs[s].pWaitSemaphoreInfos) {
+        local_waits[s] = AllocHostBuf<VkSemaphoreSubmitInfo>(local_subs[s].waitSemaphoreInfoCount);
+        if (!local_waits[s] ||
+            !FEXWasmReadThunkArguments(local_waits[s].get(),
+                                       reinterpret_cast<uint64_t>(local_subs[s].pWaitSemaphoreInfos),
+                                       local_subs[s].waitSemaphoreInfoCount *
+                                           sizeof(VkSemaphoreSubmitInfo))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_subs[s].pWaitSemaphoreInfos = local_waits[s].get();
+      }
+      if (local_subs[s].signalSemaphoreInfoCount > 0 && local_subs[s].pSignalSemaphoreInfos) {
+        local_sigs[s] = AllocHostBuf<VkSemaphoreSubmitInfo>(local_subs[s].signalSemaphoreInfoCount);
+        if (!local_sigs[s] ||
+            !FEXWasmReadThunkArguments(local_sigs[s].get(),
+                                       reinterpret_cast<uint64_t>(local_subs[s].pSignalSemaphoreInfos),
+                                       local_subs[s].signalSemaphoreInfoCount *
+                                           sizeof(VkSemaphoreSubmitInfo))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_subs[s].pSignalSemaphoreInfos = local_sigs[s].get();
+      }
+    }
+  }
+  return ::fex_vkQueueSubmit2(a, b, local_subs ? local_subs.get() : nullptr, d);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkCreateRenderPass2(
+    VkDevice a, const VkRenderPassCreateInfo2* b, const void* c, VkRenderPass* d) {
+  (void)c;
+  if (!d) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkRenderPassCreateInfo2 local_ci{};
+  HostBuf<VkAttachmentDescription2> local_atts;
+  const VkRenderPassCreateInfo2* ci_ptr = nullptr;
+  if (b) {
+    if (!FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (local_ci.attachmentCount > 0 && local_ci.pAttachments) {
+      local_atts = AllocHostBuf<VkAttachmentDescription2>(local_ci.attachmentCount);
+      if (!local_atts ||
+          !FEXWasmReadThunkArguments(local_atts.get(),
+                                     reinterpret_cast<uint64_t>(local_ci.pAttachments),
+                                     static_cast<size_t>(local_ci.attachmentCount) *
+                                         sizeof(VkAttachmentDescription2))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      local_ci.pAttachments = local_atts.get();
+    } else {
+      local_ci.pAttachments = nullptr;
+    }
+    ci_ptr = &local_ci;
+  }
+  VkRenderPass local_rp = nullptr;
+  const VkResult rc = ::fex_vkCreateRenderPass2(a, ci_ptr, nullptr, &local_rp);
+  if (rc == VK_SUCCESS &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_rp, sizeof(local_rp))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return rc;
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass2(VkCommandBuffer a,
+                                                           const VkRenderPassBeginInfo* b,
+                                                           const VkSubpassBeginInfo* c) {
+  VkSubpassBeginInfo local_sb{};
+  if (c && FEXWasmReadThunkArguments(&local_sb, reinterpret_cast<uint64_t>(c), sizeof(local_sb))) {
+    fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass(a, b, local_sb.contents);
+  } else {
+    fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass(a, b, 0u);
+  }
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdNextSubpass2(VkCommandBuffer a,
+                                                         const VkSubpassBeginInfo* b,
+                                                         const VkSubpassEndInfo* c) {
+  ::fex_vkCmdNextSubpass2(a, b, c);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdEndRenderPass2(VkCommandBuffer a,
+                                                         const VkSubpassEndInfo* b) {
+  (void)b;
+  ::fex_vkCmdEndRenderPass2(a, nullptr);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdCopyImageToBuffer(
+    VkCommandBuffer a, VkImage b, uint32_t c, VkBuffer d, uint32_t e,
+    const VkBufferImageCopy* f) {
+  if (!f || e == 0) {
+    return;
+  }
+  auto local_regs = AllocHostBuf<VkBufferImageCopy>(e);
+  if (!local_regs ||
+      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(f),
+                                 static_cast<size_t>(e) * sizeof(VkBufferImageCopy))) {
+    return;
+  }
+  ::fex_vkCmdCopyImageToBuffer(a, b, c, d, e, local_regs.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdCopyImageToBuffer2(
+    VkCommandBuffer a, const VkCopyImageToBufferInfo2* b) {
+  if (!b) {
+    return;
+  }
+  VkCopyImageToBufferInfo2 local_info{};
+  if (!FEXWasmReadThunkArguments(&local_info, reinterpret_cast<uint64_t>(b), sizeof(local_info))) {
+    return;
+  }
+  HostBuf<VkBufferImageCopy2> local_regs;
+  if (local_info.regionCount > 0 && local_info.pRegions) {
+    local_regs = AllocHostBuf<VkBufferImageCopy2>(local_info.regionCount);
+    if (!local_regs ||
+        !FEXWasmReadThunkArguments(local_regs.get(),
+                                   reinterpret_cast<uint64_t>(local_info.pRegions),
+                                   static_cast<size_t>(local_info.regionCount) *
+                                       sizeof(VkBufferImageCopy2))) {
+      return;
+    }
+    local_info.pRegions = local_regs.get();
+  } else {
+    local_info.pRegions = nullptr;
+  }
+  ::fex_vkCmdCopyImageToBuffer2(a, &local_info);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdClearColorImage(
+    VkCommandBuffer a, VkImage b, uint32_t c, const VkClearColorValue* d, uint32_t e,
+    const VkImageSubresourceRange* f) {
+  if (!d || !f || e == 0) {
+    return;
+  }
+  VkClearColorValue local_c{};
+  auto local_r = AllocHostBuf<VkImageSubresourceRange>(e);
+  if (!local_r ||
+      !FEXWasmReadThunkArguments(&local_c, reinterpret_cast<uint64_t>(d), sizeof(local_c)) ||
+      !FEXWasmReadThunkArguments(local_r.get(), reinterpret_cast<uint64_t>(f),
+                                 static_cast<size_t>(e) * sizeof(VkImageSubresourceRange))) {
+    return;
+  }
+  ::fex_vkCmdClearColorImage(a, b, c, &local_c, e, local_r.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdClearDepthStencilImage(
+    VkCommandBuffer a, VkImage b, uint32_t c, const VkClearDepthStencilValue* d, uint32_t e,
+    const VkImageSubresourceRange* f) {
+  if (!d || !f || e == 0) {
+    return;
+  }
+  VkClearDepthStencilValue local_ds{};
+  auto local_r = AllocHostBuf<VkImageSubresourceRange>(e);
+  if (!local_r ||
+      !FEXWasmReadThunkArguments(&local_ds, reinterpret_cast<uint64_t>(d), sizeof(local_ds)) ||
+      !FEXWasmReadThunkArguments(local_r.get(), reinterpret_cast<uint64_t>(f),
+                                 static_cast<size_t>(e) * sizeof(VkImageSubresourceRange))) {
+    return;
+  }
+  ::fex_vkCmdClearDepthStencilImage(a, b, c, &local_ds, e, local_r.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdClearAttachments(
+    VkCommandBuffer a, uint32_t b, const VkClearAttachment* c, uint32_t d,
+    const VkClearRect* e) {
+  if (b == 0 || !c || d == 0 || !e) {
+    return;
+  }
+  auto local_atts = AllocHostBuf<VkClearAttachment>(b);
+  auto local_rects = AllocHostBuf<VkClearRect>(d);
+  if (!local_atts || !local_rects ||
+      !FEXWasmReadThunkArguments(local_atts.get(), reinterpret_cast<uint64_t>(c),
+                                 static_cast<size_t>(b) * sizeof(VkClearAttachment)) ||
+      !FEXWasmReadThunkArguments(local_rects.get(), reinterpret_cast<uint64_t>(e),
+                                 static_cast<size_t>(d) * sizeof(VkClearRect))) {
+    return;
+  }
+  ::fex_vkCmdClearAttachments(a, b, local_atts.get(), d, local_rects.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdResolveImage(
+    VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e, uint32_t f,
+    const VkImageResolve* g) {
+  if (!g || f == 0) {
+    return;
+  }
+  auto local_regs = AllocHostBuf<VkImageResolve>(f);
+  if (!local_regs ||
+      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(g),
+                                 static_cast<size_t>(f) * sizeof(VkImageResolve))) {
+    return;
+  }
+  ::fex_vkCmdResolveImage(a, b, c, d, e, f, local_regs.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdResolveImage2(VkCommandBuffer a,
+                                                        const VkResolveImageInfo2* b) {
+  if (!b) {
+    return;
+  }
+  VkResolveImageInfo2 local_info{};
+  if (!FEXWasmReadThunkArguments(&local_info, reinterpret_cast<uint64_t>(b), sizeof(local_info))) {
+    return;
+  }
+  HostBuf<VkImageResolve2> local_regs;
+  if (local_info.regionCount > 0 && local_info.pRegions) {
+    local_regs = AllocHostBuf<VkImageResolve2>(local_info.regionCount);
+    if (!local_regs ||
+        !FEXWasmReadThunkArguments(local_regs.get(),
+                                   reinterpret_cast<uint64_t>(local_info.pRegions),
+                                   static_cast<size_t>(local_info.regionCount) *
+                                       sizeof(VkImageResolve2))) {
+      return;
+    }
+    local_info.pRegions = local_regs.get();
+  } else {
+    local_info.pRegions = nullptr;
+  }
+  ::fex_vkCmdResolveImage2(a, &local_info);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetDepthBias(VkCommandBuffer a, float b, float c,
+                                                       float d) {
+  ::fex_vkCmdSetDepthBias(a, b, c, d);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkCreateQueryPool(
+    VkDevice a, const VkQueryPoolCreateInfo* b, const void* c, VkQueryPool* d) {
+  (void)c;
+  if (!b || !d) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkQueryPoolCreateInfo local_ci{};
+  if (!FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkQueryPool local_qp = nullptr;
+  const VkResult rc = ::fex_vkCreateQueryPool(a, &local_ci, nullptr, &local_qp);
+  if (rc == VK_SUCCESS &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_qp, sizeof(local_qp))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return rc;
+}
+
+static void fexfn_impl_libvulkan_fex_vkDestroyQueryPool(VkDevice a, VkQueryPool b, const void* c) {
+  (void)c;
+  ::fex_vkDestroyQueryPool(a, b, nullptr);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdResetQueryPool(VkCommandBuffer a, VkQueryPool b,
+                                                         uint32_t c, uint32_t d) {
+  ::fex_vkCmdResetQueryPool(a, b, c, d);
+}
+
+static void fexfn_impl_libvulkan_fex_vkResetQueryPool(VkDevice a, VkQueryPool b, uint32_t c,
+                                                      uint32_t d) {
+  ::fex_vkResetQueryPool(a, b, c, d);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdBeginQuery(VkCommandBuffer a, VkQueryPool b, uint32_t c,
+                                                     VkFlags d) {
+  ::fex_vkCmdBeginQuery(a, b, c, d);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdEndQuery(VkCommandBuffer a, VkQueryPool b, uint32_t c) {
+  ::fex_vkCmdEndQuery(a, b, c);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdWriteTimestamp(VkCommandBuffer a, uint32_t b,
+                                                         VkQueryPool c, uint32_t d) {
+  ::fex_vkCmdWriteTimestamp(a, b, c, d);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdWriteTimestamp2(VkCommandBuffer a, uint64_t b,
+                                                          VkQueryPool c, uint32_t d) {
+  ::fex_vkCmdWriteTimestamp2(a, b, c, d);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkGetQueryPoolResults(
+    VkDevice a, VkQueryPool b, uint32_t c, uint32_t d, size_t e, void* f, VkDeviceSize g,
+    VkFlags h) {
+  if (!f || e == 0) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto local_data = AllocHostBuf<uint8_t>(e);
+  if (!local_data) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const VkResult rc = ::fex_vkGetQueryPoolResults(a, b, c, d, e, local_data.get(), g, h);
+  if (rc == VK_SUCCESS &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(f), local_data.get(), e)) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return rc;
 }
 
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libvulkan() {
