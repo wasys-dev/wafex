@@ -66,6 +66,19 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT 1000190000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT 1000287001u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT 1000286001u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES 49u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES 50u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES 52u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES 1000261000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES 1000221000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES 1000253000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES 1000108000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT 1000259000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT 1000028000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES 1000196000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES 1000071004u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES 1000168000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 1000059006u
 #define VK_SEMAPHORE_TYPE_BINARY 0u
 #define VK_SEMAPHORE_TYPE_TIMELINE 1u
 #ifndef VK_TIMEOUT
@@ -699,6 +712,212 @@ typedef struct VkPhysicalDeviceRobustness2PropertiesEXT {
   VkDeviceSize robustUniformBufferAccessSizeAlignment;
 } VkPhysicalDeviceRobustness2PropertiesEXT;
 
+typedef struct VkPhysicalDeviceVulkan11Features {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 fields[12];
+} VkPhysicalDeviceVulkan11Features;
+
+typedef struct VkPhysicalDeviceHostQueryResetFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 hostQueryReset;
+} VkPhysicalDeviceHostQueryResetFeatures;
+
+typedef struct VkPhysicalDeviceScalarBlockLayoutFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 scalarBlockLayout;
+} VkPhysicalDeviceScalarBlockLayoutFeatures;
+
+typedef struct VkPhysicalDeviceUniformBufferStandardLayoutFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 uniformBufferStandardLayout;
+} VkPhysicalDeviceUniformBufferStandardLayoutFeatures;
+
+typedef struct VkPhysicalDeviceImagelessFramebufferFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 imagelessFramebuffer;
+} VkPhysicalDeviceImagelessFramebufferFeatures;
+
+typedef struct VkPhysicalDeviceLineRasterizationFeaturesEXT {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 rectangularLines;
+  VkBool32 bresenhamLines;
+  VkBool32 smoothLines;
+  VkBool32 stippledRectangularLines;
+  VkBool32 stippledBresenhamLines;
+  VkBool32 stippledSmoothLines;
+} VkPhysicalDeviceLineRasterizationFeaturesEXT;
+
+typedef struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 transformFeedback;
+  VkBool32 geometryStreams;
+} VkPhysicalDeviceTransformFeedbackFeaturesEXT;
+
+typedef struct VkPhysicalDeviceVulkan11Properties {
+  uint32_t sType;
+  void* pNext;
+  uint8_t deviceUUID[16];
+  uint8_t driverUUID[16];
+  uint8_t deviceLUID[8];
+  uint32_t deviceNodeMask;
+  VkBool32 deviceLUIDValid;
+  uint32_t subgroupSize;
+  VkFlags subgroupSupportedStages;
+  VkFlags subgroupSupportedOperations;
+  VkBool32 subgroupQuadOperationsInAllStages;
+  uint32_t pointClippingBehavior;
+  uint32_t maxMultiviewViewCount;
+  uint32_t maxMultiviewInstanceIndex;
+  VkBool32 protectedNoFault;
+  uint32_t maxPerSetDescriptors;
+  VkDeviceSize maxMemoryAllocationSize;
+} VkPhysicalDeviceVulkan11Properties;
+
+typedef struct VkPhysicalDeviceVulkan12Properties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t driverID;
+  char driverName[256];
+  char driverInfo[256];
+  uint8_t conformanceVersion[4];
+  uint32_t denormBehaviorIndependence;
+  uint32_t roundingModeIndependence;
+  VkBool32 shaderSignedZeroInfNanPreserveFloat16;
+  VkBool32 shaderSignedZeroInfNanPreserveFloat32;
+  VkBool32 shaderSignedZeroInfNanPreserveFloat64;
+  VkBool32 shaderDenormFlushToZeroFloat16;
+  VkBool32 shaderDenormFlushToZeroFloat32;
+  VkBool32 shaderDenormFlushToZeroFloat64;
+  VkBool32 shaderDenormPreserveFloat16;
+  VkBool32 shaderDenormPreserveFloat32;
+  VkBool32 shaderDenormPreserveFloat64;
+  VkBool32 shaderRoundingModeRTEFloat16;
+  VkBool32 shaderRoundingModeRTEFloat32;
+  VkBool32 shaderRoundingModeRTEFloat64;
+  VkBool32 shaderRoundingModeRTZFloat16;
+  VkBool32 shaderRoundingModeRTZFloat32;
+  VkBool32 shaderRoundingModeRTZFloat64;
+  VkBool32 shaderUniformBufferArrayNonUniformIndexingNative;
+  VkBool32 shaderSampledImageArrayNonUniformIndexingNative;
+  VkBool32 shaderStorageBufferArrayNonUniformIndexingNative;
+  VkBool32 shaderStorageImageArrayNonUniformIndexingNative;
+  VkBool32 shaderInputAttachmentArrayNonUniformIndexingNative;
+  VkBool32 robustBufferAccessUpdateAfterBind;
+  VkBool32 quadDivergentImplicitLod;
+  uint32_t maxPerStageDescriptorUpdateAfterBindSamplers;
+  uint32_t maxPerStageDescriptorUpdateAfterBindUniformBuffers;
+  uint32_t maxPerStageDescriptorUpdateAfterBindStorageBuffers;
+  uint32_t maxPerStageDescriptorUpdateAfterBindSampledImages;
+  uint32_t maxPerStageDescriptorUpdateAfterBindStorageImages;
+  uint32_t maxPerStageDescriptorUpdateAfterBindInputAttachments;
+  uint32_t maxPerStageUpdateAfterBindResources;
+  uint32_t maxDescriptorSetUpdateAfterBindSamplers;
+  uint32_t maxDescriptorSetUpdateAfterBindUniformBuffers;
+  uint32_t maxDescriptorSetUpdateAfterBindUniformBuffersDynamic;
+  uint32_t maxDescriptorSetUpdateAfterBindStorageBuffers;
+  uint32_t maxDescriptorSetUpdateAfterBindStorageBuffersDynamic;
+  uint32_t maxDescriptorSetUpdateAfterBindSampledImages;
+  uint32_t maxDescriptorSetUpdateAfterBindStorageImages;
+  uint32_t maxDescriptorSetUpdateAfterBindInputAttachments;
+  VkFlags supportedDepthResolveModes;
+  VkFlags supportedStencilResolveModes;
+  VkBool32 independentResolveNone;
+  VkBool32 independentResolve;
+  VkBool32 filterMinmaxSingleComponentFormats;
+  VkBool32 filterMinmaxImageComponentMapping;
+  uint64_t maxTimelineSemaphoreValueDifference;
+  VkFlags framebufferIntegerColorSampleCounts;
+} VkPhysicalDeviceVulkan12Properties;
+
+typedef struct VkPhysicalDeviceDriverProperties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t driverID;
+  char driverName[256];
+  char driverInfo[256];
+  uint8_t conformanceVersion[4];
+} VkPhysicalDeviceDriverProperties;
+
+typedef struct VkPhysicalDeviceIDProperties {
+  uint32_t sType;
+  void* pNext;
+  uint8_t deviceUUID[16];
+  uint8_t driverUUID[16];
+  uint8_t deviceLUID[8];
+  uint32_t deviceNodeMask;
+  VkBool32 deviceLUIDValid;
+} VkPhysicalDeviceIDProperties;
+
+typedef struct VkPhysicalDeviceMemoryProperties2 {
+  uint32_t sType;
+  void* pNext;
+  VkPhysicalDeviceMemoryProperties memoryProperties;
+} VkPhysicalDeviceMemoryProperties2;
+
+typedef struct VkQueueFamilyProperties2 {
+  uint32_t sType;
+  void* pNext;
+  VkQueueFamilyProperties queueFamilyProperties;
+} VkQueueFamilyProperties2;
+
+typedef struct VkPhysicalDeviceImageFormatInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t format;
+  uint32_t type;
+  uint32_t tiling;
+  VkFlags usage;
+  VkFlags flags;
+} VkPhysicalDeviceImageFormatInfo2;
+
+typedef struct VkBufferMemoryRequirementsInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkBuffer buffer;
+} VkBufferMemoryRequirementsInfo2;
+
+typedef struct VkImageMemoryRequirementsInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImage image;
+} VkImageMemoryRequirementsInfo2;
+
+typedef struct VkBindBufferMemoryInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkBuffer buffer;
+  VkDeviceMemory memory;
+  VkDeviceSize memoryOffset;
+} VkBindBufferMemoryInfo;
+
+typedef struct VkBindImageMemoryInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkImage image;
+  VkDeviceMemory memory;
+  VkDeviceSize memoryOffset;
+} VkBindImageMemoryInfo;
+
+typedef struct VkDescriptorSetLayoutSupport {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 supported;
+} VkDescriptorSetLayoutSupport;
+
+typedef struct VkPhysicalDeviceMaintenance3Properties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t maxPerSetDescriptors;
+  VkDeviceSize maxMemoryAllocationSize;
+} VkPhysicalDeviceMaintenance3Properties;
+
 typedef struct VkSurfaceCapabilitiesKHR {
   uint32_t minImageCount;
   uint32_t maxImageCount;
@@ -750,6 +969,26 @@ typedef struct VkExtent3D {
   uint32_t height;
   uint32_t depth;
 } VkExtent3D;
+
+typedef struct VkImageFormatProperties {
+  VkExtent3D maxExtent;
+  uint32_t maxMipLevels;
+  uint32_t maxArrayLayers;
+  VkFlags sampleCounts;
+  VkDeviceSize maxResourceSize;
+} VkImageFormatProperties;
+
+typedef struct VkImageFormatProperties2 {
+  uint32_t sType;
+  void* pNext;
+  VkImageFormatProperties imageFormatProperties;
+} VkImageFormatProperties2;
+
+typedef struct VkMemoryRequirements2 {
+  uint32_t sType;
+  void* pNext;
+  VkMemoryRequirements memoryRequirements;
+} VkMemoryRequirements2;
 
 typedef struct VkOffset3D {
   int32_t x;
@@ -1333,6 +1572,15 @@ void fex_vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uin
 void fex_vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, uint32_t pipelineStage, VkQueryPool queryPool, uint32_t query);
 void fex_vkCmdWriteTimestamp2(VkCommandBuffer commandBuffer, uint64_t stage, VkQueryPool queryPool, uint32_t query);
 VkResult fex_vkGetQueryPoolResults(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount, size_t dataSize, void* pData, VkDeviceSize stride, VkFlags flags);
+void fex_vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceMemoryProperties2* pMemoryProperties);
+void fex_vkGetPhysicalDeviceQueueFamilyProperties2(VkPhysicalDevice physicalDevice, uint32_t* pQueueFamilyPropertyCount, VkQueueFamilyProperties2* pQueueFamilyProperties);
+VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo, VkImageFormatProperties2* pImageFormatProperties);
+void fex_vkGetBufferMemoryRequirements2(VkDevice device, const VkBufferMemoryRequirementsInfo2* pInfo, VkMemoryRequirements2* pMemoryRequirements);
+void fex_vkGetImageMemoryRequirements2(VkDevice device, const VkImageMemoryRequirementsInfo2* pInfo, VkMemoryRequirements2* pMemoryRequirements);
+VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount, const VkBindBufferMemoryInfo* pBindInfos);
+VkResult fex_vkBindImageMemory2(VkDevice device, uint32_t bindInfoCount, const VkBindImageMemoryInfo* pBindInfos);
+void fex_vkGetDescriptorSetLayoutSupport(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo, VkDescriptorSetLayoutSupport* pSupport);
+void fex_vkTrimCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags flags);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);

@@ -1680,6 +1680,32 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
       auto* vad = static_cast<VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT*>(cur);
       vad->vertexAttributeInstanceRateDivisor = VK_TRUE;
       vad->vertexAttributeInstanceRateZeroDivisor = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) {
+      auto* f11 = static_cast<VkPhysicalDeviceVulkan11Features*>(cur);
+      std::memset(f11->fields, 0, sizeof(f11->fields));
+      f11->fields[11] = VK_TRUE; // shaderDrawParameters
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES) {
+      auto* hqr = static_cast<VkPhysicalDeviceHostQueryResetFeatures*>(cur);
+      hqr->hostQueryReset = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES) {
+      auto* sbl = static_cast<VkPhysicalDeviceScalarBlockLayoutFeatures*>(cur);
+      sbl->scalarBlockLayout = VK_TRUE;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES) {
+      auto* ubs = static_cast<VkPhysicalDeviceUniformBufferStandardLayoutFeatures*>(cur);
+      ubs->uniformBufferStandardLayout = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES) {
+      auto* ilf = static_cast<VkPhysicalDeviceImagelessFramebufferFeatures*>(cur);
+      ilf->imagelessFramebuffer = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT) {
+      auto* lr = static_cast<VkPhysicalDeviceLineRasterizationFeaturesEXT*>(cur);
+      std::memset(&lr->rectangularLines, 0, sizeof(VkBool32) * 6u);
+      lr->rectangularLines = VK_TRUE;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
+      auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
+      tf->transformFeedback = VK_FALSE;
+      tf->geometryStreams = VK_FALSE;
     }
     cur = hdr->pNext;
   }
@@ -1704,6 +1730,64 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       auto* r2 = static_cast<VkPhysicalDeviceRobustness2PropertiesEXT*>(cur);
       r2->robustStorageBufferAccessSizeAlignment = 4ull;
       r2->robustUniformBufferAccessSizeAlignment = 256ull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES) {
+      auto* p11 = static_cast<VkPhysicalDeviceVulkan11Properties*>(cur);
+      std::memset(p11->deviceUUID, 0xFE, 16u);
+      std::memset(p11->driverUUID, 0x86, 16u);
+      std::memset(p11->deviceLUID, 0, 8u);
+      p11->deviceNodeMask = 1u;
+      p11->deviceLUIDValid = VK_FALSE;
+      p11->subgroupSize = 32u;
+      p11->subgroupSupportedStages = 0x3Fu;
+      p11->subgroupSupportedOperations = 0x7Fu;
+      p11->subgroupQuadOperationsInAllStages = VK_FALSE;
+      p11->pointClippingBehavior = 0u;
+      p11->maxMultiviewViewCount = 6u;
+      p11->maxMultiviewInstanceIndex = 0x7FFFFFFFu;
+      p11->protectedNoFault = VK_FALSE;
+      p11->maxPerSetDescriptors = 1024u;
+      p11->maxMemoryAllocationSize = 256ull * 1024ull * 1024ull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES) {
+      auto* p12 = static_cast<VkPhysicalDeviceVulkan12Properties*>(cur);
+      void* saved_next = p12->pNext;
+      std::memset(p12, 0, sizeof(*p12));
+      p12->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+      p12->pNext = saved_next;
+      p12->driverID = 1u;
+      std::strncpy(p12->driverName, "FEX WebGPU", sizeof(p12->driverName) - 1);
+      std::strncpy(p12->driverInfo, "FEX-Wasm Bridge", sizeof(p12->driverInfo) - 1);
+      p12->conformanceVersion[0] = 1u;
+      p12->conformanceVersion[1] = 2u;
+      p12->maxPerStageDescriptorUpdateAfterBindSamplers = 1024u;
+      p12->maxPerStageDescriptorUpdateAfterBindUniformBuffers = 1024u;
+      p12->maxPerStageDescriptorUpdateAfterBindStorageBuffers = 1024u;
+      p12->maxPerStageDescriptorUpdateAfterBindSampledImages = 1024u;
+      p12->maxPerStageDescriptorUpdateAfterBindStorageImages = 1024u;
+      p12->maxPerStageUpdateAfterBindResources = 4096u;
+      p12->maxTimelineSemaphoreValueDifference = 0xFFFFFFFFull;
+      p12->framebufferIntegerColorSampleCounts = 1u;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES) {
+      auto* dp = static_cast<VkPhysicalDeviceDriverProperties*>(cur);
+      dp->driverID = 1u;
+      std::memset(dp->driverName, 0, sizeof(dp->driverName));
+      std::memset(dp->driverInfo, 0, sizeof(dp->driverInfo));
+      std::strncpy(dp->driverName, "FEX WebGPU", sizeof(dp->driverName) - 1);
+      std::strncpy(dp->driverInfo, "FEX-Wasm Bridge", sizeof(dp->driverInfo) - 1);
+      dp->conformanceVersion[0] = 1u;
+      dp->conformanceVersion[1] = 2u;
+      dp->conformanceVersion[2] = 0u;
+      dp->conformanceVersion[3] = 0u;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES) {
+      auto* idp = static_cast<VkPhysicalDeviceIDProperties*>(cur);
+      std::memset(idp->deviceUUID, 0xFE, 16u);
+      std::memset(idp->driverUUID, 0x86, 16u);
+      std::memset(idp->deviceLUID, 0, 8u);
+      idp->deviceNodeMask = 1u;
+      idp->deviceLUIDValid = VK_FALSE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES) {
+      auto* m3 = static_cast<VkPhysicalDeviceMaintenance3Properties*>(cur);
+      m3->maxPerSetDescriptors = 1024u;
+      m3->maxMemoryAllocationSize = 256ull * 1024ull * 1024ull;
     }
     cur = hdr->pNext;
   }
@@ -3501,6 +3585,116 @@ void fex_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo
   fex_vkGetDeviceQueue(device, pQueueInfo->queueFamilyIndex, pQueueInfo->queueIndex, pQueue);
 }
 
+void fex_vkGetPhysicalDeviceMemoryProperties2(
+    VkPhysicalDevice physicalDevice, VkPhysicalDeviceMemoryProperties2* pMemoryProperties) {
+  if (!pMemoryProperties) {
+    return;
+  }
+  fex_vkGetPhysicalDeviceMemoryProperties(physicalDevice, &pMemoryProperties->memoryProperties);
+}
+
+void fex_vkGetPhysicalDeviceQueueFamilyProperties2(
+    VkPhysicalDevice physicalDevice, uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties2* pQueueFamilyProperties) {
+  if (!pQueueFamilyPropertyCount) {
+    return;
+  }
+  if (!pQueueFamilyProperties) {
+    fex_vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, pQueueFamilyPropertyCount,
+                                                 nullptr);
+    return;
+  }
+  uint32_t count = *pQueueFamilyPropertyCount;
+  std::vector<VkQueueFamilyProperties> raw(count);
+  fex_vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count, raw.data());
+  for (uint32_t i = 0; i < count; ++i) {
+    pQueueFamilyProperties[i].queueFamilyProperties = raw[i];
+  }
+  *pQueueFamilyPropertyCount = count;
+}
+
+VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(
+    VkPhysicalDevice physicalDevice, const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+    VkImageFormatProperties2* pImageFormatProperties) {
+  (void)physicalDevice;
+  (void)pImageFormatInfo;
+  if (!pImageFormatProperties) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  pImageFormatProperties->imageFormatProperties.maxExtent = {8192u, 8192u, 2048u};
+  pImageFormatProperties->imageFormatProperties.maxMipLevels = 14u;
+  pImageFormatProperties->imageFormatProperties.maxArrayLayers = 256u;
+  pImageFormatProperties->imageFormatProperties.sampleCounts = 1u;
+  pImageFormatProperties->imageFormatProperties.maxResourceSize = 256ull * 1024ull * 1024ull;
+  return VK_SUCCESS;
+}
+
+void fex_vkGetBufferMemoryRequirements2(VkDevice device,
+                                        const VkBufferMemoryRequirementsInfo2* pInfo,
+                                        VkMemoryRequirements2* pMemoryRequirements) {
+  if (!pInfo || !pMemoryRequirements) {
+    return;
+  }
+  fex_vkGetBufferMemoryRequirements(device, pInfo->buffer,
+                                    &pMemoryRequirements->memoryRequirements);
+}
+
+void fex_vkGetImageMemoryRequirements2(VkDevice device,
+                                       const VkImageMemoryRequirementsInfo2* pInfo,
+                                       VkMemoryRequirements2* pMemoryRequirements) {
+  if (!pInfo || !pMemoryRequirements) {
+    return;
+  }
+  fex_vkGetImageMemoryRequirements(device, pInfo->image,
+                                   &pMemoryRequirements->memoryRequirements);
+}
+
+VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount,
+                                 const VkBindBufferMemoryInfo* pBindInfos) {
+  if (!pBindInfos && bindInfoCount > 0u) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < bindInfoCount; ++i) {
+    const VkResult rc = fex_vkBindBufferMemory(device, pBindInfos[i].buffer, pBindInfos[i].memory,
+                                               pBindInfos[i].memoryOffset);
+    if (rc != VK_SUCCESS) {
+      return rc;
+    }
+  }
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkBindImageMemory2(VkDevice device, uint32_t bindInfoCount,
+                                const VkBindImageMemoryInfo* pBindInfos) {
+  if (!pBindInfos && bindInfoCount > 0u) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < bindInfoCount; ++i) {
+    const VkResult rc = fex_vkBindImageMemory(device, pBindInfos[i].image, pBindInfos[i].memory,
+                                              pBindInfos[i].memoryOffset);
+    if (rc != VK_SUCCESS) {
+      return rc;
+    }
+  }
+  return VK_SUCCESS;
+}
+
+void fex_vkGetDescriptorSetLayoutSupport(VkDevice device,
+                                         const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
+                                         VkDescriptorSetLayoutSupport* pSupport) {
+  (void)device;
+  (void)pCreateInfo;
+  if (pSupport) {
+    pSupport->supported = VK_TRUE;
+  }
+}
+
+void fex_vkTrimCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags flags) {
+  (void)device;
+  (void)commandPool;
+  (void)flags;
+}
+
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
   (void)instance;
   if (!pName) {
@@ -3521,6 +3715,9 @@ PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pN
   if (name == "vkGetPhysicalDeviceFeatures2" || name == "vkGetPhysicalDeviceFeatures2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFeatures2);
   if (name == "vkGetPhysicalDeviceProperties2" || name == "vkGetPhysicalDeviceProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceProperties2);
   if (name == "vkGetPhysicalDeviceFormatProperties2" || name == "vkGetPhysicalDeviceFormatProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFormatProperties2);
+  if (name == "vkGetPhysicalDeviceMemoryProperties2" || name == "vkGetPhysicalDeviceMemoryProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties2);
+  if (name == "vkGetPhysicalDeviceQueueFamilyProperties2" || name == "vkGetPhysicalDeviceQueueFamilyProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties2);
+  if (name == "vkGetPhysicalDeviceImageFormatProperties2" || name == "vkGetPhysicalDeviceImageFormatProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceImageFormatProperties2);
   if (name == "vkGetPhysicalDeviceQueueFamilyProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties);
   if (name == "vkGetPhysicalDeviceMemoryProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties);
   if (name == "vkGetPhysicalDeviceSurfaceSupportKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceSurfaceSupportKHR);
@@ -3657,6 +3854,12 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCmdWriteTimestamp") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdWriteTimestamp);
   if (name == "vkCmdWriteTimestamp2" || name == "vkCmdWriteTimestamp2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdWriteTimestamp2);
   if (name == "vkGetQueryPoolResults") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetQueryPoolResults);
+  if (name == "vkGetBufferMemoryRequirements2" || name == "vkGetBufferMemoryRequirements2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetBufferMemoryRequirements2);
+  if (name == "vkGetImageMemoryRequirements2" || name == "vkGetImageMemoryRequirements2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetImageMemoryRequirements2);
+  if (name == "vkBindBufferMemory2" || name == "vkBindBufferMemory2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBindBufferMemory2);
+  if (name == "vkBindImageMemory2" || name == "vkBindImageMemory2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkBindImageMemory2);
+  if (name == "vkGetDescriptorSetLayoutSupport" || name == "vkGetDescriptorSetLayoutSupportKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetDescriptorSetLayoutSupport);
+  if (name == "vkTrimCommandPool" || name == "vkTrimCommandPoolKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkTrimCommandPool);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

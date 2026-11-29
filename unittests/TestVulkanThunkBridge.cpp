@@ -1044,6 +1044,76 @@ int main() {
   fex_vkDestroyQueryPool(dev, qp, nullptr);
   fex_vkDestroyRenderPass(dev, rp2, nullptr);
 
+  // Wave 9: Vulkan 1.1/1.2 Properties2/Features2 pNext, *MemoryRequirements2, Bind*Memory2,
+  // GetDescriptorSetLayoutSupport, TrimCommandPool.
+  VkPhysicalDeviceVulkan11Properties p11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
+                                         nullptr, {}, {}, {}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  VkPhysicalDeviceVulkan12Properties p12{};
+  p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+  p12.pNext = &p11;
+  VkPhysicalDeviceDriverProperties drv_p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &p12,
+                                         0, {}, {}, {}};
+  VkPhysicalDeviceIDProperties id_p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &drv_p,
+                                    {}, {}, {}, 0, 0};
+  VkPhysicalDeviceMaintenance3Properties m3_p{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES, &id_p, 0, 0};
+  VkPhysicalDeviceProperties2 p2_w9{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &m3_p, {}};
+  fex_vkGetPhysicalDeviceProperties2(phys, &p2_w9);
+  CHECK(p11.subgroupSize == 32u && p12.maxTimelineSemaphoreValueDifference > 0ull);
+  CHECK(drv_p.driverID == 1u && id_p.deviceNodeMask == 1u && m3_p.maxPerSetDescriptors == 1024u);
+
+  VkPhysicalDeviceTransformFeedbackFeaturesEXT tf_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, nullptr, VK_TRUE, VK_TRUE};
+  VkPhysicalDeviceScalarBlockLayoutFeatures sbl_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, &tf_f, 0};
+  VkPhysicalDeviceHostQueryResetFeatures hqr_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES, &sbl_f, 0};
+  VkPhysicalDeviceFeatures2 f2_w9{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hqr_f, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w9);
+  CHECK(tf_f.transformFeedback == VK_FALSE && tf_f.geometryStreams == VK_FALSE);
+  CHECK(sbl_f.scalarBlockLayout == VK_TRUE && hqr_f.hostQueryReset == VK_TRUE);
+
+  VkPhysicalDeviceMemoryProperties2 mp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+                                        nullptr, {}};
+  fex_vkGetPhysicalDeviceMemoryProperties2(phys, &mp2);
+  CHECK(mp2.memoryProperties.memoryTypeCount > 0u);
+
+  uint32_t qf2_count = 0u;
+  fex_vkGetPhysicalDeviceQueueFamilyProperties2(phys, &qf2_count, nullptr);
+  CHECK(qf2_count > 0u);
+  std::vector<VkQueueFamilyProperties2> qf2(qf2_count);
+  fex_vkGetPhysicalDeviceQueueFamilyProperties2(phys, &qf2_count, qf2.data());
+  CHECK(qf2[0].queueFamilyProperties.queueCount > 0u);
+
+  VkPhysicalDeviceImageFormatInfo2 if_info{0, nullptr, 37u, 1u, 0u, 0x10u, 0u};
+  VkImageFormatProperties2 if_props{0, nullptr, {}};
+  CHECK(fex_vkGetPhysicalDeviceImageFormatProperties2(phys, &if_info, &if_props) == VK_SUCCESS);
+  CHECK(if_props.imageFormatProperties.maxExtent.width >= 8192u);
+
+  VkBufferMemoryRequirementsInfo2 bmr_info{0, nullptr, buf};
+  VkMemoryRequirements2 bmr_out{0, nullptr, {}};
+  fex_vkGetBufferMemoryRequirements2(dev, &bmr_info, &bmr_out);
+  CHECK(bmr_out.memoryRequirements.size > 0ull);
+
+  VkImageMemoryRequirementsInfo2 imr_info{0, nullptr, tex_img};
+  VkMemoryRequirements2 imr_out{0, nullptr, {}};
+  fex_vkGetImageMemoryRequirements2(dev, &imr_info, &imr_out);
+  CHECK(imr_out.memoryRequirements.size > 0ull);
+
+  VkBindBufferMemoryInfo bb2{0, nullptr, buf, mem, 0};
+  CHECK(fex_vkBindBufferMemory2(dev, 1u, &bb2) == VK_SUCCESS);
+  VkBindImageMemoryInfo bi2{0, nullptr, tex_img, mem, 0};
+  CHECK(fex_vkBindImageMemory2(dev, 1u, &bi2) == VK_SUCCESS);
+
+  VkDescriptorSetLayoutSupport dsl_sup{0, nullptr, VK_FALSE};
+  fex_vkGetDescriptorSetLayoutSupport(dev, &dslci, &dsl_sup);
+  CHECK(dsl_sup.supported == VK_TRUE);
+  fex_vkTrimCommandPool(dev, pool, 0u);
+
+  CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties2KHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkBindBufferMemory2KHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetDescriptorSetLayoutSupportKHR") != nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);
