@@ -624,3 +624,86 @@ test("assemble-wine-rootfs.py stages --dxvk-probe into tmp/wineprefix/drive_c/dx
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine + usr/share/wine/nls", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wineserver-toggle-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const rootfsDir = path.join(workDir, "rootfs");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+      ],
+      { encoding: "utf8" },
+    );
+
+    assert.ok(fs.statSync(path.join(rootfsDir, "usr/lib/wine")).isDirectory());
+    assert.ok(fs.statSync(path.join(rootfsDir, "usr/share/wine/nls")).isDirectory());
+
+    const wrapperPath = path.join(rootfsDir, "usr/local/bin/wine-fast-run");
+    const wrapperText = fs.readFileSync(wrapperPath, "utf8");
+    assert.match(wrapperText, /FEX_USE_WASM64_WINESERVER/);
+    assert.match(wrapperText, /\/usr\/local\/bin\/wineserver-wasm64/);
+
+    const printenvBin = "/usr/bin/env";
+    const defaultOut = execFileSync(
+      "sh",
+      [wrapperPath, "WINESERVER"],
+      {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv" },
+      },
+    ).trim();
+    assert.equal(defaultOut, "/usr/bin/wineserver");
+
+    const wasm64Out = execFileSync(
+      "sh",
+      [wrapperPath, "WINESERVER"],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          WINELOADER: "/usr/bin/printenv",
+          FEX_USE_WASM64_WINESERVER: "1",
+        },
+      },
+    ).trim();
+    assert.equal(wasm64Out, "/usr/local/bin/wineserver-wasm64");
+
+    const multiarchRes = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+rootfs = Path(${JSON.stringify(rootfsDir)})
+(rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-unix").mkdir(parents=True, exist_ok=True)
+(rootfs / "usr/lib/wine/x86_64-unix").unlink(missing_ok=True)
+(rootfs / "usr/share/wine/nls").rmdir()
+(rootfs / "usr/share/wine/nls").symlink_to("/nonexistent/nls")
+created = mod.ensure_wine_paths(rootfs)
+print(json.dumps({"created": created}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(multiarchRes);
+    assert.ok(parsed.created.includes("usr/share/wine/nls"));
+    assert.ok(parsed.created.includes("usr/lib/wine/x86_64-unix -> /usr/lib/x86_64-linux-gnu/wine/x86_64-unix"));
+    assert.ok(fs.statSync(path.join(rootfsDir, "usr/share/wine/nls")).isDirectory());
+    assert.equal(
+      fs.readlinkSync(path.join(rootfsDir, "usr/lib/wine/x86_64-unix")),
+      "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
+    );
+    void printenvBin;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -96,6 +97,11 @@ struct BorrowedChildDispatch {
 constinit thread_local BorrowedChildDispatch* BorrowedChild {};
 constexpr std::uint64_t BorrowedBlockedSignals = ~std::uint64_t {0};
 
+bool ShouldTraceFork() noexcept {
+  static const bool TraceFork = std::getenv("FEX_WASM_TRACE_FORK") != nullptr;
+  return TraceFork;
+}
+
 long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
   BorrowedExecSignals Actions;
   int Error = Actions.ApplyForExec(Launch.SignalActions);
@@ -119,6 +125,9 @@ long ExecuteBorrowedChildExec(BorrowedChildLaunch& Launch) {
 int RunBorrowedChild(void* Opaque) {
   auto& Launch = *static_cast<BorrowedChildLaunch*>(Opaque);
   if (FEXWasmInstallBorrowedForkTLS(&Launch.TLS) != 0) {
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] RunBorrowedChild: FEXWasmInstallBorrowedForkTLS failed\n");
+    }
     return 125;
   }
 
@@ -135,8 +144,13 @@ int RunBorrowedChild(void* Opaque) {
   std::unique_ptr<FEXCore::CPU::WasmGuestAddressSpace> ChildAddressSpace;
   for (;;) {
     if (Launch.PrivateCopy && !ChildAddressSpace) {
-      if (ParentFrame->WasmAddressSpace == nullptr ||
-          ParentFrame->WasmAddressSpace->ClonePrivateCopyForBorrowedFork(ChildAddressSpace) != 0) {
+      const int CloneErr = ParentFrame->WasmAddressSpace != nullptr
+                             ? ParentFrame->WasmAddressSpace->ClonePrivateCopyForBorrowedFork(ChildAddressSpace)
+                             : -EFAULT;
+      if (CloneErr != 0) {
+        if (ShouldTraceFork()) {
+          std::fprintf(stderr, "[fex-fork] RunBorrowedChild: ClonePrivateCopyForBorrowedFork failed (%d)\n", CloneErr);
+        }
         return 125;
       }
     }
@@ -170,6 +184,9 @@ int RunBorrowedChild(void* Opaque) {
     // leak cached spans across repeated posix_spawn calls.
     FEXCore::Allocator::FinalizeThread();
     if (Launch.FatalSignal != 0) {
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] RunBorrowedChild: FatalSignal=%d\n", Launch.FatalSignal);
+      }
       TerminateWasmBorrowedFault(Launch.FatalSignal);
     }
     if (!PendingExec) {
@@ -180,6 +197,9 @@ int RunBorrowedChild(void* Opaque) {
     // At this point the only exec inputs live in the parent's launch owner.
     // The x86 dispatcher, child code arena and signal TLS have unwound.
     const long Result = ExecuteBorrowedChildExec(Launch);
+    if (ShouldTraceFork() && Result < 0) {
+      std::fprintf(stderr, "[fex-fork] RunBorrowedChild: ExecuteBorrowedChildExec failed (%ld)\n", Result);
+    }
     Launch.Exec.ResetAfterFailedExec();
     State.gregs[FEXCore::X86State::REG_RAX] = static_cast<std::uint64_t>(Result);
   }
@@ -190,6 +210,9 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   auto* Handler = _SyscallHandler;
   auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
   if (Handler->SeccompEmulator.HasFilter(Frame)) {
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] LaunchBorrowedChild: seccomp filter active -> EOPNOTSUPP\n");
+    }
     return ErrorResult(EOPNOTSUPP);
   }
 
@@ -230,6 +253,9 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
   ReleaseWasmForkStack(Stack);
   if (SignalsBlocked) {
     (void)SetSignalMask(Launch.SignalMask);
+  }
+  if (ShouldTraceFork() && PID < 0) {
+    std::fprintf(stderr, "[fex-fork] LaunchBorrowedChild(private=%d): failed errno=%d\n", PrivateCopy ? 1 : 0, Error);
   }
   return PID < 0 ? ErrorResult(Error) : static_cast<std::uint64_t>(PID);
 }
@@ -499,6 +525,10 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
       if (const auto Result = TryBorrowedTaskIdentitySyscall(Number, Arg0, Arg1, Arg2)) {
         return *Result;
       }
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] TryWasmBorrowedForkSyscall(private=1): syscall %llu rejected (-EOPNOTSUPP)\n",
+                     static_cast<unsigned long long>(Number));
+      }
       return ErrorResult(EOPNOTSUPP);
     }
   }
@@ -508,6 +538,20 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
   case FEX::HLE::x64::SYSCALL_x64_execveat:
   case FEX::HLE::x64::SYSCALL_x64_openat:
   case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
+  case FEX::HLE::x64::SYSCALL_x64_close:
+  case FEX::HLE::x64::SYSCALL_x64_close_range:
+  case FEX::HLE::x64::SYSCALL_x64_dup2:
+  case FEX::HLE::x64::SYSCALL_x64_dup3:
+  case FEX::HLE::x64::SYSCALL_x64_pipe2:
+  case FEX::HLE::x64::SYSCALL_x64_write:
+  case FEX::HLE::x64::SYSCALL_x64_getppid:
+  case FEX::HLE::x64::SYSCALL_x64_setrlimit:
+  case FEX::HLE::x64::SYSCALL_x64_prctl:
+  case FEX::HLE::x64::SYSCALL_x64_setpgid:
+  case FEX::HLE::x64::SYSCALL_x64_umask:
+  case FEX::HLE::x64::SYSCALL_x64_fstat:
+  case FEX::HLE::x64::SYSCALL_x64_newfstatat:
+  case FEX::HLE::x64::SYSCALL_x64_statx:
     return std::nullopt;
   // The host callback clone does not share fs_struct or the descriptor table.
   case FEX::HLE::x64::SYSCALL_x64_chdir:
@@ -523,10 +567,18 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
         Command == F_GETFD || Command == F_SETFD || Command == F_DUPFD || Command == F_DUPFD_CLOEXEC) {
       return std::nullopt;
     }
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] TryWasmBorrowedForkSyscall(private=0): fcntl cmd=%d rejected (-EOPNOTSUPP)\n",
+                   static_cast<int>(Arg1));
+    }
     return ErrorResult(EOPNOTSUPP);
   default:
     if (const auto Result = TryBorrowedTaskIdentitySyscall(Number, Arg0, Arg1, Arg2)) {
       return *Result;
+    }
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] TryWasmBorrowedForkSyscall(private=0): syscall %llu rejected (-EOPNOTSUPP)\n",
+                   static_cast<unsigned long long>(Number));
     }
     return ErrorResult(EOPNOTSUPP);
   }
@@ -562,7 +614,15 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
       return ErrorResult(EFAULT);
     }
     if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth) {
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: clone3 vfork depth=%u sig=%u -> EOPNOTSUPP\n",
+                     Frame->WasmSyscallDepth, Frame->WasmSignalHandlerDepth);
+      }
       return ErrorResult(EOPNOTSUPP);
+    }
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: clone3 flags=0x%llx -> borrowed(vfork)\n",
+                   static_cast<unsigned long long>(Flags));
     }
     return LaunchBorrowedChild(Frame, Args.stack + Args.stack_size);
   }
@@ -573,7 +633,15 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
       return ErrorResult(EFAULT);
     }
     if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth) {
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: clone vfork depth=%u sig=%u -> EOPNOTSUPP\n",
+                     Frame->WasmSyscallDepth, Frame->WasmSignalHandlerDepth);
+      }
       return ErrorResult(EOPNOTSUPP);
+    }
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: clone flags=0x%llx -> borrowed(vfork)\n",
+                   static_cast<unsigned long long>(Flags));
     }
     return LaunchBorrowedChild(Frame, Args.stack);
   }
@@ -609,9 +677,17 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (Parent->ExecutionThread || !Handler->TM.IsOnlyWasmThread(Parent)) {
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
     if (!SharesMemory && !CreatePIDFD && Frame->WasmAddressSpace != nullptr) {
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: type=%d flags=0x%llx -> borrowed(private-copy)\n",
+                     static_cast<int>(Clone.Type), static_cast<unsigned long long>(Flags));
+      }
       return LaunchBorrowedChild(Frame, GuestStackPointer, /*PrivateCopy=*/true, Flags, Args.child_tid);
     }
 #endif
+    if (ShouldTraceFork()) {
+      std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: type=%d flags=0x%llx multithreaded -> EOPNOTSUPP\n",
+                   static_cast<int>(Clone.Type), static_cast<unsigned long long>(Flags));
+    }
     return ErrorResult(EOPNOTSUPP);
   }
 

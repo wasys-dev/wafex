@@ -215,8 +215,12 @@ test("GpuDisplayPresenter uses WebGL2 texSubImage2D quad and falls back to Canva
   glPresenter.destroy();
 
   const putCalls = [];
+  let createImageDataCount = 0;
   const mock2d = {
-    createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    createImageData: (w, h) => {
+      createImageDataCount += 1;
+      return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+    },
     putImageData: (img, x, y) => putCalls.push({ x, y, w: img.width, h: img.height, len: img.data.length }),
   };
   const canvas2d = {
@@ -227,8 +231,10 @@ test("GpuDisplayPresenter uses WebGL2 texSubImage2D quad and falls back to Canva
   const c2dPresenter = createGpuDisplayPresenter({ canvas: canvas2d });
   assert.equal(c2dPresenter.backend, "canvas2d");
   assert.equal(c2dPresenter.disp_surface_create(2, 8, 8), true);
-  assert.equal(c2dPresenter.disp_surface_present(2, 1, 2, 2, 2, new Uint8Array(16)), true);
-  assert.equal(putCalls.length, 1);
+  assert.equal(c2dPresenter.disp_surface_present(2, 1, 2, 2, 2, new Uint8Array(16).fill(0x11)), true);
+  assert.equal(c2dPresenter.disp_surface_present(2, 1, 2, 2, 2, new Uint8Array(16).fill(0x22)), true);
+  assert.equal(putCalls.length, 2);
+  assert.equal(createImageDataCount, 1);
   assert.deepEqual(putCalls[0], { x: 1, y: 2, w: 2, h: 2, len: 16 });
   c2dPresenter.destroy();
 });
