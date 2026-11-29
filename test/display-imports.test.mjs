@@ -314,3 +314,17 @@ test("DisplayImports clipboard_set/clipboard_get supports UTF-8 multi-byte, trun
 
   disp.close();
 });
+
+test("serve-fex-browser.py sets application/javascript and COOP/COEP headers, and runner buffers pre-display_init clipboard", async () => {
+  const fs = await import("node:fs");
+  const servePy = fs.readFileSync(new URL("../scripts/serve-fex-browser.py", import.meta.url), "utf8");
+  assert.match(servePy, /application\/javascript/);
+  assert.match(servePy, /Cross-Origin-Opener-Policy.*same-origin/);
+  assert.match(servePy, /Cross-Origin-Embedder-Policy.*require-corp/);
+  assert.match(servePy, /Cross-Origin-Resource-Policy.*same-origin/);
+
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /pendingClipboardText/);
+  assert.match(runnerHtml, /setText\s*\(/);
+  assert.match(runnerHtml, /getText\s*\(/);
+});
