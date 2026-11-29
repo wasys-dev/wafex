@@ -399,6 +399,15 @@ int main() {
     CHECK(std::memcmp(read_buf, "guest-pipe-selection", 20) == 0);
     ::close(null_offer_pipe[0]);
   }
+  {
+    const char* rt_text = "roundtrip-utf8-\xE4\xB8\xAD\xE6\x96\x87";
+    const uint32_t rt_len = static_cast<uint32_t>(std::strlen(rt_text));
+    fex_wl_clipboard_set_text(rt_text, rt_len);
+    CHECK(g_mock_host_clipboard == rt_text);
+    char out_buf[64]{};
+    CHECK(fex_wl_clipboard_get_text(out_buf, sizeof(out_buf)) == rt_len);
+    CHECK(std::strcmp(out_buf, rt_text) == 0);
+  }
   fex_wl_data_source_destroy(dsrc);
 
   xdg_surface* xdg_parent = fex_xdg_wm_base_get_xdg_surface(nullptr, w1);

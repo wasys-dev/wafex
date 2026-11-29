@@ -9,6 +9,7 @@ $end_info$
 #include "WaylandBridgeRuntime.h"
 #include "common/Guest.h"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -1927,10 +1928,27 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
       break;
     }
     case PROXY_DATA_OFFER: {
-      if (opcode == 1u && px->handle) { // receive
+      if (opcode == 1u) { // receive
         const char* mime = va_arg(ap, const char*);
         const int32_t fd = va_arg(ap, int32_t);
-        fex_wl_data_offer_receive(static_cast<wl_data_offer*>(px->handle), mime, fd);
+        if (px->handle != nullptr) {
+          fex_wl_data_offer_receive(static_cast<wl_data_offer*>(px->handle), mime, fd);
+        } else if (fd >= 0) {
+          char clip_buf[4096]{};
+          const uint32_t len = fexfn_pack_fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf));
+          const size_t write_len = len < sizeof(clip_buf) ? len : (sizeof(clip_buf) - 1u);
+          size_t off = 0;
+          while (off < write_len) {
+            const ssize_t n = ::write(fd, clip_buf + off, write_len - off);
+            if (n > 0) {
+              off += static_cast<size_t>(n);
+            } else if (n < 0 && errno == EINTR) {
+              continue;
+            } else {
+              break;
+            }
+          }
+        }
       } else if (opcode == 2u && px->handle) { // destroy
         fex_wl_data_offer_destroy(static_cast<wl_data_offer*>(px->handle));
       }
