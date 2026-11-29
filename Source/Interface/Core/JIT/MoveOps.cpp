@@ -33,10 +33,10 @@ void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 }
 
 void LoweringContext::Op_EntrypointOffset(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
-  Function.I64Const(std::bit_cast<int64_t>(GuestEntry + static_cast<uint64_t>(Offset->Offset)));
-  NormalizeIntegerTop(Function, IROp->Size);
+  const uint64_t Normalized = (GuestEntry + static_cast<uint64_t>(Offset->Offset)) & LowBitsMask(BitWidth);
+  Function.I64Const(std::bit_cast<int64_t>(Normalized));
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -45,9 +45,14 @@ void LoweringContext::Op_LoadRegister(IR::Ref CodeNode, const IR::IROp_Header* I
   const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
   Require(Load->Class == IR::RegClass::GPR && Load->Reg < GuestGPRCount, "Wasm64 only supports loading one of the 16 guest GPRs");
   (void)RequireIntegerBitWidth(IROp->Size);
-  Function.LocalGet(WasmFixedRegisterLocalBase + Load->Reg);
+  const uint32_t SrcLocal = WasmFixedRegisterLocalBase + Load->Reg;
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (IROp->Size == IR::OpSize::i64Bit && SrcLocal == DestLocal) {
+    return;
+  }
+  Function.LocalGet(SrcLocal);
   NormalizeIntegerTop(Function, IROp->Size);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(DestLocal);
   return;
 }
 
@@ -57,17 +62,50 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
   Require(Destination.AsRegClass() == IR::RegClass::GPRFixed && Destination.Reg < GuestGPRCount, "Wasm64 only supports storing one of the "
                                                                                                  "16 guest GPRs");
   Require(IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit, "Wasm64 only supports 32/64-bit guest GPR register stores");
+  const uint32_t DestLocal = WasmFixedRegisterLocalBase + Destination.Reg;
+  if (!Store->Value.IsInvalid() && !Store->Value.IsImmediate()) {
+    const auto* SrcHeader = IR.GetOp<IR::IROp_Header>(Store->Value);
+    if (SrcHeader->Op != IR::IROps::OP_INLINECONSTANT && SrcHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+      const IR::PhysicalRegister SrcReg(IR.GetNode(Store->Value));
+      if (SrcReg.AsRegClass() == IR::RegClass::GPRFixed && LocalForRegister(SrcReg) == DestLocal) {
+        return;
+      }
+    }
+  }
   EmitValue(Function, IR, Store->Value, GuestEntry);
-  Function.LocalSet(WasmFixedRegisterLocalBase + Destination.Reg);
+  Function.LocalSet(DestLocal);
   return;
 }
 
 void LoweringContext::Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Copy = IR.GetOp<IR::IROp_Copy>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  if (!Copy->Source.IsInvalid() && !Copy->Source.IsImmediate()) {
+    const auto* SrcHeader = IR.GetOp<IR::IROp_Header>(Copy->Source);
+    if (SrcHeader->Op == IR::IROps::OP_INLINECONSTANT) {
+      const uint64_t Normalized = IR.GetOp<IR::IROp_InlineConstant>(Copy->Source)->Constant & LowBitsMask(BitWidth);
+      Function.I64Const(std::bit_cast<int64_t>(Normalized));
+      Function.LocalSet(DestLocal);
+      return;
+    }
+    if (SrcHeader->Op == IR::IROps::OP_CONSTANT) {
+      const uint64_t Normalized = IR.GetOp<IR::IROp_Constant>(Copy->Source)->Constant & LowBitsMask(BitWidth);
+      Function.I64Const(std::bit_cast<int64_t>(Normalized));
+      Function.LocalSet(DestLocal);
+      return;
+    }
+    if (SrcHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET && IROp->Size == IR::OpSize::i64Bit) {
+      const IR::PhysicalRegister SrcReg(IR.GetNode(Copy->Source));
+      if ((SrcReg.AsRegClass() == IR::RegClass::GPR || SrcReg.AsRegClass() == IR::RegClass::GPRFixed) &&
+          LocalForRegister(SrcReg) == DestLocal) {
+        return;
+      }
+    }
+  }
   EmitValue(Function, IR, Copy->Source, GuestEntry);
   NormalizeIntegerTop(Function, IROp->Size);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(DestLocal);
   return;
 }
 
@@ -136,10 +174,7 @@ void LoweringContext::Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   }
 
   Function.LocalGet(Scratch);
-  if (IROp->Size == IR::OpSize::i16Bit) {
-    Function.I64Const(0xffff);
-    Function.I64And();
-  } else {
+  if (IROp->Size != IR::OpSize::i16Bit) {
     NormalizeIntegerTop(Function, IROp->Size);
   }
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));

@@ -175,6 +175,7 @@ public:
   // Caller holds the VMA serialization lock until the private fork snapshot.
   int CaptureForkWipeRanges(std::vector<ForkWipeRange>& Output) const noexcept;
   int PrepareForkExclusions(std::vector<ForkExcludedRange>& Output, PreparedMappings& Prepared) const noexcept;
+  int ClonePrivateCopyForBorrowedFork(std::unique_ptr<WasmGuestAddressSpace>& Out) const noexcept;
   // Callers serialize VMA lifecycle changes across prepare, host operation,
   // and publish; the prepared full snapshot does not merge intervening changes.
   int PrepareMappings(std::span<const Mapping> Mappings, PreparedMappings& Prepared) const noexcept;

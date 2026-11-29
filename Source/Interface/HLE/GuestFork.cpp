@@ -75,6 +75,7 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
 struct BorrowedChildLaunch {
   ThreadStateObject* Parent;
+  FEXCore::Core::CpuStateFrame* ParentFrame {};
   std::uint64_t StackPointer;
   std::uint64_t SignalMask {};
   std::uint64_t ChildSignalMask {};
@@ -82,6 +83,9 @@ struct BorrowedChildLaunch {
   BorrowedExec Exec {};
   BorrowedSignalActions SignalActions {};
   int FatalSignal {};
+  bool PrivateCopy {false};
+  std::uint64_t Flags {};
+  std::uint64_t ChildTID {};
 };
 
 struct BorrowedChildDispatch {
@@ -119,17 +123,34 @@ int RunBorrowedChild(void* Opaque) {
   }
 
   auto* Handler = _SyscallHandler;
-  auto* ParentFrame = Launch.Parent->Thread->CurrentFrame;
+  auto* ParentFrame = Launch.ParentFrame ? Launch.ParentFrame : Launch.Parent->Thread->CurrentFrame;
   FEXCore::Core::CPUState State;
   std::memcpy(&State, &ParentFrame->State, sizeof(State));
   State.gregs[FEXCore::X86State::REG_RAX] = 0;
-  State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
+  if (Launch.StackPointer != 0) {
+    State.gregs[FEXCore::X86State::REG_RSP] = Launch.StackPointer;
+  }
   State.rip += 2;
 
+  std::unique_ptr<FEXCore::CPU::WasmGuestAddressSpace> ChildAddressSpace;
   for (;;) {
+    if (Launch.PrivateCopy && !ChildAddressSpace) {
+      if (ParentFrame->WasmAddressSpace == nullptr ||
+          ParentFrame->WasmAddressSpace->ClonePrivateCopyForBorrowedFork(ChildAddressSpace) != 0) {
+        return 125;
+      }
+    }
     FEXCore::Allocator::InitializeThread();
     auto* Child = Handler->TM.CreateThread(&State, Launch.Parent->ThreadInfo.TID, Launch.Parent);
+    Child->ThreadInfo.PID = static_cast<std::uint64_t>(::getpid());
+    Child->ThreadInfo.TID = static_cast<std::uint64_t>(::syscall(SYS_gettid));
     Child->ThreadInfo.WasmRobustListWordSize = sizeof(std::uint64_t);
+    if (Launch.PrivateCopy) {
+      Child->Thread->CurrentFrame->WasmAddressSpace = ChildAddressSpace.get();
+      if ((Launch.Flags & CLONE_CHILD_SETTID) != 0 && Launch.ChildTID != 0) {
+        (void)CopyGuestTID(Child->Thread->CurrentFrame, Launch.ChildTID, static_cast<std::int32_t>(Child->ThreadInfo.TID));
+      }
+    }
     Handler->RegisterTLSState(Child);
     Handler->TM.TrackThread(Child);
     Child->StatusCode = 125;
@@ -155,6 +176,7 @@ int RunBorrowedChild(void* Opaque) {
       return Status;
     }
 
+    ChildAddressSpace.reset();
     // At this point the only exec inputs live in the parent's launch owner.
     // The x86 dispatcher, child code arena and signal TLS have unwound.
     const long Result = ExecuteBorrowedChildExec(Launch);
@@ -163,14 +185,23 @@ int RunBorrowedChild(void* Opaque) {
   }
 }
 
-std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer) {
+std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer,
+                                  bool PrivateCopy = false, std::uint64_t Flags = 0, std::uint64_t ChildTID = 0) {
   auto* Handler = _SyscallHandler;
   auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
-  if (BorrowedChild || Handler->SeccompEmulator.HasFilter(Frame)) {
+  if (Handler->SeccompEmulator.HasFilter(Frame)) {
     return ErrorResult(EOPNOTSUPP);
   }
 
-  BorrowedChildLaunch Launch {.Parent = Parent, .StackPointer = GuestStackPointer, .ChildSignalMask = Parent->SignalInfo.CurrentSignalMask.Val};
+  BorrowedChildLaunch Launch {
+    .Parent = Parent,
+    .ParentFrame = Frame,
+    .StackPointer = GuestStackPointer,
+    .ChildSignalMask = Parent->SignalInfo.CurrentSignalMask.Val,
+    .PrivateCopy = PrivateCopy,
+    .Flags = Flags,
+    .ChildTID = ChildTID,
+  };
   auto& Delegator = *Handler->GetSignalDelegator();
   for (int Signal = 1; Signal <= static_cast<int>(SignalDelegator::MAX_SIGNALS); ++Signal) {
     GuestSigAction Action {};
@@ -385,6 +416,94 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     return std::nullopt;
   }
   switch (Number) {
+  case FEX::HLE::x64::SYSCALL_x64_rt_sigprocmask:
+    return WasmBorrowedSignalMask(Frame, BorrowedChild->Launch.ChildSignalMask, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
+  case FEX::HLE::x64::SYSCALL_x64_rt_sigaction:
+    return BorrowedChild->Launch.SignalActions.Syscall(Frame, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
+  case FEX::HLE::x64::SYSCALL_x64_exit:
+  case FEX::HLE::x64::SYSCALL_x64_exit_group:
+    BorrowedChild->Thread.StatusCode = static_cast<int>(Arg0 & 0xff);
+    BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
+    return 0;
+  case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->Thread.ThreadInfo.PID;
+  case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->Thread.ThreadInfo.TID;
+  default: break;
+  }
+
+  if (BorrowedChild->Launch.PrivateCopy) {
+    switch (Number) {
+    case FEX::HLE::x64::SYSCALL_x64_mmap:
+    case FEX::HLE::x64::SYSCALL_x64_munmap:
+    case FEX::HLE::x64::SYSCALL_x64_mprotect:
+    case FEX::HLE::x64::SYSCALL_x64_mremap:
+    case FEX::HLE::x64::SYSCALL_x64_brk:
+      return ErrorResult(EOPNOTSUPP);
+    case FEX::HLE::x64::SYSCALL_x64_read:
+    case FEX::HLE::x64::SYSCALL_x64_write:
+    case FEX::HLE::x64::SYSCALL_x64_writev:
+    case FEX::HLE::x64::SYSCALL_x64_readv:
+    case FEX::HLE::x64::SYSCALL_x64_close:
+    case FEX::HLE::x64::SYSCALL_x64_close_range:
+    case FEX::HLE::x64::SYSCALL_x64_dup:
+    case FEX::HLE::x64::SYSCALL_x64_dup2:
+    case FEX::HLE::x64::SYSCALL_x64_dup3:
+    case FEX::HLE::x64::SYSCALL_x64_pipe:
+    case FEX::HLE::x64::SYSCALL_x64_pipe2:
+    case FEX::HLE::x64::SYSCALL_x64_fcntl:
+    case FEX::HLE::x64::SYSCALL_x64_setsid:
+    case FEX::HLE::x64::SYSCALL_x64_setpgid:
+    case FEX::HLE::x64::SYSCALL_x64_getpgid:
+    case FEX::HLE::x64::SYSCALL_x64_getppid:
+    case FEX::HLE::x64::SYSCALL_x64_getuid:
+    case FEX::HLE::x64::SYSCALL_x64_geteuid:
+    case FEX::HLE::x64::SYSCALL_x64_getgid:
+    case FEX::HLE::x64::SYSCALL_x64_getegid:
+    case FEX::HLE::x64::SYSCALL_x64_chdir:
+    case FEX::HLE::x64::SYSCALL_x64_fchdir:
+    case FEX::HLE::x64::SYSCALL_x64_umask:
+    case FEX::HLE::x64::SYSCALL_x64_openat:
+    case FEX::HLE::x64::SYSCALL_x64_fstat:
+    case FEX::HLE::x64::SYSCALL_x64_newfstatat:
+    case FEX::HLE::x64::SYSCALL_x64_stat:
+    case FEX::HLE::x64::SYSCALL_x64_lstat:
+    case FEX::HLE::x64::SYSCALL_x64_access:
+    case FEX::HLE::x64::SYSCALL_x64_faccessat:
+    case FEX::HLE::x64::SYSCALL_x64_lseek:
+    case FEX::HLE::x64::SYSCALL_x64_poll:
+    case FEX::HLE::x64::SYSCALL_x64_ppoll:
+    case FEX::HLE::x64::SYSCALL_x64_ioctl:
+    case FEX::HLE::x64::SYSCALL_x64_socketpair:
+    case FEX::HLE::x64::SYSCALL_x64_sendmsg:
+    case FEX::HLE::x64::SYSCALL_x64_recvmsg:
+    case FEX::HLE::x64::SYSCALL_x64_sendto:
+    case FEX::HLE::x64::SYSCALL_x64_recvfrom:
+    case FEX::HLE::x64::SYSCALL_x64_shutdown:
+    case FEX::HLE::x64::SYSCALL_x64_clone:
+    case FEX::HLE::x64::SYSCALL_x64_clone3:
+    case FEX::HLE::x64::SYSCALL_x64_fork:
+    case FEX::HLE::x64::SYSCALL_x64_vfork:
+    case FEX::HLE::x64::SYSCALL_x64_wait4:
+    case FEX::HLE::x64::SYSCALL_x64_waitid:
+    case FEX::HLE::x64::SYSCALL_x64_kill:
+    case FEX::HLE::x64::SYSCALL_x64_tgkill:
+    case FEX::HLE::x64::SYSCALL_x64_futex:
+    case FEX::HLE::x64::SYSCALL_x64_clock_gettime:
+    case FEX::HLE::x64::SYSCALL_x64_nanosleep:
+    case FEX::HLE::x64::SYSCALL_x64_sched_yield:
+    case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
+    case FEX::HLE::x64::SYSCALL_x64_set_tid_address:
+    case FEX::HLE::x64::SYSCALL_x64_execve:
+    case FEX::HLE::x64::SYSCALL_x64_execveat:
+      return std::nullopt;
+    default:
+      if (const auto Result = TryBorrowedTaskIdentitySyscall(Number, Arg0, Arg1, Arg2)) {
+        return *Result;
+      }
+      return ErrorResult(EOPNOTSUPP);
+    }
+  }
+
+  switch (Number) {
   case FEX::HLE::x64::SYSCALL_x64_execve:
   case FEX::HLE::x64::SYSCALL_x64_execveat:
   case FEX::HLE::x64::SYSCALL_x64_openat:
@@ -405,17 +524,6 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
       return std::nullopt;
     }
     return ErrorResult(EOPNOTSUPP);
-  case FEX::HLE::x64::SYSCALL_x64_rt_sigprocmask:
-    return WasmBorrowedSignalMask(Frame, BorrowedChild->Launch.ChildSignalMask, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
-  case FEX::HLE::x64::SYSCALL_x64_rt_sigaction:
-    return BorrowedChild->Launch.SignalActions.Syscall(Frame, static_cast<int>(Arg0), Arg1, Arg2, Arg3);
-  case FEX::HLE::x64::SYSCALL_x64_exit:
-  case FEX::HLE::x64::SYSCALL_x64_exit_group:
-    BorrowedChild->Thread.StatusCode = static_cast<int>(Arg0 & 0xff);
-    BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
-    return 0;
-  case FEX::HLE::x64::SYSCALL_x64_getpid: return BorrowedChild->Thread.ThreadInfo.PID;
-  case FEX::HLE::x64::SYSCALL_x64_gettid: return BorrowedChild->Thread.ThreadInfo.TID;
   default:
     if (const auto Result = TryBorrowedTaskIdentitySyscall(Number, Arg0, Arg1, Arg2)) {
       return *Result;
@@ -494,8 +602,16 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
   if (!Frame || !Frame->Thread) {
     return ErrorResult(EFAULT);
   }
-  if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth != 0 ||
-      ThreadManager::GetStateObjectFromCPUState(Frame)->ExecutionThread) {
+  auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth != 0) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  if (Parent->ExecutionThread != nullptr || !Handler->TM.IsOnlyWasmThread(Parent)) {
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+    if (!SharesMemory && !CreatePIDFD && Frame->WasmAddressSpace != nullptr) {
+      return LaunchBorrowedChild(Frame, GuestStackPointer, /*PrivateCopy=*/true, Flags, Args.child_tid);
+    }
+#endif
     return ErrorResult(EOPNOTSUPP);
   }
 

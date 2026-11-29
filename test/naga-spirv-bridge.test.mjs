@@ -259,4 +259,11 @@ test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evi
   compiler(spv1); // touch spv1 so spv2 is LRU
   compiler(spv3); // evicts spv2
   assert.deepEqual(compiler.getCacheStats(), { hits: 2, misses: 3, size: 2 });
+
+  // Unaligned Uint8Array view over spv1 must also hit MRU/LRU cache cleanly.
+  const padded = new Uint8Array(spv1.byteLength + 1);
+  padded.set(spv1, 1);
+  const w1c = compiler(padded.subarray(1));
+  assert.equal(w1c, w1a);
+  assert.deepEqual(compiler.getCacheStats(), { hits: 3, misses: 3, size: 2 });
 });
