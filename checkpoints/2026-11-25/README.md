@@ -5395,3 +5395,23 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`114313.90 GiB/s`** (`+1216.84%`)
     - `code_arena_module_cache`: **`93749.97 publishes/s`**, `vulkan_bindgroup_cache_hit`: **`484355.79 batches/s`**, `opfs_coalesced_write_io`: **`687.98 MiB/s`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`2.99 sec`), Node tests **`89/89`** (`5282.36 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`** (`PUBLIC_LEAK_HITS=0`), all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 16 (`fex-wasm-jit` octopus `e69af63`; `HighCWu/distro` `9862ccc`) — Bidirectional Clipboard PASS, L2 `wineserver` Dry-Run Ready, Wasm64 Zero-Const Peepholes, Display `Uint32Array` Swizzle & `vkcube` PASS**:
+  - `@code-cache` (`ace81e5`): Fixed `PROXY_DATA_OFFER` `opcode == 1u` (`receive`) in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` to stream `fexfn_pack_fex_wl_clipboard_get_text` into `fd` when `px->handle == nullptr` (`WaylandThunkBridge` `1/1`, zero `libstdc++`).
+  - `@mntns-ioctl` (`d5bb44b`): Added executable compiler preprocessor probe in `scripts/build-l2-wineserver-wasm64.py`, `--download-dxvk` (`dxvk-2.4.1.tar.gz`) + preseed `system32` staging + `wine-fast-run` defaults in `scripts/assemble-wine-rootfs.py` (`wine-rootfs-assembler` `8/8`).
+  - `@x87-fwait` (`536020d`): Added `CodeBuffer::Truncate` + zero-constant peephole folding (`I32Const(0); I32Eq -> I32Eqz`, `I64Const(0); I64Eq -> I64Eqz`, `I32Const(0); I32Add` / `I64Const(0); I64Add -> no-op`) in `CodeEmitter/include/CodeEmitter/{Buffer,Emitter}.h` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`8c41a3f`): Added `Uint32Array` 32-bit fast-path for `ARGB8888`/`XRGB8888 -> RGBA8888` in `runtime/private-display/DisplayImports.js` and `display_swizzle_throughput` + symmetric `display_buffer_reuse` in `scripts/bench-fex-wasm.mjs` (`10/10`).
+  - `@public-ntfs` (`9862ccc` on `HighCWu/distro`): Added dual-arch `distro/unix-dgram-ancillary-runtime/` (`UNIX_DGRAM_ANCILLARY_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` & SDK Verification**:
+    - Check 1a (Bidirectional Clipboard): Round 1 read `GUEST_READ=HOST_TO_GUEST_W16` (`::vm-test::pass` on Round 1) and persisted `HOST_CLIPBOARD=GUEST_TO_HOST_W16` into Round 2 (`GUEST_READ=GUEST_TO_HOST_W16`), `PAGE_ERRORS: []`.
+    - Check 1b (`Xwayland :0 -noreset -ac` + `/usr/bin/xterm`): Xwayland + xterm started with `XWAYLAND_UP=1` (`PAGE_ERRORS: []`); Playwright key typing timed out before xterm window mapping.
+    - Check 2 (Wine 9.0 + DXVK 2.4.1 `cmd.exe` on `1280 MiB` pre-seeded `wine9-w16.ext4` OPFS): `EXT4-fs (vda)` mounted cleanly (`worker-sync-access-handle`); `wine64 cmd.exe` with `WINEDEBUG=-all` timed out at 185s (queued for Wave 17 `WINEDEBUG=+loaddll,+process` trace & L2 native wasm64 `wineserver`).
+    - Check 3 (`build-l2-wineserver-wasm64.py --dry-run` in `bwrap`): exited **`0`** with **`ready: true`**, **`allHeadersFound: true`**, **`scmRightsFound: true`**.
+    - Check 4 (`/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`): **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=233.5 (640x480)`, `PAGE_ERRORS: []`.
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w16.json`)**:
+    - `wasm_js_boundary_latency`: `13.71 ns/call` -> **`5.52 ns/call`** (`-59.73%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`925.83 MiB/s`** (`+26.51%`)
+    - `gpu_command_ring_throughput`: `1.51B` -> **`3.64B packets/s`** (`+140.58%`)
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`2.94 us/op`** (`-81.78%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`110009.96 GiB/s`** (`+1167.26%`)
+    - `display_buffer_reuse`: **`1.74x`**, `display_swizzle_throughput`: **`4023.93 MiB/s`**, `code_arena_module_cache`: **`97766.28 publishes/s`**, `vulkan_bindgroup_cache_hit`: **`514809.53 batches/s`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.56 sec`), Node tests **`92/92`** (`7525.60 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, all 5 resident swarm workers alive in `waiting`.
