@@ -703,6 +703,71 @@ void TestZeroConstPeepholes() {
     assert(Body.Size == sizeof(Expected));
     assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
   }
+
+  // 6. Identity Sub/Or/Xor/Shl/ShrU/ShrS with 0 elide for both i32 and i64.
+  {
+    FunctionEmitter Fn32{{ValType::I32}};
+    Fn32.LocalGet(0);
+    Fn32.I32Const(0); Fn32.I32Sub();
+    Fn32.I32Const(0); Fn32.I32Or();
+    Fn32.I32Const(0); Fn32.I32Xor();
+    Fn32.I32Const(0); Fn32.I32Shl();
+    Fn32.I32Const(0); Fn32.I32ShrU();
+    Fn32.I32Const(0); Fn32.I32ShrS();
+    Fn32.Return();
+    const auto Body32 = Fn32.Finish();
+    static const uint8_t Expected32[] = {0x00, 0x20, 0x00, 0x0F, 0x0B};
+    assert(Body32.Size == sizeof(Expected32));
+    assert(memcmp(Body32.Data, Expected32, sizeof(Expected32)) == 0);
+
+    FunctionEmitter Fn64{{ValType::I64}};
+    Fn64.LocalGet(0);
+    Fn64.I64Const(0); Fn64.I64Sub();
+    Fn64.I64Const(0); Fn64.I64Or();
+    Fn64.I64Const(0); Fn64.I64Xor();
+    Fn64.I64Const(0); Fn64.I64Shl();
+    Fn64.I64Const(0); Fn64.I64ShrU();
+    Fn64.I64Const(0); Fn64.I64ShrS();
+    Fn64.Return();
+    const auto Body64 = Fn64.Finish();
+    static const uint8_t Expected64[] = {0x00, 0x20, 0x00, 0x0F, 0x0B};
+    assert(Body64.Size == sizeof(Expected64));
+    assert(memcmp(Body64.Data, Expected64, sizeof(Expected64)) == 0);
+  }
+
+  // 7. Non-zero and control-flow barriers must NOT elide Sub/Or/Xor/Shift.
+  {
+    FunctionEmitter Fn{{ValType::I64}};
+    Fn.LocalGet(0);
+    Fn.I64Const(1);
+    Fn.I64Sub();
+    Fn.I64Const(0);
+    Fn.Block();
+    Fn.End();
+    Fn.I64Or();
+    Fn.I64Const(0);
+    Fn.Call(0);
+    Fn.I64Shl();
+    Fn.Return();
+    const auto Body = Fn.Finish();
+    static const uint8_t Expected[] = {
+        0x00,
+        0x20, 0x00,
+        0x42, 0x01,
+        0x7D,
+        0x42, 0x00,
+        0x02, 0x40,
+        0x0B,
+        0x84,
+        0x42, 0x00,
+        0x10, 0x00,
+        0x86,
+        0x0F,
+        0x0B,
+    };
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
 }
 
 } // namespace

@@ -1321,7 +1321,7 @@ export function createVulkanWebGPUExecutor({
         perSlot = new Map();
         state.pushConstantBindGroups.set(pipelineEntry.pipeline, perSlot);
       }
-      const key = `${pushSlotIndex}:${pushGroup}`;
+      const key = (pushSlotIndex << 4) | (pushGroup & 0xf);
       let bg = perSlot.get(key);
       if (bg) {
         state.stats.bindGroupCacheHits++;
@@ -1352,7 +1352,7 @@ export function createVulkanWebGPUExecutor({
         }
         return entry.pipeline;
       }
-      const key = JSON.stringify(dynamicState);
+      const key = `${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
