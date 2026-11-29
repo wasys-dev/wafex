@@ -148,3 +148,11 @@ template<> struct fex_gen_config<&::fex_vkGetDeviceQueue2> : fexgen::custom_host
 template<> struct fex_gen_config<&::fex_vkCmdBlitImage> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdBeginRendering> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdEndRendering> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDrawIndirect> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDrawIndexedIndirect> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdDispatchIndirect> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetBlendConstants> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetStencilReference> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetSemaphoreCounterValue> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkSignalSemaphore> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkWaitSemaphores> : fexgen::custom_host_impl {};

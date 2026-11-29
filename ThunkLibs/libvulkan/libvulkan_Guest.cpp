@@ -314,6 +314,39 @@ void vkCmdBeginRendering(VkCommandBuffer a, const VkRenderingInfo* b) { fex_vkCm
 void vkCmdBeginRenderingKHR(VkCommandBuffer a, const VkRenderingInfo* b) { fex_vkCmdBeginRendering(a, b); }
 void vkCmdEndRendering(VkCommandBuffer a) { fex_vkCmdEndRendering(a); }
 void vkCmdEndRenderingKHR(VkCommandBuffer a) { fex_vkCmdEndRendering(a); }
+void vkCmdDrawIndirect(VkCommandBuffer a, VkBuffer b, VkDeviceSize c, uint32_t d, uint32_t e) {
+  fex_vkCmdDrawIndirect(a, b, c, d, e);
+}
+void vkCmdDrawIndexedIndirect(VkCommandBuffer a, VkBuffer b, VkDeviceSize c, uint32_t d, uint32_t e) {
+  fex_vkCmdDrawIndexedIndirect(a, b, c, d, e);
+}
+void vkCmdDispatchIndirect(VkCommandBuffer a, VkBuffer b, VkDeviceSize c) {
+  fex_vkCmdDispatchIndirect(a, b, c);
+}
+void vkCmdSetBlendConstants(VkCommandBuffer a, const float b[4]) {
+  fex_vkCmdSetBlendConstants(a, b);
+}
+void vkCmdSetStencilReference(VkCommandBuffer a, VkFlags b, uint32_t c) {
+  fex_vkCmdSetStencilReference(a, b, c);
+}
+VkResult vkGetSemaphoreCounterValue(VkDevice a, VkSemaphore b, uint64_t* c) {
+  return fex_vkGetSemaphoreCounterValue(a, b, c);
+}
+VkResult vkGetSemaphoreCounterValueKHR(VkDevice a, VkSemaphore b, uint64_t* c) {
+  return fex_vkGetSemaphoreCounterValue(a, b, c);
+}
+VkResult vkSignalSemaphore(VkDevice a, const VkSemaphoreSignalInfo* b) {
+  return fex_vkSignalSemaphore(a, b);
+}
+VkResult vkSignalSemaphoreKHR(VkDevice a, const VkSemaphoreSignalInfo* b) {
+  return fex_vkSignalSemaphore(a, b);
+}
+VkResult vkWaitSemaphores(VkDevice a, const VkSemaphoreWaitInfo* b, uint64_t c) {
+  return fex_vkWaitSemaphores(a, b, c);
+}
+VkResult vkWaitSemaphoresKHR(VkDevice a, const VkSemaphoreWaitInfo* b, uint64_t c) {
+  return fex_vkWaitSemaphores(a, b, c);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -410,6 +443,17 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdBeginRenderingKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderingKHR)},
     {"vkCmdEndRendering", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRendering)},
     {"vkCmdEndRenderingKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderingKHR)},
+    {"vkCmdDrawIndirect", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndirect)},
+    {"vkCmdDrawIndexedIndirect", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexedIndirect)},
+    {"vkCmdDispatchIndirect", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDispatchIndirect)},
+    {"vkCmdSetBlendConstants", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetBlendConstants)},
+    {"vkCmdSetStencilReference", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilReference)},
+    {"vkGetSemaphoreCounterValue", reinterpret_cast<PFN_vkVoidFunction>(&vkGetSemaphoreCounterValue)},
+    {"vkGetSemaphoreCounterValueKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetSemaphoreCounterValueKHR)},
+    {"vkSignalSemaphore", reinterpret_cast<PFN_vkVoidFunction>(&vkSignalSemaphore)},
+    {"vkSignalSemaphoreKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkSignalSemaphoreKHR)},
+    {"vkWaitSemaphores", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitSemaphores)},
+    {"vkWaitSemaphoresKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitSemaphoresKHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {

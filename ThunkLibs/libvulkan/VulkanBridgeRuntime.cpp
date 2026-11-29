@@ -2,6 +2,9 @@
 #include "VulkanBridgeRuntime.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <string_view>
@@ -281,6 +284,10 @@ struct VkFence_T {
 
 struct VkSemaphore_T {
   uint32_t id = 0;
+  uint32_t type = VK_SEMAPHORE_TYPE_BINARY;
+  std::atomic<uint64_t> value{0};
+  std::mutex mu;
+  std::condition_variable cv;
 };
 
 struct VkPipelineLayout_T {
@@ -973,6 +980,30 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
       pkt.range = 0ull;
       device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
                       FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER);
+    } else if (w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER && w.pImageInfo) {
+      FexGpuVkCmdCreateBindGroup pkt{};
+      pkt.bind_group_id = w.dstSet->id;
+      pkt.layout_id = w.dstSet->layout_id;
+      pkt.binding = w.dstBinding;
+      pkt.buffer_id = 0u;
+      pkt.offset = static_cast<uint64_t>(w.pImageInfo[0].sampler ? w.pImageInfo[0].sampler->id : 0u);
+      pkt.range = 0ull;
+      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
+                      FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY);
+    } else if ((w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+                w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) &&
+               w.pImageInfo) {
+      FexGpuVkCmdCreateBindGroup pkt{};
+      pkt.bind_group_id = w.dstSet->id;
+      pkt.layout_id = w.dstSet->layout_id;
+      pkt.binding = w.dstBinding;
+      pkt.buffer_id = w.pImageInfo[0].imageView ? w.pImageInfo[0].imageView->id : 0u;
+      pkt.offset = 0ull;
+      pkt.range = 0ull;
+      const uint16_t flag = (w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                                ? FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE
+                                : FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY;
+      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flag);
     }
   }
 }
@@ -1368,8 +1399,36 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
   }
   auto* dev = queue->device;
   uint32_t total_cmdbufs = 0;
+  auto find_timeline_info = [](const void* pNext) -> const VkTimelineSemaphoreSubmitInfo* {
+    struct BaseHdr {
+      uint32_t sType;
+      const void* pNext;
+    };
+    const void* cur = pNext;
+    while (cur) {
+      const auto* hdr = static_cast<const BaseHdr*>(cur);
+      if (hdr->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
+        return static_cast<const VkTimelineSemaphoreSubmitInfo*>(cur);
+      }
+      cur = hdr->pNext;
+    }
+    return nullptr;
+  };
   for (uint32_t s = 0; s < submitCount; ++s) {
     const auto& sub = pSubmits[s];
+    if (const auto* ts = find_timeline_info(sub.pNext)) {
+      if (sub.waitSemaphoreCount > 0 && sub.pWaitSemaphores && ts->pWaitSemaphoreValues) {
+        const uint32_t n = std::min(sub.waitSemaphoreCount, ts->waitSemaphoreValueCount);
+        for (uint32_t w = 0; w < n; ++w) {
+          VkSemaphore sem = sub.pWaitSemaphores[w];
+          if (sem && sem->type == VK_SEMAPHORE_TYPE_TIMELINE) {
+            const uint64_t target = ts->pWaitSemaphoreValues[w];
+            std::unique_lock<std::mutex> lk(sem->mu);
+            sem->cv.wait(lk, [&] { return sem->value.load(std::memory_order_acquire) >= target; });
+          }
+        }
+      }
+    }
     for (uint32_t c = 0; c < sub.commandBufferCount; ++c) {
       VkCommandBuffer cb = sub.pCommandBuffers[c];
       if (!cb) {
@@ -1410,7 +1469,32 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
   dev->Enqueue(FEX_GPU_VK_CMD_QUEUE_SUBMIT, pkt);
   const int32_t rc = dev->SubmitLocked(FEX_GPU_SUBMIT_NONE);
   dev->staging_offset = 0u;
-  return (rc < 0) ? VK_ERROR_INITIALIZATION_FAILED : VK_SUCCESS;
+  if (rc < 0) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t s = 0; s < submitCount; ++s) {
+    const auto& sub = pSubmits[s];
+    if (const auto* ts = find_timeline_info(sub.pNext)) {
+      if (sub.signalSemaphoreCount > 0 && sub.pSignalSemaphores && ts->pSignalSemaphoreValues) {
+        const uint32_t n = std::min(sub.signalSemaphoreCount, ts->signalSemaphoreValueCount);
+        for (uint32_t sig = 0; sig < n; ++sig) {
+          VkSemaphore sem = sub.pSignalSemaphores[sig];
+          if (sem && sem->type == VK_SEMAPHORE_TYPE_TIMELINE) {
+            const uint64_t val = ts->pSignalSemaphoreValues[sig];
+            {
+              std::lock_guard<std::mutex> lk(sem->mu);
+              uint64_t cur = sem->value.load(std::memory_order_relaxed);
+              if (val > cur) {
+                sem->value.store(val, std::memory_order_release);
+              }
+            }
+            sem->cv.notify_all();
+          }
+        }
+      }
+    }
+  }
+  return VK_SUCCESS;
 }
 
 VkResult fex_vkQueueWaitIdle(VkQueue queue) {
@@ -1483,16 +1567,25 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
   if (!pPropertyCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  constexpr uint32_t kCount = 1u;
+  constexpr uint32_t kCount = 3u;
   if (!pProperties) {
     *pPropertyCount = kCount;
     return VK_SUCCESS;
   }
+  struct ExtEntry {
+    const char* name;
+    uint32_t version;
+  };
+  static constexpr ExtEntry kExts[kCount] = {
+      {"VK_KHR_swapchain", 70u},
+      {"VK_KHR_timeline_semaphore", 2u},
+      {"VK_KHR_dynamic_rendering", 1u},
+  };
   const uint32_t n = std::min(*pPropertyCount, kCount);
-  if (n > 0u) {
-    std::memset(&pProperties[0], 0, sizeof(VkExtensionProperties));
-    std::strncpy(pProperties[0].extensionName, "VK_KHR_swapchain", VK_MAX_EXTENSION_NAME_SIZE - 1);
-    pProperties[0].specVersion = 70u;
+  for (uint32_t i = 0; i < n; ++i) {
+    std::memset(&pProperties[i], 0, sizeof(VkExtensionProperties));
+    std::strncpy(pProperties[i].extensionName, kExts[i].name, VK_MAX_EXTENSION_NAME_SIZE - 1);
+    pProperties[i].specVersion = kExts[i].version;
   }
   const bool incomplete = (*pPropertyCount < kCount);
   *pPropertyCount = n;
@@ -1892,13 +1985,29 @@ void fex_vkDestroyFence(VkDevice device, VkFence fence, const void* pAllocator) 
 
 VkResult fex_vkCreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo* pCreateInfo,
                                const void* pAllocator, VkSemaphore* pSemaphore) {
-  (void)pCreateInfo;
   (void)pAllocator;
   if (!device || !pSemaphore) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* s = new VkSemaphore_T();
   s->id = device->next_resource_id++;
+  if (pCreateInfo) {
+    struct BaseHdr {
+      uint32_t sType;
+      const void* pNext;
+    };
+    const void* cur = pCreateInfo->pNext;
+    while (cur) {
+      const auto* hdr = static_cast<const BaseHdr*>(cur);
+      if (hdr->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) {
+        const auto* ti = static_cast<const VkSemaphoreTypeCreateInfo*>(cur);
+        s->type = ti->semaphoreType;
+        s->value.store(ti->initialValue, std::memory_order_relaxed);
+        break;
+      }
+      cur = hdr->pNext;
+    }
+  }
   *pSemaphore = s;
   return VK_SUCCESS;
 }
@@ -1907,6 +2016,64 @@ void fex_vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, const void* 
   (void)device;
   (void)pAllocator;
   delete semaphore;
+}
+
+VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t* pValue) {
+  (void)device;
+  if (!semaphore || !pValue) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  *pValue = semaphore->value.load(std::memory_order_acquire);
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo) {
+  (void)device;
+  if (!pSignalInfo || !pSignalInfo->semaphore) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkSemaphore sem = pSignalInfo->semaphore;
+  {
+    std::lock_guard<std::mutex> lk(sem->mu);
+    const uint64_t cur = sem->value.load(std::memory_order_relaxed);
+    if (pSignalInfo->value > cur) {
+      sem->value.store(pSignalInfo->value, std::memory_order_release);
+    }
+  }
+  sem->cv.notify_all();
+  return VK_SUCCESS;
+}
+
+VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitInfo,
+                              uint64_t timeout) {
+  (void)device;
+  if (!pWaitInfo) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (pWaitInfo->semaphoreCount == 0u) {
+    return VK_SUCCESS;
+  }
+  if (!pWaitInfo->pSemaphores || !pWaitInfo->pValues) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const auto deadline = (timeout == UINT64_MAX)
+                            ? std::chrono::steady_clock::time_point::max()
+                            : std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
+  for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; ++i) {
+    VkSemaphore sem = pWaitInfo->pSemaphores[i];
+    if (!sem) {
+      continue;
+    }
+    const uint64_t target = pWaitInfo->pValues[i];
+    std::unique_lock<std::mutex> lk(sem->mu);
+    auto pred = [&] { return sem->value.load(std::memory_order_acquire) >= target; };
+    if (timeout == UINT64_MAX) {
+      sem->cv.wait(lk, pred);
+    } else if (!sem->cv.wait_until(lk, deadline, pred)) {
+      return VK_TIMEOUT;
+    }
+  }
+  return VK_SUCCESS;
 }
 
 VkResult fex_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* pCreateInfo,
@@ -2282,6 +2449,66 @@ void fex_vkCmdEndRendering(VkCommandBuffer commandBuffer) {
   fex_vkCmdEndRenderPass(commandBuffer);
 }
 
+void fex_vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
+                           uint32_t drawCount, uint32_t stride) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDrawIndirect pkt{};
+  pkt.buffer_id = buffer ? buffer->id : 0u;
+  pkt.offset = offset;
+  pkt.draw_count = drawCount;
+  pkt.stride = stride;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DRAW_INDIRECT, pkt);
+}
+
+void fex_vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer,
+                                  VkDeviceSize offset, uint32_t drawCount, uint32_t stride) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDrawIndexedIndirect pkt{};
+  pkt.buffer_id = buffer ? buffer->id : 0u;
+  pkt.offset = offset;
+  pkt.draw_count = drawCount;
+  pkt.stride = stride;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DRAW_INDEXED_INDIRECT, pkt);
+}
+
+void fex_vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer,
+                               VkDeviceSize offset) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdDispatchIndirect pkt{};
+  pkt.buffer_id = buffer ? buffer->id : 0u;
+  pkt.offset = offset;
+  commandBuffer->Record(FEX_GPU_VK_CMD_DISPATCH_INDIRECT, pkt);
+}
+
+void fex_vkCmdSetBlendConstants(VkCommandBuffer commandBuffer, const float blendConstants[4]) {
+  if (!commandBuffer || !commandBuffer->recording || !blendConstants) {
+    return;
+  }
+  FexGpuVkCmdSetBlendConstants pkt{};
+  pkt.r = blendConstants[0];
+  pkt.g = blendConstants[1];
+  pkt.b = blendConstants[2];
+  pkt.a = blendConstants[3];
+  commandBuffer->Record(FEX_GPU_VK_CMD_SET_BLEND_CONSTANTS, pkt);
+}
+
+void fex_vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkFlags faceMask,
+                                  uint32_t reference) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdSetStencilReference pkt{};
+  pkt.face_mask = faceMask;
+  pkt.reference = reference;
+  commandBuffer->Record(FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE, pkt);
+}
+
 void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
                             VkFlags stageFlags, uint32_t offset, uint32_t size,
                             const void* pValues) {
@@ -2459,6 +2686,14 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCmdBlitImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBlitImage);
   if (name == "vkCmdBeginRendering" || name == "vkCmdBeginRenderingKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRendering);
   if (name == "vkCmdEndRendering" || name == "vkCmdEndRenderingKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndRendering);
+  if (name == "vkCmdDrawIndirect") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDrawIndirect);
+  if (name == "vkCmdDrawIndexedIndirect") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDrawIndexedIndirect);
+  if (name == "vkCmdDispatchIndirect") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDispatchIndirect);
+  if (name == "vkCmdSetBlendConstants") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetBlendConstants);
+  if (name == "vkCmdSetStencilReference") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetStencilReference);
+  if (name == "vkGetSemaphoreCounterValue" || name == "vkGetSemaphoreCounterValueKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetSemaphoreCounterValue);
+  if (name == "vkSignalSemaphore" || name == "vkSignalSemaphoreKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkSignalSemaphore);
+  if (name == "vkWaitSemaphores" || name == "vkWaitSemaphoresKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkWaitSemaphores);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

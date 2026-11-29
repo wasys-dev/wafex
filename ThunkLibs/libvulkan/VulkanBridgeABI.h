@@ -49,6 +49,11 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT = 0x123,
   FEX_GPU_VK_CMD_BLIT_IMAGE = 0x124,
   FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT = 0x125,
+  FEX_GPU_VK_CMD_DRAW_INDIRECT = 0x126,
+  FEX_GPU_VK_CMD_DRAW_INDEXED_INDIRECT = 0x127,
+  FEX_GPU_VK_CMD_DISPATCH_INDIRECT = 0x128,
+  FEX_GPU_VK_CMD_SET_BLEND_CONSTANTS = 0x129,
+  FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE = 0x12A,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -56,6 +61,9 @@ enum FexGpuVulkanOpcode {
 #define FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR 2u
 #define FEX_GPU_VK_BIND_GROUP_FLAG_DYNAMIC_OFFSET 2u
 #define FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER 4u
+#define FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY 8u
+#define FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY 16u
+#define FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE 32u
 #define FEX_GPU_VK_BLIT_FILTER_LINEAR 1u
 #define FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR 1u
 #define FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH 2u
@@ -386,6 +394,45 @@ typedef struct FexGpuVkCmdBeginRenderPassMrt {
   float clear_a;
 } FexGpuVkCmdBeginRenderPassMrt;
 
+typedef struct FexGpuVkCmdDrawIndirect {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t reserved;
+  uint64_t offset;
+  uint32_t draw_count;
+  uint32_t stride;
+} FexGpuVkCmdDrawIndirect;
+
+typedef struct FexGpuVkCmdDrawIndexedIndirect {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t reserved;
+  uint64_t offset;
+  uint32_t draw_count;
+  uint32_t stride;
+} FexGpuVkCmdDrawIndexedIndirect;
+
+typedef struct FexGpuVkCmdDispatchIndirect {
+  FexGpuCmdHeader hdr;
+  uint32_t buffer_id;
+  uint32_t reserved;
+  uint64_t offset;
+} FexGpuVkCmdDispatchIndirect;
+
+typedef struct FexGpuVkCmdSetBlendConstants {
+  FexGpuCmdHeader hdr;
+  float r;
+  float g;
+  float b;
+  float a;
+} FexGpuVkCmdSetBlendConstants;
+
+typedef struct FexGpuVkCmdSetStencilReference {
+  FexGpuCmdHeader hdr;
+  uint32_t face_mask;
+  uint32_t reference;
+} FexGpuVkCmdSetStencilReference;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -423,6 +470,11 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyImage) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetVertexLayout) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBlitImage) == 48, "size 48");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRenderPassMrt) == 56, "size 56");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDrawIndirect) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDrawIndexedIndirect) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDispatchIndirect) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetBlendConstants) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetStencilReference) == 16, "size 16");
 
 #undef FEX_VK_STATIC_ASSERT
 
