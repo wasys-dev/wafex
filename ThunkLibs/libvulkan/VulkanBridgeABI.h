@@ -44,9 +44,14 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_SET_SCISSOR = 0x11E,
   FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING = 0x11F,
   FEX_GPU_VK_CMD_PUSH_CONSTANTS = 0x120,
+  FEX_GPU_VK_CMD_COPY_BUFFER = 0x121,
+  FEX_GPU_VK_CMD_COPY_IMAGE = 0x122,
+  FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT = 0x123,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
+#define FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN 1u
+#define FEX_GPU_VK_BIND_GROUP_FLAG_DYNAMIC_OFFSET 2u
 
 typedef struct FexGpuVkCmdCreateInstance {
   FexGpuCmdHeader hdr;
@@ -192,7 +197,7 @@ typedef struct FexGpuVkCmdBindBindGroup {
   uint32_t bind_point;
   uint32_t set_index;
   uint32_t bind_group_id;
-  uint32_t reserved;
+  uint32_t dynamic_offset;
 } FexGpuVkCmdBindBindGroup;
 
 typedef struct FexGpuVkCmdBindVertexBuffers {
@@ -317,6 +322,36 @@ typedef struct FexGpuVkCmdPushConstants {
   uint32_t reserved;
 } FexGpuVkCmdPushConstants;
 
+typedef struct FexGpuVkCmdCopyBuffer {
+  FexGpuCmdHeader hdr;
+  uint32_t src_buffer_id;
+  uint32_t dst_buffer_id;
+  uint64_t src_offset;
+  uint64_t dst_offset;
+  uint64_t size_bytes;
+} FexGpuVkCmdCopyBuffer;
+
+typedef struct FexGpuVkCmdCopyImage {
+  FexGpuCmdHeader hdr;
+  uint32_t src_image_id;
+  uint32_t dst_image_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t src_x;
+  uint32_t src_y;
+  uint32_t dst_x;
+  uint32_t dst_y;
+} FexGpuVkCmdCopyImage;
+
+typedef struct FexGpuVkCmdSetVertexLayout {
+  FexGpuCmdHeader hdr;
+  uint32_t pipeline_id;
+  uint32_t staging_offset;
+  uint16_t binding_count;
+  uint16_t attrib_count;
+  uint32_t data_bytes;
+} FexGpuVkCmdSetVertexLayout;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -349,6 +384,9 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetViewport) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetScissor) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadImageStaging) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdPushConstants) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyBuffer) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyImage) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetVertexLayout) == 24, "size 24");
 
 #undef FEX_VK_STATIC_ASSERT
 

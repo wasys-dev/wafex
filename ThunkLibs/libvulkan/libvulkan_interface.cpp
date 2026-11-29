@@ -141,6 +141,7 @@ template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceWaylandPresentationSu
 template<> struct fex_gen_config<&::fex_vkEnumerateInstanceVersion> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkEnumerateDeviceLayerProperties> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdCopyBuffer> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdCopyImage> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdPushConstants> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdUpdateBuffer> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetDeviceQueue2> : fexgen::custom_host_impl {};

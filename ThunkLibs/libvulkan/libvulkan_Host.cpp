@@ -760,8 +760,6 @@ static void fexfn_impl_libvulkan_fex_vkCmdBindPipeline(VkCommandBuffer a, uint32
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdBindDescriptorSets(VkCommandBuffer a, uint32_t b, VkPipelineLayout c, uint32_t d, uint32_t e, const VkDescriptorSet* f, uint32_t g, const uint32_t* h) {
-  (void)g;
-  (void)h;
   if (!f || e == 0) {
     return;
   }
@@ -771,7 +769,16 @@ static void fexfn_impl_libvulkan_fex_vkCmdBindDescriptorSets(VkCommandBuffer a, 
                                  static_cast<size_t>(e) * sizeof(VkDescriptorSet))) {
     return;
   }
-  ::fex_vkCmdBindDescriptorSets(a, b, c, d, e, local_sets.get(), 0, nullptr);
+  HostBuf<uint32_t> local_offsets;
+  if (g > 0 && h) {
+    local_offsets = AllocHostBuf<uint32_t>(g);
+    if (!local_offsets ||
+        !FEXWasmReadThunkArguments(local_offsets.get(), reinterpret_cast<uint64_t>(h),
+                                   static_cast<size_t>(g) * sizeof(uint32_t))) {
+      return;
+    }
+  }
+  ::fex_vkCmdBindDescriptorSets(a, b, c, d, e, local_sets.get(), g, local_offsets ? local_offsets.get() : nullptr);
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass(VkCommandBuffer a, const VkRenderPassBeginInfo* b, uint32_t c) {
@@ -1347,11 +1354,29 @@ static void fexfn_impl_libvulkan_fex_vkDestroyRenderPass(VkDevice a, VkRenderPas
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateFramebuffer(VkDevice a, const VkFramebufferCreateInfo* b, const void* c, VkFramebuffer* d) {
-  (void)b;
   (void)c;
   if (!d) return VK_ERROR_INITIALIZATION_FAILED;
+  VkFramebufferCreateInfo local_ci{};
+  HostBuf<VkImageView> local_atts;
+  const VkFramebufferCreateInfo* ci_ptr = nullptr;
+  if (b) {
+    if (!FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (local_ci.attachmentCount > 0 && local_ci.pAttachments) {
+      local_atts = AllocHostBuf<VkImageView>(local_ci.attachmentCount);
+      if (!local_atts ||
+          !FEXWasmReadThunkArguments(local_atts.get(),
+                                     reinterpret_cast<uint64_t>(local_ci.pAttachments),
+                                     static_cast<size_t>(local_ci.attachmentCount) * sizeof(VkImageView))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      local_ci.pAttachments = local_atts.get();
+    }
+    ci_ptr = &local_ci;
+  }
   VkFramebuffer local_fb = nullptr;
-  const VkResult rc = ::fex_vkCreateFramebuffer(a, nullptr, nullptr, &local_fb);
+  const VkResult rc = ::fex_vkCreateFramebuffer(a, ci_ptr, nullptr, &local_fb);
   if (rc == VK_SUCCESS && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_fb, sizeof(local_fb))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -1494,8 +1519,29 @@ static VkResult fexfn_impl_libvulkan_fex_vkEnumerateDeviceLayerProperties(VkPhys
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdCopyBuffer(VkCommandBuffer a, VkBuffer b, VkBuffer c, uint32_t d, const VkBufferCopy* e) {
-  (void)e;
-  ::fex_vkCmdCopyBuffer(a, b, c, d, nullptr);
+  if (!e || d == 0) {
+    return;
+  }
+  auto local_regs = AllocHostBuf<VkBufferCopy>(d);
+  if (!local_regs ||
+      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(e),
+                                 static_cast<size_t>(d) * sizeof(VkBufferCopy))) {
+    return;
+  }
+  ::fex_vkCmdCopyBuffer(a, b, c, d, local_regs.get());
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdCopyImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e, uint32_t f, const VkImageCopy* g) {
+  if (!g || f == 0) {
+    return;
+  }
+  auto local_regs = AllocHostBuf<VkImageCopy>(f);
+  if (!local_regs ||
+      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(g),
+                                 static_cast<size_t>(f) * sizeof(VkImageCopy))) {
+    return;
+  }
+  ::fex_vkCmdCopyImage(a, b, c, d, e, f, local_regs.get());
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdPushConstants(VkCommandBuffer a, VkPipelineLayout b,

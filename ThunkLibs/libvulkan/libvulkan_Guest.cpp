@@ -308,6 +308,7 @@ VkBool32 vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice a, ui
 VkResult vkEnumerateInstanceVersion(uint32_t* a) { return fex_vkEnumerateInstanceVersion(a); }
 VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice a, uint32_t* b, VkLayerProperties* c) { return fex_vkEnumerateDeviceLayerProperties(a, b, c); }
 void vkCmdCopyBuffer(VkCommandBuffer a, VkBuffer b, VkBuffer c, uint32_t d, const VkBufferCopy* e) { fex_vkCmdCopyBuffer(a, b, c, d, e); }
+void vkCmdCopyImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e, uint32_t f, const VkImageCopy* g) { fex_vkCmdCopyImage(a, b, c, d, e, f, g); }
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -395,6 +396,7 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkResetCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&vkResetCommandPool)},
     {"vkGetImageSubresourceLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSubresourceLayout)},
     {"vkCmdCopyBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBuffer)},
+    {"vkCmdCopyImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImage)},
     {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPushConstants)},
     {"vkCmdUpdateBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdUpdateBuffer)},
     {"vkGetDeviceQueue2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceQueue2)},

@@ -514,6 +514,35 @@ int main() {
   fex_vkDestroyBuffer(dev, pre_buf, nullptr);
   fex_vkFreeMemory(dev, pre_mem, nullptr);
 
+  // Wave 2: 0x121 copyBuffer, 0x122 copyImage, 0x123 setVertexLayout, offscreen RP, dynamic offset
+  mock.decoded.clear();
+  VkFramebufferCreateInfo off_fbci{0, nullptr, 0, rp, 1, &tex_view, 64, 64, 1};
+  VkFramebuffer off_fb = nullptr;
+  CHECK(fex_vkCreateFramebuffer(dev, &off_fbci, nullptr, &off_fb) == VK_SUCCESS && off_fb != nullptr);
+  VkCommandBuffer w2_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w2_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w2_cmd, &cbbi) == VK_SUCCESS);
+  VkBufferCopy buf_copy{0, 16, 32};
+  fex_vkCmdCopyBuffer(w2_cmd, buf, buf, 1, &buf_copy);
+  VkImageCopy img_copy{{1, 0, 0, 1}, {0, 0, 0}, {1, 0, 0, 1}, {4, 4, 0}, {32, 32, 1}};
+  fex_vkCmdCopyImage(w2_cmd, tex_img, 0, tex_img, 0, 1, &img_copy);
+  VkRenderPassBeginInfo off_rpbi{0, nullptr, rp, off_fb, {{0, 0}, {64, 64}}, 1, &clear_val};
+  fex_vkCmdBeginRenderPass(w2_cmd, &off_rpbi, 0);
+  uint32_t dyn_off = 256u;
+  fex_vkCmdBindDescriptorSets(w2_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, playout, 0, 1, &dset, 1, &dyn_off);
+  fex_vkCmdEndRenderPass(w2_cmd);
+  CHECK(fex_vkEndCommandBuffer(w2_cmd) == VK_SUCCESS);
+  VkSubmitInfo w2_sub{0, nullptr, 0, nullptr, nullptr, 1, &w2_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w2_sub, nullptr) == VK_SUCCESS);
+  bool saw_copy_buf = false, saw_copy_img = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_COPY_BUFFER) saw_copy_buf = true;
+    if (c.type == FEX_GPU_VK_CMD_COPY_IMAGE) saw_copy_img = true;
+  }
+  CHECK(saw_copy_buf && saw_copy_img);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdCopyImage") != nullptr);
+  fex_vkDestroyFramebuffer(dev, off_fb, nullptr);
+
   fex_vkDestroyPipelineCache(dev, pc, nullptr);
   fex_vkDestroyFramebuffer(dev, fb, nullptr);
   fex_vkDestroyRenderPass(dev, rp, nullptr);
