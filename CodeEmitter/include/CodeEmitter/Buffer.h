@@ -84,6 +84,10 @@ public:
     return Data.data();
   }
 
+  void PatchByte(size_t Offset, uint8_t V) {
+    Data[Offset] = V;
+  }
+
   void Clear() {
     Data.clear();
   }

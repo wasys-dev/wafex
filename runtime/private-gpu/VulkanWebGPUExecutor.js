@@ -999,7 +999,9 @@ export function createVulkanWebGPUExecutor({
     vertexLayouts: new Map(),
     pipelineLayouts: new Map(),
     bindGroups: new Map(),
+    bindGroupCache: new Map(),
     pipelines: new Map(),
+    renderPipelineCache: new Map(),
     queryPools: new Map(),
     depthBias: null,
     readbackScratch: null,
@@ -1011,6 +1013,12 @@ export function createVulkanWebGPUExecutor({
     pushConstantSize: 0,
     pushConstantSlots: [],
     pushConstantBindGroups: new WeakMap(),
+    shadowPushData: new Uint8Array(256),
+    stats: {
+      pipelineCacheHits: 0,
+      bindGroupCacheHits: 0,
+      packetsProcessed: 0,
+    },
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
     boundVertexOffset: 0,
@@ -1072,6 +1080,7 @@ export function createVulkanWebGPUExecutor({
 
     for (let cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
       const cmd = commands[cmdIndex];
+      state.stats.packetsProcessed++;
       switch (cmd.type) {
         case FexGpuVulkanOpcode.VK_CREATE_INSTANCE:
           state.instances.add(cmd.instanceId);
@@ -1200,7 +1209,7 @@ export function createVulkanWebGPUExecutor({
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
-    let shadowPushData = new Uint8Array(256);
+    const shadowPushData = state.shadowPushData;
     let shadowPushLen = 0;
     const resetDynamicState = () => ({
       cullMode: null,
@@ -1314,7 +1323,9 @@ export function createVulkanWebGPUExecutor({
       }
       const key = `${pushSlotIndex}:${pushGroup}`;
       let bg = perSlot.get(key);
-      if (!bg) {
+      if (bg) {
+        state.stats.bindGroupCacheHits++;
+      } else {
         bg = device.createBindGroup({
           layout: pipelineEntry.pipeline.getBindGroupLayout(pushGroup),
           entries: [{ binding: 0, resource: { buffer: buf } }],
@@ -1343,7 +1354,9 @@ export function createVulkanWebGPUExecutor({
       }
       const key = JSON.stringify(dynamicState);
       let variant = entry.variants.get(key);
-      if (!variant) {
+      if (variant) {
+        state.stats.pipelineCacheHits++;
+      } else {
         const base = entry.pipelineDesc;
         const prim = { ...(base.primitive || {}) };
         if (dynamicState.cullMode !== null) prim.cullMode = dynamicState.cullMode;
@@ -1431,6 +1444,7 @@ export function createVulkanWebGPUExecutor({
 
     for (let cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
       const cmd = commands[cmdIndex];
+      state.stats.packetsProcessed++;
       switch (cmd.type) {
         case FexGpuVulkanOpcode.VK_CREATE_INSTANCE:
           state.instances.add(cmd.instanceId);
@@ -1950,7 +1964,22 @@ export function createVulkanWebGPUExecutor({
                 }
               : {}),
           };
-          const pipeline = device.createRenderPipeline(pipelineDesc);
+          const pipeCacheKey = JSON.stringify({
+            vsId: cmd.vsModuleId,
+            fsId: cmd.fsModuleId,
+            layoutId: cmd.layoutId,
+            vertexBuffers: pipelineDesc.vertex.buffers ?? null,
+            targets,
+            primitive: pipelineDesc.primitive ?? null,
+            depthStencil: pipelineDesc.depthStencil ?? null,
+          });
+          let pipeline = state.renderPipelineCache.get(pipeCacheKey);
+          if (pipeline) {
+            state.stats.pipelineCacheHits++;
+          } else {
+            pipeline = device.createRenderPipeline(pipelineDesc);
+            state.renderPipelineCache.set(pipeCacheKey, pipeline);
+          }
           const pushConstantGroup = vs?.pushConstantGroup ?? fs?.pushConstantGroup ?? null;
           state.pipelines.set(cmd.pipelineId, {
             kind: "graphics",
@@ -2101,18 +2130,27 @@ export function createVulkanWebGPUExecutor({
               bg.gpuBindGroups.set(targetPipeline, perSet);
             }
             boundObj = perSet.get(cmd.setIndex);
-            if (!boundObj) {
+            if (boundObj) {
+              state.stats.bindGroupCacheHits++;
+            } else {
               const layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
               const entries = [];
+              const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
               for (const e of bg.entriesByBinding.values()) {
                 if (e.kind === "textureView" || e.kind === "storageTextureView") {
                   const view =
                     state.imageViews.get(e.viewId) ??
                     state.images.get(e.viewId)?.createView?.();
-                  if (view) entries.push({ binding: e.binding, resource: view });
+                  if (view) {
+                    entries.push({ binding: e.binding, resource: view });
+                    sigParts.push(`${e.binding}:v:${e.viewId}`);
+                  }
                 } else if (e.kind === "sampler") {
                   const smp = state.samplers.get(e.samplerId);
-                  if (smp) entries.push({ binding: e.binding, resource: smp });
+                  if (smp) {
+                    entries.push({ binding: e.binding, resource: smp });
+                    sigParts.push(`${e.binding}:s:${e.samplerId}`);
+                  }
                 } else {
                   const gpuBuf = state.buffers.get(e.bufferId);
                   const resource = {
@@ -2123,9 +2161,17 @@ export function createVulkanWebGPUExecutor({
                       : {}),
                   };
                   entries.push({ binding: e.binding, resource });
+                  sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
                 }
               }
-              boundObj = device.createBindGroup({ layout, entries });
+              const bgSig = `${sigParts.join("|")}@${layout?.__id ?? ""}`;
+              boundObj = state.bindGroupCache.get(bgSig);
+              if (boundObj) {
+                state.stats.bindGroupCacheHits++;
+              } else {
+                boundObj = device.createBindGroup({ layout, entries });
+                state.bindGroupCache.set(bgSig, boundObj);
+              }
               perSet.set(cmd.setIndex, boundObj);
             }
           }
@@ -2869,9 +2915,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.bufferShadow.clear();
     state.images.clear();
     state.imageMeta.clear();
+    state.bindGroups.clear();
+    state.bindGroupCache.clear();
     state.pipelines.clear();
+    state.renderPipelineCache.clear();
     state.shaders.clear();
     state.vertexLayouts.clear();
+  }
+
+  function getStats() {
+    return {
+      pipelineCacheHits: state.stats.pipelineCacheHits,
+      bindGroupCacheHits: state.stats.bindGroupCacheHits,
+      packetsProcessed: state.stats.packetsProcessed,
+      pipelineCacheSize: state.renderPipelineCache.size,
+      bindGroupCacheSize: state.bindGroupCache.size,
+    };
   }
 
   return {
@@ -2880,6 +2939,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     ready,
     shaderCompiler: typeof nagaCompile === "function" ? "naga" : "builtin",
     executeBatch,
+    getStats,
     destroy,
   };
 }

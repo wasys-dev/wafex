@@ -2430,3 +2430,72 @@ test("Vulkan 0x134 resolveQuerySet with timestamp-query and software fallback wi
   exec.destroy();
   assert.ok(ops.some((x) => x[0] === "destroyResolveBuf"));
 });
+
+test("VulkanWebGPUExecutor caches GPURenderPipeline and GPUBindGroup and tracks stats", () => {
+  let renderPipeCreates = 0;
+  let bindGroupCreates = 0;
+  const mockDevice = {
+    features: new Set(),
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createTexture: (desc) => ({ desc, createView: () => ({}), destroy() {} }),
+    createShaderModule: (desc) => ({ desc }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      renderPipeCreates++;
+      return {
+        desc,
+        getBindGroupLayout: (idx) => ({ __id: `layout-${idx}` }),
+      };
+    },
+    createBindGroup: (desc) => {
+      bindGroupCreates++;
+      return { desc };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const exec = createVulkanWebGPUExecutor({ device: mockDevice });
+  const wgslBytes = new TextEncoder().encode(
+    "// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n",
+  );
+  const fsBytes = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  const pkts = [
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, deviceId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, shaderId: 1, deviceId: 1, code: wgslBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, shaderId: 2, deviceId: 1, code: fsBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, flags: 0, layoutId: 1, deviceId: 1, setLayoutCount: 1, setLayout0: 1 },
+    // Create two identical graphics pipelines -> second hits renderPipelineCache
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 10, layoutId: 1, vsModuleId: 1, fsModuleId: 2, topology: 3, cullMode: 0, depthEnable: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 11, layoutId: 1, vsModuleId: 1, fsModuleId: 2, topology: 3, cullMode: 0, depthEnable: 0 },
+    // Create two identical bind groups -> second hits bindGroupCache on bind
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 20, layoutId: 1, binding: 0, bufferId: 1, offset: 0, range: 64 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 21, layoutId: 1, binding: 0, bufferId: 1, offset: 0, range: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, framebufferId: 0, width: 64, height: 64, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 20, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 21, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 20, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0, queueId: 1, cmdbufCount: 1 },
+  ];
+
+  exec.executeBatch(pkts);
+  const stats = exec.getStats();
+  assert.equal(renderPipeCreates, 1);
+  assert.equal(bindGroupCreates, 1);
+  assert.equal(stats.pipelineCacheHits, 1);
+  assert.equal(stats.bindGroupCacheHits, 2);
+  assert.equal(stats.packetsProcessed, pkts.length);
+  exec.destroy();
+});

@@ -120,14 +120,25 @@ public:
 
   // -- Operand stack helpers ------------------------------------------------
   void LocalGet(uint32_t Index) {
+    if (LastLocalSetOffset != SIZE_MAX && Body.Size() == LastLocalSetEnd &&
+        LastLocalSetIndex == Index) {
+      Body.PatchByte(LastLocalSetOffset, Wasm::LocalTee);
+      LastLocalSetOffset = SIZE_MAX;
+      return;
+    }
+    LastLocalSetOffset = SIZE_MAX;
     Body.Emit8(Wasm::LocalGet);
     Body.EmitULEB128(Index);
   }
   void LocalSet(uint32_t Index) {
+    LastLocalSetOffset = Body.Size();
+    LastLocalSetIndex = Index;
     Body.Emit8(Wasm::LocalSet);
     Body.EmitULEB128(Index);
+    LastLocalSetEnd = Body.Size();
   }
   void LocalTee(uint32_t Index) {
+    LastLocalSetOffset = SIZE_MAX;
     Body.Emit8(Wasm::LocalTee);
     Body.EmitULEB128(Index);
   }
@@ -1222,6 +1233,9 @@ private:
   CodeBuffer Body;
   uint32_t NumParams = 0;
   uint32_t ControlDepth = 0;
+  size_t LastLocalSetOffset = SIZE_MAX;
+  size_t LastLocalSetEnd = 0;
+  uint32_t LastLocalSetIndex = 0;
 };
 
 /**

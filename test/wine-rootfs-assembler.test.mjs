@@ -158,3 +158,48 @@ print(json.dumps({"pkgs": pkgs, "created": created}))
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py creates wine launcher symlinks, ld.so.conf, and exact SONAME thunks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-launchers-test-"));
+  try {
+    const thunkDir = path.join(tmpDir, "thunks");
+    fs.mkdirSync(thunkDir, { recursive: true });
+    fs.writeFileSync(path.join(thunkDir, "libdecor-0-guest.so"), "");
+    fs.writeFileSync(path.join(thunkDir, "libwayland-egl-guest.so"), "");
+
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json, pathlib
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+rootfs = pathlib.Path(${JSON.stringify(path.join(tmpDir, "rootfs"))})
+(rootfs / "usr/lib/wine").mkdir(parents=True, exist_ok=True)
+for name in ("wine64", "wineserver64", "wineapploader"):
+    (rootfs / "usr/lib/wine" / name).write_bytes(b"")
+_, guest_thunks = mod.discover_thunks(pathlib.Path(${JSON.stringify(thunkDir)}))
+_, staged_guest = mod.stage_rootfs(rootfs, [], guest_thunks)
+created = mod.ensure_wine_launcher_symlinks(rootfs)
+ld_conf = (rootfs / "etc/ld.so.conf").read_text(encoding="utf-8")
+print(json.dumps({"staged_guest": staged_guest, "created": created, "ld_conf": ld_conf}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(pyOut);
+    assert.deepEqual(parsed.staged_guest, [
+      "usr/lib/x86_64-linux-gnu/libdecor-0.so.0",
+      "usr/lib/x86_64-linux-gnu/libwayland-egl.so.1",
+    ]);
+    assert.equal(parsed.created.length, 5);
+    assert.match(parsed.ld_conf, /\/usr\/lib\/x86_64-linux-gnu/);
+    assert.ok(fs.lstatSync(path.join(tmpDir, "rootfs/usr/bin/wine64")).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(tmpDir, "rootfs/usr/bin/wineserver")).isSymbolicLink());
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -21,6 +21,7 @@ import {
   splitCombinedImageSamplers,
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import { translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
+import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function parseArgs(argv) {
   const args = {
@@ -305,6 +306,98 @@ function benchDisplayImportsBlit() {
   };
 }
 
+async function benchOpfsCoalescedWriteIo() {
+  const storageRoot = createInMemoryOpfsRoot();
+  const capacity = 512 * 1024;
+  const dev = await createOpfsBlockDevice({ name: "bench-coalesce.img", capacity, storageRoot });
+  const page = new Uint8Array(4096).fill(0x5a);
+  const pages = 32;
+  const rounds = 20;
+  const t0 = performance.now();
+  for (let r = 0; r < rounds; r++) {
+    for (let p = 0; p < pages; p++) {
+      dev.write(p * 4096, page);
+    }
+    await dev.flush();
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  const stats = dev.getStats();
+  await dev.close();
+  const totalMiB = (rounds * pages * 4096) / (1024 * 1024);
+  return {
+    metric: "opfs_coalesced_write_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations: rounds * pages,
+    durationMs,
+    details: { flushes: stats.flushes, writes: stats.writes },
+  };
+}
+
+function benchVulkanBindGroupCacheHit() {
+  let bgCreates = 0;
+  const mockDevice = {
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createBindGroup: (desc) => {
+      bgCreates++;
+      return { desc };
+    },
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: (s) => ({ s }) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+  const vsWgsl = new TextEncoder().encode(
+    "// WGSL\n@group(0) @binding(0) var<uniform> u: vec4<f32>;\n@vertex fn main() -> @builtin(position) vec4<f32> { return u; }\n",
+  );
+  const fsWgsl = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
+  ]);
+  const drawBatch = [
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+  ];
+  const iterations = 1000;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    exec.executeBatch(drawBatch);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  exec.destroy();
+  return {
+    metric: "vulkan_bindgroup_cache_hit_rate",
+    unit: "batches/s",
+    value: iterations / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { bindGroupCreates: bgCreates },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare) {
@@ -318,6 +411,8 @@ async function main() {
     gpu_command_ring_throughput: benchGpuCommandRing(),
     naga_spirv_bridge_compile: await benchNagaSpirvBridge(),
     display_imports_blit: benchDisplayImportsBlit(),
+    opfs_coalesced_write_io: await benchOpfsCoalescedWriteIo(),
+    vulkan_bindgroup_cache_hit: benchVulkanBindGroupCacheHit(),
   };
 
   let browser = null;

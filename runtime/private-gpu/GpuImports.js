@@ -1634,6 +1634,9 @@ export function createGpuImports({
       dataBytes,
       stagingAddr: stgAddr,
       stagingBytes: stgBytes,
+      cachedBuffer: buffer,
+      ringView: new DataView(buffer, ringAddr, ringBytes),
+      stagingView: new Uint8Array(buffer, stgAddr, stgBytes),
     };
     contexts.set(handle, ctx);
     activeBackend.createContext(ctx);
@@ -1669,8 +1672,13 @@ export function createGpuImports({
       return -EINVAL;
     }
 
-    const ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
-    const stagingView = new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes);
+    if (ctx.cachedBuffer !== buffer) {
+      ctx.cachedBuffer = buffer;
+      ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
+      ctx.stagingView = new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes);
+    }
+    const ringView = ctx.ringView;
+    const stagingView = ctx.stagingView;
     const readOffset = ringView.getUint32(16, true);
     if (readOffset > ctx.dataBytes) return -EINVAL;
 

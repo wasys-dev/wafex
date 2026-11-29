@@ -463,3 +463,75 @@ test("OpfsBlockDevice uses worker-sync-access-handle backend when Worker is avai
     else globalThis.Worker = OriginalWorker;
   }
 });
+
+test("OpfsBlockDevice sequential read-ahead prefetch and coalesced dirty-page flush", async () => {
+  const backing = new Map();
+  let writeRpcCount = 0;
+  const OriginalWorker = globalThis.Worker;
+  globalThis.Worker = class CoalesceMockWorker {
+    constructor() {
+      this.onmessage = null;
+    }
+    postMessage(msg) {
+      const reply = (payload) => setTimeout(() => this.onmessage?.({ data: payload }), 0);
+      const { id, op } = msg;
+      if (op === "open") {
+        const existed = backing.has(msg.name);
+        if (!existed) backing.set(msg.name, new Uint8Array(msg.totalBytes));
+        reply({ id, ok: true, existingSize: existed ? backing.get(msg.name).byteLength : 0, needsSeed: false });
+      } else if (op === "write") {
+        writeRpcCount += 1;
+        backing.get("opt.img").set(new Uint8Array(msg.buffer), msg.offset);
+        reply({ id, ok: true, bytesWritten: msg.buffer.byteLength });
+      } else if (op === "read") {
+        const slice = backing.get("opt.img").slice(msg.offset, msg.offset + msg.length);
+        reply({ id, ok: true, buffer: slice.buffer, bytesRead: slice.byteLength });
+      } else if (op === "flush" || op === "close") {
+        reply({ id, ok: true });
+      }
+    }
+    terminate() {}
+  };
+
+  try {
+    const pageSize = 65536;
+    const capacity = 6 * pageSize;
+    const dev = await createOpfsBlockDevice({
+      name: "opt.img",
+      capacity,
+      pageSize,
+      maxCachedBytes: 6 * pageSize,
+    });
+
+    // Write 3 contiguous dirty pages (pages 0, 1, 2) -> flush should coalesce into 1 write RPC.
+    for (let p = 0; p < 3; p++) {
+      await dev.write(p * pageSize, new Uint8Array(512).fill(0x10 + p));
+    }
+    writeRpcCount = 0;
+    await dev.flush();
+    assert.equal(writeRpcCount, 1);
+    assert.equal(dev.getStats().coalescedWrites, 1);
+    await dev.close();
+
+    // Reopen and perform consecutive sequential reads on pages 0 -> 1 -> 2 -> 3 to trigger read-ahead.
+    const dev2 = await createOpfsBlockDevice({
+      name: "opt.img",
+      capacity,
+      pageSize,
+      maxCachedBytes: 6 * pageSize,
+    });
+    const out = new Uint8Array(512);
+    await dev2.read(0, out);
+    await dev2.read(pageSize, out);
+    // Allow microtask/timer prefetch of pages 2 and 3 to complete.
+    await new Promise((r) => setTimeout(r, 20));
+    const syncRet = dev2.read(2 * pageSize, out);
+    assert.equal(typeof syncRet, "number");
+    assert.equal(out[0], 0x12);
+    assert.ok(dev2.getStats().readAheadHits >= 1);
+    await dev2.close();
+  } finally {
+    if (OriginalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = OriginalWorker;
+  }
+});
