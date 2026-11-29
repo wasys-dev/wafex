@@ -5468,3 +5468,15 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`117341.87 GiB/s`** (`+1251.72%`)
     - `audio_pcm_ring_throughput`: **`2685.23 MiB/s`**, `gpu_submit_batch_latency`: **`2.71 us/batch`**, `display_buffer_reuse`: **`1.78x`**, `display_swizzle_throughput`: **`4081.80 MiB/s`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`2.02 sec`), Node tests **`97/97`** (`3874.07 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, 4-repo audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
+
+
+## Wave 20 — L2 Native wasm64 `wineserver` Linked, `PR_SET_SYSCALL_USER_DISPATCH`, `VectorOps` `v128` & `vkcube` 250.8 fps
+- **Commits**: `fex-wasm-jit` octopus `8c95568` (`7b679ee`, `770a4e7`, `46b913a`, `75a2739`) + `IsSameVectorNode` fix, `HighCWu/distro` `2c3e5d0`, `FEX-wasm` minimal Rule-21 `#if ARCHITECTURE_wasm64` gate in `Thread.cpp`/`Syscalls.cpp`.
+- **Verification**:
+  - **Host CTest**: **`28/28`** Passed (`0.14 sec`), including new `GuestSyscallUserDispatch`.
+  - **Node tests**: **`98/98`** Passed (`2050.50 ms`, `0` fail), including `l2-wineserver-wasm64.test.mjs` and `--summary-markdown`.
+  - **L2 Native wasm64 `wineserver`**: `scripts/build-l2-wineserver-wasm64.py --download-wine-source` **`buildSucceeded: true`** (`hostTools: ok`, `wasm64Server: ok`, `1.3 MiB` `WebAssembly (wasm) binary module version 0x1 (MVP)`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=250.8 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 `cmd.exe` (`+virtual,+heap,+seh,err+all`)**: Captured full `+virtual` view map (`0x7ffffe000000`–`0x7ffffe310fff`, `ntdll.dll` `0x6fffffc50000`); confirmed `rax=0xffffffffffffffea` (`-EINVAL`) + `002c` `dispatch_exception` loop still triggers because `0x7ffe0308` (`KUSER_SHARED_DATA->SystemCall`) is 0 and `PR_SET_SYSCALL_USER_DISPATCH` was not active for `002c` (queued for Wave 21 `0x7ffe0000` + `prctl(59)` trace).
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w20.json`)**: `vulkan_bindgroup_cache_hit` **`527693.90 batches/s`** (`+7.86%` vs W19), `display_imports_blit` **`115241.20 GiB/s`** (`+1227.52%`), `gpu_command_ring_throughput` **`5.25B packets/s`** (`+247.29%`), `naga_spirv_bridge_compile` **`3.05 us/op`** (`-81.09%`), `opfs_block_device_io` **`947.41 MiB/s`** (`+29.45%`), `wasm_js_boundary_latency` **`5.90 ns/call`** (`-56.97%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.

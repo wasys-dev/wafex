@@ -255,7 +255,15 @@ namespace {
   }
 
   bool IsSameVectorNode(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
-    return !A.IsInvalid() && !B.IsInvalid() && A.ID().Value == B.ID().Value;
+    if (A.IsInvalid() || B.IsInvalid()) {
+      return false;
+    }
+    if (A.IsImmediate() || B.IsImmediate()) {
+      return A.IsImmediate() && B.IsImmediate() && A.GetImmediate() == B.GetImmediate();
+    }
+    A.ClearKill();
+    B.ClearKill();
+    return A == B;
   }
 
   void EmitFPRContextLoad(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size, uint32_t Offset, uint32_t DestinationLocal) {
