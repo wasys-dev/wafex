@@ -361,3 +361,13 @@ test("DisplayImports reuses per-surface RGBA scratch buffer and cached memory vi
   assert.equal(api.poll_events(handle, BigInt(ringAddr), 4), 1);
   disp.close();
 });
+
+test("build-private-code-arena-runtime.py calls ensureDisplayBridge() eagerly and includes PersistentCodeCache", async () => {
+  const fs = await import("node:fs");
+  const buildPy = fs.readFileSync(
+    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    "utf8",
+  );
+  assert.match(buildPy, /ARENA_SOURCES\s*=\s*\([^)]*"PersistentCodeCache"/);
+  assert.match(buildPy, /extraHostFunctions\.set\(\s*"\{DISP_NAMESPACE\}"[\s\S]*?\);\s*ensureDisplayBridge\(\);/);
+});

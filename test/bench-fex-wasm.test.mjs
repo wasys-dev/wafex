@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const BENCH_SCRIPT = path.resolve("scripts/bench-fex-wasm.mjs");
+
+test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_reuse, and --compare", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-test-"));
+  const beforePath = path.join(tmpDir, "before.json");
+  const afterPath = path.join(tmpDir, "after.json");
+  try {
+    const out1 = execFileSync(
+      process.execPath,
+      [BENCH_SCRIPT, "--suite", "node", "--samples", "3", "--output", beforePath],
+      { encoding: "utf8" },
+    );
+    const report1 = JSON.parse(out1);
+    assert.equal(report1.samples, 3);
+    assert.ok(report1.benchmarks.display_buffer_reuse);
+    assert.equal(report1.benchmarks.display_buffer_reuse.metric, "display_buffer_reuse_speedup");
+    assert.equal(report1.benchmarks.display_buffer_reuse.unit, "x");
+    assert.ok(report1.benchmarks.display_buffer_reuse.value > 0);
+
+    for (const [name, entry] of Object.entries(report1.benchmarks)) {
+      assert.equal(entry.details.medianOf, 3, `${name} should record medianOf=3`);
+      assert.equal(entry.details.samples.length, 3, `${name} should record 3 samples`);
+      assert.equal(entry.value, entry.details.samples[1], `${name} value should equal median`);
+    }
+
+    execFileSync(
+      process.execPath,
+      [BENCH_SCRIPT, "--suite", "node", "--samples", "3", "--output", afterPath],
+      { encoding: "utf8" },
+    );
+    const table = execFileSync(
+      process.execPath,
+      [BENCH_SCRIPT, "--compare", beforePath, afterPath],
+      { encoding: "utf8" },
+    );
+    assert.match(table, /\| Benchmark \| Metric \| Before \| After \| Delta \|/);
+    assert.match(table, /\| display_buffer_reuse \|/);
+    assert.match(table, /\| code_arena_module_cache \|/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

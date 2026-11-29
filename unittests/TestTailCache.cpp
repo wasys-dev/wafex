@@ -2,7 +2,9 @@
 #include "FEXWasm/TailCache.h"
 
 #include <cassert>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 
 int main() {
   using namespace FEXCore::CPU;
@@ -39,6 +41,30 @@ int main() {
   Cache.Insert(CollidingRIP, 99, E2, E2);
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
   assert(Cache.Lookup(0x401000, E2) == 0);
+
+  // MRU last-hit fast-path + micro-benchmark.
+  Cache.Insert(0x501000, 111, E2, E2);
+  Cache.Insert(0x502000, 222, E2, E2);
+  // First lookup of 0x501000 misses MRU (LastEntry was 0x502000), hits L1, promotes MRU.
+  assert(Cache.Lookup(0x501000, E2) == 111);
+  const uint64_t BeforeFastHits = Cache.FastHits;
+  const auto T0 = std::chrono::steady_clock::now();
+  uint64_t Sink = 0;
+  for (uint32_t i = 0; i < 100000; ++i) {
+    Sink += Cache.Lookup(0x501000, E2);
+  }
+  const auto T1 = std::chrono::steady_clock::now();
+  assert(Sink == 100000ULL * 111ULL);
+  assert(Cache.FastHits == BeforeFastHits + 100000);
+  const double NsPerLookup =
+      std::chrono::duration<double, std::nano>(T1 - T0).count() / 100000.0;
+  std::printf("TestTailCache: MRU 100k lookups = %.2f ns/op\n", NsPerLookup);
+
+  // Epoch bump invalidates MRU fast-path as well.
+  FEXWasmBumpTailCacheEpoch();
+  const uint64_t E3 = GlobalWasmTailCacheEpoch.load();
+  assert(Cache.Lookup(0x501000, E3) == 0);
+  assert(Cache.LastEntry.GuestRIP == 0);
 
   return 0;
 }
