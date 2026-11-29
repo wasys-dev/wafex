@@ -137,7 +137,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
         sh_link.unlink()
-    sh_link.symlink_to("dash")
+    sh_link.symlink_to("/usr/bin/dash")
     return staged_host, staged_guest
 
 
@@ -257,18 +257,46 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def remove_path_if_exists(path: Path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
 def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
     src = preseed_prefix.resolve(strict=True)
     if not src.is_dir():
         raise ValueError(f"--preseed-prefix is not a directory: {src}")
-    staged = []
-    for rel in ("root/.wine", "tmp/wineprefix"):
-        dst = rootfs / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
-        (dst / ".update-timestamp").write_text("disable\n", encoding="utf-8")
-        staged.append(rel)
-    return staged
+
+    wineprefix_dst = rootfs / "tmp/wineprefix"
+    root_wine_link = rootfs / "root/.wine"
+    remove_path_if_exists(wineprefix_dst)
+    remove_path_if_exists(root_wine_link)
+
+    wineprefix_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, wineprefix_dst, symlinks=True)
+    (wineprefix_dst / ".update-timestamp").write_text("disable\n", encoding="utf-8")
+
+    root_wine_link.parent.mkdir(parents=True, exist_ok=True)
+    root_wine_link.symlink_to("/tmp/wineprefix")
+    return ["tmp/wineprefix"]
+
+
+def ensure_dynamic_linker_symlink(rootfs: Path):
+    ld_name = "ld-linux-x86-64.so.2"
+    lib64_dir = rootfs / "lib64"
+    lib64_dir.mkdir(parents=True, exist_ok=True)
+    dst_link = lib64_dir / ld_name
+    if dst_link.exists() or dst_link.is_symlink():
+        return None
+    for rel_dir in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu", "usr/lib64"):
+        candidate = rootfs / rel_dir / ld_name
+        if candidate.exists() or candidate.is_symlink():
+            target = f"/{rel_dir}/{ld_name}"
+            dst_link.symlink_to(target)
+            return f"lib64/{ld_name} -> {target}"
+    return None
 
 
 def ensure_wine_launcher_symlinks(rootfs: Path):
@@ -353,6 +381,7 @@ def main():
                 extracted_debs.append(deb.name)
 
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
+        created_ld_link = ensure_dynamic_linker_symlink(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
 
         preseeded_targets = []
@@ -384,7 +413,7 @@ def main():
             out_ext4 = args.output_ext4.resolve()
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(
-                ["mke2fs", "-t", "ext4", "-d", str(rootfs), "-m", "0", "-F", str(out_ext4), f"{args.size_mib}M"],
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-d", str(rootfs), "-m", "0", "-F", str(out_ext4), f"{args.size_mib}M"],
                 check=True,
             )
     else:
@@ -392,7 +421,7 @@ def main():
         staged_guest = [f"usr/lib/x86_64-linux-gnu/{guest_thunk_target_name(p.name)}" for p in guest_thunks]
         if args.local_debs is not None and args.local_debs.is_dir():
             extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
-        preseeded_targets = ["root/.wine", "tmp/wineprefix"] if args.preseed_prefix is not None else []
+        preseeded_targets = ["tmp/wineprefix"] if args.preseed_prefix is not None else []
         staged_dxvk_dlls = []
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
@@ -415,7 +444,7 @@ def main():
         "preseededTargets": preseeded_targets,
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineFastRun": "usr/local/bin/wine-fast-run",
-        "shTarget": "dash",
+        "shTarget": "/usr/bin/dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
     manifest_out.parent.mkdir(parents=True, exist_ok=True)

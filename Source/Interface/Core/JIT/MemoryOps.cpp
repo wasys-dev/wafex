@@ -134,12 +134,37 @@ void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListV
     return;
   }
 
-  Function.LocalSet(WasmScratchLocal0);
+  Require(OffsetScale != 0, "Wasm64 memory address offset scale must be nonzero");
   if (!Offset.IsImmediate()) {
     const auto* OffsetHeader = IR.GetOp<IR::IROp_Header>(Offset);
     Require(OffsetHeader->Size == IR::OpSize::i32Bit || OffsetHeader->Size == IR::OpSize::i64Bit, "Wasm64 memory address offset must be an "
                                                                                                   "i32 or i64 GPR value");
+    uint64_t ConstOffset = 0;
+    bool IsConstOffset = false;
+    if (OffsetHeader->Op == IR::IROps::OP_INLINECONSTANT) {
+      ConstOffset = IR.GetOp<IR::IROp_InlineConstant>(Offset)->Constant;
+      IsConstOffset = true;
+    } else if (OffsetHeader->Op == IR::IROps::OP_CONSTANT) {
+      ConstOffset = IR.GetOp<IR::IROp_Constant>(Offset)->Constant;
+      IsConstOffset = true;
+    }
+    if (IsConstOffset) {
+      uint64_t Extended = ConstOffset;
+      switch (OffsetType) {
+      case IR::MemOffsetType::SXTX: break;
+      case IR::MemOffsetType::UXTW: Extended = static_cast<uint32_t>(ConstOffset); break;
+      case IR::MemOffsetType::SXTW: Extended = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(ConstOffset))); break;
+      default: ERROR_AND_DIE_FMT("Wasm64 memory address has an unknown offset extension");
+      }
+      const uint64_t Scaled = Extended * static_cast<uint64_t>(OffsetScale);
+      if (Scaled != 0) {
+        Function.I64Const(std::bit_cast<int64_t>(Scaled));
+        Function.I64Add();
+      }
+      return;
+    }
   }
+
   EmitValue(Function, IR, Offset, GuestEntry);
   switch (OffsetType) {
   case IR::MemOffsetType::SXTX: break;
@@ -156,12 +181,15 @@ void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListV
   default: ERROR_AND_DIE_FMT("Wasm64 memory address has an unknown offset extension");
   }
 
-  Require(OffsetScale != 0, "Wasm64 memory address offset scale must be nonzero");
   if (OffsetScale != 1) {
-    Function.I64Const(OffsetScale);
-    Function.I64Mul();
+    if (std::has_single_bit(OffsetScale)) {
+      Function.I64Const(std::countr_zero(OffsetScale));
+      Function.I64Shl();
+    } else {
+      Function.I64Const(OffsetScale);
+      Function.I64Mul();
+    }
   }
-  Function.LocalGet(WasmScratchLocal0);
   Function.I64Add();
 }
 
@@ -437,9 +465,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(AddressLocal);
     Function.LocalGet(WasmScratchLocal1);
     Function.LocalSet(ValueLocal);
@@ -467,9 +492,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, 2 * ValueBytes);
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(AddressLocal);
     Function.LocalGet(WasmScratchLocal1);
     Function.LocalSet(Value1Local);

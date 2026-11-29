@@ -400,5 +400,20 @@ test("DisplayImports ARGB8888 and XRGB8888 swizzle matches byte-exact RGBA for a
   assert.equal(api.surface_present(h3, 0, 0, 2, 1, 0), 0);
   assert.deepEqual(Array.from(presented[2]), [0x03, 0x02, 0x01, 0xff, 0x06, 0x05, 0x04, 0xff]);
 
+  // Aligned RGBA8888 ([a, b, g, r] -> [r, g, b, a])
+  const h4 = api.surface_create(2, 1, FexDispPixelFormat.RGBA8888, 4096n, 8);
+  memBytes.set([0x44, 0x11, 0x22, 0x33, 0xdd, 0xaa, 0xbb, 0xcc], 4096);
+  assert.equal(api.surface_present(h4, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[3]), [0x33, 0x22, 0x11, 0x44, 0xcc, 0xbb, 0xaa, 0xdd]);
+
+  // writeSurfaceRgba fast-path round-trip for RGBA8888 and ARGB8888
+  assert.equal(disp.writeSurfaceRgba(h4, new Uint8Array([0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80])), 0);
+  assert.equal(api.surface_present(h4, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[4]), [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80]);
+
+  assert.equal(disp.writeSurfaceRgba(h1, new Uint8Array([0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22])), 0);
+  assert.equal(api.surface_present(h1, 0, 0, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[5]), [0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22]);
+
   disp.close();
 });

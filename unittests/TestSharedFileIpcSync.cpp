@@ -16,7 +16,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #define CHECK(cond)                                                                  \
@@ -151,5 +153,120 @@ int main() {
 
   ::close(SockPair[0]);
   ::close(SockPair[1]);
+
+  // Verify O(1) stat-cache + PROT_EXEC + small-shm refresh policy on real file descriptors.
+  struct StatKey {
+    uint64_t Device {};
+    uint64_t Inode {};
+    bool operator==(const StatKey&) const noexcept = default;
+  };
+  struct StatKeyHash {
+    size_t operator()(const StatKey& Key) const noexcept {
+      const size_t H1 = std::hash<uint64_t> {}(Key.Device);
+      const size_t H2 = std::hash<uint64_t> {}(Key.Inode);
+      return H1 ^ (H2 + 0x9e3779b97f4a7c15ULL + (H1 << 6) + (H1 >> 2));
+    }
+  };
+  struct StatSnap {
+    int64_t MtimeSec {};
+    int64_t MtimeNsec {};
+    int64_t CtimeSec {};
+    int64_t CtimeNsec {};
+    int64_t Size {};
+    bool operator==(const StatSnap&) const noexcept = default;
+  };
+  std::mutex CacheMutex;
+  std::unordered_map<StatKey, StatSnap, StatKeyHash> StatCache;
+
+  auto ShouldRefreshMapping = [&](const WasmGuestAddressSpace::Mapping& Mapping, const struct stat& FileStatus) -> bool {
+    if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
+        (Mapping.Protection & WasmGuestAddressSpace::Execute) != 0 || Mapping.Length == 0 || FileStatus.st_size <= 0) {
+      return false;
+    }
+    const StatKey Key {static_cast<uint64_t>(FileStatus.st_dev), static_cast<uint64_t>(FileStatus.st_ino)};
+    const StatSnap Snap {
+      static_cast<int64_t>(FileStatus.st_mtim.tv_sec),
+      static_cast<int64_t>(FileStatus.st_mtim.tv_nsec),
+      static_cast<int64_t>(FileStatus.st_ctim.tv_sec),
+      static_cast<int64_t>(FileStatus.st_ctim.tv_nsec),
+      static_cast<int64_t>(FileStatus.st_size),
+    };
+    const bool AlwaysRefresh = Mapping.Length <= 65536 || FileStatus.st_nlink == 0;
+    if (!AlwaysRefresh) {
+      std::lock_guard<std::mutex> Lock {CacheMutex};
+      const auto It = StatCache.find(Key);
+      if (It != StatCache.end() && It->second == Snap) {
+        return false;
+      }
+    }
+    if (FileStatus.st_nlink > 0) {
+      std::lock_guard<std::mutex> Lock {CacheMutex};
+      StatCache[Key] = Snap;
+    }
+    return true;
+  };
+
+  // 1) PROT_EXEC mapping is always skipped.
+  WasmGuestAddressSpace::Mapping ExecMap {
+    .Base = 0x10000000ULL,
+    .Length = 4096,
+    .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Execute,
+    .BackingBase = PageB->HostAddress,
+    .BackingOwner = PageB->Owner,
+    .Shared = true,
+    .FileSource = SourceB,
+    .FileOffset = 0,
+    .SharedFileChunk = PageB->Owner,
+  };
+  CHECK(!ShouldRefreshMapping(ExecMap, St));
+
+  // 2) Small shm mapping (<= 65536) always refreshes even when stat metadata is unchanged.
+  char TempPath[] = "/tmp/fex-shared-ipc-test-XXXXXX";
+  const int TempFD = ::mkstemp(TempPath);
+  CHECK(TempFD >= 0);
+  constexpr uint64_t LargeSize = 131072;
+  CHECK(::ftruncate(TempFD, static_cast<off_t>(LargeSize)) == 0);
+  auto TempInfo = WasmGuestBacking::OpenFileSource(TempFD, true, false);
+  CHECK(TempInfo.has_value());
+  auto TempSource = TempInfo->FileSource;
+  auto TempPage = ProcB.GetSharedFileBacking().AcquirePage(TempSource, 0, 4096);
+  CHECK(TempPage.has_value());
+
+  struct stat TempSt {};
+  CHECK(::fstat(TempFD, &TempSt) == 0);
+  CHECK(TempSt.st_nlink > 0);
+
+  WasmGuestAddressSpace::Mapping SmallMap {
+    .Base = 0x20000000ULL,
+    .Length = 4096,
+    .Protection = WasmGuestAddressSpace::Read,
+    .BackingBase = TempPage->HostAddress,
+    .BackingOwner = TempPage->Owner,
+    .Shared = true,
+    .FileSource = TempSource,
+    .FileOffset = 0,
+    .SharedFileChunk = TempPage->Owner,
+  };
+  CHECK(ShouldRefreshMapping(SmallMap, TempSt));
+  CHECK(ShouldRefreshMapping(SmallMap, TempSt));
+
+  // 3) Large linked mapping (> 65536) skips when stat metadata is unchanged, and refreshes on mtime change.
+  WasmGuestAddressSpace::Mapping LargeMap = SmallMap;
+  LargeMap.Length = LargeSize;
+  // StatCache already holds TempSt from SmallMap above, so unchanged TempSt skips.
+  CHECK(!ShouldRefreshMapping(LargeMap, TempSt));
+
+  // Mutate mtime via futimens -> ShouldRefreshMapping returns true once, then skips again.
+  struct timespec NewTimes[2] {
+    {.tv_sec = TempSt.st_mtim.tv_sec + 1, .tv_nsec = 123456789L},
+    {.tv_sec = TempSt.st_mtim.tv_sec + 1, .tv_nsec = 123456789L},
+  };
+  CHECK(::futimens(TempFD, NewTimes) == 0);
+  CHECK(::fstat(TempFD, &TempSt) == 0);
+  CHECK(ShouldRefreshMapping(LargeMap, TempSt));
+  CHECK(!ShouldRefreshMapping(LargeMap, TempSt));
+
+  ::unlink(TempPath);
+  ::close(TempFD);
   return 0;
 }

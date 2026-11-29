@@ -23,11 +23,13 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <mutex>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -46,6 +48,41 @@ std::uint64_t ErrorResult(int Error) noexcept {
 std::uint64_t HostErrorResult() noexcept {
   const int Error = errno;
   return ErrorResult(Error != 0 ? Error : EIO);
+}
+
+struct SharedMappingStatKey {
+  std::uint64_t Device {};
+  std::uint64_t Inode {};
+
+  bool operator==(const SharedMappingStatKey&) const noexcept = default;
+};
+
+struct SharedMappingStatKeyHash {
+  std::size_t operator()(const SharedMappingStatKey& Key) const noexcept {
+    const std::size_t H1 = std::hash<std::uint64_t> {}(Key.Device);
+    const std::size_t H2 = std::hash<std::uint64_t> {}(Key.Inode);
+    return H1 ^ (H2 + 0x9e3779b97f4a7c15ULL + (H1 << 6) + (H1 >> 2));
+  }
+};
+
+struct SharedMappingStatSnapshot {
+  std::int64_t MtimeSec {};
+  std::int64_t MtimeNsec {};
+  std::int64_t CtimeSec {};
+  std::int64_t CtimeNsec {};
+  std::int64_t Size {};
+
+  bool operator==(const SharedMappingStatSnapshot&) const noexcept = default;
+};
+
+struct SharedMappingStatCache {
+  std::mutex Mutex;
+  std::unordered_map<SharedMappingStatKey, SharedMappingStatSnapshot, SharedMappingStatKeyHash> Entries;
+};
+
+SharedMappingStatCache& GetSharedMappingStatCache() noexcept {
+  static SharedMappingStatCache Cache;
+  return Cache;
 }
 
 class ScopedSyncFD final {
@@ -545,9 +582,11 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
     return;
   }
 
-  std::array<std::byte, 65536> ReadBuffer {};
+  std::vector<std::byte> ReadBuffer;
+  std::unordered_map<SharedMappingStatKey, SharedMappingStatSnapshot, SharedMappingStatKeyHash> ObservedStats;
   for (const auto& Mapping : Mappings) {
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
+        (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0 ||
         Mapping.Length == 0 || Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
       continue;
     }
@@ -559,6 +598,31 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
     if (::fstat(SourceFD, &FileStatus) != 0 || FileStatus.st_size <= 0) {
       continue;
     }
+    const SharedMappingStatKey StatKey {
+      static_cast<std::uint64_t>(FileStatus.st_dev),
+      static_cast<std::uint64_t>(FileStatus.st_ino),
+    };
+    const SharedMappingStatSnapshot CurrentStat {
+      static_cast<std::int64_t>(FileStatus.st_mtim.tv_sec),
+      static_cast<std::int64_t>(FileStatus.st_mtim.tv_nsec),
+      static_cast<std::int64_t>(FileStatus.st_ctim.tv_sec),
+      static_cast<std::int64_t>(FileStatus.st_ctim.tv_nsec),
+      static_cast<std::int64_t>(FileStatus.st_size),
+    };
+    constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
+    const bool AlwaysRefresh = Mapping.Length <= SmallShmRefreshThreshold || FileStatus.st_nlink == 0;
+    if (!AlwaysRefresh) {
+      auto& StatCache = GetSharedMappingStatCache();
+      std::lock_guard<std::mutex> CacheLock {StatCache.Mutex};
+      const auto It = StatCache.Entries.find(StatKey);
+      if (It != StatCache.Entries.end() && It->second == CurrentStat) {
+        continue;
+      }
+    }
+    if (FileStatus.st_nlink > 0) {
+      ObservedStats[StatKey] = CurrentStat;
+    }
+
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
     if (Mapping.FileOffset >= FileSize) {
       continue;
@@ -571,6 +635,9 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
       continue;
     }
 
+    if (ReadBuffer.empty()) {
+      ReadBuffer.resize(65536);
+    }
     const std::uint64_t RangeEnd = std::min<std::uint64_t>(FileSize, Mapping.FileOffset + Mapping.Length);
     std::uint64_t Cursor = Mapping.FileOffset;
     while (Cursor < RangeEnd) {
@@ -599,6 +666,13 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
         break;
       }
       Cursor += TotalRead;
+    }
+  }
+  if (!ObservedStats.empty()) {
+    auto& StatCache = GetSharedMappingStatCache();
+    std::lock_guard<std::mutex> CacheLock {StatCache.Mutex};
+    for (const auto& [Key, Snapshot] : ObservedStats) {
+      StatCache.Entries[Key] = Snapshot;
     }
   }
 }

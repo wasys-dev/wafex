@@ -651,7 +651,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
                                  [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); });
   if (static_cast<int64_t>(Res) >= 0) {
     struct stat St {};
-    if (::fstat(static_cast<int>(FD), &St) == 0 && !S_ISREG(St.st_mode)) {
+    if (::fstat(static_cast<int>(FD), &St) == 0 && (S_ISSOCK(St.st_mode) || S_ISFIFO(St.st_mode))) {
       FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
     }
   }
@@ -661,7 +661,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   {
     struct stat St {};
-    if (::fstat(static_cast<int>(FD), &St) == 0 && !S_ISREG(St.st_mode)) {
+    if (::fstat(static_cast<int>(FD), &St) == 0 && (S_ISSOCK(St.st_mode) || S_ISFIFO(St.st_mode))) {
       FEXWasmSyncSharedMappingsForIpcSend(Frame);
     }
   }
