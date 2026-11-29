@@ -1653,3 +1653,192 @@ test("Vulkan 0x124 blitImage, 0x125 MRT render pass, and multi-set 0..3 binding"
   assert.ok(ops.some((op) => op[0] === "setViewport" && op[3] === 128 && op[4] === 128));
   exec.destroy();
 });
+
+test("Vulkan 0x126..0x12A indirect/blend/stencil, compute push constants, and separate sampler/image bindings", () => {
+  const ops = [];
+  const createdBuffers = [];
+  const createdTextures = [];
+  const createdBindGroups = [];
+  let nextBufId = 1;
+  let nextTexId = 1;
+  const mockDevice = {
+    queue: {
+      submit: () => {},
+      writeBuffer: (buf, off, data) =>
+        ops.push(["writeBuffer", buf.id, off, new Float32Array(data.buffer, data.byteOffset, 1)[0]]),
+    },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => {
+      const b = { id: nextBufId++, desc, destroy() {} };
+      createdBuffers.push(b);
+      return b;
+    },
+    createTexture: (desc) => {
+      const t = { id: nextTexId++, desc, createView: () => ({ texId: nextTexId - 1 }), destroy() {} };
+      createdTextures.push(t);
+      return t;
+    },
+    createSampler: (desc) => ({ samplerDesc: desc }),
+    createBindGroup: (desc) => {
+      const bg = { id: createdBindGroups.length + 1, desc };
+      createdBindGroups.push(bg);
+      return bg;
+    },
+    createComputePipeline: (desc) => ({ kind: "compute", desc, getBindGroupLayout: (s) => ({ s }) }),
+    createRenderPipeline: (desc) => ({ kind: "graphics", desc, getBindGroupLayout: (s) => ({ s }) }),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => ops.push(["beginComputePass"]),
+        setBindGroup: (idx, bg) => ops.push(["csBindGroup", idx, bg.id]),
+        dispatchWorkgroups: (x, y, z) => ops.push(["dispatch", x, y, z]),
+        dispatchWorkgroupsIndirect: (buf, off) => ops.push(["dispatchIndirect", buf.id, off]),
+        end: () => ops.push(["endComputePass"]),
+      }),
+      beginRenderPass: () => ({
+        setPipeline: () => ops.push(["beginRenderPass"]),
+        setBindGroup: (idx, bg) => ops.push(["rsBindGroup", idx, bg.id]),
+        setBlendConstant: (c) => ops.push(["blendConstant", c.r, c.g, c.b, c.a]),
+        setStencilReference: (r) => ops.push(["stencilRef", r]),
+        drawIndirect: (buf, off) => ops.push(["drawIndirect", buf.id, off]),
+        drawIndexedIndirect: (buf, off) => ops.push(["drawIndexedIndirect", buf.id, off]),
+        end: () => ops.push(["endRenderPass"]),
+      }),
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+
+  const csWgsl = new TextEncoder().encode(
+    "// WGSL\nstruct PC { val: f32 }\nvar<immediate> pc: PC;\n@compute @workgroup_size(1) fn main() { _ = pc.val; }\n",
+  );
+  const vsWgsl = new TextEncoder().encode(
+    "// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n",
+  );
+  const fsWgsl = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  const staging = new Uint8Array(1024);
+  staging.set(csWgsl, 0);
+  staging.set(vsWgsl, 256);
+  staging.set(fsWgsl, 512);
+  new DataView(staging.buffer).setFloat32(768, 3.0, true);
+  new DataView(staging.buffer).setFloat32(800, 7.0, true);
+
+  const ring = new Uint8Array(1024);
+  const v = new DataView(ring.buffer);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, flags, fill) => {
+    writeHdr(v, off, type, size, flags);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, flags, size, staging));
+    off += size;
+  };
+
+  // Indirect buffer (usage 0x100 -> GPUBufferUsage.INDIRECT)
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 24, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setUint32(o + 12, 128, true); v.setUint32(o + 16, 0x100, true);
+  });
+  // Storage image (usage 0x08, format=0 -> rgba8unorm + STORAGE_BINDING)
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE, 28, 0, (o) => {
+    v.setUint32(o + 8, 20, true); v.setUint32(o + 12, 32, true); v.setUint32(o + 16, 32, true);
+    v.setUint32(o + 20, 0, true); v.setUint32(o + 24, 0x08, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SAMPLER, 28, 0, (o) => {
+    v.setUint32(o + 8, 30, true);
+  });
+  // Separate sampler (flag 8), sampled image (flag 16), storage image (flag 32)
+  push(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 40, 8, (o) => {
+    v.setUint32(o + 8, 40, true); v.setUint32(o + 16, 0, true); v.setBigUint64(o + 24, 30n, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 40, 16, (o) => {
+    v.setUint32(o + 8, 40, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 20, 20, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, 40, 32, (o) => {
+    v.setUint32(o + 8, 40, true); v.setUint32(o + 16, 2, true); v.setUint32(o + 20, 20, true);
+  });
+
+  // Shaders & pipelines
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 32, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 20, csWgsl.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 16, 256, true); v.setUint32(o + 20, vsWgsl.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 4, true); v.setUint32(o + 16, 512, true); v.setUint32(o + 20, fsWgsl.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, 24, 0, (o) => {
+    v.setUint32(o + 8, 50, true); v.setUint32(o + 16, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, 0, (o) => {
+    v.setUint32(o + 8, 51, true); v.setUint32(o + 16, 2, true); v.setUint32(o + 20, 3, true);
+  });
+
+  // Compute pass: bind pipeline, bind group 40, push 3.0 -> dispatch, push 7.0 -> dispatchIndirect
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 50, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 0, true); v.setUint32(o + 16, 40, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, 32, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 20, 4, true); v.setUint32(o + 24, 768, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DISPATCH, 24, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 12, 1, true); v.setUint32(o + 16, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, 32, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 20, 4, true); v.setUint32(o + 24, 800, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, 24, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 16n, true);
+  });
+
+  // Render pass: 0x129 blend constants, 0x12A stencil ref, 0x126 drawIndirect, 0x127 drawIndexedIndirect
+  push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 51, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, 24, 0, (o) => {
+    v.setFloat32(o + 8, 0.25, true); v.setFloat32(o + 12, 0.5, true);
+    v.setFloat32(o + 16, 0.75, true); v.setFloat32(o + 20, 1.0, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, 16, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 0x5a, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, 32, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 0n, true);
+    v.setUint32(o + 24, 2, true); v.setUint32(o + 28, 16, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, 32, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 32n, true);
+    v.setUint32(o + 24, 2, true); v.setUint32(o + 28, 20, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, 0, () => {});
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, 0, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.ok((createdBuffers[0].desc.usage & 0x0100) !== 0, "INDIRECT buffer usage bit set");
+  assert.equal(createdTextures[0].desc.format, "rgba8unorm");
+  assert.ok((createdTextures[0].desc.usage & 0x0008) !== 0, "STORAGE_BINDING texture usage bit set");
+  assert.ok(createdBindGroups.some((bg) => bg.desc.entries.length === 3), "bind group 40 has 3 separate entries");
+  assert.ok(ops.some((op) => op[0] === "writeBuffer" && op[3] === 3.0));
+  assert.ok(ops.some((op) => op[0] === "writeBuffer" && op[3] === 7.0));
+  assert.ok(ops.some((op) => op[0] === "dispatchIndirect" && op[1] === 1 && op[2] === 16));
+  assert.ok(ops.some((op) => op[0] === "blendConstant" && op[1] === 0.25 && op[4] === 1.0));
+  assert.ok(ops.some((op) => op[0] === "stencilRef" && op[1] === 0x5a));
+  assert.ok(ops.some((op) => op[0] === "drawIndirect" && op[1] === 1 && op[2] === 0));
+  assert.ok(ops.some((op) => op[0] === "drawIndirect" && op[1] === 1 && op[2] === 16));
+  assert.ok(ops.some((op) => op[0] === "drawIndexedIndirect" && op[1] === 1 && op[2] === 32));
+  assert.ok(ops.some((op) => op[0] === "drawIndexedIndirect" && op[1] === 1 && op[2] === 52));
+  exec.destroy();
+});
