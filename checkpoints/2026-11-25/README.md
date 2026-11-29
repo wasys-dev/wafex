@@ -5342,3 +5342,20 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`8958.00 GiB/s`** (`+3.2%`)
     - New metrics: `opfs_coalesced_write_io = 713.88 MiB/s`, `vulkan_bindgroup_cache_hit = 194368 batches/s` (`bindGroupCreates: 1`).
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`1.05 sec`), Node tests **`79/79`** (`902.36 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, pruned Wave 12 temp worktrees/branches & `.swarm-tmp/{thunk-tools,latest-thunks}` (`CPIO_EXT4_COUNT=0`), separation audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 13 (`fex-wasm-jit` octopus `48b34b5`; `HighCWu/distro` `91ea9d1`) — Mesa Zink PASS, Xwayland+xterm PASS, Soft-TLB Micro-Cache, Persistent Code Cache & Display/Audio Buffer Reuse**:
+  - `@code-cache` (`da7226a`): Added 1-entry last-page micro-TLB (`LastEntry`, `MicroTlbHits`) in `Source/FEXWasm/GuestMemoryCache.h` with multi-threaded epoch invalidation (`GuestMemoryCache` `1/1`).
+  - `@remap-alias` (`12b40e8`): Added `Source/Interface/Utils/PersistentCodeCache.mjs` (FNV-1a hash + LRU + IndexedDB/Node fallback) wired into `GeneratedCodeArena.mjs` + `code_arena_module_cache` benchmark (`68661.44 publishes/s`, `199/200` hits) (`test/code-arena-cache.test.mjs` + `generated-code-arena.test.mjs` `9/9`).
+  - `@x87-fwait` (`5945d24`): Reused per-surface `rgbaBuffer` scratch + cached `memory.buffer` views in `DisplayImports.js` and `pcmScratch` slab + cached views in `AudioImports.js` (`display-imports` + `audio-imports` `10/10`).
+  - `@mntns-ioctl` (`f06cd25`): Added `--clipboard TEXT` (`?clipboard=`) in `serve-fex-browser.py` + `fex-browser-runner.html`, and `--preseed-prefix DIR` + `usr/local/bin/wine-fast-run` in `assemble-wine-rootfs.py` (`wine-rootfs-assembler` `5/5`).
+  - `@public-ntfs` (`91ea9d1` on `HighCWu/distro`): Added dual-arch `distro/unix-scm-rights-runtime/` (`UNIX_SCM_RIGHTS_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` Hardware Verification**:
+    - Check 2 (`Xwayland :0 -noreset` + `/usr/bin/xterm -fa "DejaVu Sans Mono"`): **`XWAYLAND_UP=1` + `XTERM_STILL_RUNNING=1`**, `PAGE_ERRORS: []`.
+    - Check 3 (Mesa Zink `/usr/bin/es2gears_wayland` with `/usr/share/X11/xkb`): **`RESULT: PASS`** (`ZINK_STILL_RUNNING=1`, `PAGE_ERRORS: []`).
+    - Check 4 (`vkcube` `dlopen` diagnostic): Pinned exact `libvulkan.so.1` link gap (`undefined symbol: fex_vkCmdSetPatchControlPointsEXT` missing from `libvulkan_interface.cpp` thunkgen declarations, queued for Wave 14).
+    - Check 1 (Clipboard): Guest -> Host (`GUEST_TO_HOST_W13`) passed; Host -> Guest `GUEST_READ=NO_OFFER` queued for Wave 14 `worker.js` `fex_disp_v1.clipboard_get` wiring check.
+    - Check 5 (Wine 9.0): Cold prefix init exceeded 260s watchdog; queued for Wave 14 with `--preseed-prefix` + `wineserver -k`.
+  - **Phase 6 Benchmark Highlights (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w13.json`)**:
+    - `code_arena_module_cache`: **`68661.44 publishes/s`** (`hits: 199`, `misses: 1`, `bytesSaved: 17512`).
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`9.98 us/op`** (`-38.23%`).
+    - `gpu_command_ring_throughput`: `1.51B` -> **`1.62B packets/s`** (`+6.89%`).
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`1.43 sec`), Node tests **`84/84`** (`882.07 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, separation audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
