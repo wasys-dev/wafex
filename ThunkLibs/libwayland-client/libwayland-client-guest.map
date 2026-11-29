@@ -40,7 +40,10 @@
     fex_wl_pointer_add_listener;
     fex_wl_clipboard_set_text;
     wl_display_connect;
+    wl_display_connect_to_fd;
     wl_display_disconnect;
+    wl_display_get_error;
+    wl_display_get_protocol_error;
     wl_display_dispatch;
     wl_display_dispatch_pending;
     wl_display_dispatch_queue;
@@ -54,7 +57,12 @@
     wl_display_read_events;
     wl_display_cancel_read;
     wl_display_roundtrip;
+    wl_display_roundtrip_queue;
+    wl_proxy_create;
+    wl_proxy_create_wrapper;
+    wl_proxy_wrapper_destroy;
     wl_proxy_add_listener;
+    wl_proxy_add_dispatcher;
     wl_proxy_get_listener;
     wl_proxy_set_user_data;
     wl_proxy_get_user_data;
@@ -69,6 +77,10 @@
     wl_proxy_marshal_constructor;
     wl_proxy_marshal_constructor_versioned;
     wl_proxy_marshal_flags;
+    wl_proxy_marshal_array;
+    wl_proxy_marshal_array_constructor;
+    wl_proxy_marshal_array_constructor_versioned;
+    wl_proxy_marshal_array_flags;
     wl_log_set_handler_client;
     wl_array_init;
     wl_array_release;
