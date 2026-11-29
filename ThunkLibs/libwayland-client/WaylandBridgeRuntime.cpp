@@ -20,6 +20,8 @@ namespace {
 std::mutex g_wl_mutex;
 std::string g_wl_clipboard_text;
 std::vector<wl_data_device*> g_data_devices;
+uint32_t g_idle_polls_since_clip_sync = 0;
+std::vector<char> g_clipboard_scratch;
 
 #if !defined(__wasm__)
 FexWlHostDispatch g_wl_host_dispatch{};
@@ -382,6 +384,7 @@ void ResetWaylandBridgeForTesting() noexcept {
   g_wl_host_dispatch = FexWlHostDispatch{};
   g_wl_clipboard_text.clear();
   g_data_devices.clear();
+  g_idle_polls_since_clip_sync = 0;
 #endif
 }
 
@@ -524,13 +527,27 @@ int fex_wl_display_dispatch(wl_display* display) {
   if (!display) {
     return -1;
   }
-  if (SyncHostClipboard()) {
-    NotifyDataDevicesClipboardChanged();
-  }
   FexWlEventRing ring{};
   ring.capacity = FEX_WL_EVENT_RING_CAPACITY;
   const int32_t count = fex::wl::PollDisplayEvents(
       display, &ring, FEX_WL_EVENT_RING_CAPACITY);
+
+  bool should_sync_clip = false;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    if (!g_data_devices.empty()) {
+      if (count > 0 || (g_idle_polls_since_clip_sync % 16u) == 0u) {
+        should_sync_clip = true;
+        g_idle_polls_since_clip_sync = 1u;
+      } else {
+        ++g_idle_polls_since_clip_sync;
+      }
+    }
+  }
+  if (should_sync_clip && SyncHostClipboard()) {
+    NotifyDataDevicesClipboardChanged();
+  }
+
   if (count <= 0) {
     return 0;
   }
@@ -883,20 +900,28 @@ struct wl_data_offer {
 static uint32_t g_next_subsurface_z = 1;
 
 static bool SyncHostClipboard() noexcept {
-  std::vector<char> buf(65536);
+  static constexpr size_t kClipBufSize = 65536;
+  char* buf_ptr = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    if (g_clipboard_scratch.size() < kClipBufSize) {
+      g_clipboard_scratch.resize(kClipBufSize);
+    }
+    buf_ptr = g_clipboard_scratch.data();
+  }
   const int32_t n = fex_disp_clipboard_get(
-      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf.data())),
-      static_cast<uint32_t>(buf.size() - 1));
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf_ptr)),
+      static_cast<uint32_t>(kClipBufSize - 1));
   if (n <= 0) {
     return false;
   }
-  const size_t len = std::min<size_t>(static_cast<size_t>(n), buf.size() - 1);
+  const size_t len = std::min<size_t>(static_cast<size_t>(n), kClipBufSize - 1);
   std::lock_guard<std::mutex> lock(g_wl_mutex);
   if (g_wl_clipboard_text.size() == len &&
-      std::memcmp(g_wl_clipboard_text.data(), buf.data(), len) == 0) {
+      std::memcmp(g_wl_clipboard_text.data(), buf_ptr, len) == 0) {
     return false;
   }
-  g_wl_clipboard_text.assign(buf.data(), len);
+  g_wl_clipboard_text.assign(buf_ptr, len);
   return true;
 }
 
@@ -984,6 +1009,8 @@ int fex_wl_data_device_add_listener(wl_data_device* device, void (**listener)(vo
   if (!device || !listener) return -1;
   device->listener = listener;
   device->data = data;
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  g_idle_polls_since_clip_sync = 0;
   return 0;
 }
 

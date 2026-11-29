@@ -1351,6 +1351,31 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
   } else if (px->kind == PROXY_SHM) {
     MutexGuard lock(&g_wl_guest_mutex);
     px->shm_formats_pending = true;
+  } else if (px->kind == PROXY_DATA_DEVICE) {
+    if (px->handle) {
+      (void)fex_wl_data_device_add_listener(static_cast<wl_data_device*>(px->handle),
+                                            px->listener, px->user_data);
+    }
+    char clip_buf[4096]{};
+    const uint32_t clip_len = fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf));
+    if (clip_len > 0) {
+      GuestWlProxy* offer_px = AllocProxy(PROXY_DATA_OFFER, nullptr, px->version, px->real_display);
+      if (offer_px) {
+        if (px->listener[0]) {
+          using OfferFn = void (*)(void*, void*, void*);
+          reinterpret_cast<OfferFn>(px->listener[0])(px->user_data, px, offer_px);
+        }
+        if (offer_px->listener && offer_px->listener[0]) {
+          using MimeFn = void (*)(void*, void*, const char*);
+          reinterpret_cast<MimeFn>(offer_px->listener[0])(
+              offer_px->user_data, offer_px, "text/plain;charset=utf-8");
+        }
+        if (px->listener[5]) {
+          using SelFn = void (*)(void*, void*, void*);
+          reinterpret_cast<SelFn>(px->listener[5])(px->user_data, px, offer_px);
+        }
+      }
+    }
   }
   return 0;
 }
@@ -1499,6 +1524,55 @@ int wl_array_copy(struct wl_std_array* array, struct wl_std_array* source) {
   }
   array->size = source->size;
   return 0;
+}
+
+struct wl_list {
+  struct wl_list* prev;
+  struct wl_list* next;
+};
+
+void wl_list_init(struct wl_list* list) {
+  if (!list) return;
+  list->prev = list;
+  list->next = list;
+}
+
+void wl_list_insert(struct wl_list* list, struct wl_list* elm) {
+  if (!list || !elm) return;
+  elm->prev = list;
+  elm->next = list->next;
+  list->next = elm;
+  elm->next->prev = elm;
+}
+
+void wl_list_remove(struct wl_list* elm) {
+  if (!elm) return;
+  elm->prev->next = elm->next;
+  elm->next->prev = elm->prev;
+  elm->next = nullptr;
+  elm->prev = nullptr;
+}
+
+int wl_list_length(const struct wl_list* list) {
+  if (!list) return 0;
+  int count = 0;
+  for (const struct wl_list* e = list->next; e != list; e = e->next) {
+    ++count;
+  }
+  return count;
+}
+
+int wl_list_empty(const struct wl_list* list) {
+  if (!list) return 1;
+  return list->next == list ? 1 : 0;
+}
+
+void wl_list_insert_list(struct wl_list* list, struct wl_list* other) {
+  if (!list || !other || wl_list_empty(other)) return;
+  other->next->prev = list;
+  other->prev->next = list->next;
+  list->next->prev = other->prev;
+  list->next = other->next;
 }
 
 void wl_proxy_destroy(struct wl_proxy* proxy) {
@@ -1946,6 +2020,24 @@ void wl_data_offer_destroy(wl_data_offer* offer) { fex_wl_data_offer_destroy(off
 
 static char* g_guest_clipboard_text = nullptr;
 static uint32_t g_guest_clipboard_len = 0;
+
+__attribute__((weak))
+int fex_wl_data_device_add_listener(wl_data_device*, void (**)(void), void*) {
+  return 0;
+}
+
+__attribute__((weak))
+uint32_t fex_wl_clipboard_get_text(char* out_buf, uint32_t max_len) {
+  const uint32_t len = g_guest_clipboard_len;
+  if (out_buf && max_len > 0) {
+    const uint32_t copy_len = len < (max_len - 1u) ? len : (max_len - 1u);
+    if (copy_len > 0 && g_guest_clipboard_text) {
+      std::memcpy(out_buf, g_guest_clipboard_text, copy_len);
+    }
+    out_buf[copy_len] = '\0';
+  }
+  return len;
+}
 
 void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
   std::free(g_guest_clipboard_text);

@@ -51,6 +51,7 @@ struct MockWlHostState {
 
 static std::string g_mock_host_clipboard;
 static int g_mock_clipboard_set_calls = 0;
+static int g_mock_clipboard_get_calls = 0;
 
 extern "C" int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len) {
   ++g_mock_clipboard_set_calls;
@@ -60,6 +61,7 @@ extern "C" int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len) 
 }
 
 extern "C" int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap) {
+  ++g_mock_clipboard_get_calls;
   auto* dst = reinterpret_cast<char*>(static_cast<uintptr_t>(out_ptr));
   if (!dst || out_cap == 0) return 0;
   const uint32_t n = static_cast<uint32_t>(
@@ -361,9 +363,15 @@ int main() {
     };
     CHECK(fex_wl_data_device_add_listener(ddev, dd_listener, &dd_state) == 0);
     g_mock_host_clipboard = "from-browser-host-utf8";
+    const int get_before = g_mock_clipboard_get_calls;
     CHECK(fex_wl_display_dispatch(dpy) >= 0);
     CHECK(dd_state.last_offer != nullptr);
     CHECK(dd_state.last_offer == dd_state.last_sel);
+    // Idle polling throttling: next 8 idle dispatches should not issue redundant clipboard_get calls
+    for (int idle = 0; idle < 8; ++idle) {
+      CHECK(fex_wl_display_dispatch(dpy) == 0);
+    }
+    CHECK(g_mock_clipboard_get_calls == get_before + 1);
 
     char clip_buf[64]{};
     CHECK(fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf)) == 22u);

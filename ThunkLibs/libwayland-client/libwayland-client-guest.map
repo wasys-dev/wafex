@@ -74,6 +74,12 @@
     wl_array_release;
     wl_array_add;
     wl_array_copy;
+    wl_list_init;
+    wl_list_insert;
+    wl_list_remove;
+    wl_list_length;
+    wl_list_empty;
+    wl_list_insert_list;
     wl_display_interface;
     wl_registry_interface;
     wl_callback_interface;
