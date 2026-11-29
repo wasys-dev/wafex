@@ -5450,3 +5450,21 @@ machine and both devices closed, page and browser closed):
     - `opfs_block_device_io`: `731.85 MiB/s` -> **`979.49 MiB/s`** (`+33.84%`)
     - `opfs_coalesced_write_io`: **`787.01 MiB/s`**, `code_arena_module_cache`: **`110741.79 publishes/s`**, `display_buffer_reuse`: **`1.75x`**, `display_swizzle_throughput`: **`4093.30 MiB/s`**, `gpu_submit_batch_latency`: **`2.89 us/batch`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.17 sec`), Node tests **`96/96`** (`4835.28 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 19 (`fex-wasm-jit` octopus `e8d7b1f`; `HighCWu/distro` `653d914`) — Wine `EXCEPTION_BREAKPOINT` Root Cause Pinned, L2 `wineserver` `configure` Passed, `GuestAddressSpace` 1-Entry Cache & Audio `2685 MiB/s`**:
+  - `@mntns-ioctl` (`69da0f8`): Passed `--srcdir=<wine_src>` + minimal POSIX-only configure flags to `configure-wasm64` in `scripts/build-l2-wineserver-wasm64.py` (`wine-rootfs-assembler` `10/10`).
+  - `@code-cache` (`23c9a62`): Audited `GuestAddressSpace.{h,cpp}` for `RtlCreateHeap` subrange commit/guard-page invariants, added `g_LastMappingCache` + `SnapshotSeq` + `LastMappingCacheHits`, and added Wine-heap-pattern test in `unittests/TestGuestAddressSpaceLazyReserve.cpp` (`2/2`).
+  - `@x87-fwait` (`fb375a3`): Added compile-time `Op_Constant` masking in `MoveOps.cpp`, full-width `Bfe`/`Sbfe` direct copy, identity `and -1`/`or 0`/`xor 0`/`shift 0` elision in `ALUOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`0294cc9`): Cached typed-array views + contiguous/wrapped S16LE/F32LE/S32LE fast-paths in `runtime/private-audio/AudioImports.js` and added `audio_pcm_ring_throughput` (`2685.23 MiB/s`) to `scripts/bench-fex-wasm.mjs` (`5/5`).
+  - `@public-ntfs` (`653d914` on `HighCWu/distro`): Added dual-arch `distro/timerfd-epoll-cancel-runtime/` (`TIMERFD_EPOLL_CANCEL_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` & L2 Cross-Build Verification**:
+    - Check 1 (L2 native wasm64 `wineserver`): `configure-wasm64` **succeeded**; `make -C server wineserver` compiled `server/*.c` with `wasm-linux-dlopen-cc` and pinned the exact 2 wasm64 sysroot gaps: undeclared `fork()` in `server/request.c:890` and missing `struct user::u_debugreg` in `server/ptrace.c:553`.
+    - Check 2 (Wine 9.0 `+heap,+seh,err+all` trace in Chrome 153): Pinned an infinite `EXCEPTION_BREAKPOINT` (`0x80000003`) recursion at `ip=6fffffca57f6` inside `ntdll` `dispatch_exception` (`rax=-22/-EINVAL`, `rsp` recursing down by `0x700` per frame).
+    - Check 3 (`/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`): **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=235.6 (640x480)`, `PAGE_ERRORS: []`.
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w19.json`)**:
+    - `wasm_js_boundary_latency`: `13.71 ns/call` -> **`5.73 ns/call`** (`-58.19%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`947.09 MiB/s`** (`+29.41%`)
+    - `gpu_command_ring_throughput`: `1.51B` -> **`5.36B packets/s`** (`+254.75%`)
+    - `naga_spirv_bridge_compile`: `16.16 us/op` -> **`3.01 us/op`** (`-81.35%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`117341.87 GiB/s`** (`+1251.72%`)
+    - `audio_pcm_ring_throughput`: **`2685.23 MiB/s`**, `gpu_submit_batch_latency`: **`2.71 us/batch`**, `display_buffer_reuse`: **`1.78x`**, `display_swizzle_throughput`: **`4081.80 MiB/s`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`2.02 sec`), Node tests **`97/97`** (`3874.07 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, 4-repo audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
