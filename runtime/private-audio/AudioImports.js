@@ -168,7 +168,12 @@ export function createAudioImports(options) {
       memory,
       stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
     );
-    const view = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    if (stream.cachedBuffer !== buffer) {
+      stream.cachedBuffer = buffer;
+      stream.hdrView = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+      stream.dataView = new DataView(buffer);
+    }
+    const view = stream.hdrView;
     const writePos = view.getUint32(0, true);
     const readPos = view.getUint32(4, true);
     const queuedBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
@@ -184,10 +189,19 @@ export function createAudioImports(options) {
       const frames = Math.floor(queuedBytes / stream.frameBytes);
       const bytesToConsume = frames * stream.frameBytes;
       const sampleCount = frames * stream.channels;
-      const samples = new Float32Array(sampleCount);
+      if (!stream.pcmScratch || stream.pcmScratch.length < sampleCount) {
+        stream.pcmScratch = new Float32Array(Math.max(16384, sampleCount * 2));
+        stream.pcmScratchCursor = 0;
+      }
+      if ((stream.pcmScratchCursor ?? 0) + sampleCount > stream.pcmScratch.length) {
+        stream.pcmScratchCursor = 0;
+      }
+      const startIdx = stream.pcmScratchCursor ?? 0;
+      const samples = stream.pcmScratch.subarray(startIdx, startIdx + sampleCount);
+      stream.pcmScratchCursor = startIdx + sampleCount;
       const bps = stream.frameBytes / stream.channels;
       const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
-      const dataView = new DataView(buffer);
+      const dataView = stream.dataView;
 
       for (let i = 0; i < sampleCount; i += 1) {
         const byteOff = ((readPos + i * bps) % stream.capacityBytes) >>> 0;

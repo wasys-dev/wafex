@@ -203,3 +203,59 @@ print(json.dumps({"staged_guest": staged_guest, "created": created, "ld_conf": l
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-run wrapper", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-preseed-test-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const preseedDir = path.join(tmpDir, "preseed");
+    fs.mkdirSync(preseedDir, { recursive: true });
+    fs.writeFileSync(path.join(preseedDir, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--preseed-prefix",
+        preseedDir,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.wineFastRun, "usr/local/bin/wine-fast-run");
+    assert.deepEqual(manifest.preseededTargets, ["root/.wine", "tmp/wineprefix"]);
+
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const fastRunText = fs.readFileSync(fastRunPath, "utf8");
+    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml=/);
+    assert.match(fastRunText, /LD_LIBRARY_PATH=/);
+    assert.match(fastRunText, /WINELOADER=/);
+    assert.match(fastRunText, /WINESERVER=/);
+    assert.match(fastRunText, /WINEDLLPATH=/);
+    assert.ok((fs.statSync(fastRunPath).mode & 0o111) !== 0);
+
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/root/.wine/system.reg"), "utf8"),
+      "WINE REGISTRY Version 2\n",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8"),
+      "WINE REGISTRY Version 2\n",
+    );
+
+    const helpOut = execFileSync(
+      "python3",
+      [path.join(REPO_ROOT, "scripts/serve-fex-browser.py"), "--help"],
+      { encoding: "utf8" },
+    );
+    assert.match(helpOut, /--clipboard TEXT/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

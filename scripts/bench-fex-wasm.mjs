@@ -22,6 +22,8 @@ import {
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import { translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
 import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
+import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
 function parseArgs(argv) {
   const args = {
@@ -398,6 +400,55 @@ function benchVulkanBindGroupCacheHit() {
   };
 }
 
+function benchCodeArenaModuleCache() {
+  const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 2n, shared: true });
+  const codeCache = createPersistentCodeCache();
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 65536, codeCache });
+  const modBytes = (() => {
+    const enc = new TextEncoder();
+    const uleb = (v) => {
+      const out = [];
+      do {
+        const b = v & 0x7f;
+        v >>>= 7;
+        out.push(b | (v ? 0x80 : 0));
+      } while (v);
+      return out;
+    };
+    const vec = (xs) => [...uleb(xs.length), ...xs.flat()];
+    const str = (s) => vec(Array.from(enc.encode(s)));
+    const sec = (id, payload) => [id, ...vec(payload)];
+    return Uint8Array.from([
+      0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+      ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+      ...sec(2, vec([
+        [...str("env"), ...str("memory"), 2, 7, 0, 2],
+        [...str("env"), ...str("__indirect_function_table"), 1, 0x70, 4, 0],
+      ])),
+      ...sec(3, vec([[0]])),
+      ...sec(7, vec([[...str("b0"), 0, 0]])),
+      ...sec(10, vec([vec([0, 0x20, 0, 0x0b])])),
+    ]);
+  })();
+  const iterations = 200;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    const lease = arena.publish(modBytes, 1);
+    arena.release(lease);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  const stats = codeCache.getStats();
+  arena.close();
+  return {
+    metric: "code_arena_module_cache_rate",
+    unit: "publishes/s",
+    value: iterations / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { hits: stats.hits, misses: stats.misses, bytesSaved: stats.bytesSaved },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare) {
@@ -413,6 +464,7 @@ async function main() {
     display_imports_blit: benchDisplayImportsBlit(),
     opfs_coalesced_write_io: await benchOpfsCoalescedWriteIo(),
     vulkan_bindgroup_cache_hit: benchVulkanBindGroupCacheHit(),
+    code_arena_module_cache: benchCodeArenaModuleCache(),
   };
 
   let browser = null;

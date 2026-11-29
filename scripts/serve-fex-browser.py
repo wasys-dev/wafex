@@ -178,6 +178,7 @@ def main():
     disk_options.add_argument("--opfs-ext4", type=Path, help="Ext4 source for OPFS-backed persistent disk, up to 64 MiB.")
     parser.add_argument("--opfs-name", metavar="NAME", help="OPFS backing file name when using --opfs-ext4.")
     parser.add_argument("--opfs-reset", action="store_true", help="Reset OPFS backing on round 1 when using --opfs-ext4.")
+    parser.add_argument("--clipboard", metavar="TEXT", help="Initial Host->Guest clipboard text passed via ?clipboard=.")
     parser.add_argument("--expected-stage", metavar="LINE", help="Exact user console line before each pass.")
     parser.add_argument(
         "--runtime-timeout-seconds", type=int, default=60, metavar="SECONDS",
@@ -238,6 +239,8 @@ def main():
         query["opfsName"] = args.opfs_name
     if args.opfs_reset:
         query["opfsReset"] = "1"
+    if args.clipboard is not None:
+        query["clipboard"] = args.clipboard
     if args.bundle_manifest is not None:
         if any(value is not None for value in (*inputs, disk_input)):
             parser.error("--bundle-manifest cannot be combined with manual asset or disk options")

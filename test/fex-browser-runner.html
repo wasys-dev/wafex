@@ -28,6 +28,7 @@ const diskMode = params.get("disk");
 const opfsNameParam = params.get("opfsName");
 const opfsReset = params.get("opfsReset") === "1";
 const pointerLockEnabled = params.get("pointerLock") === "1";
+const initialClipboardParam = params.get("clipboard");
 const bootTimeout = 60_000;
 const runtimeArgument = params.get("runtimeSeconds") ?? "60";
 const runtimeSeconds = Number(runtimeArgument);
@@ -594,8 +595,8 @@ const updateWorkerGpuEnv = (workerGpuBackend) => {
   envCheckModule.renderEnvDiagnosticsBanner?.(envDiagnosticsEl, updated);
 };
 
-let fallbackClipboardText = "";
-let pendingClipboardText = null;
+let fallbackClipboardText = initialClipboardParam ?? "";
+let pendingClipboardText = initialClipboardParam;
 let lastGuestClipboardText = "";
 let activeClipboardBuffer = null;
 

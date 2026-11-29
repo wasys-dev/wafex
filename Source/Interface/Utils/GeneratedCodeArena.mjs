@@ -18,8 +18,9 @@ export class GeneratedCodeArena {
   #leases = new Map();
   #active = 0;
   #closed = false;
+  #codeCache = null;
 
-  constructor({ memory, helpers = {}, maxSlots, maxBytes }) {
+  constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
     if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
     if (!Number.isSafeInteger(maxSlots) || maxSlots <= 0 || maxSlots >= Number.MAX_SAFE_INTEGER)
       throw new RangeError("maxSlots must be a positive safe slot capacity");
@@ -44,6 +45,7 @@ export class GeneratedCodeArena {
     this.#helpers = imports;
     this.#maxSlots = maxSlots;
     this.#maxBytes = maxBytes;
+    this.#codeCache = codeCache ?? null;
   }
 
   publish(bytes, functionCount) {
@@ -65,7 +67,9 @@ export class GeneratedCodeArena {
     // Neither the caller's view nor an admission-only module is retained.
     const ownedBytes = new Uint8Array(bytes);
     inspectGeneratedCode(ownedBytes, functionCount);
-    const module = new WebAssembly.Module(ownedBytes);
+    const module = this.#codeCache
+      ? this.#codeCache.getOrCompile(ownedBytes)
+      : new WebAssembly.Module(ownedBytes);
     const instance = new WebAssembly.Instance(module, {
       env: {
         ...this.#helpers,

@@ -179,3 +179,32 @@ test("AudioImports onPcmChunk wraparound + WebAudioPlayer headless and buffersou
   assert.equal(started.length, 1);
   bufPlayer.close();
 });
+
+test("AudioImports reuses pre-allocated PCM scratch buffer across stream_write_notify calls", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push({ buf: c.samples.buffer, first: c.samples[0], len: c.samples.length }),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const ringOffset = 4096;
+  const capBytes = 1024;
+  const handle = api.stream_open(48000, 1, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  assert.ok(handle > 0);
+
+  const hdr = new DataView(memory.buffer, ringOffset, 32);
+  const data = new DataView(memory.buffer, ringOffset + 32, capBytes);
+  data.setInt16(0, 16384, true);
+  hdr.setUint32(0, 2, true);
+  assert.equal(api.stream_write_notify(handle, 2), 2);
+
+  data.setInt16(2, -16384, true);
+  hdr.setUint32(0, 4, true);
+  assert.equal(api.stream_write_notify(handle, 2), 2);
+
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].buf, chunks[1].buf);
+  assert.ok(Math.abs(chunks[0].first - 0.5) < 1e-3);
+  assert.ok(Math.abs(chunks[1].first + 0.5) < 1e-3);
+});

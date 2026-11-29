@@ -182,9 +182,18 @@ function popEventsFromSharedRing(sab, maxEvents, outList) {
 // - ABGR8888 (3): (a<<24)|(b<<16)|(g<<8)|r -> bytes [r, g, b, a]
 // - ARGB8888 (1): (a<<24)|(r<<16)|(g<<8)|b -> bytes [b, g, r, a]
 // - RGBA8888 (2): (r<<24)|(g<<16)|(b<<8)|a -> bytes [a, b, g, r]
-function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw, rh) {
+function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw, rh, scratch = null) {
   const dstRowBytes = rw * 4;
-  const out = new Uint8Array(dstRowBytes * rh);
+  const needed = dstRowBytes * rh;
+  let out;
+  if (scratch) {
+    if (!scratch.rgbaBuffer || scratch.rgbaBuffer.byteLength < needed) {
+      scratch.rgbaBuffer = new Uint8Array(needed);
+    }
+    out = scratch.rgbaBuffer.subarray(0, needed);
+  } else {
+    out = new Uint8Array(needed);
+  }
 
   if (format === FexDispPixelFormat.ABGR8888) {
     if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
@@ -258,6 +267,10 @@ export function createDisplayImports({
   const eventQueue = [];
   let nextHandle = 1;
   let retired = false;
+  let cachedRingBuffer = null;
+  let cachedRingAddr = -1;
+  let cachedRingBytes = -1;
+  let cachedRingView = null;
 
   function pushEvent(event) {
     if (retired || !event || typeof event !== "object") return false;
@@ -358,7 +371,11 @@ export function createDisplayImports({
     if (surface.shmAddr + surface.byteLength > buffer.byteLength) {
       return -EINVAL;
     }
-    const src = new Uint8Array(buffer, surface.shmAddr, surface.byteLength);
+    if (surface.shmBuffer !== buffer) {
+      surface.shmBuffer = buffer;
+      surface.shmView = new Uint8Array(buffer, surface.shmAddr, surface.byteLength);
+    }
+    const src = surface.shmView;
     const pixels = copyDirtyRectPixels(
       src,
       surface.width,
@@ -369,6 +386,7 @@ export function createDisplayImports({
       ry,
       rw,
       rh,
+      surface,
     );
     onPresent?.({
       handle: id,
@@ -397,7 +415,18 @@ export function createDisplayImports({
       return -EINVAL;
     }
 
-    const view = new DataView(buffer, addr);
+    if (
+      cachedRingBuffer !== buffer ||
+      cachedRingAddr !== addr ||
+      !cachedRingView ||
+      cachedRingView.byteLength < minBytes
+    ) {
+      cachedRingBuffer = buffer;
+      cachedRingAddr = addr;
+      cachedRingBytes = minBytes;
+      cachedRingView = new DataView(buffer, addr);
+    }
+    const view = cachedRingView;
     const rawCapacity = view.getUint32(8, true);
     const capacity = rawCapacity || FEX_DISP_EVENT_RING_CAPACITY;
     const totalRingBytes = FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES;
@@ -405,9 +434,19 @@ export function createDisplayImports({
     if (addr > fullBuffer.byteLength || totalRingBytes > fullBuffer.byteLength - addr) {
       return -EINVAL;
     }
+    if (
+      cachedRingBuffer !== fullBuffer ||
+      cachedRingAddr !== addr ||
+      cachedRingBytes !== totalRingBytes
+    ) {
+      cachedRingBuffer = fullBuffer;
+      cachedRingAddr = addr;
+      cachedRingBytes = totalRingBytes;
+      cachedRingView = new DataView(fullBuffer, addr, totalRingBytes);
+    }
+    const fullView = cachedRingView;
 
     if (limit === 0) {
-      const fullView = new DataView(fullBuffer, addr, totalRingBytes);
       fullView.setUint32(0, 0, true);
       fullView.setUint32(4, 0, true);
       fullView.setUint32(8, capacity, true);
@@ -418,7 +457,6 @@ export function createDisplayImports({
       popEventsFromSharedRing(sharedInputRing, maxQueuedEvents, eventQueue);
     }
 
-    const fullView = new DataView(fullBuffer, addr, totalRingBytes);
     const count = Math.min(limit, capacity, eventQueue.length);
     for (let i = 0; i < count; i++) {
       const ev = eventQueue.shift();
