@@ -328,3 +328,36 @@ test("serve-fex-browser.py sets application/javascript and COOP/COEP headers, an
   assert.match(runnerHtml, /setText\s*\(/);
   assert.match(runnerHtml, /getText\s*\(/);
 });
+
+test("DisplayImports reuses per-surface RGBA scratch buffer and cached memory views", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(ev),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const shmAddr = 4096;
+  const handle = api.surface_create(16, 16, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 64);
+  assert.ok(handle > 0);
+
+  const px = new Uint8Array(memory.buffer, shmAddr, 16 * 16 * 4);
+  px[0] = 0x11; px[1] = 0x22; px[2] = 0x33; px[3] = 0xff;
+  assert.equal(api.surface_present(handle, 0, 0, 8, 8, 0), 0);
+
+  px[0] = 0x44; px[1] = 0x55; px[2] = 0x66; px[3] = 0xff;
+  assert.equal(api.surface_present(handle, 0, 0, 8, 8, 0), 0);
+
+  assert.equal(presented.length, 2);
+  assert.equal(presented[0].pixels.buffer, presented[1].pixels.buffer);
+  assert.equal(presented[1].pixels[0], 0x44);
+
+  const ringAddr = 16384;
+  const rv = new DataView(memory.buffer, ringAddr, 4096);
+  rv.setUint32(8, 16, true);
+  disp.pushEvent({ type: 1, keyOrButton: 65 });
+  assert.equal(api.poll_events(handle, BigInt(ringAddr), 4), 1);
+  disp.pushEvent({ type: 1, keyOrButton: 66 });
+  assert.equal(api.poll_events(handle, BigInt(ringAddr), 4), 1);
+  disp.close();
+});
