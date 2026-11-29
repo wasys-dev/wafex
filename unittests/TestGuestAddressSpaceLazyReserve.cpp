@@ -245,5 +245,86 @@ int main() {
     CHECK(Mappings.empty());
   }
 
+  // (c) Wine RtlCreateHeap pattern: 16 MiB PROT_NONE LazyUnbacked reserve,
+  // commit 64 KiB, commit adjacent 64 KiB, set/clear guard page, and verify 1-entry fast-path cache.
+  {
+    constexpr uint64_t HeapBase = 0x10000000ULL;
+    constexpr uint64_t HeapReserveLen = 16ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t ChunkLen = 64ULL * 1024ULL;
+    auto HeapMap = FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, HeapBase, HeapReserveLen, 0, true, false, false);
+    CHECK(HeapMap.has_value());
+    CHECK(AddressSpace.PublishMappings(std::move(HeapMap->Prepared)) == 0);
+
+    // Commit first 64 KiB (Read|Write).
+    {
+      WasmGuestAddressSpace::PreparedMappings P1;
+      CHECK(AddressSpace.PrepareProtect(HeapBase, ChunkLen, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, P1) == 0);
+      CHECK(AddressSpace.PublishMappings(std::move(P1)) == 0);
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      const auto W1 = AddressSpace.TranslateWriteLocked(HeapBase, ChunkLen, Guard);
+      CHECK(W1.Kind == WasmGuestAddressSpace::CheckKind::None && W1.Length == ChunkLen);
+      auto* Ptr = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(W1.HostAddress));
+      for (uint64_t i = 0; i < ChunkLen; ++i) CHECK(Ptr[i] == 0);
+      std::memset(Ptr, 0xCD, ChunkLen);
+
+      const uint64_t HitsBefore = AddressSpace.GetLastMappingCacheHits();
+      CHECK(AddressSpace.CheckLocked(HeapBase + 4096ULL, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::None);
+      CHECK(AddressSpace.TranslateReadLocked(HeapBase + 8192ULL, 4096ULL, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::None);
+      CHECK(AddressSpace.TryGetFastPathPageLocked(HeapBase + 12288ULL, Guard).has_value());
+      CHECK(AddressSpace.GetLastMappingCacheHits() >= HitsBefore + 3);
+    }
+
+    // Commit adjacent 64 KiB (HeapBase + ChunkLen).
+    {
+      WasmGuestAddressSpace::PreparedMappings P2;
+      CHECK(AddressSpace.PrepareProtect(HeapBase + ChunkLen, ChunkLen,
+                                        WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, P2) == 0);
+      CHECK(AddressSpace.PublishMappings(std::move(P2)) == 0);
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      const auto W2 = AddressSpace.TranslateWriteLocked(HeapBase + ChunkLen, ChunkLen, Guard);
+      CHECK(W2.Kind == WasmGuestAddressSpace::CheckKind::None && W2.Length == ChunkLen);
+      std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(W2.HostAddress)), 0xEF, ChunkLen);
+      const auto R1 = AddressSpace.TranslateReadLocked(HeapBase, ChunkLen, Guard);
+      CHECK(R1.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(*reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(R1.HostAddress)) == 0xCD);
+      // Tail remains LazyUnbacked.
+      CHECK(AddressSpace.CheckLocked(HeapBase + 2 * ChunkLen, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::Protection);
+    }
+
+    // Set 4 KiB guard page at HeapBase + 4096, verify fault (cache invalidated), then clear guard page.
+    constexpr uint64_t GuardAddr = HeapBase + 4096ULL;
+    {
+      WasmGuestAddressSpace::PreparedMappings PgSet;
+      CHECK(AddressSpace.PrepareProtect(GuardAddr, 4096ULL, 0, PgSet) == 0);
+      CHECK(AddressSpace.PublishMappings(std::move(PgSet)) == 0);
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(AddressSpace.CheckLocked(GuardAddr, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::Protection);
+      CHECK(!AddressSpace.TryGetFastPathPageLocked(GuardAddr, Guard).has_value());
+    }
+    {
+      WasmGuestAddressSpace::PreparedMappings PgClear;
+      CHECK(AddressSpace.PrepareProtect(GuardAddr, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, PgClear) == 0);
+      CHECK(AddressSpace.PublishMappings(std::move(PgClear)) == 0);
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      const auto Restored = AddressSpace.TranslateReadLocked(GuardAddr, 4096ULL, Guard);
+      CHECK(Restored.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(*reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Restored.HostAddress)) == 0xCD);
+    }
+
+    CHECK(AddressSpace.Unmap(HeapBase, HeapReserveLen) == 0);
+  }
+
   return 0;
 }

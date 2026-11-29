@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestMemory.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -271,6 +272,10 @@ public:
   };
   std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept;
 
+  [[nodiscard]] uint64_t GetLastMappingCacheHits() const noexcept {
+    return LastMappingCacheHits.load(std::memory_order_relaxed);
+  }
+
 private:
   struct Region {
     uint64_t End;
@@ -328,6 +333,8 @@ private:
   // Published snapshots are immutable. State is read or replaced only while
   // holding WasmGuestMemoryGuard; CheckLocked only reads through that guard.
   uint64_t Identity {};
+  std::atomic<uint64_t> SnapshotSeq {1};
+  mutable std::atomic<uint64_t> LastMappingCacheHits {0};
   std::shared_ptr<WasmGuestSharedFileBacking> SharedFileBacking;
   std::shared_ptr<const Snapshot> State;
 };
