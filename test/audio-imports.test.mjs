@@ -240,3 +240,37 @@ test("AudioImports typed-array view cache handles memory growth and F32LE/S32LE 
   assert.deepEqual(Array.from(chunks[1].samples), [-0.25, 0.125, -0.875]);
   audio.retire();
 });
+
+test("AudioImports 1-entry MRU stream cache hits on repeated notifies and invalidates on close/retire", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const received = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => received.push({ handle: c.handle, sample0: c.samples[0] }),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const h1 = api.stream_open(48000, 1, FexAudioFormat.S16LE, 4096n, 256);
+  const h2 = api.stream_open(48000, 1, FexAudioFormat.S16LE, 8192n, 256);
+  assert.ok(h1 > 0 && h2 > 0);
+
+  const f = new Uint8Array(2);
+  new DataView(f.buffer).setInt16(0, 16384, true);
+  for (let i = 0; i < 4; i++) {
+    writeRingBytes(memory, 4096, 256, f);
+    assert.equal(api.stream_write_notify(h1, 2), 2);
+  }
+  assert.equal(received.length, 4);
+  assert.ok(received.every((r) => r.handle === h1 && Math.abs(r.sample0 - 0.5) < 1e-3));
+
+  assert.equal(api.stream_close(h1), 0);
+  assert.equal(api.stream_write_notify(h1, 2), -9);
+  assert.equal(audio.getStream(h1), undefined);
+
+  writeRingBytes(memory, 8192, 256, f);
+  assert.equal(api.stream_write_notify(h2, 2), 2);
+  assert.equal(received[4].handle, h2);
+
+  audio.retire();
+  assert.equal(api.stream_write_notify(h2, 2), -9);
+  assert.equal(audio.getStream(h2), undefined);
+});

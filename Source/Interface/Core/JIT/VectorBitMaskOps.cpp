@@ -58,16 +58,12 @@ void EmitVectorBitMask(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
 
     Context.Function.LocalGet(LowLocal);
     EmitBitmaskInstruction(Context.Function, BytesPerLane);
-    Context.Function.I64ExtendI32U();
-    Context.Function.LocalSet(WasmScratchLocal0);
 
     Context.Function.LocalGet(HighLocal);
     EmitBitmaskInstruction(Context.Function, BytesPerLane);
     const uint32_t LanesPerHalf = 128 / LaneBits;
     Context.Function.I32Const(static_cast<int32_t>(LanesPerHalf));
     Context.Function.I32Shl();
-    Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I32WrapI64();
     Context.Function.I32Or();
   } else {
     EmitFPRValue(Context.Function, Context.IR, Op->Vector);
@@ -75,10 +71,12 @@ void EmitVectorBitMask(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
 
     // Wasm bitmask instructions operate on all 128 bits. A 64-bit guest
     // source has only half as many lanes, so clear bits from the unused half.
-    const uint32_t LaneCount = SourceBits / LaneBits;
-    const uint32_t ResultMask = (uint32_t {1} << LaneCount) - 1;
-    Context.Function.I32Const(static_cast<int32_t>(ResultMask));
-    Context.Function.I32And();
+    if (Op->VectorSize == IR::OpSize::i64Bit) {
+      const uint32_t LaneCount = SourceBits / LaneBits;
+      const uint32_t ResultMask = (uint32_t {1} << LaneCount) - 1;
+      Context.Function.I32Const(static_cast<int32_t>(ResultMask));
+      Context.Function.I32And();
+    }
   }
   Context.Function.I64ExtendI32U();
   Context.Function.LocalSet(VectorBitMaskDestinationLocal(CodeNode));
