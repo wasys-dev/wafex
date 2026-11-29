@@ -86,6 +86,24 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglGetConfigAttrib(EGLDisplay d, EGLConf
   }
   return ok;
 }
+static EGLBoolean fexfn_impl_libEGL_fex_eglQuerySurface(EGLDisplay d, EGLSurface s, EGLint attr, EGLint* val) {
+  EGLint local_val = 0;
+  const EGLBoolean ok = ::fex_eglQuerySurface(d, s, attr, val ? &local_val : nullptr);
+  if (ok == EGL_TRUE && val &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+    return EGL_FALSE;
+  }
+  return ok;
+}
+static EGLBoolean fexfn_impl_libEGL_fex_eglQueryContext(EGLDisplay d, EGLContext c, EGLint attr, EGLint* val) {
+  EGLint local_val = 0;
+  const EGLBoolean ok = ::fex_eglQueryContext(d, c, attr, val ? &local_val : nullptr);
+  if (ok == EGL_TRUE && val &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(val), &local_val, sizeof(local_val))) {
+    return EGL_FALSE;
+  }
+  return ok;
+}
 
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libEGL() {
   return exports;

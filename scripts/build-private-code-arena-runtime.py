@@ -23,7 +23,10 @@ IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 DISP_NAMESPACE = "fex_disp_v1"
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events")
-DISP_SOURCES = ("DisplayImports",)
+DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter")
+AUDIO_NAMESPACE = "fex_audio_v1"
+AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
+AUDIO_SOURCES = ("AudioImports",)
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
 GPU_SOURCES = ("GpuImports", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
@@ -496,12 +499,151 @@ def stage_display(source, output):
     declarations = source / "private-display"
     declarations.mkdir()
     assets = PROJECT / "runtime" / "private-display"
-    (declarations / "DisplayImports.d.ts").write_text(
-        (assets / "DisplayImports.d.ts").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    for name in DISP_SOURCES:
+        decl = assets / f"{name}.d.ts"
+        if decl.is_file():
+            (declarations / f"{name}.d.ts").write_text(
+                decl.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
     output.mkdir(parents=True)
     for name in DISP_SOURCES:
+        (output / f"{name}.js").write_text(
+            (assets / f"{name}.js").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+
+def patch_audio_kernel(source):
+    ensure_dylink_extra_host_functions(source)
+    wasm = source / "wasm.ts"
+    anchor = '  "env\\0memory\\0memory",'
+    allowed = "\n".join(rf'  "{AUDIO_NAMESPACE}\0{name}\0function",' for name in AUDIO_IMPORTS)
+    replace_once(wasm, anchor, f"{anchor}\n{allowed}")
+
+    typed = source / "user-functions.ts"
+    anchor = "  const code = signatures.flatMap"
+    replace_once(
+        typed,
+        anchor,
+        f'''  if (address === "i64") {{
+    signatures.push(
+      ["{AUDIO_NAMESPACE}", "stream_open", [i, i, i, w, i], i],
+      ["{AUDIO_NAMESPACE}", "stream_write_notify", [i, i], i],
+      ["{AUDIO_NAMESPACE}", "stream_pause", [i, i], i],
+      ["{AUDIO_NAMESPACE}", "stream_close", [i], i],
+    );
+  }}
+{anchor}''',
+    )
+    anchor = "  if (!functions.length) return true;"
+    replace_once(
+        typed,
+        anchor,
+        f'''{anchor}
+  if (address !== "i64" && functions.some((entry) => entry.module === "{AUDIO_NAMESPACE}"))
+    return false;''',
+    )
+
+    worker = source / "worker.ts"
+    anchor = 'import { user_function_imports_supported } from "./user-functions.ts";'
+    replace_once(
+        worker,
+        anchor,
+        anchor + '\nimport { createAudioImports } from "./private-audio/AudioImports.js";',
+    )
+    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    replace_once(
+        worker,
+        anchor,
+        """const active_audio_retires = new Set<() => void>();
+const retire_active_audios = () => {
+  for (const retire of active_audio_retires) {
+    try {
+      retire();
+    } catch {}
+  }
+  active_audio_retires.clear();
+};
+"""
+        + anchor,
+    )
+    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n    retire_active_audios();")
+    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    replace_once(worker, anchor, anchor + "\n        retire_active_audios();")
+    anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
+    replace_once(
+        worker,
+        anchor,
+        f'''    let audioBridge: ReturnType<typeof createAudioImports> | undefined;
+    const ensureAudioBridge = () => {{
+      if (!audioBridge) {{
+        audioBridge = createAudioImports({{ memory: context.memory }});
+        active_audio_retires.add(() => audioBridge?.retire());
+      }}
+      return audioBridge;
+    }};
+    const audioImports = () => ensureAudioBridge().imports.{AUDIO_NAMESPACE};
+    extraHostFunctions.set(
+      "{AUDIO_NAMESPACE}",
+      new Map<string, CallableFunction>([
+        [
+          "stream_open",
+          (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
+            audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
+        ],
+        [
+          "stream_write_notify",
+          (handle: number, bytesWritten: number) =>
+            audioImports().stream_write_notify(handle, bytesWritten),
+        ],
+        [
+          "stream_pause",
+          (handle: number, paused: number) => audioImports().stream_pause(handle, paused),
+        ],
+        ["stream_close", (handle: number) => audioImports().stream_close(handle)],
+      ]),
+    );
+{anchor}''',
+    )
+    anchor = "    created = new WebAssembly.Instance(context.module, {\n"
+    replace_once(
+        worker,
+        anchor,
+        f'''    const requestsAudio = WebAssembly.Module.imports(context.module).some(
+      (entry) => entry.module === "{AUDIO_NAMESPACE}",
+    );
+    if (requestsAudio && context.address !== "i64")
+      throw new Error("audio bridge requires a wasm64 process");
+{anchor}      ...(requestsAudio ? {{
+        {AUDIO_NAMESPACE}: {{
+          stream_open: (rate: number, ch: number, fmt: number, ringPtr: bigint, capBytes: number) =>
+            audioImports().stream_open(rate, ch, fmt, ringPtr, capBytes),
+          stream_write_notify: (handle: number, bytesWritten: number) =>
+            audioImports().stream_write_notify(handle, bytesWritten),
+          stream_pause: (handle: number, paused: number) =>
+            audioImports().stream_pause(handle, paused),
+          stream_close: (handle: number) => audioImports().stream_close(handle),
+        }},
+      }} : {{}}),
+''',
+    )
+
+
+def stage_audio(source, output):
+    declarations = source / "private-audio"
+    declarations.mkdir()
+    assets = PROJECT / "runtime" / "private-audio"
+    for name in AUDIO_SOURCES:
+        decl = assets / f"{name}.d.ts"
+        if decl.is_file():
+            (declarations / f"{name}.d.ts").write_text(
+                decl.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+    output.mkdir(parents=True)
+    for name in AUDIO_SOURCES:
         (output / f"{name}.js").write_text(
             (assets / f"{name}.js").read_text(encoding="utf-8"),
             encoding="utf-8",
@@ -616,6 +758,7 @@ let prewarmGpuReady: Promise<void> | null = null;
         worker,
         anchor,
         '''  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string; wgslCache?: string; wgslCacheEntries?: number; sharedInputRing?: SharedArrayBuffer | ArrayBuffer }
+  | { type: "wgsl_cache_put"; hash: string; wgsl: string }
   | {
       type: "gpu_frame_bitmap";
       bitmap: ImageBitmap;
@@ -687,6 +830,14 @@ const retire_active_gpus = () => {
             webgl2Ctx = null;
           }}
         }}
+        const workerWgslCache = {{
+          backend: prewarmedWgslCache.backend,
+          get: (hash: string) => prewarmedWgslCache.get(hash),
+          set: (hash: string, wgsl: string) => {{
+            postMessage({{ type: "wgsl_cache_put", hash, wgsl }});
+            return prewarmedWgslCache.set(hash, wgsl);
+          }},
+        }};
         if ((webgpuCtx && wgpuCanvas) || (webgl2Ctx && glCanvas)) {{
           gpuBridge = createGpuImports({{
             memory: context.memory,
@@ -699,7 +850,7 @@ const retire_active_gpus = () => {
             format: prewarmedGpuFormat,
             detail: webgpuCtx ? (prewarmedAdapterDetail || "webgpu") : glDetail,
             nagaCompile: prewarmedNagaCompile,
-            persistentCache: prewarmedWgslCache,
+            persistentCache: workerWgslCache,
             onSwapBuffers(ev) {{
               if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {{
                 webgl2Ctx.flush?.();
@@ -822,11 +973,25 @@ const retire_active_gpus = () => {
     replace_once(worker, anchor, "\n    start_after_gpu_prewarm(message);\n  },")
 
     index = source / "index.ts"
+    idx_import_anchor = 'import { type DeviceTreeNode, generate_devicetree, section_properties } from "./devicetree.ts";'
+    replace_once(
+        index,
+        idx_import_anchor,
+        idx_import_anchor
+        + '''
+import { createIndexedDbWgslCache } from "./private-gpu/NagaSpirvBridge.js";
+
+const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
+    )
     anchor = '            case "worker_exit": {'
     replace_once(
         index,
         anchor,
-        '''            case "gpu_backend_info":
+        '''            case "wgsl_cache_put": {
+              void mainWgslCache.set(message.hash, message.wgsl);
+              break;
+            }
+            case "gpu_backend_info":
             case "gpu_frame_bitmap": {
               const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
               sink?.(message);
@@ -918,6 +1083,9 @@ def build(args):
         if args.enable_display:
             patch_display_kernel(kernel / "src")
             stage_display(kernel / "src", kernel / "dist/private-display")
+        if args.enable_audio or args.enable_display:
+            patch_audio_kernel(kernel / "src")
+            stage_audio(kernel / "src", kernel / "dist/private-audio")
         if args.enable_gpu:
             patch_gpu_kernel(kernel / "src")
             stage_gpu(kernel / "src", kernel / "dist/private-gpu")
@@ -960,6 +1128,11 @@ def main():
         "--enable-display",
         action="store_true",
         help="Include private fex_disp_v1 display and input ring imports.",
+    )
+    parser.add_argument(
+        "--enable-audio",
+        action="store_true",
+        help="Include private fex_audio_v1 shared-memory PCM ring imports.",
     )
     parser.add_argument(
         "--enable-gpu",

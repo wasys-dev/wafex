@@ -136,11 +136,25 @@ typedef struct XClientMessageEvent {
   int format;
 } XClientMessageEvent;
 
+typedef struct XExposeEvent {
+  int type;
+  unsigned long serial;
+  Bool send_event;
+  Display* display;
+  Window window;
+  int x;
+  int y;
+  int width;
+  int height;
+  int count;
+} XExposeEvent;
+
 typedef union XEvent {
   int type;
   XKeyEvent xkey;
   XButtonEvent xbutton;
   XMotionEvent xmotion;
+  XExposeEvent xexpose;
   XConfigureEvent xconfigure;
   XClientMessageEvent xclient;
   long pad[24];

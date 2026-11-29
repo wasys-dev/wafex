@@ -23,6 +23,10 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
   }
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
+
+bool ReadGuestClientArray(void* dst, uint64_t guest_addr, size_t bytes) {
+  return FEXWasmReadThunkArguments(dst, guest_addr, bytes);
+}
 } // namespace
 
 static void fexfn_impl_libGL_fex_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { ::fex_glViewport(x, y, w, h); }
@@ -146,8 +150,14 @@ static void fexfn_impl_libGL_fex_glTexImage2D(GLenum t, GLint lvl, GLint ifmt, G
   }
   ::fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, local_px.get());
 }
-static void fexfn_impl_libGL_fex_glDrawArrays(GLenum m, GLint f, GLsizei c) { ::fex_glDrawArrays(m, f, c); }
-static void fexfn_impl_libGL_fex_glDrawElements(GLenum m, GLsizei c, GLenum t, const void* idx) { ::fex_glDrawElements(m, c, t, idx); }
+static void fexfn_impl_libGL_fex_glDrawArrays(GLenum m, GLint f, GLsizei c) {
+  fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
+  ::fex_glDrawArrays(m, f, c);
+}
+static void fexfn_impl_libGL_fex_glDrawElements(GLenum m, GLsizei c, GLenum t, const void* idx) {
+  fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
+  ::fex_glDrawElements(m, c, t, idx);
+}
 static void fexfn_impl_libGL_fex_glFlush(void) { ::fex_glFlush(); }
 static void fexfn_impl_libGL_fex_glFinish(void) { ::fex_glFinish(); }
 static void fexfn_impl_libGL_fex_glEnable(GLenum cap) { ::fex_glEnable(cap); }

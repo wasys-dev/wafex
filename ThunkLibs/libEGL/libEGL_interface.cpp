@@ -30,3 +30,5 @@ template<> struct fex_gen_config<&::fex_eglSwapBuffers> : fexgen::custom_host_im
 template<> struct fex_gen_config<&::fex_eglBindAPI> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_eglCreatePixmapSurface> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_eglGetConfigAttrib> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_eglQuerySurface> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_eglQueryContext> : fexgen::custom_host_impl {};

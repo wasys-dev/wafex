@@ -55,7 +55,7 @@ export interface AudioConsumeResult {
   framesRead: number;
   bytesRead: number;
   underrun: boolean;
-  pcm: Uint8Array<ArrayBuffer>;
+  pcm: Uint8Array;
 }
 
 export function createAudioImports(options: {

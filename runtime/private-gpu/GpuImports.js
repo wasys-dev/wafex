@@ -1111,6 +1111,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
       contexts.set(ctx.handle, {
         shaders: new Map(),
         programs: new Map(),
+        attachedPrograms: new Set(),
         buffers: new Map(),
         textures: new Map(),
         vaos: new Map(),
@@ -1169,9 +1170,20 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             const vs = state.shaders.get(cmd.vsId);
             const fs = state.shaders.get(cmd.fsId);
             if (p && vs && fs) {
-              gl.attachShader(p, vs);
-              gl.attachShader(p, fs);
+              const vsKey = `${cmd.programId}:${cmd.vsId}`;
+              const fsKey = `${cmd.programId}:${cmd.fsId}`;
+              if (!state.attachedPrograms.has(vsKey)) {
+                gl.attachShader(p, vs);
+                state.attachedPrograms.add(vsKey);
+              }
+              if (!state.attachedPrograms.has(fsKey)) {
+                gl.attachShader(p, fs);
+                state.attachedPrograms.add(fsKey);
+              }
               gl.linkProgram(p);
+              if (state.activeProgramId === cmd.programId) {
+                gl.useProgram(p);
+              }
             }
             break;
           }

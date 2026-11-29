@@ -132,10 +132,13 @@ int main() {
 
   fex_XMapWindow(dpy, win);
   CHECK(mock.commits == 1);
-  CHECK(fex_XPending(dpy) == 1);
+  CHECK(fex_XPending(dpy) == 2);
   XEvent cfg_ev{};
   CHECK(fex_XNextEvent(dpy, &cfg_ev) == 0 && cfg_ev.type == X11_ConfigureNotify &&
         cfg_ev.xconfigure.width == 12 && cfg_ev.xconfigure.height == 8);
+  XEvent exp_ev{};
+  CHECK(fex_XNextEvent(dpy, &exp_ev) == 0 && exp_ev.type == X11_Expose &&
+        exp_ev.xexpose.width == 12 && exp_ev.xexpose.height == 8);
 
   GC gc = fex_XCreateGC(dpy, win, 0, nullptr);
   CHECK(gc != nullptr);

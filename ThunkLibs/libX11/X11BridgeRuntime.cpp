@@ -290,6 +290,18 @@ int fex_XMapWindow(Display* display, Window w) {
   cfg.xconfigure.width = win->width;
   cfg.xconfigure.height = win->height;
   display->events.push_back(cfg);
+
+  XEvent exp{};
+  exp.type = X11_Expose;
+  exp.xexpose.type = X11_Expose;
+  exp.xexpose.display = display;
+  exp.xexpose.window = w;
+  exp.xexpose.x = 0;
+  exp.xexpose.y = 0;
+  exp.xexpose.width = win->width;
+  exp.xexpose.height = win->height;
+  exp.xexpose.count = 0;
+  display->events.push_back(exp);
   return 0;
 }
 

@@ -139,11 +139,14 @@ struct FexEglDisplay {
 struct FexEglSurface {
   FexEglDisplay* dpy = nullptr;
   int32_t disp_handle = 1;
+  int32_t width = 300;
+  int32_t height = 300;
 };
 
 struct FexEglContext {
   FexEglDisplay* dpy = nullptr;
   void* gpu_ctx = nullptr;
+  EGLint client_version = 2;
 };
 
 } // namespace
@@ -343,6 +346,60 @@ EGLBoolean fex_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
       break;
     case EGL_RENDERABLE_TYPE:
       *value = EGL_OPENGL_ES2_BIT | EGL_OPENGL_BIT;
+      break;
+    default:
+      *value = 0;
+      break;
+  }
+  return EGL_TRUE;
+}
+
+EGLBoolean fex_eglQuerySurface(EGLDisplay dpy, EGLSurface surface,
+                               EGLint attribute, EGLint* value) {
+  auto* d = static_cast<FexEglDisplay*>(dpy);
+  auto* surf = static_cast<FexEglSurface*>(surface);
+  if (!d || !d->initialized || !surf || !value) {
+    return EGL_FALSE;
+  }
+  switch (attribute) {
+    case EGL_WIDTH:
+      *value = surf->width;
+      break;
+    case EGL_HEIGHT:
+      *value = surf->height;
+      break;
+    case EGL_CONFIG_ID:
+      *value = 1;
+      break;
+    case EGL_RENDER_BUFFER:
+      *value = EGL_BACK_BUFFER;
+      break;
+    default:
+      *value = 0;
+      break;
+  }
+  return EGL_TRUE;
+}
+
+EGLBoolean fex_eglQueryContext(EGLDisplay dpy, EGLContext ctx,
+                               EGLint attribute, EGLint* value) {
+  auto* d = static_cast<FexEglDisplay*>(dpy);
+  auto* c = static_cast<FexEglContext*>(ctx);
+  if (!d || !d->initialized || !c || !value) {
+    return EGL_FALSE;
+  }
+  switch (attribute) {
+    case EGL_CONFIG_ID:
+      *value = 1;
+      break;
+    case EGL_CONTEXT_CLIENT_TYPE:
+      *value = static_cast<EGLint>(EGL_OPENGL_ES_API);
+      break;
+    case EGL_CONTEXT_CLIENT_VERSION:
+      *value = c->client_version;
+      break;
+    case EGL_RENDER_BUFFER:
+      *value = EGL_BACK_BUFFER;
       break;
     default:
       *value = 0;

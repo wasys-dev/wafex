@@ -177,6 +177,9 @@ struct GpuBridgeConfig {
 
 struct GpuContextState;
 
+using ClientArrayReadFn = bool (*)(void* dst, uint64_t guest_addr, size_t bytes);
+void SetClientArrayReader(ClientArrayReadFn reader) noexcept;
+
 GpuContextState* CreateGpuContext(int32_t disp_handle, const GpuBridgeConfig& cfg = {});
 void DestroyGpuContext(GpuContextState* ctx);
 void MakeGpuContextCurrent(GpuContextState* ctx);

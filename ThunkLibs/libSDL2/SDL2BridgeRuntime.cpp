@@ -6,10 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 #if defined(__wasm__)
@@ -855,7 +855,11 @@ uint32_t SDL_GetTicks(void) {
 void SDL_Delay(uint32_t ms) {
   if (ms > 0) {
     const uint32_t bounded_ms = std::min<uint32_t>(ms, 1000u);
-    std::this_thread::sleep_for(std::chrono::milliseconds(bounded_ms));
+    struct timespec ts{
+        static_cast<time_t>(bounded_ms / 1000u),
+        static_cast<long>((bounded_ms % 1000u) * 1000000ull),
+    };
+    nanosleep(&ts, nullptr);
   }
 }
 

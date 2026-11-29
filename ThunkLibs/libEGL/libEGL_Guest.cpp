@@ -27,6 +27,12 @@ EGLSurface eglCreatePixmapSurface(EGLDisplay d, EGLConfig c, uintptr_t p, const 
 EGLBoolean eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attr, EGLint* val) {
   return fex_eglGetConfigAttrib(d, c, attr, val);
 }
+EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface s, EGLint attr, EGLint* val) {
+  return fex_eglQuerySurface(d, s, attr, val);
+}
+EGLBoolean eglQueryContext(EGLDisplay d, EGLContext c, EGLint attr, EGLint* val) {
+  return fex_eglQueryContext(d, c, attr, val);
+}
 const char* eglQueryString(EGLDisplay d, EGLint name) {
   if (name == EGL_EXTENSIONS) {
     return "EGL_KHR_surfaceless_context EGL_EXT_platform_wayland EGL_KHR_platform_wayland "
@@ -91,6 +97,8 @@ void* eglGetProcAddress(const char* procname) {
       {"eglBindAPI", reinterpret_cast<void*>(&eglBindAPI)},
       {"eglCreatePixmapSurface", reinterpret_cast<void*>(&eglCreatePixmapSurface)},
       {"eglGetConfigAttrib", reinterpret_cast<void*>(&eglGetConfigAttrib)},
+      {"eglQuerySurface", reinterpret_cast<void*>(&eglQuerySurface)},
+      {"eglQueryContext", reinterpret_cast<void*>(&eglQueryContext)},
       {"eglQueryString", reinterpret_cast<void*>(&eglQueryString)},
       {"eglGetProcAddress", reinterpret_cast<void*>(&eglGetProcAddress)},
   };

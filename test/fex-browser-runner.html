@@ -207,14 +207,48 @@ async function runRound(kernel, initcpio, round, createDisk) {
   console.log(message);
 }
 
-function setupDisplayBridge() {
+function setupDisplayBridge(createGpuDisplayPresenter) {
   const container = document.querySelector("#display-container");
   const canvas = document.querySelector("#fex-display");
   const status = document.querySelector("#display-status");
   const gpuStatus = document.querySelector("#gpu-status");
   container.hidden = false;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  let ctx = null;
+  let presenter = null;
   let activeInputRing = null;
+
+  const ensureCtx2d = () => {
+    if (!ctx && !presenter) {
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+    }
+    return ctx;
+  };
+  const ensurePresenter = () => {
+    if (!presenter && !ctx && typeof createGpuDisplayPresenter === "function") {
+      presenter = createGpuDisplayPresenter({ canvas });
+    }
+    return presenter;
+  };
+  globalThis.__fexReadDisplayPixels = () => {
+    const w = canvas.width | 0;
+    const h = canvas.height | 0;
+    if (w <= 0 || h <= 0) return null;
+    if (presenter && presenter.backend === "webgl2") {
+      const gl = canvas.getContext("webgl2");
+      if (!gl) return null;
+      const raw = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+      const flipped = new Uint8ClampedArray(w * h * 4);
+      const rowBytes = w * 4;
+      for (let y = 0; y < h; y++) {
+        flipped.set(raw.subarray((h - 1 - y) * rowBytes, (h - y) * rowBytes), y * rowBytes);
+      }
+      return { width: w, height: h, data: flipped };
+    }
+    const c2d = ensureCtx2d();
+    if (!c2d) return null;
+    return c2d.getImageData(0, 0, w, h);
+  };
 
   function modifiersFromEvent(ev) {
     return (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
@@ -310,22 +344,38 @@ function setupDisplayBridge() {
   };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
-      canvas.width = msg.width;
-      canvas.height = msg.height;
+      const dispPresenter = ensurePresenter();
+      if (dispPresenter) {
+        dispPresenter.onSurfaceCreate(msg);
+      } else {
+        canvas.width = msg.width;
+        canvas.height = msg.height;
+      }
       activeInputRing = msg.sharedInputRing;
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
-      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount})`;
+      const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
+      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount})${scanoutTag}`;
     } else if (msg.type === "disp_surface_present") {
-      const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
-      ctx.putImageData(imageData, msg.x, msg.y);
+      const dispPresenter = ensurePresenter();
+      if (dispPresenter) {
+        dispPresenter.onPresent({ ...msg, pixels: new Uint8ClampedArray(msg.pixels) });
+      } else {
+        const c2d = ensureCtx2d();
+        if (c2d) {
+          const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
+          c2d.putImageData(imageData, msg.x, msg.y);
+        }
+      }
       presentCount++;
       dispRoundPresents++;
       const nowMs = performance.now();
       if (dispRoundPresents === 1) dispFirstPresentMs = nowMs;
       const fps = formatFps(dispRoundPresents, dispFirstPresentMs, nowMs);
-      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps})`;
+      const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
+      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps})${scanoutTag}`;
     } else if (msg.type === "disp_surface_destroy") {
+      presenter?.onSurfaceDestroy(msg);
       activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
@@ -342,7 +392,9 @@ function setupDisplayBridge() {
         canvas.width = msg.width;
         canvas.height = msg.height;
       }
-      ctx.drawImage(msg.bitmap, 0, 0);
+      const c2d = ensureCtx2d();
+      c2d?.clearRect(0, 0, canvas.width, canvas.height);
+      c2d?.drawImage(msg.bitmap, 0, 0);
       msg.bitmap.close();
       gpuPresentCount++;
       gpuRoundPresents++;
@@ -358,7 +410,15 @@ function setupDisplayBridge() {
   };
 }
 
-if (displayEnabled || params.get("gpu") === "1") setupDisplayBridge();
+let createGpuDisplayPresenterFn = null;
+if (displayEnabled && params.get("gpu") !== "1") {
+  try {
+    ({ createGpuDisplayPresenter: createGpuDisplayPresenterFn } = await import(
+      "/kernel/dist/private-display/GpuDisplayPresenter.js"
+    ));
+  } catch {}
+}
+if (displayEnabled || params.get("gpu") === "1") setupDisplayBridge(createGpuDisplayPresenterFn);
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");

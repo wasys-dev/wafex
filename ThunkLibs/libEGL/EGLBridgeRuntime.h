@@ -41,7 +41,13 @@ typedef int32_t EGLint;
 #define EGL_VENDOR 0x3053
 #define EGL_VERSION 0x3054
 #define EGL_EXTENSIONS 0x3055
+#define EGL_HEIGHT 0x3056
+#define EGL_WIDTH 0x3057
+#define EGL_BACK_BUFFER 0x3084
+#define EGL_RENDER_BUFFER 0x3086
 #define EGL_CLIENT_APIS 0x308D
+#define EGL_CONTEXT_CLIENT_TYPE 0x3097
+#define EGL_CONTEXT_CLIENT_VERSION 0x3098
 #define EGL_OPENGL_ES_API 0x30A0u
 
 EGLDisplay fex_eglGetDisplay(EGLNativeDisplayType display_id);
@@ -63,6 +69,10 @@ EGLSurface fex_eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config,
                                       uintptr_t pixmap, const EGLint* attrib_list);
 EGLBoolean fex_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
                                   EGLint attribute, EGLint* value);
+EGLBoolean fex_eglQuerySurface(EGLDisplay dpy, EGLSurface surface,
+                               EGLint attribute, EGLint* value);
+EGLBoolean fex_eglQueryContext(EGLDisplay dpy, EGLContext ctx,
+                               EGLint attribute, EGLint* value);
 const char* fex_eglQueryString(EGLDisplay dpy, EGLint name);
 
 } // extern "C"

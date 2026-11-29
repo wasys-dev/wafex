@@ -383,6 +383,13 @@ void TestES2GearsGLAndEGLAdditions() {
   assert(aligned_surf != EGL_NO_SURFACE);
   EGLContext aligned_ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
   assert(aligned_ctx != EGL_NO_CONTEXT);
+  EGLint surf_w = 0, surf_h = 0, ctx_ver = 0, ctx_type = 0;
+  assert(fex_eglQuerySurface(dpy, aligned_surf, EGL_WIDTH, &surf_w) == EGL_TRUE && surf_w == 300);
+  assert(fex_eglQuerySurface(dpy, aligned_surf, EGL_HEIGHT, &surf_h) == EGL_TRUE && surf_h == 300);
+  assert(fex_eglQueryContext(dpy, aligned_ctx, EGL_CONTEXT_CLIENT_VERSION, &ctx_ver) == EGL_TRUE &&
+         ctx_ver == 2);
+  assert(fex_eglQueryContext(dpy, aligned_ctx, EGL_CONTEXT_CLIENT_TYPE, &ctx_type) == EGL_TRUE &&
+         ctx_type == static_cast<EGLint>(EGL_OPENGL_ES_API));
   assert(fex_eglMakeCurrent(dpy, aligned_surf, aligned_surf, aligned_ctx) == EGL_TRUE);
   assert(mock.last_disp_handle == 1);
   assert(fex_eglSwapBuffers(dpy, aligned_surf) == EGL_TRUE);
@@ -570,6 +577,54 @@ void TestGL1DisplayListAndMatrixPipeline() {
   fex_glXDestroyContext(1, glx_ctx);
 }
 
+void TestClientSideVertexArraysOnDrawArrays() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(12);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  const float verts[6] = {-1.0f, -1.0f, 1.0f, -1.0f, 0.0f, 1.0f};
+  const float colors[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+  fex_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, verts);
+  fex_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, colors);
+  fex_glEnableVertexAttribArray(0);
+  fex_glEnableVertexAttribArray(1);
+  fex_glDrawArrays(GL_TRIANGLES, 0, 3);
+  fex_glFlush();
+
+  assert(mock.submit_calls == 1);
+  uint32_t create_buf_count = 0;
+  uint32_t buf_data_count = 0;
+  uint32_t attrib_ptr_count = 0;
+  bool saw_synthetic_vbo = false;
+  bool saw_draw = false;
+  for (const auto& p : mock.decoded) {
+    if (p.type == FEX_GPU_CMD_CREATE_BUFFER) {
+      ++create_buf_count;
+      if (p.arg0 >= 0x80000000u) saw_synthetic_vbo = true;
+    } else if (p.type == FEX_GPU_CMD_BUFFER_DATA_STAGING) {
+      ++buf_data_count;
+    } else if (p.type == FEX_GPU_CMD_VERTEX_ATTRIB_PTR) {
+      ++attrib_ptr_count;
+    } else if (p.type == FEX_GPU_CMD_DRAW_ARRAYS) {
+      saw_draw = true;
+    }
+  }
+  assert(saw_synthetic_vbo && create_buf_count == 2 && buf_data_count == 2 &&
+         attrib_ptr_count == 2 && saw_draw);
+
+  fex::gpu::DestroyGpuContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -579,5 +634,6 @@ int main() {
   TestES2GearsGLAndEGLAdditions();
   TestFBOAndResourceLifecycleOpcodes();
   TestGL1DisplayListAndMatrixPipeline();
+  TestClientSideVertexArraysOnDrawArrays();
   return 0;
 }

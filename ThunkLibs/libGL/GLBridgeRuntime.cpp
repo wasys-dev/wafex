@@ -14,6 +14,7 @@ namespace {
 
 std::mutex g_gpu_mutex;
 fex::gpu::GpuContextState* g_current_ctx = nullptr;
+fex::gpu::ClientArrayReadFn g_client_array_reader = nullptr;
 
 #if !defined(__wasm__)
 FexGpuHostDispatch g_gpu_host_dispatch{};
@@ -21,6 +22,26 @@ FexGpuHostDispatch g_gpu_host_dispatch{};
 
 constexpr uint32_t AlignUp8(uint32_t v) noexcept {
   return (v + 7u) & ~7u;
+}
+
+bool ReadClientArrayBytes(void* dst, uint64_t addr, size_t bytes) noexcept {
+  if (!dst || addr == 0 || bytes == 0) {
+    return false;
+  }
+  fex::gpu::ClientArrayReadFn reader = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_gpu_mutex);
+    reader = g_client_array_reader;
+  }
+  if (reader) {
+    return reader(dst, addr, bytes);
+  }
+#if !defined(__wasm__)
+  std::memcpy(dst, reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), bytes);
+  return true;
+#else
+  return false;
+#endif
 }
 
 } // namespace
@@ -111,6 +132,17 @@ struct GpuContextState {
   uint32_t bound_framebuffer = 0;
   uint32_t current_program = 0;
   int32_t viewport[4] = {0, 0, 0, 0};
+
+  struct VertexAttribState {
+    GLint size = 0;
+    GLenum type = 0;
+    GLboolean normalized = 0;
+    GLsizei stride = 0;
+    uint64_t guest_ptr = 0;
+    uint32_t buffer_id = 0;
+    bool enabled = false;
+  };
+  std::array<VertexAttribState, 16> vertex_attribs{};
 
   // GL 1.x fixed-function state.
   struct GL1Vert {
@@ -349,9 +381,15 @@ void SetGpuSwapInterval(GpuContextState* ctx, uint32_t interval) noexcept {
   }
 }
 
+void SetClientArrayReader(ClientArrayReadFn reader) noexcept {
+  std::lock_guard<std::mutex> lock(g_gpu_mutex);
+  g_client_array_reader = reader;
+}
+
 void ResetGpuBridgeForTesting() noexcept {
   std::lock_guard<std::mutex> lock(g_gpu_mutex);
   g_current_ctx = nullptr;
+  g_client_array_reader = nullptr;
 #if !defined(__wasm__)
   g_gpu_host_dispatch = FexGpuHostDispatch{};
 #endif
@@ -553,6 +591,18 @@ void fex_glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean 
   if (!ctx) {
     return;
   }
+  if (index < ctx->vertex_attribs.size()) {
+    auto& a = ctx->vertex_attribs[index];
+    a.size = size;
+    a.type = type;
+    a.normalized = normalized;
+    a.stride = stride;
+    a.guest_ptr = reinterpret_cast<uintptr_t>(pointer);
+    a.buffer_id = ctx->bound_array_buffer;
+  }
+  if (ctx->bound_array_buffer == 0) {
+    return;
+  }
   FexGpuCmdVertexAttribPtr pkt{};
   pkt.index = index;
   pkt.size = size;
@@ -617,11 +667,81 @@ void fex_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei 
   ctx->Enqueue(FEX_GPU_CMD_TEX_IMAGE_STAGING, pkt);
 }
 
+namespace {
+size_t ClientAttribComponentBytes(GLenum type) noexcept {
+  switch (type) {
+    case 0x1400u: // GL_BYTE
+    case 0x1401u: // GL_UNSIGNED_BYTE
+      return 1u;
+    case 0x1402u: // GL_SHORT
+    case 0x1403u: // GL_UNSIGNED_SHORT
+    case 0x140Bu: // GL_HALF_FLOAT
+      return 2u;
+    default:
+      return 4u;
+  }
+}
+
+void StageClientVertexArrays(fex::gpu::GpuContextState* ctx, GLint first, GLsizei count) {
+  if (!ctx || first < 0 || count <= 0) {
+    return;
+  }
+  const size_t num_verts = static_cast<size_t>(first) + static_cast<size_t>(count);
+  for (uint32_t idx = 0; idx < ctx->vertex_attribs.size(); ++idx) {
+    const auto& a = ctx->vertex_attribs[idx];
+    if (!a.enabled || a.buffer_id != 0 || a.guest_ptr == 0 || a.size <= 0) {
+      continue;
+    }
+    const size_t elem_bytes = static_cast<size_t>(a.size) * ClientAttribComponentBytes(a.type);
+    const size_t eff_stride = (a.stride > 0) ? static_cast<size_t>(a.stride) : elem_bytes;
+    if (eff_stride == 0) {
+      continue;
+    }
+    const size_t total_bytes = (num_verts - 1u) * eff_stride + elem_bytes;
+    if (total_bytes == 0 || total_bytes > 16u * 1024u * 1024u) {
+      continue;
+    }
+    std::vector<uint8_t> buf(total_bytes);
+    if (!ReadClientArrayBytes(buf.data(), a.guest_ptr, total_bytes)) {
+      continue;
+    }
+    const uint32_t tmp_vbo = 0x80000000u + idx;
+    FexGpuCmdCreateBuffer create_pkt{};
+    create_pkt.buffer_id = tmp_vbo;
+    create_pkt.target = GL_ARRAY_BUFFER;
+    ctx->Enqueue(FEX_GPU_CMD_CREATE_BUFFER, create_pkt);
+
+    const uint32_t off = ctx->AllocStaging(buf.data(), static_cast<uint32_t>(total_bytes));
+    if (off == UINT32_MAX) {
+      continue;
+    }
+    FexGpuCmdBufferDataStaging data_pkt{};
+    data_pkt.buffer_id = tmp_vbo;
+    data_pkt.target = GL_ARRAY_BUFFER;
+    data_pkt.staging_offset = off;
+    data_pkt.data_bytes = static_cast<uint32_t>(total_bytes);
+    data_pkt.usage = 0x88E0u; // GL_STREAM_DRAW
+    ctx->Enqueue(FEX_GPU_CMD_BUFFER_DATA_STAGING, data_pkt);
+
+    FexGpuCmdVertexAttribPtr ptr_pkt{};
+    ptr_pkt.index = idx;
+    ptr_pkt.size = a.size;
+    ptr_pkt.type = a.type;
+    ptr_pkt.normalized = a.normalized;
+    ptr_pkt.stride = static_cast<uint32_t>(eff_stride);
+    ptr_pkt.offset = 0u;
+    ptr_pkt.buffer_id = tmp_vbo;
+    ctx->Enqueue(FEX_GPU_CMD_VERTEX_ATTRIB_PTR, ptr_pkt);
+  }
+}
+} // namespace
+
 void fex_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (!ctx || count < 0) {
     return;
   }
+  StageClientVertexArrays(ctx, first, count);
   FexGpuCmdDrawArrays pkt{};
   pkt.mode = mode;
   pkt.first = first;
@@ -879,6 +999,9 @@ void fex_glEnableVertexAttribArray(GLuint index) {
   if (!ctx) {
     return;
   }
+  if (index < ctx->vertex_attribs.size()) {
+    ctx->vertex_attribs[index].enabled = true;
+  }
   FexGpuCmdEnableVertexAttrib pkt{};
   pkt.index = index;
   pkt.enable = 1u;
@@ -889,6 +1012,9 @@ void fex_glDisableVertexAttribArray(GLuint index) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (!ctx) {
     return;
+  }
+  if (index < ctx->vertex_attribs.size()) {
+    ctx->vertex_attribs[index].enabled = false;
   }
   FexGpuCmdEnableVertexAttrib pkt{};
   pkt.index = index;
