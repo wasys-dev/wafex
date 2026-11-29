@@ -217,10 +217,12 @@ template<>
 struct fex_gen_config<&::SDL_GetPerformanceFrequency> : fexgen::custom_host_impl {};
 
 template<>
-struct fex_gen_config<&::SDL_OpenAudioDevice> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::SDL_OpenAudioDevice>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<&::SDL_PauseAudioDevice> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::SDL_PauseAudioDevice>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 
 template<>
 struct fex_gen_config<&::SDL_QueueAudio> : fexgen::custom_host_impl {};
@@ -232,4 +234,14 @@ template<>
 struct fex_gen_config<&::SDL_ClearQueuedAudio> : fexgen::custom_host_impl {};
 
 template<>
-struct fex_gen_config<&::SDL_CloseAudioDevice> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::SDL_CloseAudioDevice>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderFillRect> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_RenderFillRects> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::SDL_UpdateYUVTexture> : fexgen::custom_host_impl {};

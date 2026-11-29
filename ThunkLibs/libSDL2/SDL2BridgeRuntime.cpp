@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "SDL2BridgeRuntime.h"
+#include "../../include/FEXWasm/AudioBridgeABI.h"
 
 #include <algorithm>
 #include <chrono>
@@ -43,6 +44,8 @@ struct AudioDeviceState {
   uint16_t samples = 1024;
   int paused = 1;
   uint32_t queued_bytes = 0;
+  std::unique_ptr<uint8_t[]> ring_storage;
+  uint32_t ring_capacity = 65536u;
 };
 std::unordered_map<SDL_AudioDeviceID, AudioDeviceState> g_audio_devices;
 SDL_AudioDeviceID g_next_audio_id = 2;
@@ -184,6 +187,7 @@ SDL_Event TranslateDispEvent(const FexDispEvent& ev, uint32_t window_id) noexcep
 
 #if !defined(__wasm__)
 FexDispHostDispatch g_host_dispatch{};
+FexAudioHostDispatch g_audio_host_dispatch{};
 #endif
 
 } // namespace
@@ -256,78 +260,70 @@ int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_eve
   return 0;
 }
 
+void fex_audio_set_host_dispatch(const FexAudioHostDispatch* dispatch) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (dispatch) {
+    g_audio_host_dispatch = *dispatch;
+  } else {
+    g_audio_host_dispatch = FexAudioHostDispatch{};
+  }
+}
+
 __attribute__((weak))
-int32_t fex_audio_stream_open(int freq, uint16_t format, uint8_t channels, uint16_t samples) {
-  (void)freq;
-  (void)format;
-  (void)channels;
-  (void)samples;
+int32_t fex_audio_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t format,
+                              uint64_t ring_guest_ptr, uint32_t capacity_bytes) {
+  FexAudioHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_audio_host_dispatch;
+  }
+  if (dispatch.stream_open) {
+    return dispatch.stream_open(sample_rate, channels, format, ring_guest_ptr, capacity_bytes,
+                                dispatch.userdata);
+  }
   static int32_t next_audio_handle = 1;
   return next_audio_handle++;
 }
 
 __attribute__((weak))
-int32_t fex_audio_stream_write(int32_t handle, const void* data, uint32_t len) {
-  (void)handle;
-  (void)data;
-  (void)len;
+int32_t fex_audio_stream_write_notify(int32_t handle, uint32_t bytes_written) {
+  FexAudioHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_audio_host_dispatch;
+  }
+  if (dispatch.stream_write_notify) {
+    return dispatch.stream_write_notify(handle, bytes_written, dispatch.userdata);
+  }
   return 0;
 }
 
 __attribute__((weak))
-int32_t fex_audio_stream_pause(int32_t handle, int pause_on) {
-  (void)handle;
-  (void)pause_on;
-  return 0;
-}
-
-__attribute__((weak))
-int32_t fex_audio_stream_clear(int32_t handle) {
-  (void)handle;
+int32_t fex_audio_stream_pause(int32_t handle, uint32_t paused) {
+  FexAudioHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_audio_host_dispatch;
+  }
+  if (dispatch.stream_pause) {
+    return dispatch.stream_pause(handle, paused, dispatch.userdata);
+  }
   return 0;
 }
 
 __attribute__((weak))
 int32_t fex_audio_stream_close(int32_t handle) {
-  (void)handle;
+  FexAudioHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_audio_host_dispatch;
+  }
+  if (dispatch.stream_close) {
+    return dispatch.stream_close(handle, dispatch.userdata);
+  }
   return 0;
 }
 
-} // extern "C"
-#else
-extern "C" {
-__attribute__((weak))
-int32_t fex_audio_stream_open(int freq, uint16_t format, uint8_t channels, uint16_t samples) {
-  (void)freq;
-  (void)format;
-  (void)channels;
-  (void)samples;
-  static int32_t next_audio_handle = 1;
-  return next_audio_handle++;
-}
-__attribute__((weak))
-int32_t fex_audio_stream_write(int32_t handle, const void* data, uint32_t len) {
-  (void)handle;
-  (void)data;
-  (void)len;
-  return 0;
-}
-__attribute__((weak))
-int32_t fex_audio_stream_pause(int32_t handle, int pause_on) {
-  (void)handle;
-  (void)pause_on;
-  return 0;
-}
-__attribute__((weak))
-int32_t fex_audio_stream_clear(int32_t handle) {
-  (void)handle;
-  return 0;
-}
-__attribute__((weak))
-int32_t fex_audio_stream_close(int32_t handle) {
-  (void)handle;
-  return 0;
-}
 } // extern "C"
 #endif
 
@@ -395,6 +391,7 @@ void ResetBridgeStateForTesting() noexcept {
   g_next_audio_id = 2;
 #if !defined(__wasm__)
   g_host_dispatch = FexDispHostDispatch{};
+  g_audio_host_dispatch = FexAudioHostDispatch{};
 #endif
 }
 
@@ -1485,18 +1482,43 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(const char* device, int iscapture,
     st.channels = desired->channels > 0 ? desired->channels : 2;
     st.samples = desired->samples > 0 ? desired->samples : 1024;
   }
+  uint32_t fex_fmt = FEX_AUDIO_FORMAT_S16LE;
+  uint32_t sample_bytes = 2u;
+  if (st.format == 0x8120u) {
+    fex_fmt = FEX_AUDIO_FORMAT_F32LE;
+    sample_bytes = 4u;
+  } else if (st.format == 0x8020u) {
+    fex_fmt = FEX_AUDIO_FORMAT_S32LE;
+    sample_bytes = 4u;
+  }
   if (obtained) {
     *obtained = desired ? *desired : SDL_AudioSpec{};
     obtained->freq = st.freq;
     obtained->format = st.format;
     obtained->channels = st.channels;
     obtained->samples = st.samples;
-    obtained->size = static_cast<uint32_t>(st.samples) * static_cast<uint32_t>(st.channels) * 2u;
+    obtained->size = static_cast<uint32_t>(st.samples) * static_cast<uint32_t>(st.channels) * sample_bytes;
   }
-  st.stream_handle = fex_audio_stream_open(st.freq, st.format, st.channels, st.samples);
+  st.ring_capacity = 65536u;
+  st.ring_storage = std::make_unique<uint8_t[]>(FEX_AUDIO_RING_HEADER_BYTES + st.ring_capacity);
+  std::memset(st.ring_storage.get(), 0, FEX_AUDIO_RING_HEADER_BYTES + st.ring_capacity);
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(st.ring_storage.get());
+  hdr->write_pos = 0;
+  hdr->read_pos = 0;
+  hdr->capacity_bytes = st.ring_capacity;
+  hdr->frame_bytes = static_cast<uint32_t>(st.channels) * sample_bytes;
+  hdr->sample_rate = static_cast<uint32_t>(st.freq);
+  hdr->channels = static_cast<uint32_t>(st.channels);
+  hdr->format = fex_fmt;
+  hdr->underrun_count = 0;
+
+  st.stream_handle = fex_audio_stream_open(
+      hdr->sample_rate, hdr->channels, hdr->format,
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(st.ring_storage.get())),
+      st.ring_capacity);
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   const SDL_AudioDeviceID id = g_next_audio_id++;
-  g_audio_devices[id] = st;
+  g_audio_devices.emplace(id, std::move(st));
   return id;
 }
 
@@ -1509,7 +1531,7 @@ void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on) {
     it->second.paused = pause_on ? 1 : 0;
     handle = it->second.stream_handle;
   }
-  (void)fex_audio_stream_pause(handle, pause_on ? 1 : 0);
+  (void)fex_audio_stream_pause(handle, pause_on ? 1u : 0u);
 }
 
 int SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data, uint32_t len) {
@@ -1520,41 +1542,161 @@ int SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data, uint32_t len) {
   {
     std::lock_guard<std::mutex> lock(g_sdl2_mutex);
     auto it = g_audio_devices.find(dev);
-    if (it == g_audio_devices.end()) return -1;
-    it->second.queued_bytes += len;
-    handle = it->second.stream_handle;
+    if (it == g_audio_devices.end() || !it->second.ring_storage) return -1;
+    AudioDeviceState& st = it->second;
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(st.ring_storage.get());
+    uint8_t* ring_data = st.ring_storage.get() + FEX_AUDIO_RING_HEADER_BYTES;
+    const uint32_t cap = st.ring_capacity;
+    const auto* src = static_cast<const uint8_t*>(data);
+    uint32_t remaining = len;
+    uint32_t src_off = 0;
+    uint32_t cur_w = hdr->write_pos;
+    while (remaining > 0) {
+      const uint32_t idx = cur_w % cap;
+      const uint32_t chunk = std::min(remaining, cap - idx);
+      std::memcpy(ring_data + idx, src + src_off, chunk);
+      cur_w += chunk;
+      src_off += chunk;
+      remaining -= chunk;
+    }
+    hdr->write_pos += len;
+    st.queued_bytes += len;
+    handle = st.stream_handle;
   }
-  return fex_audio_stream_write(handle, data, len) < 0 ? -1 : 0;
+  return fex_audio_stream_write_notify(handle, len) < 0 ? -1 : 0;
 }
 
 uint32_t SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev) {
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   auto it = g_audio_devices.find(dev);
-  return it != g_audio_devices.end() ? it->second.queued_bytes : 0u;
+  if (it == g_audio_devices.end() || !it->second.ring_storage) return 0u;
+  const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(it->second.ring_storage.get());
+  return hdr->write_pos - hdr->read_pos;
 }
 
 void SDL_ClearQueuedAudio(SDL_AudioDeviceID dev) {
-  int32_t handle = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
-    auto it = g_audio_devices.find(dev);
-    if (it == g_audio_devices.end()) return;
-    it->second.queued_bytes = 0;
-    handle = it->second.stream_handle;
-  }
-  (void)fex_audio_stream_clear(handle);
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  auto it = g_audio_devices.find(dev);
+  if (it == g_audio_devices.end() || !it->second.ring_storage) return;
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(it->second.ring_storage.get());
+  hdr->read_pos = hdr->write_pos;
+  it->second.queued_bytes = 0;
 }
 
 void SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
   int32_t handle = 0;
+  AudioDeviceState removed{};
   {
     std::lock_guard<std::mutex> lock(g_sdl2_mutex);
     auto it = g_audio_devices.find(dev);
     if (it == g_audio_devices.end()) return;
     handle = it->second.stream_handle;
+    removed = std::move(it->second);
     g_audio_devices.erase(it);
   }
   (void)fex_audio_stream_close(handle);
+}
+
+int SDL_RenderFillRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
+  if (!renderer || !renderer->window) {
+    return -1;
+  }
+  SDL_Window* win = renderer->window;
+  const SDL_Rect r = rect ? *rect : SDL_Rect{0, 0, win->w, win->h};
+  const int x0 = std::max(0, r.x);
+  const int y0 = std::max(0, r.y);
+  const int x1 = std::min(win->w, r.x + r.w);
+  const int y1 = std::min(win->h, r.y + r.h);
+  if (x0 >= x1 || y0 >= y1) {
+    return 0;
+  }
+  const uint32_t color = PackARGB8888(renderer->draw_r, renderer->draw_g, renderer->draw_b, renderer->draw_a);
+  for (int y = y0; y < y1; ++y) {
+    uint32_t* row = win->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(win->w);
+    for (int x = x0; x < x1; ++x) {
+      row[x] = color;
+    }
+  }
+  ExpandDirtyRect(renderer, x0, y0, x1 - x0, y1 - y0);
+  return 0;
+}
+
+int SDL_RenderFillRects(SDL_Renderer* renderer, const SDL_Rect* rects, int count) {
+  if (!renderer || !renderer->window) {
+    return -1;
+  }
+  if (!rects || count <= 0) {
+    return 0;
+  }
+  for (int i = 0; i < count; ++i) {
+    if (SDL_RenderFillRect(renderer, &rects[i]) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+int SDL_UpdateYUVTexture(SDL_Texture* texture, const SDL_Rect* rect,
+                         const uint8_t* Yplane, int Ypitch,
+                         const uint8_t* Uplane, int Upitch,
+                         const uint8_t* Vplane, int Vpitch) {
+  if (!texture || !Yplane || !Uplane || !Vplane || Ypitch <= 0 || Upitch <= 0 || Vpitch <= 0) {
+    return -1;
+  }
+  SDL_Rect target{0, 0, texture->w, texture->h};
+  if (rect) {
+    if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
+        rect->x + rect->w > texture->w || rect->y + rect->h > texture->h) {
+      return -1;
+    }
+    target = *rect;
+  }
+  auto clamp_u8 = [](int v) noexcept -> uint8_t {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+  };
+  for (int row = 0; row < target.h; ++row) {
+    uint32_t* dst_row = texture->pixels.data() +
+                        static_cast<size_t>(target.y + row) * static_cast<size_t>(texture->w) +
+                        static_cast<size_t>(target.x);
+    const uint8_t* y_row = Yplane + static_cast<size_t>(row) * static_cast<size_t>(Ypitch);
+    const uint8_t* u_row = Uplane + static_cast<size_t>(row >> 1) * static_cast<size_t>(Upitch);
+    const uint8_t* v_row = Vplane + static_cast<size_t>(row >> 1) * static_cast<size_t>(Vpitch);
+    for (int col = 0; col < target.w; ++col) {
+      const int c = static_cast<int>(y_row[col]) - 16;
+      const int d = static_cast<int>(u_row[col >> 1]) - 128;
+      const int e = static_cast<int>(v_row[col >> 1]) - 128;
+      const uint8_t r = clamp_u8((298 * c + 409 * e + 128) >> 8);
+      const uint8_t g = clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
+      const uint8_t b = clamp_u8((298 * c + 516 * d + 128) >> 8);
+      dst_row[col] = PackARGB8888(r, g, b, 255);
+    }
+  }
+  return 0;
+}
+
+void SDL_MixAudioFormat(uint8_t* dst, const uint8_t* src, uint16_t format, uint32_t len, int volume) {
+  if (!dst || !src || len == 0 || volume <= 0) return;
+  const float scale = (volume >= 128) ? 1.0f : (static_cast<float>(volume) / 128.0f);
+  if (format == 0x8120u) {
+    const uint32_t count = len / 4u;
+    for (uint32_t i = 0; i < count; ++i) {
+      float d = 0.0f, s = 0.0f;
+      std::memcpy(&d, dst + i * 4u, 4u);
+      std::memcpy(&s, src + i * 4u, 4u);
+      float out = std::clamp(d + s * scale, -1.0f, 1.0f);
+      std::memcpy(dst + i * 4u, &out, 4u);
+    }
+  } else {
+    const uint32_t count = len / 2u;
+    for (uint32_t i = 0; i < count; ++i) {
+      int16_t d = 0, s = 0;
+      std::memcpy(&d, dst + i * 2u, 2u);
+      std::memcpy(&s, src + i * 2u, 2u);
+      int32_t mixed = static_cast<int32_t>(d) + static_cast<int32_t>(static_cast<float>(s) * scale);
+      const int16_t out = static_cast<int16_t>(std::clamp(mixed, -32768, 32767));
+      std::memcpy(dst + i * 2u, &out, 2u);
+    }
+  }
 }
 
 } // extern "C"

@@ -11,7 +11,9 @@ $end_info$
 
 #include <cstdlib>
 #include <cstring>
+#include <errno.h>
 #include <pthread.h>
+#include <time.h>
 
 #include "thunkgen_guest_libSDL2.inl"
 
@@ -370,6 +372,272 @@ void SDL_UnlockTexture(SDL_Texture* texture) {
     (void)fexfn_pack_SDL_UpdateTexture(texture, &rect, buf, pitch);
     std::free(buf);
   }
+}
+
+struct SDL_Thread {
+  pthread_t thread{};
+  SDL_ThreadFunction fn = nullptr;
+  void* data = nullptr;
+  int result = 0;
+};
+
+struct SDL_mutex {
+  pthread_mutex_t mutex{};
+};
+
+struct SDL_cond {
+  pthread_cond_t cond{};
+};
+
+namespace {
+void* GuestThreadEntry(void* arg) {
+  auto* t = static_cast<SDL_Thread*>(arg);
+  if (t && t->fn) {
+    t->result = t->fn(t->data);
+  }
+  return nullptr;
+}
+
+struct GuestAudioPump {
+  SDL_AudioDeviceID dev = 0;
+  void (*callback)(void* userdata, uint8_t* stream, int len) = nullptr;
+  void* userdata = nullptr;
+  int buf_bytes = 0;
+  int sleep_us = 10000;
+  volatile int paused = 1;
+  volatile int stop = 0;
+  pthread_t thread{};
+  bool has_thread = false;
+};
+
+pthread_mutex_t g_audio_pump_mutex = PTHREAD_MUTEX_INITIALIZER;
+GuestAudioPump** g_audio_pumps = nullptr;
+size_t g_audio_pump_count = 0;
+
+void* GuestAudioPumpEntry(void* arg) {
+  auto* pump = static_cast<GuestAudioPump*>(arg);
+  auto* buf = static_cast<uint8_t*>(std::calloc(static_cast<size_t>(pump->buf_bytes), 1));
+  if (!buf) {
+    return nullptr;
+  }
+  while (!pump->stop) {
+    if (!pump->paused && pump->callback) {
+      std::memset(buf, 0, static_cast<size_t>(pump->buf_bytes));
+      pump->callback(pump->userdata, buf, pump->buf_bytes);
+      (void)fexfn_pack_SDL_QueueAudio(pump->dev, buf, static_cast<uint32_t>(pump->buf_bytes));
+    }
+    struct timespec ts{0, static_cast<long>(pump->sleep_us) * 1000L};
+    nanosleep(&ts, nullptr);
+  }
+  std::free(buf);
+  return nullptr;
+}
+} // namespace
+
+SDL_Thread* SDL_CreateThread(SDL_ThreadFunction fn, const char* name, void* data) {
+  (void)name;
+  if (!fn) return nullptr;
+  auto* t = static_cast<SDL_Thread*>(std::calloc(1, sizeof(SDL_Thread)));
+  if (!t) return nullptr;
+  t->fn = fn;
+  t->data = data;
+  if (pthread_create(&t->thread, nullptr, &GuestThreadEntry, t) != 0) {
+    std::free(t);
+    return nullptr;
+  }
+  return t;
+}
+
+void SDL_WaitThread(SDL_Thread* thread, int* status) {
+  if (!thread) return;
+  (void)pthread_join(thread->thread, nullptr);
+  if (status) *status = thread->result;
+  std::free(thread);
+}
+
+SDL_mutex* SDL_CreateMutex(void) {
+  auto* m = static_cast<SDL_mutex*>(std::calloc(1, sizeof(SDL_mutex)));
+  if (!m) return nullptr;
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  pthread_mutex_init(&m->mutex, &attr);
+  pthread_mutexattr_destroy(&attr);
+  return m;
+}
+
+void SDL_DestroyMutex(SDL_mutex* mutex) {
+  if (!mutex) return;
+  pthread_mutex_destroy(&mutex->mutex);
+  std::free(mutex);
+}
+
+int SDL_LockMutex(SDL_mutex* mutex) {
+  if (!mutex) return -1;
+  return pthread_mutex_lock(&mutex->mutex) == 0 ? 0 : -1;
+}
+
+int SDL_UnlockMutex(SDL_mutex* mutex) {
+  if (!mutex) return -1;
+  return pthread_mutex_unlock(&mutex->mutex) == 0 ? 0 : -1;
+}
+
+SDL_cond* SDL_CreateCond(void) {
+  auto* c = static_cast<SDL_cond*>(std::calloc(1, sizeof(SDL_cond)));
+  if (!c) return nullptr;
+  pthread_cond_init(&c->cond, nullptr);
+  return c;
+}
+
+void SDL_DestroyCond(SDL_cond* cond) {
+  if (!cond) return;
+  pthread_cond_destroy(&cond->cond);
+  std::free(cond);
+}
+
+int SDL_CondSignal(SDL_cond* cond) {
+  if (!cond) return -1;
+  return pthread_cond_signal(&cond->cond) == 0 ? 0 : -1;
+}
+
+int SDL_CondWait(SDL_cond* cond, SDL_mutex* mutex) {
+  if (!cond || !mutex) return -1;
+  return pthread_cond_wait(&cond->cond, &mutex->mutex) == 0 ? 0 : -1;
+}
+
+int SDL_CondWaitTimeout(SDL_cond* cond, SDL_mutex* mutex, uint32_t ms) {
+  if (!cond || !mutex) return -1;
+  struct timespec ts{};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += static_cast<time_t>(ms / 1000u);
+  ts.tv_nsec += static_cast<long>((ms % 1000u) * 1000000ul);
+  if (ts.tv_nsec >= 1000000000L) {
+    ts.tv_sec += 1;
+    ts.tv_nsec -= 1000000000L;
+  }
+  const int rc = pthread_cond_timedwait(&cond->cond, &mutex->mutex, &ts);
+  if (rc == 0) return 0;
+  if (rc == ETIMEDOUT) return 1; // SDL_MUTEX_TIMEDOUT
+  return -1;
+}
+
+void SDL_MixAudioFormat(uint8_t* dst, const uint8_t* src, uint16_t format, uint32_t len, int volume) {
+  if (!dst || !src || len == 0 || volume <= 0) return;
+  const float scale = (volume >= 128) ? 1.0f : (static_cast<float>(volume) / 128.0f);
+  if (format == 0x8120u) { // AUDIO_F32LSB
+    const uint32_t count = len / 4u;
+    for (uint32_t i = 0; i < count; ++i) {
+      float d = 0.0f, s = 0.0f;
+      std::memcpy(&d, dst + i * 4u, 4u);
+      std::memcpy(&s, src + i * 4u, 4u);
+      float out = d + s * scale;
+      if (out > 1.0f) out = 1.0f;
+      if (out < -1.0f) out = -1.0f;
+      std::memcpy(dst + i * 4u, &out, 4u);
+    }
+  } else { // S16LE default (0x8010)
+    const uint32_t count = len / 2u;
+    for (uint32_t i = 0; i < count; ++i) {
+      int16_t d = 0, s = 0;
+      std::memcpy(&d, dst + i * 2u, 2u);
+      std::memcpy(&s, src + i * 2u, 2u);
+      int32_t mixed = static_cast<int32_t>(d) + static_cast<int32_t>(static_cast<float>(s) * scale);
+      if (mixed > 32767) mixed = 32767;
+      if (mixed < -32768) mixed = -32768;
+      const int16_t out = static_cast<int16_t>(mixed);
+      std::memcpy(dst + i * 2u, &out, 2u);
+    }
+  }
+}
+
+const char* SDL_getenv(const char* name) {
+  return name ? std::getenv(name) : nullptr;
+}
+
+int SDL_setenv(const char* name, const char* value, int overwrite) {
+  if (!name || !value) return -1;
+  return ::setenv(name, value, overwrite);
+}
+
+SDL_AudioDeviceID SDL_OpenAudioDevice(const char* device, int iscapture,
+                                      const SDL_AudioSpec* desired, SDL_AudioSpec* obtained,
+                                      int allowed_changes) {
+  SDL_AudioSpec forward_spec{};
+  const SDL_AudioSpec* send_spec = desired;
+  if (desired && desired->callback) {
+    forward_spec = *desired;
+    forward_spec.callback = nullptr;
+    forward_spec.userdata = nullptr;
+    send_spec = &forward_spec;
+  }
+  const SDL_AudioDeviceID id =
+      fexfn_pack_SDL_OpenAudioDevice(device, iscapture, send_spec, obtained, allowed_changes);
+  if (id != 0 && desired && desired->callback) {
+    const int freq = (obtained && obtained->freq > 0) ? obtained->freq : (desired->freq > 0 ? desired->freq : 44100);
+    const int ch = (obtained && obtained->channels > 0) ? obtained->channels : (desired->channels > 0 ? desired->channels : 2);
+    const int samples = (obtained && obtained->samples > 0) ? obtained->samples : (desired->samples > 0 ? desired->samples : 1024);
+    const int bps = (desired->format == 0x8120u || desired->format == 0x8020u) ? 4 : 2;
+    auto* pump = static_cast<GuestAudioPump*>(std::calloc(1, sizeof(GuestAudioPump)));
+    if (pump) {
+      pump->dev = id;
+      pump->callback = desired->callback;
+      pump->userdata = desired->userdata;
+      pump->buf_bytes = samples * ch * bps;
+      pump->sleep_us = (samples * 1000000) / (freq > 0 ? freq : 44100);
+      if (pump->sleep_us < 1000) pump->sleep_us = 1000;
+      pump->paused = 1;
+      pump->stop = 0;
+      MutexGuard lock(&g_audio_pump_mutex);
+      auto* grown = static_cast<GuestAudioPump**>(
+          std::realloc(g_audio_pumps, (g_audio_pump_count + 1) * sizeof(GuestAudioPump*)));
+      if (grown) {
+        g_audio_pumps = grown;
+        g_audio_pumps[g_audio_pump_count++] = pump;
+        if (pthread_create(&pump->thread, nullptr, &GuestAudioPumpEntry, pump) == 0) {
+          pump->has_thread = true;
+        }
+      } else {
+        std::free(pump);
+      }
+    }
+  }
+  return id;
+}
+
+void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on) {
+  {
+    MutexGuard lock(&g_audio_pump_mutex);
+    for (size_t i = 0; i < g_audio_pump_count; ++i) {
+      if (g_audio_pumps[i] && g_audio_pumps[i]->dev == dev) {
+        g_audio_pumps[i]->paused = pause_on ? 1 : 0;
+        break;
+      }
+    }
+  }
+  fexfn_pack_SDL_PauseAudioDevice(dev, pause_on);
+}
+
+void SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
+  GuestAudioPump* pump = nullptr;
+  {
+    MutexGuard lock(&g_audio_pump_mutex);
+    for (size_t i = 0; i < g_audio_pump_count; ++i) {
+      if (g_audio_pumps[i] && g_audio_pumps[i]->dev == dev) {
+        pump = g_audio_pumps[i];
+        pump->stop = 1;
+        g_audio_pumps[i] = g_audio_pumps[g_audio_pump_count - 1];
+        --g_audio_pump_count;
+        break;
+      }
+    }
+  }
+  if (pump) {
+    if (pump->has_thread) {
+      (void)pthread_join(pump->thread, nullptr);
+    }
+    std::free(pump);
+  }
+  fexfn_pack_SDL_CloseAudioDevice(dev);
 }
 
 } // extern "C"
