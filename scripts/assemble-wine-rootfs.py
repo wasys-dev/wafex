@@ -35,6 +35,7 @@ GUEST_THUNK_SONAME_MAP = {
     "libwayland-egl": "libwayland-egl.so.1",
     "libasound": "libasound.so.2",
     "libdecor-0": "libdecor-0.so.0",
+    "libEGL": "libEGL.so.1",
 }
 WINE_LAUNCHER_SYMLINKS = (
     ("usr/bin/wine64", "../lib/wine/wine64"),
@@ -407,6 +408,11 @@ def ensure_multiarch_soname_symlinks(rootfs: Path):
             if not link_path.exists() and not link_path.is_symlink():
                 link_path.symlink_to(entry.name)
                 created.append(f"{rel}/{soname} -> {entry.name}")
+    egl_soname = rootfs / "usr/lib/x86_64-linux-gnu/libEGL.so.1"
+    egl_link = rootfs / "usr/lib/x86_64-linux-gnu/libEGL.so"
+    if (egl_soname.exists() or egl_soname.is_symlink()) and not egl_link.exists() and not egl_link.is_symlink():
+        egl_link.symlink_to("libEGL.so.1")
+        created.append("usr/lib/x86_64-linux-gnu/libEGL.so -> libEGL.so.1")
     return created
 
 

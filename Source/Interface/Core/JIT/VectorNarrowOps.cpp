@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
+#include <array>
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -60,29 +61,15 @@ namespace {
     Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear upper-source MMX high bits", Operation);
     EmitNarrowInstruction(Context.Function, IROp->ElementSize, SignedToUnsigned);
 
-    // Each source contributes exactly 32 useful result bits: four bytes for
-    // PACK*WB or two words for PACK*DW. Store the intermediate v128 only
-    // after both sources have been consumed, which permits destination/source
-    // aliases. Then compact the useful halves into the MMX result's low qword.
+    // Each source contributes 32 useful result bits (bytes 0..3 from Lower and
+    // bytes 8..11 from Upper); bytes 4..7 and 12..15 are guaranteed zero from
+    // clearing the upper 64 bits of each source. Compact via a single shuffle.
+    constexpr std::array<uint8_t, 16> CompactMMXShuffle {
+      0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14, 15,
+    };
     Context.Function.LocalTee(DestinationLocal);
-    Require(Context.Function.I64x2ExtractLane(0), "Wasm64 {} could not extract lower MMX pack result", Operation);
-    Context.Function.I64Const(0xffff'ffffLL);
-    Context.Function.I64And();
-    Context.Function.LocalSet(WasmScratchLocal0);
-
     Context.Function.LocalGet(DestinationLocal);
-    Require(Context.Function.I64x2ExtractLane(1), "Wasm64 {} could not extract upper MMX pack result", Operation);
-    Context.Function.I64Const(0xffff'ffffLL);
-    Context.Function.I64And();
-    Context.Function.I64Const(32);
-    Context.Function.I64Shl();
-    Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I64Or();
-    Context.Function.LocalSet(WasmScratchLocal1);
-
-    Context.Function.V128Const({});
-    Context.Function.LocalGet(WasmScratchLocal1);
-    Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 {} could not build the low 64-bit MMX pack result", Operation);
+    Require(Context.Function.I8x16Shuffle(CompactMMXShuffle), "Wasm64 {} could not compact MMX pack result", Operation);
     Context.Function.LocalSet(DestinationLocal);
   }
 
@@ -137,7 +124,8 @@ namespace {
     // WebAssembly's signed narrow instruction concatenates both operands.
     // VSQXTN only writes the bottom half, so the second operand is zero. This
     // also clears the upper 64 bits required by the FEX result convention.
-    Context.Function.V128Const({});
+    Context.Function.I64Const(0);
+    Context.Function.I64x2Splat();
     EmitNarrowInstruction(Context.Function, IROp->ElementSize, false);
     Context.Function.LocalSet(DestinationLocal);
   }

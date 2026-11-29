@@ -808,3 +808,42 @@ test("assemble-wine-rootfs.py --include-xwayland appends xwayland and x11-xkb-ut
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py maps libEGL guest thunk to libEGL.so.1 and symlinks libEGL.so", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-libegl-thunk-"));
+  try {
+    const thunkDir = path.join(tmpDir, "thunks");
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    fs.mkdirSync(thunkDir, { recursive: true });
+    fs.writeFileSync(path.join(thunkDir, "libEGL-guest.so"), "EGL_GUEST_SO");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--thunk-dir",
+        thunkDir,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.deepEqual(manifest.guestThunks, ["usr/lib/x86_64-linux-gnu/libEGL.so.1"]);
+    const rootfsDir = path.join(workDir, "rootfs");
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/libEGL.so.1"), "utf8"),
+      "EGL_GUEST_SO",
+    );
+    assert.equal(
+      fs.readlinkSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/libEGL.so")),
+      "libEGL.so.1",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

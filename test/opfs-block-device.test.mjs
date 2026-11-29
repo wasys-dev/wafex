@@ -581,3 +581,81 @@ test("OpfsBlockDevice 1-page MRU fast-path tracks mruPageHits and invalidates on
 
   await dev.close();
 });
+
+test("OpfsBlockDevice reset:true seeds >1 GiB via seedChunkReader with deterministic high-offset reads", async () => {
+  const capacity = 1280 * 1024 * 1024; // 1.25 GiB (> 1 GiB)
+  const highOffset = 1152 * 1024 * 1024; // > 1 GiB
+  const sparseChunks = new Map();
+  let fileSize = capacity;
+  let flushCount = 0;
+
+  // Pre-seed stale data at highOffset to verify reset:true clears/overwrites it.
+  sparseChunks.set(highOffset, new Uint8Array(512).fill(0xee));
+
+  const sparseSyncRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize() {
+              return fileSize;
+            },
+            truncate(newSize) {
+              fileSize = newSize;
+              if (newSize === 0) sparseChunks.clear();
+            },
+            read(buffer, { at = 0 } = {}) {
+              const chunkBase = Math.floor(at / (4 * 1024 * 1024)) * (4 * 1024 * 1024);
+              const stored = sparseChunks.get(chunkBase);
+              if (stored) {
+                const rel = at - chunkBase;
+                buffer.set(stored.subarray(rel, rel + buffer.byteLength), 0);
+              } else {
+                buffer.fill(0);
+              }
+              return buffer.byteLength;
+            },
+            write(buffer, { at = 0 } = {}) {
+              // Store only non-zero or high-offset chunks to keep test RAM tiny.
+              if (at === highOffset || buffer[0] !== 0) {
+                sparseChunks.set(at, buffer.slice(0, 4096));
+              }
+              return buffer.byteLength;
+            },
+            flush() {
+              flushCount += 1;
+            },
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const zeroChunk = new Uint8Array(4 * 1024 * 1024);
+  const dev = await createOpfsBlockDevice({
+    name: "big-reset.img",
+    capacity,
+    reset: true,
+    storageRoot: sparseSyncRoot,
+    seedChunkReader: async (off, len) => {
+      if (off === highOffset) {
+        const buf = new Uint8Array(len);
+        buf[0] = 0x7a;
+        buf[511] = 0x5c;
+        return buf;
+      }
+      return len === zeroChunk.byteLength ? zeroChunk : new Uint8Array(len);
+    },
+  });
+
+  assert.equal(dev.getStats().seededFromInitial, true);
+  assert.ok(flushCount >= 1);
+
+  const out = new Uint8Array(512);
+  assert.equal(await dev.read(highOffset, out), 512);
+  assert.equal(out[0], 0x7a);
+  assert.equal(out[511], 0x5c);
+
+  await dev.close();
+});
