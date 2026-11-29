@@ -87,6 +87,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "tmp",
         "usr/bin",
         "usr/lib/x86_64-linux-gnu",
+        "usr/local/bin",
         "usr/local/lib/fex-emu/HostThunks",
         "usr/local/share/dxvk",
     ):
@@ -109,6 +110,19 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/wine\n",
         encoding="utf-8",
     )
+
+    wine_fast_run = rootfs / "usr/local/bin/wine-fast-run"
+    wine_fast_run.write_text(
+        "#!/bin/sh\n"
+        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"\n'
+        'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+        'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
+        'export WINESERVER="${WINESERVER:-/usr/bin/wineserver}"\n'
+        'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
+        'exec "${WINELOADER}" "$@"\n',
+        encoding="utf-8",
+    )
+    wine_fast_run.chmod(0o755)
 
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
@@ -158,6 +172,19 @@ def resolve_apt_packages(packages):
     return parse_apt_depends_output(out)
 
 
+def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
+    src = preseed_prefix.resolve(strict=True)
+    if not src.is_dir():
+        raise ValueError(f"--preseed-prefix is not a directory: {src}")
+    staged = []
+    for rel in ("root/.wine", "tmp/wineprefix"):
+        dst = rootfs / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+        staged.append(rel)
+    return staged
+
+
 def ensure_wine_launcher_symlinks(rootfs: Path):
     created = []
     for link_rel, target in WINE_LAUNCHER_SYMLINKS:
@@ -202,6 +229,7 @@ def main():
     parser.add_argument("--download-apt", action="store_true", help="Download wine64/libwine/wine via apt-get download.")
     parser.add_argument("--local-debs", type=Path, help="Directory of pre-downloaded .deb packages.")
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
+    parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
     args = parser.parse_args()
@@ -243,6 +271,10 @@ def main():
             tarball = args.dxvk_tarball.resolve(strict=True)
             subprocess.run(["tar", "-xf", str(tarball), "-C", str(rootfs / "usr/local/share/dxvk")], check=True)
 
+        preseeded_targets = []
+        if args.preseed_prefix is not None:
+            preseeded_targets = stage_preseed_prefix(rootfs, args.preseed_prefix)
+
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
@@ -255,6 +287,7 @@ def main():
         staged_guest = [f"usr/lib/x86_64-linux-gnu/{guest_thunk_target_name(p.name)}" for p in guest_thunks]
         if args.local_debs is not None and args.local_debs.is_dir():
             extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
+        preseeded_targets = ["root/.wine", "tmp/wineprefix"] if args.preseed_prefix is not None else []
 
     manifest = {
         "schemaVersion": 1,
@@ -269,6 +302,9 @@ def main():
         "hostThunks": staged_host,
         "guestThunks": staged_guest,
         "dxvkTarball": str(args.dxvk_tarball.resolve()) if args.dxvk_tarball else None,
+        "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
+        "preseededTargets": preseeded_targets,
+        "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
