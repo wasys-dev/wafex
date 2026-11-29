@@ -5495,3 +5495,18 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 (`1920 MiB` OPFS)**: Major breakthrough — cross-process `MAP_SHARED` IPC sync completely eliminated the Wave 19/20 `0xffffffea` (`-EINVAL`) / `0x7ffe0308` / `EXCEPTION_BREAKPOINT` infinite loop (`wineserver`, `wineboot`, `services.exe`, `rpcss.exe` all ran cleanly with `PAGE_ERRORS: []`). Preseeded Wine `cmd.exe`/`reg.exe` hit 120s watchdog because `FEXWasmRefreshSharedMappingsAfterIpcRecv` currently `pread`s all mapped `MAP_SHARED` files (including read-only `.so`/`.dll`/`.nls`) on every `read`/`recvmsg` IPC call — queued for O(1) dirty-generation / writable-shm filtering in Wave 22.
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w21.json`)**: `vulkan_bindgroup_cache_hit` **`543572.20 batches/s`**, `display_imports_blit` **`82595.69 GiB/s`** (`+851.46%`), `gpu_command_ring_throughput` **`4.13B packets/s`** (`+173.12%`), `naga_spirv_bridge_compile` **`3.09 us/op`** (`-80.88%`), `opfs_block_device_io` **`877.15 MiB/s`** (`+19.85%`), `audio_pcm_ring_throughput` **`2696.17 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 22 — O(1) `MAP_SHARED` IPC Sync, `MemoryOps` Opt, `DisplayImports` 4.81 GiB/s & `vkcube` 277.3 fps
+- **Commits**: `fex-wasm-jit` octopus (`a2f2f80`, `49fac2a`, `ec3408d`, `46ec08a`); `HighCWu/distro` `89122fc` (`b1a2343`).
+- **Worker Deliverables**:
+  - `@code-cache` (`a2f2f80`): Restricted `GuestIO.cpp` IPC sync to `S_ISSOCK || S_ISFIFO`; skipped `PROT_EXEC` and added thread-safe per-`(st_dev, st_ino)` stat cache in `GuestMappingSync.cpp` + `TestSharedFileIpcSync.cpp` (`SharedFileIpcSync` `1/1`).
+  - `@x87-fwait` (`49fac2a`): Folded constant/zero offsets and power-of-2 `OffsetScale` shifts in `MemoryOps.cpp` `EmitMemoryAddress`, removing `WasmScratchLocal0` spills (`Emitter` `1/1`).
+  - `@mntns-ioctl` (`ec3408d`): Updated `scripts/assemble-wine-rootfs.py` (`-O ^metadata_csum`, deduplicated `--preseed-prefix`, `/usr/bin/dash`, `lib64/ld-linux-x86-64.so.2`) + `test/wine-rootfs-assembler.test.mjs` (`11/11`).
+  - `@remap-alias` (`46ec08a`): Added `Uint32Array` fast blit/swizzle paths & cached view reuse in `DisplayImports.js` + `test/display-imports.test.mjs` (`10/10`).
+  - `@public-ntfs` (`b1a2343` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/mremap-shared-file-runtime/` (`MREMAP_SHARED_FILE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`29/29`** Passed (`1.12 sec`); **Node tests**: **`99/99`** Passed (`2.47 sec`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=277.3 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS, live `stderr`)**: Mounted cleanly (`uid=0`, zero `EXT4-fs` csum errors), `W22_START_CMD` printed live, and pinned exact next blocker in `services.exe` (`003c`): `Auto-start service L"MountMgr"/"wineusb"/"winebus"/"PlugPlay"/"Eventlog"/"nsiproxy"/"NDIS" failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) before 120s watchdog.
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w22.json`)**: `display_swizzle_throughput` **`4809.65 MiB/s`** (`+17.9%` vs W21), `display_imports_blit` **`86442.99 GiB/s`** (`+895.78%`), `opfs_block_device_io` **`999.70 MiB/s`** (`+36.60%`), `wasm_js_boundary_latency` **`5.85 ns/call`** (`-57.35%`), `gpu_command_ring_throughput` **`4.30B packets/s`** (`+184.23%`), `gpu_submit_batch_latency` **`2.37 us/batch`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
