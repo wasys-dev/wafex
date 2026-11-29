@@ -317,7 +317,21 @@ int main() {
   wl_data_device* ddev = fex_wl_data_device_manager_get_data_device(nullptr, app.seat);
   CHECK(dsrc != nullptr && ddev != nullptr);
   fex_wl_data_source_offer(dsrc, "text/plain;charset=utf-8");
+  fex_wl_clipboard_set_text("hello-wayland-utf8", 18u);
   fex_wl_data_device_set_selection(ddev, dsrc, 42u);
+  {
+    char clip_buf[64]{};
+    CHECK(fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf)) == 18u);
+    CHECK(std::strcmp(clip_buf, "hello-wayland-utf8") == 0);
+    int clip_pipe[2]{-1, -1};
+    CHECK(::pipe(clip_pipe) == 0);
+    fex_wl_data_offer_receive(nullptr, "text/plain;charset=utf-8", clip_pipe[1]);
+    char read_buf[64]{};
+    const ssize_t got = ::read(clip_pipe[0], read_buf, sizeof(read_buf));
+    CHECK(got == 18);
+    CHECK(std::memcmp(read_buf, "hello-wayland-utf8", 18) == 0);
+    ::close(clip_pipe[0]);
+  }
   fex_wl_data_source_destroy(dsrc);
 
   xdg_surface* xdg_parent = fex_xdg_wm_base_get_xdg_surface(nullptr, w1);

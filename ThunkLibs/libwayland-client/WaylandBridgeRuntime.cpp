@@ -5,8 +5,10 @@
 #endif
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -854,6 +856,7 @@ struct wl_data_offer {
 };
 
 static uint32_t g_next_subsurface_z = 1;
+static std::string g_wl_clipboard_text;
 
 wl_subsurface* fex_wl_subcompositor_get_subsurface(wl_subcompositor* subcompositor,
                                                    wl_surface* surface, wl_surface* parent) {
@@ -920,6 +923,28 @@ void fex_wl_data_source_destroy(wl_data_source* source) {
   delete source;
 }
 
+void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  if (text && len > 0) {
+    g_wl_clipboard_text.assign(text, len);
+  } else {
+    g_wl_clipboard_text.clear();
+  }
+}
+
+uint32_t fex_wl_clipboard_get_text(char* out_buf, uint32_t max_len) {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  const uint32_t len = static_cast<uint32_t>(g_wl_clipboard_text.size());
+  if (out_buf && max_len > 0) {
+    const uint32_t copy_len = std::min<uint32_t>(len, max_len - 1u);
+    if (copy_len > 0) {
+      std::memcpy(out_buf, g_wl_clipboard_text.data(), copy_len);
+    }
+    out_buf[copy_len] = '\0';
+  }
+  return len;
+}
+
 void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* source,
                                       uint32_t serial) {
   if (!device) return;
@@ -930,7 +955,26 @@ void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* so
 void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd) {
   (void)offer;
   (void)mime_type;
-  (void)fd;
+  if (fd < 0) {
+    return;
+  }
+  std::string text;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    text = g_wl_clipboard_text;
+  }
+  size_t off = 0;
+  while (off < text.size()) {
+    const ssize_t n = ::write(fd, text.data() + off, text.size() - off);
+    if (n > 0) {
+      off += static_cast<size_t>(n);
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  ::close(fd);
 }
 
 void fex_wl_data_offer_destroy(wl_data_offer* offer) {

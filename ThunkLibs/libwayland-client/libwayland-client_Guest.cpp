@@ -706,6 +706,8 @@ struct GuestWlProxy {
   bool keyboard_entered;
   int32_t preferred_width;
   int32_t preferred_height;
+  uint32_t mods_depressed;
+  bool pipe_armed;
   int pipe_fds[2];
 };
 
@@ -783,13 +785,33 @@ void ForwardRegistryRemove(void* data, wl_registry*, uint32_t name) {
 
 void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
-  if (px && px->listener && px->listener[3]) {
-    uint32_t norm_key = key;
-    if (norm_key == 27u || norm_key == 0xff1bu || norm_key == 9u) {
-      norm_key = 1u;
-    }
+  if (!px || !px->listener) return;
+  uint32_t norm_key = key;
+  if (norm_key == 27u || norm_key == 0xff1bu) {
+    norm_key = 1u;
+  }
+  uint32_t mod_bit = 0u;
+  if (norm_key == 42u || norm_key == 54u) {
+    mod_bit = 1u; // Shift
+  } else if (norm_key == 29u || norm_key == 97u) {
+    mod_bit = 4u; // Control
+  } else if (norm_key == 56u || norm_key == 100u) {
+    mod_bit = 8u; // Mod1 (Alt)
+  }
+  if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
     reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, norm_key, state);
+  }
+  if (mod_bit != 0u) {
+    if (state != 0u) {
+      px->mods_depressed |= mod_bit;
+    } else {
+      px->mods_depressed &= ~mod_bit;
+    }
+    if (px->listener[4]) {
+      using ModFn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+      reinterpret_cast<ModFn>(px->listener[4])(px->user_data, px, serial, px->mods_depressed, 0u, 0u, 0u);
+    }
   }
 }
 
@@ -799,10 +821,93 @@ void SendMinimalXkbKeymap(GuestWlProxy* px) noexcept {
   }
   static const char kMinimalXkbKeymap[] =
       "xkb_keymap {\n"
-      "  xkb_keycodes { minimum = 8; maximum = 255; <ESC> = 9; };\n"
-      "  xkb_types { type \"ONE_LEVEL\" { modifiers = none; }; };\n"
+      "  xkb_keycodes {\n"
+      "    minimum = 8; maximum = 255;\n"
+      "    <ESC> = 9; <AE01> = 10; <AE02> = 11; <AE03> = 12; <AE04> = 13; <AE05> = 14;\n"
+      "    <AE06> = 15; <AE07> = 16; <AE08> = 17; <AE09> = 18; <AE10> = 19; <AE11> = 20;\n"
+      "    <AE12> = 21; <BKSP> = 22; <TAB> = 23;\n"
+      "    <AD01> = 24; <AD02> = 25; <AD03> = 26; <AD04> = 27; <AD05> = 28; <AD06> = 29;\n"
+      "    <AD07> = 30; <AD08> = 31; <AD09> = 32; <AD10> = 33; <AD11> = 34; <AD12> = 35;\n"
+      "    <RTRN> = 36; <LCTL> = 37;\n"
+      "    <AC01> = 38; <AC02> = 39; <AC03> = 40; <AC04> = 41; <AC05> = 42; <AC06> = 43;\n"
+      "    <AC07> = 44; <AC08> = 45; <AC09> = 46; <AC10> = 47; <AC11> = 48; <TLDE> = 49;\n"
+      "    <LFSH> = 50; <BKSL> = 51;\n"
+      "    <AB01> = 52; <AB02> = 53; <AB03> = 54; <AB04> = 55; <AB05> = 56; <AB06> = 57;\n"
+      "    <AB07> = 58; <AB08> = 59; <AB09> = 60; <AB10> = 61; <RTSH> = 62;\n"
+      "    <LALT> = 64; <SPCE> = 65;\n"
+      "    <UP> = 111; <LEFT> = 113; <RGHT> = 114; <DOWN> = 116;\n"
+      "  };\n"
+      "  xkb_types {\n"
+      "    virtual_modifiers Alt;\n"
+      "    type \"ONE_LEVEL\" { modifiers = none; };\n"
+      "    type \"TWO_LEVEL\" { modifiers = Shift; map[Shift] = Level2; };\n"
+      "  };\n"
       "  xkb_compatibility { interpret Any { action = NoAction(); }; };\n"
-      "  xkb_symbols { key <ESC> { [ Escape ] }; };\n"
+      "  xkb_symbols {\n"
+      "    key <ESC> { [ Escape ] };\n"
+      "    key <AE01> { type=\"TWO_LEVEL\", [ 1, exclam ] };\n"
+      "    key <AE02> { type=\"TWO_LEVEL\", [ 2, at ] };\n"
+      "    key <AE03> { type=\"TWO_LEVEL\", [ 3, numbersign ] };\n"
+      "    key <AE04> { type=\"TWO_LEVEL\", [ 4, dollar ] };\n"
+      "    key <AE05> { type=\"TWO_LEVEL\", [ 5, percent ] };\n"
+      "    key <AE06> { type=\"TWO_LEVEL\", [ 6, asciicircum ] };\n"
+      "    key <AE07> { type=\"TWO_LEVEL\", [ 7, ampersand ] };\n"
+      "    key <AE08> { type=\"TWO_LEVEL\", [ 8, asterisk ] };\n"
+      "    key <AE09> { type=\"TWO_LEVEL\", [ 9, parenleft ] };\n"
+      "    key <AE10> { type=\"TWO_LEVEL\", [ 0, parenright ] };\n"
+      "    key <AE11> { type=\"TWO_LEVEL\", [ minus, underscore ] };\n"
+      "    key <AE12> { type=\"TWO_LEVEL\", [ equal, plus ] };\n"
+      "    key <BKSP> { [ BackSpace ] };\n"
+      "    key <TAB>  { type=\"TWO_LEVEL\", [ Tab, ISO_Left_Tab ] };\n"
+      "    key <AD01> { type=\"TWO_LEVEL\", [ q, Q ] };\n"
+      "    key <AD02> { type=\"TWO_LEVEL\", [ w, W ] };\n"
+      "    key <AD03> { type=\"TWO_LEVEL\", [ e, E ] };\n"
+      "    key <AD04> { type=\"TWO_LEVEL\", [ r, R ] };\n"
+      "    key <AD05> { type=\"TWO_LEVEL\", [ t, T ] };\n"
+      "    key <AD06> { type=\"TWO_LEVEL\", [ y, Y ] };\n"
+      "    key <AD07> { type=\"TWO_LEVEL\", [ u, U ] };\n"
+      "    key <AD08> { type=\"TWO_LEVEL\", [ i, I ] };\n"
+      "    key <AD09> { type=\"TWO_LEVEL\", [ o, O ] };\n"
+      "    key <AD10> { type=\"TWO_LEVEL\", [ p, P ] };\n"
+      "    key <AD11> { type=\"TWO_LEVEL\", [ bracketleft, braceleft ] };\n"
+      "    key <AD12> { type=\"TWO_LEVEL\", [ bracketright, braceright ] };\n"
+      "    key <RTRN> { [ Return ] };\n"
+      "    key <LCTL> { [ Control_L ] };\n"
+      "    key <AC01> { type=\"TWO_LEVEL\", [ a, A ] };\n"
+      "    key <AC02> { type=\"TWO_LEVEL\", [ s, S ] };\n"
+      "    key <AC03> { type=\"TWO_LEVEL\", [ d, D ] };\n"
+      "    key <AC04> { type=\"TWO_LEVEL\", [ f, F ] };\n"
+      "    key <AC05> { type=\"TWO_LEVEL\", [ g, G ] };\n"
+      "    key <AC06> { type=\"TWO_LEVEL\", [ h, H ] };\n"
+      "    key <AC07> { type=\"TWO_LEVEL\", [ j, J ] };\n"
+      "    key <AC08> { type=\"TWO_LEVEL\", [ k, K ] };\n"
+      "    key <AC09> { type=\"TWO_LEVEL\", [ l, L ] };\n"
+      "    key <AC10> { type=\"TWO_LEVEL\", [ semicolon, colon ] };\n"
+      "    key <AC11> { type=\"TWO_LEVEL\", [ apostrophe, quotedbl ] };\n"
+      "    key <TLDE> { type=\"TWO_LEVEL\", [ grave, asciitilde ] };\n"
+      "    key <LFSH> { [ Shift_L ] };\n"
+      "    key <BKSL> { type=\"TWO_LEVEL\", [ backslash, bar ] };\n"
+      "    key <AB01> { type=\"TWO_LEVEL\", [ z, Z ] };\n"
+      "    key <AB02> { type=\"TWO_LEVEL\", [ x, X ] };\n"
+      "    key <AB03> { type=\"TWO_LEVEL\", [ c, C ] };\n"
+      "    key <AB04> { type=\"TWO_LEVEL\", [ v, V ] };\n"
+      "    key <AB05> { type=\"TWO_LEVEL\", [ b, B ] };\n"
+      "    key <AB06> { type=\"TWO_LEVEL\", [ n, N ] };\n"
+      "    key <AB07> { type=\"TWO_LEVEL\", [ m, M ] };\n"
+      "    key <AB08> { type=\"TWO_LEVEL\", [ comma, less ] };\n"
+      "    key <AB09> { type=\"TWO_LEVEL\", [ period, greater ] };\n"
+      "    key <AB10> { type=\"TWO_LEVEL\", [ slash, question ] };\n"
+      "    key <RTSH> { [ Shift_R ] };\n"
+      "    key <LALT> { [ Alt_L ] };\n"
+      "    key <SPCE> { [ space ] };\n"
+      "    key <UP>   { [ Up ] };\n"
+      "    key <LEFT> { [ Left ] };\n"
+      "    key <RGHT> { [ Right ] };\n"
+      "    key <DOWN> { [ Down ] };\n"
+      "    modifier_map Shift { <LFSH>, <RTSH> };\n"
+      "    modifier_map Control { <LCTL> };\n"
+      "    modifier_map Mod1 { <LALT> };\n"
+      "  };\n"
       "};\n";
   const size_t map_size = sizeof(kMinimalXkbKeymap);
   int fd = ::memfd_create("fex-xkb-keymap", MFD_CLOEXEC);
@@ -1057,6 +1162,48 @@ void wl_display_disconnect(wl_display* display) {
   fex_wl_display_disconnect(real_disp);
 }
 
+bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
+  GuestWlProxy* active_surf = FindActiveSurfaceLocked(real_disp);
+  for (size_t i = 0; i < g_proxy_count; ++i) {
+    GuestWlProxy* p = g_proxies[i];
+    if (!p || p->real_display != real_disp) continue;
+    if (p->kind == PROXY_REGISTRY && p->listener && !p->globals_sent) return true;
+    if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) return true;
+    if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) return true;
+    if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) return true;
+    if (p->kind == PROXY_KEYBOARD && !p->keymap_pending && !p->keyboard_entered && active_surf && p->listener) return true;
+    if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) return true;
+    if (p->kind == PROXY_XDG_SURFACE && !p->configured_sent && p->listener && p->listener[0]) return true;
+  }
+  return false;
+}
+
+void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
+  if (!px || px->pipe_fds[1] < 0 || px->pipe_armed) return;
+  const char wake = 'w';
+  if (::write(px->pipe_fds[1], &wake, 1) == 1) {
+    px->pipe_armed = true;
+  }
+}
+
+void DrainWakePipeLocked(GuestWlProxy* px) noexcept {
+  if (!px || px->pipe_fds[0] < 0) return;
+  char buf[64];
+  while (::read(px->pipe_fds[0], buf, sizeof(buf)) > 0) {}
+  px->pipe_armed = false;
+}
+
+void SyncWakePipe(wl_display* display, bool force_arm) noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(display);
+  if (!px || px->pipe_fds[0] < 0) return;
+  if (force_arm || HasPendingGuestEventsLocked(px->real_display)) {
+    ArmWakePipeLocked(px);
+  } else {
+    DrainWakePipeLocked(px);
+  }
+}
+
 int wl_display_get_fd(wl_display* display) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
@@ -1065,14 +1212,15 @@ int wl_display_get_fd(wl_display* display) {
     if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
       return -1;
     }
-    const char wake = 'w';
-    (void)::write(px->pipe_fds[1], &wake, 1);
+    ArmWakePipeLocked(px);
   }
   return px->pipe_fds[0];
 }
 
 int wl_display_flush(wl_display* display) {
-  return display ? 0 : -1;
+  if (!display) return -1;
+  SyncWakePipe(display, true);
+  return 0;
 }
 
 int wl_display_prepare_read(wl_display* display) {
@@ -1080,7 +1228,9 @@ int wl_display_prepare_read(wl_display* display) {
 }
 
 int wl_display_read_events(wl_display* display) {
-  return display ? 0 : -1;
+  if (!display) return -1;
+  SyncWakePipe(display, false);
+  return 0;
 }
 
 void wl_display_cancel_read(wl_display* display) {
@@ -1094,6 +1244,7 @@ int wl_display_dispatch_pending(wl_display* display) {
   FlushPendingGuestEvents(real_disp);
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
+  SyncWakePipe(display, n > 0);
   return n < 0 ? -1 : n;
 }
 
@@ -1104,6 +1255,7 @@ int wl_display_dispatch(wl_display* display) {
   FlushPendingGuestEvents(real_disp);
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
+  SyncWakePipe(display, n > 0);
   return n < 0 ? -1 : n;
 }
 
@@ -1570,6 +1722,40 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     case PROXY_BUFFER: {
       if (opcode == 0u && px->handle) {
         fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
+      }
+      break;
+    }
+    case PROXY_DATA_SOURCE: {
+      if (opcode == 0u && px->handle) { // offer
+        const char* mime = va_arg(ap, const char*);
+        fex_wl_data_source_offer(static_cast<wl_data_source*>(px->handle), mime);
+      } else if (opcode == 1u && px->handle) { // destroy
+        fex_wl_data_source_destroy(static_cast<wl_data_source*>(px->handle));
+      }
+      break;
+    }
+    case PROXY_DATA_DEVICE: {
+      if (opcode == 1u && px->handle) { // set_selection
+        void* src_arg = va_arg(ap, void*);
+        const uint32_t serial = va_arg(ap, uint32_t);
+        GuestWlProxy* src_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          src_px = FindProxyLocked(src_arg);
+        }
+        wl_data_source* real_src =
+            src_px ? static_cast<wl_data_source*>(src_px->handle) : static_cast<wl_data_source*>(src_arg);
+        fex_wl_data_device_set_selection(static_cast<wl_data_device*>(px->handle), real_src, serial);
+      }
+      break;
+    }
+    case PROXY_DATA_OFFER: {
+      if (opcode == 1u && px->handle) { // receive
+        const char* mime = va_arg(ap, const char*);
+        const int32_t fd = va_arg(ap, int32_t);
+        fex_wl_data_offer_receive(static_cast<wl_data_offer*>(px->handle), mime, fd);
+      } else if (opcode == 2u && px->handle) { // destroy
+        fex_wl_data_offer_destroy(static_cast<wl_data_offer*>(px->handle));
       }
       break;
     }

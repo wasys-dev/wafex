@@ -47,6 +47,8 @@ void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* so
                                       uint32_t serial);
 void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd);
 void fex_wl_data_offer_destroy(wl_data_offer* offer);
+void fex_wl_clipboard_set_text(const char* text, uint32_t len);
+uint32_t fex_wl_clipboard_get_text(char* out_buf, uint32_t max_len);
 
 int FEXWasmWaylandUploadSurfacePixels(wl_surface* surface, uint64_t src_pixels_guest_addr,
                                       int32_t width, int32_t height, int32_t stride,
