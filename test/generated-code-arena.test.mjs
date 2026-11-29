@@ -270,3 +270,19 @@ test('instance retirement waits for nested calls across arenas to finish', () =>
   assert.throws(() => host.invoke(outer, 1, 0, 7n), TypeError);
   owner.close();
 });
+
+test('1-entry MRU lease cache accelerates repeated invokes and invalidates on release/close', () => {
+  const arena = makeArena(testMemory(), { maxSlots: 4 });
+  const a = arena.publish(generatedModule([add(3)]), 1);
+  const b = arena.publish(generatedModule([add(7)]), 1);
+
+  for (let i = 0; i < 10; i++) {
+    assert.equal(arena.invoke(a, 0, BigInt(i)), BigInt(i + 3));
+  }
+  assert.equal(arena.invoke(b, 0, 5n), 12n);
+  assert.equal(arena.release(b), true);
+  assert.throws(() => arena.invoke(b, 0, 5n), TypeError);
+  assert.equal(arena.invoke(a, 0, 5n), 8n);
+  arena.close();
+  assert.throws(() => arena.invoke(a, 0, 5n), Error);
+});

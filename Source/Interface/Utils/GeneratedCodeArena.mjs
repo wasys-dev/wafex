@@ -19,6 +19,9 @@ export class GeneratedCodeArena {
   #active = 0;
   #closed = false;
   #codeCache = null;
+  #importObject = null;
+  #lastLease = null;
+  #lastRecord = null;
 
   constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
     if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
@@ -46,6 +49,13 @@ export class GeneratedCodeArena {
     this.#maxSlots = maxSlots;
     this.#maxBytes = maxBytes;
     this.#codeCache = codeCache ?? null;
+    this.#importObject = Object.freeze({
+      env: Object.freeze({
+        ...imports,
+        memory: this.#memory,
+        __indirect_function_table: this.#table,
+      }),
+    });
   }
 
   publish(bytes, functionCount) {
@@ -70,18 +80,15 @@ export class GeneratedCodeArena {
     const module = this.#codeCache
       ? this.#codeCache.getOrCompile(ownedBytes)
       : new WebAssembly.Module(ownedBytes);
-    const instance = new WebAssembly.Instance(module, {
-      env: {
-        ...this.#helpers,
-        memory: this.#memory,
-        __indirect_function_table: this.#table,
-      },
-    });
+    const instance = new WebAssembly.Instance(module, this.#importObject);
     const end = firstSlot + functionCount;
     const lease = Object.freeze({ firstSlot, functionCount });
+    const record = { firstSlot, functionCount, bytes: ownedBytes.byteLength };
     let installed = 0;
     try {
-      this.#leases.set(lease, { firstSlot, functionCount, bytes: ownedBytes.byteLength });
+      this.#leases.set(lease, record);
+      this.#lastLease = lease;
+      this.#lastRecord = record;
       const currentLength = BigInt(this.#table.length);
       const requiredLength = BigInt(end);
       if (requiredLength > currentLength) {
@@ -103,6 +110,10 @@ export class GeneratedCodeArena {
         this.#funcs[firstSlot + index] = null;
       }
       this.#leases.delete(lease);
+      if (this.#lastLease === lease) {
+        this.#lastLease = null;
+        this.#lastRecord = null;
+      }
       throw error;
     }
 
@@ -120,8 +131,15 @@ export class GeneratedCodeArena {
 
   invoke(lease, ordinal, frame) {
     if (this.#closed) throw new Error("generated code arena is closed");
-    const record = this.#leases.get(lease);
-    if (!record) throw new TypeError("unknown or released generated code lease");
+    let record;
+    if (lease === this.#lastLease && this.#lastRecord !== null) {
+      record = this.#lastRecord;
+    } else {
+      record = this.#leases.get(lease);
+      if (!record) throw new TypeError("unknown or released generated code lease");
+      this.#lastLease = lease;
+      this.#lastRecord = record;
+    }
     if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= record.functionCount)
       throw new RangeError("generated code ordinal is out of range");
     if (typeof frame !== "bigint") throw new TypeError("generated code frame must be i64");
@@ -134,8 +152,14 @@ export class GeneratedCodeArena {
   }
 
   release(lease) {
-    const record = this.#leases.get(lease);
+    const record = lease === this.#lastLease && this.#lastRecord !== null
+      ? this.#lastRecord
+      : this.#leases.get(lease);
     if (!record || this.#active !== 0) return false;
+    if (lease === this.#lastLease) {
+      this.#lastLease = null;
+      this.#lastRecord = null;
+    }
     for (let index = 0; index < record.functionCount; index++) {
       this.#table.set(BigInt(record.firstSlot + index), null);
       this.#funcs[record.firstSlot + index] = null;
@@ -175,6 +199,9 @@ export class GeneratedCodeArena {
       for (let index = 0; index < record.functionCount; index++)
         this.#table.set(BigInt(record.firstSlot + index), null);
     this.#leases.clear();
+    this.#lastLease = null;
+    this.#lastRecord = null;
+    this.#importObject = null;
     this.#free.length = 0;
     this.#bytes = 0;
     this.#memory = null;
