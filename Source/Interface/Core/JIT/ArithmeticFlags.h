@@ -87,4 +87,141 @@ inline void EmitAddSubNZCV(CodeEmitter::FunctionEmitter& Function, uint32_t Widt
   Function.I64Shl();
   Function.I64Or();
 }
+
+enum class FusedCompareCond : uint8_t {
+  EQ = 0,
+  NEQ = 1,
+  UGE = 2,
+  ULT = 3,
+  MI = 4,
+  PL = 5,
+  // 6 (VS) and 7 (VC) require overflow evaluation and are not directly fused.
+  UGT = 8,
+  ULE = 9,
+  SGE = 10,
+  SLT = 11,
+  SGT = 12,
+  SLE = 13,
+};
+
+namespace Detail {
+inline bool IsSupportedFlagWidth(uint8_t Width) {
+  return Width == 8 || Width == 16 || Width == 32 || Width == 64;
+}
+
+inline void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, uint8_t Width, bool Signed, uint32_t Local) {
+  Function.LocalGet(Local);
+  if (Width == 64) {
+    return;
+  }
+  if (Signed) {
+    const int64_t Shift = 64 - Width;
+    Function.I64Const(Shift);
+    Function.I64Shl();
+    Function.I64Const(Shift);
+    Function.I64ShrS();
+  } else {
+    const uint64_t Mask = Width == 32 ? 0xFFFFFFFFULL : ((1ULL << Width) - 1ULL);
+    Function.I64Const(static_cast<int64_t>(Mask));
+    Function.I64And();
+  }
+}
+} // namespace Detail
+
+/**
+ * Emits a direct Wasm i32 comparison (0 or 1) for `cmp LeftLocal, RightLocal`
+ * without materializing intermediate NZCV flags. Returns false (emitting no
+ * bytes) for unsupported widths or overflow-dependent conditions (VS/VC).
+ */
+inline bool TryEmitFusedCompareCondition(CodeEmitter::FunctionEmitter& Function, uint8_t Width, uint8_t CondIndex,
+                                         uint32_t LeftLocal, uint32_t RightLocal) {
+  if (!Detail::IsSupportedFlagWidth(Width)) {
+    return false;
+  }
+
+  switch (static_cast<FusedCompareCond>(CondIndex)) {
+  case FusedCompareCond::EQ:
+  case FusedCompareCond::NEQ:
+  case FusedCompareCond::UGE:
+  case FusedCompareCond::ULT:
+  case FusedCompareCond::UGT:
+  case FusedCompareCond::ULE: {
+    Detail::EmitCompareOperand(Function, Width, false, LeftLocal);
+    Detail::EmitCompareOperand(Function, Width, false, RightLocal);
+    switch (static_cast<FusedCompareCond>(CondIndex)) {
+    case FusedCompareCond::EQ: Function.I64Eq(); break;
+    case FusedCompareCond::NEQ: Function.I64Ne(); break;
+    case FusedCompareCond::UGE: Function.I64GeU(); break;
+    case FusedCompareCond::ULT: Function.I64LtU(); break;
+    case FusedCompareCond::UGT: Function.I64GtU(); break;
+    case FusedCompareCond::ULE: Function.I64LeU(); break;
+    default: break;
+    }
+    return true;
+  }
+
+  case FusedCompareCond::SGE:
+  case FusedCompareCond::SLT:
+  case FusedCompareCond::SGT:
+  case FusedCompareCond::SLE: {
+    Detail::EmitCompareOperand(Function, Width, true, LeftLocal);
+    Detail::EmitCompareOperand(Function, Width, true, RightLocal);
+    switch (static_cast<FusedCompareCond>(CondIndex)) {
+    case FusedCompareCond::SGE: Function.I64GeS(); break;
+    case FusedCompareCond::SLT: Function.I64LtS(); break;
+    case FusedCompareCond::SGT: Function.I64GtS(); break;
+    case FusedCompareCond::SLE: Function.I64LeS(); break;
+    default: break;
+    }
+    return true;
+  }
+
+  case FusedCompareCond::MI:
+  case FusedCompareCond::PL: {
+    Function.LocalGet(LeftLocal);
+    Function.LocalGet(RightLocal);
+    Function.I64Sub();
+    if (Width == 64) {
+      Function.I64Const(0);
+      if (CondIndex == static_cast<uint8_t>(FusedCompareCond::MI)) {
+        Function.I64LtS();
+      } else {
+        Function.I64GeS();
+      }
+    } else {
+      Function.I64Const(Width - 1);
+      Function.I64ShrU();
+      Function.I64Const(1);
+      Function.I64And();
+      Function.I32WrapI64();
+      if (CondIndex == static_cast<uint8_t>(FusedCompareCond::PL)) {
+        Function.I32Eqz();
+      }
+    }
+    return true;
+  }
+
+  default:
+    return false;
+  }
+}
+
+/**
+ * Emits a fused compare-and-branch to `LabelDepth` (relative to the current
+ * control depth before emitting) without materializing intermediate NZCV flags.
+ * Returns false (emitting no bytes) if the condition or depth is unsupported.
+ */
+inline bool TryEmitFusedCompareAndBranch(CodeEmitter::FunctionEmitter& Function, uint8_t Width, uint8_t CondIndex,
+                                         uint32_t LeftLocal, uint32_t RightLocal, uint32_t LabelDepth) {
+  if (LabelDepth > Function.CurrentControlDepth()) {
+    return false;
+  }
+  if (!TryEmitFusedCompareCondition(Function, Width, CondIndex, LeftLocal, RightLocal)) {
+    return false;
+  }
+  Function.If();
+  (void)Function.Br(LabelDepth + 1);
+  Function.End();
+  return true;
+}
 } // namespace FEXCore::CPU::Wasm64

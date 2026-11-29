@@ -259,3 +259,48 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-l2-wineserver-wasm64.py --dry-run probes SDK compiler + IPC headers and runner exposes __fexConsoleLog", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wineserver-sdk-test-"));
+  try {
+    const sdkRoot = path.join(tmpDir, "sdk");
+    const binDir = path.join(sdkRoot, "bin");
+    const incSys = path.join(sdkRoot, "sysroot/usr/include/sys");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(incSys, { recursive: true });
+    fs.writeFileSync(path.join(binDir, "wasm-linux-dlopen-cc"), "#!/bin/sh\nexit 0\n");
+    fs.writeFileSync(path.join(incSys, "epoll.h"), "/* epoll */\n");
+    fs.writeFileSync(path.join(incSys, "eventfd.h"), "/* eventfd */\n");
+    fs.writeFileSync(path.join(incSys, "signalfd.h"), "/* signalfd */\n");
+    fs.writeFileSync(path.join(incSys, "socket.h"), "#define SCM_RIGHTS 1\n");
+
+    const outJson = path.join(tmpDir, "sdk-probe.json");
+    const stdout = execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-l2-wineserver-wasm64.py"),
+        "--dry-run",
+        "--sdk-root",
+        sdkRoot,
+        "--output-json",
+        outJson,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const report = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.dryRun, true);
+    assert.equal(report.compilerFound, true);
+    assert.equal(report.allHeadersFound, true);
+    assert.equal(report.scmRightsFound, true);
+    assert.equal(report.ready, true);
+    assert.equal(JSON.parse(stdout).ready, true);
+
+    const runnerHtml = fs.readFileSync(path.join(REPO_ROOT, "test/fex-browser-runner.html"), "utf8");
+    assert.match(runnerHtml, /globalThis\.__fexConsoleLog\s*=\s*\[\]/);
+    assert.match(runnerHtml, /globalThis\.__fexConsoleLog\.length\s*>\s*500/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

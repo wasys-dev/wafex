@@ -239,3 +239,24 @@ void main() {
   assert.match(wgsl, /@group\(2\)\s*@binding\(0\)\s*var<uniform>/);
   assert.doesNotMatch(wgsl, /var<(?:immediate|push_constant)>/);
 });
+
+test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evicts LRU", async () => {
+  const { getCacheStats } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
+  const wasmPath = process.env.NAGA_SPV_WGSL_WASM;
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(wasmPath), { maxCacheEntries: 2 });
+
+  const spv1 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(1.0); }\n", "vert");
+  const spv2 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(2.0); }\n", "vert");
+  const spv3 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(3.0); }\n", "vert");
+
+  const w1a = compiler(spv1);
+  const w1b = compiler(spv1);
+  assert.equal(w1a, w1b);
+  assert.deepEqual(compiler.getCacheStats(), { hits: 1, misses: 1, size: 1 });
+  assert.deepEqual(getCacheStats(), { hits: 1, misses: 1, size: 1 });
+
+  compiler(spv2);
+  compiler(spv1); // touch spv1 so spv2 is LRU
+  compiler(spv3); // evicts spv2
+  assert.deepEqual(compiler.getCacheStats(), { hits: 2, misses: 3, size: 2 });
+});

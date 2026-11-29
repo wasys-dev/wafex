@@ -125,10 +125,163 @@ void TestCarryArithmeticWidthsAndGarbageUpperBits() {
   assert(F64Sbb == ((1u << 29) | (1u << 28)));
   assert(EvalNZCVCondition(F64Sbb, 2) && EvalNZCVCondition(F64Sbb, 6) && EvalNZCVCondition(F64Sbb, 11));
 }
+
+std::vector<uint8_t> FinishInstructionBytes(CodeEmitter::FunctionEmitter& Fn) {
+  const auto Body = Fn.Finish();
+  assert(Body.Size >= 2);
+  assert(Body.Data[0] == 0x00);
+  assert(Body.Data[Body.Size - 1] == static_cast<uint8_t>(CodeEmitter::Wasm::End));
+  return std::vector<uint8_t>(Body.Data + 1, Body.Data + Body.Size - 1);
+}
+
+void TestFusedCompareConditionOpcodes() {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::ValType;
+  struct OpcodeCase {
+    uint8_t CondIndex;
+    uint8_t ExpectedOp;
+  };
+  const OpcodeCase Cases64[] = {
+    {0, static_cast<uint8_t>(CodeEmitter::Wasm::I64Eq)},
+    {1, static_cast<uint8_t>(CodeEmitter::Wasm::I64Ne)},
+    {2, static_cast<uint8_t>(CodeEmitter::Wasm::I64GeU)},
+    {3, static_cast<uint8_t>(CodeEmitter::Wasm::I64LtU)},
+    {8, static_cast<uint8_t>(CodeEmitter::Wasm::I64GtU)},
+    {9, static_cast<uint8_t>(CodeEmitter::Wasm::I64LeU)},
+    {10, static_cast<uint8_t>(CodeEmitter::Wasm::I64GeS)},
+    {11, static_cast<uint8_t>(CodeEmitter::Wasm::I64LtS)},
+    {12, static_cast<uint8_t>(CodeEmitter::Wasm::I64GtS)},
+    {13, static_cast<uint8_t>(CodeEmitter::Wasm::I64LeS)},
+  };
+
+  for (const auto& C : Cases64) {
+    FunctionEmitter Fn{{ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(Fn, 64, C.CondIndex, 0, 1));
+    const auto Bytes = FinishInstructionBytes(Fn);
+    const std::vector<uint8_t> Expected = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 1,
+      C.ExpectedOp,
+    };
+    assert(Bytes == Expected);
+  }
+
+  // 64-bit sign conditions (MI=4 / PL=5).
+  {
+    FunctionEmitter FnMI{{ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(FnMI, 64, 4, 0, 1));
+    const std::vector<uint8_t> ExpectedMI = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Sub),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Const), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64LtS),
+    };
+    assert(FinishInstructionBytes(FnMI) == ExpectedMI);
+
+    FunctionEmitter FnPL{{ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(FnPL, 64, 5, 0, 1));
+    const std::vector<uint8_t> ExpectedPL = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Sub),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Const), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64GeS),
+    };
+    assert(FinishInstructionBytes(FnPL) == ExpectedPL);
+  }
+
+  // Sub-64 widths: 8-bit unsigned ULE (masks upper garbage bits), 16-bit signed SLT (sign-extends), 32-bit PL (extracts bit 31 + eqz).
+  {
+    FunctionEmitter FnU8{{ValType::I64, ValType::I64, ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(FnU8, 8, 9, 2, 3));
+    const auto BytesU8 = FinishInstructionBytes(FnU8);
+    assert(BytesU8.back() == static_cast<uint8_t>(CodeEmitter::Wasm::I64LeU));
+    assert(BytesU8.size() == 13);
+
+    FunctionEmitter FnS16{{ValType::I64, ValType::I64, ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(FnS16, 16, 11, 2, 3));
+    const auto BytesS16 = FinishInstructionBytes(FnS16);
+    assert(BytesS16.back() == static_cast<uint8_t>(CodeEmitter::Wasm::I64LtS));
+    assert(BytesS16.size() == 17);
+
+    FunctionEmitter FnPL32{{ValType::I64, ValType::I64, ValType::I64, ValType::I64}};
+    assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(FnPL32, 32, 5, 2, 3));
+    const std::vector<uint8_t> ExpectedPL32 = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 2,
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 3,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Sub),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Const), 31,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64ShrU),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Const), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64And),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I32WrapI64),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I32Eqz),
+    };
+    assert(FinishInstructionBytes(FnPL32) == ExpectedPL32);
+  }
+
+  // Unsupported conditions (VS=6, VC=7, invalid=14) and invalid width emit nothing.
+  for (uint8_t Cond : {uint8_t{6}, uint8_t{7}, uint8_t{14}}) {
+    FunctionEmitter Fn{{ValType::I64, ValType::I64}};
+    assert(!FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(Fn, 64, Cond, 0, 1));
+    assert(FinishInstructionBytes(Fn).empty());
+  }
+  {
+    FunctionEmitter Fn{{ValType::I64, ValType::I64}};
+    assert(!FEXCore::CPU::Wasm64::TryEmitFusedCompareCondition(Fn, 24, 0, 0, 1));
+    assert(FinishInstructionBytes(Fn).empty());
+  }
+}
+
+void TestFusedCompareAndBranchAndByteSavings() {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::ValType;
+  // Unfused NZCV materialization baseline for 64-bit subtract/compare.
+  FunctionEmitter Baseline{{ValType::I64, ValType::I64, ValType::I64}};
+  Baseline.LocalGet(0);
+  Baseline.LocalGet(1);
+  Baseline.I64Sub();
+  Baseline.LocalSet(2);
+  FEXCore::CPU::Wasm64::EmitAddSubNZCV(Baseline, 64, true, 0, 1, 2);
+  const size_t UnfusedNZCVBytes = FinishInstructionBytes(Baseline).size();
+
+  // Fused compare-and-branch inside an open block emits exact If + Br(1) + End.
+  FunctionEmitter Fused{{ValType::I64, ValType::I64}};
+  Fused.Block();
+  assert(FEXCore::CPU::Wasm64::TryEmitFusedCompareAndBranch(Fused, 64, 9, 0, 1, 0));
+  Fused.End();
+  const auto FusedBlockBytes = FinishInstructionBytes(Fused);
+  // Strip outer Block/Empty (2 bytes) and outer End (1 byte) to measure fused compare-and-branch bytes.
+  const size_t FusedBytes = FusedBlockBytes.size() - 3;
+  assert(FusedBytes < UnfusedNZCVBytes);
+  assert(FusedBytes == 10);
+
+  const std::vector<uint8_t> ExpectedBlock = {
+    static_cast<uint8_t>(CodeEmitter::Wasm::Block),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+    static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+    static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 1,
+    static_cast<uint8_t>(CodeEmitter::Wasm::I64LeU),
+    static_cast<uint8_t>(CodeEmitter::Wasm::If),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+    static_cast<uint8_t>(CodeEmitter::Wasm::Br), 1,
+    static_cast<uint8_t>(CodeEmitter::Wasm::End),
+    static_cast<uint8_t>(CodeEmitter::Wasm::End),
+  };
+  assert(FusedBlockBytes == ExpectedBlock);
+
+  // Out-of-range label depth emits nothing and returns false.
+  FunctionEmitter BadDepth{{ValType::I64, ValType::I64}};
+  assert(!FEXCore::CPU::Wasm64::TryEmitFusedCompareAndBranch(BadDepth, 64, 0, 0, 1, 5));
+  assert(FinishInstructionBytes(BadDepth).empty());
+}
 } // namespace
 
 int main() {
   TestEmitAddSubNZCV();
   TestCarryArithmeticWidthsAndGarbageUpperBits();
+  TestFusedCompareConditionOpcodes();
+  TestFusedCompareAndBranchAndByteSavings();
   return 0;
 }

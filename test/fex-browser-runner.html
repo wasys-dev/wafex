@@ -29,6 +29,7 @@ const opfsNameParam = params.get("opfsName");
 const opfsReset = params.get("opfsReset") === "1";
 const pointerLockEnabled = params.get("pointerLock") === "1";
 const initialClipboardParam = params.get("clipboard");
+globalThis.__fexConsoleLog = [];
 const bootTimeout = 60_000;
 const runtimeArgument = params.get("runtimeSeconds") ?? "60";
 const runtimeSeconds = Number(runtimeArgument);
@@ -135,6 +136,15 @@ async function runRound(kernel, initcpio, round, createDisk) {
 
   function observe(line, userConsole) {
     tail = (tail + line + "\n").slice(-8192);
+    if (userConsole) {
+      if (!Array.isArray(globalThis.__fexConsoleLog)) {
+        globalThis.__fexConsoleLog = [];
+      }
+      globalThis.__fexConsoleLog.push(line);
+      if (globalThis.__fexConsoleLog.length > 500) {
+        globalThis.__fexConsoleLog.shift();
+      }
+    }
     if (line === fail || line.startsWith(fail + ":") || line.includes("Kernel panic - not syncing")) {
       recordError(new Error(line));
     }
