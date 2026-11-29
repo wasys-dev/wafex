@@ -535,3 +535,49 @@ test("OpfsBlockDevice sequential read-ahead prefetch and coalesced dirty-page fl
     else globalThis.Worker = OriginalWorker;
   }
 });
+
+test("OpfsBlockDevice 1-page MRU fast-path tracks mruPageHits and invalidates on eviction", async () => {
+  const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle: true });
+  const pageSize = 65536;
+  const capacity = 4 * pageSize;
+  const maxCachedBytes = 2 * pageSize;
+
+  const dev = await createOpfsBlockDevice({
+    name: "mru-fastpath.img",
+    capacity,
+    pageSize,
+    maxCachedBytes,
+    storageRoot,
+  });
+
+  // First write loads page 0 (miss), subsequent consecutive sector writes/reads hit 1-page MRU fast-path.
+  assert.equal(await dev.write(0, new Uint8Array(512).fill(0x41)), 512);
+  assert.equal(dev.getStats().mruPageHits, 0);
+  assert.equal(dev.write(512, new Uint8Array(512).fill(0x42)), 512);
+  assert.equal(dev.write(1024, new Uint8Array(512).fill(0x43)), 512);
+
+  const out = new Uint8Array(512);
+  assert.equal(dev.read(0, out), 512);
+  assert.equal(out[0], 0x41);
+  assert.equal(dev.read(512, out), 512);
+  assert.equal(out[0], 0x42);
+  assert.equal(dev.read(1024, out), 512);
+  assert.equal(out[0], 0x43);
+
+  const statsAfterMru = dev.getStats();
+  assert.equal(statsAfterMru.mruPageHits, 5);
+  assert.ok(statsAfterMru.mruPageHits > 0);
+
+  // Evict page 0 by writing to pages 1 and 2 (maxCachedBytes = 2 pages).
+  assert.equal(await dev.write(1 * pageSize, new Uint8Array(512).fill(0x51)), 512);
+  assert.equal(await dev.write(2 * pageSize, new Uint8Array(512).fill(0x52)), 512);
+  assert.equal(dev.getStats().evictions, 1);
+
+  // Reading evicted page 0 must reload from OPFS (async) and preserve persisted data.
+  const reloadPromise = dev.read(512, out);
+  assert.ok(reloadPromise instanceof Promise);
+  assert.equal(await reloadPromise, 512);
+  assert.equal(out[0], 0x42);
+
+  await dev.close();
+});
