@@ -405,3 +405,61 @@ test("OpfsBlockDevice handles sparse 256 MiB capacity without full-disk RAM allo
   assert.equal(out[0], 0xef);
   await dev2.close();
 });
+
+test("OpfsBlockDevice uses worker-sync-access-handle backend when Worker is available", async () => {
+  const backing = new Map();
+  let terminated = false;
+  const OriginalWorker = globalThis.Worker;
+  globalThis.Worker = class MockOpfsWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      const reply = (payload, delay = 0) => {
+        setTimeout(() => this.onmessage?.({ data: payload }), delay);
+      };
+      const { id, op } = msg;
+      if (op === "open") {
+        const existing = backing.get(msg.name);
+        const needsSeed = Boolean(msg.reset) || !existing || existing.byteLength !== msg.totalBytes;
+        if (needsSeed) backing.set(msg.name, new Uint8Array(msg.totalBytes));
+        reply({ id, ok: true, existingSize: existing?.byteLength ?? 0, needsSeed });
+      } else if (op === "write") {
+        const arr = backing.get("w.img");
+        arr.set(new Uint8Array(msg.buffer), msg.offset);
+        reply({ id, ok: true, bytesWritten: msg.buffer.byteLength });
+      } else if (op === "read") {
+        const arr = backing.get("w.img");
+        const slice = arr.slice(msg.offset, msg.offset + msg.length);
+        reply({ id, ok: true, buffer: slice.buffer, bytesRead: slice.byteLength });
+      } else if (op === "flush" || op === "close") {
+        reply({ id, ok: true });
+      }
+    }
+    terminate() {
+      terminated = true;
+    }
+  };
+
+  try {
+    const dev = await createOpfsBlockDevice({
+      name: "w.img",
+      capacity: 65536,
+      seedChunkReader: async (_off, len) => new Uint8Array(len).fill(0x3c),
+    });
+    assert.equal(dev.getStats().backend, "worker-sync-access-handle");
+    assert.equal(dev.getStats().seededFromInitial, true);
+    const out = new Uint8Array(512);
+    assert.equal(await dev.read(0, out), 512);
+    assert.equal(out[0], 0x3c);
+    assert.equal(dev.write(512, new Uint8Array(512).fill(0x9a)), 512);
+    await dev.flush();
+    assert.equal(backing.get("w.img")[512], 0x9a);
+    await dev.close();
+    assert.equal(terminated, true);
+  } finally {
+    if (OriginalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = OriginalWorker;
+  }
+});

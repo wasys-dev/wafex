@@ -37,6 +37,7 @@ export async function createOpfsBlockDevice(options = {}) {
     initialImage = null,
     seedChunkReader = null,
     storageRoot = null,
+    workerUrl = typeof Worker !== "undefined" ? new URL("./OpfsBlockWorker.js", import.meta.url) : null,
     sectorSize = 512,
     pageSize = 65536,
     maxCachedBytes = 32 * 1024 * 1024,
@@ -77,29 +78,49 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   }
 
-  const root =
-    storageRoot ??
-    (typeof globalThis.navigator !== "undefined" &&
-    typeof globalThis.navigator?.storage?.getDirectory === "function"
-      ? await globalThis.navigator.storage.getDirectory()
-      : null);
-  if (!root || typeof root.getFileHandle !== "function") {
-    throw new Error("OPFS storageRoot is unavailable");
-  }
-
-  const fileHandle = await root.getFileHandle(name, { create: true });
+  let worker = null;
+  let workerNextId = 1;
+  const workerPending = new Map();
+  let fileHandle = null;
   let syncHandle = null;
   let backend = "writable-stream";
   let seededFromInitial = false;
 
-  if (typeof fileHandle.createSyncAccessHandle === "function") {
-    backend = "sync-access-handle";
-    syncHandle = await fileHandle.createSyncAccessHandle();
-    const existingSize = syncHandle.getSize();
-    if (reset || existingSize !== capacity) {
-      syncHandle.truncate(capacity);
+  function workerCall(payload, transfer = []) {
+    return new Promise((resolve, reject) => {
+      const id = workerNextId++;
+      workerPending.set(id, { resolve, reject });
+      worker.postMessage({ id, ...payload }, transfer);
+    });
+  }
+
+  const useWorkerBackend = storageRoot === null && typeof Worker !== "undefined" && workerUrl !== null;
+
+  if (useWorkerBackend) {
+    backend = "worker-sync-access-handle";
+    worker = new Worker(workerUrl, { type: "module" });
+    worker.onmessage = (event) => {
+      const msg = event?.data;
+      if (!msg || typeof msg !== "object") return;
+      const entry = workerPending.get(msg.id);
+      if (!entry) return;
+      workerPending.delete(msg.id);
+      if (msg.ok) entry.resolve(msg);
+      else entry.reject(new Error(msg.error || "OpfsBlockWorker RPC failed"));
+    };
+    worker.onerror = (err) => {
+      const error = err instanceof Error ? err : new Error(err?.message || "OpfsBlockWorker error");
+      for (const entry of workerPending.values()) entry.reject(error);
+      workerPending.clear();
+    };
+
+    const openRes = await workerCall({ op: "open", name, totalBytes: capacity, reset });
+    if (openRes.needsSeed) {
       if (seedBytes !== null) {
-        syncHandle.write(seedBytes, { at: 0 });
+        for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
+          const chunk = seedBytes.slice(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+          await workerCall({ op: "write", offset: off, buffer: chunk.buffer }, [chunk.buffer]);
+        }
         seededFromInitial = true;
       } else if (seedChunkReader !== null) {
         for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
@@ -108,36 +129,34 @@ export async function createOpfsBlockDevice(options = {}) {
           if (chunk.byteLength !== chunkLen) {
             throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
           }
-          syncHandle.write(chunk, { at: off });
+          const copy = chunk.slice();
+          await workerCall({ op: "write", offset: off, buffer: copy.buffer }, [copy.buffer]);
         }
         seededFromInitial = true;
       }
-      syncHandle.flush();
+      await workerCall({ op: "flush" });
     }
   } else {
-    const file = await fileHandle.getFile();
-    if (reset || file.size !== capacity) {
-      const writable = await fileHandle.createWritable();
-      try {
-        if (typeof writable.truncate === "function") {
-          await writable.truncate(capacity);
-        } else if (seedBytes === null && seedChunkReader === null) {
-          // Sparse fallback for mock writables without truncate().
-          await writable.write({
-            type: "write",
-            position: capacity - 1,
-            data: new Uint8Array(1),
-          });
-        }
+    const root =
+      storageRoot ??
+      (typeof globalThis.navigator !== "undefined" &&
+      typeof globalThis.navigator?.storage?.getDirectory === "function"
+        ? await globalThis.navigator.storage.getDirectory()
+        : null);
+    if (!root || typeof root.getFileHandle !== "function") {
+      throw new Error("OPFS storageRoot is unavailable");
+    }
+
+    fileHandle = await root.getFileHandle(name, { create: true });
+
+    if (typeof fileHandle.createSyncAccessHandle === "function") {
+      backend = "sync-access-handle";
+      syncHandle = await fileHandle.createSyncAccessHandle();
+      const existingSize = syncHandle.getSize();
+      if (reset || existingSize !== capacity) {
+        syncHandle.truncate(capacity);
         if (seedBytes !== null) {
-          await writable.write({ type: "write", position: 0, data: seedBytes.slice() });
-          if (seedBytes.byteLength < capacity && typeof writable.truncate !== "function") {
-            await writable.write({
-              type: "write",
-              position: capacity - 1,
-              data: new Uint8Array(1),
-            });
-          }
+          syncHandle.write(seedBytes, { at: 0 });
           seededFromInitial = true;
         } else if (seedChunkReader !== null) {
           for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
@@ -146,12 +165,51 @@ export async function createOpfsBlockDevice(options = {}) {
             if (chunk.byteLength !== chunkLen) {
               throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
             }
-            await writable.write({ type: "write", position: off, data: chunk.slice() });
+            syncHandle.write(chunk, { at: off });
           }
           seededFromInitial = true;
         }
-      } finally {
-        await writable.close();
+        syncHandle.flush();
+      }
+    } else {
+      const file = await fileHandle.getFile();
+      if (reset || file.size !== capacity) {
+        const writable = await fileHandle.createWritable();
+        try {
+          if (typeof writable.truncate === "function") {
+            await writable.truncate(capacity);
+          } else if (seedBytes === null && seedChunkReader === null) {
+            // Sparse fallback for mock writables without truncate().
+            await writable.write({
+              type: "write",
+              position: capacity - 1,
+              data: new Uint8Array(1),
+            });
+          }
+          if (seedBytes !== null) {
+            await writable.write({ type: "write", position: 0, data: seedBytes.slice() });
+            if (seedBytes.byteLength < capacity && typeof writable.truncate !== "function") {
+              await writable.write({
+                type: "write",
+                position: capacity - 1,
+                data: new Uint8Array(1),
+              });
+            }
+            seededFromInitial = true;
+          } else if (seedChunkReader !== null) {
+            for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
+              const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
+              const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
+              if (chunk.byteLength !== chunkLen) {
+                throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
+              }
+              await writable.write({ type: "write", position: off, data: chunk.slice() });
+            }
+            seededFromInitial = true;
+          }
+        } finally {
+          await writable.close();
+        }
       }
     }
   }
@@ -194,6 +252,16 @@ export async function createOpfsBlockDevice(options = {}) {
         dirtySectors.delete(startSector + i);
       }
     };
+    if (worker) {
+      for (const [pageIndex, entry] of entries) {
+        const copy = entry.data.slice();
+        await workerCall({ op: "write", offset: pageIndex * pageSize, buffer: copy.buffer }, [copy.buffer]);
+        entry.dirty = false;
+        clearPageSectors(pageIndex, entry.data.byteLength);
+      }
+      await workerCall({ op: "flush" });
+      return;
+    }
     if (syncHandle) {
       for (const [pageIndex, entry] of entries) {
         syncHandle.write(entry.data, { at: pageIndex * pageSize });
@@ -236,7 +304,10 @@ export async function createOpfsBlockDevice(options = {}) {
     const pageStart = pageIndex * pageSize;
     const len = pageByteLength(pageIndex);
     const data = new Uint8Array(len);
-    if (syncHandle) {
+    if (worker) {
+      const res = await workerCall({ op: "read", offset: pageStart, length: len });
+      data.set(new Uint8Array(res.buffer), 0);
+    } else if (syncHandle) {
       syncHandle.read(data, { at: pageStart });
     } else {
       const file = await fileHandle.getFile();
@@ -361,6 +432,8 @@ export async function createOpfsBlockDevice(options = {}) {
     dirtyEntries.sort((a, b) => a[0] - b[0]);
     if (dirtyEntries.length > 0) {
       await writePagesToOpfs(dirtyEntries);
+    } else if (worker) {
+      await workerCall({ op: "flush" });
     } else if (syncHandle) {
       syncHandle.flush();
     }
@@ -436,6 +509,14 @@ export async function createOpfsBlockDevice(options = {}) {
         await flushInternal();
       } finally {
         closed = true;
+        if (worker) {
+          try {
+            await workerCall({ op: "close" });
+          } finally {
+            worker.terminate?.();
+            worker = null;
+          }
+        }
         if (syncHandle) {
           try {
             syncHandle.close();

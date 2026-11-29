@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,30 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     return staged_host, staged_guest
 
 
+def parse_apt_depends_output(out: str):
+    resolved = []
+    seen = set()
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.startswith("|") or line.startswith("<"):
+            continue
+        if ":" in line:
+            _, _, rhs = line.partition(":")
+            pkg = rhs.strip()
+        else:
+            pkg = line
+        if pkg.endswith(":any"):
+            pkg = pkg[:-4]
+        if not pkg or pkg.startswith("<") or pkg == "i386" or pkg.endswith(":i386") or ":" in pkg:
+            continue
+        if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", pkg):
+            continue
+        if pkg not in seen:
+            seen.add(pkg)
+            resolved.append(pkg)
+    return resolved
+
+
 def resolve_apt_packages(packages):
     cmd = [
         "apt-cache",
@@ -101,21 +126,28 @@ def resolve_apt_packages(packages):
         *packages,
     ]
     out = subprocess.check_output(cmd, text=True)
-    resolved = []
-    seen = set()
-    for line in out.splitlines():
-        line = line.strip()
-        if not line or line.startswith("|") or line.startswith("<"):
+    return parse_apt_depends_output(out)
+
+
+def ensure_multiarch_soname_symlinks(rootfs: Path):
+    created = []
+    soname_re = re.compile(r"^(lib.+\.so\.[0-9]+)\..+$")
+    for rel in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu"):
+        lib_dir = rootfs / rel
+        if not lib_dir.is_dir():
             continue
-        if ":" in line:
-            _, _, rhs = line.partition(":")
-            pkg = rhs.strip()
-        else:
-            pkg = line
-        if pkg and not pkg.startswith("<") and pkg not in seen:
-            seen.add(pkg)
-            resolved.append(pkg)
-    return resolved
+        for entry in sorted(lib_dir.iterdir()):
+            if not entry.is_file() and not entry.is_symlink():
+                continue
+            match = soname_re.match(entry.name)
+            if not match:
+                continue
+            soname = match.group(1)
+            link_path = lib_dir / soname
+            if not link_path.exists() and not link_path.is_symlink():
+                link_path.symlink_to(entry.name)
+                created.append(f"{rel}/{soname} -> {entry.name}")
+    return created
 
 
 def main():
@@ -160,6 +192,8 @@ def main():
             for deb in sorted(args.local_debs.resolve(strict=True).glob("*.deb")):
                 subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
                 extracted_debs.append(deb.name)
+
+        created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
 
         if args.dxvk_tarball is not None:
             tarball = args.dxvk_tarball.resolve(strict=True)

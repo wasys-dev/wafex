@@ -115,3 +115,46 @@ test("bench-fex-wasm.mjs --suite node produces JSON report and --compare prints 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py filters :i386/virtual apt tokens and creates multiarch .so.N symlinks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-symlinks-test-"));
+  try {
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json, pathlib
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+pkgs = mod.parse_apt_depends_output("""
+wine64
+  Depends: libc6
+  Depends: libwine:i386
+  Depends: i386
+  Depends: <virtual-pkg>
+  Depends: dash:any
+ |Depends: foo:i386
+""")
+
+rootfs = pathlib.Path(${JSON.stringify(tmpDir)})
+for rel in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu"):
+    (rootfs / rel).mkdir(parents=True, exist_ok=True)
+(rootfs / "usr/lib/x86_64-linux-gnu/libfoo.so.1.2.3").write_bytes(b"")
+(rootfs / "lib/x86_64-linux-gnu/libbar.so.2.0").write_bytes(b"")
+created = mod.ensure_multiarch_soname_symlinks(rootfs)
+print(json.dumps({"pkgs": pkgs, "created": created}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(pyOut);
+    assert.deepEqual(parsed.pkgs, ["wine64", "libc6", "dash"]);
+    assert.ok(fs.lstatSync(path.join(tmpDir, "usr/lib/x86_64-linux-gnu/libfoo.so.1")).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(tmpDir, "lib/x86_64-linux-gnu/libbar.so.2")).isSymbolicLink());
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
