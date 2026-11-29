@@ -6,7 +6,6 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   constexpr std::array<uint8_t, 16> I64UnsignedCompareBias {
     0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x80,
   };
@@ -40,8 +39,8 @@ namespace {
     // MMX values occupy the low qword of an FPR local. Clear the unused high
     // qword even when the producer is a typed 128-bit value.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
+    Context.Function.I64Const(0);
+    Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
   }
 
   IR::PhysicalRegister MinMaxOperandRegister(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Operation) {
@@ -178,6 +177,29 @@ namespace {
 
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
     if (IsDeadI256Result(IROp->Size, CodeNode, Operation)) {
+      return;
+    }
+
+    const bool SameOperand = !Op->Vector1.IsInvalid() && !Op->Vector2.IsInvalid() &&
+                             Op->Vector1.ID().Value == Op->Vector2.ID().Value;
+    if (SameOperand) {
+      if (IROp->Size == IR::OpSize::i256Bit) {
+        ValidateI256Destination(CodeNode, Operation);
+        const IR::PhysicalRegister SrcReg = MinMaxOperandRegister(Context.IR, Op->Vector1, Operation);
+        const uint32_t LowLocal = MinMaxDestinationLocal(CodeNode);
+        const uint32_t HighLocal = MinMaxDestinationHighLocal(CodeNode, Operation);
+        if (LocalForRegister(SrcReg) != LowLocal) {
+          Context.Function.LocalGet(LocalForRegister(SrcReg));
+          Context.Function.LocalSet(LowLocal);
+        }
+        if (HighLocalForRegister(SrcReg) != HighLocal) {
+          Context.Function.LocalGet(HighLocalForRegister(SrcReg));
+          Context.Function.LocalSet(HighLocal);
+        }
+        return;
+      }
+      EmitMinMaxVectorOperand(Context, Op->Vector1, IROp->Size, Operation);
+      Context.Function.LocalSet(MinMaxDestinationLocal(CodeNode));
       return;
     }
 
