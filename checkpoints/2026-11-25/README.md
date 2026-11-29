@@ -5576,3 +5576,20 @@ machine and both devices closed, page and browser closed):
     3. `notepad.exe` needs `WAYLAND_DISPLAY=wayland-0` + `XDG_RUNTIME_DIR=/tmp` (using Wine 9.0's `winewayland.so`) after fixing `-22`.
   - **Phase 6 Median-of-5 (`bench-w26.json`)**: `opfs_block_device_io` **`1211.55 MiB/s`** (`+65.55%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.11%`), `wasm_js_boundary_latency` **`5.59 ns/call`** (`-59.21%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 27 — `PrivateCopy` `-22` Fixed, DXVK v2.4.1 Loaded (`DXVK_D3D11_LOADED`), `VectorMoveOps` Opt, `VulkanWebGPUExecutor` MRU & `vkcube` 290.0 fps
+- **Commits**: `fex-wasm-jit` octopus (`d26f7fd`, `b341cd0`, `1b51d1e`, `4e8a9c1`); `HighCWu/distro` `bf930ce` (`85a1ab6`).
+- **Worker Deliverables**:
+  - `@code-cache` (`d26f7fd`): Cleared all file/shared-backing metadata (`FileSource`, `FileOffset`, `PrivateFileState`, `PrivateFileImageOffset`, `SharedFileChunk`, `SharedAnonymousSource`, `SharedAnonymousOffset`) on private-copied mappings in `WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork()` (`Source/Interface/HLE/GuestAddressSpace.cpp`) + `unittests/TestBorrowedPrivateFork.cpp` (`BorrowedPrivateFork` `1/1`).
+  - `@mntns-ioctl` (`b341cd0`): Fixed `rax` clobber (`mov rdi, rax` + `call rdi`) in `scripts/build-dxvk-probe.py`; automated `zlib1.dll` copy, `"Graphics"="wayland,x11"` in `user.reg`, and `/usr/lib/wine/wineserver64` default in `scripts/assemble-wine-rootfs.py` (`15/15`).
+  - `@x87-fwait` (`1b51d1e`): Eliminated `WasmMemoryVectorLocal`/`WasmSystemVectorLocal` spills and redundant 19-byte `EmitMaskLow64` in `Source/Interface/Core/JIT/VectorMoveOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`4e8a9c1`): Added 1-entry MRU handle lookup caches (`getBufferFast`, `getPipelineFast`, `getBindGroupFast`, `getImageFast`, `getImageViewFast`, `getSwapchainFast`) and hoisted constant tables in `runtime/private-gpu/VulkanWebGPUExecutor.js` (`20/20`).
+  - `@public-ntfs` (`85a1ab6` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/mt-private-file-fork-runtime/` (`MT_PRIVATE_FILE_FORK_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`0.95 sec`); **Node tests**: **`103/103`** Passed (`2.51 sec`, `0` fail).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=290.0 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b (`dxvk_probe.exe`)**: Completely eliminated `ClonePrivateCopyForBorrowedFork failed (-22)` and `0x7FFFFE1FFF48` fault! DXVK v2.4.1 loaded cleanly (`Vulkan: Found vkGetInstanceProcAddr in winevulkan.dll`, `DXVK_D3D11_LOADED`, `PAGE_ERRORS: []`), pinning two exact targets for Wave 28:
+    1. `[fex-fork] TryWasmBorrowedForkSyscall(private=1): syscall 273 rejected (-EOPNOTSUPP)` (`set_robust_list` in `GuestFork.cpp`);
+    2. `0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan` / `Required Vulkan extension VK_KHR_surface not supported` (diagnose `winewayland.so` / `VK_KHR_wayland_surface` / `Xwayland` initialization).
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w27.json`)**: `gpu_command_ring_throughput` **`4.17B packets/s`** (`+175.63%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.16%`), `display_imports_blit` **`114855.67 GiB/s`** (`+1223.08%`), `opfs_block_device_io` **`1027.29 MiB/s`** (`+40.37%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.77%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
