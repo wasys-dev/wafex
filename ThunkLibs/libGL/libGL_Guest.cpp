@@ -29,6 +29,12 @@ void glBindTexture(GLenum t, GLuint tex) { fex_glBindTexture(t, tex); }
 void glTexImage2D(GLenum t, GLint lvl, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum fmt, GLenum tp, const void* px) { fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, px); }
 void glDrawArrays(GLenum m, GLint f, GLsizei c) { fex_glDrawArrays(m, f, c); }
 void glDrawElements(GLenum m, GLsizei c, GLenum t, const void* idx) { fex_glDrawElements(m, c, t, idx); }
+void glDrawArraysInstanced(GLenum m, GLint f, GLsizei c, GLsizei ic) { fex_glDrawArraysInstanced(m, f, c, ic); }
+void glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void* idx, GLsizei ic) {
+  fex_glDrawElementsInstanced(m, c, t, idx, ic);
+}
+void glVertexAttribDivisor(GLuint idx, GLuint div) { fex_glVertexAttribDivisor(idx, div); }
+void glGenerateMipmap(GLenum target) { fex_glGenerateMipmap(target); }
 void glFlush(void) { fex_glFlush(); }
 void glFinish(void) { fex_glFinish(); }
 void glEnable(GLenum cap) { fex_glEnable(cap); }

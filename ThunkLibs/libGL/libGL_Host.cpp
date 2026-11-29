@@ -158,6 +158,20 @@ static void fexfn_impl_libGL_fex_glDrawElements(GLenum m, GLsizei c, GLenum t, c
   fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
   ::fex_glDrawElements(m, c, t, idx);
 }
+static void fexfn_impl_libGL_fex_glDrawArraysInstanced(GLenum m, GLint f, GLsizei c, GLsizei ic) {
+  fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
+  ::fex_glDrawArraysInstanced(m, f, c, ic);
+}
+static void fexfn_impl_libGL_fex_glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void* idx, GLsizei ic) {
+  fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
+  ::fex_glDrawElementsInstanced(m, c, t, idx, ic);
+}
+static void fexfn_impl_libGL_fex_glVertexAttribDivisor(GLuint idx, GLuint div) {
+  ::fex_glVertexAttribDivisor(idx, div);
+}
+static void fexfn_impl_libGL_fex_glGenerateMipmap(GLenum target) {
+  ::fex_glGenerateMipmap(target);
+}
 static void fexfn_impl_libGL_fex_glFlush(void) { ::fex_glFlush(); }
 static void fexfn_impl_libGL_fex_glFinish(void) { ::fex_glFinish(); }
 static void fexfn_impl_libGL_fex_glEnable(GLenum cap) { ::fex_glEnable(cap); }

@@ -1337,11 +1337,31 @@ static void fexfn_impl_libvulkan_fex_vkDestroySemaphore(VkDevice a, VkSemaphore 
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateRenderPass(VkDevice a, const VkRenderPassCreateInfo* b, const void* c, VkRenderPass* d) {
-  (void)b;
   (void)c;
   if (!d) return VK_ERROR_INITIALIZATION_FAILED;
+  VkRenderPassCreateInfo local_ci{};
+  HostBuf<VkAttachmentDescription> local_atts;
+  const VkRenderPassCreateInfo* ci_ptr = nullptr;
+  if (b) {
+    if (!FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (local_ci.attachmentCount > 0 && local_ci.pAttachments) {
+      local_atts = AllocHostBuf<VkAttachmentDescription>(local_ci.attachmentCount);
+      if (!local_atts ||
+          !FEXWasmReadThunkArguments(local_atts.get(),
+                                     reinterpret_cast<uint64_t>(local_ci.pAttachments),
+                                     static_cast<size_t>(local_ci.attachmentCount) * sizeof(VkAttachmentDescription))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      local_ci.pAttachments = local_atts.get();
+    } else {
+      local_ci.pAttachments = nullptr;
+    }
+    ci_ptr = &local_ci;
+  }
   VkRenderPass local_rp = nullptr;
-  const VkResult rc = ::fex_vkCreateRenderPass(a, nullptr, nullptr, &local_rp);
+  const VkResult rc = ::fex_vkCreateRenderPass(a, ci_ptr, nullptr, &local_rp);
   if (rc == VK_SUCCESS && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_rp, sizeof(local_rp))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }

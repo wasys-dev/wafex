@@ -262,6 +262,7 @@ struct VkPipelineCache_T {
 
 struct VkRenderPass_T {
   uint32_t id = 0;
+  bool load_color = false;
 };
 
 struct VkFramebuffer_T {
@@ -938,7 +939,9 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
       continue;
     }
     if ((w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-         w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) &&
+         w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+         w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+         w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) &&
         w.pBufferInfo) {
       FexGpuVkCmdCreateBindGroup pkt{};
       pkt.bind_group_id = w.dstSet->id;
@@ -947,7 +950,12 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
       pkt.buffer_id = w.pBufferInfo[0].buffer ? w.pBufferInfo[0].buffer->id : 0u;
       pkt.offset = w.pBufferInfo[0].offset;
       pkt.range = w.pBufferInfo[0].range;
-      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt);
+      uint16_t flags = 0u;
+      if (w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+          w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+        flags |= FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER;
+      }
+      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flags);
     } else if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && w.pImageInfo) {
       FexGpuVkCmdCreateBindGroup pkt{};
       pkt.bind_group_id = w.dstSet->id;
@@ -1210,7 +1218,10 @@ void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
   uint16_t flags = 0u;
   if (pRenderPassBegin->framebuffer && pRenderPassBegin->framebuffer->color_image_id != 0u) {
     pkt.framebuffer_id = pRenderPassBegin->framebuffer->color_image_id;
-    flags = FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN;
+    flags |= FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN;
+  }
+  if (pRenderPassBegin->renderPass && pRenderPassBegin->renderPass->load_color) {
+    flags |= FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR;
   }
   if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
     const auto& c = pRenderPassBegin->pClearValues[0].color.float32;
@@ -1625,7 +1636,9 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
   pkt.height = img->height;
   pkt.format = img->format;
   pkt.usage = pCreateInfo->usage;
-  device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE, pkt);
+  const uint16_t img_flags = static_cast<uint16_t>(
+      (pCreateInfo->mipLevels & 0xFFu) | ((pCreateInfo->samples & 0xFFu) << 8));
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE, pkt, img_flags);
   *pImage = img;
   return VK_SUCCESS;
 }
@@ -1853,13 +1866,18 @@ void fex_vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, const void* 
 
 VkResult fex_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* pCreateInfo,
                                 const void* pAllocator, VkRenderPass* pRenderPass) {
-  (void)pCreateInfo;
   (void)pAllocator;
   if (!device || !pRenderPass) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* rp = new VkRenderPass_T();
   rp->id = device->next_resource_id++;
+  if (pCreateInfo && pCreateInfo->attachmentCount > 0 && pCreateInfo->pAttachments) {
+    const auto* atts = static_cast<const VkAttachmentDescription*>(pCreateInfo->pAttachments);
+    if (atts[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+      rp->load_color = true;
+    }
+  }
   *pRenderPass = rp;
   return VK_SUCCESS;
 }

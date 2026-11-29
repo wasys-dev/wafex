@@ -57,6 +57,10 @@ enum FexGpuOpcode {
   FEX_GPU_CMD_DELETE_RESOURCE = 0x33,
   FEX_GPU_CMD_CULL_FRONT_FACE = 0x34,
   FEX_GPU_CMD_UNIFORM_1F_2F_3F = 0x35,
+  FEX_GPU_GL_CMD_DRAW_ARRAYS_INSTANCED = 0x36,
+  FEX_GPU_GL_CMD_DRAW_ELEMENTS_INSTANCED = 0x37,
+  FEX_GPU_GL_CMD_VERTEX_ATTRIB_DIVISOR = 0x38,
+  FEX_GPU_GL_CMD_GENERATE_MIPMAP = 0x39,
 };
 
 #define FEX_GPU_GL_CMD_BIND_ATTRIB_LOCATION FEX_GPU_CMD_BIND_ATTRIB_LOCATION
@@ -353,6 +357,36 @@ typedef struct FexGpuCmdUniform1f2f3f {
   uint32_t component_count;
 } FexGpuCmdUniform1f2f3f;
 
+typedef struct FexGpuCmdDrawArraysInstanced {
+  FexGpuCmdHeader hdr;
+  uint32_t mode;
+  int32_t first;
+  uint32_t count;
+  uint32_t instance_count;
+} FexGpuCmdDrawArraysInstanced;
+
+typedef struct FexGpuCmdDrawElementsInstanced {
+  FexGpuCmdHeader hdr;
+  uint32_t mode;
+  uint32_t count;
+  uint32_t index_type;
+  uint32_t index_offset;
+  uint32_t instance_count;
+  uint32_t reserved;
+} FexGpuCmdDrawElementsInstanced;
+
+typedef struct FexGpuCmdVertexAttribDivisor {
+  FexGpuCmdHeader hdr;
+  uint32_t index;
+  uint32_t divisor;
+} FexGpuCmdVertexAttribDivisor;
+
+typedef struct FexGpuCmdGenerateMipmap {
+  FexGpuCmdHeader hdr;
+  uint32_t target;
+  uint32_t reserved;
+} FexGpuCmdGenerateMipmap;
+
 #ifdef __cplusplus
 #define FEX_GPU_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -396,6 +430,10 @@ FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdTexSubImageStaging) == 56, "FexGpuCmdTexSu
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDeleteResource) == 16, "FexGpuCmdDeleteResource must be 16 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdCullFrontFace) == 16, "FexGpuCmdCullFrontFace must be 16 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdUniform1f2f3f) == 32, "FexGpuCmdUniform1f2f3f must be 32 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDrawArraysInstanced) == 24, "FexGpuCmdDrawArraysInstanced must be 24 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdDrawElementsInstanced) == 32, "FexGpuCmdDrawElementsInstanced must be 32 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdVertexAttribDivisor) == 16, "FexGpuCmdVertexAttribDivisor must be 16 bytes");
+FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdGenerateMipmap) == 16, "FexGpuCmdGenerateMipmap must be 16 bytes");
 
 #undef FEX_GPU_STATIC_ASSERT
 

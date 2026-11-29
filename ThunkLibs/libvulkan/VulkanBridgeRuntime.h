@@ -40,6 +40,12 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1u
 #define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER 6u
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
+#define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC 8u
+#define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC 9u
+
+#define VK_ATTACHMENT_LOAD_OP_LOAD 0u
+#define VK_ATTACHMENT_LOAD_OP_CLEAR 1u
+#define VK_ATTACHMENT_LOAD_OP_DONT_CARE 2u
 
 #define VK_FORMAT_B8G8R8A8_UNORM 44u
 #define VK_FORMAT_B8G8R8A8_SRGB 50u
@@ -773,6 +779,18 @@ typedef struct VkSemaphoreCreateInfo {
   const void* pNext;
   VkFlags flags;
 } VkSemaphoreCreateInfo;
+
+typedef struct VkAttachmentDescription {
+  VkFlags flags;
+  uint32_t format;
+  uint32_t samples;
+  uint32_t loadOp;
+  uint32_t storeOp;
+  uint32_t stencilLoadOp;
+  uint32_t stencilStoreOp;
+  uint32_t initialLayout;
+  uint32_t finalLayout;
+} VkAttachmentDescription;
 
 typedef struct VkRenderPassCreateInfo {
   uint32_t sType;

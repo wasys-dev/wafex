@@ -86,6 +86,11 @@ void fex_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei 
                       GLsizei height, GLint border, GLenum format, GLenum type, const void* pixels);
 void fex_glDrawArrays(GLenum mode, GLint first, GLsizei count);
 void fex_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+void fex_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount);
+void fex_glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void* indices,
+                                 GLsizei instancecount);
+void fex_glVertexAttribDivisor(GLuint index, GLuint divisor);
+void fex_glGenerateMipmap(GLenum target);
 void fex_glFlush(void);
 void fex_glFinish(void);
 void fex_glEnable(GLenum cap);
