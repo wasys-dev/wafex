@@ -272,6 +272,31 @@ int main() {
   fex_wl_buffer_destroy(buf);
   fex_wl_shm_pool_destroy(pool);
   fex_wl_surface_destroy(surf);
+
+  // Subsurface + clipboard + multi-window disp_handle/title forwarding
+  wl_surface* w1 = fex_wl_compositor_create_surface(app.compositor);
+  wl_surface* w2 = fex_wl_compositor_create_surface(app.compositor);
+  wl_surface* child = fex_wl_compositor_create_surface(app.compositor);
+  CHECK(w1 != nullptr && w2 != nullptr && child != nullptr);
+  wl_subsurface* sub = fex_wl_subcompositor_get_subsurface(nullptr, child, w1);
+  CHECK(sub != nullptr);
+  fex_wl_subsurface_set_position(sub, 16, 24);
+  fex_wl_subsurface_place_above(sub, w1);
+  fex_wl_subsurface_place_below(sub, w1);
+  fex_wl_subsurface_set_desync(sub);
+  fex_wl_subsurface_set_sync(sub);
+  fex_wl_subsurface_destroy(sub);
+
+  wl_data_source* dsrc = fex_wl_data_device_manager_create_data_source(nullptr);
+  wl_data_device* ddev = fex_wl_data_device_manager_get_data_device(nullptr, app.seat);
+  CHECK(dsrc != nullptr && ddev != nullptr);
+  fex_wl_data_source_offer(dsrc, "text/plain;charset=utf-8");
+  fex_wl_data_device_set_selection(ddev, dsrc, 42u);
+  fex_wl_data_source_destroy(dsrc);
+
+  fex_wl_surface_destroy(child);
+  fex_wl_surface_destroy(w2);
+  fex_wl_surface_destroy(w1);
   fex_wl_display_disconnect(dpy);
   CHECK(mock.disconnects == 1);
   return 0;

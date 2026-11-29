@@ -915,3 +915,83 @@ test("WebGL2 backend executes 0x02F..0x035 FBO, texSubImage2D, delete, cull/fron
   assert.ok(ops.some((o) => o[0] === "deleteTexture"));
   gpu.close();
 });
+
+test("GpuImports WebGL2 decodes and executes 0x036..0x039 instancing and mipmaps", () => {
+  const ops = [];
+  const gl = {
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    useProgram: () => {},
+    createBuffer: () => ({}),
+    bindBuffer: () => {},
+    bufferData: () => {},
+    createTexture: () => ({}),
+    bindTexture: () => {},
+    texImage2D: () => {},
+    vertexAttribPointer: () => {},
+    enableVertexAttribArray: () => {},
+    drawArraysInstanced: (...a) => ops.push(["drawArraysInstanced", ...a]),
+    drawElementsInstanced: (...a) => ops.push(["drawElementsInstanced", ...a]),
+    vertexAttribDivisor: (...a) => ops.push(["vertexAttribDivisor", ...a]),
+    generateMipmap: (...a) => ops.push(["generateMipmap", ...a]),
+  };
+  const memory = new WebAssembly.Memory({ initial: 16 });
+  const ringPtr = 4096;
+  const ringBytes = 4096;
+  const stagingPtr = 16384;
+  const stagingBytes = 4096;
+  initRing(memory, ringPtr, ringBytes);
+
+  const gpu = createGpuImports({
+    memory,
+    backend: createWebGL2Backend({ gl }),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stagingPtr), stagingBytes);
+  assert.ok(ctx > 0);
+
+  const v = new DataView(memory.buffer);
+  const dataBase = ringPtr + 32;
+  let cursor = 0;
+
+  // 0x038 VERTEX_ATTRIB_DIVISOR
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.VERTEX_ATTRIB_DIVISOR, 16);
+  v.setUint32(dataBase + cursor + 8, 2, true);
+  v.setUint32(dataBase + cursor + 12, 1, true);
+  cursor += 16;
+
+  // 0x039 GENERATE_MIPMAP
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.GENERATE_MIPMAP, 16);
+  v.setUint32(dataBase + cursor + 8, 0x0de1, true);
+  cursor += 16;
+
+  // 0x036 DRAW_ARRAYS_INSTANCED
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ARRAYS_INSTANCED, 24);
+  v.setUint32(dataBase + cursor + 8, 4, true);
+  v.setInt32(dataBase + cursor + 12, 0, true);
+  v.setUint32(dataBase + cursor + 16, 6, true);
+  v.setUint32(dataBase + cursor + 20, 12, true);
+  cursor += 24;
+
+  // 0x037 DRAW_ELEMENTS_INSTANCED
+  writeHeader(v, dataBase + cursor, FexGpuOpcode.DRAW_ELEMENTS_INSTANCED, 32);
+  v.setUint32(dataBase + cursor + 8, 4, true);
+  v.setUint32(dataBase + cursor + 12, 36, true);
+  v.setUint32(dataBase + cursor + 16, 0x1403, true);
+  v.setUint32(dataBase + cursor + 20, 0, true);
+  v.setUint32(dataBase + cursor + 24, 8, true);
+  cursor += 32;
+
+  assert.equal(api.submit(ctx, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.deepEqual(ops, [
+    ["vertexAttribDivisor", 2, 1],
+    ["generateMipmap", 0x0de1],
+    ["drawArraysInstanced", 4, 0, 6, 12],
+    ["drawElementsInstanced", 4, 36, 0x1403, 0, 8],
+  ]);
+  gpu.close();
+});

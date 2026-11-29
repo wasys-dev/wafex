@@ -272,6 +272,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
           height: view.getUint32(offset + 20, true),
           format: view.getUint32(offset + 24, true),
           usage: view.getUint32(offset + 28, true),
+          mipLevels: (flags & 0xff) || 1,
+          samples: ((flags >> 8) & 0xff) || 1,
         };
       }
       return {
@@ -283,6 +285,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         height: view.getUint32(offset + 16, true),
         format: view.getUint32(offset + 20, true),
         usage: view.getUint32(offset + 24, true),
+        mipLevels: (flags & 0xff) || 1,
+        samples: ((flags >> 8) & 0xff) || 1,
       };
     case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW:
       return {
@@ -1133,6 +1137,8 @@ export function createVulkanWebGPUExecutor({
             size: [Math.max(1, cmd.width), Math.max(1, cmd.height), 1],
             format: texFormat,
             usage: 0x0010 | 0x0004 | 0x0002 | 0x0001, // RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_DST | COPY_SRC
+            ...(cmd.mipLevels > 1 ? { mipLevelCount: cmd.mipLevels } : {}),
+            ...(cmd.samples > 1 ? { sampleCount: cmd.samples } : {}),
           });
           state.images.set(cmd.imageId, tex);
           break;
@@ -1229,6 +1235,7 @@ export function createVulkanWebGPUExecutor({
             const binding = cmd.binding ?? 0;
             bg.entriesByBinding.set(binding, {
               kind: "buffer",
+              isStorage: (cmd.flags & 4) !== 0,
               binding,
               bufferId: cmd.bufferId,
               offset: cmd.bufferOffset ?? 0,
@@ -1418,7 +1425,7 @@ export function createVulkanWebGPUExecutor({
               {
                 view,
                 clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
-                loadOp: cmd.loadOp === 0 ? "load" : "clear",
+                loadOp: (cmd.flags & 2) !== 0 || cmd.loadOp === 0 ? "load" : "clear",
                 storeOp: "store",
               },
             ],

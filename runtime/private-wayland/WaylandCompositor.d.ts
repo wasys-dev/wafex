@@ -27,4 +27,11 @@ export function createWaylandCompositor(options?: {
   onXdgClose?: (ev: { toplevelId: number; surfaceId: number }) => void;
   onKeyboardEvent?: (ev: unknown) => void;
   onPointerEvent?: (ev: unknown) => void;
+  onClipboardChange?: (ev: {
+    sourceId: number;
+    serial: number;
+    offerId: number;
+    mimeTypes: string[];
+    text: string | null;
+  }) => void;
 }): Record<string, unknown>;

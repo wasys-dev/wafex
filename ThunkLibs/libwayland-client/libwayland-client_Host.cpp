@@ -233,6 +233,74 @@ static int fexfn_impl_libwayland_client_FEXWasmWaylandPollEvents(wl_display* dis
   return count;
 }
 
+static wl_subsurface* fexfn_impl_libwayland_client_fex_wl_subcompositor_get_subsurface(
+    wl_subcompositor* sc, wl_surface* surf, wl_surface* parent) {
+  return ::fex_wl_subcompositor_get_subsurface(sc, surf, parent);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_set_position(
+    wl_subsurface* sub, int32_t x, int32_t y) {
+  ::fex_wl_subsurface_set_position(sub, x, y);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_place_above(
+    wl_subsurface* sub, wl_surface* sibling) {
+  ::fex_wl_subsurface_place_above(sub, sibling);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_place_below(
+    wl_subsurface* sub, wl_surface* sibling) {
+  ::fex_wl_subsurface_place_below(sub, sibling);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_set_sync(wl_subsurface* sub) {
+  ::fex_wl_subsurface_set_sync(sub);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_set_desync(wl_subsurface* sub) {
+  ::fex_wl_subsurface_set_desync(sub);
+}
+static void fexfn_impl_libwayland_client_fex_wl_subsurface_destroy(wl_subsurface* sub) {
+  ::fex_wl_subsurface_destroy(sub);
+}
+static wl_data_source* fexfn_impl_libwayland_client_fex_wl_data_device_manager_create_data_source(
+    wl_data_device_manager* mgr) {
+  return ::fex_wl_data_device_manager_create_data_source(mgr);
+}
+static wl_data_device* fexfn_impl_libwayland_client_fex_wl_data_device_manager_get_data_device(
+    wl_data_device_manager* mgr, wl_seat* seat) {
+  return ::fex_wl_data_device_manager_get_data_device(mgr, seat);
+}
+static void fexfn_impl_libwayland_client_fex_wl_data_source_offer(
+    wl_data_source* src, const char* mime_type) {
+  if (!mime_type) return;
+  auto buf = AllocHostBuf<char>(256);
+  size_t out_len = 0;
+  if (!buf ||
+      FEXWasmReadThunkString(buf.get(), reinterpret_cast<uint64_t>(mime_type), 256, &out_len) ==
+          FEXWasmThunkStringReadResult::GuestFault) {
+    return;
+  }
+  ::fex_wl_data_source_offer(src, buf.get());
+}
+static void fexfn_impl_libwayland_client_fex_wl_data_source_destroy(wl_data_source* src) {
+  ::fex_wl_data_source_destroy(src);
+}
+static void fexfn_impl_libwayland_client_fex_wl_data_device_set_selection(
+    wl_data_device* dev, wl_data_source* src, uint32_t serial) {
+  ::fex_wl_data_device_set_selection(dev, src, serial);
+}
+static void fexfn_impl_libwayland_client_fex_wl_data_offer_receive(
+    wl_data_offer* offer, const char* mime_type, int32_t fd) {
+  if (!mime_type) return;
+  auto buf = AllocHostBuf<char>(256);
+  size_t out_len = 0;
+  if (!buf ||
+      FEXWasmReadThunkString(buf.get(), reinterpret_cast<uint64_t>(mime_type), 256, &out_len) ==
+          FEXWasmThunkStringReadResult::GuestFault) {
+    return;
+  }
+  ::fex_wl_data_offer_receive(offer, buf.get(), fd);
+}
+static void fexfn_impl_libwayland_client_fex_wl_data_offer_destroy(wl_data_offer* offer) {
+  ::fex_wl_data_offer_destroy(offer);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libwayland_client() {
   return exports;
 }
