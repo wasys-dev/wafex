@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  RECOMMENDED_LINUX_CHROME_FLAGS,
+  evaluateBrowserEnvironment,
+  isAngleVulkanRenderer,
+  isSoftwareRenderer,
+} from "../runtime/private-display/BrowserEnvCheck.js";
+
+const LINUX_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36";
+
+function baseSnapshot(overrides = {}) {
+  return {
+    userAgent: LINUX_UA,
+    crossOriginIsolated: true,
+    hasSharedArrayBuffer: true,
+    hasWasm64Shared: true,
+    webgpu: {
+      supported: true,
+      hasAdapter: true,
+      isFallbackAdapter: false,
+      vendor: "nvidia",
+      architecture: "lovelace",
+      device: "0x2704",
+      description: "NVIDIA GeForce RTX 4080",
+    },
+    webgl2: {
+      supported: true,
+      vendor: "WebKit",
+      renderer: "WebKit WebGL",
+      unmaskedVendor: "Google Inc. (NVIDIA)",
+      unmaskedRenderer: "ANGLE (NVIDIA, Vulkan 1.4.329 (NVIDIA NVIDIA GeForce RTX 4080 (0x00002704)), NVIDIA)",
+    },
+    audio: {
+      hasAudioContext: true,
+      hasAudioWorklet: true,
+      state: "running",
+    },
+    workerGpuBackend: null,
+    ...overrides,
+  };
+}
+
+test("renderer helpers classify software and ANGLE-Vulkan strings accurately", () => {
+  assert.equal(isSoftwareRenderer("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)"), true);
+  assert.equal(isSoftwareRenderer("llvmpipe (LLVM 19.1.1, 256 bits)"), true);
+  assert.equal(isSoftwareRenderer("ANGLE (NVIDIA, Vulkan 1.4.329 (NVIDIA NVIDIA GeForce RTX 4080))"), false);
+
+  assert.equal(isAngleVulkanRenderer("ANGLE (NVIDIA, Vulkan 1.4.329 (NVIDIA GeForce RTX 4080), NVIDIA)"), true);
+  assert.equal(isAngleVulkanRenderer("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)"), false);
+  assert.equal(isAngleVulkanRenderer("ANGLE (NVIDIA, OpenGL 4.6.0, NVIDIA)"), false);
+});
+
+test("ideal Linux Lovelace WebGPU + ANGLE-Vulkan WebGL2 passes cleanly", () => {
+  const report = evaluateBrowserEnvironment(baseSnapshot(), {
+    requireDisplay: true,
+    requireGpu: true,
+    requireAudio: true,
+  });
+  assert.equal(report.ok, true);
+  assert.equal(report.severity, "ok");
+  assert.equal(report.platform, "linux");
+  assert.deepEqual(report.warnings, []);
+  assert.deepEqual(report.errors, []);
+});
+
+test("default Linux Chrome without WebGPU flags and SwiftShader WebGL2 reports actionable warnings", () => {
+  const report = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgpu: {
+        supported: true,
+        hasAdapter: false,
+        isFallbackAdapter: false,
+        vendor: "",
+        architecture: "",
+        device: "",
+        description: "",
+      },
+      webgl2: {
+        supported: true,
+        vendor: "WebKit",
+        renderer: "WebKit WebGL",
+        unmaskedVendor: "Google Inc. (Google)",
+        unmaskedRenderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)",
+      },
+    }),
+    { requireDisplay: true, requireGpu: true, requireAudio: true },
+  );
+  assert.equal(report.ok, true);
+  assert.equal(report.severity, "warn");
+  const codes = report.warnings.map((w) => w.code);
+  assert.ok(codes.includes("webgpu_unavailable"));
+  assert.ok(codes.includes("webgl2_software"));
+  assert.equal(codes.includes("linux_vulkan_angle_mismatch"), false);
+  assert.equal(report.recommendedCommand, RECOMMENDED_LINUX_CHROME_FLAGS);
+  assert.ok(report.recommendedCommand.includes("--use-gl=angle --use-angle=vulkan"));
+});
+
+test("Chrome 153 SwiftShader WebGPU with isFallbackAdapter=false is still caught as webgpu_software", () => {
+  const report = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgpu: {
+        supported: true,
+        hasAdapter: true,
+        isFallbackAdapter: false,
+        vendor: "google",
+        architecture: "swiftshader",
+        device: "",
+        description: "",
+      },
+    }),
+    { requireDisplay: true, requireGpu: true },
+  );
+  assert.equal(report.severity, "warn");
+  const codes = report.warnings.map((w) => w.code);
+  assert.ok(codes.includes("webgpu_software"));
+});
+
+test("Linux Chrome with Vulkan WebGPU active (main or worker) + non-ANGLE-Vulkan WebGL2 triggers mismatch hazard", () => {
+  const reportMain = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgl2: {
+        supported: true,
+        vendor: "WebKit",
+        renderer: "WebKit WebGL",
+        unmaskedVendor: "Google Inc. (NVIDIA)",
+        unmaskedRenderer: "ANGLE (NVIDIA, OpenGL 4.6.0, NVIDIA)",
+      },
+    }),
+    { requireDisplay: true, requireGpu: true },
+  );
+  assert.ok(reportMain.warnings.some((w) => w.code === "linux_vulkan_angle_mismatch"));
+
+  const reportWorker = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgpu: { supported: true, hasAdapter: false, isFallbackAdapter: false, vendor: "", architecture: "", device: "", description: "" },
+      webgl2: {
+        supported: true,
+        vendor: "WebKit",
+        renderer: "WebKit WebGL",
+        unmaskedVendor: "Google Inc. (Google)",
+        unmaskedRenderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)",
+      },
+      workerGpuBackend: { backend: "webgpu", detail: "lovelace" },
+    }),
+    { requireDisplay: true, requireGpu: true },
+  );
+  const codes = reportWorker.warnings.map((w) => w.code);
+  assert.ok(codes.includes("linux_vulkan_angle_mismatch"));
+  assert.ok(codes.includes("webgl2_software"));
+  assert.equal(codes.includes("webgpu_unavailable"), false);
+});
+
+test("missing crossOriginIsolated or Wasm64 shared memory triggers fatal errors", () => {
+  const report = evaluateBrowserEnvironment(
+    baseSnapshot({
+      crossOriginIsolated: false,
+      hasSharedArrayBuffer: false,
+      hasWasm64Shared: false,
+    }),
+    { requireDisplay: false, requireGpu: false },
+  );
+  assert.equal(report.ok, false);
+  assert.equal(report.severity, "error");
+  assert.deepEqual(
+    report.errors.map((e) => e.code),
+    ["cross_origin_isolated", "wasm64_shared_memory"],
+  );
+});
+
+test("worker degrading to software emits worker_gpu_software and CLI non-GPU mode suppresses GPU warnings", () => {
+  const degraded = evaluateBrowserEnvironment(
+    baseSnapshot({
+      workerGpuBackend: { backend: "software", detail: "SoftwareRasterizer" },
+    }),
+    { requireDisplay: true, requireGpu: true },
+  );
+  assert.ok(degraded.warnings.some((w) => w.code === "worker_gpu_software"));
+
+  const headlessCli = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgpu: { supported: false, hasAdapter: false, isFallbackAdapter: false, vendor: "", architecture: "", device: "", description: "" },
+      webgl2: { supported: false, vendor: "", renderer: "", unmaskedVendor: "", unmaskedRenderer: "" },
+      audio: { hasAudioContext: false, hasAudioWorklet: false, state: null },
+    }),
+    { requireDisplay: false, requireGpu: false, requireAudio: false },
+  );
+  assert.equal(headlessCli.severity, "ok");
+  assert.deepEqual(headlessCli.warnings, []);
+  assert.deepEqual(headlessCli.errors, []);
+});

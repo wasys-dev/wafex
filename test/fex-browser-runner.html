@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
 <title>FEX browser runtime check</title>
+<div id="env-diagnostics" style="font: 12px/1.4 monospace; margin-bottom: 8px;"></div>
 <pre id="result">RUNNING</pre>
 <pre id="progress"></pre>
 <div id="display-container" hidden>
@@ -209,7 +210,12 @@ async function runRound(kernel, initcpio, round, createDisk) {
   console.log(message);
 }
 
-function setupDisplayBridge(createGpuDisplayPresenter, createMultiWindowCompositor, createWebAudioPlayer) {
+function setupDisplayBridge(
+  createGpuDisplayPresenter,
+  createMultiWindowCompositor,
+  createWebAudioPlayer,
+  onWorkerGpuBackend,
+) {
   const container = document.querySelector("#display-container");
   const canvas = document.querySelector("#fex-display");
   const multiWinContainer = document.querySelector("#multi-windows");
@@ -456,6 +462,7 @@ function setupDisplayBridge(createGpuDisplayPresenter, createMultiWindowComposit
       gpuFirstPresentMs = 0;
       const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
       gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${cacheTag} presents=${gpuPresentCount}`;
+      onWorkerGpuBackend?.({ backend: msg.backend, detail: msg.detail });
     } else if (msg.type === "gpu_frame_bitmap") {
       if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
         canvas.width = msg.width;
@@ -501,12 +508,61 @@ if (displayEnabled || params.get("audio") === "1") {
     ));
   } catch {}
 }
-if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") {
-  setupDisplayBridge(createGpuDisplayPresenterFn, createMultiWindowCompositorFn, createWebAudioPlayerFn);
+const gpuEnabled = params.get("gpu") === "1";
+const audioEnabled = displayEnabled || params.get("audio") === "1";
+const strictEnv = params.get("strictEnv") === "1";
+const envDiagnosticsEl = document.querySelector("#env-diagnostics");
+const envOptions = {
+  requireDisplay: displayEnabled,
+  requireGpu: gpuEnabled,
+  requireAudio: audioEnabled,
+};
+
+let envCheckModule = null;
+try {
+  envCheckModule = await import("/env-check.js");
+} catch {
+  try {
+    envCheckModule = await import("/kernel/dist/private-display/BrowserEnvCheck.js");
+  } catch {}
+}
+
+let envSnapshot = null;
+if (envCheckModule?.probeBrowserEnvironment) {
+  try {
+    const probed = await envCheckModule.probeBrowserEnvironment(envOptions);
+    envSnapshot = probed.snapshot;
+    globalThis.__fexEnvReport = probed.report;
+    envCheckModule.renderEnvDiagnosticsBanner?.(envDiagnosticsEl, probed.report);
+  } catch {}
+}
+
+const updateWorkerGpuEnv = (workerGpuBackend) => {
+  if (!envCheckModule?.evaluateBrowserEnvironment || !envSnapshot) return;
+  envSnapshot.workerGpuBackend = workerGpuBackend;
+  const updated = envCheckModule.evaluateBrowserEnvironment(envSnapshot, envOptions);
+  globalThis.__fexEnvReport = updated;
+  envCheckModule.renderEnvDiagnosticsBanner?.(envDiagnosticsEl, updated);
+};
+
+if (displayEnabled || gpuEnabled || audioEnabled) {
+  setupDisplayBridge(
+    createGpuDisplayPresenterFn,
+    createMultiWindowCompositorFn,
+    createWebAudioPlayerFn,
+    updateWorkerGpuEnv,
+  );
 }
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");
+  if (strictEnv && globalThis.__fexEnvReport && globalThis.__fexEnvReport.severity !== "ok") {
+    const codes = [
+      ...(globalThis.__fexEnvReport.errors || []),
+      ...(globalThis.__fexEnvReport.warnings || []),
+    ].map((item) => item.code).join(", ");
+    throw new Error(`strict browser environment check failed: ${codes}`);
+  }
   if (!/^[0-9]+$/.test(cpuArgument) || !Number.isInteger(cpus) || cpus < 1 || cpus > 0xffff_ffff) {
     throw new Error("CPU count must be a decimal integer from 1 through 4294967295");
   }
