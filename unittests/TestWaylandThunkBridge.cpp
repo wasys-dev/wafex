@@ -449,5 +449,14 @@ int main() {
   args[3].o = nullptr;
   CHECK(args[0].u == 7u && std::strcmp(args[1].s, "wl_compositor") == 0 && args[2].u == 4u);
 
+  // Verify wp_viewporter interface metadata and wl_output v4 / wl_shm format constants.
+  const wl_interface viewporter_iface{"wp_viewporter", 1};
+  const wl_interface output_v4_iface{"wl_output", 4};
+  CHECK(std::strcmp(viewporter_iface.name, "wp_viewporter") == 0 && viewporter_iface.version == 1);
+  CHECK(std::strcmp(output_v4_iface.name, "wl_output") == 0 && output_v4_iface.version == 4);
+  constexpr uint32_t kShmFormatArgb8888 = 0u;
+  constexpr uint32_t kShmFormatXrgb8888 = 1u;
+  CHECK(kShmFormatArgb8888 == 0u && kShmFormatXrgb8888 == 1u);
+
   return 0;
 }

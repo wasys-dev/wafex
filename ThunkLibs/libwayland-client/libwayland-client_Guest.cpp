@@ -251,10 +251,11 @@ int fex_wl_display_roundtrip(wl_display* display) {
     listener.global(data, reg, 1, "wl_compositor", 4);
     listener.global(data, reg, 2, "wl_shm", 1);
     listener.global(data, reg, 3, "wl_seat", 5);
-    listener.global(data, reg, 4, "xdg_wm_base", 2);
-    listener.global(data, reg, 5, "wl_output", 3);
+    listener.global(data, reg, 4, "xdg_wm_base", 3);
+    listener.global(data, reg, 5, "wl_output", 4);
     listener.global(data, reg, 6, "wl_subcompositor", 1);
     listener.global(data, reg, 7, "wl_data_device_manager", 3);
+    listener.global(data, reg, 8, "wp_viewporter", 1);
   }
   return fexfn_pack_fex_wl_display_roundtrip(display);
 }
@@ -667,7 +668,7 @@ extern const wl_std_interface wl_seat_interface = {"wl_seat", 5, 0, nullptr, 0, 
 extern const wl_std_interface wl_pointer_interface = {"wl_pointer", 5, 0, nullptr, 0, nullptr};
 extern const wl_std_interface wl_keyboard_interface = {"wl_keyboard", 5, 0, nullptr, 0, nullptr};
 extern const wl_std_interface wl_touch_interface = {"wl_touch", 5, 0, nullptr, 0, nullptr};
-extern const wl_std_interface wl_output_interface = {"wl_output", 3, 0, nullptr, 0, nullptr};
+extern const wl_std_interface wl_output_interface = {"wl_output", 4, 0, nullptr, 0, nullptr};
 extern const wl_std_interface wl_region_interface = {"wl_region", 1, 0, nullptr, 0, nullptr};
 extern const wl_std_interface wl_subcompositor_interface = {"wl_subcompositor", 1, 0, nullptr, 0, nullptr};
 extern const wl_std_interface wl_subsurface_interface = {"wl_subsurface", 1, 0, nullptr, 0, nullptr};
@@ -702,6 +703,8 @@ enum GuestProxyKind {
   PROXY_XDG_TOPLEVEL,
   PROXY_XDG_POSITIONER,
   PROXY_XDG_POPUP,
+  PROXY_VIEWPORTER,
+  PROXY_VIEWPORT,
 };
 
 struct GuestWlProxy {
@@ -1104,6 +1107,14 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         using ScaleFn = void (*)(void*, void*, int32_t);
         reinterpret_cast<ScaleFn>(out->listener[3])(out->user_data, out, 1);
       }
+      if (out->version >= 4u && out->listener[4]) {
+        using NameFn = void (*)(void*, void*, const char*);
+        reinterpret_cast<NameFn>(out->listener[4])(out->user_data, out, "FEX-OUT-1");
+      }
+      if (out->version >= 4u && out->listener[5]) {
+        using DescFn = void (*)(void*, void*, const char*);
+        reinterpret_cast<DescFn>(out->listener[5])(out->user_data, out, "FEX Virtual Output");
+      }
       if (out->listener[2]) {
         using DoneFn = void (*)(void*, void*);
         reinterpret_cast<DoneFn>(out->listener[2])(out->user_data, out);
@@ -1390,6 +1401,8 @@ static GuestProxyKind KindFromInterfaceName(const char* name) noexcept {
   if (std::strcmp(name, "xdg_toplevel") == 0) return PROXY_XDG_TOPLEVEL;
   if (std::strcmp(name, "xdg_positioner") == 0) return PROXY_XDG_POSITIONER;
   if (std::strcmp(name, "xdg_popup") == 0) return PROXY_XDG_POPUP;
+  if (std::strcmp(name, "wp_viewporter") == 0) return PROXY_VIEWPORTER;
+  if (std::strcmp(name, "wp_viewport") == 0) return PROXY_VIEWPORT;
   return PROXY_REGION;
 }
 
@@ -1579,6 +1592,8 @@ const char* wl_proxy_get_class(struct wl_proxy* proxy) {
     case PROXY_XDG_TOPLEVEL: return "xdg_toplevel";
     case PROXY_XDG_POSITIONER: return "xdg_positioner";
     case PROXY_XDG_POPUP: return "xdg_popup";
+    case PROXY_VIEWPORTER: return "wp_viewporter";
+    case PROXY_VIEWPORT: return "wp_viewport";
     default: return nullptr;
   }
 }
@@ -1797,6 +1812,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         else if (std::strcmp(target_name, "wl_output") == 0) kind = PROXY_OUTPUT;
         else if (std::strcmp(target_name, "wl_subcompositor") == 0) kind = PROXY_SUBCOMPOSITOR;
         else if (std::strcmp(target_name, "wl_data_device_manager") == 0) kind = PROXY_DATA_DEVICE_MANAGER;
+        else if (std::strcmp(target_name, "wp_viewporter") == 0) kind = PROXY_VIEWPORTER;
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(kind, bound, ver ? ver : version, px->real_display));
       }
       break;
@@ -1939,6 +1955,26 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
     case PROXY_XDG_POPUP: {
       if (opcode == 0u && px->handle) { // destroy
         fex_xdg_popup_destroy(static_cast<xdg_popup*>(px->handle));
+      }
+      break;
+    }
+    case PROXY_VIEWPORTER: {
+      if (opcode == 1u) { // get_viewport
+        (void)reader.NextPtr();
+        (void)reader.NextPtr();
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_VIEWPORT, nullptr, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_VIEWPORT: {
+      if (opcode == 1u) { // set_source
+        (void)reader.NextI32();
+        (void)reader.NextI32();
+        (void)reader.NextI32();
+        (void)reader.NextI32();
+      } else if (opcode == 2u) { // set_destination
+        (void)reader.NextI32();
+        (void)reader.NextI32();
       }
       break;
     }
