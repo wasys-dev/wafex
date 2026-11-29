@@ -122,13 +122,29 @@ namespace {
     if (Begin >= End) {
       return true;
     }
-    const std::uint64_t SourceBacking = Source.BackingBase.value_or(Source.Base);
     const std::uint64_t Delta = Begin - Source.Base;
-    if (SourceBacking > std::numeric_limits<std::uint64_t>::max() - Delta ||
-        DestinationBase > std::numeric_limits<std::uint64_t>::max() - (End - Begin) ||
+    if (DestinationBase > std::numeric_limits<std::uint64_t>::max() - (End - Begin) ||
         (Source.FileSource && Source.FileOffset > std::numeric_limits<std::uint64_t>::max() - Delta) ||
         (Source.SharedAnonymousSource && Source.SharedAnonymousOffset > std::numeric_limits<std::uint64_t>::max() - Delta) ||
         (Source.PrivateFileState && Source.PrivateFileImageOffset > std::numeric_limits<std::uint64_t>::max() - Delta)) {
+      return false;
+    }
+    if (Source.LazyUnbacked) {
+      Output.push_back({.Base = DestinationBase,
+                        .Length = End - Begin,
+                        .Protection = Source.Protection,
+                        .BackingBase = std::nullopt,
+                        .BackingOwner = {},
+                        .MaximumProtection = Source.MaximumProtection,
+                        .Shared = Source.Shared,
+                        .GrowDown = Source.GrowDown,
+                        .WipeOnFork = Source.WipeOnFork,
+                        .DontFork = Source.DontFork,
+                        .LazyUnbacked = true});
+      return true;
+    }
+    const std::uint64_t SourceBacking = Source.BackingBase.value_or(Source.Base);
+    if (SourceBacking > std::numeric_limits<std::uint64_t>::max() - Delta) {
       return false;
     }
     Output.push_back({DestinationBase, End - Begin, Source.Protection, Source.BusError ? 0 : SourceBacking + Delta, Source.BackingOwner, Source.BusError,
@@ -900,6 +916,36 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
       } catch (const std::length_error&) {
         return ErrorResult(ENOMEM);
       }
+    } else if (DontUnmap && SourceProtection == 0 && !VMA.Flags.Shared) {
+      try {
+        for (const auto& Mapping : CurrentMappings) {
+          const std::uint64_t MappingEnd = Mapping.Base + Mapping.Length;
+          const std::uint64_t Begin = std::max(Mapping.Base, OldAddress);
+          const std::uint64_t End = std::min(MappingEnd, OldEnd);
+          if (Begin >= End) {
+            continue;
+          }
+          if (Mapping.Protection != SourceProtection) {
+            return ErrorResult(EFAULT);
+          }
+          NewMappings.push_back({.Base = Begin,
+                                 .Length = End - Begin,
+                                 .Protection = 0,
+                                 .BackingBase = std::nullopt,
+                                 .BackingOwner = {},
+                                 .BusError = Mapping.BusError,
+                                 .MaximumProtection = Mapping.MaximumProtection,
+                                 .Shared = false,
+                                 .GrowDown = Mapping.GrowDown,
+                                 .WipeOnFork = Mapping.WipeOnFork,
+                                 .DontFork = Mapping.DontFork,
+                                 .LazyUnbacked = true});
+        }
+      } catch (const std::bad_alloc&) {
+        return ErrorResult(ENOMEM);
+      } catch (const std::length_error&) {
+        return ErrorResult(ENOMEM);
+      }
     } else if (DontUnmap) {
       std::uint64_t ZeroHostBase {};
       std::shared_ptr<FEXCore::CPU::WasmGuestBacking> ZeroBacking = AllocateAlignedTail(RoundedOldLength, ZeroHostBase);
@@ -966,6 +1012,25 @@ std::uint64_t WasmRemapGuestMemory(FEXCore::Context::Context* Context, SyscallHa
         }
         if (AnonymousTailResult != 0) {
           return ErrorResult(-AnonymousTailResult);
+        }
+      } else if (SourceProtection == 0 && !VMA.Flags.Shared) {
+        try {
+          NewMappings.push_back({
+            .Base = TargetAddress + CopyLength,
+            .Length = TailLength,
+            .Protection = 0,
+            .BackingBase = std::nullopt,
+            .BackingOwner = {},
+            .MaximumProtection = SourceMaximumProtection,
+            .Shared = false,
+            .GrowDown = VMA.Flags.GrowDown,
+            .WipeOnFork = SourceWipeOnFork,
+            .LazyUnbacked = true,
+          });
+        } catch (const std::bad_alloc&) {
+          return ErrorResult(ENOMEM);
+        } catch (const std::length_error&) {
+          return ErrorResult(ENOMEM);
         }
       } else {
         std::uint64_t TailHostBase {};

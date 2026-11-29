@@ -300,7 +300,7 @@ namespace {
                          std::uint64_t End, bool FileBackedVMA, std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Overlays) {
     std::uint64_t Cursor = Begin;
     std::size_t SegmentCount = 0;
-    bool HasAnonymousMapping = false;
+    std::uint64_t CommittedAnonymousBytes = 0;
     for (const auto& Mapping : CurrentMappings) {
       if (Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.Base) {
         return -EFAULT;
@@ -315,8 +315,11 @@ namespace {
       if (Mapping.Shared || FileBackedVMA != static_cast<bool>(Mapping.FileSource) || (Mapping.BusError && !Mapping.FileSource)) {
         return -EOPNOTSUPP;
       }
-      HasAnonymousMapping |= !Mapping.FileSource;
-      Cursor = std::min(End, MappingEnd);
+      const std::uint64_t SliceEnd = std::min(End, MappingEnd);
+      if (!Mapping.FileSource && Mapping.Protection != 0) {
+        CommittedAnonymousBytes += SliceEnd - Cursor;
+      }
+      Cursor = SliceEnd;
       ++SegmentCount;
       if (Cursor == End) {
         break;
@@ -339,12 +342,13 @@ namespace {
 
     std::uint64_t AnonymousHostBase {};
     std::shared_ptr<FEXCore::CPU::WasmGuestBacking> AnonymousBacking;
-    if (HasAnonymousMapping) {
-      AnonymousBacking = AllocateGuestAlignedBacking(End - Begin, AnonymousHostBase);
+    if (CommittedAnonymousBytes != 0) {
+      AnonymousBacking = AllocateGuestAlignedBacking(CommittedAnonymousBytes, AnonymousHostBase);
       if (!AnonymousBacking) {
         return -(errno != 0 ? errno : ENOMEM);
       }
     }
+    std::uint64_t CommittedAnonymousOffset = 0;
 
     Cursor = Begin;
     for (const auto& Mapping : CurrentMappings) {
@@ -397,15 +401,31 @@ namespace {
                               .FileOffset = FileOffset + FileAccessibleLength, .PrivateFileState = PrivateFileState,
                               .PrivateFileImageOffset = FileAccessibleLength, .DontFork = Mapping.DontFork});
         }
+      } else if (Mapping.Protection == 0) {
+        Overlays.push_back({.Base = SliceBegin,
+                            .Length = SliceLength,
+                            .Protection = 0,
+                            .BackingBase = std::nullopt,
+                            .BackingOwner = {},
+                            .MaximumProtection = Mapping.MaximumProtection,
+                            .GrowDown = Mapping.GrowDown,
+                            .WipeOnFork = Mapping.WipeOnFork,
+                            .DontFork = Mapping.DontFork,
+                            .LazyUnbacked = true});
       } else {
-        const std::uint64_t BackingOffset = SliceBegin - Begin;
-        if (AnonymousHostBase > std::numeric_limits<std::uint64_t>::max() - BackingOffset) {
+        if (AnonymousHostBase > std::numeric_limits<std::uint64_t>::max() - CommittedAnonymousOffset) {
           return -ENOMEM;
         }
-        Overlays.push_back({.Base = SliceBegin, .Length = SliceLength, .Protection = Mapping.Protection,
-                            .BackingBase = AnonymousHostBase + BackingOffset, .BackingOwner = AnonymousBacking,
-                            .MaximumProtection = Mapping.MaximumProtection, .GrowDown = Mapping.GrowDown,
-                            .WipeOnFork = Mapping.WipeOnFork, .DontFork = Mapping.DontFork});
+        Overlays.push_back({.Base = SliceBegin,
+                            .Length = SliceLength,
+                            .Protection = Mapping.Protection,
+                            .BackingBase = AnonymousHostBase + CommittedAnonymousOffset,
+                            .BackingOwner = AnonymousBacking,
+                            .MaximumProtection = Mapping.MaximumProtection,
+                            .GrowDown = Mapping.GrowDown,
+                            .WipeOnFork = Mapping.WipeOnFork,
+                            .DontFork = Mapping.DontFork});
+        CommittedAnonymousOffset += SliceLength;
       }
       Cursor = SliceEnd;
       if (Cursor == End) {

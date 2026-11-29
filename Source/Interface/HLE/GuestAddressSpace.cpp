@@ -903,7 +903,7 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
       if (!IsWithinMaximumProtection(Mapping.Protection, Mapping.MaximumProtection)) {
         return -EACCES;
       }
-      if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || !Mapping.BackingOwner)) {
+      if (Mapping.GrowDown && (Mapping.Shared || Mapping.BusError || Mapping.FileSource || (!Mapping.BackingOwner && !Mapping.LazyUnbacked))) {
         return -EINVAL;
       }
     }
@@ -912,12 +912,12 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
     Updated->PermissionsEnabled = Previous->PermissionsEnabled || EnablePermissions;
     for (const Mapping& Mapping : Overlays) {
       const uint64_t End = Mapping.Base + Mapping.Length;
-      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const uint64_t HostBase = Mapping.LazyUnbacked ? 0 : Mapping.BackingBase.value_or(Mapping.Base);
       const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
                                             Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                             Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
                                             Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork, Mapping.DontFork,
-                                            Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value());
+                                            Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), Mapping.LazyUnbacked);
       if (OverlayResult != 0) {
         return OverlayResult;
       }
