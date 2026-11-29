@@ -304,6 +304,103 @@ void TestZeroComparisonPeepholeInConditionalBranch() {
   };
   assert(FinishInstructionBytes(Fn) == Expected);
 }
+
+void TestDirectZeroBranchElision() {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::ValType;
+
+  // 1. 32-bit NEQ 0 emits i32.wrap_i64 directly without i32.const 0; i32.ne (saves 3 bytes).
+  {
+    FunctionEmitter Direct{{ValType::I64}};
+    Direct.Block();
+    Direct.LocalGet(0);
+    Direct.I32WrapI64();
+    Direct.If();
+    assert(Direct.Br(1));
+    Direct.End();
+    Direct.End();
+
+    const std::vector<uint8_t> ExpectedDirect = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::Block),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I32WrapI64),
+      static_cast<uint8_t>(CodeEmitter::Wasm::If),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Br), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+    };
+    const auto DirectBytes = FinishInstructionBytes(Direct);
+    assert(DirectBytes == ExpectedDirect);
+
+    FunctionEmitter Unfused{{ValType::I64}};
+    Unfused.Block();
+    Unfused.LocalGet(0);
+    Unfused.I32WrapI64();
+    Unfused.I32Const(0);
+    Unfused.I32Ne();
+    Unfused.If();
+    assert(Unfused.Br(1));
+    Unfused.End();
+    Unfused.End();
+    assert(DirectBytes.size() + 3 == FinishInstructionBytes(Unfused).size());
+
+    // Non-zero upper dword edge case: 0x1_0000_0000ULL wraps to 0 (not taken),
+    // while 0x1_0000_0001ULL wraps to 1 (taken).
+    const uint64_t UpperOnly = 0x100000000ULL;
+    const uint64_t LowNonZero = 0x100000001ULL;
+    assert(static_cast<uint32_t>(UpperOnly) == 0u);
+    assert(static_cast<uint32_t>(LowNonZero) != 0u);
+  }
+
+  // 2. 32-bit EQ 0 emits i32.eqz (0x45) and 64-bit EQ 0 emits i64.eqz (0x50).
+  {
+    FunctionEmitter Eqz32{{ValType::I64}};
+    Eqz32.Block();
+    Eqz32.LocalGet(0);
+    Eqz32.I32WrapI64();
+    Eqz32.I32Eqz();
+    Eqz32.If();
+    assert(Eqz32.Br(1));
+    Eqz32.End();
+    Eqz32.End();
+    const std::vector<uint8_t> Expected32 = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::Block),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I32WrapI64),
+      static_cast<uint8_t>(CodeEmitter::Wasm::I32Eqz),
+      static_cast<uint8_t>(CodeEmitter::Wasm::If),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Br), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+    };
+    assert(FinishInstructionBytes(Eqz32) == Expected32);
+
+    FunctionEmitter Eqz64{{ValType::I64}};
+    Eqz64.Block();
+    Eqz64.LocalGet(0);
+    Eqz64.I64Eqz();
+    Eqz64.If();
+    assert(Eqz64.Br(1));
+    Eqz64.End();
+    Eqz64.End();
+    const std::vector<uint8_t> Expected64 = {
+      static_cast<uint8_t>(CodeEmitter::Wasm::Block),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::LocalGet), 0,
+      static_cast<uint8_t>(CodeEmitter::Wasm::I64Eqz),
+      static_cast<uint8_t>(CodeEmitter::Wasm::If),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Empty),
+      static_cast<uint8_t>(CodeEmitter::Wasm::Br), 1,
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+      static_cast<uint8_t>(CodeEmitter::Wasm::End),
+    };
+    assert(FinishInstructionBytes(Eqz64) == Expected64);
+  }
+}
 } // namespace
 
 int main() {
@@ -312,5 +409,6 @@ int main() {
   TestFusedCompareConditionOpcodes();
   TestFusedCompareAndBranchAndByteSavings();
   TestZeroComparisonPeepholeInConditionalBranch();
+  TestDirectZeroBranchElision();
   return 0;
 }

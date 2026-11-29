@@ -224,8 +224,11 @@ export async function createOpfsBlockDevice(options = {}) {
   let evictions = 0;
   let cacheHits = 0;
   let cacheMisses = 0;
+  let mruPageHits = 0;
   let readAheadHits = 0;
   let coalescedWrites = 0;
+  let lastPageIndex = -1;
+  let lastPageBuf = null;
   let lastReadPageIndex = -1;
   let consecutiveSeqReads = 0;
   let reads = 0;
@@ -248,6 +251,29 @@ export async function createOpfsBlockDevice(options = {}) {
   function touchPage(pageIndex, entry) {
     pageCache.delete(pageIndex);
     pageCache.set(pageIndex, entry);
+    lastPageIndex = pageIndex;
+    lastPageBuf = entry;
+  }
+
+  function getPage(pageIndex, countHits) {
+    if (pageIndex === lastPageIndex && lastPageBuf !== null) {
+      if (countHits) {
+        cacheHits += 1;
+        mruPageHits += 1;
+      }
+      return lastPageBuf;
+    }
+    const entry = pageCache.get(pageIndex);
+    if (entry) {
+      if (countHits) {
+        cacheHits += 1;
+        touchPage(pageIndex, entry);
+      } else {
+        lastPageIndex = pageIndex;
+        lastPageBuf = entry;
+      }
+    }
+    return entry;
   }
 
   async function writePagesToOpfs(entries) {
@@ -337,6 +363,10 @@ export async function createOpfsBlockDevice(options = {}) {
       const evictIndex = pageCache.keys().next().value;
       const evictEntry = pageCache.get(evictIndex);
       pageCache.delete(evictIndex);
+      if (evictIndex === lastPageIndex) {
+        lastPageIndex = -1;
+        lastPageBuf = null;
+      }
       evictions += 1;
       if (evictEntry.dirty) {
         await writePagesToOpfs([[evictIndex, evictEntry]]);
@@ -369,7 +399,11 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   function allPagesCached(firstPage, lastPage) {
+    if (firstPage === lastPage && firstPage === lastPageIndex && lastPageBuf !== null) {
+      return true;
+    }
     for (let p = firstPage; p <= lastPage; p++) {
+      if (p === lastPageIndex && lastPageBuf !== null) continue;
       if (!pageCache.has(p)) return false;
     }
     return true;
@@ -424,13 +458,9 @@ export async function createOpfsBlockDevice(options = {}) {
     while (remaining > 0) {
       const pageIndex = Math.floor(cursor / pageSize);
       const pageOffset = cursor - pageIndex * pageSize;
-      const entry = pageCache.get(pageIndex);
+      const entry = getPage(pageIndex, countHits);
       if (prefetchedPages.delete(pageIndex)) {
         readAheadHits += 1;
-      }
-      if (countHits) {
-        cacheHits += 1;
-        touchPage(pageIndex, entry);
       }
       const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
       target.set(entry.data.subarray(pageOffset, pageOffset + chunkLen), dstOff);
@@ -453,11 +483,7 @@ export async function createOpfsBlockDevice(options = {}) {
     while (remaining > 0) {
       const pageIndex = Math.floor(cursor / pageSize);
       const pageOffset = cursor - pageIndex * pageSize;
-      const entry = pageCache.get(pageIndex);
-      if (countHits) {
-        cacheHits += 1;
-        touchPage(pageIndex, entry);
-      }
+      const entry = getPage(pageIndex, countHits);
       const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
       entry.data.set(source.subarray(srcOff, srcOff + chunkLen), pageOffset);
       entry.dirty = true;
@@ -481,11 +507,7 @@ export async function createOpfsBlockDevice(options = {}) {
     while (remaining > 0) {
       const pageIndex = Math.floor(cursor / pageSize);
       const pageOffset = cursor - pageIndex * pageSize;
-      const entry = pageCache.get(pageIndex);
-      if (countHits) {
-        cacheHits += 1;
-        touchPage(pageIndex, entry);
-      }
+      const entry = getPage(pageIndex, countHits);
       const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
       entry.data.fill(0, pageOffset, pageOffset + chunkLen);
       entry.dirty = true;
@@ -608,6 +630,8 @@ export async function createOpfsBlockDevice(options = {}) {
           }
         }
         pageCache.clear();
+        lastPageIndex = -1;
+        lastPageBuf = null;
       }
     },
     getStats() {
@@ -632,6 +656,7 @@ export async function createOpfsBlockDevice(options = {}) {
         evictions,
         cacheHits,
         cacheMisses,
+        mruPageHits,
         readAheadHits,
         coalescedWrites,
         reads,
