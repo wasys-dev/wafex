@@ -6,6 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import { performance } from "node:perf_hooks";
 
+import { FexAudioFormat, createAudioImports } from "../runtime/private-audio/AudioImports.js";
 import { createDisplayImports } from "../runtime/private-display/DisplayImports.js";
 import { createOpfsBlockDevice } from "../runtime/private-display/OpfsBlockDevice.js";
 import {
@@ -625,6 +626,46 @@ function benchGpuSubmitBatchLatency() {
   };
 }
 
+function benchAudioPcmRingThroughput() {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  const ringOffset = 4096;
+  const capacityBytes = 32768; // 8192 stereo S16LE frames
+  const chunkBytes = 4096; // 1024 stereo S16LE frames per notify
+  let totalSamples = 0;
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (chunk) => {
+      totalSamples += chunk.samples.length;
+    },
+  });
+  const api = audio.imports.fex_audio_v1;
+  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const hdr = new DataView(memory.buffer, ringOffset, 32);
+  const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);
+  for (let i = 0; i < ringData.length; i++) {
+    ringData[i] = (i & 0x3fff) - 8192;
+  }
+  const iterations = 1000;
+  let writePos = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    writePos = (writePos + chunkBytes) >>> 0;
+    hdr.setUint32(0, writePos, true);
+    api.stream_write_notify(handle, chunkBytes);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  audio.retire();
+  const totalMiB = (iterations * chunkBytes) / (1024 * 1024);
+  return {
+    metric: "audio_pcm_ring_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { chunkBytes, totalSamples },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare) {
@@ -644,6 +685,7 @@ async function main() {
     display_buffer_reuse: await sampleMedian(benchDisplayBufferReuse, args.samples),
     display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
     gpu_submit_batch_latency: await sampleMedian(benchGpuSubmitBatchLatency, args.samples),
+    audio_pcm_ring_throughput: await sampleMedian(benchAudioPcmRingThroughput, args.samples),
   };
 
   let browser = null;
