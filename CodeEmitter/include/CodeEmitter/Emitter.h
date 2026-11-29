@@ -120,6 +120,8 @@ public:
 
   // -- Operand stack helpers ------------------------------------------------
   void LocalGet(uint32_t Index) {
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
     if (LastLocalSetOffset != SIZE_MAX && Body.Size() == LastLocalSetEnd &&
         LastLocalSetIndex == Index) {
       Body.PatchByte(LastLocalSetOffset, Wasm::LocalTee);
@@ -131,6 +133,8 @@ public:
     Body.EmitULEB128(Index);
   }
   void LocalSet(uint32_t Index) {
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
     Body.Emit8(Wasm::LocalSet);
@@ -138,11 +142,22 @@ public:
     LastLocalSetEnd = Body.Size();
   }
   void LocalTee(uint32_t Index) {
-    LastLocalSetOffset = SIZE_MAX;
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::LocalTee);
     Body.EmitULEB128(Index);
   }
   void I32Const(int32_t V) {
+    LastLocalSetOffset = SIZE_MAX;
+    if (V == 0) {
+      LastZeroConstKind = ZeroConstKind::I32;
+      LastZeroConstOffset = Body.Size();
+      Body.Emit8(Wasm::I32Const);
+      Body.EmitSLEB128(0);
+      LastZeroConstEnd = Body.Size();
+      return;
+    }
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
     Body.Emit8(Wasm::I32Const);
     Body.EmitSLEB128(V);
   }
@@ -160,6 +175,17 @@ public:
     Body.Append(Bytes.data(), Bytes.size());
   }
   void I64Const(int64_t V) {
+    LastLocalSetOffset = SIZE_MAX;
+    if (V == 0) {
+      LastZeroConstKind = ZeroConstKind::I64;
+      LastZeroConstOffset = Body.Size();
+      Body.Emit8(Wasm::I64Const);
+      Body.EmitSLEB128(0);
+      LastZeroConstEnd = Body.Size();
+      return;
+    }
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
     Body.Emit8(Wasm::I64Const);
     Body.EmitSLEB128(V);
   }
@@ -174,9 +200,14 @@ public:
 
   // -- Arithmetic / comparison ----------------------------------------------
   void I32Eqz() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::I32Eqz);
   }
   void I32Eq() {
+    if (TryFoldZeroConst(ZeroConstKind::I32)) {
+      Body.Emit8(Wasm::I32Eqz);
+      return;
+    }
     Body.Emit8(Wasm::I32Eq);
   }
   void I32Ne() {
@@ -207,9 +238,14 @@ public:
     Body.Emit8(Wasm::I32GeU);
   }
   void I64Eqz() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::I64Eqz);
   }
   void I64Eq() {
+    if (TryFoldZeroConst(ZeroConstKind::I64)) {
+      Body.Emit8(Wasm::I64Eqz);
+      return;
+    }
     Body.Emit8(Wasm::I64Eq);
   }
   void I64Ne() {
@@ -673,6 +709,9 @@ public:
     return EmitSIMDLaneOpcode(Wasm::SIMD::I64x2ReplaceLane, Lane, 2);
   }
   void I32Add() {
+    if (TryFoldZeroConst(ZeroConstKind::I32)) {
+      return;
+    }
     Body.Emit8(Wasm::I32Add);
   }
   void I32Sub() {
@@ -709,6 +748,9 @@ public:
     Body.Emit8(Wasm::I64Popcnt);
   }
   void I64Add() {
+    if (TryFoldZeroConst(ZeroConstKind::I64)) {
+      return;
+    }
     Body.Emit8(Wasm::I64Add);
   }
   void I64Sub() {
@@ -1077,14 +1119,17 @@ public:
 
   // -- Control flow ----------------------------------------------------------
   void Unreachable() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::Unreachable);
   }
   void Block() {
+    ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Block);
     Body.Emit8(Wasm::Empty);
   }
   void Block(ValType Result) {
+    ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Block);
     Body.Emit8(static_cast<uint8_t>(Result));
@@ -1093,11 +1138,13 @@ public:
     return ControlDepth;
   }
   void If() {
+    ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::If);
     Body.Emit8(Wasm::Empty);
   }
   void Loop() {
+    ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Loop);
     Body.Emit8(Wasm::Empty);
@@ -1108,6 +1155,7 @@ public:
     if (Depth > ControlDepth) {
       return false;
     }
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::Br);
     Body.EmitULEB128(Depth);
     return true;
@@ -1121,6 +1169,7 @@ public:
         return false;
       }
     }
+    ResetPeepholeTrackers();
     constexpr uint8_t BrTableOpcode = 0x0E;
     Body.Emit8(BrTableOpcode);
     Body.EmitULEB128(Depths.size());
@@ -1131,13 +1180,16 @@ public:
     return true;
   }
   void Else() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::Else);
   }
   void End() {
+    ResetPeepholeTrackers();
     --ControlDepth;
     Body.Emit8(Wasm::End);
   }
   void Return() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::Return);
   }
 
@@ -1148,6 +1200,7 @@ public:
    * exit is one of ReturnCall / ReturnCallIndirect / Return.
    */
   void ReturnCall(uint32_t FuncIndex) {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::ReturnCall);
     Body.EmitULEB128(FuncIndex);
   }
@@ -1157,12 +1210,14 @@ public:
    * BlockABIType() for block dispatch.
    */
   void ReturnCallIndirect(uint32_t TypeIndex, uint32_t TableIndex = 0) {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::ReturnCallIndirect);
     Body.EmitULEB128(TypeIndex);
     Body.EmitULEB128(TableIndex);
   }
   // `FuncIndex` is an absolute function index, including imported functions.
   void Call(uint32_t FuncIndex) {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::Call);
     Body.EmitULEB128(FuncIndex);
   }
@@ -1173,6 +1228,7 @@ public:
    * returned body is consumed (ModuleBuilder copies on insert).
    */
   WasmFunctionBody Finish() {
+    ResetPeepholeTrackers();
     Body.Emit8(Wasm::End);
     return WasmFunctionBody {Body.Ptr(), Body.Size()};
   }
@@ -1230,12 +1286,38 @@ private:
     Body.EmitULEB128(Offset);
   }
 
+  enum class ZeroConstKind : uint8_t {
+    None,
+    I32,
+    I64,
+  };
+
+  void ResetPeepholeTrackers() {
+    LastLocalSetOffset = SIZE_MAX;
+    LastZeroConstKind = ZeroConstKind::None;
+    LastZeroConstOffset = SIZE_MAX;
+  }
+
+  bool TryFoldZeroConst(ZeroConstKind ExpectedKind) {
+    if (LastZeroConstKind == ExpectedKind && LastZeroConstOffset != SIZE_MAX &&
+        Body.Size() == LastZeroConstEnd) {
+      Body.Truncate(LastZeroConstOffset);
+      ResetPeepholeTrackers();
+      return true;
+    }
+    ResetPeepholeTrackers();
+    return false;
+  }
+
   CodeBuffer Body;
   uint32_t NumParams = 0;
   uint32_t ControlDepth = 0;
   size_t LastLocalSetOffset = SIZE_MAX;
   size_t LastLocalSetEnd = 0;
   uint32_t LastLocalSetIndex = 0;
+  ZeroConstKind LastZeroConstKind = ZeroConstKind::None;
+  size_t LastZeroConstOffset = SIZE_MAX;
+  size_t LastZeroConstEnd = 0;
 };
 
 /**
