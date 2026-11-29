@@ -5540,3 +5540,19 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS)**: `services.exe` (`003c`) still logs `Auto-start service ... failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) — confirming error `8` is NOT `posix_spawn`/`fork()` rejection; next step is inspecting `CreateProcessW`/`NtCreateUserProcess` / `services.exe` `fork`/memory limit in Wave 25.
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w24.json`)**: `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.16%` vs W11!), `display_imports_blit` **`115759.29 GiB/s`** (`+1233.49%`), `display_swizzle_throughput` **`4854.36 MiB/s`**, `code_arena_module_cache` **`122500.15 publishes/s`**, `opfs_block_device_io` **`1109.84 MiB/s`** (`+51.65%`), `wasm_js_boundary_latency` **`5.38 ns/call`** (`-60.77%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 25 — `FEX_WASM_TRACE_FORK` Pinpoints `errno=95`, `BitOps` Opt, `GpuDisplayPresenter` `2.19x` & `vkcube` 274.7 fps
+- **Commits**: `fex-wasm-jit` octopus (`f107ab0`, `19b9c52`, `6047ca6`, `338cb29`); `HighCWu/distro` `23e8589` (`8c3b137`).
+- **Worker Deliverables**:
+  - `@code-cache` (`f107ab0`): Added opt-in `FEX_WASM_TRACE_FORK=1` diagnostics and expanded `spawni_child` allowlist in `Source/Interface/HLE/GuestFork.cpp`.
+  - `@x87-fwait` (`19b9c52`): Compile-time constant folding and direct `clz`/`ctz`/`popcnt` scratch-local elimination in `Source/Interface/Core/JIT/BitOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@mntns-ioctl` (`6047ca6`): Added `FEX_USE_WASM64_WINESERVER=1` toggling in `wine-fast-run` and `usr/lib/wine` + `usr/share/wine/nls` path handling in `scripts/assemble-wine-rootfs.py` (`13/13`).
+  - `@remap-alias` (`338cb29`): 1-entry MRU surface lookup, steady-state WebGL2 binding cache, and cached Canvas2D `ImageData` in `runtime/private-display/GpuDisplayPresenter.js` (`10/10`).
+  - `@public-ntfs` (`8c3b137` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/mt-vfork-exec-runtime/` (`MT_VFORK_EXEC_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`102/102`** Passed (`2.42 sec`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=274.7 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 1a (`FEX_WASM_TRACE_FORK=1`)**: Pinned the exact smoking gun for `services.exe` (`003c`) error `8`: `[fex-fork] TryWasmGuestFork: type=0 flags=0x1200000 -> borrowed(private-copy)` immediately followed by `[fex-fork] LaunchBorrowedChild(private=1): failed errno=95` (`EOPNOTSUPP`, i.e. `SeccompEmulator.HasFilter` or `CloneWasmSharedVFork` in `GuestFork.cpp`)!
+  - **Chrome 153 Check 1b (L2 `wineserver-wasm64`)**: `wineserver-wasm64` launched natively on Linux-Wasm (`[fex-fork] TryWasmGuestFork: clone3 flags=0x100004100 -> borrowed(vfork)`) and reported `wineserver: failed to load l_intl.nls` at `/mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` (trivial symlink/path staging fix for Wave 26).
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w25.json`)**: `display_buffer_reuse` **`2.19x`**, `display_imports_blit` **`116216.45 GiB/s`** (`+1238.76%`), `naga_spirv_bridge_compile` **`0.64 us/op`** (`-96.07%`), `gpu_submit_batch_latency` **`2.02 us/batch`**, `opfs_block_device_io` **`1077.29 MiB/s`** (`+47.20%`), `wasm_js_boundary_latency` **`5.76 ns/call`** (`-57.97%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
