@@ -42,6 +42,8 @@ template<> struct fex_gen_type<VkSampler_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkPipelineCache_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkDescriptorUpdateTemplate_T> : fexgen::opaque_type {};
 template<> struct fex_gen_type<VkQueryPool_T> : fexgen::opaque_type {};
+template<> struct fex_gen_type<VkClearValue> : fexgen::assume_compatible_data_layout {};
+template<> struct fex_gen_type<VkClearColorValue> : fexgen::assume_compatible_data_layout {};
 
 template<> struct fex_gen_config<&::fex_vkCreateInstance> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkDestroyInstance> : fexgen::custom_host_impl {};
