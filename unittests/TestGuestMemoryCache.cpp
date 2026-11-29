@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMemoryCache.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <thread>
+#include <vector>
 
 int main() {
   using namespace FEXCore::CPU;
@@ -28,8 +31,8 @@ int main() {
   assert(Cache.Lookup(GuestPage + 0xFFD, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 1) == 0);
   assert(Cache.Lookup(GuestPage + 0xFF8, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 1) == HostPage + 0xFF8);
 
-  // Multi-thread (> 1) bypasses fast path without wiping valid single-thread entry.
-  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 2) == 0);
+  // Multi-thread (> 1) now hits fast path as well.
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 2) == HostPage + 0x10);
   assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load(), 1) == HostPage + 0x10);
 
   // Page 0 (0x0..0xfff) is always rejected.
@@ -51,6 +54,58 @@ int main() {
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == HostPage + 0x20);
   FEXWasmBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == 0);
+
+  // Verify 1024-entry cache size.
+  static_assert(WasmMemoryPageCacheSize == 1024);
+
+  // Multi-threaded concurrency stress test: 4 reader threads + 1 writer thread.
+  GlobalWasmActiveThreadCount.store(5, std::memory_order_release);
+  GlobalGuestMemoryEpoch.store(1, std::memory_order_release);
+  std::atomic<uint64_t> TotalHits {0};
+  std::atomic<uint64_t> StaleHits {0};
+  std::atomic<bool> StopReaders {false};
+  std::atomic<uint64_t> SharedBackingEpoch {1};
+
+  std::vector<std::thread> Readers;
+  for (int t = 0; t < 4; ++t) {
+    Readers.emplace_back([&, t]() {
+      WasmMemoryPageCache LocalCache {};
+      const uint64_t MyPage = GuestPage + static_cast<uint64_t>(t) * WasmMemoryPageSize;
+      for (int iter = 0; iter < 5000 && !StopReaders.load(std::memory_order_relaxed); ++iter) {
+        WasmGuestMemoryReadGuard ReadGuard(true);
+        const uint64_t Epoch = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+        const uint64_t ExpectedHost = HostPage + Epoch * WasmMemoryPageSize;
+        uint64_t Hit = LocalCache.Lookup(MyPage + 0x40, 8, 1, Id1, Epoch, 5);
+        if (Hit != 0) {
+          TotalHits.fetch_add(1, std::memory_order_relaxed);
+          if (Hit != ExpectedHost + 0x40 || Epoch != SharedBackingEpoch.load(std::memory_order_acquire)) {
+            StaleHits.fetch_add(1, std::memory_order_relaxed);
+          }
+        } else {
+          LocalCache.Insert(MyPage, ExpectedHost, 1, Id1, Epoch);
+        }
+      }
+    });
+  }
+
+  std::thread Writer([&]() {
+    for (int i = 0; i < 200; ++i) {
+      GlobalGuestMemoryRWLock.LockWrite();
+      FEXWasmBumpGuestMemoryEpoch();
+      SharedBackingEpoch.store(GlobalGuestMemoryEpoch.load(std::memory_order_relaxed),
+                               std::memory_order_release);
+      GlobalGuestMemoryRWLock.UnlockWrite();
+      std::this_thread::yield();
+    }
+  });
+
+  Writer.join();
+  for (auto& r : Readers) {
+    r.join();
+  }
+  assert(TotalHits.load() > 0);
+  assert(StaleHits.load() == 0);
+  assert(GlobalGuestMemoryRWLock.State.load() == 0);
 
   return 0;
 }

@@ -11,12 +11,75 @@ namespace FEXCore::CPU {
 inline constexpr uint64_t WasmMemoryPageShift = 12;
 inline constexpr uint64_t WasmMemoryPageSize = uint64_t {1} << WasmMemoryPageShift;
 inline constexpr uint64_t WasmMemoryPageMask = WasmMemoryPageSize - 1;
-inline constexpr size_t WasmMemoryPageCacheSize = 512;
+inline constexpr size_t WasmMemoryPageCacheSize = 1024;
 static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
               "WasmMemoryPageCacheSize must be a power of two");
 
 inline std::atomic<uint64_t> GlobalGuestMemoryEpoch {1};
 inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
+
+struct WasmGuestMemoryRWSpinLock {
+  static constexpr uint32_t WriterActiveBit = 1u << 31;
+  static constexpr uint32_t WriterWaitingBit = 1u << 30;
+  static constexpr uint32_t ReaderCountMask = (1u << 30) - 1;
+
+  alignas(64) std::atomic<uint32_t> State {0};
+
+  void LockRead() noexcept {
+    for (;;) {
+      uint32_t Expected = State.load(std::memory_order_relaxed);
+      if ((Expected & (WriterActiveBit | WriterWaitingBit)) == 0) {
+        if (State.compare_exchange_weak(Expected, Expected + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+          return;
+        }
+      }
+    }
+  }
+
+  void UnlockRead() noexcept {
+    State.fetch_sub(1, std::memory_order_release);
+  }
+
+  void LockWrite() noexcept {
+    for (;;) {
+      uint32_t Expected = State.load(std::memory_order_relaxed);
+      if ((Expected & WriterActiveBit) == 0) {
+        if ((Expected & ReaderCountMask) == 0) {
+          if (State.compare_exchange_weak(Expected, WriterActiveBit, std::memory_order_acquire, std::memory_order_relaxed)) {
+            return;
+          }
+        } else if ((Expected & WriterWaitingBit) == 0) {
+          State.compare_exchange_weak(Expected, Expected | WriterWaitingBit, std::memory_order_relaxed, std::memory_order_relaxed);
+        }
+      }
+    }
+  }
+
+  void UnlockWrite() noexcept {
+    State.fetch_and(~(WriterActiveBit | WriterWaitingBit), std::memory_order_release);
+  }
+};
+
+inline WasmGuestMemoryRWSpinLock GlobalGuestMemoryRWLock {};
+
+class WasmGuestMemoryReadGuard final {
+public:
+  explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept : Locked(MultiThreaded) {
+    if (Locked) {
+      GlobalGuestMemoryRWLock.LockRead();
+    }
+  }
+  ~WasmGuestMemoryReadGuard() {
+    if (Locked) {
+      GlobalGuestMemoryRWLock.UnlockRead();
+    }
+  }
+  WasmGuestMemoryReadGuard(const WasmGuestMemoryReadGuard&) = delete;
+  WasmGuestMemoryReadGuard& operator=(const WasmGuestMemoryReadGuard&) = delete;
+
+private:
+  bool Locked;
+};
 
 inline void FEXWasmBumpGuestMemoryEpoch() noexcept {
   GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
@@ -66,8 +129,9 @@ struct WasmMemoryPageCache {
 
   uint64_t Lookup(uint64_t Address, uint32_t Width, uint32_t RequiredPerm,
                   uint64_t AddressSpaceIdentity, uint64_t CurrentEpoch,
-                  uint32_t ActiveThreads) noexcept {
-    if (ActiveThreads > 1 || AddressSpaceIdentity == 0 || Address < WasmMemoryPageSize || Width == 0 ||
+                  uint32_t ActiveThreads = 1) noexcept {
+    (void)ActiveThreads;
+    if (AddressSpaceIdentity == 0 || Address < WasmMemoryPageSize || Width == 0 ||
         ((Address & WasmMemoryPageMask) + Width) > WasmMemoryPageSize) {
       return 0;
     }
