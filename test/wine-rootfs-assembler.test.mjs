@@ -886,12 +886,22 @@ test("assemble-wine-rootfs.py overwrites pre-existing deb SONAME symlinks with g
     for (const [_guestName, soname, debRealName, devLink, payload] of thunkSpecs) {
       const sonamePath = path.join(rootfsLibDir, soname);
       const st = fs.lstatSync(sonamePath);
-      assert.ok(st.isFile(), `${soname} must be a regular file`);
-      assert.ok(!st.isSymbolicLink(), `${soname} must not remain a symlink`);
-      assert.equal(fs.readFileSync(sonamePath, "utf8"), payload);
+      if (soname === "libX11.so.6") {
+        assert.ok(st.isSymbolicLink(), "real libX11.so.6 symlink must be preserved when libX11.so.6.* exists");
+        assert.equal(fs.readlinkSync(sonamePath), debRealName);
+        assert.equal(fs.readFileSync(sonamePath, "utf8"), `UBUNTU_${debRealName}`);
+      } else {
+        assert.ok(st.isFile(), `${soname} must be a regular file`);
+        assert.ok(!st.isSymbolicLink(), `${soname} must not remain a symlink`);
+        assert.equal(fs.readFileSync(sonamePath, "utf8"), payload);
+      }
       assert.equal(fs.readFileSync(path.join(rootfsLibDir, debRealName), "utf8"), `UBUNTU_${debRealName}`);
       assert.equal(fs.readlinkSync(path.join(rootfsLibDir, devLink)), soname);
     }
+
+    const rootfsDir = path.join(workDir, "rootfs");
+    assert.equal(fs.statSync(path.join(rootfsDir, "usr/share/X11/xkb/compiled")).mode & 0o7777, 0o1777);
+    assert.equal(fs.statSync(path.join(rootfsDir, "var/lib/xkb")).mode & 0o7777, 0o1777);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

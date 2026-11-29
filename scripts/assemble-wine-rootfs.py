@@ -91,7 +91,7 @@ def guest_thunk_target_name(filename: str) -> str:
     return filename
 
 
-def stage_thunks(rootfs: Path, host_thunks, guest_thunks):
+def stage_thunks(rootfs: Path, host_thunks, guest_thunks, preserve_real_x11: bool = False):
     host_dir = rootfs / "usr/local/lib/fex-emu/HostThunks"
     guest_dir = rootfs / "usr/lib/x86_64-linux-gnu"
     host_dir.mkdir(parents=True, exist_ok=True)
@@ -104,9 +104,12 @@ def stage_thunks(rootfs: Path, host_thunks, guest_thunks):
         shutil.copy2(src, dst)
         staged_host.append(str(dst.relative_to(rootfs)))
 
+    has_real_x11 = preserve_real_x11 or any(guest_dir.glob("libX11.so.6.*"))
     staged_guest = []
     for src in guest_thunks:
         target_name = guest_thunk_target_name(src.name)
+        if target_name == "libX11.so.6" and has_real_x11:
+            continue
         dst = guest_dir / target_name
         dst.unlink(missing_ok=True)
         shutil.copy2(src, dst)
@@ -415,6 +418,11 @@ def ensure_wine_paths(rootfs: Path):
             if src.is_dir() and not dst.exists() and not dst.is_symlink():
                 dst.symlink_to(f"/usr/lib/x86_64-linux-gnu/wine/{sub}")
                 created.append(f"usr/lib/wine/{sub} -> /usr/lib/x86_64-linux-gnu/wine/{sub}")
+    for xkb_rel in ("usr/share/X11/xkb/compiled", "var/lib/xkb"):
+        xkb_dir = rootfs / xkb_rel
+        xkb_dir.mkdir(parents=True, exist_ok=True)
+        xkb_dir.chmod(0o1777)
+
     return created
 
 
@@ -456,7 +464,7 @@ def main():
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
-    parser.add_argument("--graphics-drivers", default="wayland,x11", help='Wine Graphics driver order in user.reg (default: "wayland,x11").')
+    parser.add_argument("--graphics-drivers", default=None, help='Wine Graphics driver order in user.reg (default: "x11,wayland" with --include-xwayland, else "wayland,x11").')
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
@@ -478,6 +486,11 @@ def main():
     apt_packages = list(DEFAULT_APT_PACKAGES)
     if args.include_xwayland:
         apt_packages.extend(["xwayland", "x11-xkb-utils"])
+    graphics_drivers = (
+        args.graphics_drivers
+        if args.graphics_drivers is not None
+        else ("x11,wayland" if args.include_xwayland else "wayland,x11")
+    )
 
     extracted_debs = []
     if not args.dry_run:
@@ -498,7 +511,7 @@ def main():
                 extracted_debs.append(deb.name)
 
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
-        staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks)
+        staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks, preserve_real_x11=args.include_xwayland)
         created_ld_link = ensure_dynamic_linker_symlink(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
         created_wine_paths = ensure_wine_paths(rootfs)
@@ -517,7 +530,7 @@ def main():
 
         staged_dxvk_dlls = []
         if dxvk_tarball_path is not None:
-            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets, graphics_drivers=args.graphics_drivers)
+            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets, graphics_drivers=graphics_drivers)
 
         ensure_wine_zlib_dll(rootfs)
 
