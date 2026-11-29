@@ -167,7 +167,7 @@ def run_logged(cmd, cwd: Path):
         return True, None
     combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     lines = combined.splitlines()
-    tail = "\n".join(lines[-40:])[-2048:]
+    tail = "\n".join(lines[-60:])[-4096:]
     return False, tail
 
 
@@ -277,9 +277,38 @@ def main():
             ok2, err2 = run_logged(
                 [
                     str(patched_configure),
+                    f"--srcdir={wine_src}",
                     "--host=x86_64-unknown-linux-musl",
                     f"--with-wine-tools={host_tools_dir}",
                     "--enable-win64",
+                    "--disable-tests",
+                    "--without-capi",
+                    "--without-coreaudio",
+                    "--without-cups",
+                    "--without-dbus",
+                    "--without-fontconfig",
+                    "--without-gettext",
+                    "--without-gphoto",
+                    "--without-gnutls",
+                    "--without-gssapi",
+                    "--without-gstreamer",
+                    "--without-krb5",
+                    "--without-netapi",
+                    "--without-opencl",
+                    "--without-opengl",
+                    "--without-osmesa",
+                    "--without-oss",
+                    "--without-pcap",
+                    "--without-pcsclite",
+                    "--without-pulse",
+                    "--without-sane",
+                    "--without-sdl",
+                    "--without-udev",
+                    "--without-unwind",
+                    "--without-usb",
+                    "--without-v4l2",
+                    "--without-vulkan",
+                    "--without-wayland",
                     "--without-x",
                     "--without-freetype",
                     "--without-mingw",
