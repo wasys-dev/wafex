@@ -204,7 +204,57 @@ def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
             sys32 = rootfs / prefix_rel / "drive_c/windows/system32"
             sys32.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_dll, sys32 / dll_name)
+    if staged_dlls:
+        override_prefixes = preseeded_targets if preseeded_targets else ("root/.wine", "tmp/wineprefix")
+        for prefix_rel in override_prefixes:
+            ensure_dxvk_user_reg_overrides(rootfs / prefix_rel)
     return staged_dlls
+
+
+def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
+    prefix_dir.mkdir(parents=True, exist_ok=True)
+    user_reg = prefix_dir / "user.reg"
+    override_keys = ("d3d9", "d3d10core", "d3d11", "dxgi")
+    if user_reg.is_file():
+        lines = user_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+    else:
+        lines = ["WINE REGISTRY Version 2", ""]
+
+    section_header = "[Software\\\\Wine\\\\DllOverrides]"
+    section_idx = None
+    for idx, line in enumerate(lines):
+        if line.strip().lower() == section_header.lower():
+            section_idx = idx
+            break
+
+    if section_idx is None:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.append(section_header)
+        for key in override_keys:
+            lines.append(f'"{key}"="native,builtin"')
+    else:
+        end_idx = len(lines)
+        for idx in range(section_idx + 1, len(lines)):
+            if lines[idx].strip().startswith("["):
+                end_idx = idx
+                break
+        existing = {}
+        for idx in range(section_idx + 1, end_idx):
+            stripped = lines[idx].strip()
+            for key in override_keys:
+                if stripped.startswith(f'"{key}"='):
+                    existing[key] = idx
+        insert_offset = end_idx
+        for key in override_keys:
+            entry = f'"{key}"="native,builtin"'
+            if key in existing:
+                lines[existing[key]] = entry
+            else:
+                lines.insert(insert_offset, entry)
+                insert_offset += 1
+
+    user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
