@@ -60,6 +60,8 @@ export function createWaylandCompositor({
   onTitleChange,
   onXdgConfigure,
   onXdgClose,
+  onPopupConfigure,
+  onPopupDone,
   onKeyboardEvent,
   onPointerEvent,
   onClipboardChange,
@@ -69,6 +71,8 @@ export function createWaylandCompositor({
   let nextSurfaceId = 1;
   let nextXdgSurfaceId = 1;
   let nextToplevelId = 1;
+  let nextPositionerId = 1;
+  let nextPopupId = 1;
   let nextSubsurfaceId = 1;
   let nextDataSourceId = 1;
   let nextDataOfferId = 1;
@@ -79,6 +83,8 @@ export function createWaylandCompositor({
   const surfaces = new Map();
   const xdgSurfaces = new Map();
   const toplevels = new Map();
+  const positioners = new Map();
+  const popups = new Map();
   const subsurfaces = new Map();
   const dataSources = new Map();
   const dataOffers = new Map();
@@ -341,6 +347,119 @@ export function createWaylandCompositor({
     onXdgClose?.({ toplevelId, surfaceId: tl.surfaceId });
   }
 
+  function createPositioner() {
+    const id = nextPositionerId++;
+    positioners.set(id, {
+      id,
+      width: 0,
+      height: 0,
+      anchorX: 0,
+      anchorY: 0,
+      anchorW: 0,
+      anchorH: 0,
+      anchor: 0,
+      gravity: 0,
+      offsetX: 0,
+      offsetY: 0,
+    });
+    return id;
+  }
+
+  function positionerSetSize(positionerId, width, height) {
+    const pos = positioners.get(positionerId);
+    if (!pos) return;
+    pos.width = width | 0;
+    pos.height = height | 0;
+  }
+
+  function positionerSetAnchorRect(positionerId, x, y, width, height) {
+    const pos = positioners.get(positionerId);
+    if (!pos) return;
+    pos.anchorX = x | 0;
+    pos.anchorY = y | 0;
+    pos.anchorW = width | 0;
+    pos.anchorH = height | 0;
+  }
+
+  function positionerSetAnchor(positionerId, anchor) {
+    const pos = positioners.get(positionerId);
+    if (pos) pos.anchor = anchor >>> 0;
+  }
+
+  function positionerSetGravity(positionerId, gravity) {
+    const pos = positioners.get(positionerId);
+    if (pos) pos.gravity = gravity >>> 0;
+  }
+
+  function positionerSetOffset(positionerId, x, y) {
+    const pos = positioners.get(positionerId);
+    if (!pos) return;
+    pos.offsetX = x | 0;
+    pos.offsetY = y | 0;
+  }
+
+  function destroyPositioner(positionerId) {
+    positioners.delete(positionerId);
+  }
+
+  function getPopup(xdgSurfaceId, parentXdgSurfaceId, positionerId) {
+    const xs = xdgSurfaces.get(xdgSurfaceId);
+    if (!xs) throw new Error(`unknown xdg_surface ${xdgSurfaceId}`);
+    const pos = positioners.get(positionerId);
+    const id = nextPopupId++;
+    popups.set(id, {
+      id,
+      xdgSurfaceId,
+      surfaceId: xs.surfaceId,
+      parentXdgSurfaceId: parentXdgSurfaceId || 0,
+      positionerId: positionerId || 0,
+      x: (pos?.anchorX ?? 0) + (pos?.offsetX ?? 0),
+      y: (pos?.anchorY ?? 0) + (pos?.offsetY ?? 0),
+      width: pos?.width ?? 1,
+      height: pos?.height ?? 1,
+    });
+    return id;
+  }
+
+  function configurePopup(popupId, x, y, width, height) {
+    const popup = popups.get(popupId);
+    if (!popup) throw new Error(`unknown xdg_popup ${popupId}`);
+    const xs = xdgSurfaces.get(popup.xdgSurfaceId);
+    const serial = nextSerial++;
+    popup.x = x | 0;
+    popup.y = y | 0;
+    popup.width = width >>> 0;
+    popup.height = height >>> 0;
+    if (xs) xs.pendingSerial = serial;
+    const ev = {
+      popupId,
+      xdgSurfaceId: popup.xdgSurfaceId,
+      surfaceId: popup.surfaceId,
+      serial,
+      x: popup.x,
+      y: popup.y,
+      width: popup.width,
+      height: popup.height,
+    };
+    onPopupConfigure?.(ev);
+    return ev;
+  }
+
+  function dismissPopup(popupId) {
+    const popup = popups.get(popupId);
+    if (!popup) return;
+    onPopupDone?.({
+      popupId,
+      xdgSurfaceId: popup.xdgSurfaceId,
+      surfaceId: popup.surfaceId,
+    });
+    popups.delete(popupId);
+  }
+
+  function destroyPopup(popupId) {
+    popups.delete(popupId);
+  }
+
   function setKeyboardFocus(surfaceId) {
     seat.keyboardFocus = surfaceId | 0;
   }
@@ -588,6 +707,8 @@ export function createWaylandCompositor({
     surfaces,
     xdgSurfaces,
     toplevels,
+    positioners,
+    popups,
     subsurfaces,
     clipboard,
     createShmPool,
@@ -608,6 +729,17 @@ export function createWaylandCompositor({
     configureToplevel,
     ackConfigure,
     closeToplevel,
+    createPositioner,
+    positionerSetSize,
+    positionerSetAnchorRect,
+    positionerSetAnchor,
+    positionerSetGravity,
+    positionerSetOffset,
+    destroyPositioner,
+    getPopup,
+    configurePopup,
+    dismissPopup,
+    destroyPopup,
     getSubsurface,
     subsurfaceSetPosition,
     subsurfacePlaceAbove,

@@ -41,6 +41,8 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_COPY_BUFFER: 0x121,
   VK_CMD_COPY_IMAGE: 0x122,
   VK_CMD_SET_VERTEX_LAYOUT: 0x123,
+  VK_CMD_BLIT_IMAGE: 0x124,
+  VK_CMD_BEGIN_RENDER_PASS_MRT: 0x125,
 });
 
 export const SPIRV_MAGIC = 0x07230203;
@@ -670,6 +672,43 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         dataBytes,
         bindings,
         attributes,
+      };
+    }
+    case FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE:
+      return {
+        type,
+        flags,
+        srcImageId: view.getUint32(offset + 8, true),
+        dstImageId: view.getUint32(offset + 12, true),
+        srcX0: view.getInt32(offset + 16, true),
+        srcY0: view.getInt32(offset + 20, true),
+        srcX1: view.getInt32(offset + 24, true),
+        srcY1: view.getInt32(offset + 28, true),
+        dstX0: view.getInt32(offset + 32, true),
+        dstY0: view.getInt32(offset + 36, true),
+        dstX1: view.getInt32(offset + 40, true),
+        dstY1: view.getInt32(offset + 44, true),
+      };
+    case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
+      const colorCount = Math.min(4, view.getUint32(offset + 8, true));
+      const colorImageIds = [
+        view.getUint32(offset + 12, true),
+        view.getUint32(offset + 16, true),
+        view.getUint32(offset + 20, true),
+        view.getUint32(offset + 24, true),
+      ].slice(0, colorCount);
+      return {
+        type,
+        flags,
+        colorCount,
+        colorImageIds,
+        depthImageId: view.getUint32(offset + 28, true),
+        width: view.getUint32(offset + 32, true),
+        height: view.getUint32(offset + 36, true),
+        r: view.getFloat32(offset + 40, true),
+        g: view.getFloat32(offset + 44, true),
+        b: view.getFloat32(offset + 48, true),
+        a: view.getFloat32(offset + 52, true),
       };
     }
     default:
@@ -1352,6 +1391,22 @@ export function createVulkanWebGPUExecutor({
               }
             : { format };
           const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
+          let targetCount = 1;
+          if (typeof fs?.wgsl === "string") {
+            const retMatch = fs.wgsl.match(/@fragment[\s\S]*?fn\s+\w+\s*\([^)]*\)\s*->\s*([A-Za-z_]\w*)/);
+            if (retMatch) {
+              const structMatch = fs.wgsl.match(new RegExp(`struct\\s+${retMatch[1]}\\s*\\{([\\s\\S]*?)\\}`));
+              if (structMatch) {
+                let maxLoc = 0;
+                for (const m of structMatch[1].matchAll(/@location\s*\(\s*([0-3])\s*\)/g)) {
+                  const loc = Number(m[1]);
+                  if (loc > maxLoc) maxLoc = loc;
+                }
+                targetCount = maxLoc + 1;
+              }
+            }
+          }
+          const targets = Array.from({ length: targetCount }, () => ({ ...colorTarget }));
           const pipelineDesc = {
             layout: "auto",
             vertex: {
@@ -1359,7 +1414,7 @@ export function createVulkanWebGPUExecutor({
               entryPoint: "main",
               ...(vertexBuffers ? { buffers: vertexBuffers } : {}),
             },
-            fragment: { module: fs?.module, entryPoint: "main", targets: [colorTarget] },
+            fragment: { module: fs?.module, entryPoint: "main", targets },
             ...(hasPrimitiveOverrides
               ? {
                   primitive: {
@@ -1429,6 +1484,55 @@ export function createVulkanWebGPUExecutor({
                 storeOp: "store",
               },
             ],
+            ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
+          });
+          didRecordEncoderWork = true;
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
+          endCompute();
+          endRender();
+          const loadOp = (cmd.flags & 1) !== 0 ? "load" : "clear";
+          const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
+          const sc = state.swapchains.get(state.activeSwapchainId);
+          const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
+          const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
+          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => {
+            const view =
+              state.imageViews.get(imgId) ??
+              state.images.get(imgId)?.createView?.() ??
+              (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
+            return {
+              view,
+              clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+              loadOp,
+              storeOp: "store",
+            };
+          });
+          if (colorAttachments.length === 0) {
+            colorAttachments.push({
+              view: canvasContext?.getCurrentTexture?.().createView?.() ?? {},
+              clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+              loadOp,
+              storeOp: "store",
+            });
+          }
+          const depthView = hasDepth
+            ? (cmd.depthImageId
+                ? (state.imageViews.get(cmd.depthImageId) ??
+                   state.images.get(cmd.depthImageId)?.createView?.())
+                : null) ?? ensureDepthTexture(rpWidth, rpHeight).createView()
+            : null;
+          const depthStencilAttachment = depthView
+            ? {
+                view: depthView,
+                depthClearValue: 1.0,
+                depthLoadOp: "clear",
+                depthStoreOp: "store",
+              }
+            : undefined;
+          renderPass = ensureEncoder().beginRenderPass({
+            colorAttachments,
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           });
           didRecordEncoderWork = true;
@@ -1620,6 +1724,94 @@ export function createVulkanWebGPUExecutor({
               cmd.sizeBytes,
             );
             didRecordEncoderWork = true;
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE: {
+          endCompute();
+          endRender();
+          const srcTex = state.images.get(cmd.srcImageId);
+          const dstTex = state.images.get(cmd.dstImageId);
+          if (srcTex && dstTex) {
+            const srcX = Math.min(cmd.srcX0, cmd.srcX1);
+            const srcY = Math.min(cmd.srcY0, cmd.srcY1);
+            const srcW = Math.max(1, Math.abs(cmd.srcX1 - cmd.srcX0));
+            const srcH = Math.max(1, Math.abs(cmd.srcY1 - cmd.srcY0));
+            const dstX = Math.min(cmd.dstX0, cmd.dstX1);
+            const dstY = Math.min(cmd.dstY0, cmd.dstY1);
+            const dstW = Math.max(1, Math.abs(cmd.dstX1 - cmd.dstX0));
+            const dstH = Math.max(1, Math.abs(cmd.dstY1 - cmd.dstY0));
+            const sameSize =
+              srcW === dstW &&
+              srcH === dstH &&
+              cmd.srcX0 <= cmd.srcX1 &&
+              cmd.srcY0 <= cmd.srcY1 &&
+              cmd.dstX0 <= cmd.dstX1 &&
+              cmd.dstY0 <= cmd.dstY1;
+            const linear = (cmd.flags & 1) !== 0;
+            if (
+              !sameSize &&
+              typeof device.createShaderModule === "function" &&
+              typeof device.createSampler === "function" &&
+              typeof device.createBindGroup === "function" &&
+              typeof dstTex.createView === "function" &&
+              typeof srcTex.createView === "function"
+            ) {
+              const blitWgsl = `
+@group(0) @binding(0) var blitTex: texture_2d<f32>;
+@group(0) @binding(1) var blitSmp: sampler;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var u = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0));
+  var out: VsOut;
+  out.pos = vec4<f32>(p[vid], 0.0, 1.0);
+  out.uv = u[vid];
+  return out;
+}
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  return textureSample(blitTex, blitSmp, in.uv);
+}`;
+              if (!state.blitPipeline) {
+                const mod = device.createShaderModule({ code: blitWgsl });
+                state.blitPipeline = device.createRenderPipeline({
+                  layout: "auto",
+                  vertex: { module: mod, entryPoint: "vs_main" },
+                  fragment: { module: mod, entryPoint: "fs_main", targets: [{ format }] },
+                });
+              }
+              const smpKey = linear ? "linear" : "nearest";
+              if (!state.blitSamplers) state.blitSamplers = new Map();
+              let smp = state.blitSamplers.get(smpKey);
+              if (!smp) {
+                smp = device.createSampler({ magFilter: smpKey, minFilter: smpKey });
+                state.blitSamplers.set(smpKey, smp);
+              }
+              const bg = device.createBindGroup({
+                layout: state.blitPipeline.getBindGroupLayout(0),
+                entries: [
+                  { binding: 0, resource: srcTex.createView() },
+                  { binding: 1, resource: smp },
+                ],
+              });
+              const pass = ensureEncoder().beginRenderPass({
+                colorAttachments: [{ view: dstTex.createView(), loadOp: "load", storeOp: "store" }],
+              });
+              pass.setPipeline(state.blitPipeline);
+              pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
+              pass.setScissorRect?.(dstX, dstY, dstW, dstH);
+              pass.setBindGroup(0, bg);
+              pass.draw(3, 1, 0, 0);
+              pass.end();
+              didRecordEncoderWork = true;
+            } else {
+              ensureEncoder().copyTextureToTexture?.(
+                { texture: srcTex, origin: { x: srcX, y: srcY, z: 0 } },
+                { texture: dstTex, origin: { x: dstX, y: dstY, z: 0 } },
+                { width: Math.min(srcW, dstW), height: Math.min(srcH, dstH), depthOrArrayLayers: 1 },
+              );
+              didRecordEncoderWork = true;
+            }
           }
           break;
         }

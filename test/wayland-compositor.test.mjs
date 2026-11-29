@@ -177,4 +177,30 @@ test("WaylandCompositor handles subsurfaces, clipboard selection, and multi-wind
   assert.equal(clipEvents[0].text, "hello-wayland-clip");
   assert.equal(compositor.readClipboard(), "hello-wayland-clip");
   compositor.destroyDataSource(src);
+
+  const popupCfgs = [];
+  const popupDones = [];
+  const c2 = createWaylandCompositor({
+    onPopupConfigure: (e) => popupCfgs.push(e),
+    onPopupDone: (e) => popupDones.push(e),
+  });
+  const parentSurf = c2.createSurface();
+  const parentXdg = c2.getXdgSurface(parentSurf);
+  const popupSurf = c2.createSurface();
+  const popupXdg = c2.getXdgSurface(popupSurf);
+  const pos = c2.createPositioner();
+  c2.positionerSetSize(pos, 200, 120);
+  c2.positionerSetAnchorRect(pos, 10, 20, 40, 24);
+  c2.positionerSetAnchor(pos, 1);
+  c2.positionerSetGravity(pos, 2);
+  c2.positionerSetOffset(pos, 4, 6);
+  const popup = c2.getPopup(popupXdg, parentXdg, pos);
+  assert.equal(c2.popups.get(popup).x, 14);
+  assert.equal(c2.popups.get(popup).y, 26);
+  assert.equal(c2.popups.get(popup).width, 200);
+  c2.configurePopup(popup, 14, 26, 200, 120);
+  assert.equal(popupCfgs.length, 1);
+  c2.dismissPopup(popup);
+  assert.equal(popupDones.length, 1);
+  c2.destroyPositioner(pos);
 });

@@ -25,6 +25,17 @@ export function createWaylandCompositor(options?: {
     states: string[];
   }) => void;
   onXdgClose?: (ev: { toplevelId: number; surfaceId: number }) => void;
+  onPopupConfigure?: (ev: {
+    popupId: number;
+    xdgSurfaceId: number;
+    surfaceId: number;
+    serial: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => void;
+  onPopupDone?: (ev: { popupId: number; xdgSurfaceId: number; surfaceId: number }) => void;
   onKeyboardEvent?: (ev: unknown) => void;
   onPointerEvent?: (ev: unknown) => void;
   onClipboardChange?: (ev: {
