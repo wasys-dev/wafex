@@ -275,6 +275,9 @@ int main() {
   std::vector<uint32_t> uploaded(8 * 6, 0xFF112233u);
   CHECK(fex::wl::SetSurfaceAttachedPixels(surf, uploaded.data(), 8, 6, 32,
                                           WL_SHM_FORMAT_ARGB8888) == 0);
+  std::vector<uint32_t> xrgb_uploaded(8 * 6, 0x00445566u);
+  CHECK(fex::wl::SetSurfaceAttachedPixels(surf, xrgb_uploaded.data(), 8, 6, 32,
+                                          WL_SHM_FORMAT_XRGB8888) == 0);
 
   // Event dispatch round-trip
   const int32_t sid = fex::wl::GetSurfaceId(surf);

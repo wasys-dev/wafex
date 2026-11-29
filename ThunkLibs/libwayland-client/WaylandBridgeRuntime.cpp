@@ -380,6 +380,15 @@ int SetSurfaceAttachedPixels(wl_surface* surface, const void* pixels, int32_t wi
   const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);
   surface->attached_pixels.resize(total_bytes);
   std::memcpy(surface->attached_pixels.data(), pixels, total_bytes);
+  if (format == WL_SHM_FORMAT_XRGB8888) {
+    for (int32_t row = 0; row < height; ++row) {
+      auto* row_px = reinterpret_cast<uint32_t*>(
+          surface->attached_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(stride));
+      for (int32_t col = 0; col < width; ++col) {
+        row_px[col] |= 0xFF000000u;
+      }
+    }
+  }
   surface->attached_w = static_cast<uint32_t>(width);
   surface->attached_h = static_cast<uint32_t>(height);
   surface->attached_stride = static_cast<uint32_t>(stride);

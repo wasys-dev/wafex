@@ -571,6 +571,16 @@ void fex_wl_surface_commit(wl_surface* surface) {
         const size_t needed = static_cast<size_t>(buf->offset) +
                               static_cast<size_t>(buf->height) * static_cast<size_t>(buf->stride);
         if (needed <= pool->size) {
+          if (buf->format == 1u && buf->width > 0 && buf->stride >= buf->width * 4) {
+            for (int32_t row = 0; row < buf->height; ++row) {
+              auto* row_px = reinterpret_cast<uint32_t*>(
+                  pool->pixels + static_cast<size_t>(buf->offset) +
+                  static_cast<size_t>(row) * static_cast<size_t>(buf->stride));
+              for (int32_t col = 0; col < buf->width; ++col) {
+                row_px[col] |= 0xFF000000u;
+              }
+            }
+          }
           src_addr = reinterpret_cast<uint64_t>(pool->pixels + buf->offset);
           w = buf->width;
           h = buf->height;
@@ -691,6 +701,11 @@ struct GuestWlProxy {
   bool globals_sent;
   bool keymap_pending;
   bool output_info_pending;
+  bool shm_formats_pending;
+  bool pointer_entered;
+  bool keyboard_entered;
+  int32_t preferred_width;
+  int32_t preferred_height;
   int pipe_fds[2];
 };
 
@@ -698,6 +713,7 @@ constexpr uint32_t kGuestProxyMagic = 0x574C5058u;
 GuestWlProxy** g_proxies = nullptr;
 size_t g_proxy_count = 0;
 uint32_t g_next_proxy_id = 1;
+uint32_t g_next_serial = 1;
 
 GuestWlProxy* FindProxyLocked(const void* p) noexcept {
   if (!p) return nullptr;
@@ -804,19 +820,71 @@ void SendMinimalXkbKeymap(GuestWlProxy* px) noexcept {
   reinterpret_cast<KeymapFn>(px->listener[0])(px->user_data, px, 1u, fd, static_cast<uint32_t>(map_size));
 }
 
+GuestWlProxy* FindActiveSurfaceLocked(wl_display* real_disp) noexcept {
+  GuestWlProxy* last = nullptr;
+  for (size_t i = 0; i < g_proxy_count; ++i) {
+    GuestWlProxy* p = g_proxies[i];
+    if (p && p->real_display == real_disp && p->kind == PROXY_SURFACE) {
+      last = p;
+    }
+  }
+  return last;
+}
+
+uint32_t NextSerial() noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  return g_next_serial++;
+}
+
 void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int32_t y) {
   auto* px = static_cast<GuestWlProxy*>(data);
-  if (px && px->listener && px->listener[2]) {
+  if (!px || !px->listener) return;
+  const int32_t fixed_x = x << 8;
+  const int32_t fixed_y = y << 8;
+  if (!px->pointer_entered && px->listener[0]) {
+    GuestWlProxy* surf = nullptr;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      surf = FindActiveSurfaceLocked(px->real_display);
+    }
+    if (surf) {
+      px->pointer_entered = true;
+      using EnterFn = void (*)(void*, void*, uint32_t, void*, int32_t, int32_t);
+      reinterpret_cast<EnterFn>(px->listener[0])(px->user_data, px, NextSerial(), surf, fixed_x, fixed_y);
+    }
+  }
+  if (px->listener[2]) {
     using Fn = void (*)(void*, void*, uint32_t, int32_t, int32_t);
-    reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, time, x, y);
+    reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, time, fixed_x, fixed_y);
+  }
+  if (px->version >= 5u && px->listener[5]) {
+    using FrameFn = void (*)(void*, void*);
+    reinterpret_cast<FrameFn>(px->listener[5])(px->user_data, px);
   }
 }
 
 void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
-  if (px && px->listener && px->listener[3]) {
+  if (!px || !px->listener) return;
+  if (!px->pointer_entered && px->listener[0]) {
+    GuestWlProxy* surf = nullptr;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      surf = FindActiveSurfaceLocked(px->real_display);
+    }
+    if (surf) {
+      px->pointer_entered = true;
+      using EnterFn = void (*)(void*, void*, uint32_t, void*, int32_t, int32_t);
+      reinterpret_cast<EnterFn>(px->listener[0])(px->user_data, px, serial ? serial : NextSerial(), surf, 0, 0);
+    }
+  }
+  if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
     reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, button, state);
+  }
+  if (px->version >= 5u && px->listener[5]) {
+    using FrameFn = void (*)(void*, void*);
+    reinterpret_cast<FrameFn>(px->listener[5])(px->user_data, px);
   }
 }
 
@@ -842,12 +910,21 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     GuestWlProxy* cb = nullptr;
     GuestWlProxy* xs = nullptr;
     GuestWlProxy* kb = nullptr;
+    GuestWlProxy* kb_enter = nullptr;
+    GuestWlProxy* kb_enter_surf = nullptr;
     GuestWlProxy* out = nullptr;
+    GuestWlProxy* shm = nullptr;
     {
       MutexGuard lock(&g_wl_guest_mutex);
+      GuestWlProxy* active_surf = FindActiveSurfaceLocked(real_disp);
       for (size_t i = 0; i < g_proxy_count; ++i) {
         GuestWlProxy* p = g_proxies[i];
         if (!p || p->real_display != real_disp) continue;
+        if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) {
+          p->shm_formats_pending = false;
+          shm = p;
+          break;
+        }
         if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) {
           p->output_info_pending = false;
           out = p;
@@ -856,6 +933,13 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) {
           p->keymap_pending = false;
           kb = p;
+          break;
+        }
+        if (p->kind == PROXY_KEYBOARD && !p->keymap_pending && !p->keyboard_entered &&
+            active_surf && p->listener) {
+          p->keyboard_entered = true;
+          kb_enter = p;
+          kb_enter_surf = active_surf;
           break;
         }
         if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) {
@@ -869,6 +953,12 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
           break;
         }
       }
+    }
+    if (shm) {
+      using ShmFmtFn = void (*)(void*, void*, uint32_t);
+      reinterpret_cast<ShmFmtFn>(shm->listener[0])(shm->user_data, shm, 0u);
+      reinterpret_cast<ShmFmtFn>(shm->listener[0])(shm->user_data, shm, 1u);
+      continue;
     }
     if (out) {
       if (out->listener[0]) {
@@ -895,6 +985,21 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       SendMinimalXkbKeymap(kb);
       continue;
     }
+    if (kb_enter) {
+      const uint32_t serial = NextSerial();
+      if (kb_enter->listener[1]) {
+        wl_std_array empty_keys{0, 0, nullptr};
+        using KbEnterFn = void (*)(void*, void*, uint32_t, void*, wl_std_array*);
+        reinterpret_cast<KbEnterFn>(kb_enter->listener[1])(
+            kb_enter->user_data, kb_enter, serial, kb_enter_surf, &empty_keys);
+      }
+      if (kb_enter->listener[4]) {
+        using KbModFn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+        reinterpret_cast<KbModFn>(kb_enter->listener[4])(
+            kb_enter->user_data, kb_enter, serial, 0u, 0u, 0u, 0u);
+      }
+      continue;
+    }
     if (cb) {
       using DoneFn = void (*)(void*, void*, uint32_t);
       reinterpret_cast<DoneFn>(cb->listener[0])(cb->user_data, cb, 0u);
@@ -902,10 +1007,12 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     }
     if (xs) {
       if (xs->child_toplevel && xs->child_toplevel->listener && xs->child_toplevel->listener[0]) {
+        const int32_t def_w = xs->preferred_width > 0 ? xs->preferred_width : 640;
+        const int32_t def_h = xs->preferred_height > 0 ? xs->preferred_height : 480;
         wl_std_array empty_states{0, 0, nullptr};
         using TlCfgFn = void (*)(void*, void*, int32_t, int32_t, wl_std_array*);
         reinterpret_cast<TlCfgFn>(xs->child_toplevel->listener[0])(
-            xs->child_toplevel->user_data, xs->child_toplevel, 0, 0, &empty_states);
+            xs->child_toplevel->user_data, xs->child_toplevel, def_w, def_h, &empty_states);
       }
       using XsCfgFn = void (*)(void*, void*, uint32_t);
       reinterpret_cast<XsCfgFn>(xs->listener[0])(xs->user_data, xs, 1u);
@@ -1055,6 +1162,9 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
   } else if (px->kind == PROXY_OUTPUT) {
     MutexGuard lock(&g_wl_guest_mutex);
     px->output_info_pending = true;
+  } else if (px->kind == PROXY_SHM) {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px->shm_formats_pending = true;
   }
   return 0;
 }
