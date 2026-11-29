@@ -304,6 +304,14 @@ struct VkDescriptorUpdateTemplate_T {
   std::vector<VkDescriptorUpdateTemplateEntry> entries;
 };
 
+struct VkQueryPool_T {
+  uint32_t id = 0;
+  uint32_t query_type = 0;
+  uint32_t query_count = 0;
+  std::vector<uint64_t> values;
+  std::vector<uint8_t> available;
+};
+
 struct VkDescriptorPool_T {
   uint32_t id = 0;
 };
@@ -1571,7 +1579,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
   if (!pPropertyCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  constexpr uint32_t kCount = 6u;
+  constexpr uint32_t kCount = 13u;
   if (!pProperties) {
     *pPropertyCount = kCount;
     return VK_SUCCESS;
@@ -1587,6 +1595,13 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_EXT_extended_dynamic_state", 1u},
       {"VK_KHR_copy_commands2", 1u},
       {"VK_KHR_descriptor_update_template", 1u},
+      {"VK_KHR_synchronization2", 1u},
+      {"VK_KHR_create_renderpass2", 1u},
+      {"VK_KHR_maintenance2", 1u},
+      {"VK_EXT_vertex_attribute_divisor", 3u},
+      {"VK_EXT_depth_clip_enable", 1u},
+      {"VK_EXT_custom_border_color", 12u},
+      {"VK_EXT_robustness2", 1u},
   };
   const uint32_t n = std::min(*pPropertyCount, kCount);
   for (uint32_t i = 0; i < n; ++i) {
@@ -1645,6 +1660,50 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT) {
       auto* eds = static_cast<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*>(cur);
       eds->extendedDynamicState = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
+      auto* s2 = static_cast<VkPhysicalDeviceSynchronization2Features*>(cur);
+      s2->synchronization2 = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
+      auto* dc = static_cast<VkPhysicalDeviceDepthClipEnableFeaturesEXT*>(cur);
+      dc->depthClipEnable = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT) {
+      auto* cb = static_cast<VkPhysicalDeviceCustomBorderColorFeaturesEXT*>(cur);
+      cb->customBorderColors = VK_TRUE;
+      cb->customBorderColorWithoutFormat = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
+      auto* r2 = static_cast<VkPhysicalDeviceRobustness2FeaturesEXT*>(cur);
+      r2->robustBufferAccess2 = VK_TRUE;
+      r2->robustImageAccess2 = VK_TRUE;
+      r2->nullDescriptor = VK_TRUE;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT) {
+      auto* vad = static_cast<VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT*>(cur);
+      vad->vertexAttributeInstanceRateDivisor = VK_TRUE;
+      vad->vertexAttributeInstanceRateZeroDivisor = VK_TRUE;
+    }
+    cur = hdr->pNext;
+  }
+}
+
+void PopulateVulkanPropertiesPNext(void* pNext) {
+  struct BaseOut {
+    uint32_t sType;
+    void* pNext;
+  };
+  void* cur = pNext;
+  while (cur) {
+    auto* hdr = static_cast<BaseOut*>(cur);
+    if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT) {
+      auto* vad = static_cast<VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT*>(cur);
+      vad->maxVertexAttribDivisor = 0xFFFFFFFFu;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT) {
+      auto* cb = static_cast<VkPhysicalDeviceCustomBorderColorPropertiesEXT*>(cur);
+      cb->maxCustomBorderColorSamplers = 4096u;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT) {
+      auto* r2 = static_cast<VkPhysicalDeviceRobustness2PropertiesEXT*>(cur);
+      r2->robustStorageBufferAccessSizeAlignment = 4ull;
+      r2->robustUniformBufferAccessSizeAlignment = 256ull;
     }
     cur = hdr->pNext;
   }
@@ -1666,6 +1725,7 @@ void fex_vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
     return;
   }
   fex_vkGetPhysicalDeviceProperties(physicalDevice, &pProperties->properties);
+  PopulateVulkanPropertiesPNext(pProperties->pNext);
 }
 
 VkResult fex_vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice,
@@ -2908,6 +2968,471 @@ void fex_vkCmdBlitImage2(VkCommandBuffer commandBuffer, const VkBlitImageInfo2* 
                      pBlitImageInfo->regionCount, regs.data(), pBlitImageInfo->filter);
 }
 
+void fex_vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+                               const VkDependencyInfo* pDependencyInfo) {
+  (void)commandBuffer;
+  (void)pDependencyInfo;
+}
+
+VkResult fex_vkQueueSubmit2(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits,
+                            VkFence fence) {
+  if (submitCount == 0u) {
+    return fex_vkQueueSubmit(queue, 0u, nullptr, fence);
+  }
+  if (!pSubmits) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  std::vector<VkSubmitInfo> subs(submitCount);
+  std::vector<VkTimelineSemaphoreSubmitInfo> ts_infos(submitCount);
+  std::vector<std::vector<VkCommandBuffer>> cbs(submitCount);
+  std::vector<std::vector<VkSemaphore>> wait_sems(submitCount);
+  std::vector<std::vector<uint64_t>> wait_vals(submitCount);
+  std::vector<std::vector<VkSemaphore>> sig_sems(submitCount);
+  std::vector<std::vector<uint64_t>> sig_vals(submitCount);
+  for (uint32_t s = 0; s < submitCount; ++s) {
+    const auto& s2 = pSubmits[s];
+    cbs[s].resize(s2.commandBufferInfoCount);
+    for (uint32_t c = 0; c < s2.commandBufferInfoCount; ++c) {
+      cbs[s][c] = s2.pCommandBufferInfos ? s2.pCommandBufferInfos[c].commandBuffer : nullptr;
+    }
+    wait_sems[s].resize(s2.waitSemaphoreInfoCount);
+    wait_vals[s].resize(s2.waitSemaphoreInfoCount);
+    for (uint32_t w = 0; w < s2.waitSemaphoreInfoCount; ++w) {
+      wait_sems[s][w] = s2.pWaitSemaphoreInfos ? s2.pWaitSemaphoreInfos[w].semaphore : nullptr;
+      wait_vals[s][w] = s2.pWaitSemaphoreInfos ? s2.pWaitSemaphoreInfos[w].value : 0ull;
+    }
+    sig_sems[s].resize(s2.signalSemaphoreInfoCount);
+    sig_vals[s].resize(s2.signalSemaphoreInfoCount);
+    for (uint32_t g = 0; g < s2.signalSemaphoreInfoCount; ++g) {
+      sig_sems[s][g] = s2.pSignalSemaphoreInfos ? s2.pSignalSemaphoreInfos[g].semaphore : nullptr;
+      sig_vals[s][g] = s2.pSignalSemaphoreInfos ? s2.pSignalSemaphoreInfos[g].value : 0ull;
+    }
+    ts_infos[s].sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    ts_infos[s].pNext = nullptr;
+    ts_infos[s].waitSemaphoreValueCount = s2.waitSemaphoreInfoCount;
+    ts_infos[s].pWaitSemaphoreValues = wait_vals[s].empty() ? nullptr : wait_vals[s].data();
+    ts_infos[s].signalSemaphoreValueCount = s2.signalSemaphoreInfoCount;
+    ts_infos[s].pSignalSemaphoreValues = sig_vals[s].empty() ? nullptr : sig_vals[s].data();
+
+    subs[s].sType = 4u; // VK_STRUCTURE_TYPE_SUBMIT_INFO
+    subs[s].pNext = &ts_infos[s];
+    subs[s].waitSemaphoreCount = s2.waitSemaphoreInfoCount;
+    subs[s].pWaitSemaphores = wait_sems[s].empty() ? nullptr : wait_sems[s].data();
+    subs[s].pWaitDstStageMask = nullptr;
+    subs[s].commandBufferCount = s2.commandBufferInfoCount;
+    subs[s].pCommandBuffers = cbs[s].empty() ? nullptr : cbs[s].data();
+    subs[s].signalSemaphoreCount = s2.signalSemaphoreInfoCount;
+    subs[s].pSignalSemaphores = sig_sems[s].empty() ? nullptr : sig_sems[s].data();
+  }
+  return fex_vkQueueSubmit(queue, submitCount, subs.data(), fence);
+}
+
+VkResult fex_vkCreateRenderPass2(VkDevice device, const VkRenderPassCreateInfo2* pCreateInfo,
+                                 const void* pAllocator, VkRenderPass* pRenderPass) {
+  (void)pAllocator;
+  if (!device || !pRenderPass) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* rp = new VkRenderPass_T();
+  rp->id = device->next_resource_id++;
+  if (pCreateInfo && pCreateInfo->attachmentCount > 0 && pCreateInfo->pAttachments) {
+    if (pCreateInfo->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+      rp->load_color = true;
+    }
+  }
+  *pRenderPass = rp;
+  return VK_SUCCESS;
+}
+
+void fex_vkCmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+                               const VkRenderPassBeginInfo* pRenderPassBegin,
+                               const VkSubpassBeginInfo* pSubpassBeginInfo) {
+  fex_vkCmdBeginRenderPass(commandBuffer, pRenderPassBegin,
+                           pSubpassBeginInfo ? pSubpassBeginInfo->contents : 0u);
+}
+
+void fex_vkCmdNextSubpass2(VkCommandBuffer commandBuffer,
+                            const VkSubpassBeginInfo* pSubpassBeginInfo,
+                            const VkSubpassEndInfo* pSubpassEndInfo) {
+  (void)commandBuffer;
+  (void)pSubpassBeginInfo;
+  (void)pSubpassEndInfo;
+}
+
+void fex_vkCmdEndRenderPass2(VkCommandBuffer commandBuffer,
+                             const VkSubpassEndInfo* pSubpassEndInfo) {
+  (void)pSubpassEndInfo;
+  fex_vkCmdEndRenderPass(commandBuffer);
+}
+
+void fex_vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage,
+                                uint32_t srcImageLayout, VkBuffer dstBuffer,
+                                uint32_t regionCount, const VkBufferImageCopy* pRegions) {
+  (void)srcImageLayout;
+  if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
+    return;
+  }
+  const uint32_t vk_format = srcImage ? srcImage->format : 0u;
+  for (uint32_t i = 0; i < regionCount; ++i) {
+    const auto& r = pRegions[i];
+    const uint32_t row_texels = r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width;
+    const uint32_t slice_rows = r.bufferImageHeight ? r.bufferImageHeight : r.imageExtent.height;
+    uint32_t bpr = 0u;
+    uint32_t slice_bytes = 0u;
+    bool compressed = false;
+    ComputeFormatCopyLayout(vk_format, row_texels, slice_rows, bpr, slice_bytes, compressed);
+    const uint32_t layers = std::max<uint32_t>(1u, r.imageSubresource.layerCount);
+    const uint16_t flags = compressed ? FEX_GPU_VK_COPY_FLAG_BLOCK_COMPRESSED : 0u;
+    for (uint32_t l = 0; l < layers; ++l) {
+      FexGpuVkCmdCopyImageToBuffer pkt{};
+      pkt.src_image_id = srcImage ? srcImage->id : 0u;
+      pkt.dst_buffer_id = dstBuffer ? dstBuffer->id : 0u;
+      pkt.dst_offset = static_cast<uint32_t>(r.bufferOffset) + l * slice_bytes;
+      pkt.bytes_per_row = bpr;
+      pkt.width = r.imageExtent.width;
+      pkt.height = r.imageExtent.height;
+      pkt.mip_level = r.imageSubresource.mipLevel;
+      pkt.array_layer = r.imageSubresource.baseArrayLayer + l;
+      commandBuffer->Record(FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER, pkt, flags);
+    }
+  }
+}
+
+void fex_vkCmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+                                 const VkCopyImageToBufferInfo2* pCopyImageToBufferInfo) {
+  if (!pCopyImageToBufferInfo || pCopyImageToBufferInfo->regionCount == 0u ||
+      !pCopyImageToBufferInfo->pRegions) {
+    return;
+  }
+  std::vector<VkBufferImageCopy> regs(pCopyImageToBufferInfo->regionCount);
+  for (uint32_t i = 0; i < pCopyImageToBufferInfo->regionCount; ++i) {
+    const auto& r2 = pCopyImageToBufferInfo->pRegions[i];
+    regs[i].bufferOffset = r2.bufferOffset;
+    regs[i].bufferRowLength = r2.bufferRowLength;
+    regs[i].bufferImageHeight = r2.bufferImageHeight;
+    regs[i].imageSubresource = r2.imageSubresource;
+    regs[i].imageOffset = r2.imageOffset;
+    regs[i].imageExtent = r2.imageExtent;
+  }
+  fex_vkCmdCopyImageToBuffer(commandBuffer, pCopyImageToBufferInfo->srcImage,
+                             pCopyImageToBufferInfo->srcImageLayout,
+                             pCopyImageToBufferInfo->dstBuffer,
+                             pCopyImageToBufferInfo->regionCount, regs.data());
+}
+
+void fex_vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, uint32_t imageLayout,
+                              const VkClearColorValue* pColor, uint32_t rangeCount,
+                              const VkImageSubresourceRange* pRanges) {
+  (void)imageLayout;
+  if (!commandBuffer || !commandBuffer->recording || !pColor || rangeCount == 0u || !pRanges) {
+    return;
+  }
+  for (uint32_t i = 0; i < rangeCount; ++i) {
+    FexGpuVkCmdClearColorImage pkt{};
+    pkt.image_id = image ? image->id : 0u;
+    pkt.base_mip_level = pRanges[i].baseMipLevel;
+    pkt.level_count = pRanges[i].levelCount;
+    pkt.base_array_layer = pRanges[i].baseArrayLayer;
+    pkt.r = pColor->float32[0];
+    pkt.g = pColor->float32[1];
+    pkt.b = pColor->float32[2];
+    pkt.a = pColor->float32[3];
+    const uint16_t flags = static_cast<uint16_t>(pRanges[i].layerCount & 0xFFFFu);
+    commandBuffer->Record(FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE, pkt, flags);
+  }
+}
+
+void fex_vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage image,
+                                     uint32_t imageLayout,
+                                     const VkClearDepthStencilValue* pDepthStencil,
+                                     uint32_t rangeCount,
+                                     const VkImageSubresourceRange* pRanges) {
+  (void)imageLayout;
+  if (!commandBuffer || !commandBuffer->recording || !pDepthStencil || rangeCount == 0u ||
+      !pRanges) {
+    return;
+  }
+  for (uint32_t i = 0; i < rangeCount; ++i) {
+    FexGpuVkCmdClearDepthStencilImage pkt{};
+    pkt.image_id = image ? image->id : 0u;
+    pkt.aspect_mask = pRanges[i].aspectMask;
+    pkt.depth = pDepthStencil->depth;
+    pkt.stencil = pDepthStencil->stencil;
+    pkt.base_mip_level = pRanges[i].baseMipLevel;
+    pkt.base_array_layer = pRanges[i].baseArrayLayer;
+    commandBuffer->Record(FEX_GPU_VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, pkt);
+  }
+}
+
+void fex_vkCmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+                               const VkClearAttachment* pAttachments, uint32_t rectCount,
+                               const VkClearRect* pRects) {
+  if (!commandBuffer || !commandBuffer->recording || attachmentCount == 0u || !pAttachments ||
+      rectCount == 0u || !pRects) {
+    return;
+  }
+  for (uint32_t a = 0; a < attachmentCount; ++a) {
+    const auto& att = pAttachments[a];
+    for (uint32_t r = 0; r < rectCount; ++r) {
+      const auto& rc = pRects[r];
+      FexGpuVkCmdClearAttachments pkt{};
+      pkt.aspect_mask = att.aspectMask;
+      pkt.color_attachment = att.colorAttachment;
+      pkt.r = att.clearValue.color.float32[0];
+      pkt.g = att.clearValue.color.float32[1];
+      pkt.b = att.clearValue.color.float32[2];
+      pkt.a = att.clearValue.color.float32[3];
+      pkt.depth = att.clearValue.depthStencil.depth;
+      pkt.stencil = att.clearValue.depthStencil.stencil;
+      pkt.rect_x = rc.rect.offset[0];
+      pkt.rect_y = rc.rect.offset[1];
+      pkt.rect_w = rc.rect.extent.width;
+      pkt.rect_h = rc.rect.extent.height;
+      commandBuffer->Record(FEX_GPU_VK_CMD_CLEAR_ATTACHMENTS, pkt);
+    }
+  }
+}
+
+void fex_vkCmdResolveImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_t srcImageLayout,
+                           VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount,
+                           const VkImageResolve* pRegions) {
+  (void)srcImageLayout;
+  (void)dstImageLayout;
+  if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
+    return;
+  }
+  for (uint32_t i = 0; i < regionCount; ++i) {
+    const auto& r = pRegions[i];
+    FexGpuVkCmdResolveImage pkt{};
+    pkt.src_image_id = srcImage ? srcImage->id : 0u;
+    pkt.dst_image_id = dstImage ? dstImage->id : 0u;
+    pkt.width = r.extent.width;
+    pkt.height = r.extent.height;
+    pkt.src_x = static_cast<uint32_t>(r.srcOffset.x);
+    pkt.src_y = static_cast<uint32_t>(r.srcOffset.y);
+    pkt.dst_x = static_cast<uint32_t>(r.dstOffset.x);
+    pkt.dst_y = static_cast<uint32_t>(r.dstOffset.y);
+    pkt.src_mip_layer = (r.srcSubresource.mipLevel & 0xFFFFu) |
+                        ((r.srcSubresource.baseArrayLayer & 0xFFFFu) << 16);
+    pkt.dst_mip_layer = (r.dstSubresource.mipLevel & 0xFFFFu) |
+                        ((r.dstSubresource.baseArrayLayer & 0xFFFFu) << 16);
+    commandBuffer->Record(FEX_GPU_VK_CMD_RESOLVE_IMAGE, pkt);
+  }
+}
+
+void fex_vkCmdResolveImage2(VkCommandBuffer commandBuffer,
+                            const VkResolveImageInfo2* pResolveImageInfo) {
+  if (!pResolveImageInfo || pResolveImageInfo->regionCount == 0u || !pResolveImageInfo->pRegions) {
+    return;
+  }
+  std::vector<VkImageResolve> regs(pResolveImageInfo->regionCount);
+  for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i) {
+    const auto& r2 = pResolveImageInfo->pRegions[i];
+    regs[i].srcSubresource = r2.srcSubresource;
+    regs[i].srcOffset = r2.srcOffset;
+    regs[i].dstSubresource = r2.dstSubresource;
+    regs[i].dstOffset = r2.dstOffset;
+    regs[i].extent = r2.extent;
+  }
+  fex_vkCmdResolveImage(commandBuffer, pResolveImageInfo->srcImage,
+                        pResolveImageInfo->srcImageLayout, pResolveImageInfo->dstImage,
+                        pResolveImageInfo->dstImageLayout, pResolveImageInfo->regionCount,
+                        regs.data());
+}
+
+void fex_vkCmdSetDepthBias(VkCommandBuffer commandBuffer, float depthBiasConstantFactor,
+                           float depthBiasClamp, float depthBiasSlopeFactor) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdSetDepthBias pkt{};
+  pkt.constant_factor = depthBiasConstantFactor;
+  pkt.clamp = depthBiasClamp;
+  pkt.slope_factor = depthBiasSlopeFactor;
+  commandBuffer->Record(FEX_GPU_VK_CMD_SET_DEPTH_BIAS, pkt);
+}
+
+namespace {
+std::atomic<uint64_t> g_monotonic_timestamp{1000ull};
+} // namespace
+
+VkResult fex_vkCreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* pCreateInfo,
+                               const void* pAllocator, VkQueryPool* pQueryPool) {
+  (void)pAllocator;
+  if (!device || !pCreateInfo || !pQueryPool) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto* qp = new VkQueryPool_T();
+  qp->id = device->next_resource_id++;
+  qp->query_type = pCreateInfo->queryType;
+  qp->query_count = pCreateInfo->queryCount;
+  qp->values.assign(pCreateInfo->queryCount, 0ull);
+  qp->available.assign(pCreateInfo->queryCount, 0u);
+  FexGpuVkCmdQueryOp pkt{};
+  pkt.op_kind = 1u;
+  pkt.pool_id = qp->id;
+  pkt.query_type = qp->query_type;
+  pkt.first_query = 0u;
+  pkt.query_count = qp->query_count;
+  device->Enqueue(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+  *pQueryPool = qp;
+  return VK_SUCCESS;
+}
+
+void fex_vkDestroyQueryPool(VkDevice device, VkQueryPool queryPool, const void* pAllocator) {
+  (void)pAllocator;
+  if (!queryPool) {
+    return;
+  }
+  if (device) {
+    FexGpuVkCmdQueryOp pkt{};
+    pkt.op_kind = 2u;
+    pkt.pool_id = queryPool->id;
+    pkt.query_type = queryPool->query_type;
+    pkt.query_count = queryPool->query_count;
+    device->Enqueue(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+  }
+  delete queryPool;
+}
+
+void fex_vkResetQueryPool(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery,
+                          uint32_t queryCount) {
+  (void)device;
+  if (!queryPool) {
+    return;
+  }
+  const uint32_t end = std::min<uint32_t>(firstQuery + queryCount, queryPool->query_count);
+  for (uint32_t i = firstQuery; i < end; ++i) {
+    queryPool->values[i] = 0ull;
+    queryPool->available[i] = 0u;
+  }
+}
+
+void fex_vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+                             uint32_t firstQuery, uint32_t queryCount) {
+  if (!queryPool) {
+    return;
+  }
+  fex_vkResetQueryPool(commandBuffer ? commandBuffer->device : nullptr, queryPool, firstQuery,
+                       queryCount);
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdQueryOp pkt{};
+  pkt.op_kind = 3u;
+  pkt.pool_id = queryPool->id;
+  pkt.query_type = queryPool->query_type;
+  pkt.first_query = firstQuery;
+  pkt.query_count = queryCount;
+  commandBuffer->Record(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+}
+
+void fex_vkCmdBeginQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query,
+                         VkFlags flags) {
+  if (!queryPool || !commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  if (query < queryPool->query_count) {
+    queryPool->values[query] = 1ull;
+    queryPool->available[query] = 1u;
+  }
+  FexGpuVkCmdQueryOp pkt{};
+  pkt.op_kind = 4u;
+  pkt.pool_id = queryPool->id;
+  pkt.query_type = queryPool->query_type;
+  pkt.first_query = query;
+  pkt.query_count = 1u;
+  pkt.flags = flags;
+  commandBuffer->Record(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+}
+
+void fex_vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query) {
+  if (!queryPool || !commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  if (query < queryPool->query_count) {
+    queryPool->values[query] = (queryPool->query_type == 0u) ? 1ull : g_monotonic_timestamp.fetch_add(1000ull);
+    queryPool->available[query] = 1u;
+  }
+  FexGpuVkCmdQueryOp pkt{};
+  pkt.op_kind = 5u;
+  pkt.pool_id = queryPool->id;
+  pkt.query_type = queryPool->query_type;
+  pkt.first_query = query;
+  pkt.query_count = 1u;
+  commandBuffer->Record(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+}
+
+void fex_vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, uint32_t pipelineStage,
+                             VkQueryPool queryPool, uint32_t query) {
+  if (!queryPool || !commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  if (query < queryPool->query_count) {
+    queryPool->values[query] = g_monotonic_timestamp.fetch_add(1000ull);
+    queryPool->available[query] = 1u;
+  }
+  FexGpuVkCmdQueryOp pkt{};
+  pkt.op_kind = 6u;
+  pkt.pool_id = queryPool->id;
+  pkt.query_type = queryPool->query_type;
+  pkt.first_query = query;
+  pkt.query_count = 1u;
+  pkt.flags = pipelineStage;
+  commandBuffer->Record(FEX_GPU_VK_CMD_QUERY_OP, pkt);
+}
+
+void fex_vkCmdWriteTimestamp2(VkCommandBuffer commandBuffer, uint64_t stage, VkQueryPool queryPool,
+                              uint32_t query) {
+  fex_vkCmdWriteTimestamp(commandBuffer, static_cast<uint32_t>(stage), queryPool, query);
+}
+
+VkResult fex_vkGetQueryPoolResults(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery,
+                                   uint32_t queryCount, size_t dataSize, void* pData,
+                                   VkDeviceSize stride, VkFlags flags) {
+  (void)device;
+  if (!queryPool || !pData) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const bool is_64 = (flags & 0x1u) != 0u;  // VK_QUERY_RESULT_64_BIT
+  const bool wait = (flags & 0x2u) != 0u;   // VK_QUERY_RESULT_WAIT_BIT
+  const bool with_avail = (flags & 0x4u) != 0u;
+  const size_t elem_size = is_64 ? 8u : 4u;
+  const size_t step = stride ? static_cast<size_t>(stride) : (with_avail ? elem_size * 2u : elem_size);
+  auto* dst = static_cast<uint8_t*>(pData);
+  for (uint32_t i = 0; i < queryCount; ++i) {
+    const uint32_t idx = firstQuery + i;
+    const size_t off = static_cast<size_t>(i) * step;
+    if (off + elem_size > dataSize) {
+      break;
+    }
+    uint64_t val = (idx < queryPool->query_count) ? queryPool->values[idx] : 0ull;
+    uint64_t avail = (idx < queryPool->query_count) ? queryPool->available[idx] : 0ull;
+    if (wait && avail == 0ull) {
+      if (idx < queryPool->query_count) {
+        val = (queryPool->query_type == 0u) ? 1ull : g_monotonic_timestamp.fetch_add(1000ull);
+        queryPool->values[idx] = val;
+        queryPool->available[idx] = 1u;
+      }
+      avail = 1ull;
+    }
+    if (is_64) {
+      std::memcpy(dst + off, &val, 8u);
+      if (with_avail && off + 16u <= dataSize) {
+        std::memcpy(dst + off + 8u, &avail, 8u);
+      }
+    } else {
+      const uint32_t v32 = static_cast<uint32_t>(val);
+      std::memcpy(dst + off, &v32, 4u);
+      if (with_avail && off + 8u <= dataSize) {
+        const uint32_t a32 = static_cast<uint32_t>(avail);
+        std::memcpy(dst + off + 4u, &a32, 4u);
+      }
+    }
+  }
+  return VK_SUCCESS;
+}
+
 void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
                             VkFlags stageFlags, uint32_t offset, uint32_t size,
                             const void* pValues) {
@@ -3109,6 +3634,29 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCmdCopyBufferToImage2" || name == "vkCmdCopyBufferToImage2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyBufferToImage2);
   if (name == "vkCmdCopyBuffer2" || name == "vkCmdCopyBuffer2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyBuffer2);
   if (name == "vkCmdBlitImage2" || name == "vkCmdBlitImage2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBlitImage2);
+  if (name == "vkCmdPipelineBarrier2" || name == "vkCmdPipelineBarrier2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdPipelineBarrier2);
+  if (name == "vkQueueSubmit2" || name == "vkQueueSubmit2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkQueueSubmit2);
+  if (name == "vkCreateRenderPass2" || name == "vkCreateRenderPass2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateRenderPass2);
+  if (name == "vkCmdBeginRenderPass2" || name == "vkCmdBeginRenderPass2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass2);
+  if (name == "vkCmdNextSubpass2" || name == "vkCmdNextSubpass2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdNextSubpass2);
+  if (name == "vkCmdEndRenderPass2" || name == "vkCmdEndRenderPass2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndRenderPass2);
+  if (name == "vkCmdCopyImageToBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyImageToBuffer);
+  if (name == "vkCmdCopyImageToBuffer2" || name == "vkCmdCopyImageToBuffer2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyImageToBuffer2);
+  if (name == "vkCmdClearColorImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdClearColorImage);
+  if (name == "vkCmdClearDepthStencilImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdClearDepthStencilImage);
+  if (name == "vkCmdClearAttachments") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdClearAttachments);
+  if (name == "vkCmdResolveImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdResolveImage);
+  if (name == "vkCmdResolveImage2" || name == "vkCmdResolveImage2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdResolveImage2);
+  if (name == "vkCmdSetDepthBias") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthBias);
+  if (name == "vkCreateQueryPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateQueryPool);
+  if (name == "vkDestroyQueryPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyQueryPool);
+  if (name == "vkCmdResetQueryPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdResetQueryPool);
+  if (name == "vkResetQueryPool" || name == "vkResetQueryPoolEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkResetQueryPool);
+  if (name == "vkCmdBeginQuery") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginQuery);
+  if (name == "vkCmdEndQuery") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndQuery);
+  if (name == "vkCmdWriteTimestamp") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdWriteTimestamp);
+  if (name == "vkCmdWriteTimestamp2" || name == "vkCmdWriteTimestamp2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdWriteTimestamp2);
+  if (name == "vkGetQueryPoolResults") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetQueryPoolResults);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

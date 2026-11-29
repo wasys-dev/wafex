@@ -951,6 +951,99 @@ int main() {
   fex_vkDestroyDescriptorUpdateTemplate(dev, tmpl, nullptr);
   fex_vkDestroyImage(dev, bc7_img, nullptr);
 
+  // Wave 8: 0x12E..0x134, sync2, renderpass2, query pool results, features2/properties2.
+  mock.decoded.clear();
+  VkAttachmentDescription2 rp2_att{0, nullptr, 0, 44, 1, VK_ATTACHMENT_LOAD_OP_LOAD, 0, 2, 2, 0, 1};
+  VkRenderPassCreateInfo2 rp2_ci{0, nullptr, 0, 1, &rp2_att, 0, nullptr, 0, nullptr, 0, nullptr};
+  VkRenderPass rp2 = nullptr;
+  CHECK(fex_vkCreateRenderPass2(dev, &rp2_ci, nullptr, &rp2) == VK_SUCCESS && rp2 != nullptr);
+
+  VkQueryPoolCreateInfo qp_ci{0, nullptr, 0, 1u /* TIMESTAMP */, 4u, 0};
+  VkQueryPool qp = nullptr;
+  CHECK(fex_vkCreateQueryPool(dev, &qp_ci, nullptr, &qp) == VK_SUCCESS && qp != nullptr);
+
+  VkCommandBuffer w8_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w8_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w8_cmd, &cbbi) == VK_SUCCESS);
+
+  VkSubpassBeginInfo sub_begin_info{0, nullptr, 0};
+  VkSubpassEndInfo se_info{0, nullptr};
+  VkRenderPassBeginInfo rp2_bi{0, nullptr, rp2, fb, {{0, 0}, {64, 64}}, 1, &clear_val};
+  fex_vkCmdBeginRenderPass2(w8_cmd, &rp2_bi, &sub_begin_info);
+  VkClearAttachment clr_att{0x1u, 0u, clear_val};
+  VkClearRect clr_rect{{{0, 0}, {32, 32}}, 0u, 1u};
+  fex_vkCmdClearAttachments(w8_cmd, 1u, &clr_att, 1u, &clr_rect);
+  fex_vkCmdSetDepthBias(w8_cmd, 1.0f, 0.0f, 1.5f);
+  fex_vkCmdNextSubpass2(w8_cmd, &sub_begin_info, &se_info);
+  fex_vkCmdEndRenderPass2(w8_cmd, &se_info);
+
+  VkClearColorValue cc_val{{0.1f, 0.2f, 0.3f, 0.4f}};
+  VkImageSubresourceRange clr_range{0x1u, 0u, 1u, 0u, 2u};
+  fex_vkCmdClearColorImage(w8_cmd, tex_img, 0u, &cc_val, 1u, &clr_range);
+  VkClearDepthStencilValue ds_val{1.0f, 0u};
+  VkImageSubresourceRange ds_range{0x2u, 0u, 1u, 0u, 1u};
+  fex_vkCmdClearDepthStencilImage(w8_cmd, tex_img, 0u, &ds_val, 1u, &ds_range);
+
+  VkBufferImageCopy2 img2buf_reg{0, nullptr, 0, 0, 0, {0x1u, 0, 0, 1}, {0, 0, 0}, {16, 16, 1}};
+  VkCopyImageToBufferInfo2 img2buf_info{0, nullptr, tex_img, 0, buf, 1, &img2buf_reg};
+  fex_vkCmdCopyImageToBuffer2(w8_cmd, &img2buf_info);
+
+  VkImageResolve2 res_reg{0, nullptr, {0x1u, 0, 1, 1}, {0, 0, 0},
+                           {0x1u, 0, 0, 1}, {0, 0, 0}, {16, 16, 1}};
+  VkResolveImageInfo2 res_info{0, nullptr, tex_img, 0, tex_img, 0, 1, &res_reg};
+  fex_vkCmdResolveImage2(w8_cmd, &res_info);
+
+  fex_vkCmdResetQueryPool(w8_cmd, qp, 0, 4);
+  fex_vkCmdBeginQuery(w8_cmd, qp, 0, 0);
+  fex_vkCmdEndQuery(w8_cmd, qp, 0);
+  fex_vkCmdWriteTimestamp2(w8_cmd, 1ull, qp, 1);
+
+  VkDependencyInfo dep_info{};
+  fex_vkCmdPipelineBarrier2(w8_cmd, &dep_info);
+  CHECK(fex_vkEndCommandBuffer(w8_cmd) == VK_SUCCESS);
+
+  VkCommandBufferSubmitInfo cb_sub{0, nullptr, w8_cmd, 0};
+  VkSubmitInfo2 sub2{0, nullptr, 0, 0, nullptr, 1, &cb_sub, 0, nullptr};
+  CHECK(fex_vkQueueSubmit2(queue, 1, &sub2, nullptr) == VK_SUCCESS);
+
+  uint64_t qres[4]{};
+  CHECK(fex_vkGetQueryPoolResults(dev, qp, 0, 2, sizeof(qres), qres, sizeof(uint64_t) * 2u,
+                                  0x1u /* 64_BIT */ | 0x2u /* WAIT */ | 0x4u /* WITH_AVAIL */) ==
+        VK_SUCCESS);
+  CHECK(qres[0] > 0ull && qres[1] == 1ull && qres[2] > qres[0] && qres[3] == 1ull);
+
+  bool saw_i2b = false, saw_cci = false, saw_cdsi = false, saw_ca = false, saw_res = false,
+       saw_db = false, saw_qop = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER) saw_i2b = true;
+    if (c.type == FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE && c.flags == 2u) saw_cci = true;
+    if (c.type == FEX_GPU_VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE) saw_cdsi = true;
+    if (c.type == FEX_GPU_VK_CMD_CLEAR_ATTACHMENTS) saw_ca = true;
+    if (c.type == FEX_GPU_VK_CMD_RESOLVE_IMAGE) saw_res = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_DEPTH_BIAS) saw_db = true;
+    if (c.type == FEX_GPU_VK_CMD_QUERY_OP) saw_qop = true;
+  }
+  CHECK(saw_i2b && saw_cci && saw_cdsi && saw_ca && saw_res && saw_db && saw_qop);
+
+  VkPhysicalDeviceSynchronization2Features sync2_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, nullptr, 0};
+  VkPhysicalDeviceRobustness2FeaturesEXT r2_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, &sync2_f, 0, 0, 0};
+  VkPhysicalDeviceFeatures2 f2_w8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &r2_f, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w8);
+  CHECK(sync2_f.synchronization2 == VK_TRUE && r2_f.nullDescriptor == VK_TRUE);
+
+  VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT vad_p{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT, nullptr, 0};
+  VkPhysicalDeviceProperties2 p2_w8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &vad_p, {}};
+  fex_vkGetPhysicalDeviceProperties2(phys, &p2_w8);
+  CHECK(vad_p.maxVertexAttribDivisor > 0u);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkQueueSubmit2KHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetQueryPoolResults") != nullptr);
+
+  fex_vkDestroyQueryPool(dev, qp, nullptr);
+  fex_vkDestroyRenderPass(dev, rp2, nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);

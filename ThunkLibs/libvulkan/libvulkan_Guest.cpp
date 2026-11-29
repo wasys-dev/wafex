@@ -420,6 +420,118 @@ void vkCmdBlitImage2(VkCommandBuffer a, const VkBlitImageInfo2* b) {
 void vkCmdBlitImage2KHR(VkCommandBuffer a, const VkBlitImageInfo2* b) {
   fex_vkCmdBlitImage2(a, b);
 }
+void vkCmdPipelineBarrier2(VkCommandBuffer a, const VkDependencyInfo* b) {
+  fex_vkCmdPipelineBarrier2(a, b);
+}
+void vkCmdPipelineBarrier2KHR(VkCommandBuffer a, const VkDependencyInfo* b) {
+  fex_vkCmdPipelineBarrier2(a, b);
+}
+VkResult vkQueueSubmit2(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d) {
+  return fex_vkQueueSubmit2(a, b, c, d);
+}
+VkResult vkQueueSubmit2KHR(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d) {
+  return fex_vkQueueSubmit2(a, b, c, d);
+}
+VkResult vkCreateRenderPass2(VkDevice a, const VkRenderPassCreateInfo2* b, const void* c,
+                             VkRenderPass* d) {
+  return fex_vkCreateRenderPass2(a, b, c, d);
+}
+VkResult vkCreateRenderPass2KHR(VkDevice a, const VkRenderPassCreateInfo2* b, const void* c,
+                                VkRenderPass* d) {
+  return fex_vkCreateRenderPass2(a, b, c, d);
+}
+void vkCmdBeginRenderPass2(VkCommandBuffer a, const VkRenderPassBeginInfo* b,
+                           const VkSubpassBeginInfo* c) {
+  fex_vkCmdBeginRenderPass2(a, b, c);
+}
+void vkCmdBeginRenderPass2KHR(VkCommandBuffer a, const VkRenderPassBeginInfo* b,
+                              const VkSubpassBeginInfo* c) {
+  fex_vkCmdBeginRenderPass2(a, b, c);
+}
+void vkCmdNextSubpass2(VkCommandBuffer a, const VkSubpassBeginInfo* b, const VkSubpassEndInfo* c) {
+  fex_vkCmdNextSubpass2(a, b, c);
+}
+void vkCmdNextSubpass2KHR(VkCommandBuffer a, const VkSubpassBeginInfo* b,
+                          const VkSubpassEndInfo* c) {
+  fex_vkCmdNextSubpass2(a, b, c);
+}
+void vkCmdEndRenderPass2(VkCommandBuffer a, const VkSubpassEndInfo* b) {
+  fex_vkCmdEndRenderPass2(a, b);
+}
+void vkCmdEndRenderPass2KHR(VkCommandBuffer a, const VkSubpassEndInfo* b) {
+  fex_vkCmdEndRenderPass2(a, b);
+}
+void vkCmdCopyImageToBuffer(VkCommandBuffer a, VkImage b, uint32_t c, VkBuffer d, uint32_t e,
+                            const VkBufferImageCopy* f) {
+  fex_vkCmdCopyImageToBuffer(a, b, c, d, e, f);
+}
+void vkCmdCopyImageToBuffer2(VkCommandBuffer a, const VkCopyImageToBufferInfo2* b) {
+  fex_vkCmdCopyImageToBuffer2(a, b);
+}
+void vkCmdCopyImageToBuffer2KHR(VkCommandBuffer a, const VkCopyImageToBufferInfo2* b) {
+  fex_vkCmdCopyImageToBuffer2(a, b);
+}
+void vkCmdClearColorImage(VkCommandBuffer a, VkImage b, uint32_t c, const VkClearColorValue* d,
+                          uint32_t e, const VkImageSubresourceRange* f) {
+  fex_vkCmdClearColorImage(a, b, c, d, e, f);
+}
+void vkCmdClearDepthStencilImage(VkCommandBuffer a, VkImage b, uint32_t c,
+                                 const VkClearDepthStencilValue* d, uint32_t e,
+                                 const VkImageSubresourceRange* f) {
+  fex_vkCmdClearDepthStencilImage(a, b, c, d, e, f);
+}
+void vkCmdClearAttachments(VkCommandBuffer a, uint32_t b, const VkClearAttachment* c, uint32_t d,
+                           const VkClearRect* e) {
+  fex_vkCmdClearAttachments(a, b, c, d, e);
+}
+void vkCmdResolveImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e,
+                       uint32_t f, const VkImageResolve* g) {
+  fex_vkCmdResolveImage(a, b, c, d, e, f, g);
+}
+void vkCmdResolveImage2(VkCommandBuffer a, const VkResolveImageInfo2* b) {
+  fex_vkCmdResolveImage2(a, b);
+}
+void vkCmdResolveImage2KHR(VkCommandBuffer a, const VkResolveImageInfo2* b) {
+  fex_vkCmdResolveImage2(a, b);
+}
+void vkCmdSetDepthBias(VkCommandBuffer a, float b, float c, float d) {
+  fex_vkCmdSetDepthBias(a, b, c, d);
+}
+VkResult vkCreateQueryPool(VkDevice a, const VkQueryPoolCreateInfo* b, const void* c,
+                           VkQueryPool* d) {
+  return fex_vkCreateQueryPool(a, b, c, d);
+}
+void vkDestroyQueryPool(VkDevice a, VkQueryPool b, const void* c) {
+  fex_vkDestroyQueryPool(a, b, c);
+}
+void vkCmdResetQueryPool(VkCommandBuffer a, VkQueryPool b, uint32_t c, uint32_t d) {
+  fex_vkCmdResetQueryPool(a, b, c, d);
+}
+void vkResetQueryPool(VkDevice a, VkQueryPool b, uint32_t c, uint32_t d) {
+  fex_vkResetQueryPool(a, b, c, d);
+}
+void vkResetQueryPoolEXT(VkDevice a, VkQueryPool b, uint32_t c, uint32_t d) {
+  fex_vkResetQueryPool(a, b, c, d);
+}
+void vkCmdBeginQuery(VkCommandBuffer a, VkQueryPool b, uint32_t c, VkFlags d) {
+  fex_vkCmdBeginQuery(a, b, c, d);
+}
+void vkCmdEndQuery(VkCommandBuffer a, VkQueryPool b, uint32_t c) {
+  fex_vkCmdEndQuery(a, b, c);
+}
+void vkCmdWriteTimestamp(VkCommandBuffer a, uint32_t b, VkQueryPool c, uint32_t d) {
+  fex_vkCmdWriteTimestamp(a, b, c, d);
+}
+void vkCmdWriteTimestamp2(VkCommandBuffer a, uint64_t b, VkQueryPool c, uint32_t d) {
+  fex_vkCmdWriteTimestamp2(a, b, c, d);
+}
+void vkCmdWriteTimestamp2KHR(VkCommandBuffer a, uint64_t b, VkQueryPool c, uint32_t d) {
+  fex_vkCmdWriteTimestamp2(a, b, c, d);
+}
+VkResult vkGetQueryPoolResults(VkDevice a, VkQueryPool b, uint32_t c, uint32_t d, size_t e,
+                               void* f, VkDeviceSize g, VkFlags h) {
+  return fex_vkGetQueryPoolResults(a, b, c, d, e, f, g, h);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -553,6 +665,39 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdCopyBuffer2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyBuffer2KHR)},
     {"vkCmdBlitImage2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBlitImage2)},
     {"vkCmdBlitImage2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBlitImage2KHR)},
+    {"vkCmdPipelineBarrier2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPipelineBarrier2)},
+    {"vkCmdPipelineBarrier2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPipelineBarrier2KHR)},
+    {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(&vkQueueSubmit2)},
+    {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkQueueSubmit2KHR)},
+    {"vkCreateRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateRenderPass2)},
+    {"vkCreateRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateRenderPass2KHR)},
+    {"vkCmdBeginRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderPass2)},
+    {"vkCmdBeginRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderPass2KHR)},
+    {"vkCmdNextSubpass2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdNextSubpass2)},
+    {"vkCmdNextSubpass2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdNextSubpass2KHR)},
+    {"vkCmdEndRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderPass2)},
+    {"vkCmdEndRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderPass2KHR)},
+    {"vkCmdCopyImageToBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImageToBuffer)},
+    {"vkCmdCopyImageToBuffer2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImageToBuffer2)},
+    {"vkCmdCopyImageToBuffer2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImageToBuffer2KHR)},
+    {"vkCmdClearColorImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdClearColorImage)},
+    {"vkCmdClearDepthStencilImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdClearDepthStencilImage)},
+    {"vkCmdClearAttachments", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdClearAttachments)},
+    {"vkCmdResolveImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResolveImage)},
+    {"vkCmdResolveImage2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResolveImage2)},
+    {"vkCmdResolveImage2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResolveImage2KHR)},
+    {"vkCmdSetDepthBias", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBias)},
+    {"vkCreateQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateQueryPool)},
+    {"vkDestroyQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyQueryPool)},
+    {"vkCmdResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResetQueryPool)},
+    {"vkResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&vkResetQueryPool)},
+    {"vkResetQueryPoolEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkResetQueryPoolEXT)},
+    {"vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginQuery)},
+    {"vkCmdEndQuery", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndQuery)},
+    {"vkCmdWriteTimestamp", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWriteTimestamp)},
+    {"vkCmdWriteTimestamp2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWriteTimestamp2)},
+    {"vkCmdWriteTimestamp2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWriteTimestamp2KHR)},
+    {"vkGetQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&vkGetQueryPoolResults)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
