@@ -414,3 +414,85 @@ test("assemble-wine-rootfs.py stages DXVK DLLs into usr/share/dxvk/x64 and prese
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-l2-wineserver-wasm64.py enforces out-of-tree --build-dir and executes two-stage cross-build", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wineserver-2stage-"));
+  try {
+    const sdkRoot = path.join(tmpDir, "sdk");
+    const binDir = path.join(sdkRoot, "bin");
+    const incSys = path.join(sdkRoot, "sysroot/usr/include/sys");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(incSys, { recursive: true });
+    const ccPath = path.join(binDir, "wasm-linux-dlopen-cc");
+    fs.writeFileSync(ccPath, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(ccPath, 0o755);
+    for (const h of ["epoll.h", "eventfd.h", "signalfd.h"]) {
+      fs.writeFileSync(path.join(incSys, h), `/* ${h} */\n`);
+    }
+    fs.writeFileSync(path.join(incSys, "socket.h"), "#define SCM_RIGHTS 1\n");
+
+    // Unsafe --build-dir inside repo must fail.
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [
+          path.join(REPO_ROOT, "scripts/build-l2-wineserver-wasm64.py"),
+          "--dry-run",
+          "--download-wine-source",
+          "--sdk-root",
+          sdkRoot,
+          "--build-dir",
+          path.join(REPO_ROOT, "unsafe-wineserver-build"),
+        ],
+        { stdio: "pipe" },
+      );
+    });
+
+    // Mock Wine source configure generating Makefiles for Stage 1 and Stage 2.
+    const wineSrc = path.join(tmpDir, "wine-src");
+    fs.mkdirSync(wineSrc, { recursive: true });
+    const configurePath = path.join(wineSrc, "configure");
+    fs.writeFileSync(
+      configurePath,
+      `#!/bin/sh
+mkdir -p server
+cat > Makefile << 'EOF'
+__tooldeps__:
+\ttouch tools_ready
+EOF
+cat > server/Makefile << 'EOF'
+wineserver:
+\tprintf 'wasm-wineserver' > wineserver
+EOF
+`,
+    );
+    fs.chmodSync(configurePath, 0o755);
+
+    const buildDir = path.join(tmpDir, "build");
+    const outJson = path.join(tmpDir, "build-report.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-l2-wineserver-wasm64.py"),
+        "--sdk-root",
+        sdkRoot,
+        "--wine-source",
+        wineSrc,
+        "--build-dir",
+        buildDir,
+        "--output-json",
+        outJson,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const report = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    assert.equal(report.buildSucceeded, true);
+    assert.equal(report.stages.hostTools.status, "ok");
+    assert.equal(report.stages.wasm64Server.status, "ok");
+    assert.equal(report.wineserverBinary, path.join(buildDir, "wasm64-server/server/wineserver"));
+    assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "wasm-wineserver");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

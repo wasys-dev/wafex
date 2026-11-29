@@ -12,9 +12,12 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+WINE_VERSION = "9.0"
+WINE_SOURCE_URL = f"https://dl.winehq.org/wine/source/{WINE_VERSION}/wine-{WINE_VERSION}.tar.xz"
 REQUIRED_IPC_HEADERS = (
     "sys/epoll.h",
     "sys/eventfd.h",
@@ -131,56 +134,145 @@ def probe_sdk(sdk_root: Path):
     }
 
 
+def run_logged(cmd, cwd: Path):
+    proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
+    if proc.returncode == 0:
+        return True, None
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    lines = combined.splitlines()
+    tail = "\n".join(lines[-40:])[-2048:]
+    return False, tail
+
+
+def prepare_downloaded_wine_source(build_dir: Path) -> Path:
+    cache_dir = build_dir / "cache"
+    src_root = build_dir / "src"
+    wine_src = src_root / f"wine-{WINE_VERSION}"
+    if (wine_src / "configure").is_file():
+        return wine_src
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    src_root.mkdir(parents=True, exist_ok=True)
+    tarball = cache_dir / f"wine-{WINE_VERSION}.tar.xz"
+    if not tarball.is_file():
+        urllib.request.urlretrieve(WINE_SOURCE_URL, tarball)
+    subprocess.run(["tar", "-xf", str(tarball), "-C", str(src_root)], check=True)
+    return wine_src
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-root", type=Path, required=True, help="Path to wasm64 SDK root.")
     parser.add_argument("--dry-run", action="store_true", help="Probe SDK compiler and IPC headers without building.")
     parser.add_argument("--output-json", type=Path, help="Optional JSON report output path.")
     parser.add_argument("--wine-source", type=Path, help="External Wine source directory (outside repo or under .swarm-tmp/).")
+    parser.add_argument("--download-wine-source", action="store_true", help=f"Download Wine {WINE_VERSION} source tarball into <build-dir>/cache/.")
     parser.add_argument("--build-dir", type=Path, help="Out-of-tree build directory (under .swarm-tmp/ or outside repo).")
     args = parser.parse_args()
+
+    if args.build_dir is not None and not is_safe_out_of_tree_dir(args.build_dir):
+        parser.error("--build-dir must be under .swarm-tmp/ or outside the repository")
+    if args.wine_source is not None and not is_safe_out_of_tree_dir(args.wine_source):
+        parser.error("--wine-source must be under .swarm-tmp/ or outside the repository")
 
     probe = probe_sdk(args.sdk_root)
     report = {
         **probe,
         "dryRun": args.dry_run,
+        "downloadWineSource": args.download_wine_source,
         "wineSource": str(args.wine_source.resolve()) if args.wine_source else None,
         "buildDir": str(args.build_dir.resolve()) if args.build_dir else None,
+        "stages": {
+            "hostTools": None,
+            "wasm64Server": None,
+        },
+        "wineserverBinary": None,
+        "errorTail": None,
+        "buildSucceeded": None,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
+    build_failed = False
     if not args.dry_run:
         if not probe["ready"]:
             raise SystemExit("wasm64 SDK probe failed: compiler or required POSIX IPC headers missing")
-        if args.wine_source is None or args.build_dir is None:
-            parser.error("--wine-source and --build-dir are required when not using --dry-run")
-        if not is_safe_out_of_tree_dir(args.wine_source) or not is_safe_out_of_tree_dir(args.build_dir):
-            parser.error("--wine-source and --build-dir must be under .swarm-tmp/ or outside the repository")
+        if args.build_dir is None or (args.wine_source is None and not args.download_wine_source):
+            parser.error("--build-dir and either --wine-source or --download-wine-source are required when not using --dry-run")
 
-        wine_src = args.wine_source.resolve(strict=True)
         build_dir = args.build_dir.resolve()
         build_dir.mkdir(parents=True, exist_ok=True)
+        wine_src = (
+            args.wine_source.resolve(strict=True)
+            if args.wine_source is not None
+            else prepare_downloaded_wine_source(build_dir)
+        )
+        report["wineSource"] = str(wine_src)
         configure_script = wine_src / "configure"
         if not configure_script.is_file():
             raise SystemExit(f"Missing configure script in {wine_src}")
 
-        env_vars = {
-            "CC": probe["compiler"],
-        }
-        subprocess.run(
+        jobs = f"-j{os.cpu_count() or 1}"
+        host_tools_dir = build_dir / "host-tools"
+        host_tools_dir.mkdir(parents=True, exist_ok=True)
+        ok, err = run_logged(
             [
                 str(configure_script),
                 "--enable-win64",
                 "--without-x",
                 "--without-freetype",
-                f"CC={probe['compiler']}",
+                "--without-mingw",
+                "CC=gcc",
             ],
-            cwd=build_dir,
-            check=True,
+            host_tools_dir,
         )
-        subprocess.run(["make", "-C", "server", f"-j{os.cpu_count() or 1}"], cwd=build_dir, check=True)
-        wineserver_bin = build_dir / "server" / "wineserver"
-        report["wineserverBinary"] = str(wineserver_bin) if wineserver_bin.is_file() else None
+        if ok:
+            ok, err = run_logged(["make", jobs, "__tooldeps__"], host_tools_dir)
+            if not ok:
+                ok_fb, err_fb = run_logged(["make", jobs, "tools/makedep", "tools/make_requests"], host_tools_dir)
+                if ok_fb:
+                    ok, err = True, None
+                elif err_fb:
+                    err = err_fb
+        report["stages"]["hostTools"] = {
+            "dir": str(host_tools_dir),
+            "status": "ok" if ok else "failed",
+            "errorTail": err,
+        }
+
+        if not ok:
+            build_failed = True
+            report["errorTail"] = err
+            report["stages"]["wasm64Server"] = {"dir": str(build_dir / "wasm64-server"), "status": "skipped", "errorTail": None}
+        else:
+            wasm_server_dir = build_dir / "wasm64-server"
+            wasm_server_dir.mkdir(parents=True, exist_ok=True)
+            ok2, err2 = run_logged(
+                [
+                    str(configure_script),
+                    "--host=x86_64-unknown-linux-musl",
+                    f"--with-wine-tools={host_tools_dir}",
+                    "--enable-win64",
+                    "--without-x",
+                    "--without-freetype",
+                    "--without-mingw",
+                    f"CC={probe['compiler']}",
+                    "CFLAGS=-O2",
+                ],
+                wasm_server_dir,
+            )
+            if ok2:
+                ok2, err2 = run_logged(["make", "-C", "server", jobs, "wineserver"], wasm_server_dir)
+            report["stages"]["wasm64Server"] = {
+                "dir": str(wasm_server_dir),
+                "status": "ok" if ok2 else "failed",
+                "errorTail": err2,
+            }
+            if not ok2:
+                build_failed = True
+                report["errorTail"] = err2
+            else:
+                wineserver_bin = wasm_server_dir / "server" / "wineserver"
+                report["wineserverBinary"] = str(wineserver_bin) if wineserver_bin.is_file() else None
+        report["buildSucceeded"] = not build_failed
 
     if args.output_json is not None:
         out_path = args.output_json.resolve()
@@ -188,7 +280,7 @@ def main():
         out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     print(json.dumps(report))
-    if args.dry_run and not probe["ready"]:
+    if (args.dry_run and not probe["ready"]) or build_failed:
         sys.exit(1)
 
 
