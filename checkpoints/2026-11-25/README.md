@@ -5556,3 +5556,23 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Check 1b (L2 `wineserver-wasm64`)**: `wineserver-wasm64` launched natively on Linux-Wasm (`[fex-fork] TryWasmGuestFork: clone3 flags=0x100004100 -> borrowed(vfork)`) and reported `wineserver: failed to load l_intl.nls` at `/mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` (trivial symlink/path staging fix for Wave 26).
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w25.json`)**: `display_buffer_reuse` **`2.19x`**, `display_imports_blit` **`116216.45 GiB/s`** (`+1238.76%`), `naga_spirv_bridge_compile` **`0.64 us/op`** (`-96.07%`), `gpu_submit_batch_latency` **`2.02 us/batch`**, `opfs_block_device_io` **`1077.29 MiB/s`** (`+47.20%`), `wasm_js_boundary_latency` **`5.76 ns/call`** (`-57.97%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 26 — MT/Nested `vfork` Unlocked (`errno=95` Gone), Wine 9.0 `cmd.exe` + `reg.exe` Persistence & L2 `wineserver-wasm64` Pass in Chrome 153
+- **Commits**: `fex-wasm-jit` `c685776` (octopus of `90cb714`, `94ea231`, `4d026c0`, `d5a56a7`); `HighCWu/distro` `3d6fa52` (`eb3a272`).
+- **Worker Deliverables**:
+  - `@public-ntfs` (`eb3a272` on `HighCWu/distro`): Unlocked multithreaded, secondary-pthread, and nested `dynamic vfork` in `packages/kernel/src/{dynamic-vfork,worker}.ts` + `test/dynamic-vfork.test.ts` (`20/20`).
+  - `@code-cache` (`90cb714`): Hardened `RunBorrowedChild` `WasmAddressSpace` re-binding and allowlist (`madvise`, `arch_prctl`, `rt_sigreturn`, `getrlimit`/`setrlimit`) in `Source/Interface/HLE/GuestFork.cpp`.
+  - `@x87-fwait` (`94ea231`): Eliminated scratch local spills and redundant `f32` wraps in `Source/Interface/Core/JIT/ScalarFloatOps.cpp`.
+  - `@mntns-ioctl` (`4d026c0`): Linked `usr/local/share/wine -> ../../share/wine` and enforced real `usr/lib/wine` dir in `scripts/assemble-wine-rootfs.py`.
+  - `@remap-alias` (`d5a56a7`): Optimized `MultiWindowCompositor.js` MRU surface lookup and contiguous `set()` full-frame blit.
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`102/102`** Passed.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 1a (`cmd.exe` + `reg.exe` persistence on `1920 MiB` OPFS `ext4`)**: **`::vm-test::pass`** (`WINE_CMD_W26_OK`, `W26_CMD_RC=0`, `W26_REG_ADD_RC=0`, `W26_REG_QRY1_RC=0`, `W26_REG_QRY2_RC=0`, `PAGE_ERRORS: []`). `LaunchBorrowedChild(private=1): failed errno=95` is completely eliminated!
+  - **Chrome 153 Wine 9.0 Check 1b (B3 L2 native `wineserver-wasm64`)**: **`::vm-test::pass`** (`WINE_L2_SERVER_OK`, `W26_L2_CMD_RC=0`, `l_intl.nls` resolved cleanly, `PAGE_ERRORS: []`).
+  - **Exposed Wave 27 Targets**:
+    1. `[fex-fork] RunBorrowedChild: ClonePrivateCopyForBorrowedFork failed (-22)` (`-EINVAL`) in `services.exe` autostart;
+    2. `dxvk_probe.exe` `Unhandled page fault on execute access to 00007FFFFE1FFF48` (PE32+ entry/IAT/stack);
+    3. `notepad.exe` needs `WAYLAND_DISPLAY=wayland-0` + `XDG_RUNTIME_DIR=/tmp` (using Wine 9.0's `winewayland.so`) after fixing `-22`.
+  - **Phase 6 Median-of-5 (`bench-w26.json`)**: `opfs_block_device_io` **`1211.55 MiB/s`** (`+65.55%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.11%`), `wasm_js_boundary_latency` **`5.59 ns/call`** (`-59.21%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
