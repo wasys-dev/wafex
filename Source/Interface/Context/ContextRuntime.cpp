@@ -72,7 +72,9 @@ CPU::CodeManager& ContextImpl::GetWasmCodeManager(Core::InternalThreadState* Thr
 
   // Initialize the Context-owned address space before taking the runtime map
   // lock. GetWasmAddressSpace uses that same lock for lazy construction.
-  Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();
+  if (!Thread->CurrentFrame->WasmAddressSpace) {
+    Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();
+  }
 
   std::shared_ptr<WasmThreadRuntime> Runtime;
   {

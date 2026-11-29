@@ -418,12 +418,15 @@ bool TryStopWasmBorrowedForkOnFault(FEXCore::Core::CpuStateFrame* Frame, int Sig
     return false;
   }
   if (ShouldTraceFork()) {
-    std::fprintf(stderr, "[fex-fork] BorrowedFault: sig=%d rip=0x%llx addr=0x%llx code=%d err=0x%x\n",
+    auto* ParentAS = BorrowedChild->Launch.ParentFrame ? BorrowedChild->Launch.ParentFrame->WasmAddressSpace : nullptr;
+    std::fprintf(stderr, "[fex-fork] BorrowedFault: sig=%d rip=0x%llx addr=0x%llx code=%d err=0x%x as=0x%llx parent_as=0x%llx\n",
                  Signal,
                  static_cast<unsigned long long>(Frame->State.rip),
                  static_cast<unsigned long long>(Frame->WasmMemoryFaultAddress),
                  Frame->SynchronousFaultData.si_code,
-                 static_cast<unsigned int>(Frame->SynchronousFaultData.err_code));
+                 static_cast<unsigned int>(Frame->SynchronousFaultData.err_code),
+                 static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(Frame->WasmAddressSpace)),
+                 static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(ParentAS)));
   }
   // A synchronous fault terminates even when its signal was blocked or ignored.
   BorrowedChild->Launch.FatalSignal = Signal;

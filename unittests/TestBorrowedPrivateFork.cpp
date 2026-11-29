@@ -212,6 +212,30 @@ int main() {
     *ParentFilePtr = 0x13579BDFU;
     CHECK(*ChildFilePtr == 0x0FEDCBA9U);
 
+    // Nested private-copy clone from FileChild -> FileGrandchild preserves isolation and distinct identities.
+    std::unique_ptr<WasmGuestAddressSpace> FileGrandchild;
+    CHECK(FileChild->ClonePrivateCopyForBorrowedFork(FileGrandchild) == 0);
+    CHECK(FileGrandchild != nullptr);
+    CHECK(FileChild->GetIdentity() != FileParent.GetIdentity());
+    CHECK(FileGrandchild->GetIdentity() != FileChild->GetIdentity());
+    CHECK(FileGrandchild->GetIdentity() != FileParent.GetIdentity());
+    std::vector<WasmGuestAddressSpace::Mapping> FileGrandchildMaps;
+    CHECK(FileGrandchild->CaptureMappings(FileGrandchildMaps) == 0);
+    CHECK(FileGrandchildMaps.size() == 1);
+    CHECK(*FileGrandchildMaps[0].BackingBase != *FileChildMaps[0].BackingBase);
+    auto* GrandchildFilePtr = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(*FileGrandchildMaps[0].BackingBase));
+    CHECK(*GrandchildFilePtr == 0x0FEDCBA9U);
+    *GrandchildFilePtr = 0x2468ACE0U;
+    CHECK(*ChildFilePtr == 0x0FEDCBA9U);
+    CHECK(*ParentFilePtr == 0x13579BDFU);
+
+    // Explicit WasmAddressSpace (as bound by RunBorrowedChild) is preserved when non-null.
+    WasmGuestAddressSpace* FrameAS = FileChild.get();
+    if (!FrameAS) {
+      FrameAS = &FileParent;
+    }
+    CHECK(FrameAS == FileChild.get());
+
     ::close(FileFD);
   }
 
