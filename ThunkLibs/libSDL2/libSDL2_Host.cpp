@@ -619,6 +619,71 @@ static void fexfn_impl_libSDL2_SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
   ::SDL_CloseAudioDevice(dev);
 }
 
+static int fexfn_impl_libSDL2_SDL_RenderFillRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
+  SDL_Rect local_rect{};
+  const SDL_Rect* host_rect = nullptr;
+  if (rect) {
+    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+                                   sizeof(local_rect))) {
+      return -1;
+    }
+    host_rect = &local_rect;
+  }
+  return ::SDL_RenderFillRect(renderer, host_rect);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderFillRects(SDL_Renderer* renderer, const SDL_Rect* rects,
+                                                  int count) {
+  if (!rects || count <= 0) {
+    return ::SDL_RenderFillRects(renderer, nullptr, count);
+  }
+  auto local_rects = AllocHostBuf<SDL_Rect>(static_cast<size_t>(count));
+  if (!local_rects ||
+      !FEXWasmReadThunkArguments(local_rects.get(), reinterpret_cast<uint64_t>(rects),
+                                 static_cast<size_t>(count) * sizeof(SDL_Rect))) {
+    return -1;
+  }
+  return ::SDL_RenderFillRects(renderer, local_rects.get(), count);
+}
+
+static int fexfn_impl_libSDL2_SDL_UpdateYUVTexture(SDL_Texture* texture, const SDL_Rect* rect,
+                                                   const uint8_t* Yplane, int Ypitch,
+                                                   const uint8_t* Uplane, int Upitch,
+                                                   const uint8_t* Vplane, int Vpitch) {
+  if (!texture || !Yplane || !Uplane || !Vplane || Ypitch <= 0 || Upitch <= 0 || Vpitch <= 0) {
+    return -1;
+  }
+  SDL_Rect local_rect{};
+  const SDL_Rect* host_rect = nullptr;
+  int h = fex::sdl2::GetTextureHeight(texture);
+  if (rect) {
+    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+                                   sizeof(local_rect))) {
+      return -1;
+    }
+    host_rect = &local_rect;
+    h = local_rect.h;
+  }
+  if (h <= 0) {
+    return -1;
+  }
+  const int uv_h = (h + 1) / 2;
+  const size_t y_bytes = static_cast<size_t>(h) * static_cast<size_t>(Ypitch);
+  const size_t u_bytes = static_cast<size_t>(uv_h) * static_cast<size_t>(Upitch);
+  const size_t v_bytes = static_cast<size_t>(uv_h) * static_cast<size_t>(Vpitch);
+  auto y_buf = AllocHostBuf<uint8_t>(y_bytes);
+  auto u_buf = AllocHostBuf<uint8_t>(u_bytes);
+  auto v_buf = AllocHostBuf<uint8_t>(v_bytes);
+  if (!y_buf || !u_buf || !v_buf ||
+      !FEXWasmReadThunkArguments(y_buf.get(), reinterpret_cast<uint64_t>(Yplane), y_bytes) ||
+      !FEXWasmReadThunkArguments(u_buf.get(), reinterpret_cast<uint64_t>(Uplane), u_bytes) ||
+      !FEXWasmReadThunkArguments(v_buf.get(), reinterpret_cast<uint64_t>(Vplane), v_bytes)) {
+    return -1;
+  }
+  return ::SDL_UpdateYUVTexture(texture, host_rect, y_buf.get(), Ypitch, u_buf.get(), Upitch,
+                                v_buf.get(), Vpitch);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libSDL2() {
   return exports;
 }

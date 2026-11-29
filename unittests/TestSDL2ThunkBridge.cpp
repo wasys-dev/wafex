@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "include/FEXWasm/AudioBridgeABI.h"
 #include "ThunkLibs/libSDL2/DisplayBridgeHooks.h"
 #include "ThunkLibs/libSDL2/SDL2BridgeRuntime.h"
 #include "ThunkLibs/libSDL2/SDL2ThinABI.h"
@@ -470,6 +471,159 @@ void TestPhase2RealAppAndAudioAPIs() {
   SDL_Quit();
 }
 
+struct MockAudioState {
+  int32_t next_handle = 100;
+  int open_calls = 0;
+  int notify_calls = 0;
+  int pause_calls = 0;
+  int close_calls = 0;
+  uint32_t last_bytes_written = 0;
+  uint32_t last_paused = 0;
+  uint64_t ring_ptr = 0;
+  uint32_t capacity = 0;
+};
+
+int32_t MockAudioOpen(uint32_t sample_rate, uint32_t channels, uint32_t format,
+                      uint64_t ring_guest_ptr, uint32_t capacity_bytes, void* userdata) {
+  (void)sample_rate;
+  (void)channels;
+  (void)format;
+  auto* st = static_cast<MockAudioState*>(userdata);
+  ++st->open_calls;
+  st->ring_ptr = ring_guest_ptr;
+  st->capacity = capacity_bytes;
+  return st->next_handle++;
+}
+
+int32_t MockAudioNotify(int32_t handle, uint32_t bytes_written, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockAudioState*>(userdata);
+  ++st->notify_calls;
+  st->last_bytes_written = bytes_written;
+  return 0;
+}
+
+int32_t MockAudioPause(int32_t handle, uint32_t paused, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockAudioState*>(userdata);
+  ++st->pause_calls;
+  st->last_paused = paused;
+  return 0;
+}
+
+int32_t MockAudioClose(int32_t handle, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockAudioState*>(userdata);
+  ++st->close_calls;
+  return 0;
+}
+
+void TestPhase3AudioRingYUVFillAndMix() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch disp_dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&disp_dispatch);
+
+  MockAudioState audio_mock{};
+  FexAudioHostDispatch audio_dispatch{
+      .stream_open = &MockAudioOpen,
+      .stream_write_notify = &MockAudioNotify,
+      .stream_pause = &MockAudioPause,
+      .stream_close = &MockAudioClose,
+      .userdata = &audio_mock,
+  };
+  fex_audio_set_host_dispatch(&audio_dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) == 0);
+  SDL_Window* win = SDL_CreateWindow("phase3", 0, 0, 16, 16, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+  assert(ren != nullptr);
+
+  assert(SDL_SetRenderDrawColor(ren, 0x11, 0x22, 0x33, 0xFF) == 0);
+  const SDL_Rect fill_r{2, 2, 4, 4};
+  assert(SDL_RenderFillRect(ren, &fill_r) == 0);
+  const SDL_Rect fill_rs[2] = {{8, 8, 2, 2}, {10, 10, 2, 2}};
+  assert(SDL_SetRenderDrawColor(ren, 0x44, 0x55, 0x66, 0xFF) == 0);
+  assert(SDL_RenderFillRects(ren, fill_rs, 2) == 0);
+  SDL_RenderPresent(ren);
+
+  int pw = 0, ph = 0, pitch = 0;
+  uint32_t* wpx = fex::sdl2::GetWindowPixels(win, &pw, &ph, &pitch);
+  assert(wpx[3 * 16 + 3] == 0xFF112233u);
+  assert(wpx[8 * 16 + 8] == 0xFF445566u);
+  assert(wpx[11 * 16 + 11] == 0xFF445566u);
+
+  SDL_Texture* yuv_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 4, 4);
+  assert(yuv_tex != nullptr);
+  uint8_t y_plane[16];
+  uint8_t u_plane[4];
+  uint8_t v_plane[4];
+  std::memset(y_plane, 235, sizeof(y_plane));
+  std::memset(u_plane, 128, sizeof(u_plane));
+  std::memset(v_plane, 128, sizeof(v_plane));
+  assert(SDL_UpdateYUVTexture(yuv_tex, nullptr, y_plane, 4, u_plane, 2, v_plane, 2) == 0);
+  void* yuv_px = nullptr;
+  int yuv_pitch = 0;
+  assert(SDL_LockTexture(yuv_tex, nullptr, &yuv_px, &yuv_pitch) == 0);
+  assert(static_cast<const uint32_t*>(yuv_px)[0] == 0xFFFFFFFFu);
+  SDL_UnlockTexture(yuv_tex);
+
+  // Audio ring + wraparound
+  SDL_AudioSpec desired{}, obtained{};
+  desired.freq = 48000;
+  desired.format = 0x8010;
+  desired.channels = 2;
+  desired.samples = 512;
+  const SDL_AudioDeviceID adev = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
+  assert(adev >= 2 && audio_mock.open_calls == 1 && audio_mock.capacity == 65536u);
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(audio_mock.ring_ptr));
+  assert(hdr != nullptr && hdr->capacity_bytes == 65536u && hdr->frame_bytes == 4u);
+  assert(hdr->sample_rate == 48000u && hdr->channels == 2u && hdr->format == FEX_AUDIO_FORMAT_S16LE);
+
+  SDL_PauseAudioDevice(adev, 0);
+  assert(audio_mock.pause_calls == 1 && audio_mock.last_paused == 0u);
+
+  std::vector<uint8_t> chunk1(60000, 0x11);
+  assert(SDL_QueueAudio(adev, chunk1.data(), static_cast<uint32_t>(chunk1.size())) == 0);
+  assert(hdr->write_pos == 60000u && audio_mock.notify_calls == 1);
+  hdr->read_pos = 60000u; // simulate host consumer draining chunk1
+
+  std::vector<uint8_t> chunk2(8000, 0x22);
+  assert(SDL_QueueAudio(adev, chunk2.data(), static_cast<uint32_t>(chunk2.size())) == 0);
+  assert(hdr->write_pos == 68000u && audio_mock.notify_calls == 2);
+  const uint8_t* ring_data = reinterpret_cast<const uint8_t*>(hdr) + FEX_AUDIO_RING_HEADER_BYTES;
+  assert(ring_data[60000] == 0x22 && ring_data[65535] == 0x22 && ring_data[0] == 0x22 &&
+         ring_data[2463] == 0x22);
+
+  SDL_CloseAudioDevice(adev);
+  assert(audio_mock.close_calls == 1);
+
+  // MixAudioFormat S16LE & F32LE clamp
+  int16_t s16_dst[2] = {30000, -30000};
+  const int16_t s16_src[2] = {10000, -10000};
+  SDL_MixAudioFormat(reinterpret_cast<uint8_t*>(s16_dst),
+                     reinterpret_cast<const uint8_t*>(s16_src), 0x8010u, sizeof(s16_dst), 128);
+  assert(s16_dst[0] == 32767 && s16_dst[1] == -32768);
+
+  float f32_dst[2] = {0.8f, -0.8f};
+  const float f32_src[2] = {0.5f, -0.5f};
+  SDL_MixAudioFormat(reinterpret_cast<uint8_t*>(f32_dst),
+                     reinterpret_cast<const uint8_t*>(f32_src), 0x8120u, sizeof(f32_dst), 128);
+  assert(f32_dst[0] == 1.0f && f32_dst[1] == -1.0f);
+
+  SDL_DestroyTexture(yuv_tex);
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -479,5 +633,6 @@ int main() {
   TestSharedInputRingClickAndKeyTranslation();
   TestPhase1ExpandedAPIs();
   TestPhase2RealAppAndAudioAPIs();
+  TestPhase3AudioRingYUVFillAndMix();
   return 0;
 }

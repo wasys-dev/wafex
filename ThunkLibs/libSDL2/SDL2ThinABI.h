@@ -245,6 +245,12 @@ int SDL_SetRenderDrawBlendMode(SDL_Renderer* renderer, SDL_BlendMode blendMode);
 int SDL_RenderDrawPoint(SDL_Renderer* renderer, int x, int y);
 int SDL_RenderDrawLine(SDL_Renderer* renderer, int x1, int y1, int x2, int y2);
 int SDL_RenderDrawRect(SDL_Renderer* renderer, const SDL_Rect* rect);
+int SDL_RenderFillRect(SDL_Renderer* renderer, const SDL_Rect* rect);
+int SDL_RenderFillRects(SDL_Renderer* renderer, const SDL_Rect* rects, int count);
+int SDL_UpdateYUVTexture(SDL_Texture* texture, const SDL_Rect* rect,
+                         const uint8_t* Yplane, int Ypitch,
+                         const uint8_t* Uplane, int Upitch,
+                         const uint8_t* Vplane, int Vpitch);
 SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h);
 SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer* renderer, SDL_Surface* surface);
 void SDL_DestroyTexture(SDL_Texture* texture);
@@ -296,6 +302,26 @@ int SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data, uint32_t len);
 uint32_t SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev);
 void SDL_ClearQueuedAudio(SDL_AudioDeviceID dev);
 void SDL_CloseAudioDevice(SDL_AudioDeviceID dev);
+void SDL_MixAudioFormat(uint8_t* dst, const uint8_t* src, uint16_t format, uint32_t len, int volume);
+
+typedef struct SDL_Thread SDL_Thread;
+typedef int (*SDL_ThreadFunction)(void* data);
+typedef struct SDL_mutex SDL_mutex;
+typedef struct SDL_cond SDL_cond;
+
+SDL_Thread* SDL_CreateThread(SDL_ThreadFunction fn, const char* name, void* data);
+void SDL_WaitThread(SDL_Thread* thread, int* status);
+SDL_mutex* SDL_CreateMutex(void);
+void SDL_DestroyMutex(SDL_mutex* mutex);
+int SDL_LockMutex(SDL_mutex* mutex);
+int SDL_UnlockMutex(SDL_mutex* mutex);
+SDL_cond* SDL_CreateCond(void);
+void SDL_DestroyCond(SDL_cond* cond);
+int SDL_CondSignal(SDL_cond* cond);
+int SDL_CondWait(SDL_cond* cond, SDL_mutex* mutex);
+int SDL_CondWaitTimeout(SDL_cond* cond, SDL_mutex* mutex, uint32_t ms);
+const char* SDL_getenv(const char* name);
+int SDL_setenv(const char* name, const char* value, int overwrite);
 
 int SDL_Vulkan_LoadLibrary(const char* path);
 int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount, const char** pNames);
