@@ -1041,3 +1041,78 @@ test("GpuImports reuses ring/staging typed-array views across multiple submits",
   assert.equal(batches, 4);
   gpu.close();
 });
+
+test("GpuImports WebGL2 MRU resource caches hit on repeated binds and invalidate on DELETE_RESOURCE", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const ringAddr = 4096;
+  const ringBytes = 4096;
+  const dataOffset = 32;
+  const stgAddr = 16384;
+  const stgBytes = 4096;
+  const dv = new DataView(memory.buffer, ringAddr, ringBytes);
+  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(8, dataOffset, true);
+  dv.setUint32(12, ringBytes - dataOffset, true);
+  dv.setUint32(16, 0, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, 0, true);
+
+  let nextId = 1;
+  const deleted = [];
+  const boundBufs = [];
+  const mockGl = {
+    createBuffer: () => ({ id: nextId++ }),
+    bindBuffer: (_t, b) => boundBufs.push(b?.id ?? null),
+    deleteBuffer: (b) => deleted.push(["buf", b.id]),
+    createTexture: () => ({ id: nextId++ }),
+    bindTexture: () => {},
+    deleteTexture: (t) => deleted.push(["tex", t.id]),
+    createProgram: () => ({ id: nextId++ }),
+    useProgram: () => {},
+    deleteProgram: (p) => deleted.push(["prog", p.id]),
+    createVertexArray: () => ({ id: nextId++ }),
+    bindVertexArray: () => {},
+    deleteVertexArray: (v) => deleted.push(["vao", v.id]),
+    createFramebuffer: () => ({ id: nextId++ }),
+    bindFramebuffer: () => {},
+    deleteFramebuffer: (f) => deleted.push(["fbo", f.id]),
+  };
+
+  const gpu = createGpuImports({ memory, backend: createWebGL2Backend({ gl: mockGl }) });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx > 0);
+
+  const full = new DataView(memory.buffer);
+  let cur = 0;
+  const emit = (type, bytes, fill) => {
+    const abs = ringAddr + dataOffset + cur;
+    writeHeader(full, abs, type, bytes);
+    fill(abs);
+    cur += bytes;
+  };
+  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+    full.setUint32(a + 8, 10, true);
+    full.setUint32(a + 12, 0x8892, true);
+  });
+  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+    full.setUint32(a + 8, 10, true);
+    full.setUint32(a + 12, 0x8892, true);
+  });
+  emit(FexGpuOpcode.DELETE_RESOURCE, 16, (a) => {
+    full.setUint32(a + 8, 1, true);
+    full.setUint32(a + 12, 10, true);
+  });
+  emit(FexGpuOpcode.CREATE_BUFFER, 16, (a) => {
+    full.setUint32(a + 8, 10, true);
+    full.setUint32(a + 12, 0x8892, true);
+  });
+  assert.equal(api.submit(ctx, cur, FexGpuSubmitFlags.NONE), 0);
+
+  assert.equal(boundBufs[0], 1);
+  assert.equal(boundBufs[1], 1);
+  assert.deepEqual(deleted, [["buf", 1]]);
+  assert.equal(boundBufs[2], 2);
+  gpu.close();
+});
