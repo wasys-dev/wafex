@@ -271,6 +271,41 @@ test('instance retirement waits for nested calls across arenas to finish', () =>
   owner.close();
 });
 
+test('GeneratedCodeImports 1-entry MRU arena cache handles repeated invoke, release, destroy, and retire', () => {
+  const memory = testMemory();
+  const owner = createGeneratedCodeImports({
+    memory,
+    maxArenas: 2,
+    maxSlots: 4,
+    maxBytes: 4096,
+    helpers: {},
+  });
+  const host = owner.imports.fex_jit_v1;
+  const a1 = host.create();
+  const a2 = host.create();
+  assert.ok(a1 > 0 && a2 > 0);
+
+  const mod1 = generatedModule([add(5)]);
+  const mod2 = generatedModule([add(9)]);
+  new Uint8Array(memory.buffer).set(mod1, 256);
+  new Uint8Array(memory.buffer).set(mod2, 512);
+  assert.ok(host.publish(a1, 0, 256n, BigInt(mod1.byteLength), 1) > 0n);
+  assert.ok(host.publish(a2, 0, 512n, BigInt(mod2.byteLength), 1) > 0n);
+
+  for (let i = 0; i < 8; i++) {
+    assert.equal(host.invoke(a1, 0, 0, BigInt(i)), BigInt(i + 5));
+  }
+  assert.equal(host.invoke(a2, 0, 0, 10n), 19n);
+  assert.equal(host.release(a2, 0), 1);
+  assert.throws(() => host.invoke(a2, 0, 0, 10n), TypeError);
+  assert.equal(host.destroy(a2), 1);
+  assert.equal(host.invoke(a1, 0, 0, 10n), 15n);
+
+  owner.retire();
+  assert.throws(() => host.invoke(a1, 0, 0, 10n), TypeError);
+  owner.close();
+});
+
 test('1-entry MRU lease cache accelerates repeated invokes and invalidates on release/close', () => {
   const arena = makeArena(testMemory(), { maxSlots: 4 });
   const a = arena.publish(generatedModule([add(3)]), 1);

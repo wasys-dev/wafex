@@ -128,7 +128,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "else\n"
         '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"\n'
         "fi\n"
-        'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+        'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
         'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ]; then\n'
         '  export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
@@ -223,15 +223,17 @@ def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
 
 def _ensure_reg_section_entries(lines: list[str], section_header: str, entries: tuple[tuple[str, str], ...]):
     section_idx = None
+    header_lower = section_header.lower()
     for idx, line in enumerate(lines):
-        if line.strip().lower() == section_header.lower():
+        stripped_lower = line.strip().lower()
+        if stripped_lower == header_lower or stripped_lower.startswith(header_lower + " "):
             section_idx = idx
             break
 
     if section_idx is None:
         if lines and lines[-1] != "":
             lines.append("")
-        lines.append(section_header)
+        lines.append(f"{section_header} 1700000000")
         for key, value in entries:
             lines.append(f'"{key}"="{value}"')
         return
@@ -263,7 +265,7 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
     if user_reg.is_file():
         lines = user_reg.read_text(encoding="utf-8", errors="replace").splitlines()
     else:
-        lines = ["WINE REGISTRY Version 2", ""]
+        lines = ["WINE REGISTRY Version 2", "", "#arch=win64", ""]
 
     _ensure_reg_section_entries(
         lines,

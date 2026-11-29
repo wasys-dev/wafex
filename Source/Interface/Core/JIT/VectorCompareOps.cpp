@@ -6,7 +6,10 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  void EmitClearUpper64(CodeEmitter::FunctionEmitter& Function, const char* Operation) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
+  }
 
   void RequireSupportedVectorWidth(IR::OpSize Size, const char* Operation) {
     Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit || Size == IR::OpSize::i256Bit,
@@ -28,15 +31,13 @@ namespace {
 
     // MMX values occupy a v128 local, but only the low qword participates.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
+    EmitClearUpper64(Context.Function, Operation);
   }
 
   void ClearComparisonUpper64(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
     if (Size == IR::OpSize::i64Bit) {
       // Equality comparisons produce all-ones in the unused high lanes too.
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      EmitClearUpper64(Function, "ClearComparisonUpper64");
     }
   }
 
@@ -218,19 +219,22 @@ namespace {
       return;
     }
 
-    constexpr std::array<uint8_t, 16> ZeroVector {};
     if (IROp->Size == IR::OpSize::i256Bit) {
       ValidateI256Destination(CodeNode, Operation);
     }
+    const auto EmitZeroVec = [&]() {
+      Context.Function.I64Const(0);
+      Context.Function.I64x2Splat();
+    };
     const auto EmitHalf = [&](uint32_t Half) {
       if (Kind == ZeroComparisonKind::SignedLessThan) {
         // Wasm provides signed greater-than; zero > Vector implements Vector < 0.
-        Context.Function.V128Const(ZeroVector);
+        EmitZeroVec();
         EmitComparisonOperandHalf(Context, Op->Vector, IROp->Size, Half, Operation);
         EmitComparisonInstruction(Context.Function, ElementBytes, ComparisonKind::SignedGreaterThan, Operation);
       } else {
         EmitComparisonOperandHalf(Context, Op->Vector, IROp->Size, Half, Operation);
-        Context.Function.V128Const(ZeroVector);
+        EmitZeroVec();
         EmitComparisonInstruction(Context.Function, ElementBytes,
                                   Kind == ZeroComparisonKind::Equal ? ComparisonKind::Equal : ComparisonKind::SignedGreaterThan,
                                   Operation);
