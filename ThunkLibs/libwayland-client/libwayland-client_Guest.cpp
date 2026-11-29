@@ -1357,7 +1357,7 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
                                             px->listener, px->user_data);
     }
     char clip_buf[4096]{};
-    const uint32_t clip_len = fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf));
+    const uint32_t clip_len = fexfn_pack_fex_wl_clipboard_get_text(clip_buf, sizeof(clip_buf));
     if (clip_len > 0) {
       GuestWlProxy* offer_px = AllocProxy(PROXY_DATA_OFFER, nullptr, px->version, px->real_display);
       if (offer_px) {
@@ -2018,39 +2018,13 @@ void wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t 
 }
 void wl_data_offer_destroy(wl_data_offer* offer) { fex_wl_data_offer_destroy(offer); }
 
-static char* g_guest_clipboard_text = nullptr;
-static uint32_t g_guest_clipboard_len = 0;
-
 __attribute__((weak))
 int fex_wl_data_device_add_listener(wl_data_device*, void (**)(void), void*) {
   return 0;
 }
 
-__attribute__((weak))
-uint32_t fex_wl_clipboard_get_text(char* out_buf, uint32_t max_len) {
-  const uint32_t len = g_guest_clipboard_len;
-  if (out_buf && max_len > 0) {
-    const uint32_t copy_len = len < (max_len - 1u) ? len : (max_len - 1u);
-    if (copy_len > 0 && g_guest_clipboard_text) {
-      std::memcpy(out_buf, g_guest_clipboard_text, copy_len);
-    }
-    out_buf[copy_len] = '\0';
-  }
-  return len;
-}
-
 void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
-  std::free(g_guest_clipboard_text);
-  g_guest_clipboard_text = nullptr;
-  g_guest_clipboard_len = 0;
-  if (text && len > 0) {
-    g_guest_clipboard_text = static_cast<char*>(std::malloc(len + 1));
-    if (g_guest_clipboard_text) {
-      std::memcpy(g_guest_clipboard_text, text, len);
-      g_guest_clipboard_text[len] = '\0';
-      g_guest_clipboard_len = len;
-    }
-  }
+  fexfn_pack_fex_wl_clipboard_set_text(text, len);
 }
 
 } // extern "C"

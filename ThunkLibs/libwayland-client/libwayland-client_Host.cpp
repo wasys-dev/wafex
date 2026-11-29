@@ -300,6 +300,40 @@ static void fexfn_impl_libwayland_client_fex_wl_data_offer_receive(
 static void fexfn_impl_libwayland_client_fex_wl_data_offer_destroy(wl_data_offer* offer) {
   ::fex_wl_data_offer_destroy(offer);
 }
+static void fexfn_impl_libwayland_client_fex_wl_clipboard_set_text(
+    const char* text, uint32_t len) {
+  if (!text || len == 0) {
+    ::fex_wl_clipboard_set_text(nullptr, 0);
+    return;
+  }
+  const uint32_t clamped = len > 65536u ? 65536u : len;
+  auto buf = AllocHostBuf<char>(clamped + 1u);
+  if (!buf) {
+    return;
+  }
+  if (!FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(text), clamped)) {
+    return;
+  }
+  buf[clamped] = '\0';
+  ::fex_wl_clipboard_set_text(buf.get(), clamped);
+}
+static uint32_t fexfn_impl_libwayland_client_fex_wl_clipboard_get_text(
+    char* out_buf, uint32_t max_len) {
+  if (!out_buf || max_len == 0) {
+    return ::fex_wl_clipboard_get_text(nullptr, 0);
+  }
+  const uint32_t clamped = max_len > 65536u ? 65536u : max_len;
+  auto buf = AllocHostBuf<char>(clamped);
+  if (!buf) {
+    return 0;
+  }
+  const uint32_t total_len = ::fex_wl_clipboard_get_text(buf.get(), clamped);
+  const uint32_t write_len = total_len < (clamped - 1u) ? (total_len + 1u) : clamped;
+  if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out_buf), buf.get(), write_len)) {
+    return 0;
+  }
+  return total_len;
+}
 static xdg_positioner* fexfn_impl_libwayland_client_fex_xdg_wm_base_create_positioner(
     xdg_wm_base* wm_base) {
   return ::fex_xdg_wm_base_create_positioner(wm_base);

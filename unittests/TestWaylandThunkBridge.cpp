@@ -389,6 +389,16 @@ int main() {
   fex_wl_data_source_offer(dsrc, "__fex_clipboard_utf8__:guest-pipe-selection");
   fex_wl_data_device_set_selection(ddev, dsrc, 43u);
   CHECK(g_mock_host_clipboard == "guest-pipe-selection");
+  {
+    int null_offer_pipe[2]{-1, -1};
+    CHECK(::pipe(null_offer_pipe) == 0);
+    fex_wl_data_offer_receive(nullptr, "text/plain;charset=utf-8", null_offer_pipe[1]);
+    char read_buf[64]{};
+    const ssize_t got = ::read(null_offer_pipe[0], read_buf, sizeof(read_buf));
+    CHECK(got == 20);
+    CHECK(std::memcmp(read_buf, "guest-pipe-selection", 20) == 0);
+    ::close(null_offer_pipe[0]);
+  }
   fex_wl_data_source_destroy(dsrc);
 
   xdg_surface* xdg_parent = fex_xdg_wm_base_get_xdg_surface(nullptr, w1);

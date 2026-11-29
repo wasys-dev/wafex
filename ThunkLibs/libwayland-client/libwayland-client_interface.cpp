@@ -207,6 +207,8 @@ template<> struct fex_gen_config<&::fex_wl_data_source_destroy> : fexgen::custom
 template<> struct fex_gen_config<&::fex_wl_data_device_set_selection> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_wl_data_offer_receive> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_wl_data_offer_destroy> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_clipboard_set_text> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_clipboard_get_text> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_xdg_wm_base_create_positioner> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_xdg_positioner_set_size> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_xdg_positioner_set_anchor_rect> : fexgen::custom_host_impl {};
