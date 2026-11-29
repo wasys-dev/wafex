@@ -2035,3 +2035,123 @@ test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic s
   assert.deepEqual(setPipelines, [1, 2, 3, 2]);
   exec.destroy();
 });
+
+test("Vulkan 0x11C/0x11F mip/layer/compressed uploads and unaligned bufferShadow writeTexture ordering", () => {
+  const ops = [];
+  const mockDevice = {
+    features: { has: (f) => f === "texture-compression-bc" },
+    queue: {
+      submit: (cmds) => ops.push(["submit", cmds.length]),
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) =>
+        ops.push([
+          "writeTexture",
+          dst.texture.id,
+          dst.mipLevel,
+          dst.origin.z,
+          layout.bytesPerRow,
+          layout.rowsPerImage,
+          size[0],
+          size[1],
+          data.byteLength,
+        ]),
+    },
+    createBuffer: (desc) => ({ id: desc.size, desc, destroy() {} }),
+    createTexture: (desc) => ({ id: desc.format === "bc7-rgba-unorm" ? 2 : 1, desc, destroy() {} }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => ops.push(["copyBufferToBuffer"]),
+      copyBufferToTexture: (src, dst, size) =>
+        ops.push([
+          "copyBufferToTexture",
+          dst.texture.id,
+          dst.mipLevel,
+          dst.origin.z,
+          src.bytesPerRow,
+          src.rowsPerImage,
+          size[0],
+          size[1],
+        ]),
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+
+  const staging = new Uint8Array(4096);
+  staging.fill(0xab, 0, 1024);
+
+  const ring = new Uint8Array(1024);
+  const v = new DataView(ring.buffer);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, flags, fill) => {
+    writeHdr(v, off, type, size, flags);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, flags, size, staging));
+    off += size;
+  };
+
+  // Buffer 1 (2048B) + Buffer 2 (2048B) for copyBufferToBuffer ordering check
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 2048, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_BUFFER, 24, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 12, 2048, true);
+  });
+  // Upload 16*16*4 = 1024B into Buffer 1 shadow
+  push(FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 1024, true); v.setUint32(o + 20, 0, true);
+  });
+  // Image 1: 32x32 RGBA8 (2 mips, 2 layers), Image 2: 16x16 BC7 (2 mips, 3 layers)
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, 48, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 32, true); v.setUint32(o + 20, 32, true);
+    v.setUint32(o + 24, 2, true); v.setUint32(o + 28, 37, true); v.setUint32(o + 36, 2, true); v.setUint32(o + 40, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, 48, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 16, 16, true); v.setUint32(o + 20, 16, true);
+    v.setUint32(o + 24, 3, true); v.setUint32(o + 28, 145, true); v.setUint32(o + 36, 2, true); v.setUint32(o + 40, 1, true);
+  });
+  // Record encoder work before unaligned 0x11C to verify flushEncoder() ordering
+  push(FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, 40, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 2, true); v.setBigUint64(o + 32, 64n, true);
+  });
+  // Unaligned 16x16 RGBA8 (bpr=64, mip=1, layer=1) -> must flush encoder then writeTexture
+  push(FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, 40, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 1, true);
+    v.setUint32(o + 16, 0, true); v.setUint32(o + 20, 64, true);
+    v.setUint32(o + 24, 16, true); v.setUint32(o + 28, 16, true);
+    v.setUint32(o + 32, 1, true); v.setUint32(o + 36, 1, true);
+  });
+  // BC7 8x8 (bpr=256 aligned, mip=1, layer=2, flags=1) -> copyBufferToTexture with 2 block rows
+  push(FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, 40, 1, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 2, true);
+    v.setUint32(o + 16, 0, true); v.setUint32(o + 20, 256, true);
+    v.setUint32(o + 24, 8, true); v.setUint32(o + 28, 8, true);
+    v.setUint32(o + 32, 1, true); v.setUint32(o + 36, 2, true);
+  });
+  // 0x11F compressed upload with mipLevel=1, arrayLayer=1, flags=1
+  push(FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, 40, 1, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 12, 0, true);
+    v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 8, true);
+    v.setUint32(o + 24, 8, true); v.setUint32(o + 28, 32, true);
+    v.setUint32(o + 32, 1, true); v.setUint32(o + 36, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, 0, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.deepEqual(ops, [
+    ["copyBufferToBuffer"],
+    ["submit", 1],
+    ["writeTexture", 1, 1, 1, 64, 16, 16, 16, 1024],
+    ["copyBufferToTexture", 2, 1, 2, 256, 2, 8, 8],
+    ["writeTexture", 2, 1, 1, 32, 2, 8, 8, 64],
+    ["submit", 1],
+  ]);
+  exec.destroy();
+});

@@ -637,6 +637,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         height,
         bytesPerRow,
         dataBytes,
+        mipLevel: sizeBytes >= 40 ? view.getUint32(offset + 32, true) : 0,
+        arrayLayer: sizeBytes >= 40 ? view.getUint32(offset + 36, true) : 0,
         data: sliceStaging(stagingOffset, dataBytes),
       };
     }
@@ -886,7 +888,10 @@ export function createVulkanWebGPUExecutor({
     swapchains: new Map(),
     shaders: new Map(),
     buffers: new Map(),
+    bufferSizes: new Map(),
+    bufferShadow: new Map(),
     images: new Map(),
+    imageMeta: new Map(),
     imageViews: new Map(),
     samplers: new Map(),
     setLayouts: new Map(),
@@ -1349,16 +1354,33 @@ export function createVulkanWebGPUExecutor({
           if (usage === (0x0008 | 0x0004)) {
             usage = 0x0100 | 0x0080 | 0x0040 | 0x0020 | 0x0010 | 0x0008 | 0x0004;
           }
+          const alignedSize = Math.max(4, (cmd.sizeBytes + 3) & ~3);
           const buf = device.createBuffer({
-            size: Math.max(4, (cmd.sizeBytes + 3) & ~3),
+            size: alignedSize,
             usage,
           });
           state.buffers.set(cmd.bufferId, buf);
+          state.bufferSizes.set(cmd.bufferId, alignedSize);
+          state.bufferShadow.delete(cmd.bufferId);
           break;
         }
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           const buf = state.buffers.get(cmd.bufferId);
           if (buf) device.queue.writeBuffer(buf, cmd.dstOffset, copyNonShared(cmd.data));
+          const bufSize = Math.max(
+            state.bufferSizes.get(cmd.bufferId) || 0,
+            cmd.dstOffset + cmd.data.byteLength,
+          );
+          if (bufSize <= 64 * 1024 * 1024) {
+            let shadow = state.bufferShadow.get(cmd.bufferId);
+            if (!shadow || shadow.byteLength < bufSize) {
+              const grown = new Uint8Array(bufSize);
+              if (shadow) grown.set(shadow);
+              shadow = grown;
+              state.bufferShadow.set(cmd.bufferId, shadow);
+            }
+            shadow.set(cmd.data, cmd.dstOffset);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE: {
@@ -1382,6 +1404,15 @@ export function createVulkanWebGPUExecutor({
             ...(cmd.samples > 1 ? { sampleCount: cmd.samples } : {}),
           });
           state.images.set(cmd.imageId, tex);
+          state.imageMeta.set(cmd.imageId, {
+            format: texFormat,
+            vkFormat: cmd.format,
+            width: Math.max(1, cmd.width),
+            height: Math.max(1, cmd.height),
+            depthOrLayers: 1,
+            mipLevels: cmd.mipLevels || 1,
+            isCompressed: texFormat.startsWith("bc"),
+          });
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT: {
@@ -1417,6 +1448,15 @@ export function createVulkanWebGPUExecutor({
             ...(isCube ? { textureBindingViewDimensions: "cube" } : {}),
           });
           state.images.set(cmd.imageId, tex);
+          state.imageMeta.set(cmd.imageId, {
+            format: texFormat,
+            vkFormat: cmd.vkFormat,
+            width: Math.max(1, cmd.width),
+            height: Math.max(1, cmd.height),
+            depthOrLayers: Math.max(1, cmd.depthOrLayers),
+            mipLevels: cmd.mipLevels || 1,
+            isCompressed: texFormat.startsWith("bc"),
+          });
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW: {
@@ -1467,11 +1507,24 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING: {
           const tex = state.images.get(cmd.imageId);
           if (tex && typeof device.queue?.writeTexture === "function") {
+            const meta = state.imageMeta.get(cmd.imageId);
+            const isCompressed = Boolean(meta?.isCompressed || (cmd.flags & 1) !== 0);
+            const rowsPerImage = isCompressed
+              ? Math.max(1, Math.ceil(cmd.height / 4))
+              : Math.max(1, cmd.height);
+            const copySize = isCompressed
+              ? [Math.max(4, (cmd.width + 3) & ~3), Math.max(4, (cmd.height + 3) & ~3), 1]
+              : [Math.max(1, cmd.width), Math.max(1, cmd.height), 1];
+            const dst = {
+              texture: tex,
+              mipLevel: cmd.mipLevel || 0,
+              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+            };
             device.queue.writeTexture(
-              { texture: tex },
+              dst,
               copyNonShared(cmd.data),
-              { bytesPerRow: cmd.bytesPerRow || cmd.width * 4, rowsPerImage: cmd.height },
-              [cmd.width, cmd.height, 1],
+              { bytesPerRow: cmd.bytesPerRow || cmd.width * 4, rowsPerImage },
+              copySize,
             );
           }
           break;
@@ -1480,21 +1533,60 @@ export function createVulkanWebGPUExecutor({
           const buf = state.buffers.get(cmd.bufferId);
           const tex = state.images.get(cmd.imageId);
           if (buf && tex) {
-            endCompute();
-            endRender();
-            const enc = ensureEncoder();
-            if (typeof enc.copyBufferToTexture === "function") {
-              enc.copyBufferToTexture(
-                {
-                  buffer: buf,
-                  offset: cmd.bufferOffset,
-                  bytesPerRow: ((cmd.bytesPerRow || cmd.width * 4) + 255) & ~255,
-                  rowsPerImage: cmd.height,
-                },
-                { texture: tex },
-                [cmd.width, cmd.height, 1],
+            const meta = state.imageMeta.get(cmd.imageId);
+            const isCompressed = Boolean(meta?.isCompressed || (cmd.flags & 1) !== 0);
+            const blockBytes =
+              meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
+            const rawBpr =
+              cmd.bytesPerRow ||
+              (isCompressed
+                ? Math.max(1, Math.ceil(cmd.width / 4)) * blockBytes
+                : cmd.width * 4);
+            const rowsPerImage = isCompressed
+              ? Math.max(1, Math.ceil(cmd.height / 4))
+              : Math.max(1, cmd.height);
+            const copySize = isCompressed
+              ? [Math.max(4, (cmd.width + 3) & ~3), Math.max(4, (cmd.height + 3) & ~3), 1]
+              : [Math.max(1, cmd.width), Math.max(1, cmd.height), 1];
+            const dst = {
+              texture: tex,
+              mipLevel: cmd.mipLevel || 0,
+              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+            };
+            const shadow = state.bufferShadow.get(cmd.bufferId);
+            const neededBytes = rawBpr * rowsPerImage;
+            if (
+              rawBpr % 256 !== 0 &&
+              shadow &&
+              cmd.bufferOffset + neededBytes <= shadow.byteLength &&
+              typeof device.queue?.writeTexture === "function"
+            ) {
+              if (didRecordEncoderWork) {
+                flushEncoder();
+              }
+              device.queue.writeTexture(
+                dst,
+                copyNonShared(shadow.subarray(cmd.bufferOffset, cmd.bufferOffset + neededBytes)),
+                { bytesPerRow: rawBpr, rowsPerImage },
+                copySize,
               );
-              didRecordEncoderWork = true;
+            } else {
+              endCompute();
+              endRender();
+              const enc = ensureEncoder();
+              if (typeof enc.copyBufferToTexture === "function") {
+                enc.copyBufferToTexture(
+                  {
+                    buffer: buf,
+                    offset: cmd.bufferOffset,
+                    bytesPerRow: (rawBpr + 255) & ~255,
+                    rowsPerImage,
+                  },
+                  dst,
+                  copySize,
+                );
+                didRecordEncoderWork = true;
+              }
             }
           }
           break;
@@ -2235,7 +2327,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.pushConstantBuffer = null;
     state.pushConstantSize = 0;
     state.buffers.clear();
+    state.bufferSizes.clear();
+    state.bufferShadow.clear();
     state.images.clear();
+    state.imageMeta.clear();
     state.pipelines.clear();
     state.shaders.clear();
     state.vertexLayouts.clear();
