@@ -2349,3 +2349,84 @@ test("Vulkan 0x12E..0x134 copyImageToBuffer, clears, resolveImage, depthBias, an
   assert.ok(ops.some((x) => x[0] === "destroyQuerySet"));
   exec.destroy();
 });
+
+test("Vulkan 0x134 resolveQuerySet with timestamp-query and software fallback without feature", () => {
+  const ops = [];
+  const createdBuffers = [];
+  const mockDevice = {
+    features: { has: (f) => f === "timestamp-query" },
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createBuffer: (desc) => {
+      const b = { id: createdBuffers.length + 1, desc, destroy: () => ops.push(["destroyResolveBuf"]) };
+      createdBuffers.push(b);
+      return b;
+    },
+    createQuerySet: (desc) => {
+      ops.push(["createQuerySet", desc.type, desc.count]);
+      return { type: desc.type, destroy: () => ops.push(["destroyQuerySet", desc.type]) };
+    },
+    createCommandEncoder: () => ({
+      writeTimestamp: (_qs, q) => ops.push(["writeTimestamp", q]),
+      resolveQuerySet: (qs, first, count, buf, off) =>
+        ops.push(["resolveQuerySet", qs.type, first, count, buf.id, off]),
+      beginRenderPass: () => ({
+        beginOcclusionQuery: (q) => ops.push(["beginOcc", q]),
+        endOcclusionQuery: () => ops.push(["endOcc"]),
+        end: () => ops.push(["endRP"]),
+      }),
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 32, height: 32 },
+  });
+
+  const ring = new Uint8Array(512);
+  const v = new DataView(ring.buffer);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, fill) => {
+    writeHdr(v, off, type, size, 0);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, 0, size, new Uint8Array(0)));
+    off += size;
+  };
+
+  // Pool 1: timestamp (4), Pool 2: occlusion (2)
+  push(FexGpuVulkanOpcode.VK_CMD_QUERY_OP, 32, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 1, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 24, 4, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_QUERY_OP, 32, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 2, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 24, 2, true);
+  });
+  // WRITE_TIMESTAMP outside render pass -> immediate resolveQuerySet
+  push(FexGpuVulkanOpcode.VK_CMD_QUERY_OP, 32, (o) => {
+    v.setUint32(o + 8, 6, true); v.setUint32(o + 12, 1, true); v.setUint32(o + 20, 1, true); v.setUint32(o + 24, 1, true);
+  });
+  // Occlusion query inside render pass -> resolved on endRender
+  push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 32, true); v.setUint32(o + 20, 32, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_QUERY_OP, 32, (o) => {
+    v.setUint32(o + 8, 4, true); v.setUint32(o + 12, 2, true); v.setUint32(o + 20, 0, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_QUERY_OP, 32, (o) => {
+    v.setUint32(o + 8, 5, true); v.setUint32(o + 12, 2, true); v.setUint32(o + 20, 0, true); v.setUint32(o + 24, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, () => {});
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.ok(createdBuffers.every((b) => (b.desc.usage & (0x0200 | 0x0004)) === (0x0200 | 0x0004)));
+  assert.ok(ops.some((x) => x[0] === "writeTimestamp" && x[1] === 1));
+  assert.ok(ops.some((x) => x[0] === "resolveQuerySet" && x[1] === "timestamp" && x[2] === 1 && x[3] === 1));
+  const endRpIdx = ops.findIndex((x) => x[0] === "endRP");
+  const occResIdx = ops.findIndex((x) => x[0] === "resolveQuerySet" && x[1] === "occlusion");
+  assert.ok(occResIdx > endRpIdx, "occlusion resolveQuerySet must happen after endRenderPass");
+  exec.destroy();
+  assert.ok(ops.some((x) => x[0] === "destroyResolveBuf"));
+});

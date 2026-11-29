@@ -216,3 +216,26 @@ test("lowerPushConstantsWgsl rewrites var<immediate>/var<push_constant> and comp
     }
   }
 });
+
+test("splitCombinedImageSamplers + lowerPushConstantsWgsl handles multi-sampler multi-set + push constants", () => {
+  const spv = compileGlslToSpirv(
+    `#version 450
+layout(set = 0, binding = 1) uniform sampler2D texA;
+layout(set = 1, binding = 2) uniform sampler2D texB;
+layout(push_constant) uniform PC { vec4 tint; } pc;
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 fragColor;
+void main() {
+  fragColor = (texture(texA, uv) + texture(texB, uv)) * pc.tint;
+}
+`,
+    "frag",
+  );
+  const wgsl = nagaCompile(spv);
+  assert.match(wgsl, /@group\(0\)\s*@binding\(1\)/);
+  assert.match(wgsl, /@group\(0\)\s*@binding\(17\)/);
+  assert.match(wgsl, /@group\(1\)\s*@binding\(2\)/);
+  assert.match(wgsl, /@group\(1\)\s*@binding\(18\)/);
+  assert.match(wgsl, /@group\(2\)\s*@binding\(0\)\s*var<uniform>/);
+  assert.doesNotMatch(wgsl, /var<(?:immediate|push_constant)>/);
+});

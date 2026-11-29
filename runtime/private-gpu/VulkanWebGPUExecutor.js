@@ -1240,6 +1240,32 @@ export function createVulkanWebGPUExecutor({
       activeComputePipeline = null;
       activeComputePipelineEntry = null;
     };
+    const resolvePendingQueries = () => {
+      for (const pool of state.queryPools.values()) {
+        if (!pool.pendingResolve || !pool.querySet) continue;
+        const enc = ensureEncoder();
+        if (typeof enc.resolveQuerySet === "function") {
+          const needed = Math.max(8, pool.count * 8);
+          if (!pool.resolveBuffer || pool.resolveBufferBytes < needed) {
+            pool.resolveBuffer?.destroy?.();
+            pool.resolveBuffer = device.createBuffer({
+              size: needed,
+              usage: 0x0200 | 0x0004,
+            });
+            pool.resolveBufferBytes = needed;
+          }
+          enc.resolveQuerySet(
+            pool.querySet,
+            pool.pendingResolve.firstQuery,
+            pool.pendingResolve.queryCount,
+            pool.resolveBuffer,
+            0,
+          );
+          didRecordEncoderWork = true;
+        }
+        pool.pendingResolve = null;
+      }
+    };
     const endRender = () => {
       if (renderPass) {
         renderPass.end();
@@ -1248,6 +1274,7 @@ export function createVulkanWebGPUExecutor({
       activeRenderPassDesc = null;
       activeGraphicsPipeline = null;
       activeGraphicsPipelineEntry = null;
+      resolvePendingQueries();
     };
     const getPushBuffer = (slotIdx, minBytes = 256) => {
       const needed = Math.max(256, ((minBytes + 255) & ~255));
@@ -2525,6 +2552,18 @@ export function createVulkanWebGPUExecutor({
           break;
         case FexGpuVulkanOpcode.VK_CMD_QUERY_OP: {
           const pool = state.queryPools.get(cmd.poolId);
+          const ensureQueryResolveBuffer = (p) => {
+            const needed = Math.max(8, p.count * 8);
+            if (!p.resolveBuffer || p.resolveBufferBytes < needed) {
+              p.resolveBuffer?.destroy?.();
+              p.resolveBuffer = device.createBuffer({
+                size: needed,
+                usage: 0x0200 | 0x0004, // QUERY_RESOLVE | COPY_SRC
+              });
+              p.resolveBufferBytes = needed;
+            }
+            return p.resolveBuffer;
+          };
           if (cmd.opKind === 1) {
             const count = Math.max(1, cmd.queryCount);
             const canTs =
@@ -2538,6 +2577,10 @@ export function createVulkanWebGPUExecutor({
                 : null;
             state.queryPools.set(cmd.poolId, {
               querySet,
+              resolveBuffer: null,
+              resolveBufferBytes: 0,
+              pendingResolve: null,
+              lastBeginQuery: 0,
               type: cmd.queryType,
               count,
               values: new BigUint64Array(count),
@@ -2545,12 +2588,14 @@ export function createVulkanWebGPUExecutor({
             });
           } else if (cmd.opKind === 2 && pool) {
             pool.querySet?.destroy?.();
+            pool.resolveBuffer?.destroy?.();
             state.queryPools.delete(cmd.poolId);
           } else if (cmd.opKind === 3 && pool) {
             const end = Math.min(pool.count, cmd.firstQuery + cmd.queryCount);
             pool.values.fill(0n, cmd.firstQuery, end);
           } else if (cmd.opKind === 4 && pool) {
             pool.active = true;
+            pool.lastBeginQuery = cmd.firstQuery;
             if (
               renderPass &&
               pool.querySet &&
@@ -2569,12 +2614,50 @@ export function createVulkanWebGPUExecutor({
             ) {
               renderPass.endOcclusionQuery();
             }
+            if (pool.querySet) {
+              const qFirst = cmd.firstQuery || pool.lastBeginQuery || 0;
+              const qCount = Math.max(1, cmd.queryCount || 1);
+              if (!renderPass) {
+                const enc = ensureEncoder();
+                if (typeof enc.resolveQuerySet === "function") {
+                  enc.resolveQuerySet(
+                    pool.querySet,
+                    qFirst,
+                    qCount,
+                    ensureQueryResolveBuffer(pool),
+                    0,
+                  );
+                  didRecordEncoderWork = true;
+                }
+              } else {
+                pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
+              }
+            }
           } else if (cmd.opKind === 6 && pool) {
             if (cmd.firstQuery < pool.count) {
               pool.values[cmd.firstQuery] = BigInt(Date.now()) * 1000000n;
             }
-            if (pool.querySet && typeof encoder?.writeTimestamp === "function") {
-              encoder.writeTimestamp(pool.querySet, cmd.firstQuery);
+            if (pool.querySet) {
+              const enc = ensureEncoder();
+              if (typeof enc.writeTimestamp === "function") {
+                enc.writeTimestamp(pool.querySet, cmd.firstQuery);
+                didRecordEncoderWork = true;
+              }
+              const qCount = Math.max(1, cmd.queryCount || 1);
+              if (!renderPass) {
+                if (typeof enc.resolveQuerySet === "function") {
+                  enc.resolveQuerySet(
+                    pool.querySet,
+                    cmd.firstQuery,
+                    qCount,
+                    ensureQueryResolveBuffer(pool),
+                    0,
+                  );
+                  didRecordEncoderWork = true;
+                }
+              } else {
+                pool.pendingResolve = { firstQuery: cmd.firstQuery, queryCount: qCount };
+              }
             }
           }
           break;
@@ -2770,7 +2853,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.readbackScratch?.destroy?.();
     state.readbackScratch = null;
     state.readbackScratchSize = 0;
-    for (const pool of state.queryPools.values()) pool?.querySet?.destroy?.();
+    for (const pool of state.queryPools.values()) {
+      pool?.querySet?.destroy?.();
+      pool?.resolveBuffer?.destroy?.();
+    }
     state.queryPools.clear();
     state.depthTexture?.destroy?.();
     state.depthTexture = null;
