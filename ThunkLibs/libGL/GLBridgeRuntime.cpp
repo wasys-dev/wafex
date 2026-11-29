@@ -2,6 +2,8 @@
 #include "GLBridgeRuntime.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -102,12 +104,49 @@ struct GpuContextState {
   uint32_t next_texture_id = 1;
   uint32_t next_vao_id = 1;
   uint32_t next_fbo_id = 1;
+  uint32_t next_list_id = 1;
   uint32_t bound_array_buffer = 0;
   uint32_t bound_element_buffer = 0;
   uint32_t bound_texture_2d = 0;
   uint32_t bound_framebuffer = 0;
   uint32_t current_program = 0;
   int32_t viewport[4] = {0, 0, 0, 0};
+
+  // GL 1.x fixed-function state.
+  struct GL1Vert {
+    float x, y, z;
+    float nx, ny, nz;
+  };
+  struct GL1Chunk {
+    float rgba[4] = {0.8f, 0.8f, 0.8f, 1.0f};
+    std::vector<GL1Vert> verts;
+    GLuint vbo = 0;
+  };
+  struct GL1DisplayList {
+    std::vector<GL1Chunk> chunks;
+  };
+
+  GLenum matrix_mode = 0x1700u; // GL_MODELVIEW
+  std::vector<std::array<float, 16>> mv_stack = {{
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+  }};
+  std::vector<std::array<float, 16>> proj_stack = {{
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+  }};
+  float light0_pos[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+  float material_rgba[4] = {0.8f, 0.8f, 0.8f, 1.0f};
+  GLuint recording_list = 0;
+  GLenum recording_mode = 0;
+  bool in_begin = false;
+  GLenum begin_mode = 0;
+  float cur_normal[3] = {0.0f, 0.0f, 1.0f};
+  std::vector<GL1Vert> prim_verts;
+  std::unordered_map<GLuint, GL1DisplayList> display_lists;
+  GLuint gl1_program = 0;
+  GLint gl1_loc_proj = -1;
+  GLint gl1_loc_mv = -1;
+  GLint gl1_loc_light = -1;
+  GLint gl1_loc_color = -1;
 
   std::unordered_map<uint32_t, uint32_t> shader_types;
   std::unordered_map<uint32_t, ProgramAttachments> programs;
@@ -1117,6 +1156,370 @@ void fex_SDL_GL_SwapWindow(SDL_Window* window) {
   pkt.swap_interval = ctx->swap_interval;
   ctx->Enqueue(FEX_GPU_CMD_SWAP_BUFFERS, pkt);
   ctx->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
+}
+
+static std::vector<std::array<float, 16>>& ActiveMatrixStack(fex::gpu::GpuContextState* ctx) {
+  return (ctx->matrix_mode == 0x1701u) ? ctx->proj_stack : ctx->mv_stack;
+}
+
+static void Mat4Mul(const float a[16], const float b[16], float out[16]) {
+  float r[16]{};
+  for (int col = 0; col < 4; ++col) {
+    for (int row = 0; row < 4; ++row) {
+      r[col * 4 + row] =
+          a[0 * 4 + row] * b[col * 4 + 0] +
+          a[1 * 4 + row] * b[col * 4 + 1] +
+          a[2 * 4 + row] * b[col * 4 + 2] +
+          a[3 * 4 + row] * b[col * 4 + 3];
+    }
+  }
+  std::memcpy(out, r, sizeof(r));
+}
+
+static bool EnsureGL1Program(fex::gpu::GpuContextState* ctx) {
+  if (ctx->gl1_program != 0) {
+    return true;
+  }
+  static const char* kVs =
+      "#version 300 es\n"
+      "layout(location=0) in vec3 aPos;\n"
+      "layout(location=1) in vec3 aNormal;\n"
+      "uniform mat4 uProjection;\n"
+      "uniform mat4 uModelView;\n"
+      "uniform vec4 uLightPos;\n"
+      "uniform vec4 uColor;\n"
+      "out vec4 vColor;\n"
+      "void main() {\n"
+      "  vec4 eyePos = uModelView * vec4(aPos, 1.0);\n"
+      "  vec3 n = normalize(mat3(uModelView) * aNormal);\n"
+      "  vec3 l = normalize(uLightPos.xyz - eyePos.xyz * uLightPos.w);\n"
+      "  float diff = max(dot(n, l), 0.0);\n"
+      "  vColor = vec4(uColor.rgb * (0.2 + 0.8 * diff), uColor.a);\n"
+      "  gl_Position = uProjection * eyePos;\n"
+      "}\n";
+  static const char* kFs =
+      "#version 300 es\n"
+      "precision mediump float;\n"
+      "in vec4 vColor;\n"
+      "out vec4 FragColor;\n"
+      "void main() {\n"
+      "  FragColor = vColor;\n"
+      "}\n";
+  const GLuint vs = fex_glCreateShader(GL_VERTEX_SHADER);
+  fex_glShaderSource(vs, 1, &kVs, nullptr);
+  fex_glCompileShader(vs);
+  const GLuint fs = fex_glCreateShader(GL_FRAGMENT_SHADER);
+  fex_glShaderSource(fs, 1, &kFs, nullptr);
+  fex_glCompileShader(fs);
+  const GLuint prog = fex_glCreateProgram();
+  fex_glAttachShader(prog, vs);
+  fex_glAttachShader(prog, fs);
+  fex_glLinkProgram(prog);
+  ctx->gl1_program = prog;
+  ctx->gl1_loc_proj = fex_glGetUniformLocation(prog, "uProjection");
+  ctx->gl1_loc_mv = fex_glGetUniformLocation(prog, "uModelView");
+  ctx->gl1_loc_light = fex_glGetUniformLocation(prog, "uLightPos");
+  ctx->gl1_loc_color = fex_glGetUniformLocation(prog, "uColor");
+  return prog != 0;
+}
+
+static void DrawGL1Chunks(fex::gpu::GpuContextState* ctx,
+                          std::vector<fex::gpu::GpuContextState::GL1Chunk>& chunks) {
+  if (!EnsureGL1Program(ctx)) {
+    return;
+  }
+  fex_glUseProgram(ctx->gl1_program);
+  fex_glUniformMatrix4fv(ctx->gl1_loc_proj, 1, GL_FALSE, ctx->proj_stack.back().data());
+  fex_glUniformMatrix4fv(ctx->gl1_loc_mv, 1, GL_FALSE, ctx->mv_stack.back().data());
+  fex_glUniform4fv(ctx->gl1_loc_light, 1, ctx->light0_pos);
+  for (auto& chunk : chunks) {
+    if (chunk.verts.empty()) {
+      continue;
+    }
+    if (chunk.vbo == 0) {
+      fex_glGenBuffers(1, &chunk.vbo);
+      fex_glBindBuffer(GL_ARRAY_BUFFER, chunk.vbo);
+      fex_glBufferData(GL_ARRAY_BUFFER,
+                       static_cast<GLsizeiptr>(chunk.verts.size() * sizeof(fex::gpu::GpuContextState::GL1Vert)),
+                       chunk.verts.data(), GL_STATIC_DRAW);
+    } else {
+      fex_glBindBuffer(GL_ARRAY_BUFFER, chunk.vbo);
+    }
+    fex_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
+                              static_cast<GLsizei>(sizeof(fex::gpu::GpuContextState::GL1Vert)),
+                              reinterpret_cast<const void*>(0));
+    fex_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE,
+                              static_cast<GLsizei>(sizeof(fex::gpu::GpuContextState::GL1Vert)),
+                              reinterpret_cast<const void*>(12));
+    fex_glEnableVertexAttribArray(0);
+    fex_glEnableVertexAttribArray(1);
+    fex_glUniform4fv(ctx->gl1_loc_color, 1, chunk.rgba);
+    fex_glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(chunk.verts.size()));
+  }
+}
+
+static void TriangulatePrimitive(GLenum mode,
+                                 const std::vector<fex::gpu::GpuContextState::GL1Vert>& in,
+                                 std::vector<fex::gpu::GpuContextState::GL1Vert>& out) {
+  const size_t n = in.size();
+  if (mode == GL_TRIANGLES) {
+    out.insert(out.end(), in.begin(), in.end());
+  } else if (mode == 0x0005u) { // GL_TRIANGLE_STRIP
+    for (size_t i = 2; i < n; ++i) {
+      if ((i & 1u) == 0u) {
+        out.push_back(in[i - 2]);
+        out.push_back(in[i - 1]);
+        out.push_back(in[i]);
+      } else {
+        out.push_back(in[i - 1]);
+        out.push_back(in[i - 2]);
+        out.push_back(in[i]);
+      }
+    }
+  } else if (mode == 0x0007u) { // GL_QUADS
+    for (size_t i = 0; i + 3 < n; i += 4) {
+      out.push_back(in[i]);
+      out.push_back(in[i + 1]);
+      out.push_back(in[i + 2]);
+      out.push_back(in[i]);
+      out.push_back(in[i + 2]);
+      out.push_back(in[i + 3]);
+    }
+  } else if (mode == 0x0008u) { // GL_QUAD_STRIP
+    for (size_t i = 0; i + 3 < n; i += 2) {
+      out.push_back(in[i]);
+      out.push_back(in[i + 1]);
+      out.push_back(in[i + 3]);
+      out.push_back(in[i]);
+      out.push_back(in[i + 3]);
+      out.push_back(in[i + 2]);
+    }
+  } else if (mode == 0x0009u || mode == 0x0006u) { // GL_POLYGON / GL_TRIANGLE_FAN
+    for (size_t i = 1; i + 1 < n; ++i) {
+      out.push_back(in[0]);
+      out.push_back(in[i]);
+      out.push_back(in[i + 1]);
+    }
+  }
+}
+
+void fex_glMatrixMode(GLenum mode) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (ctx) {
+    ctx->matrix_mode = mode;
+  }
+}
+
+void fex_glLoadIdentity(void) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  auto& st = ActiveMatrixStack(ctx);
+  st.back() = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+}
+
+void fex_glPushMatrix(void) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  auto& st = ActiveMatrixStack(ctx);
+  if (st.size() < 64u) {
+    st.push_back(st.back());
+  }
+}
+
+void fex_glPopMatrix(void) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  auto& st = ActiveMatrixStack(ctx);
+  if (st.size() > 1u) {
+    st.pop_back();
+  }
+}
+
+void fex_glFrustum(double left, double right, double bottom, double top, double near_val, double far_val) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || right == left || top == bottom || far_val == near_val) return;
+  const float rl = static_cast<float>(right - left);
+  const float tb = static_cast<float>(top - bottom);
+  const float fn = static_cast<float>(far_val - near_val);
+  const float n2 = static_cast<float>(2.0 * near_val);
+  const float m[16] = {
+      n2 / rl, 0.0f, 0.0f, 0.0f,
+      0.0f, n2 / tb, 0.0f, 0.0f,
+      static_cast<float>(right + left) / rl, static_cast<float>(top + bottom) / tb,
+      -static_cast<float>(far_val + near_val) / fn, -1.0f,
+      0.0f, 0.0f, -static_cast<float>(2.0 * far_val * near_val) / fn, 0.0f,
+  };
+  auto& cur = ActiveMatrixStack(ctx).back();
+  Mat4Mul(cur.data(), m, cur.data());
+}
+
+void fex_glTranslatef(GLfloat x, GLfloat y, GLfloat z) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
+  auto& cur = ActiveMatrixStack(ctx).back();
+  Mat4Mul(cur.data(), m, cur.data());
+}
+
+void fex_glTranslated(double x, double y, double z) {
+  fex_glTranslatef(static_cast<GLfloat>(x), static_cast<GLfloat>(y), static_cast<GLfloat>(z));
+}
+
+void fex_glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  const float len = std::sqrt(x * x + y * y + z * z);
+  if (len <= 1e-6f) return;
+  x /= len;
+  y /= len;
+  z /= len;
+  const float rad = angle * (3.14159265358979323846f / 180.0f);
+  const float c = std::cos(rad);
+  const float s = std::sin(rad);
+  const float ic = 1.0f - c;
+  const float m[16] = {
+      x * x * ic + c, y * x * ic + z * s, z * x * ic - y * s, 0.0f,
+      x * y * ic - z * s, y * y * ic + c, z * y * ic + x * s, 0.0f,
+      x * z * ic + y * s, y * z * ic - x * s, z * z * ic + c, 0.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+  };
+  auto& cur = ActiveMatrixStack(ctx).back();
+  Mat4Mul(cur.data(), m, cur.data());
+}
+
+void fex_glLightfv(GLenum light, GLenum pname, const GLfloat* params) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || !params) return;
+  if (light == 0x4000u && pname == 0x1203u) { // GL_LIGHT0, GL_POSITION
+    std::memcpy(ctx->light0_pos, params, sizeof(ctx->light0_pos));
+  }
+}
+
+void fex_glMaterialfv(GLenum face, GLenum pname, const GLfloat* params) {
+  (void)face;
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || !params) return;
+  if (pname == 0x1602u || pname == 0x1201u) { // GL_AMBIENT_AND_DIFFUSE / GL_DIFFUSE
+    std::memcpy(ctx->material_rgba, params, sizeof(ctx->material_rgba));
+  }
+}
+
+void fex_glShadeModel(GLenum mode) { (void)mode; }
+void fex_glDrawBuffer(GLenum mode) { (void)mode; }
+
+GLuint fex_glGenLists(GLsizei range) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || range <= 0) return 0u;
+  const GLuint base = ctx->next_list_id;
+  ctx->next_list_id += static_cast<uint32_t>(range);
+  return base;
+}
+
+void fex_glDeleteLists(GLuint list, GLsizei range) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || range <= 0) return;
+  for (GLsizei i = 0; i < range; ++i) {
+    ctx->display_lists.erase(list + static_cast<GLuint>(i));
+  }
+}
+
+void fex_glNewList(GLuint list, GLenum mode) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || list == 0) return;
+  ctx->recording_list = list;
+  ctx->recording_mode = mode;
+  ctx->display_lists[list].chunks.clear();
+}
+
+void fex_glEndList(void) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  const GLuint list = ctx->recording_list;
+  const GLenum mode = ctx->recording_mode;
+  ctx->recording_list = 0;
+  ctx->recording_mode = 0;
+  if (list != 0 && mode == 0x1301u) { // GL_COMPILE_AND_EXECUTE
+    fex_glCallList(list);
+  }
+}
+
+void fex_glCallList(GLuint list) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  auto it = ctx->display_lists.find(list);
+  if (it == ctx->display_lists.end()) return;
+  DrawGL1Chunks(ctx, it->second.chunks);
+}
+
+void fex_glBegin(GLenum mode) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  ctx->in_begin = true;
+  ctx->begin_mode = mode;
+  ctx->prim_verts.clear();
+}
+
+void fex_glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) return;
+  ctx->cur_normal[0] = nx;
+  ctx->cur_normal[1] = ny;
+  ctx->cur_normal[2] = nz;
+}
+
+void fex_glVertex3f(GLfloat x, GLfloat y, GLfloat z) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || !ctx->in_begin) return;
+  ctx->prim_verts.push_back({x, y, z, ctx->cur_normal[0], ctx->cur_normal[1], ctx->cur_normal[2]});
+}
+
+void fex_glEnd(void) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || !ctx->in_begin) return;
+  ctx->in_begin = false;
+  fex::gpu::GpuContextState::GL1Chunk chunk{};
+  std::memcpy(chunk.rgba, ctx->material_rgba, sizeof(chunk.rgba));
+  TriangulatePrimitive(ctx->begin_mode, ctx->prim_verts, chunk.verts);
+  ctx->prim_verts.clear();
+  if (chunk.verts.empty()) {
+    return;
+  }
+  if (ctx->recording_list != 0) {
+    ctx->display_lists[ctx->recording_list].chunks.push_back(std::move(chunk));
+  } else {
+    std::vector<fex::gpu::GpuContextState::GL1Chunk> immediate(1);
+    immediate[0] = std::move(chunk);
+    DrawGL1Chunks(ctx, immediate);
+  }
+}
+
+uintptr_t fex_glXCreateContext(uintptr_t dpy, uintptr_t vis, uintptr_t share_list, int direct) {
+  (void)dpy;
+  (void)vis;
+  (void)share_list;
+  (void)direct;
+  return reinterpret_cast<uintptr_t>(fex::gpu::CreateGpuContext(1));
+}
+
+void fex_glXDestroyContext(uintptr_t dpy, uintptr_t ctx) {
+  (void)dpy;
+  fex::gpu::DestroyGpuContext(reinterpret_cast<fex::gpu::GpuContextState*>(ctx));
+}
+
+int fex_glXMakeCurrent(uintptr_t dpy, uintptr_t drawable, uintptr_t ctx) {
+  (void)dpy;
+  auto* gctx = reinterpret_cast<fex::gpu::GpuContextState*>(ctx);
+  if (gctx && drawable != 0) {
+    gctx->disp_handle = static_cast<int32_t>(drawable & 0x7FFFFFFFu);
+  }
+  fex::gpu::MakeGpuContextCurrent(gctx);
+  return 1;
+}
+
+void fex_glXSwapBuffers(uintptr_t dpy, uintptr_t drawable) {
+  (void)dpy;
+  (void)drawable;
+  fex_SDL_GL_SwapWindow(nullptr);
 }
 
 } // extern "C"

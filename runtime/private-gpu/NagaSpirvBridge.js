@@ -319,3 +319,121 @@ export function createNagaSpirvCompiler(wasmBytes) {
     return text;
   };
 }
+
+/**
+ * Persistent WGSL cache backed by IndexedDB in browser contexts, with automatic
+ * in-memory Map fallback when `indexedDB` is unavailable (e.g. Node/headless).
+ *
+ * @param {string} [dbName]
+ */
+export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
+  const mem = new Map();
+  const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
+  if (!idb || typeof idb.open !== "function") {
+    return {
+      backend: "memory",
+      async get(hash) {
+        return mem.get(hash);
+      },
+      async set(hash, wgsl) {
+        mem.set(hash, wgsl);
+      },
+      async loadAll(targetMap) {
+        let count = 0;
+        if (targetMap && typeof targetMap.set === "function") {
+          for (const [k, v] of mem.entries()) {
+            targetMap.set(k, v);
+            count++;
+          }
+        }
+        return count;
+      },
+    };
+  }
+
+  let dbPromise = null;
+  const openDb = () => {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const req = idb.open(dbName, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("wgsl")) {
+            db.createObjectStore("wgsl", { keyPath: "hash" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    return dbPromise;
+  };
+
+  return {
+    backend: "indexeddb",
+    async get(hash) {
+      if (mem.has(hash)) return mem.get(hash);
+      try {
+        const db = await openDb();
+        return await new Promise((resolve) => {
+          const tx = db.transaction("wgsl", "readonly");
+          const req = tx.objectStore("wgsl").get(hash);
+          req.onsuccess = () => {
+            const val = req.result?.wgsl;
+            if (typeof val === "string") mem.set(hash, val);
+            resolve(val);
+          };
+          req.onerror = () => resolve(undefined);
+        });
+      } catch {
+        return mem.get(hash);
+      }
+    },
+    async set(hash, wgsl) {
+      mem.set(hash, wgsl);
+      try {
+        const db = await openDb();
+        await new Promise((resolve) => {
+          const tx = db.transaction("wgsl", "readwrite");
+          tx.objectStore("wgsl").put({ hash, wgsl });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        });
+      } catch {
+        // Ignore IDB write errors; in-memory cache remains populated.
+      }
+    },
+    async loadAll(targetMap) {
+      let count = 0;
+      try {
+        const db = await openDb();
+        await new Promise((resolve) => {
+          const tx = db.transaction("wgsl", "readonly");
+          const req = tx.objectStore("wgsl").getAll();
+          req.onsuccess = () => {
+            const rows = Array.isArray(req.result) ? req.result : [];
+            for (const row of rows) {
+              if (row && typeof row.hash === "string" && typeof row.wgsl === "string") {
+                mem.set(row.hash, row.wgsl);
+                if (targetMap && typeof targetMap.set === "function") {
+                  targetMap.set(row.hash, row.wgsl);
+                }
+                count++;
+              }
+            }
+            resolve();
+          };
+          req.onerror = () => resolve();
+        });
+      } catch {
+        if (targetMap && typeof targetMap.set === "function") {
+          for (const [k, v] of mem.entries()) {
+            targetMap.set(k, v);
+            count++;
+          }
+        }
+      }
+      return count;
+    },
+  };
+}

@@ -213,7 +213,7 @@ function setupDisplayBridge() {
   const status = document.querySelector("#display-status");
   const gpuStatus = document.querySelector("#gpu-status");
   container.hidden = false;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   let activeInputRing = null;
 
   function modifiersFromEvent(ev) {
@@ -297,6 +297,7 @@ function setupDisplayBridge() {
   let gpuRoundPresents = 0;
   let gpuFirstPresentMs = 0;
   let gpuBackendLabel = "";
+  let gpuCompilerLabel = "";
   const formatFps = (count, firstMs, nowMs) => {
     const dt = nowMs - firstMs;
     return count > 1 && dt > 0 ? ((count - 1) * 1000 / dt).toFixed(1) : "0.0";
@@ -329,9 +330,11 @@ function setupDisplayBridge() {
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
+      gpuCompilerLabel = msg.shaderCompiler ? String(msg.shaderCompiler) : "";
       gpuRoundPresents = 0;
       gpuFirstPresentMs = 0;
-      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount}`;
+      const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
+      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag} presents=${gpuPresentCount}`;
     } else if (msg.type === "gpu_frame_bitmap") {
       if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
         canvas.width = msg.width;
@@ -347,7 +350,8 @@ function setupDisplayBridge() {
       if (!gpuBackendLabel && msg.backend) {
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
       }
-      gpuStatus.textContent = `gpu=${gpuBackendLabel} presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`;
+      const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
+      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag} presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`;
     }
   };
 }

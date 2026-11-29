@@ -319,6 +319,12 @@ int main(int Argc, char** Argv) {
   if (getenv("DISPLAY") == NULL) {
     (void)setenv("DISPLAY", ":0", 0);
   }
+  if (getenv("WAYLAND_DISPLAY") == NULL) {
+    (void)setenv("WAYLAND_DISPLAY", "wayland-0", 0);
+  }
+  if (getenv("XDG_RUNTIME_DIR") == NULL) {
+    (void)setenv("XDG_RUNTIME_DIR", "/tmp", 0);
+  }
   if (!GuestArgumentsFit(&GuestArguments, BinfmtArgv0, GuestPath)) {
     FailAndPark("guest argv and environment exceed ARG_MAX");
   }

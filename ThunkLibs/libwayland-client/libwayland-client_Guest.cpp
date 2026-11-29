@@ -11,7 +11,9 @@ $end_info$
 
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <unistd.h>
 
 #include "thunkgen_guest_libwayland-client.inl"
@@ -570,6 +572,590 @@ void fex_wl_surface_destroy(wl_surface* surface) {
     }
   }
   fexfn_pack_fex_wl_surface_destroy(surface);
+}
+
+struct wl_std_interface {
+  const char* name;
+  int version;
+  int method_count;
+  const void* methods;
+  int event_count;
+  const void* events;
+};
+
+struct wl_std_array {
+  size_t size;
+  size_t alloc;
+  void* data;
+};
+
+#define WL_IFACE_DEF(sym, ver) \
+  const wl_std_interface sym = {#sym == nullptr ? "" : nullptr, ver, 0, nullptr, 0, nullptr}
+
+const wl_std_interface wl_display_interface = {"wl_display", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_registry_interface = {"wl_registry", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_callback_interface = {"wl_callback", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_compositor_interface = {"wl_compositor", 4, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_shm_pool_interface = {"wl_shm_pool", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_shm_interface = {"wl_shm", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_buffer_interface = {"wl_buffer", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_data_offer_interface = {"wl_data_offer", 3, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_data_source_interface = {"wl_data_source", 3, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_data_device_interface = {"wl_data_device", 3, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_data_device_manager_interface = {"wl_data_device_manager", 3, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_shell_interface = {"wl_shell", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_shell_surface_interface = {"wl_shell_surface", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_surface_interface = {"wl_surface", 4, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_seat_interface = {"wl_seat", 5, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_pointer_interface = {"wl_pointer", 5, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_keyboard_interface = {"wl_keyboard", 5, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_touch_interface = {"wl_touch", 5, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_output_interface = {"wl_output", 3, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_region_interface = {"wl_region", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_subcompositor_interface = {"wl_subcompositor", 1, 0, nullptr, 0, nullptr};
+const wl_std_interface wl_subsurface_interface = {"wl_subsurface", 1, 0, nullptr, 0, nullptr};
+
+} // extern "C"
+
+namespace {
+
+enum GuestProxyKind {
+  PROXY_DISPLAY = 1,
+  PROXY_REGISTRY,
+  PROXY_CALLBACK,
+  PROXY_COMPOSITOR,
+  PROXY_SURFACE,
+  PROXY_REGION,
+  PROXY_SHM,
+  PROXY_SHM_POOL,
+  PROXY_BUFFER,
+  PROXY_SEAT,
+  PROXY_POINTER,
+  PROXY_KEYBOARD,
+  PROXY_XDG_WM_BASE,
+  PROXY_XDG_SURFACE,
+  PROXY_XDG_TOPLEVEL,
+};
+
+struct GuestWlProxy {
+  uint32_t magic;
+  uint32_t id;
+  uint32_t version;
+  GuestProxyKind kind;
+  void* handle;
+  void (**listener)(void);
+  void* user_data;
+  wl_display* real_display;
+  GuestWlProxy* parent_surface;
+  GuestWlProxy* child_toplevel;
+  bool configured_sent;
+  bool done_pending;
+  int pipe_fds[2];
+};
+
+constexpr uint32_t kGuestProxyMagic = 0x574C5058u;
+GuestWlProxy** g_proxies = nullptr;
+size_t g_proxy_count = 0;
+uint32_t g_next_proxy_id = 1;
+
+GuestWlProxy* FindProxyLocked(const void* p) noexcept {
+  if (!p) return nullptr;
+  for (size_t i = 0; i < g_proxy_count; ++i) {
+    if (g_proxies[i] == p) return g_proxies[i];
+  }
+  return nullptr;
+}
+
+GuestWlProxy* AllocProxy(GuestProxyKind kind, void* handle, uint32_t version, wl_display* real_disp) noexcept {
+  auto* px = static_cast<GuestWlProxy*>(std::calloc(1, sizeof(GuestWlProxy)));
+  if (!px) return nullptr;
+  px->magic = kGuestProxyMagic;
+  px->kind = kind;
+  px->handle = handle;
+  px->version = version ? version : 1u;
+  px->real_display = real_disp;
+  px->pipe_fds[0] = -1;
+  px->pipe_fds[1] = -1;
+  MutexGuard lock(&g_wl_guest_mutex);
+  px->id = g_next_proxy_id++;
+  if (!AppendEntry(&g_proxies, &g_proxy_count, px)) {
+    std::free(px);
+    return nullptr;
+  }
+  return px;
+}
+
+void RemoveProxy(GuestWlProxy* px) noexcept {
+  if (!px) return;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    for (size_t i = 0; i < g_proxy_count; ++i) {
+      if (g_proxies[i] == px) {
+        g_proxies[i] = g_proxies[g_proxy_count - 1];
+        --g_proxy_count;
+        break;
+      }
+    }
+  }
+  if (px->pipe_fds[0] >= 0) ::close(px->pipe_fds[0]);
+  if (px->pipe_fds[1] >= 0) ::close(px->pipe_fds[1]);
+  std::free(px);
+}
+
+wl_display* UnwrapDisplay(wl_display* dpy) noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(dpy);
+  return px ? px->real_display : dpy;
+}
+
+void ForwardRegistryGlobal(void* data, wl_registry*, uint32_t name, const char* iface, uint32_t ver) {
+  auto* px = static_cast<GuestWlProxy*>(data);
+  if (px && px->listener && px->listener[0]) {
+    using Fn = void (*)(void*, void*, uint32_t, const char*, uint32_t);
+    reinterpret_cast<Fn>(px->listener[0])(px->user_data, px, name, iface, ver);
+  }
+}
+
+void ForwardRegistryRemove(void* data, wl_registry*, uint32_t name) {
+  auto* px = static_cast<GuestWlProxy*>(data);
+  if (px && px->listener && px->listener[1]) {
+    using Fn = void (*)(void*, void*, uint32_t);
+    reinterpret_cast<Fn>(px->listener[1])(px->user_data, px, name);
+  }
+}
+
+void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+  auto* px = static_cast<GuestWlProxy*>(data);
+  if (px && px->listener && px->listener[3]) {
+    using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, key, state);
+  }
+}
+
+void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int32_t y) {
+  auto* px = static_cast<GuestWlProxy*>(data);
+  if (px && px->listener && px->listener[2]) {
+    using Fn = void (*)(void*, void*, uint32_t, int32_t, int32_t);
+    reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, time, x, y);
+  }
+}
+
+void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
+  auto* px = static_cast<GuestWlProxy*>(data);
+  if (px && px->listener && px->listener[3]) {
+    using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, button, state);
+  }
+}
+
+void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
+  for (;;) {
+    GuestWlProxy* cb = nullptr;
+    GuestWlProxy* xs = nullptr;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      for (size_t i = 0; i < g_proxy_count; ++i) {
+        GuestWlProxy* p = g_proxies[i];
+        if (!p || p->real_display != real_disp) continue;
+        if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) {
+          p->done_pending = false;
+          cb = p;
+          break;
+        }
+        if (p->kind == PROXY_XDG_SURFACE && !p->configured_sent && p->listener && p->listener[0]) {
+          p->configured_sent = true;
+          xs = p;
+          break;
+        }
+      }
+    }
+    if (cb) {
+      using DoneFn = void (*)(void*, void*, uint32_t);
+      reinterpret_cast<DoneFn>(cb->listener[0])(cb->user_data, cb, 0u);
+      continue;
+    }
+    if (xs) {
+      if (xs->child_toplevel && xs->child_toplevel->listener && xs->child_toplevel->listener[0]) {
+        wl_std_array empty_states{0, 0, nullptr};
+        using TlCfgFn = void (*)(void*, void*, int32_t, int32_t, wl_std_array*);
+        reinterpret_cast<TlCfgFn>(xs->child_toplevel->listener[0])(
+            xs->child_toplevel->user_data, xs->child_toplevel, 0, 0, &empty_states);
+      }
+      using XsCfgFn = void (*)(void*, void*, uint32_t);
+      reinterpret_cast<XsCfgFn>(xs->listener[0])(xs->user_data, xs, 1u);
+      continue;
+    }
+    break;
+  }
+}
+
+} // namespace
+
+extern "C" {
+
+wl_display* wl_display_connect(const char* name) {
+  wl_display* real_disp = fex_wl_display_connect(name);
+  if (!real_disp) return nullptr;
+  GuestWlProxy* px = AllocProxy(PROXY_DISPLAY, real_disp, 1, real_disp);
+  if (!px) {
+    fex_wl_display_disconnect(real_disp);
+    return nullptr;
+  }
+  return reinterpret_cast<wl_display*>(px);
+}
+
+void wl_display_disconnect(wl_display* display) {
+  if (!display) return;
+  wl_display* real_disp = UnwrapDisplay(display);
+  for (;;) {
+    GuestWlProxy* victim = nullptr;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      for (size_t i = 0; i < g_proxy_count; ++i) {
+        if (g_proxies[i] && g_proxies[i]->real_display == real_disp) {
+          victim = g_proxies[i];
+          break;
+        }
+      }
+    }
+    if (!victim) break;
+    RemoveProxy(victim);
+  }
+  fex_wl_display_disconnect(real_disp);
+}
+
+int wl_display_get_fd(wl_display* display) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(display);
+  if (!px) return -1;
+  if (px->pipe_fds[0] < 0) {
+    if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+      return -1;
+    }
+  }
+  return px->pipe_fds[0];
+}
+
+int wl_display_flush(wl_display* display) {
+  return display ? 0 : -1;
+}
+
+int wl_display_prepare_read(wl_display* display) {
+  return display ? 0 : -1;
+}
+
+int wl_display_read_events(wl_display* display) {
+  return display ? 0 : -1;
+}
+
+void wl_display_cancel_read(wl_display* display) {
+  (void)display;
+}
+
+int wl_display_dispatch_pending(wl_display* display) {
+  if (!display) return -1;
+  wl_display* real_disp = UnwrapDisplay(display);
+  FlushPendingGuestEvents(real_disp);
+  return 0;
+}
+
+int wl_display_dispatch(wl_display* display) {
+  if (!display) return -1;
+  wl_display* real_disp = UnwrapDisplay(display);
+  FlushPendingGuestEvents(real_disp);
+  const int n = fex_wl_display_dispatch(real_disp);
+  FlushPendingGuestEvents(real_disp);
+  return n < 0 ? -1 : n;
+}
+
+int wl_display_roundtrip(wl_display* display) {
+  if (!display) return -1;
+  wl_display* real_disp = UnwrapDisplay(display);
+  const int rc = fex_wl_display_roundtrip(real_disp);
+  FlushPendingGuestEvents(real_disp);
+  return rc < 0 ? -1 : 0;
+}
+
+int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void), void* data) {
+  GuestWlProxy* px = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px = FindProxyLocked(proxy);
+    if (!px || !implementation) return -1;
+    px->listener = implementation;
+    px->user_data = data;
+  }
+  if (px->kind == PROXY_REGISTRY && px->handle) {
+    const wl_registry_listener fwd{&ForwardRegistryGlobal, &ForwardRegistryRemove};
+    (void)fex_wl_registry_add_listener(static_cast<wl_registry*>(px->handle), &fwd, px);
+  } else if (px->kind == PROXY_SEAT && px->listener[0]) {
+    using CapFn = void (*)(void*, void*, uint32_t);
+    reinterpret_cast<CapFn>(px->listener[0])(px->user_data, px, 3u);
+  } else if (px->kind == PROXY_KEYBOARD && px->handle) {
+    const wl_keyboard_listener fwd{&ForwardKeyboardKey};
+    (void)fex_wl_keyboard_add_listener(static_cast<wl_keyboard*>(px->handle), &fwd, px);
+  } else if (px->kind == PROXY_POINTER && px->handle) {
+    const wl_pointer_listener fwd{&ForwardPointerMotion, &ForwardPointerButton};
+    (void)fex_wl_pointer_add_listener(static_cast<wl_pointer*>(px->handle), &fwd, px);
+  }
+  return 0;
+}
+
+const void* wl_proxy_get_listener(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  return px ? px->listener : nullptr;
+}
+
+void wl_proxy_set_user_data(struct wl_proxy* proxy, void* user_data) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  if (GuestWlProxy* px = FindProxyLocked(proxy)) {
+    px->user_data = user_data;
+  }
+}
+
+void* wl_proxy_get_user_data(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  return px ? px->user_data : nullptr;
+}
+
+uint32_t wl_proxy_get_version(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  return px ? px->version : 1u;
+}
+
+uint32_t wl_proxy_get_id(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  return px ? px->id : 0u;
+}
+
+void wl_proxy_destroy(struct wl_proxy* proxy) {
+  GuestWlProxy* px = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px = FindProxyLocked(proxy);
+  }
+  if (!px) return;
+  if (px->kind == PROXY_SURFACE && px->handle) {
+    fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
+  } else if (px->kind == PROXY_SHM_POOL && px->handle) {
+    fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
+  } else if (px->kind == PROXY_BUFFER && px->handle) {
+    fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
+  }
+  RemoveProxy(px);
+}
+
+static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
+                                      const struct wl_std_interface* interface,
+                                      uint32_t version, uint32_t flags, va_list ap) {
+  GuestWlProxy* px = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px = FindProxyLocked(proxy);
+  }
+  if (!px) return nullptr;
+  const bool destroy_after = (flags & 1u) != 0u;
+  struct wl_proxy* ret = nullptr;
+
+  switch (px->kind) {
+    case PROXY_DISPLAY: {
+      if (opcode == 0u) { // sync
+        (void)va_arg(ap, void*);
+        GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
+        if (cb) cb->done_pending = true;
+        ret = reinterpret_cast<struct wl_proxy*>(cb);
+      } else if (opcode == 1u) { // get_registry
+        (void)va_arg(ap, void*);
+        wl_registry* reg = fex_wl_display_get_registry(px->real_display);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_REGISTRY, reg, 1, px->real_display));
+      }
+      break;
+    }
+    case PROXY_REGISTRY: {
+      if (opcode == 0u) { // bind
+        const uint32_t name = va_arg(ap, uint32_t);
+        const char* iface_name = va_arg(ap, const char*);
+        const uint32_t ver = va_arg(ap, uint32_t);
+        (void)va_arg(ap, void*);
+        const char* target_name = iface_name ? iface_name : (interface ? interface->name : "");
+        const wl_interface tmp_iface{target_name, static_cast<int>(ver ? ver : version)};
+        void* bound = fex_wl_registry_bind(static_cast<wl_registry*>(px->handle), name, &tmp_iface, tmp_iface.version);
+        GuestProxyKind kind = PROXY_REGION;
+        if (std::strcmp(target_name, "wl_compositor") == 0) kind = PROXY_COMPOSITOR;
+        else if (std::strcmp(target_name, "wl_shm") == 0) kind = PROXY_SHM;
+        else if (std::strcmp(target_name, "wl_seat") == 0) kind = PROXY_SEAT;
+        else if (std::strcmp(target_name, "xdg_wm_base") == 0) kind = PROXY_XDG_WM_BASE;
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(kind, bound, ver ? ver : version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_COMPOSITOR: {
+      if (opcode == 0u) { // create_surface
+        (void)va_arg(ap, void*);
+        wl_surface* surf = fex_wl_compositor_create_surface(static_cast<wl_compositor*>(px->handle));
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_SURFACE, surf, px->version, px->real_display));
+      } else if (opcode == 1u) { // create_region
+        (void)va_arg(ap, void*);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_REGION, nullptr, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_SURFACE: {
+      if (opcode == 0u) { // destroy
+        if (px->handle) fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
+      } else if (opcode == 1u) { // attach
+        void* buf_arg = va_arg(ap, void*);
+        const int32_t x = va_arg(ap, int32_t);
+        const int32_t y = va_arg(ap, int32_t);
+        GuestWlProxy* buf_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          buf_px = FindProxyLocked(buf_arg);
+        }
+        wl_buffer* real_buf = buf_px ? static_cast<wl_buffer*>(buf_px->handle) : static_cast<wl_buffer*>(buf_arg);
+        fex_wl_surface_attach(static_cast<wl_surface*>(px->handle), real_buf, x, y);
+      } else if (opcode == 2u || opcode == 9u) { // damage / damage_buffer
+        const int32_t x = va_arg(ap, int32_t);
+        const int32_t y = va_arg(ap, int32_t);
+        const int32_t w = va_arg(ap, int32_t);
+        const int32_t h = va_arg(ap, int32_t);
+        fex_wl_surface_damage(static_cast<wl_surface*>(px->handle), x, y, w, h);
+      } else if (opcode == 3u) { // frame
+        (void)va_arg(ap, void*);
+        GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
+        if (cb) cb->done_pending = true;
+        ret = reinterpret_cast<struct wl_proxy*>(cb);
+      } else if (opcode == 6u) { // commit
+        fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
+        FlushPendingGuestEvents(px->real_display);
+      }
+      break;
+    }
+    case PROXY_XDG_WM_BASE: {
+      if (opcode == 2u) { // get_xdg_surface
+        (void)va_arg(ap, void*);
+        void* surf_arg = va_arg(ap, void*);
+        GuestWlProxy* surf_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          surf_px = FindProxyLocked(surf_arg);
+        }
+        wl_surface* real_surf = surf_px ? static_cast<wl_surface*>(surf_px->handle) : static_cast<wl_surface*>(surf_arg);
+        xdg_surface* xs = fex_xdg_wm_base_get_xdg_surface(static_cast<xdg_wm_base*>(px->handle), real_surf);
+        GuestWlProxy* xs_px = AllocProxy(PROXY_XDG_SURFACE, xs, px->version, px->real_display);
+        if (xs_px) xs_px->parent_surface = surf_px;
+        ret = reinterpret_cast<struct wl_proxy*>(xs_px);
+      }
+      break;
+    }
+    case PROXY_XDG_SURFACE: {
+      if (opcode == 1u) { // get_toplevel
+        (void)va_arg(ap, void*);
+        xdg_toplevel* tl = fex_xdg_surface_get_toplevel(static_cast<xdg_surface*>(px->handle));
+        GuestWlProxy* tl_px = AllocProxy(PROXY_XDG_TOPLEVEL, tl, px->version, px->real_display);
+        if (tl_px) px->child_toplevel = tl_px;
+        ret = reinterpret_cast<struct wl_proxy*>(tl_px);
+      }
+      break;
+    }
+    case PROXY_XDG_TOPLEVEL: {
+      if (opcode == 2u) { // set_title
+        const char* title = va_arg(ap, const char*);
+        fex_xdg_toplevel_set_title(static_cast<xdg_toplevel*>(px->handle), title);
+      }
+      break;
+    }
+    case PROXY_SEAT: {
+      if (opcode == 0u) { // get_pointer
+        (void)va_arg(ap, void*);
+        wl_pointer* ptr = fex_wl_seat_get_pointer(static_cast<wl_seat*>(px->handle));
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_POINTER, ptr, px->version, px->real_display));
+      } else if (opcode == 1u) { // get_keyboard
+        (void)va_arg(ap, void*);
+        wl_keyboard* kb = fex_wl_seat_get_keyboard(static_cast<wl_seat*>(px->handle));
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_KEYBOARD, kb, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_SHM: {
+      if (opcode == 0u) { // create_pool
+        (void)va_arg(ap, void*);
+        const int32_t fd = va_arg(ap, int32_t);
+        const int32_t size = va_arg(ap, int32_t);
+        wl_shm_pool* pool = fex_wl_shm_create_pool(static_cast<wl_shm*>(px->handle), fd, size);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_SHM_POOL, pool, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_SHM_POOL: {
+      if (opcode == 0u) { // create_buffer
+        (void)va_arg(ap, void*);
+        const int32_t off = va_arg(ap, int32_t);
+        const int32_t w = va_arg(ap, int32_t);
+        const int32_t h = va_arg(ap, int32_t);
+        const int32_t stride = va_arg(ap, int32_t);
+        const uint32_t fmt = va_arg(ap, uint32_t);
+        wl_buffer* buf = fex_wl_shm_pool_create_buffer(static_cast<wl_shm_pool*>(px->handle), off, w, h, stride, fmt);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_BUFFER, buf, px->version, px->real_display));
+      } else if (opcode == 1u) { // destroy
+        if (px->handle) fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
+      }
+      break;
+    }
+    case PROXY_BUFFER: {
+      if (opcode == 0u && px->handle) {
+        fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  if (destroy_after) {
+    RemoveProxy(px);
+  }
+  return ret;
+}
+
+struct wl_proxy* wl_proxy_marshal_flags(struct wl_proxy* proxy, uint32_t opcode,
+                                        const struct wl_std_interface* interface,
+                                        uint32_t version, uint32_t flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  struct wl_proxy* r = ProxyMarshalV(proxy, opcode, interface, version, flags, ap);
+  va_end(ap);
+  return r;
+}
+
+struct wl_proxy* wl_proxy_marshal_constructor_versioned(struct wl_proxy* proxy, uint32_t opcode,
+                                                          const struct wl_std_interface* interface,
+                                                          uint32_t version, ...) {
+  va_list ap;
+  va_start(ap, version);
+  struct wl_proxy* r = ProxyMarshalV(proxy, opcode, interface, version, 0u, ap);
+  va_end(ap);
+  return r;
+}
+
+struct wl_proxy* wl_proxy_marshal_constructor(struct wl_proxy* proxy, uint32_t opcode,
+                                              const struct wl_std_interface* interface, ...) {
+  va_list ap;
+  va_start(ap, interface);
+  struct wl_proxy* r = ProxyMarshalV(proxy, opcode, interface, interface ? static_cast<uint32_t>(interface->version) : 1u, 0u, ap);
+  va_end(ap);
+  return r;
+}
+
+void wl_proxy_marshal(struct wl_proxy* proxy, uint32_t opcode, ...) {
+  va_list ap;
+  va_start(ap, opcode);
+  (void)ProxyMarshalV(proxy, opcode, nullptr, 1u, 0u, ap);
+  va_end(ap);
 }
 
 } // extern "C"

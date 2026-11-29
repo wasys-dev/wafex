@@ -124,6 +124,20 @@ elseif(FEX_LIBWAYLAND_CLIENT_THUNK_SIDE STREQUAL "guest")
     "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libwayland-client-guest.map")
   set_property(TARGET wayland-client-guest APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/libwayland-client-guest.map")
+
+  add_library(wayland-egl-guest SHARED
+    libwayland-egl_Guest.cpp)
+  target_compile_features(wayland-egl-guest PRIVATE cxx_std_20)
+  target_compile_options(wayland-egl-guest PRIVATE -fno-exceptions -fno-rtti)
+  set_target_properties(wayland-egl-guest PROPERTIES
+    OUTPUT_NAME wayland-egl
+    NO_SONAME ON)
+  target_link_options(wayland-egl-guest PRIVATE
+    -Wl,--as-needed
+    "LINKER:-soname,libwayland-egl.so.1"
+    "LINKER:--version-script,${CMAKE_CURRENT_SOURCE_DIR}/libwayland-egl-guest.map")
+  set_property(TARGET wayland-egl-guest APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/libwayland-egl-guest.map")
 else()
   message(FATAL_ERROR "Unsupported FEX_LIBWAYLAND_CLIENT_THUNK_SIDE: ${FEX_LIBWAYLAND_CLIENT_THUNK_SIDE}")
 endif()

@@ -187,6 +187,25 @@ int main() {
   CHECK(fex_XPending(dpy) == 3);
   XEvent ev{};
   CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_KeyPress && ev.xkey.keycode == 27);
+  CHECK(fex_XLookupKeysym(&ev.xkey, 0) == 0xff1bul);
+  XKeyEvent arrow_ev{};
+  arrow_ev.keycode = 37;
+  CHECK(fex_XLookupKeysym(&arrow_ev, 0) == 0xff51ul);
+  arrow_ev.keycode = 38;
+  CHECK(fex_XLookupKeysym(&arrow_ev, 0) == 0xff52ul);
+  arrow_ev.keycode = 39;
+  CHECK(fex_XLookupKeysym(&arrow_ev, 0) == 0xff53ul);
+  arrow_ev.keycode = 40;
+  CHECK(fex_XLookupKeysym(&arrow_ev, 0) == 0xff54ul);
+  arrow_ev.keycode = 'a';
+  CHECK(fex_XLookupKeysym(&arrow_ev, 0) == static_cast<KeySym>('a'));
+
+  int gx = 0, gy = 0;
+  unsigned int gw = 0, gh = 0;
+  const int gmask = fex_XParseGeometry("300x200+10-20", &gx, &gy, &gw, &gh);
+  CHECK(gmask == (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0020));
+  CHECK(gw == 300 && gh == 200 && gx == 10 && gy == -20);
+  CHECK(fex_XParseGeometry("bad", &gx, &gy, &gw, &gh) == 0);
   CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_MotionNotify && ev.xmotion.x == 44 && ev.xmotion.y == 55);
   CHECK(fex_XNextEvent(dpy, &ev) == 0 && ev.type == X11_ButtonPress && ev.xbutton.button == 1);
   CHECK(fex_XPending(dpy) == 0);

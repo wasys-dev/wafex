@@ -2,6 +2,9 @@
 #include "GLBridgeRuntime.h"
 #include "common/Guest.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "thunkgen_guest_libGL.inl"
 
 LOAD_LIB(libGL)
@@ -96,5 +99,104 @@ void glUniform3fv(GLint location, GLsizei count, const GLfloat* value) {
 }
 void glUniform1fv(GLint location, GLsizei count, const GLfloat* value) {
   fex_glUniform1fv(location, count, value);
+}
+
+void glMatrixMode(GLenum mode) { fex_glMatrixMode(mode); }
+void glLoadIdentity(void) { fex_glLoadIdentity(); }
+void glPushMatrix(void) { fex_glPushMatrix(); }
+void glPopMatrix(void) { fex_glPopMatrix(); }
+void glFrustum(double left, double right, double bottom, double top, double near_val, double far_val) {
+  fex_glFrustum(left, right, bottom, top, near_val, far_val);
+}
+void glTranslatef(GLfloat x, GLfloat y, GLfloat z) { fex_glTranslatef(x, y, z); }
+void glTranslated(double x, double y, double z) { fex_glTranslated(x, y, z); }
+void glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z) { fex_glRotatef(angle, x, y, z); }
+void glLightfv(GLenum light, GLenum pname, const GLfloat* params) { fex_glLightfv(light, pname, params); }
+void glMaterialfv(GLenum face, GLenum pname, const GLfloat* params) {
+  fex_glMaterialfv(face, pname, params);
+}
+void glShadeModel(GLenum mode) { fex_glShadeModel(mode); }
+void glDrawBuffer(GLenum mode) { fex_glDrawBuffer(mode); }
+GLuint glGenLists(GLsizei range) { return fex_glGenLists(range); }
+void glDeleteLists(GLuint list, GLsizei range) { fex_glDeleteLists(list, range); }
+void glNewList(GLuint list, GLenum mode) { fex_glNewList(list, mode); }
+void glEndList(void) { fex_glEndList(); }
+void glCallList(GLuint list) { fex_glCallList(list); }
+void glBegin(GLenum mode) { fex_glBegin(mode); }
+void glEnd(void) { fex_glEnd(); }
+void glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz) { fex_glNormal3f(nx, ny, nz); }
+void glVertex3f(GLfloat x, GLfloat y, GLfloat z) { fex_glVertex3f(x, y, z); }
+
+typedef struct FexXVisualInfo64 {
+  void* visual;
+  unsigned long visualid;
+  int screen;
+  int depth;
+  int c_class;
+  int pad;
+  unsigned long red_mask;
+  unsigned long green_mask;
+  unsigned long blue_mask;
+  int colormap_size;
+  int bits_per_rgb;
+} FexXVisualInfo64;
+
+void* glXChooseVisual(void* dpy, int screen, int* attribList) {
+  (void)dpy;
+  (void)attribList;
+  auto* vi = static_cast<FexXVisualInfo64*>(calloc(1, 64));
+  if (!vi) return nullptr;
+  vi->visual = reinterpret_cast<void*>(uintptr_t{0x21});
+  vi->visualid = 0x21ul;
+  vi->screen = screen;
+  vi->depth = 24;
+  vi->c_class = 4;
+  vi->red_mask = 0xff0000ul;
+  vi->green_mask = 0x00ff00ul;
+  vi->blue_mask = 0x0000fful;
+  vi->colormap_size = 256;
+  vi->bits_per_rgb = 8;
+  return vi;
+}
+
+void* glXCreateContext(void* dpy, void* vis, void* shareList, int direct) {
+  return reinterpret_cast<void*>(
+      fex_glXCreateContext(reinterpret_cast<uintptr_t>(dpy), reinterpret_cast<uintptr_t>(vis),
+                           reinterpret_cast<uintptr_t>(shareList), direct));
+}
+
+void glXDestroyContext(void* dpy, void* ctx) {
+  fex_glXDestroyContext(reinterpret_cast<uintptr_t>(dpy), reinterpret_cast<uintptr_t>(ctx));
+}
+
+int glXMakeCurrent(void* dpy, uintptr_t drawable, void* ctx) {
+  return fex_glXMakeCurrent(reinterpret_cast<uintptr_t>(dpy), drawable,
+                            reinterpret_cast<uintptr_t>(ctx));
+}
+
+void glXSwapBuffers(void* dpy, uintptr_t drawable) {
+  fex_glXSwapBuffers(reinterpret_cast<uintptr_t>(dpy), drawable);
+}
+
+void glXQueryDrawable(void* dpy, uintptr_t draw, int attribute, unsigned int* value) {
+  (void)dpy;
+  (void)draw;
+  if (!value) return;
+  if (attribute == 0x801D || attribute == 0x801E) {
+    *value = 300u;
+  } else {
+    *value = 0u;
+  }
+}
+
+const char* glXQueryExtensionsString(void* dpy, int screen) {
+  (void)dpy;
+  (void)screen;
+  return "";
+}
+
+void* glXGetProcAddressARB(const GLubyte* procName) {
+  (void)procName;
+  return nullptr;
 }
 } // extern "C"

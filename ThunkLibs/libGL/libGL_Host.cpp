@@ -443,6 +443,66 @@ static void fexfn_impl_libGL_fex_glUniform1fv(GLint location, GLsizei count, con
   ::fex_glUniform1fv(location, count, buf.get());
 }
 
+static void fexfn_impl_libGL_fex_glMatrixMode(GLenum mode) { ::fex_glMatrixMode(mode); }
+static void fexfn_impl_libGL_fex_glLoadIdentity(void) { ::fex_glLoadIdentity(); }
+static void fexfn_impl_libGL_fex_glPushMatrix(void) { ::fex_glPushMatrix(); }
+static void fexfn_impl_libGL_fex_glPopMatrix(void) { ::fex_glPopMatrix(); }
+static void fexfn_impl_libGL_fex_glFrustum(double left, double right, double bottom, double top,
+                                           double near_val, double far_val) {
+  ::fex_glFrustum(left, right, bottom, top, near_val, far_val);
+}
+static void fexfn_impl_libGL_fex_glTranslatef(GLfloat x, GLfloat y, GLfloat z) {
+  ::fex_glTranslatef(x, y, z);
+}
+static void fexfn_impl_libGL_fex_glTranslated(double x, double y, double z) {
+  ::fex_glTranslated(x, y, z);
+}
+static void fexfn_impl_libGL_fex_glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z) {
+  ::fex_glRotatef(angle, x, y, z);
+}
+static void fexfn_impl_libGL_fex_glLightfv(GLenum light, GLenum pname, const GLfloat* params) {
+  if (!params) return;
+  GLfloat buf[4] = {};
+  if (!FEXWasmReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
+  ::fex_glLightfv(light, pname, buf);
+}
+static void fexfn_impl_libGL_fex_glMaterialfv(GLenum face, GLenum pname, const GLfloat* params) {
+  if (!params) return;
+  GLfloat buf[4] = {};
+  if (!FEXWasmReadThunkArguments(buf, reinterpret_cast<uint64_t>(params), sizeof(buf))) return;
+  ::fex_glMaterialfv(face, pname, buf);
+}
+static void fexfn_impl_libGL_fex_glShadeModel(GLenum mode) { ::fex_glShadeModel(mode); }
+static void fexfn_impl_libGL_fex_glDrawBuffer(GLenum mode) { ::fex_glDrawBuffer(mode); }
+static GLuint fexfn_impl_libGL_fex_glGenLists(GLsizei range) { return ::fex_glGenLists(range); }
+static void fexfn_impl_libGL_fex_glDeleteLists(GLuint list, GLsizei range) {
+  ::fex_glDeleteLists(list, range);
+}
+static void fexfn_impl_libGL_fex_glNewList(GLuint list, GLenum mode) { ::fex_glNewList(list, mode); }
+static void fexfn_impl_libGL_fex_glEndList(void) { ::fex_glEndList(); }
+static void fexfn_impl_libGL_fex_glCallList(GLuint list) { ::fex_glCallList(list); }
+static void fexfn_impl_libGL_fex_glBegin(GLenum mode) { ::fex_glBegin(mode); }
+static void fexfn_impl_libGL_fex_glEnd(void) { ::fex_glEnd(); }
+static void fexfn_impl_libGL_fex_glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz) {
+  ::fex_glNormal3f(nx, ny, nz);
+}
+static void fexfn_impl_libGL_fex_glVertex3f(GLfloat x, GLfloat y, GLfloat z) {
+  ::fex_glVertex3f(x, y, z);
+}
+static uintptr_t fexfn_impl_libGL_fex_glXCreateContext(uintptr_t dpy, uintptr_t vis,
+                                                        uintptr_t share_list, int direct) {
+  return ::fex_glXCreateContext(dpy, vis, share_list, direct);
+}
+static void fexfn_impl_libGL_fex_glXDestroyContext(uintptr_t dpy, uintptr_t ctx) {
+  ::fex_glXDestroyContext(dpy, ctx);
+}
+static int fexfn_impl_libGL_fex_glXMakeCurrent(uintptr_t dpy, uintptr_t drawable, uintptr_t ctx) {
+  return ::fex_glXMakeCurrent(dpy, drawable, ctx);
+}
+static void fexfn_impl_libGL_fex_glXSwapBuffers(uintptr_t dpy, uintptr_t drawable) {
+  ::fex_glXSwapBuffers(dpy, drawable);
+}
+
 extern "C" __attribute__((visibility("default"))) void* fex_gl_shared_create_context(int32_t disp_handle) {
   return fex::gpu::CreateGpuContext(disp_handle);
 }

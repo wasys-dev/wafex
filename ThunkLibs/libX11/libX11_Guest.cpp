@@ -416,4 +416,114 @@ int XResizeWindow(Display* dpy, Window w, unsigned int width, unsigned int heigh
   return fex_XResizeWindow(UnwrapDisplay(dpy), w, width, height);
 }
 
+KeySym XLookupKeysym(XKeyEvent* ev, int index) {
+  (void)index;
+  if (!ev) {
+    return 0;
+  }
+  switch (ev->keycode) {
+    case 27u:
+    case 0xff1bu:
+      return 0xff1bul;
+    case 37u:
+    case 113u:
+    case 0xff51u:
+      return 0xff51ul;
+    case 38u:
+    case 111u:
+    case 0xff52u:
+      return 0xff52ul;
+    case 39u:
+    case 114u:
+    case 0xff53u:
+      return 0xff53ul;
+    case 40u:
+    case 116u:
+    case 0xff54u:
+      return 0xff54ul;
+    default:
+      if (ev->keycode >= 32u && ev->keycode <= 126u) {
+        return static_cast<KeySym>(ev->keycode);
+      }
+      return 0;
+  }
+}
+
+int XParseGeometry(const char* parsestring, int* x_return, int* y_return,
+                   unsigned int* width_return, unsigned int* height_return) {
+  if (!parsestring || !*parsestring) {
+    return 0;
+  }
+  const char* p = parsestring;
+  if (*p == '=') {
+    ++p;
+  }
+  int mask = 0;
+  unsigned int w = 0;
+  unsigned int h = 0;
+  int x = 0;
+  int y = 0;
+
+  auto parse_uint = [](const char*& s, unsigned int& out) -> bool {
+    if (*s < '0' || *s > '9') {
+      return false;
+    }
+    unsigned int val = 0;
+    while (*s >= '0' && *s <= '9') {
+      val = val * 10u + static_cast<unsigned int>(*s - '0');
+      ++s;
+    }
+    out = val;
+    return true;
+  };
+
+  if (*p >= '0' && *p <= '9') {
+    if (!parse_uint(p, w)) {
+      return 0;
+    }
+    mask |= 0x0004;
+  }
+  if (*p == 'x' || *p == 'X') {
+    ++p;
+    if (!parse_uint(p, h)) {
+      return 0;
+    }
+    mask |= 0x0008;
+  }
+  if (*p == '+' || *p == '-') {
+    const bool neg = (*p == '-');
+    ++p;
+    if (*p == '-') {
+      return 0;
+    }
+    unsigned int ux = 0;
+    if (!parse_uint(p, ux)) {
+      return 0;
+    }
+    x = neg ? -static_cast<int>(ux) : static_cast<int>(ux);
+    mask |= 0x0001 | (neg ? 0x0010 : 0);
+  }
+  if (*p == '+' || *p == '-') {
+    const bool neg = (*p == '-');
+    ++p;
+    if (*p == '-') {
+      return 0;
+    }
+    unsigned int uy = 0;
+    if (!parse_uint(p, uy)) {
+      return 0;
+    }
+    y = neg ? -static_cast<int>(uy) : static_cast<int>(uy);
+    mask |= 0x0002 | (neg ? 0x0020 : 0);
+  }
+  if (*p != '\0') {
+    return 0;
+  }
+  if ((mask & 0x0004) && width_return) *width_return = w;
+  if ((mask & 0x0008) && height_return) *height_return = h;
+  if ((mask & 0x0001) && x_return) *x_return = x;
+  if ((mask & 0x0002) && y_return) *y_return = y;
+  return mask;
+}
+
 } // extern "C"

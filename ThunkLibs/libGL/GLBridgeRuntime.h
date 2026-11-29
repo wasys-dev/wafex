@@ -133,6 +133,35 @@ void fex_glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2);
 void fex_glUniform3fv(GLint location, GLsizei count, const GLfloat* value);
 void fex_glUniform1fv(GLint location, GLsizei count, const GLfloat* value);
 
+// GL 1.x fixed-function compatibility (matrix stack, lighting, display lists, immediate mode).
+void fex_glMatrixMode(GLenum mode);
+void fex_glLoadIdentity(void);
+void fex_glPushMatrix(void);
+void fex_glPopMatrix(void);
+void fex_glFrustum(double left, double right, double bottom, double top, double near_val, double far_val);
+void fex_glTranslatef(GLfloat x, GLfloat y, GLfloat z);
+void fex_glTranslated(double x, double y, double z);
+void fex_glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z);
+void fex_glLightfv(GLenum light, GLenum pname, const GLfloat* params);
+void fex_glMaterialfv(GLenum face, GLenum pname, const GLfloat* params);
+void fex_glShadeModel(GLenum mode);
+void fex_glDrawBuffer(GLenum mode);
+GLuint fex_glGenLists(GLsizei range);
+void fex_glDeleteLists(GLuint list, GLsizei range);
+void fex_glNewList(GLuint list, GLenum mode);
+void fex_glEndList(void);
+void fex_glCallList(GLuint list);
+void fex_glBegin(GLenum mode);
+void fex_glEnd(void);
+void fex_glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz);
+void fex_glVertex3f(GLfloat x, GLfloat y, GLfloat z);
+
+// glX compatibility helpers.
+uintptr_t fex_glXCreateContext(uintptr_t dpy, uintptr_t vis, uintptr_t share_list, int direct);
+void fex_glXDestroyContext(uintptr_t dpy, uintptr_t ctx);
+int fex_glXMakeCurrent(uintptr_t dpy, uintptr_t drawable, uintptr_t ctx);
+void fex_glXSwapBuffers(uintptr_t dpy, uintptr_t drawable);
+
 SDL_GLContext fex_SDL_GL_CreateContext(SDL_Window* window);
 void fex_SDL_GL_DeleteContext(SDL_GLContext context);
 void fex_SDL_GL_SwapWindow(SDL_Window* window);

@@ -36,6 +36,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_SET_VIEWPORT: 0x11d,
   VK_CMD_SET_SCISSOR: 0x11e,
   VK_UPLOAD_IMAGE_STAGING: 0x11f,
+  VK_CMD_PUSH_CONSTANTS: 0x120,
 });
 
 export const SPIRV_MAGIC = 0x07230203;
@@ -102,7 +103,7 @@ export function inspectSpirvHeader(bytes) {
  */
 export function compileSpirvToWgsl(
   bytes,
-  { stageHint = 0, cache = new Map(), precompiledWgsl = new Map(), nagaCompile } = {},
+  { stageHint = 0, cache = new Map(), precompiledWgsl = new Map(), persistentCache, nagaCompile } = {},
 ) {
   const hash = hashSpirvWords(bytes);
   const cached = cache.get(hash);
@@ -149,11 +150,14 @@ export function compileSpirvToWgsl(
   }
 
   cache.set(hash, wgsl);
+  if (persistentCache && typeof persistentCache.set === "function") {
+    Promise.resolve(persistentCache.set(hash, wgsl)).catch(() => {});
+  }
   return { hash, wgsl, cached: false, info };
 }
 
 export function isVulkanOpcode(type) {
-  return type >= 0x100 && type <= 0x11f;
+  return type >= 0x100 && type <= 0x12f;
 }
 
 export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, copyStaging) {
@@ -547,6 +551,27 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         data: sliceStaging(stagingOffset, dataBytes),
       };
     }
+    case FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS: {
+      const is32 = sizeBytes >= 32;
+      const layoutId = view.getUint32(offset + 8, true);
+      const stageFlags = is32 ? view.getUint32(offset + 12, true) : 0;
+      const dstOffset = is32 ? view.getUint32(offset + 16, true) : view.getUint32(offset + 12, true);
+      const dataBytes = is32 ? view.getUint32(offset + 20, true) : view.getUint32(offset + 16, true);
+      const stagingOffset = is32 ? view.getUint32(offset + 24, true) : view.getUint32(offset + 20, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("VK_CMD_PUSH_CONSTANTS staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        layoutId,
+        stageFlags,
+        dstOffset,
+        dataBytes,
+        stagingOffset,
+        data: sliceStaging(stagingOffset, dataBytes),
+      };
+    }
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
   }
@@ -564,6 +589,7 @@ export function createVulkanWebGPUExecutor({
   format = "bgra8unorm",
   nagaCompile,
   precompiledWgsl = new Map(),
+  persistentCache,
   onPresent,
 } = {}) {
   if (!device && !display) {
@@ -574,6 +600,10 @@ export function createVulkanWebGPUExecutor({
   });
 
   const wgslCache = new Map();
+  const ready =
+    persistentCache && typeof persistentCache.loadAll === "function"
+      ? Promise.resolve(persistentCache.loadAll(wgslCache)).catch(() => 0)
+      : Promise.resolve(0);
   let transferBuffer = new Uint8Array(4096);
   const copyNonShared = (bytes) => {
     if (
@@ -606,6 +636,8 @@ export function createVulkanWebGPUExecutor({
     depthTexture: null,
     depthWidth: 0,
     depthHeight: 0,
+    pushConstantBuffer: null,
+    pushConstantSize: 0,
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
     boundVertexOffset: 0,
@@ -688,6 +720,7 @@ export function createVulkanWebGPUExecutor({
             stageHint: cmd.stageHint,
             cache: wgslCache,
             precompiledWgsl,
+            persistentCache,
             nagaCompile,
           });
           state.shaders.set(cmd.moduleId, { wgsl: compiled.wgsl, hash: compiled.hash });
@@ -896,6 +929,7 @@ export function createVulkanWebGPUExecutor({
             stageHint: cmd.stageHint,
             cache: wgslCache,
             precompiledWgsl,
+            persistentCache,
             nagaCompile,
           });
           const module = device.createShaderModule({ code: compiled.wgsl });
@@ -1055,6 +1089,12 @@ export function createVulkanWebGPUExecutor({
             attributes.push({ shaderLocation: 1, format: "float32x3", offset: 12 });
           } else if (mask & 0x4) {
             attributes.push({ shaderLocation: 1, format: "float32x2", offset: 12 });
+          } else if (mask & 0x8) {
+            attributes.push({ shaderLocation: 1, format: "float32x4", offset: 12 });
+          }
+          if (mask & 0x10) {
+            const loc2Off = (mask & 0x8) ? 28 : (mask & 0x2) ? 24 : (mask & 0x4) ? 20 : 12;
+            attributes.push({ shaderLocation: 2, format: "float32x2", offset: loc2Off });
           }
           const vertexBuffers =
             attributes.length > 0
@@ -1069,6 +1109,30 @@ export function createVulkanWebGPUExecutor({
           const depthEnable = Boolean(cmd.depthEnable);
           const cullMode =
             cmd.cullMode === 1 ? "front" : cmd.cullMode === 2 ? "back" : "none";
+          const pFlags = cmd.flags | 0;
+          const alphaBlend = (pFlags & 1) !== 0;
+          const topoBits = (pFlags >>> 1) & 3;
+          const topology =
+            topoBits === 1 ? "triangle-strip" : topoBits === 2 ? "line-list" : "triangle-list";
+          const frontFaceCw = (pFlags & 8) !== 0;
+          const colorTarget = alphaBlend
+            ? {
+                format,
+                blend: {
+                  color: {
+                    srcFactor: "src-alpha",
+                    dstFactor: "one-minus-src-alpha",
+                    operation: "add",
+                  },
+                  alpha: {
+                    srcFactor: "one",
+                    dstFactor: "one-minus-src-alpha",
+                    operation: "add",
+                  },
+                },
+              }
+            : { format };
+          const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
           const pipelineDesc = {
             layout: "auto",
             vertex: {
@@ -1076,8 +1140,16 @@ export function createVulkanWebGPUExecutor({
               entryPoint: "main",
               ...(vertexBuffers ? { buffers: vertexBuffers } : {}),
             },
-            fragment: { module: fs?.module, entryPoint: "main", targets: [{ format }] },
-            ...(cmd.cullMode ? { primitive: { topology: "triangle-list", cullMode } } : {}),
+            fragment: { module: fs?.module, entryPoint: "main", targets: [colorTarget] },
+            ...(hasPrimitiveOverrides
+              ? {
+                  primitive: {
+                    topology,
+                    cullMode,
+                    ...(frontFaceCw ? { frontFace: "cw" } : {}),
+                  },
+                }
+              : {}),
             ...(depthEnable
               ? {
                   depthStencil: {
@@ -1274,6 +1346,25 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_DESTROY_SHADER_MODULE:
           state.shaders.delete(cmd.moduleId);
           break;
+        case FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS: {
+          const needed = Math.max(256, ((cmd.dstOffset + cmd.dataBytes + 255) & ~255));
+          if (!state.pushConstantBuffer || state.pushConstantSize < needed) {
+            state.pushConstantBuffer?.destroy?.();
+            state.pushConstantBuffer = device.createBuffer({
+              size: needed,
+              usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
+            });
+            state.pushConstantSize = needed;
+          }
+          if (state.pushConstantBuffer && cmd.data.byteLength > 0) {
+            device.queue.writeBuffer(
+              state.pushConstantBuffer,
+              cmd.dstOffset,
+              copyNonShared(cmd.data),
+            );
+          }
+          break;
+        }
         default:
           break;
       }
@@ -1287,6 +1378,9 @@ export function createVulkanWebGPUExecutor({
     for (const tex of state.images.values()) tex?.destroy?.();
     state.depthTexture?.destroy?.();
     state.depthTexture = null;
+    state.pushConstantBuffer?.destroy?.();
+    state.pushConstantBuffer = null;
+    state.pushConstantSize = 0;
     state.buffers.clear();
     state.images.clear();
     state.pipelines.clear();
@@ -1296,6 +1390,7 @@ export function createVulkanWebGPUExecutor({
   return {
     state,
     wgslCache,
+    ready,
     shaderCompiler: typeof nagaCompile === "function" ? "naga" : "builtin",
     executeBatch,
     destroy,

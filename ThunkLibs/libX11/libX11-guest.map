@@ -33,6 +33,8 @@
     XSetWMProtocols;
     XChangeProperty;
     XResizeWindow;
+    XLookupKeysym;
+    XParseGeometry;
     fex_XOpenDisplay;
     fex_XCloseDisplay;
     fex_XDefaultScreen;

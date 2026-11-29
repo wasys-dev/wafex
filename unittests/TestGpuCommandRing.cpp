@@ -486,6 +486,67 @@ void TestFBOAndResourceLifecycleOpcodes() {
   fex::gpu::DestroyGpuContext(ctx);
 }
 
+void TestGL1DisplayListAndMatrixPipeline() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  const uintptr_t glx_ctx = fex_glXCreateContext(1, 0x21, 0, 1);
+  assert(glx_ctx != 0);
+  assert(fex_glXMakeCurrent(1, 7, glx_ctx) == 1);
+
+  const GLuint list = fex_glGenLists(1);
+  assert(list != 0u);
+  const float red[4] = {0.8f, 0.1f, 0.0f, 1.0f};
+  const float light[4] = {5.0f, 5.0f, 10.0f, 0.0f};
+  fex_glLightfv(0x4000u, 0x1203u, light);
+  fex_glNewList(list, 0x1300u);
+  fex_glMaterialfv(0x0404u, 0x1602u, red);
+  fex_glBegin(0x0008u); // GL_QUAD_STRIP
+  fex_glNormal3f(0.0f, 0.0f, 1.0f);
+  fex_glVertex3f(0.0f, 0.0f, 0.0f);
+  fex_glVertex3f(0.0f, 1.0f, 0.0f);
+  fex_glVertex3f(1.0f, 0.0f, 0.0f);
+  fex_glVertex3f(1.0f, 1.0f, 0.0f);
+  fex_glEnd();
+  fex_glEndList();
+
+  fex_glMatrixMode(0x1701u); // GL_PROJECTION
+  fex_glLoadIdentity();
+  fex_glFrustum(-1.0, 1.0, -1.0, 1.0, 5.0, 60.0);
+  fex_glMatrixMode(0x1700u); // GL_MODELVIEW
+  fex_glLoadIdentity();
+  fex_glPushMatrix();
+  fex_glRotatef(20.0f, 0.0f, 0.0f, 1.0f);
+  fex_glCallList(list);
+  fex_glPopMatrix();
+
+  fex_glXSwapBuffers(1, 7);
+  assert(mock.submit_calls == 1);
+  assert(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
+
+  bool saw_shader = false, saw_buf = false, saw_uniform = false, saw_draw = false;
+  for (const auto& p : mock.decoded) {
+    if (p.type == FEX_GPU_CMD_CREATE_SHADER) saw_shader = true;
+    if (p.type == FEX_GPU_CMD_BUFFER_DATA_STAGING) saw_buf = true;
+    if (p.type == FEX_GPU_CMD_UNIFORM_MAT4FV) saw_uniform = true;
+    if (p.type == FEX_GPU_CMD_DRAW_ARRAYS) {
+      saw_draw = true;
+      assert(p.arg1 == 0u);
+    }
+  }
+  assert(saw_shader && saw_buf && saw_uniform && saw_draw);
+
+  fex_glDeleteLists(list, 1);
+  fex_glXDestroyContext(1, glx_ctx);
+}
+
 } // namespace
 
 int main() {
@@ -494,5 +555,6 @@ int main() {
   TestExpandedGLOpcodesAndQueries();
   TestES2GearsGLAndEGLAdditions();
   TestFBOAndResourceLifecycleOpcodes();
+  TestGL1DisplayListAndMatrixPipeline();
   return 0;
 }

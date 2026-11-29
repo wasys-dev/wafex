@@ -6,8 +6,16 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { createNagaSpirvCompiler, splitCombinedImageSamplers } from "../runtime/private-gpu/NagaSpirvBridge.js";
-import { compileSpirvToWgsl } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+import {
+  createIndexedDbWgslCache,
+  createNagaSpirvCompiler,
+  splitCombinedImageSamplers,
+} from "../runtime/private-gpu/NagaSpirvBridge.js";
+import {
+  compileSpirvToWgsl,
+  createVulkanWebGPUExecutor,
+  hashSpirvWords,
+} from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function findNagaWasmPath() {
   if (process.env.NAGA_SPV_WGSL_WASM) {
@@ -152,4 +160,34 @@ void main() {
       assert.match(fsWgsl, /@group\(0\)\s*@binding\(17\)/);
     }
   }
+});
+
+test("createIndexedDbWgslCache hydrates createVulkanWebGPUExecutor with in-memory fallback", async () => {
+  const cache = createIndexedDbWgslCache("fex-wgsl-test-db");
+  assert.equal(cache.backend, "memory");
+  const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+  const hash = hashSpirvWords(vs);
+  const preWgsl = "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
+  await cache.set(hash, preWgsl);
+  assert.equal(await cache.get(hash), preWgsl);
+
+  let nagaCalls = 0;
+  const mockDevice = {
+    queue: { submit() {}, writeBuffer() {} },
+    createShaderModule: ({ code }) => ({ code }),
+  };
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    persistentCache: cache,
+    nagaCompile: () => {
+      nagaCalls++;
+      return preWgsl;
+    },
+  });
+  await exec.ready;
+  const res = compileSpirvToWgsl(vs, { cache: exec.wgslCache, persistentCache: cache, nagaCompile });
+  assert.equal(res.cached, true);
+  assert.equal(res.wgsl, preWgsl);
+  assert.equal(nagaCalls, 0);
+  exec.destroy();
 });

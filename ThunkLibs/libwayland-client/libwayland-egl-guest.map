@@ -1,0 +1,9 @@
+{
+  global:
+    wl_egl_window_create;
+    wl_egl_window_destroy;
+    wl_egl_window_resize;
+    wl_egl_window_get_attached_size;
+  local:
+    *;
+};

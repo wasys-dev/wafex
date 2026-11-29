@@ -172,6 +172,9 @@ int fex_XSetForeground(Display* display, GC gc, unsigned long foreground);
 int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
                        unsigned int width, unsigned int height);
 int fex_XResizeWindow(Display* display, Window w, unsigned int width, unsigned int height);
+KeySym fex_XLookupKeysym(XKeyEvent* ev, int index);
+int fex_XParseGeometry(const char* parsestring, int* x_return, int* y_return,
+                       unsigned int* width_return, unsigned int* height_return);
 
 #ifdef __cplusplus
 } // extern "C"
