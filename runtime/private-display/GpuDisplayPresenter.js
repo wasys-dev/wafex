@@ -52,13 +52,15 @@ function createFullscreenProgram(gl) {
   return prog;
 }
 
-function makeImageData(ctx, pixels, width, height) {
+function createImageDataForRect(ctx, pixels, width, height) {
   const clamped =
     pixels instanceof Uint8ClampedArray
       ? pixels
       : new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
   if (typeof ImageData !== "undefined") {
-    return new ImageData(new Uint8ClampedArray(clamped), width, height);
+    const img = new ImageData(width, height);
+    img.data.set(clamped);
+    return img;
   }
   const img = ctx.createImageData(width, height);
   img.data.set(clamped);
@@ -110,13 +112,34 @@ export function createGpuDisplayPresenter(options = {}) {
 
   const surfaces = new Map();
   let presentCount = 0;
-  let lastRect = null;
+  let hasPresented = false;
+  const lastRectObj = { x: 0, y: 0, width: 0, height: 0 };
+  let lastSurfaceHandle = -1;
+  let lastSurface = null;
+  let glBoundTexture = null;
+  let glProgramBound = false;
+  let glUnpackAlignmentSet = false;
+  let glSamplerBound = false;
+  let lastViewportWidth = -1;
+  let lastViewportHeight = -1;
 
   function ensureCanvasSize(width, height) {
     if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
       canvas.width = width;
       canvas.height = height;
     }
+  }
+
+  function getSurfaceFast(handle) {
+    if (handle === lastSurfaceHandle && lastSurface !== null) {
+      return lastSurface;
+    }
+    const surf = surfaces.get(handle);
+    if (surf) {
+      lastSurfaceHandle = handle;
+      lastSurface = surf;
+    }
+    return surf;
   }
 
   function disp_surface_create(handle, width, height) {
@@ -145,26 +168,55 @@ export function createGpuDisplayPresenter(options = {}) {
         gl.UNSIGNED_BYTE,
         null,
       );
-      surfaces.set(handle, { handle, width, height, texture });
+      const surf = {
+        handle,
+        width,
+        height,
+        texture,
+        cachedImageData: null,
+        cachedImageWidth: -1,
+        cachedImageHeight: -1,
+      };
+      glBoundTexture = texture;
+      surfaces.set(handle, surf);
+      lastSurfaceHandle = handle;
+      lastSurface = surf;
       return true;
     }
     if (backend === "canvas2d" && ctx2d) {
-      surfaces.set(handle, { handle, width, height, texture: null });
+      const surf = {
+        handle,
+        width,
+        height,
+        texture: null,
+        cachedImageData: null,
+        cachedImageWidth: -1,
+        cachedImageHeight: -1,
+      };
+      surfaces.set(handle, surf);
+      lastSurfaceHandle = handle;
+      lastSurface = surf;
       return true;
     }
     return false;
   }
 
   function disp_surface_present(handle, x, y, width, height, pixels) {
-    const surf = surfaces.get(handle);
+    const surf = getSurfaceFast(handle);
     if (!surf || !pixels || width <= 0 || height <= 0) {
       return false;
     }
     ensureCanvasSize(surf.width, surf.height);
     if (backend === "webgl2" && gl && surf.texture) {
-      gl.bindTexture(gl.TEXTURE_2D, surf.texture);
-      if (typeof gl.pixelStorei === "function") {
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      if (glBoundTexture !== surf.texture) {
+        gl.bindTexture(gl.TEXTURE_2D, surf.texture);
+        glBoundTexture = surf.texture;
+      }
+      if (!glUnpackAlignmentSet) {
+        if (typeof gl.pixelStorei === "function") {
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        }
+        glUnpackAlignmentSet = true;
       }
       gl.texSubImage2D(
         gl.TEXTURE_2D,
@@ -177,25 +229,54 @@ export function createGpuDisplayPresenter(options = {}) {
         gl.UNSIGNED_BYTE,
         pixels,
       );
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.useProgram(program);
-      if (typeof gl.activeTexture === "function") {
-        gl.activeTexture(gl.TEXTURE0);
+      if (lastViewportWidth !== canvas.width || lastViewportHeight !== canvas.height) {
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        lastViewportWidth = canvas.width;
+        lastViewportHeight = canvas.height;
       }
-      gl.bindTexture(gl.TEXTURE_2D, surf.texture);
-      if (uTexLoc !== null && typeof gl.uniform1i === "function") {
-        gl.uniform1i(uTexLoc, 0);
+      if (!glProgramBound) {
+        gl.useProgram(program);
+        glProgramBound = true;
+      }
+      if (!glSamplerBound) {
+        if (typeof gl.activeTexture === "function") {
+          gl.activeTexture(gl.TEXTURE0);
+        }
+        if (uTexLoc !== null && typeof gl.uniform1i === "function") {
+          gl.uniform1i(uTexLoc, 0);
+        }
+        glSamplerBound = true;
       }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       presentCount += 1;
-      lastRect = { x, y, width, height };
+      hasPresented = true;
+      lastRectObj.x = x;
+      lastRectObj.y = y;
+      lastRectObj.width = width;
+      lastRectObj.height = height;
       return true;
     }
     if (backend === "canvas2d" && ctx2d) {
-      const img = makeImageData(ctx2d, pixels, width, height);
+      let img = surf.cachedImageData;
+      if (!img || surf.cachedImageWidth !== width || surf.cachedImageHeight !== height) {
+        img = createImageDataForRect(ctx2d, pixels, width, height);
+        surf.cachedImageData = img;
+        surf.cachedImageWidth = width;
+        surf.cachedImageHeight = height;
+      } else {
+        const clamped =
+          pixels instanceof Uint8ClampedArray
+            ? pixels
+            : new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+        img.data.set(clamped);
+      }
       ctx2d.putImageData(img, x, y);
       presentCount += 1;
-      lastRect = { x, y, width, height };
+      hasPresented = true;
+      lastRectObj.x = x;
+      lastRectObj.y = y;
+      lastRectObj.width = width;
+      lastRectObj.height = height;
       return true;
     }
     return false;
@@ -206,9 +287,17 @@ export function createGpuDisplayPresenter(options = {}) {
     if (!surf) {
       return false;
     }
+    if (handle === lastSurfaceHandle) {
+      lastSurfaceHandle = -1;
+      lastSurface = null;
+    }
     if (backend === "webgl2" && gl && surf.texture) {
+      if (glBoundTexture === surf.texture) {
+        glBoundTexture = null;
+      }
       gl.deleteTexture(surf.texture);
     }
+    surf.cachedImageData = null;
     surfaces.delete(handle);
     return true;
   }
@@ -242,7 +331,7 @@ export function createGpuDisplayPresenter(options = {}) {
         backend,
         surfaceCount: surfaces.size,
         presentCount,
-        lastRect,
+        lastRect: hasPresented ? { ...lastRectObj } : null,
       };
     },
     destroy,
