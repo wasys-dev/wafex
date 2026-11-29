@@ -109,12 +109,14 @@ int main() {
   assert(StaleHits.load() == 0);
   assert(GlobalGuestMemoryRWLock.State.load() == 0);
 
-  // Micro-TLB hit verification and micro-benchmark for repeated same-page accesses.
+  // Micro-TLB hit verification and micro-benchmark for repeated same-page & alternating 2-page accesses.
   Cache.Clear();
   const uint64_t BenchEpoch = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+  const uint64_t GuestPage2 = GuestPage + WasmMemoryPageSize;
+  const uint64_t HostPage2 = HostPage + WasmMemoryPageSize;
   Cache.Insert(GuestPage, HostPage, 3, Id1, BenchEpoch);
-  Cache.Insert(GuestPage + WasmMemoryPageSize, HostPage + WasmMemoryPageSize, 3, Id1, BenchEpoch);
-  // First lookup after second Insert misses micro-TLB (LastEntry was page+1), hits L1, populates LastEntry=GuestPage.
+  Cache.Insert(GuestPage2, HostPage2, 3, Id1, BenchEpoch);
+  // Both GuestPage and GuestPage2 are in the 2-entry MRU micro-TLB (LastEntry0=GuestPage2, LastEntry1=GuestPage).
   assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, BenchEpoch) == HostPage + 0x10);
   const uint64_t BeforeHits = Cache.MicroTlbHits;
   const auto T0 = std::chrono::steady_clock::now();
@@ -129,10 +131,21 @@ int main() {
       std::chrono::duration<double, std::nano>(T1 - T0).count() / 100000.0;
   std::printf("TestGuestMemoryCache: micro-TLB 100k same-page lookups = %.2f ns/op\n", NsPerLookup);
 
-  // Epoch bump invalidates micro-TLB as well as L1.
+  // Alternating 2-page access (e.g. stack + heap / memcpy src + dst) over 1000 lookups >= 99% hits.
+  const uint64_t AltBefore = Cache.MicroTlbHits;
+  for (uint32_t i = 0; i < 1000; ++i) {
+    const uint64_t gp = (i & 1u) ? GuestPage2 : GuestPage;
+    const uint64_t hp = (i & 1u) ? HostPage2 : HostPage;
+    assert(Cache.Lookup(gp + 0x20, 8, 1, Id1, BenchEpoch) == hp + 0x20);
+  }
+  const uint64_t AltHits = Cache.MicroTlbHits - AltBefore;
+  assert(AltHits >= 990);
+
+  // Epoch bump invalidates both micro-TLB entries as well as L1.
   FEXWasmBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load()) == 0);
-  assert(Cache.LastEntry.GuestPage == 0);
+  assert(Cache.LastEntry0.GuestPage == 0);
+  assert(Cache.LastEntry1.GuestPage == 0);
 
   return 0;
 }
