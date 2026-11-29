@@ -40,6 +40,9 @@ int main() {
   static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(0x401000 ^ (1ULL << 22)));
   Cache.Insert(CollidingRIP, 99, E2, E2);
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
+  const uint64_t CollidingRIP2 = 0x401000 ^ (2ULL << 22);
+  Cache.Insert(CollidingRIP2, 100, E2, E2);
+  assert(Cache.Lookup(CollidingRIP2, E2) == 100);
   assert(Cache.Lookup(0x401000, E2) == 0);
 
   // 2-entry MRU last-hit fast-path + micro-benchmark.

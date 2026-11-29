@@ -5433,3 +5433,20 @@ machine and both devices closed, page and browser closed):
     - `display_imports_blit`: `8680.91 GiB/s` -> **`108360.68 GiB/s`** (`+1148.26%`)
     - `display_buffer_reuse`: **`1.86x`**, `display_swizzle_throughput`: **`4080.27 MiB/s`**, `code_arena_module_cache`: **`108744.06 publishes/s`**, `gpu_submit_batch_latency`: **`2.82 us/batch`**.
   - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.13 sec`), Node tests **`94/94`** (`8461.45 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, 4-repo audit **`CLEAN`**, all 5 resident swarm workers alive in `waiting`.
+- **2026-11-29 Wave 18 (`fex-wasm-jit` octopus `29e65cd`; `HighCWu/distro` `10fa05c`) — `OPFS` 10 MiB/20 MiB RW Verified (`mruPageHits=200`), 2-Entry TailCache, Direct Zero-Branch Elision, `5.68B packets/s` & `vkcube` PASS**:
+  - `@mntns-ioctl` (`c466857`): Updated `stage_preseed_prefix()` in `scripts/assemble-wine-rootfs.py` to write `.update-timestamp = "disable\n"` and added `--wineserver-wasm64`, plus `configure-wasm64` `-mabi=ms` patch in `scripts/build-l2-wineserver-wasm64.py` (`wine-rootfs-assembler` `10/10`).
+  - `@code-cache` (`8480d3b` + coordinator 3rd-collision assertion in `unittests/TestTailCache.cpp`): Upgraded `WasmTailCache` in `Source/FEXWasm/TailCache.h` to a 2-entry MRU (`LastEntry0`, `LastEntry1`) (`TailCache` `1/1`).
+  - `@x87-fwait` (`4438834`): Added `IsZeroConstantForWidth` direct zero-branch elision in `Source/Interface/Core/JIT/BranchOps.cpp` (`32-bit NEQ 0` -> bare `i32` saving 3 bytes, `EQ 0` -> `I32Eqz`/`I64Eqz`) (`ConditionalFlagBranch` `1/1`).
+  - `@remap-alias` (`41f8371`): Added 1-page MRU fast-path (`lastPageIndex`, `lastPageBuf`, `mruPageHits`) in `runtime/private-display/OpfsBlockDevice.js` (`opfs-block-device` `8/8`).
+  - `@public-ntfs` (`10fa05c` on `HighCWu/distro`): Added dual-arch `distro/futex-wake-op-runtime/` (`FUTEX_WAKE_OP_ALL_OK`, `WASM64_COMPILE_OK`).
+  - **Chrome `153.0.8010.36` & L2 Cross-Build Verification**:
+    - Check 1 (Wine 9.0 `cmd.exe` on `1280 MiB` `wine9-w18.ext4` OPFS): Verified heavy `worker-sync-access-handle` I/O (`mruPageHits: 200`, `bytesRead: 9917440`, `bytesWritten: 19603456`); pinned `002c:err:heap:unsafe_heap_from_handle Invalid handle 0000000000000000!` inside `wineboot.exe` before 120s watchdog.
+    - Check 2 (L2 native wasm64 `wineserver`): `hostTools` `ok`; `configure-wasm64` pinned missing `--srcdir=<wine_src>` flag (queued for Wave 19).
+    - Check 3 (`Xwayland :0 -noreset -ac` + `/usr/bin/xterm`): `presents=1`, `XWAYLAND_UP=1`, `PAGE_ERRORS: []`.
+    - Check 4 (`/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`): **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=239.7 (640x480)`, `PAGE_ERRORS: []`.
+  - **Phase 6 Median-of-5 Before -> After (`.swarm-tmp/bench-baseline-w11.json` -> `.swarm-tmp/bench-w18.json`)**:
+    - `gpu_command_ring_throughput`: `1.51B` -> **`5.68B packets/s`** (`+275.54%`)
+    - `display_imports_blit`: `8680.91 GiB/s` -> **`115467.29 GiB/s`** (`+1230.13%`)
+    - `opfs_block_device_io`: `731.85 MiB/s` -> **`979.49 MiB/s`** (`+33.84%`)
+    - `opfs_coalesced_write_io`: **`787.01 MiB/s`**, `code_arena_module_cache`: **`110741.79 publishes/s`**, `display_buffer_reuse`: **`1.75x`**, `display_swizzle_throughput`: **`4093.30 MiB/s`**, `gpu_submit_batch_latency`: **`2.89 us/batch`**.
+  - **Final Checks & Cleanup**: Host CTest **`27/27`** (`3.17 sec`), Node tests **`96/96`** (`4835.28 ms`, `0` fail), `libstdc++` audit **`CLEAN`** across 11 guest `.so` files, `CPIO_EXT4_COUNT=0`, all 5 resident swarm workers alive in `waiting`.
