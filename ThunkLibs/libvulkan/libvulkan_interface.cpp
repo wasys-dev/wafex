@@ -145,3 +145,6 @@ template<> struct fex_gen_config<&::fex_vkCmdCopyImage> : fexgen::custom_host_im
 template<> struct fex_gen_config<&::fex_vkCmdPushConstants> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdUpdateBuffer> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetDeviceQueue2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBlitImage> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdBeginRendering> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdEndRendering> : fexgen::custom_host_impl {};

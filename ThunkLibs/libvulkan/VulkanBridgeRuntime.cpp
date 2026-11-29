@@ -223,6 +223,8 @@ struct VkImage_T {
 struct VkImageView_T {
   uint32_t id = 0;
   VkImage image = nullptr;
+  uint32_t format = 0;
+  uint32_t aspect_mask = 0;
 };
 
 struct VkSampler_T {
@@ -268,6 +270,9 @@ struct VkRenderPass_T {
 struct VkFramebuffer_T {
   uint32_t id = 0;
   uint32_t color_image_id = 0;
+  uint32_t color_count = 0;
+  uint32_t color_image_ids[4] = {};
+  uint32_t depth_image_id = 0;
 };
 
 struct VkFence_T {
@@ -280,6 +285,8 @@ struct VkSemaphore_T {
 
 struct VkPipelineLayout_T {
   uint32_t id = 0;
+  uint32_t set_layout_count = 0;
+  uint32_t set_layout_ids[4] = {};
 };
 
 struct VkDescriptorSetLayout_T {
@@ -978,14 +985,18 @@ VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreat
   }
   auto* layout = new VkPipelineLayout_T();
   layout->id = device->next_resource_id++;
+  layout->set_layout_count = std::min<uint32_t>(pCreateInfo->setLayoutCount, 4u);
+  for (uint32_t i = 0; i < layout->set_layout_count; ++i) {
+    layout->set_layout_ids[i] =
+        (pCreateInfo->pSetLayouts && pCreateInfo->pSetLayouts[i])
+            ? pCreateInfo->pSetLayouts[i]->id
+            : 0u;
+  }
   FexGpuVkCmdCreatePipelineLayout pkt{};
   pkt.layout_id = layout->id;
   pkt.device_id = device->id;
   pkt.set_layout_count = pCreateInfo->setLayoutCount;
-  pkt.set_layout0 = (pCreateInfo->setLayoutCount > 0 && pCreateInfo->pSetLayouts &&
-                     pCreateInfo->pSetLayouts[0])
-                        ? pCreateInfo->pSetLayouts[0]->id
-                        : 0u;
+  pkt.set_layout0 = layout->set_layout_ids[0];
   device->Enqueue(FEX_GPU_VK_CMD_CREATE_PIPELINE_LAYOUT, pkt);
   *pPipelineLayout = layout;
   return VK_SUCCESS;
@@ -1193,9 +1204,13 @@ void fex_vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, uint32_t pipelin
     return;
   }
   for (uint32_t i = 0; i < descriptorSetCount; ++i) {
+    const uint32_t set_idx = firstSet + i;
+    if (set_idx >= 4u) {
+      continue;
+    }
     FexGpuVkCmdBindBindGroup pkt{};
     pkt.bind_point = pipelineBindPoint;
-    pkt.set_index = firstSet + i;
+    pkt.set_index = set_idx;
     pkt.bind_group_id = pDescriptorSets[i] ? pDescriptorSets[i]->id : 0u;
     uint16_t flags = 0u;
     if (i < dynamicOffsetCount && pDynamicOffsets) {
@@ -1212,15 +1227,43 @@ void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
   if (!commandBuffer || !commandBuffer->recording || !pRenderPassBegin) {
     return;
   }
+  const auto* fb = pRenderPassBegin->framebuffer;
+  const bool load_color = pRenderPassBegin->renderPass && pRenderPassBegin->renderPass->load_color;
+  if (fb && fb->color_count > 1u) {
+    FexGpuVkCmdBeginRenderPassMrt pkt{};
+    pkt.color_count = fb->color_count;
+    for (uint32_t i = 0; i < 4u; ++i) {
+      pkt.color_image_ids[i] = fb->color_image_ids[i];
+    }
+    pkt.depth_image_id = fb->depth_image_id;
+    pkt.width = pRenderPassBegin->renderArea.extent.width;
+    pkt.height = pRenderPassBegin->renderArea.extent.height;
+    if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
+      const auto& c = pRenderPassBegin->pClearValues[0].color.float32;
+      pkt.clear_r = c[0];
+      pkt.clear_g = c[1];
+      pkt.clear_b = c[2];
+      pkt.clear_a = c[3];
+    }
+    uint16_t flags = 0u;
+    if (load_color) {
+      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR;
+    }
+    if (fb->depth_image_id != 0u) {
+      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH;
+    }
+    commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT, pkt, flags);
+    return;
+  }
   FexGpuVkCmdBeginRenderPass pkt{};
   pkt.width = pRenderPassBegin->renderArea.extent.width;
   pkt.height = pRenderPassBegin->renderArea.extent.height;
   uint16_t flags = 0u;
-  if (pRenderPassBegin->framebuffer && pRenderPassBegin->framebuffer->color_image_id != 0u) {
-    pkt.framebuffer_id = pRenderPassBegin->framebuffer->color_image_id;
+  if (fb && fb->color_image_id != 0u) {
+    pkt.framebuffer_id = fb->color_image_id;
     flags |= FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN;
   }
-  if (pRenderPassBegin->renderPass && pRenderPassBegin->renderPass->load_color) {
+  if (load_color) {
     flags |= FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR;
   }
   if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
@@ -1685,6 +1728,8 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
   auto* view = new VkImageView_T();
   view->id = device->next_resource_id++;
   view->image = pCreateInfo->image;
+  view->format = pCreateInfo->format;
+  view->aspect_mask = pCreateInfo->subresourceRange.aspectMask;
   FexGpuVkCmdCreateImageView pkt{};
   pkt.view_id = view->id;
   pkt.image_id = pCreateInfo->image ? pCreateInfo->image->id : 0u;
@@ -1896,9 +1941,24 @@ VkResult fex_vkCreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo*
   }
   auto* fb = new VkFramebuffer_T();
   fb->id = device->next_resource_id++;
-  if (pCreateInfo && pCreateInfo->attachmentCount > 0 && pCreateInfo->pAttachments &&
-      pCreateInfo->pAttachments[0]) {
-    fb->color_image_id = pCreateInfo->pAttachments[0]->image ? pCreateInfo->pAttachments[0]->image->id : 0u;
+  if (pCreateInfo && pCreateInfo->attachmentCount > 0 && pCreateInfo->pAttachments) {
+    for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
+      const auto* att = pCreateInfo->pAttachments[i];
+      if (!att) {
+        continue;
+      }
+      const uint32_t img_id = att->image ? att->image->id : 0u;
+      const uint32_t fmt = att->format ? att->format : (att->image ? att->image->format : 0u);
+      const bool is_depth = (att->aspect_mask & 0x6u) != 0u || (fmt >= 124u && fmt <= 130u);
+      if (is_depth) {
+        if (fb->depth_image_id == 0u) {
+          fb->depth_image_id = img_id;
+        }
+      } else if (fb->color_count < 4u) {
+        fb->color_image_ids[fb->color_count++] = img_id;
+      }
+    }
+    fb->color_image_id = (fb->color_count > 0u) ? fb->color_image_ids[0] : 0u;
   }
   *pFramebuffer = fb;
   return VK_SUCCESS;
@@ -2129,6 +2189,99 @@ void fex_vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_
   }
 }
 
+void fex_vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_t srcImageLayout,
+                        VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount,
+                        const VkImageBlit* pRegions, uint32_t filter) {
+  (void)srcImageLayout;
+  (void)dstImageLayout;
+  if (!commandBuffer || !commandBuffer->recording || !pRegions) {
+    return;
+  }
+  const uint16_t flags = (filter == 1u) ? FEX_GPU_VK_BLIT_FILTER_LINEAR : 0u;
+  for (uint32_t i = 0; i < regionCount; ++i) {
+    FexGpuVkCmdBlitImage pkt{};
+    pkt.src_image_id = srcImage ? srcImage->id : 0u;
+    pkt.dst_image_id = dstImage ? dstImage->id : 0u;
+    pkt.src_x0 = pRegions[i].srcOffsets[0].x;
+    pkt.src_y0 = pRegions[i].srcOffsets[0].y;
+    pkt.src_x1 = pRegions[i].srcOffsets[1].x;
+    pkt.src_y1 = pRegions[i].srcOffsets[1].y;
+    pkt.dst_x0 = pRegions[i].dstOffsets[0].x;
+    pkt.dst_y0 = pRegions[i].dstOffsets[0].y;
+    pkt.dst_x1 = pRegions[i].dstOffsets[1].x;
+    pkt.dst_y1 = pRegions[i].dstOffsets[1].y;
+    commandBuffer->Record(FEX_GPU_VK_CMD_BLIT_IMAGE, pkt, flags);
+  }
+}
+
+void fex_vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo) {
+  if (!commandBuffer || !commandBuffer->recording || !pRenderingInfo) {
+    return;
+  }
+  const uint32_t color_count = std::min<uint32_t>(pRenderingInfo->colorAttachmentCount, 4u);
+  const bool load_color =
+      (color_count > 0u && pRenderingInfo->pColorAttachments &&
+       pRenderingInfo->pColorAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+  const uint32_t depth_image_id =
+      (pRenderingInfo->pDepthAttachment && pRenderingInfo->pDepthAttachment->imageView &&
+       pRenderingInfo->pDepthAttachment->imageView->image)
+          ? pRenderingInfo->pDepthAttachment->imageView->image->id
+          : 0u;
+  if (color_count > 1u) {
+    FexGpuVkCmdBeginRenderPassMrt pkt{};
+    pkt.color_count = color_count;
+    for (uint32_t i = 0; i < color_count; ++i) {
+      const auto& att = pRenderingInfo->pColorAttachments[i];
+      pkt.color_image_ids[i] =
+          (att.imageView && att.imageView->image) ? att.imageView->image->id : 0u;
+    }
+    pkt.depth_image_id = depth_image_id;
+    pkt.width = pRenderingInfo->renderArea.extent.width;
+    pkt.height = pRenderingInfo->renderArea.extent.height;
+    if (pRenderingInfo->pColorAttachments) {
+      const auto& c = pRenderingInfo->pColorAttachments[0].clearValue.color.float32;
+      pkt.clear_r = c[0];
+      pkt.clear_g = c[1];
+      pkt.clear_b = c[2];
+      pkt.clear_a = c[3];
+    }
+    uint16_t flags = 0u;
+    if (load_color) {
+      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR;
+    }
+    if (depth_image_id != 0u) {
+      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH;
+    }
+    commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT, pkt, flags);
+    return;
+  }
+
+  FexGpuVkCmdBeginRenderPass pkt{};
+  pkt.width = pRenderingInfo->renderArea.extent.width;
+  pkt.height = pRenderingInfo->renderArea.extent.height;
+  uint16_t flags = 0u;
+  if (color_count > 0u && pRenderingInfo->pColorAttachments) {
+    const auto& att = pRenderingInfo->pColorAttachments[0];
+    if (att.imageView && att.imageView->image && att.imageView->image->id != 0u) {
+      pkt.framebuffer_id = att.imageView->image->id;
+      flags |= FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN;
+    }
+    const auto& c = att.clearValue.color.float32;
+    pkt.clear_r = c[0];
+    pkt.clear_g = c[1];
+    pkt.clear_b = c[2];
+    pkt.clear_a = c[3];
+  }
+  if (load_color) {
+    flags |= FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR;
+  }
+  commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS, pkt, flags);
+}
+
+void fex_vkCmdEndRendering(VkCommandBuffer commandBuffer) {
+  fex_vkCmdEndRenderPass(commandBuffer);
+}
+
 void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
                             VkFlags stageFlags, uint32_t offset, uint32_t size,
                             const void* pValues) {
@@ -2303,6 +2456,9 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkGetImageSubresourceLayout") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetImageSubresourceLayout);
   if (name == "vkCmdCopyBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyBuffer);
   if (name == "vkCmdCopyImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdCopyImage);
+  if (name == "vkCmdBlitImage") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBlitImage);
+  if (name == "vkCmdBeginRendering" || name == "vkCmdBeginRenderingKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRendering);
+  if (name == "vkCmdEndRendering" || name == "vkCmdEndRenderingKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdEndRendering);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

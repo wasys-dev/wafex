@@ -748,6 +748,39 @@ typedef struct VkImageCopy {
   VkExtent3D extent;
 } VkImageCopy;
 
+typedef struct VkImageBlit {
+  VkImageSubresourceLayers srcSubresource;
+  VkOffset3D srcOffsets[2];
+  VkImageSubresourceLayers dstSubresource;
+  VkOffset3D dstOffsets[2];
+} VkImageBlit;
+
+typedef struct VkRenderingAttachmentInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkImageView imageView;
+  uint32_t imageLayout;
+  uint32_t resolveMode;
+  VkImageView resolveImageView;
+  uint32_t resolveImageLayout;
+  uint32_t loadOp;
+  uint32_t storeOp;
+  VkClearValue clearValue;
+} VkRenderingAttachmentInfo;
+
+typedef struct VkRenderingInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkRect2D renderArea;
+  uint32_t layerCount;
+  uint32_t viewMask;
+  uint32_t colorAttachmentCount;
+  const VkRenderingAttachmentInfo* pColorAttachments;
+  const VkRenderingAttachmentInfo* pDepthAttachment;
+  const VkRenderingAttachmentInfo* pStencilAttachment;
+} VkRenderingInfo;
+
 typedef struct VkImageSubresource {
   VkFlags aspectMask;
   uint32_t mipLevel;
@@ -865,6 +898,9 @@ VkResult fex_vkBeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommand
 void fex_vkCmdBindPipeline(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint, VkPipeline pipeline);
 void fex_vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, uint32_t pipelineBindPoint, VkPipelineLayout layout, uint32_t firstSet, uint32_t descriptorSetCount, const VkDescriptorSet* pDescriptorSets, uint32_t dynamicOffsetCount, const uint32_t* pDynamicOffsets);
 void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin, uint32_t contents);
+void fex_vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_t srcImageLayout, VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount, const VkImageBlit* pRegions, uint32_t filter);
+void fex_vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo);
+void fex_vkCmdEndRendering(VkCommandBuffer commandBuffer);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
