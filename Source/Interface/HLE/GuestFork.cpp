@@ -417,6 +417,14 @@ bool TryStopWasmBorrowedForkOnFault(FEXCore::Core::CpuStateFrame* Frame, int Sig
   if (!IsWasmBorrowedForkFrame(Frame)) {
     return false;
   }
+  if (ShouldTraceFork()) {
+    std::fprintf(stderr, "[fex-fork] BorrowedFault: sig=%d rip=0x%llx addr=0x%llx code=%d err=0x%x\n",
+                 Signal,
+                 static_cast<unsigned long long>(Frame->State.rip),
+                 static_cast<unsigned long long>(Frame->WasmMemoryFaultAddress),
+                 Frame->SynchronousFaultData.si_code,
+                 static_cast<unsigned int>(Frame->SynchronousFaultData.err_code));
+  }
   // A synchronous fault terminates even when its signal was blocked or ignored.
   BorrowedChild->Launch.FatalSignal = Signal;
   BorrowedChild->Thread.SignalReason.store(SignalEvent::Stop, std::memory_order_release);
@@ -557,6 +565,25 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     case FEX::HLE::x64::SYSCALL_x64_sched_setaffinity:
     case FEX::HLE::x64::SYSCALL_x64_getpriority:
     case FEX::HLE::x64::SYSCALL_x64_setpriority:
+    case FEX::HLE::x64::SYSCALL_x64_socket:
+    case FEX::HLE::x64::SYSCALL_x64_connect:
+    case FEX::HLE::x64::SYSCALL_x64_getsockopt:
+    case FEX::HLE::x64::SYSCALL_x64_setsockopt:
+    case FEX::HLE::x64::SYSCALL_x64_getsockname:
+    case FEX::HLE::x64::SYSCALL_x64_getpeername:
+    case FEX::HLE::x64::SYSCALL_x64_bind:
+    case FEX::HLE::x64::SYSCALL_x64_listen:
+    case FEX::HLE::x64::SYSCALL_x64_accept:
+    case FEX::HLE::x64::SYSCALL_x64_accept4:
+    case FEX::HLE::x64::SYSCALL_x64_mkdir:
+    case FEX::HLE::x64::SYSCALL_x64_unlink:
+    case FEX::HLE::x64::SYSCALL_x64_rename:
+    case FEX::HLE::x64::SYSCALL_x64_chmod:
+    case FEX::HLE::x64::SYSCALL_x64_fchmod:
+    case FEX::HLE::x64::SYSCALL_x64_select:
+    case FEX::HLE::x64::SYSCALL_x64_pselect6:
+    case FEX::HLE::x64::SYSCALL_x64_pread_64:
+    case FEX::HLE::x64::SYSCALL_x64_pwrite_64:
     case FEX::HLE::x64::SYSCALL_x64_execve:
     case FEX::HLE::x64::SYSCALL_x64_execveat:
       return std::nullopt;

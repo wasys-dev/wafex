@@ -1163,6 +1163,21 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateHeadlessSurfaceEXT(VkInstance a
   return rc;
 }
 
+static VkResult fexfn_impl_libvulkan_fex_vkCreateXcbSurfaceKHR(VkInstance a, const VkXcbSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
+  (void)b;
+  (void)c;
+  if (!d) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkSurfaceKHR local_s = nullptr;
+  const VkResult rc = ::fex_vkCreateXcbSurfaceKHR(a, nullptr, nullptr, &local_s);
+  if (rc == VK_SUCCESS &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_s, sizeof(local_s))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return rc;
+}
+
 static VkResult fexfn_impl_libvulkan_fex_vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
   (void)b;
   (void)c;
@@ -1605,6 +1620,10 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceFormatProperties(VkPhysi
   VkFormatProperties local_fp{};
   ::fex_vkGetPhysicalDeviceFormatProperties(a, b, &local_fp);
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_fp, sizeof(local_fp));
+}
+
+static VkBool32 fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, uint32_t d) {
+  return ::fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(a, b, c, d);
 }
 
 static VkBool32 fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, unsigned long d) {

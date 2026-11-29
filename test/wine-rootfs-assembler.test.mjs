@@ -775,7 +775,35 @@ print(json.dumps({"copied": copied}))
     const userReg = fs.readFileSync(path.join(prefixDir, "user.reg"), "utf8");
     assert.match(userReg, /^#arch=win64$/m);
     assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\] 1700000000/);
-    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\] 1700000000\n"Graphics"="wayland,x11"/);
+    assert.match(userReg, /\[Software\\\\Wine\\\\Drivers\] 1700000000\n"Graphics"="x11,wayland"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py --include-xwayland appends xwayland and x11-xkb-utils to aptPackages", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-xwayland-flag-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--download-apt",
+        "--include-xwayland",
+        "--dry-run",
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.includeXwayland, true);
+    assert.ok(manifest.aptPackages.includes("xwayland"));
+    assert.ok(manifest.aptPackages.includes("x11-xkb-utils"));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

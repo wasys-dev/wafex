@@ -106,6 +106,8 @@ int main() {
 
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXcbSurfaceKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXcbPresentationSupportKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXlibSurfaceKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXlibPresentationSupportKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") != nullptr);
@@ -161,6 +163,12 @@ int main() {
   VkHeadlessSurfaceCreateInfoEXT hsci{0, nullptr, 0};
   VkSurfaceKHR surface = nullptr;
   CHECK(fex_vkCreateHeadlessSurfaceEXT(inst, &hsci, nullptr, &surface) == VK_SUCCESS && surface != nullptr);
+
+  CHECK(fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(phys, 0, nullptr, 0) == VK_TRUE);
+  VkXcbSurfaceCreateInfoKHR xcb_sci{0, nullptr, 0, nullptr, 1u};
+  VkSurfaceKHR xcb_surface = nullptr;
+  CHECK(fex_vkCreateXcbSurfaceKHR(inst, &xcb_sci, nullptr, &xcb_surface) == VK_SUCCESS && xcb_surface != nullptr);
+  fex_vkDestroySurfaceKHR(inst, xcb_surface, nullptr);
   VkBool32 surf_supported = VK_FALSE;
   CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0, surface, &surf_supported) == VK_SUCCESS && surf_supported == VK_TRUE);
   VkSurfaceCapabilitiesKHR surf_caps{};

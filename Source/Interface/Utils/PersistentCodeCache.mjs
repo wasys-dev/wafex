@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-const FNV_OFFSET_64 = 0xcbf29ce484222325n;
-const FNV_PRIME_64 = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
+const FNV_OFFSET_32 = 0x811c9dc5;
+const FNV_PRIME_32 = 0x01000193;
+
+function readU32LE(bytes, offset) {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
 
 /**
  * Compute a stable 64-bit FNV-1a + length key for emitted Wasm module bytes.
@@ -14,17 +23,48 @@ export function hashWasmBytes(bytes) {
   if (!(bytes instanceof Uint8Array)) {
     throw new TypeError("hashWasmBytes requires a Uint8Array");
   }
-  let h = FNV_OFFSET_64;
-  for (let i = 0; i < bytes.byteLength; i++) {
-    h ^= BigInt(bytes[i]);
-    h = (h * FNV_PRIME_64) & MASK_64;
+  const len = bytes.byteLength;
+  const wordCount = len >>> 2;
+  let h1 = FNV_OFFSET_32;
+  let h2 = (FNV_OFFSET_32 ^ len) >>> 0;
+  if ((bytes.byteOffset & 3) === 0 && wordCount > 0) {
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
+    for (let i = 0; i < wordCount; i++) {
+      const w = words[i];
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    }
+  } else {
+    for (let i = 0; i < wordCount; i++) {
+      const w = readU32LE(bytes, i * 4);
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    }
   }
-  return `${h.toString(16).padStart(16, "0")}-${bytes.byteLength}`;
+  for (let i = wordCount * 4; i < len; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, FNV_PRIME_32) >>> 0;
+    h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${len}`;
 }
 
 function bytesEqual(a, b) {
   if (!a || !b || a.byteLength !== b.byteLength) return false;
-  for (let i = 0; i < a.byteLength; i++) {
+  const len = a.byteLength;
+  if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 4) {
+    const wordCount = len >>> 2;
+    const wa = new Uint32Array(a.buffer, a.byteOffset, wordCount);
+    const wb = new Uint32Array(b.buffer, b.byteOffset, wordCount);
+    for (let i = 0; i < wordCount; i++) {
+      if (wa[i] !== wb[i]) return false;
+    }
+    for (let i = wordCount * 4; i < len; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  for (let i = 0; i < len; i++) {
     if (a[i] !== b[i]) return false;
   }
   return true;
@@ -45,6 +85,8 @@ export function createPersistentCodeCache({
   let hits = 0;
   let misses = 0;
   let bytesSaved = 0;
+  let lastKey = null;
+  let lastEntry = null;
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
@@ -114,6 +156,10 @@ export function createPersistentCodeCache({
     while (mem.size > cap) {
       const oldestKey = mem.keys().next().value;
       mem.delete(oldestKey);
+      if (oldestKey === lastKey) {
+        lastKey = null;
+        lastEntry = null;
+      }
     }
   }
 
@@ -137,9 +183,20 @@ export function createPersistentCodeCache({
       throw new TypeError("getOrCompile requires a Uint8Array");
     }
     const hash = hashWasmBytes(bytes);
+    if (
+      hash === lastKey &&
+      lastEntry !== null &&
+      (!lastEntry.bytes || bytesEqual(lastEntry.bytes, bytes))
+    ) {
+      hits++;
+      bytesSaved += bytes.byteLength;
+      return lastEntry.module;
+    }
     const existing = mem.get(hash);
     if (existing && (!existing.bytes || bytesEqual(existing.bytes, bytes))) {
       touchLru(hash, existing);
+      lastKey = hash;
+      lastEntry = existing;
       hits++;
       bytesSaved += bytes.byteLength;
       return existing.module;
@@ -153,6 +210,8 @@ export function createPersistentCodeCache({
       byteLength: owned.byteLength,
     };
     touchLru(hash, entry);
+    lastKey = hash;
+    lastEntry = entry;
     evictIfNeeded();
     if (hasIdb) {
       void persistEntry(hash, owned);
@@ -161,9 +220,14 @@ export function createPersistentCodeCache({
   }
 
   function get(hash) {
+    if (hash === lastKey && lastEntry !== null) {
+      return lastEntry.module;
+    }
     const entry = mem.get(hash);
     if (!entry) return undefined;
     touchLru(hash, entry);
+    lastKey = hash;
+    lastEntry = entry;
     return entry.module;
   }
 
@@ -174,11 +238,15 @@ export function createPersistentCodeCache({
       byteLength: bytes instanceof Uint8Array ? bytes.byteLength : 0,
     };
     touchLru(hash, entry);
+    lastKey = hash;
+    lastEntry = entry;
     evictIfNeeded();
   }
 
   function clear() {
     mem.clear();
+    lastKey = null;
+    lastEntry = null;
     hits = 0;
     misses = 0;
     bytesSaved = 0;
