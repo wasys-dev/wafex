@@ -8,19 +8,99 @@
 
 LOAD_LIB(libEGL)
 
+namespace {
+
+constexpr EGLint kEglSuccess = 0x3000;
+constexpr EGLint kEglDraw = 0x3059;
+constexpr EGLint kEglRead = 0x305A;
+
+thread_local EGLenum g_current_api = EGL_OPENGL_ES_API;
+thread_local EGLDisplay g_current_display = EGL_NO_DISPLAY;
+thread_local EGLSurface g_current_draw_surface = EGL_NO_SURFACE;
+thread_local EGLSurface g_current_read_surface = EGL_NO_SURFACE;
+thread_local EGLContext g_current_context = EGL_NO_CONTEXT;
+
+} // namespace
+
 extern "C" {
+EGLint eglGetError() { return kEglSuccess; }
 EGLDisplay eglGetDisplay(EGLNativeDisplayType d) { return fex_eglGetDisplay(d); }
 EGLBoolean eglInitialize(EGLDisplay d, EGLint* maj, EGLint* min) { return fex_eglInitialize(d, maj, min); }
-EGLBoolean eglTerminate(EGLDisplay d) { return fex_eglTerminate(d); }
+EGLBoolean eglTerminate(EGLDisplay d) {
+  if (d && d == g_current_display) {
+    g_current_display = EGL_NO_DISPLAY;
+    g_current_draw_surface = EGL_NO_SURFACE;
+    g_current_read_surface = EGL_NO_SURFACE;
+    g_current_context = EGL_NO_CONTEXT;
+  }
+  return fex_eglTerminate(d);
+}
+EGLBoolean eglGetConfigs(EGLDisplay d, EGLConfig* c, EGLint s, EGLint* n) {
+  return fex_eglChooseConfig(d, nullptr, c, s, n);
+}
 EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint* a, EGLConfig* c, EGLint s, EGLint* n) { return fex_eglChooseConfig(d, a, c, s, n); }
 EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType w, const EGLint* a) { return fex_eglCreateWindowSurface(d, c, w, a); }
-EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface s) { return fex_eglDestroySurface(d, s); }
+EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface s) {
+  if (s && s == g_current_draw_surface) g_current_draw_surface = EGL_NO_SURFACE;
+  if (s && s == g_current_read_surface) g_current_read_surface = EGL_NO_SURFACE;
+  return fex_eglDestroySurface(d, s);
+}
 EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext sh, const EGLint* a) { return fex_eglCreateContext(d, c, sh, a); }
-EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) { return fex_eglDestroyContext(d, c); }
-EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { return fex_eglMakeCurrent(d, dr, rd, c); }
+EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext c) {
+  if (c && c == g_current_context) g_current_context = EGL_NO_CONTEXT;
+  return fex_eglDestroyContext(d, c);
+}
+EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) {
+  const EGLBoolean ok = fex_eglMakeCurrent(d, dr, rd, c);
+  if (ok) {
+    if (c == EGL_NO_CONTEXT) {
+      g_current_display = EGL_NO_DISPLAY;
+      g_current_draw_surface = EGL_NO_SURFACE;
+      g_current_read_surface = EGL_NO_SURFACE;
+      g_current_context = EGL_NO_CONTEXT;
+    } else {
+      g_current_display = d;
+      g_current_draw_surface = dr;
+      g_current_read_surface = rd;
+      g_current_context = c;
+    }
+  }
+  return ok;
+}
+EGLDisplay eglGetCurrentDisplay() { return g_current_display; }
+EGLContext eglGetCurrentContext() { return g_current_context; }
+EGLSurface eglGetCurrentSurface(EGLint readdraw) {
+  if (readdraw == kEglDraw) return g_current_draw_surface;
+  if (readdraw == kEglRead) return g_current_read_surface;
+  return EGL_NO_SURFACE;
+}
 EGLBoolean eglSwapInterval(EGLDisplay d, EGLint i) { return fex_eglSwapInterval(d, i); }
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) { return fex_eglSwapBuffers(d, s); }
-EGLBoolean eglBindAPI(EGLenum api) { return fex_eglBindAPI(api); }
+EGLBoolean eglBindAPI(EGLenum api) {
+  const EGLBoolean ok = fex_eglBindAPI(api);
+  if (ok) {
+    g_current_api = api;
+  }
+  return ok;
+}
+EGLenum eglQueryAPI() { return g_current_api; }
+EGLBoolean eglWaitClient() { return EGL_TRUE; }
+EGLBoolean eglWaitGL() { return EGL_TRUE; }
+EGLBoolean eglWaitNative(EGLint engine) {
+  (void)engine;
+  return EGL_TRUE;
+}
+EGLBoolean eglReleaseThread() {
+  if (g_current_display != EGL_NO_DISPLAY && g_current_context != EGL_NO_CONTEXT) {
+    (void)fex_eglMakeCurrent(g_current_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  }
+  g_current_display = EGL_NO_DISPLAY;
+  g_current_draw_surface = EGL_NO_SURFACE;
+  g_current_read_surface = EGL_NO_SURFACE;
+  g_current_context = EGL_NO_CONTEXT;
+  g_current_api = EGL_OPENGL_ES_API;
+  return EGL_TRUE;
+}
 EGLSurface eglCreatePixmapSurface(EGLDisplay d, EGLConfig c, uintptr_t p, const EGLint* a) {
   return fex_eglCreatePixmapSurface(d, c, p, a);
 }
@@ -79,11 +159,13 @@ void* eglGetProcAddress(const char* procname) {
     void* fn;
   };
   const Entry table[] = {
+      {"eglGetError", reinterpret_cast<void*>(&eglGetError)},
       {"eglGetDisplay", reinterpret_cast<void*>(&eglGetDisplay)},
       {"eglGetPlatformDisplay", reinterpret_cast<void*>(&eglGetPlatformDisplay)},
       {"eglGetPlatformDisplayEXT", reinterpret_cast<void*>(&eglGetPlatformDisplayEXT)},
       {"eglInitialize", reinterpret_cast<void*>(&eglInitialize)},
       {"eglTerminate", reinterpret_cast<void*>(&eglTerminate)},
+      {"eglGetConfigs", reinterpret_cast<void*>(&eglGetConfigs)},
       {"eglChooseConfig", reinterpret_cast<void*>(&eglChooseConfig)},
       {"eglCreateWindowSurface", reinterpret_cast<void*>(&eglCreateWindowSurface)},
       {"eglCreatePlatformWindowSurface", reinterpret_cast<void*>(&eglCreatePlatformWindowSurface)},
@@ -92,9 +174,17 @@ void* eglGetProcAddress(const char* procname) {
       {"eglCreateContext", reinterpret_cast<void*>(&eglCreateContext)},
       {"eglDestroyContext", reinterpret_cast<void*>(&eglDestroyContext)},
       {"eglMakeCurrent", reinterpret_cast<void*>(&eglMakeCurrent)},
+      {"eglGetCurrentDisplay", reinterpret_cast<void*>(&eglGetCurrentDisplay)},
+      {"eglGetCurrentContext", reinterpret_cast<void*>(&eglGetCurrentContext)},
+      {"eglGetCurrentSurface", reinterpret_cast<void*>(&eglGetCurrentSurface)},
       {"eglSwapInterval", reinterpret_cast<void*>(&eglSwapInterval)},
       {"eglSwapBuffers", reinterpret_cast<void*>(&eglSwapBuffers)},
       {"eglBindAPI", reinterpret_cast<void*>(&eglBindAPI)},
+      {"eglQueryAPI", reinterpret_cast<void*>(&eglQueryAPI)},
+      {"eglWaitClient", reinterpret_cast<void*>(&eglWaitClient)},
+      {"eglWaitGL", reinterpret_cast<void*>(&eglWaitGL)},
+      {"eglWaitNative", reinterpret_cast<void*>(&eglWaitNative)},
+      {"eglReleaseThread", reinterpret_cast<void*>(&eglReleaseThread)},
       {"eglCreatePixmapSurface", reinterpret_cast<void*>(&eglCreatePixmapSurface)},
       {"eglGetConfigAttrib", reinterpret_cast<void*>(&eglGetConfigAttrib)},
       {"eglQuerySurface", reinterpret_cast<void*>(&eglQuerySurface)},
