@@ -2,6 +2,37 @@
 // Pure-JS SPIR-V 1.0-1.5 binary decoder & WGSL translator for fex_gpu_v1.
 
 const SPIRV_MAGIC = 0x07230203;
+const FNV_OFFSET_64 = 0xcbf29ce484222325n;
+const FNV_PRIME_64 = 0x100000001b3n;
+const MASK_64 = 0xffffffffffffffffn;
+const MAX_WGSL_LRU_ENTRIES = 256;
+
+const wgslLruCache = new Map();
+let wgslCacheHits = 0;
+let wgslCacheMisses = 0;
+
+function hashSpirvFnv1a64Key(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const wordCount = bytes.byteLength >>> 2;
+  let h = FNV_OFFSET_64;
+  for (let i = 0; i < wordCount; i++) {
+    h ^= BigInt(view.getUint32(i * 4, true));
+    h = (h * FNV_PRIME_64) & MASK_64;
+  }
+  return (h << 32n) | BigInt(bytes.byteLength);
+}
+
+function bytesEqual(a, b) {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function getCacheStats() {
+  return { hits: wgslCacheHits, misses: wgslCacheMisses, size: wgslLruCache.size };
+}
 
 const OP = {
   NOP: 0,
@@ -210,6 +241,16 @@ export function translateSpirvToWgsl(bytes, _info) {
   if (bound === 0 || words[4] !== 0) {
     throw new Error("SpirvToWgsl: invalid SPIR-V header bound or schema");
   }
+
+  const cacheKey = hashSpirvFnv1a64Key(bytes);
+  const cachedEntry = wgslLruCache.get(cacheKey);
+  if (cachedEntry && bytesEqual(cachedEntry.bytes, bytes)) {
+    wgslLruCache.delete(cacheKey);
+    wgslLruCache.set(cacheKey, cachedEntry);
+    wgslCacheHits++;
+    return cachedEntry.wgsl;
+  }
+  wgslCacheMisses++;
 
   const names = new Map();
   const memberNames = new Map();
@@ -802,5 +843,10 @@ export function translateSpirvToWgsl(bytes, _info) {
   }
 
   lines.push("}");
-  return lines.join("\n") + "\n";
+  const wgsl = lines.join("\n") + "\n";
+  wgslLruCache.set(cacheKey, { wgsl, bytes: new Uint8Array(bytes) });
+  if (wgslLruCache.size > MAX_WGSL_LRU_ENTRIES) {
+    wgslLruCache.delete(wgslLruCache.keys().next().value);
+  }
+  return wgsl;
 }

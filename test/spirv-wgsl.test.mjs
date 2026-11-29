@@ -127,3 +127,22 @@ void main() { v[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x + 1u; }`,
   assert.match(csWgsl, /@compute @workgroup_size\(1, 1, 1\)/);
   assert.match(csWgsl, /@builtin\(global_invocation_id\)/);
 });
+
+test("SpirvToWgsl FNV-1a LRU cache hits on repeated translation and reports getCacheStats()", async () => {
+  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const spv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) out vec4 frag_color;
+void main() { frag_color = vec4(0.25, 0.5, 0.75, 1.0); }`,
+    "frag",
+  );
+  const before = getCacheStats();
+  const wgsl1 = translateSpirvToWgsl(spv);
+  const mid = getCacheStats();
+  const wgsl2 = translateSpirvToWgsl(spv);
+  const after = getCacheStats();
+  assert.equal(wgsl1, wgsl2);
+  assert.equal(mid.misses, before.misses + 1);
+  assert.equal(after.hits, mid.hits + 1);
+  assert.ok(after.size >= 1);
+});

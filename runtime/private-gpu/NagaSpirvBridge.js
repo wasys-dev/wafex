@@ -286,7 +286,51 @@ export function lowerPushConstantsWgsl(wgsl) {
  * @param {Uint8Array | ArrayBuffer} wasmBytes
  * @returns {(spvBytes: Uint8Array | ArrayBufferView | ArrayBuffer, _info?: unknown) => string}
  */
-export function createNagaSpirvCompiler(wasmBytes) {
+const FNV_OFFSET_64 = 0xcbf29ce484222325n;
+const FNV_PRIME_64 = 0x100000001b3n;
+const MASK_64 = 0xffffffffffffffffn;
+const DEFAULT_NAGA_LRU_CAP = 256;
+
+let lastNagaStats = { hits: 0, misses: 0, size: 0 };
+
+export function getCacheStats() {
+  return { ...lastNagaStats };
+}
+
+function hashSpirvFnv1a64Key(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const wordCount = bytes.byteLength >>> 2;
+  let h = FNV_OFFSET_64;
+  for (let i = 0; i < wordCount; i++) {
+    h ^= BigInt(view.getUint32(i * 4, true));
+    h = (h * FNV_PRIME_64) & MASK_64;
+  }
+  const rem = bytes.byteLength & 3;
+  for (let i = wordCount * 4; i < bytes.byteLength; i++) {
+    h ^= BigInt(bytes[i]);
+    h = (h * FNV_PRIME_64) & MASK_64;
+  }
+  void rem;
+  return (h << 32n) | BigInt(bytes.byteLength);
+}
+
+function bytesEqual(a, b) {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_NAGA_LRU_CAP } = {}) {
+  const cap = Math.max(1, maxCacheEntries | 0);
+  const lruCache = new Map();
+  let hits = 0;
+  let misses = 0;
+  const syncGlobalStats = () => {
+    lastNagaStats = { hits, misses, size: lruCache.size };
+  };
+  syncGlobalStats();
   const bytes = wasmBytes instanceof Uint8Array
     ? wasmBytes
     : new Uint8Array(wasmBytes);
@@ -305,7 +349,7 @@ export function createNagaSpirvCompiler(wasmBytes) {
 
   const decoder = new TextDecoder("utf-8");
 
-  return function nagaCompile(spvBytes, _info) {
+  function nagaCompile(spvBytes, _info) {
     let spv;
     if (spvBytes instanceof Uint8Array) {
       spv = spvBytes;
@@ -320,6 +364,18 @@ export function createNagaSpirvCompiler(wasmBytes) {
     if (spv.byteLength === 0) {
       throw new RangeError("nagaCompile: empty SPIR-V input");
     }
+
+    const cacheKey = hashSpirvFnv1a64Key(spv);
+    const cached = lruCache.get(cacheKey);
+    if (cached && bytesEqual(cached.bytes, spv)) {
+      lruCache.delete(cacheKey);
+      lruCache.set(cacheKey, cached);
+      hits++;
+      syncGlobalStats();
+      return cached.wgsl;
+    }
+    misses++;
+    const origBytes = new Uint8Array(spv);
 
     spv = splitCombinedImageSamplers(spv);
 
@@ -355,10 +411,20 @@ export function createNagaSpirvCompiler(wasmBytes) {
     }
 
     if (rc !== 0) {
+      syncGlobalStats();
       throw new Error(text || `naga spv_to_wgsl failed with code ${rc}`);
     }
-    return lowerPushConstantsWgsl(text).wgsl;
-  };
+    const wgsl = lowerPushConstantsWgsl(text).wgsl;
+    lruCache.set(cacheKey, { wgsl, bytes: origBytes });
+    if (lruCache.size > cap) {
+      lruCache.delete(lruCache.keys().next().value);
+    }
+    syncGlobalStats();
+    return wgsl;
+  }
+
+  nagaCompile.getCacheStats = () => ({ hits, misses, size: lruCache.size });
+  return nagaCompile;
 }
 
 /**
