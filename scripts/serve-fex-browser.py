@@ -98,16 +98,47 @@ def handler_for(assets, kernel_dist):
                 if route == DISK_ROUTE and not valid_disk_size(length):
                     self.send_error(400, "Invalid disk image size")
                     return
-                self.send_response(200)
+                range_header = self.headers.get("Range") if body is None else None
+                start = 0
+                end = length - 1
+                status = 200
+                if range_header is not None:
+                    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", range_header.strip())
+                    if not match or (not match.group(1) and not match.group(2)) or length == 0:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{length}")
+                        self.end_headers()
+                        return
+                    if match.group(1):
+                        start = int(match.group(1))
+                        end = int(match.group(2)) if match.group(2) else length - 1
+                    else:
+                        suffix = int(match.group(2))
+                        start = max(0, length - suffix)
+                        end = length - 1
+                    if start < 0 or end < start or start >= length:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{length}")
+                        self.end_headers()
+                        return
+                    end = min(end, length - 1)
+                    status = 206
+                response_length = (end - start + 1) if status == 206 else length
+                self.send_response(status)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(length))
+                self.send_header("Accept-Ranges", "bytes")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{length}")
+                self.send_header("Content-Length", str(response_length))
                 self.end_headers()
                 if include_body:
                     try:
                         if body is None:
+                            if start > 0:
+                                stream.seek(start)
                             # Keep the response bounded even if a staged file grows
                             # after opening it and advertising its length.
-                            remaining = length
+                            remaining = response_length
                             while remaining:
                                 chunk = stream.read(min(remaining, 64 * 1024))
                                 if not chunk:

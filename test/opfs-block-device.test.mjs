@@ -30,12 +30,25 @@ function createMockOpfsRoot({ supportSyncAccessHandle = false } = {}) {
             async arrayBuffer() {
               return data.slice().buffer;
             },
+            slice(start = 0, end = data.byteLength) {
+              return {
+                async arrayBuffer() {
+                  return data.slice(start, end).buffer;
+                },
+              };
+            },
           };
         },
         async createWritable({ keepExistingData = false } = {}) {
           let working = keepExistingData ? (files.get(name) ?? new Uint8Array(0)).slice() : new Uint8Array(0);
           let closed = false;
           return {
+            async truncate(newSize) {
+              assert.equal(closed, false);
+              const next = new Uint8Array(newSize);
+              next.set(working.subarray(0, Math.min(working.byteLength, newSize)), 0);
+              working = next;
+            },
             async write(chunk) {
               assert.equal(closed, false);
               if (chunk instanceof Uint8Array) {
@@ -132,16 +145,16 @@ test("OpfsBlockDevice seeds on first boot, persists dirty writes across reopen, 
   assert.equal(dev1.getStats().seededFromInitial, true);
 
   const readBuf = new Uint8Array(512);
-  assert.equal(dev1.read(0, readBuf), 512);
+  assert.equal(await dev1.read(0, readBuf), 512);
   assert.equal(readBuf[0], 0x11);
-  assert.equal(dev1.read(512, readBuf), 512);
+  assert.equal(await dev1.read(512, readBuf), 512);
   assert.equal(readBuf[0], 0x22);
 
   // Write sectors 1 and 3, check dirty tracking, then flush.
   const patch1 = new Uint8Array(512).fill(0xaa);
   const patch3 = new Uint8Array(512).fill(0xbb);
-  assert.equal(dev1.write(512, patch1), 512);
-  assert.equal(dev1.write(1536, patch3), 512);
+  assert.equal(await dev1.write(512, patch1), 512);
+  assert.equal(await dev1.write(1536, patch3), 512);
   assert.equal(dev1.getStats().dirtySectorCount, 2);
 
   await dev1.flush();
@@ -160,11 +173,11 @@ test("OpfsBlockDevice seeds on first boot, persists dirty writes across reopen, 
   });
   assert.equal(dev2.getStats().seededFromInitial, false);
 
-  assert.equal(dev2.read(0, readBuf), 512);
+  assert.equal(await dev2.read(0, readBuf), 512);
   assert.equal(readBuf[0], 0x11);
-  assert.equal(dev2.read(512, readBuf), 512);
+  assert.equal(await dev2.read(512, readBuf), 512);
   assert.equal(readBuf[0], 0xaa);
-  assert.equal(dev2.read(1536, readBuf), 512);
+  assert.equal(await dev2.read(1536, readBuf), 512);
   assert.equal(readBuf[0], 0xbb);
   await dev2.close();
 });
@@ -183,7 +196,7 @@ test("OpfsBlockDevice re-seeds on capacity mismatch, enforces bounds, and flushe
 
   // Write without explicit flush; close() must flush.
   const patch = new Uint8Array(512).fill(0x77);
-  assert.equal(dev1.write(512, patch), 512);
+  assert.equal(await dev1.write(512, patch), 512);
   assert.equal(dev1.getStats().dirtySectorCount, 1);
   await dev1.close();
 
@@ -200,7 +213,7 @@ test("OpfsBlockDevice re-seeds on capacity mismatch, enforces bounds, and flushe
   });
   assert.equal(dev2.getStats().seededFromInitial, false);
   const out = new Uint8Array(512);
-  dev2.read(512, out);
+  await dev2.read(512, out);
   assert.equal(out[0], 0x77);
 
   // Bounds & alignment checks.
@@ -220,7 +233,7 @@ test("OpfsBlockDevice re-seeds on capacity mismatch, enforces bounds, and flushe
     storageRoot,
   });
   assert.equal(dev3.getStats().seededFromInitial, true);
-  dev3.read(0, out);
+  await dev3.read(0, out);
   assert.equal(out[0], 0x55);
   await dev3.close();
 });
@@ -237,7 +250,7 @@ test("OpfsBlockDevice writeZeroes and reset option work across reopens", async (
       storageRoot,
     });
     assert.equal(dev1.getStats().seededFromInitial, true);
-    assert.equal(dev1.writeZeroes(512, 1024), 1024);
+    assert.equal(await dev1.writeZeroes(512, 1024), 1024);
     assert.equal(dev1.getStats().dirtySectorCount, 2);
 
     assert.throws(() => dev1.writeZeroes(128, 512), RangeError);
@@ -257,13 +270,13 @@ test("OpfsBlockDevice writeZeroes and reset option work across reopens", async (
     });
     assert.equal(dev2.getStats().seededFromInitial, false);
     const buf = new Uint8Array(512);
-    dev2.read(0, buf);
+    await dev2.read(0, buf);
     assert.equal(buf[0], 0x5a);
-    dev2.read(512, buf);
+    await dev2.read(512, buf);
     assert.equal(buf[0], 0x00);
-    dev2.read(1024, buf);
+    await dev2.read(1024, buf);
     assert.equal(buf[0], 0x00);
-    dev2.read(1536, buf);
+    await dev2.read(1536, buf);
     assert.equal(buf[0], 0x5a);
     await dev2.close();
 
@@ -276,8 +289,119 @@ test("OpfsBlockDevice writeZeroes and reset option work across reopens", async (
       reset: true,
     });
     assert.equal(dev3.getStats().seededFromInitial, true);
-    dev3.read(512, buf);
+    await dev3.read(512, buf);
     assert.equal(buf[0], 0x5a);
     await dev3.close();
   }
+});
+
+test("OpfsBlockDevice paged LRU eviction flushes dirty pages and persists across reopen", async () => {
+  const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle: true });
+  const capacity = 512 * 1024; // 8 pages of 64 KiB
+  const pageSize = 65536;
+  const maxCachedBytes = 2 * pageSize; // 2 pages max in LRU
+
+  const dev1 = await createOpfsBlockDevice({
+    name: "lru.img",
+    capacity,
+    storageRoot,
+    pageSize,
+    maxCachedBytes,
+  });
+
+  // Write to 4 distinct pages -> triggers 2 LRU evictions.
+  for (let p = 0; p < 4; p++) {
+    const sector = new Uint8Array(512).fill(0x20 + p);
+    assert.equal(await dev1.write(p * pageSize, sector), 512);
+  }
+  const stats = dev1.getStats();
+  assert.equal(stats.cachedPages, 2);
+  assert.equal(stats.evictions, 2);
+
+  // Sync hit on still-cached page 3 returns number synchronously.
+  const out = new Uint8Array(512);
+  const syncRet = dev1.read(3 * pageSize, out);
+  assert.equal(typeof syncRet, "number");
+  assert.equal(syncRet, 512);
+  assert.equal(out[0], 0x23);
+
+  await dev1.close();
+
+  const dev2 = await createOpfsBlockDevice({
+    name: "lru.img",
+    capacity,
+    storageRoot,
+    pageSize,
+    maxCachedBytes,
+  });
+  for (let p = 0; p < 4; p++) {
+    assert.equal(await dev2.read(p * pageSize, out), 512);
+    assert.equal(out[0], 0x20 + p);
+  }
+  await dev2.close();
+});
+
+test("OpfsBlockDevice handles sparse 256 MiB capacity without full-disk RAM allocation", async () => {
+  const capacity = 256 * 1024 * 1024;
+  // Sparse mock storageRoot that only stores written pages.
+  const sparsePages = new Map();
+  const sparseRoot = {
+    async getFileHandle() {
+      let size = 0;
+      return {
+        async getFile() {
+          return {
+            size,
+            async arrayBuffer() {
+              throw new Error("should not read full 256 MiB");
+            },
+            slice(start = 0, end = size) {
+              return {
+                async arrayBuffer() {
+                  const buf = new Uint8Array(end - start);
+                  const stored = sparsePages.get(start);
+                  if (stored) buf.set(stored.subarray(0, buf.byteLength), 0);
+                  return buf.buffer;
+                },
+              };
+            },
+          };
+        },
+        async createWritable() {
+          return {
+            async truncate(newSize) {
+              size = newSize;
+            },
+            async write(chunk) {
+              if (chunk && chunk.type === "write") {
+                sparsePages.set(chunk.position, chunk.data.slice());
+              }
+            },
+            async close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev1 = await createOpfsBlockDevice({
+    name: "sparse-256m.img",
+    capacity,
+    storageRoot: sparseRoot,
+  });
+  const highOffset = 200 * 1024 * 1024;
+  const payload = new Uint8Array(512).fill(0xef);
+  assert.equal(await dev1.write(highOffset, payload), 512);
+  await dev1.flush();
+  await dev1.close();
+
+  const dev2 = await createOpfsBlockDevice({
+    name: "sparse-256m.img",
+    capacity,
+    storageRoot: sparseRoot,
+  });
+  const out = new Uint8Array(512);
+  assert.equal(await dev2.read(highOffset, out), 512);
+  assert.equal(out[0], 0xef);
+  await dev2.close();
 });

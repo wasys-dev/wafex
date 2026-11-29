@@ -6,10 +6,17 @@ export interface OpfsBlockDeviceStats {
   name: string;
   capacity: number;
   sectorSize: number;
+  pageSize: number;
+  maxCachedBytes: number;
   backend: OpfsBlockDeviceBackend;
   seededFromInitial: boolean;
   closed: boolean;
+  cachedPages: number;
+  dirtyPageCount: number;
   dirtySectorCount: number;
+  evictions: number;
+  cacheHits: number;
+  cacheMisses: number;
   reads: number;
   writes: number;
   flushes: number;
@@ -19,17 +26,22 @@ export interface OpfsBlockDeviceStats {
 
 export interface OpfsBlockDevice {
   readonly capacity: number;
-  read(offset: number, target: Uint8Array): number;
-  write(offset: number, source: Uint8Array): number;
-  writeZeroes(offset: number, length: number): number;
+  read(offset: number, target: Uint8Array): number | Promise<number>;
+  write(offset: number, source: Uint8Array): number | Promise<number>;
+  writeZeroes(offset: number, length: number): number | Promise<number>;
   flush(): Promise<void>;
   close(): Promise<void>;
   getStats(): OpfsBlockDeviceStats;
 }
 
 export interface OpfsFileHandleLike {
-  getFile(): Promise<{ size: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+  getFile(): Promise<{
+    size: number;
+    arrayBuffer(): Promise<ArrayBuffer>;
+    slice?: (start?: number, end?: number) => { arrayBuffer(): Promise<ArrayBuffer> };
+  }>;
   createWritable(options?: { keepExistingData?: boolean }): Promise<{
+    truncate?: (size: number) => Promise<void>;
     write(data: Uint8Array | { type: "write"; position: number; data: Uint8Array }): Promise<void>;
     close(): Promise<void>;
   }>;
@@ -51,7 +63,10 @@ export function createOpfsBlockDevice(options?: {
   name?: string;
   capacity?: number;
   initialImage?: Uint8Array | ArrayBuffer | null;
+  seedChunkReader?: ((offset: number, length: number) => Promise<Uint8Array> | Uint8Array) | null;
   storageRoot?: OpfsStorageRootLike | null;
   sectorSize?: number;
+  pageSize?: number;
+  maxCachedBytes?: number;
   reset?: boolean;
 }): Promise<OpfsBlockDevice>;
