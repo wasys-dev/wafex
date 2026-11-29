@@ -275,7 +275,7 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path):
     _ensure_reg_section_entries(
         lines,
         "[Software\\\\Wine\\\\Drivers]",
-        (("Graphics", "wayland,x11"),),
+        (("Graphics", "x11,wayland"),),
     )
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -417,6 +417,7 @@ def main():
     parser.add_argument("--output-ext4", type=Path, help="Output ext4 image path.")
     parser.add_argument("--size-mib", type=int, default=512, help="ext4 image size in MiB (default: 512).")
     parser.add_argument("--download-apt", action="store_true", help="Download wine64/libwine/wine via apt-get download.")
+    parser.add_argument("--include-xwayland", action="store_true", help="Include xwayland and x11-xkb-utils in apt download list.")
     parser.add_argument("--local-debs", type=Path, help="Directory of pre-downloaded .deb packages.")
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
@@ -439,6 +440,10 @@ def main():
 
     host_thunks, guest_thunks = discover_thunks(args.thunk_dir)
 
+    apt_packages = list(DEFAULT_APT_PACKAGES)
+    if args.include_xwayland:
+        apt_packages.extend(["xwayland", "x11-xkb-utils"])
+
     extracted_debs = []
     if not args.dry_run:
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -446,7 +451,7 @@ def main():
         staged_host, staged_guest = stage_rootfs(rootfs, host_thunks, guest_thunks)
 
         if args.download_apt:
-            pkgs = resolve_apt_packages(DEFAULT_APT_PACKAGES)
+            pkgs = resolve_apt_packages(apt_packages)
             subprocess.run(["apt-get", "download", *pkgs], cwd=debs_dir, check=True)
             for deb in sorted(debs_dir.glob("*.deb")):
                 subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
@@ -524,7 +529,8 @@ def main():
         "outputExt4": str(args.output_ext4.resolve()) if args.output_ext4 else None,
         "sizeMib": args.size_mib,
         "downloadApt": args.download_apt,
-        "aptPackages": list(DEFAULT_APT_PACKAGES) if args.download_apt else [],
+        "includeXwayland": args.include_xwayland,
+        "aptPackages": apt_packages if args.download_apt else [],
         "extractedDebs": extracted_debs,
         "hostThunks": staged_host,
         "guestThunks": staged_guest,
