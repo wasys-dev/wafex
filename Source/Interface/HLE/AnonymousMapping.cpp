@@ -167,6 +167,40 @@ PrepareWasmAnonymousMapping(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, s
     return Fail(ENOMEM);
   }
 
+  // Lazy PROT_NONE private anonymous reservation: skip backing allocation until
+  // mprotect() enables Read/Write/Execute on a subrange.
+  if (Protection == 0 && !Shared) {
+    constexpr std::uint64_t DefaultLazyPlacementLimit = 1ULL << 46;
+    std::uint64_t LazyGuestBase = RequestedAddress;
+    if (!Fixed && !NoReplace) {
+      const std::uint64_t PlacementLimit = GuestAddressLimit != 0 ? GuestAddressLimit : DefaultLazyPlacementLimit;
+      const auto SelectedAddress =
+        FindFreeWasmGuestRange(AddressSpace, RequestedAddress, GuestLength, PlacementLimit, AdditionalOccupiedRanges);
+      if (!SelectedAddress) {
+        return std::nullopt;
+      }
+      LazyGuestBase = *SelectedAddress;
+    } else if ((LazyGuestBase & (GuestPageSize - 1)) != 0 ||
+               GuestLength > std::numeric_limits<std::uint64_t>::max() - LazyGuestBase) {
+      return Fail(EINVAL);
+    }
+
+    FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+    const bool Replace = Fixed && !NoReplace;
+    const int PrepareResult = AddressSpace.PrepareMapBacking(LazyGuestBase, 0, GuestLength, 0, Replace, Prepared, {}, MaximumProtection,
+                                                             false, GrowDown, {}, 0, false, false, true);
+    if (PrepareResult != 0) {
+      return Fail(PrepareResult < 0 ? -PrepareResult : EIO);
+    }
+
+    WasmAnonymousMapping Result;
+    Result.GuestBase = LazyGuestBase;
+    Result.Length = GuestLength;
+    Result.Prepared = std::move(Prepared);
+    Result.MaximumProtection = MaximumProtection;
+    return Result;
+  }
+
   // Guest mappings in this software address space retain the same backing
   // owner for shared aliases. Allocate that owner in the hosting process;
   // guest sharing is recorded separately in PrepareMapBacking below.

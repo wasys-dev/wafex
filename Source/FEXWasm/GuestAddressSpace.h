@@ -113,6 +113,7 @@ public:
     // Typed auxiliary page owner. BackingBase is an auxiliary byte offset
     // whenever this is set and must be explicitly provided.
     std::shared_ptr<const WasmGuestAuxiliaryReadBacking> AuxiliaryReadBacking {};
+    bool LazyUnbacked {false};
   };
 
   struct ForkWipeRange {
@@ -211,7 +212,8 @@ public:
                         PreparedMappings& Prepared, std::shared_ptr<void> BackingOwner = {},
                         uint32_t MaximumProtection = Read | Write | Execute, bool Shared = false, bool GrowDown = false,
                         std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource = {},
-                        uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false) const noexcept;
+                        uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false,
+                        bool LazyUnbacked = false) const noexcept;
   int PrepareUnmap(uint64_t Base, uint64_t Length, PreparedMappings& Prepared) const noexcept;
   int PublishMappings(PreparedMappings&& Prepared) noexcept;
   // Same publication under a caller-held memory guard. RetiredSnapshot must
@@ -290,6 +292,7 @@ private:
     bool DontFork {false};
     // Typed read-only auxiliary page owner. HostBase is an auxiliary byte offset.
     std::shared_ptr<const WasmGuestAuxiliaryReadBacking> AuxiliaryReadBacking {};
+    bool LazyUnbacked {false};
   };
 
   struct Snapshot {
@@ -306,7 +309,7 @@ private:
                          const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource = {},
                          uint64_t SharedAnonymousOffset = 0, bool WipeOnFork = false, bool DontFork = false,
                          const std::shared_ptr<const WasmGuestAuxiliaryReadBacking>& AuxiliaryReadBacking = {},
-                         bool HasExplicitBackingBase = false);
+                         bool HasExplicitBackingBase = false, bool LazyUnbacked = false);
   int SetForkPolicy(uint64_t Base, uint64_t Length, bool Enabled, bool Region::*Policy) noexcept;
   static int UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_t End);
   static int ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection);

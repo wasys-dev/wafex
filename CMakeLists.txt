@@ -780,6 +780,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMemoryLock COMMAND TestGuestMemoryLock)
 
+  add_executable(TestGuestAddressSpaceLazyReserve
+    unittests/TestGuestAddressSpaceLazyReserve.cpp
+    Source/Interface/HLE/AnonymousMapping.cpp
+    Source/Interface/HLE/GuestAddressSpace.cpp
+    Source/Interface/HLE/GuestBacking.cpp
+    Source/Interface/HLE/SharedAnonymousBacking.cpp
+    Source/Interface/HLE/SharedFileBacking.cpp)
+  target_include_directories(TestGuestAddressSpaceLazyReserve PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
+
   add_executable(TestGuestMiscSyscalls
     unittests/TestGuestMiscSyscalls.cpp
     Source/Interface/HLE/GuestMiscSyscalls.cpp)
