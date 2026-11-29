@@ -406,6 +406,219 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2GetKeyboardState(uint64_t dst_guest_add
   return 0;
 }
 
+static void fexfn_impl_libSDL2_SDL_ClearError(void) {
+  ::SDL_ClearError();
+}
+
+static int fexfn_impl_libSDL2_SDL_SetHint(const char* name, const char* value) {
+  char name_buf[256] = {};
+  char val_buf[512] = {};
+  if (!name || !value) {
+    return 0;
+  }
+  size_t len = 0;
+  if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
+          FEXWasmThunkStringReadResult::Success ||
+      FEXWasmReadThunkString(val_buf, reinterpret_cast<uint64_t>(value), sizeof(val_buf), &len) !=
+          FEXWasmThunkStringReadResult::Success) {
+    return 0;
+  }
+  return ::SDL_SetHint(name_buf, val_buf);
+}
+
+static int fexfn_impl_libSDL2_FEXWasmSDL2CopyHint(const char* name, uint64_t dst_guest_addr,
+                                                  uint32_t capacity) {
+  if (!name || !dst_guest_addr || capacity == 0) {
+    return -1;
+  }
+  char name_buf[256] = {};
+  size_t len = 0;
+  if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) !=
+      FEXWasmThunkStringReadResult::Success) {
+    return -1;
+  }
+  const char* val = ::SDL_GetHint(name_buf);
+  if (!val) {
+    return -1;
+  }
+  const size_t val_len = std::strlen(val);
+  const size_t copy_len = std::min<size_t>(val_len, static_cast<size_t>(capacity) - 1);
+  auto buf = AllocHostBuf<char>(copy_len + 1);
+  if (!buf) {
+    return -1;
+  }
+  if (copy_len > 0) {
+    std::memcpy(buf.get(), val, copy_len);
+  }
+  return FEXWasmWriteThunkResult(dst_guest_addr, buf.get(), copy_len + 1) ? 0 : -1;
+}
+
+static void fexfn_impl_libSDL2_SDL_SetWindowSize(SDL_Window* window, int w, int h) {
+  ::SDL_SetWindowSize(window, w, h);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderSetLogicalSize(SDL_Renderer* renderer, int w, int h) {
+  return ::SDL_RenderSetLogicalSize(renderer, w, h);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderDrawPoint(SDL_Renderer* renderer, int x, int y) {
+  return ::SDL_RenderDrawPoint(renderer, x, y);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderDrawLine(SDL_Renderer* renderer, int x1, int y1,
+                                                 int x2, int y2) {
+  return ::SDL_RenderDrawLine(renderer, x1, y1, x2, y2);
+}
+
+static int fexfn_impl_libSDL2_SDL_RenderDrawRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
+  SDL_Rect local_rect{};
+  const SDL_Rect* host_rect = nullptr;
+  if (rect) {
+    if (!FEXWasmReadThunkArguments(&local_rect, reinterpret_cast<uint64_t>(rect),
+                                   sizeof(local_rect))) {
+      return -1;
+    }
+    host_rect = &local_rect;
+  }
+  return ::SDL_RenderDrawRect(renderer, host_rect);
+}
+
+static int fexfn_impl_libSDL2_SDL_SetTextureBlendMode(SDL_Texture* texture,
+                                                      SDL_BlendMode blendMode) {
+  return ::SDL_SetTextureBlendMode(texture, blendMode);
+}
+
+static int fexfn_impl_libSDL2_SDL_SetTextureAlphaMod(SDL_Texture* texture, uint8_t alpha) {
+  return ::SDL_SetTextureAlphaMod(texture, alpha);
+}
+
+static int fexfn_impl_libSDL2_SDL_SetTextureColorMod(SDL_Texture* texture,
+                                                     uint8_t r, uint8_t g, uint8_t b) {
+  return ::SDL_SetTextureColorMod(texture, r, g, b);
+}
+
+static int fexfn_impl_libSDL2_SDL_QueryTexture(SDL_Texture* texture, uint32_t* format,
+                                               int* access, int* w, int* h) {
+  uint32_t lf = 0;
+  int la = 0;
+  int lw = 0;
+  int lh = 0;
+  const int rc = ::SDL_QueryTexture(texture, &lf, &la, &lw, &lh);
+  if (rc != 0) {
+    return rc;
+  }
+  if (format && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(format), &lf, sizeof(lf))) {
+    return -1;
+  }
+  if (access && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(access), &la, sizeof(la))) {
+    return -1;
+  }
+  if (w && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(w), &lw, sizeof(lw))) {
+    return -1;
+  }
+  if (h && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(h), &lh, sizeof(lh))) {
+    return -1;
+  }
+  return 0;
+}
+
+static uint32_t fexfn_impl_libSDL2_SDL_GetMouseState(int* x, int* y) {
+  int lx = 0;
+  int ly = 0;
+  const uint32_t buttons = ::SDL_GetMouseState(&lx, &ly);
+  if (x) {
+    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(x), &lx, sizeof(lx));
+  }
+  if (y) {
+    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(y), &ly, sizeof(ly));
+  }
+  return buttons;
+}
+
+static int fexfn_impl_libSDL2_SDL_ShowCursor(int toggle) {
+  return ::SDL_ShowCursor(toggle);
+}
+
+static int fexfn_impl_libSDL2_SDL_SetRelativeMouseMode(int enabled) {
+  return ::SDL_SetRelativeMouseMode(enabled);
+}
+
+static void fexfn_impl_libSDL2_SDL_StartTextInput(void) {
+  ::SDL_StartTextInput();
+}
+
+static void fexfn_impl_libSDL2_SDL_StopTextInput(void) {
+  ::SDL_StopTextInput();
+}
+
+static uint64_t fexfn_impl_libSDL2_SDL_GetPerformanceCounter(void) {
+  return ::SDL_GetPerformanceCounter();
+}
+
+static uint64_t fexfn_impl_libSDL2_SDL_GetPerformanceFrequency(void) {
+  return ::SDL_GetPerformanceFrequency();
+}
+
+static SDL_AudioDeviceID fexfn_impl_libSDL2_SDL_OpenAudioDevice(const char* device, int iscapture,
+                                                                const SDL_AudioSpec* desired,
+                                                                SDL_AudioSpec* obtained,
+                                                                int allowed_changes) {
+  char dev_buf[256] = {};
+  const char* host_dev = nullptr;
+  if (device) {
+    size_t len = 0;
+    if (FEXWasmReadThunkString(dev_buf, reinterpret_cast<uint64_t>(device), sizeof(dev_buf), &len) ==
+        FEXWasmThunkStringReadResult::Success) {
+      host_dev = dev_buf;
+    }
+  }
+  SDL_AudioSpec local_desired{};
+  SDL_AudioSpec local_obtained{};
+  const SDL_AudioSpec* host_desired = nullptr;
+  if (desired) {
+    if (!FEXWasmReadThunkArguments(&local_desired, reinterpret_cast<uint64_t>(desired),
+                                   sizeof(local_desired))) {
+      return 0;
+    }
+    host_desired = &local_desired;
+  }
+  const SDL_AudioDeviceID id = ::SDL_OpenAudioDevice(
+      host_dev, iscapture, host_desired, obtained ? &local_obtained : nullptr, allowed_changes);
+  if (id != 0 && obtained) {
+    (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(obtained), &local_obtained,
+                                  sizeof(local_obtained));
+  }
+  return id;
+}
+
+static void fexfn_impl_libSDL2_SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on) {
+  ::SDL_PauseAudioDevice(dev, pause_on);
+}
+
+static int fexfn_impl_libSDL2_SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data,
+                                             uint32_t len) {
+  if (!data || len == 0) {
+    return 0;
+  }
+  auto buf = AllocHostBuf<uint8_t>(len);
+  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(data), len)) {
+    return -1;
+  }
+  return ::SDL_QueueAudio(dev, buf.get(), len);
+}
+
+static uint32_t fexfn_impl_libSDL2_SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev) {
+  return ::SDL_GetQueuedAudioSize(dev);
+}
+
+static void fexfn_impl_libSDL2_SDL_ClearQueuedAudio(SDL_AudioDeviceID dev) {
+  ::SDL_ClearQueuedAudio(dev);
+}
+
+static void fexfn_impl_libSDL2_SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
+  ::SDL_CloseAudioDevice(dev);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libSDL2() {
   return exports;
 }

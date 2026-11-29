@@ -359,6 +359,117 @@ void TestPhase1ExpandedAPIs() {
   SDL_Quit();
 }
 
+void TestPhase2RealAppAndAudioAPIs() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_EVENTS) == 0);
+  assert(SDL_CreateWindow("err", 0, 0, 0, 10, 0) == nullptr);
+  assert(std::strlen(SDL_GetError()) > 0);
+  SDL_ClearError();
+  assert(std::strlen(SDL_GetError()) == 0);
+
+  assert(SDL_SetHint("SDL_RENDER_SCALE_QUALITY", "linear") == 1);
+  assert(std::strcmp(SDL_GetHint("SDL_RENDER_SCALE_QUALITY"), "linear") == 0);
+  assert(SDL_GetHint("NON_EXISTENT_HINT") == nullptr);
+
+  assert(SDL_GetPerformanceFrequency() == 1000000000ull);
+  const uint64_t p0 = SDL_GetPerformanceCounter();
+  assert(p0 > 0);
+
+  SDL_Window* win = SDL_CreateWindow("phase2", 0, 0, 16, 16, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+  SDL_SetWindowSize(win, 24, 20);
+  int w = 0, h = 0;
+  SDL_GetWindowSize(win, &w, &h);
+  assert(w == 24 && h == 20);
+  assert(mock.width == 24 && mock.height == 20);
+
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+  assert(ren != nullptr);
+  assert(SDL_RenderSetLogicalSize(ren, 24, 20) == 0);
+  assert(SDL_SetRenderDrawColor(ren, 0xAA, 0xBB, 0xCC, 0xFF) == 0);
+  assert(SDL_RenderClear(ren) == 0);
+  assert(SDL_SetRenderDrawColor(ren, 0xFF, 0x00, 0x00, 0xFF) == 0);
+  assert(SDL_RenderDrawPoint(ren, 2, 3) == 0);
+  assert(SDL_RenderDrawLine(ren, 0, 0, 4, 4) == 0);
+  const SDL_Rect r{6, 6, 4, 4};
+  assert(SDL_RenderDrawRect(ren, &r) == 0);
+  SDL_RenderPresent(ren);
+
+  int pw = 0, ph = 0, pitch = 0;
+  uint32_t* wpx = fex::sdl2::GetWindowPixels(win, &pw, &ph, &pitch);
+  assert(wpx != nullptr && pw == 24 && ph == 20);
+  assert(wpx[3 * 24 + 2] == 0xFFFF0000u);
+  assert(wpx[4 * 24 + 4] == 0xFFFF0000u);
+  assert(wpx[6 * 24 + 6] == 0xFFFF0000u);
+
+  SDL_Surface* surf = SDL_CreateRGBSurface(0, 4, 4, 32, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u);
+  assert(surf != nullptr && surf->w == 4 && surf->h == 4 && surf->pixels != nullptr);
+  static_cast<uint32_t*>(surf->pixels)[0] = 0xFF123456u;
+  SDL_Texture* tex = SDL_CreateTextureFromSurface(ren, surf);
+  assert(tex != nullptr);
+  SDL_FreeSurface(surf);
+
+  uint32_t tfmt = 0;
+  int tacc = -1, tw = 0, th = 0;
+  assert(SDL_QueryTexture(tex, &tfmt, &tacc, &tw, &th) == 0);
+  assert(tw == 4 && th == 4);
+  assert(SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND) == 0);
+  assert(SDL_SetTextureAlphaMod(tex, 128) == 0);
+  assert(SDL_SetTextureColorMod(tex, 200, 210, 220) == 0);
+
+  void* locked_px = nullptr;
+  int locked_pitch = 0;
+  assert(SDL_LockTexture(tex, nullptr, &locked_px, &locked_pitch) == 0);
+  assert(locked_px != nullptr && locked_pitch == 16);
+  SDL_UnlockTexture(tex);
+
+  mock.pending_events = {
+      {FEX_DISP_EVENT_MOUSE_BUTTON_DOWN, 300, 1, 0, 11, 13, 0, 0},
+  };
+  SDL_Event ev{};
+  assert(SDL_PollEvent(&ev) == 1);
+  int mx = 0, my = 0;
+  const uint32_t buttons = SDL_GetMouseState(&mx, &my);
+  assert((buttons & 1u) != 0 && mx == 11 && my == 13);
+
+  assert(SDL_ShowCursor(0) == 0);
+  assert(SDL_ShowCursor(-1) == 0);
+  assert(SDL_ShowCursor(1) == 1);
+  assert(SDL_SetRelativeMouseMode(1) == 0);
+  SDL_StartTextInput();
+  SDL_StopTextInput();
+
+  SDL_AudioSpec desired{}, obtained{};
+  desired.freq = 48000;
+  desired.format = 0x8010;
+  desired.channels = 2;
+  desired.samples = 512;
+  const SDL_AudioDeviceID adev = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
+  assert(adev >= 2 && obtained.freq == 48000 && obtained.channels == 2);
+  SDL_PauseAudioDevice(adev, 0);
+  uint8_t pcm[256] = {};
+  assert(SDL_QueueAudio(adev, pcm, sizeof(pcm)) == 0);
+  assert(SDL_GetQueuedAudioSize(adev) == 256);
+  SDL_ClearQueuedAudio(adev);
+  assert(SDL_GetQueuedAudioSize(adev) == 0);
+  SDL_CloseAudioDevice(adev);
+
+  SDL_DestroyTexture(tex);
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -367,5 +478,6 @@ int main() {
   TestSDLGLContextLifecycle();
   TestSharedInputRingClickAndKeyTranslation();
   TestPhase1ExpandedAPIs();
+  TestPhase2RealAppAndAudioAPIs();
   return 0;
 }

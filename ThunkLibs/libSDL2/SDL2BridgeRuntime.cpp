@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #if defined(__wasm__)
 #include <dlfcn.h>
@@ -26,6 +27,25 @@ int32_t g_active_surface_handle = 0;
 std::chrono::steady_clock::time_point g_start_time = std::chrono::steady_clock::now();
 std::deque<SDL_Event> g_event_queue;
 uint8_t g_keyboard_state[512] = {};
+int g_mouse_x = 0;
+int g_mouse_y = 0;
+uint32_t g_mouse_buttons = 0;
+int g_cursor_visible = 1;
+int g_relative_mouse_mode = 0;
+bool g_text_input_active = false;
+std::unordered_map<std::string, std::string> g_hints;
+
+struct AudioDeviceState {
+  int32_t stream_handle = 0;
+  int freq = 44100;
+  uint16_t format = 0x8010;
+  uint8_t channels = 2;
+  uint16_t samples = 1024;
+  int paused = 1;
+  uint32_t queued_bytes = 0;
+};
+std::unordered_map<SDL_AudioDeviceID, AudioDeviceState> g_audio_devices;
+SDL_AudioDeviceID g_next_audio_id = 2;
 
 void SetErrorMessage(const char* msg) {
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
@@ -236,6 +256,78 @@ int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_eve
   return 0;
 }
 
+__attribute__((weak))
+int32_t fex_audio_stream_open(int freq, uint16_t format, uint8_t channels, uint16_t samples) {
+  (void)freq;
+  (void)format;
+  (void)channels;
+  (void)samples;
+  static int32_t next_audio_handle = 1;
+  return next_audio_handle++;
+}
+
+__attribute__((weak))
+int32_t fex_audio_stream_write(int32_t handle, const void* data, uint32_t len) {
+  (void)handle;
+  (void)data;
+  (void)len;
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_audio_stream_pause(int32_t handle, int pause_on) {
+  (void)handle;
+  (void)pause_on;
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_audio_stream_clear(int32_t handle) {
+  (void)handle;
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_audio_stream_close(int32_t handle) {
+  (void)handle;
+  return 0;
+}
+
+} // extern "C"
+#else
+extern "C" {
+__attribute__((weak))
+int32_t fex_audio_stream_open(int freq, uint16_t format, uint8_t channels, uint16_t samples) {
+  (void)freq;
+  (void)format;
+  (void)channels;
+  (void)samples;
+  static int32_t next_audio_handle = 1;
+  return next_audio_handle++;
+}
+__attribute__((weak))
+int32_t fex_audio_stream_write(int32_t handle, const void* data, uint32_t len) {
+  (void)handle;
+  (void)data;
+  (void)len;
+  return 0;
+}
+__attribute__((weak))
+int32_t fex_audio_stream_pause(int32_t handle, int pause_on) {
+  (void)handle;
+  (void)pause_on;
+  return 0;
+}
+__attribute__((weak))
+int32_t fex_audio_stream_clear(int32_t handle) {
+  (void)handle;
+  return 0;
+}
+__attribute__((weak))
+int32_t fex_audio_stream_close(int32_t handle) {
+  (void)handle;
+  return 0;
+}
 } // extern "C"
 #endif
 
@@ -255,6 +347,8 @@ struct SDL_Renderer {
   SDL_Window* window = nullptr;
   uint32_t flags = 0;
   int blend_mode = SDL_BLENDMODE_NONE;
+  int logical_w = 0;
+  int logical_h = 0;
   uint8_t draw_r = 0;
   uint8_t draw_g = 0;
   uint8_t draw_b = 0;
@@ -270,6 +364,11 @@ struct SDL_Texture {
   int w = 0;
   int h = 0;
   int pitch = 0;
+  int blend_mode = SDL_BLENDMODE_NONE;
+  uint8_t alpha_mod = 255;
+  uint8_t color_r = 255;
+  uint8_t color_g = 255;
+  uint8_t color_b = 255;
   std::vector<uint32_t> pixels;
 };
 
@@ -285,6 +384,15 @@ void ResetBridgeStateForTesting() noexcept {
   g_start_time = std::chrono::steady_clock::now();
   g_event_queue.clear();
   std::memset(g_keyboard_state, 0, sizeof(g_keyboard_state));
+  g_mouse_x = 0;
+  g_mouse_y = 0;
+  g_mouse_buttons = 0;
+  g_cursor_visible = 1;
+  g_relative_mouse_mode = 0;
+  g_text_input_active = false;
+  g_hints.clear();
+  g_audio_devices.clear();
+  g_next_audio_id = 2;
 #if !defined(__wasm__)
   g_host_dispatch = FexDispHostDispatch{};
 #endif
@@ -702,6 +810,21 @@ int SDL_PollEvent(SDL_Event* event) {
     if (raw_ev.type == FEX_DISP_EVENT_KEY_DOWN || raw_ev.type == FEX_DISP_EVENT_KEY_UP) {
       const uint32_t sc = static_cast<uint32_t>(raw_ev.key_or_button) & 0x1FFu;
       g_keyboard_state[sc] = (raw_ev.type == FEX_DISP_EVENT_KEY_DOWN) ? 1u : 0u;
+    } else if (raw_ev.type == FEX_DISP_EVENT_MOUSE_MOTION) {
+      g_mouse_x = raw_ev.x;
+      g_mouse_y = raw_ev.y;
+    } else if (raw_ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_DOWN) {
+      g_mouse_x = raw_ev.x;
+      g_mouse_y = raw_ev.y;
+      if (raw_ev.key_or_button >= 1 && raw_ev.key_or_button <= 31) {
+        g_mouse_buttons |= (1u << (raw_ev.key_or_button - 1));
+      }
+    } else if (raw_ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_UP) {
+      g_mouse_x = raw_ev.x;
+      g_mouse_y = raw_ev.y;
+      if (raw_ev.key_or_button >= 1 && raw_ev.key_or_button <= 31) {
+        g_mouse_buttons &= ~(1u << (raw_ev.key_or_button - 1));
+      }
     }
     const SDL_Event translated = TranslateDispEvent(raw_ev, 1);
     if (translated.type != SDL_FIRSTEVENT) {
@@ -1056,6 +1179,378 @@ int SDL_Vulkan_CreateSurface(SDL_Window* window, void* instance, uint64_t* surfa
 
 void SDL_Vulkan_GetDrawableSize(SDL_Window* window, int* w, int* h) {
   SDL_GetWindowSize(window, w, h);
+}
+
+void SDL_ClearError(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_last_error.clear();
+}
+
+int SDL_SetHint(const char* name, const char* value) {
+  if (!name || !value) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_hints[name] = value;
+  return 1;
+}
+
+const char* SDL_GetHint(const char* name) {
+  if (!name) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  auto it = g_hints.find(name);
+  if (it == g_hints.end()) {
+    return nullptr;
+  }
+  static thread_local std::string tls_hint;
+  tls_hint = it->second;
+  return tls_hint.c_str();
+}
+
+void SDL_SetWindowSize(SDL_Window* window, int w, int h) {
+  if (!window || w <= 0 || h <= 0) {
+    return;
+  }
+  if (window->w == w && window->h == h) {
+    return;
+  }
+  if (window->disp_handle > 0) {
+    fex_disp_surface_destroy(window->disp_handle);
+    window->disp_handle = 0;
+  }
+  window->w = w;
+  window->h = h;
+  window->pixels.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0xFF000000u);
+  window->surface.w = w;
+  window->surface.h = h;
+  window->surface.pitch = w * 4;
+  window->surface.pixels = window->pixels.data();
+  window->surface.clip_rect = SDL_Rect{0, 0, w, h};
+  window->disp_handle = fex_disp_surface_create(
+      static_cast<uint32_t>(w), static_cast<uint32_t>(h), FEX_DISP_FORMAT_ARGB8888,
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window->pixels.data())),
+      static_cast<uint32_t>(window->surface.pitch));
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_active_surface_handle = window->disp_handle;
+}
+
+SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int depth,
+                                  uint32_t Rmask, uint32_t Gmask, uint32_t Bmask,
+                                  uint32_t Amask) {
+  (void)flags;
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  auto* surf = static_cast<SDL_Surface*>(std::calloc(1, sizeof(SDL_Surface)));
+  auto* fmt = static_cast<SDL_PixelFormat*>(std::calloc(1, sizeof(SDL_PixelFormat)));
+  if (!surf || !fmt) {
+    std::free(surf);
+    std::free(fmt);
+    return nullptr;
+  }
+  const int bpp = depth > 0 ? depth : 32;
+  const int bytes_pp = std::max(1, (bpp + 7) / 8);
+  const int pitch = width * bytes_pp;
+  void* pixels = std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1);
+  if (!pixels) {
+    std::free(surf);
+    std::free(fmt);
+    return nullptr;
+  }
+  fmt->format = SDL_PIXELFORMAT_ARGB8888;
+  fmt->BitsPerPixel = static_cast<uint8_t>(bpp);
+  fmt->BytesPerPixel = static_cast<uint8_t>(bytes_pp);
+  fmt->Rmask = Rmask ? Rmask : 0x00FF0000u;
+  fmt->Gmask = Gmask ? Gmask : 0x0000FF00u;
+  fmt->Bmask = Bmask ? Bmask : 0x000000FFu;
+  fmt->Amask = Amask ? Amask : 0xFF000000u;
+  surf->format = fmt;
+  surf->w = width;
+  surf->h = height;
+  surf->pitch = pitch;
+  surf->pixels = pixels;
+  surf->clip_rect = SDL_Rect{0, 0, width, height};
+  surf->refcount = 1;
+  return surf;
+}
+
+void SDL_FreeSurface(SDL_Surface* surface) {
+  if (!surface) {
+    return;
+  }
+  std::free(surface->pixels);
+  std::free(surface->format);
+  std::free(surface);
+}
+
+SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer* renderer, SDL_Surface* surface) {
+  if (!renderer || !surface || surface->w <= 0 || surface->h <= 0) {
+    return nullptr;
+  }
+  const uint32_t fmt = surface->format ? surface->format->format : SDL_PIXELFORMAT_ARGB8888;
+  SDL_Texture* tex = SDL_CreateTexture(renderer, fmt, SDL_TEXTUREACCESS_STATIC, surface->w, surface->h);
+  if (!tex) {
+    return nullptr;
+  }
+  if (surface->pixels && surface->pitch > 0) {
+    (void)SDL_UpdateTexture(tex, nullptr, surface->pixels, surface->pitch);
+  }
+  return tex;
+}
+
+int SDL_RenderSetLogicalSize(SDL_Renderer* renderer, int w, int h) {
+  if (!renderer) {
+    return -1;
+  }
+  renderer->logical_w = w;
+  renderer->logical_h = h;
+  return 0;
+}
+
+static void ExpandDirtyRect(SDL_Renderer* renderer, int x, int y, int w, int h) noexcept {
+  if (w <= 0 || h <= 0) return;
+  if (!renderer->has_dirty) {
+    renderer->has_dirty = true;
+    renderer->dirty_rect = SDL_Rect{x, y, w, h};
+  } else {
+    const int ux0 = std::min(renderer->dirty_rect.x, x);
+    const int uy0 = std::min(renderer->dirty_rect.y, y);
+    const int ux1 = std::max(renderer->dirty_rect.x + renderer->dirty_rect.w, x + w);
+    const int uy1 = std::max(renderer->dirty_rect.y + renderer->dirty_rect.h, y + h);
+    renderer->dirty_rect = SDL_Rect{ux0, uy0, ux1 - ux0, uy1 - uy0};
+  }
+}
+
+int SDL_RenderDrawPoint(SDL_Renderer* renderer, int x, int y) {
+  if (!renderer || !renderer->window) {
+    return -1;
+  }
+  SDL_Window* win = renderer->window;
+  if (x < 0 || y < 0 || x >= win->w || y >= win->h) {
+    return 0;
+  }
+  win->pixels[static_cast<size_t>(y) * static_cast<size_t>(win->w) + static_cast<size_t>(x)] =
+      PackARGB8888(renderer->draw_r, renderer->draw_g, renderer->draw_b, renderer->draw_a);
+  ExpandDirtyRect(renderer, x, y, 1, 1);
+  return 0;
+}
+
+int SDL_RenderDrawLine(SDL_Renderer* renderer, int x1, int y1, int x2, int y2) {
+  if (!renderer || !renderer->window) {
+    return -1;
+  }
+  int dx = std::abs(x2 - x1);
+  int sx = x1 < x2 ? 1 : -1;
+  int dy = -std::abs(y2 - y1);
+  int sy = y1 < y2 ? 1 : -1;
+  int err = dx + dy;
+  int cx = x1;
+  int cy = y1;
+  for (;;) {
+    (void)SDL_RenderDrawPoint(renderer, cx, cy);
+    if (cx == x2 && cy == y2) break;
+    int e2 = 2 * err;
+    if (e2 >= dy) {
+      err += dy;
+      cx += sx;
+    }
+    if (e2 <= dx) {
+      err += dx;
+      cy += sy;
+    }
+  }
+  return 0;
+}
+
+int SDL_RenderDrawRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
+  if (!renderer || !renderer->window) {
+    return -1;
+  }
+  const SDL_Rect r = rect ? *rect : SDL_Rect{0, 0, renderer->window->w, renderer->window->h};
+  if (r.w <= 0 || r.h <= 0) {
+    return 0;
+  }
+  const int x1 = r.x;
+  const int y1 = r.y;
+  const int x2 = r.x + r.w - 1;
+  const int y2 = r.y + r.h - 1;
+  (void)SDL_RenderDrawLine(renderer, x1, y1, x2, y1);
+  (void)SDL_RenderDrawLine(renderer, x2, y1, x2, y2);
+  (void)SDL_RenderDrawLine(renderer, x2, y2, x1, y2);
+  (void)SDL_RenderDrawLine(renderer, x1, y2, x1, y1);
+  return 0;
+}
+
+int SDL_SetTextureBlendMode(SDL_Texture* texture, SDL_BlendMode blendMode) {
+  if (!texture) return -1;
+  texture->blend_mode = static_cast<int>(blendMode);
+  return 0;
+}
+
+int SDL_SetTextureAlphaMod(SDL_Texture* texture, uint8_t alpha) {
+  if (!texture) return -1;
+  texture->alpha_mod = alpha;
+  return 0;
+}
+
+int SDL_SetTextureColorMod(SDL_Texture* texture, uint8_t r, uint8_t g, uint8_t b) {
+  if (!texture) return -1;
+  texture->color_r = r;
+  texture->color_g = g;
+  texture->color_b = b;
+  return 0;
+}
+
+int SDL_QueryTexture(SDL_Texture* texture, uint32_t* format, int* access, int* w, int* h) {
+  if (!texture) return -1;
+  if (format) *format = texture->format;
+  if (access) *access = texture->access;
+  if (w) *w = texture->w;
+  if (h) *h = texture->h;
+  return 0;
+}
+
+int SDL_LockTexture(SDL_Texture* texture, const SDL_Rect* rect, void** pixels, int* pitch) {
+  if (!texture || !pixels || !pitch) return -1;
+  const int rx = rect ? std::max(0, rect->x) : 0;
+  const int ry = rect ? std::max(0, rect->y) : 0;
+  *pixels = texture->pixels.data() + static_cast<size_t>(ry) * static_cast<size_t>(texture->w) +
+            static_cast<size_t>(rx);
+  *pitch = texture->pitch;
+  return 0;
+}
+
+void SDL_UnlockTexture(SDL_Texture* texture) {
+  (void)texture;
+}
+
+uint32_t SDL_GetMouseState(int* x, int* y) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (x) *x = g_mouse_x;
+  if (y) *y = g_mouse_y;
+  return g_mouse_buttons;
+}
+
+int SDL_ShowCursor(int toggle) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  if (toggle == 0 || toggle == 1) {
+    g_cursor_visible = toggle;
+  }
+  return g_cursor_visible;
+}
+
+int SDL_SetRelativeMouseMode(int enabled) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_relative_mouse_mode = enabled ? 1 : 0;
+  return 0;
+}
+
+void SDL_StartTextInput(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_text_input_active = true;
+}
+
+void SDL_StopTextInput(void) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  g_text_input_active = false;
+}
+
+uint64_t SDL_GetPerformanceCounter(void) {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+uint64_t SDL_GetPerformanceFrequency(void) {
+  return 1000000000ull;
+}
+
+SDL_AudioDeviceID SDL_OpenAudioDevice(const char* device, int iscapture,
+                                      const SDL_AudioSpec* desired, SDL_AudioSpec* obtained,
+                                      int allowed_changes) {
+  (void)device;
+  (void)iscapture;
+  (void)allowed_changes;
+  AudioDeviceState st{};
+  if (desired) {
+    st.freq = desired->freq > 0 ? desired->freq : 44100;
+    st.format = desired->format ? desired->format : 0x8010u;
+    st.channels = desired->channels > 0 ? desired->channels : 2;
+    st.samples = desired->samples > 0 ? desired->samples : 1024;
+  }
+  if (obtained) {
+    *obtained = desired ? *desired : SDL_AudioSpec{};
+    obtained->freq = st.freq;
+    obtained->format = st.format;
+    obtained->channels = st.channels;
+    obtained->samples = st.samples;
+    obtained->size = static_cast<uint32_t>(st.samples) * static_cast<uint32_t>(st.channels) * 2u;
+  }
+  st.stream_handle = fex_audio_stream_open(st.freq, st.format, st.channels, st.samples);
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  const SDL_AudioDeviceID id = g_next_audio_id++;
+  g_audio_devices[id] = st;
+  return id;
+}
+
+void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on) {
+  int32_t handle = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    auto it = g_audio_devices.find(dev);
+    if (it == g_audio_devices.end()) return;
+    it->second.paused = pause_on ? 1 : 0;
+    handle = it->second.stream_handle;
+  }
+  (void)fex_audio_stream_pause(handle, pause_on ? 1 : 0);
+}
+
+int SDL_QueueAudio(SDL_AudioDeviceID dev, const void* data, uint32_t len) {
+  if (!data || len == 0) {
+    return 0;
+  }
+  int32_t handle = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    auto it = g_audio_devices.find(dev);
+    if (it == g_audio_devices.end()) return -1;
+    it->second.queued_bytes += len;
+    handle = it->second.stream_handle;
+  }
+  return fex_audio_stream_write(handle, data, len) < 0 ? -1 : 0;
+}
+
+uint32_t SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+  auto it = g_audio_devices.find(dev);
+  return it != g_audio_devices.end() ? it->second.queued_bytes : 0u;
+}
+
+void SDL_ClearQueuedAudio(SDL_AudioDeviceID dev) {
+  int32_t handle = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    auto it = g_audio_devices.find(dev);
+    if (it == g_audio_devices.end()) return;
+    it->second.queued_bytes = 0;
+    handle = it->second.stream_handle;
+  }
+  (void)fex_audio_stream_clear(handle);
+}
+
+void SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
+  int32_t handle = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    auto it = g_audio_devices.find(dev);
+    if (it == g_audio_devices.end()) return;
+    handle = it->second.stream_handle;
+    g_audio_devices.erase(it);
+  }
+  (void)fex_audio_stream_close(handle);
 }
 
 } // extern "C"

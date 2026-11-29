@@ -221,4 +221,155 @@ int SDL_Vulkan_GetInstanceExtensions(SDL_Window* window, unsigned int* pCount,
   return 1;
 }
 
+const char* SDL_GetHint(const char* name) {
+  static __thread char hint_buf[512] = {};
+  if (!name) {
+    return nullptr;
+  }
+  hint_buf[0] = '\0';
+  if (fexfn_pack_FEXWasmSDL2CopyHint(name, reinterpret_cast<uint64_t>(hint_buf),
+                                    sizeof(hint_buf)) != 0) {
+    return nullptr;
+  }
+  return hint_buf;
+}
+
+SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int depth,
+                                  uint32_t Rmask, uint32_t Gmask, uint32_t Bmask,
+                                  uint32_t Amask) {
+  (void)flags;
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  auto* entry = static_cast<GuestWindowSurface*>(std::calloc(1, sizeof(GuestWindowSurface)));
+  if (!entry) {
+    return nullptr;
+  }
+  const int bpp = (depth > 0) ? depth : 32;
+  const int bytes_pp = (bpp + 7) / 8;
+  const int pitch = width * (bytes_pp > 0 ? bytes_pp : 4);
+  entry->pixels = static_cast<uint32_t*>(
+      std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1));
+  if (!entry->pixels) {
+    std::free(entry);
+    return nullptr;
+  }
+  entry->w = width;
+  entry->h = height;
+  entry->format.format = SDL_PIXELFORMAT_ARGB8888;
+  entry->format.BitsPerPixel = static_cast<uint8_t>(bpp);
+  entry->format.BytesPerPixel = static_cast<uint8_t>(bytes_pp);
+  entry->format.Rmask = Rmask ? Rmask : 0x00FF0000u;
+  entry->format.Gmask = Gmask ? Gmask : 0x0000FF00u;
+  entry->format.Bmask = Bmask ? Bmask : 0x000000FFu;
+  entry->format.Amask = Amask ? Amask : 0xFF000000u;
+  entry->surface.flags = 0;
+  entry->surface.format = &entry->format;
+  entry->surface.w = width;
+  entry->surface.h = height;
+  entry->surface.pitch = pitch;
+  entry->surface.pixels = entry->pixels;
+  entry->surface.clip_rect = SDL_Rect{0, 0, width, height};
+  entry->surface.refcount = 1;
+  return &entry->surface;
+}
+
+void SDL_FreeSurface(SDL_Surface* surface) {
+  if (!surface) {
+    return;
+  }
+  // GuestWindowSurface::surface is embedded; check if window is null (standalone RGB surface).
+  auto* entry = reinterpret_cast<GuestWindowSurface*>(
+      reinterpret_cast<char*>(surface) - offsetof(GuestWindowSurface, surface));
+  if (entry->window == nullptr) {
+    FreeGuestWindowSurface(entry);
+  }
+}
+
+SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer* renderer, SDL_Surface* surface) {
+  if (!renderer || !surface || surface->w <= 0 || surface->h <= 0) {
+    return nullptr;
+  }
+  const uint32_t fmt = surface->format ? surface->format->format : SDL_PIXELFORMAT_ARGB8888;
+  SDL_Texture* tex = fexfn_pack_SDL_CreateTexture(renderer, fmt, SDL_TEXTUREACCESS_STATIC,
+                                                  surface->w, surface->h);
+  if (!tex) {
+    return nullptr;
+  }
+  if (surface->pixels && surface->pitch > 0) {
+    (void)fexfn_pack_SDL_UpdateTexture(tex, nullptr, surface->pixels, surface->pitch);
+  }
+  return tex;
+}
+
+namespace {
+struct GuestLockedTexture {
+  SDL_Texture* tex = nullptr;
+  SDL_Rect rect{};
+  void* pixels = nullptr;
+  int pitch = 0;
+};
+pthread_mutex_t g_locked_tex_mutex = PTHREAD_MUTEX_INITIALIZER;
+GuestLockedTexture* g_locked_textures = nullptr;
+size_t g_locked_texture_count = 0;
+} // namespace
+
+int SDL_LockTexture(SDL_Texture* texture, const SDL_Rect* rect, void** pixels, int* pitch) {
+  if (!texture || !pixels || !pitch) {
+    return -1;
+  }
+  int tw = 0;
+  int th = 0;
+  if (fexfn_pack_SDL_QueryTexture(texture, nullptr, nullptr, &tw, &th) != 0 || tw <= 0 || th <= 0) {
+    return -1;
+  }
+  const SDL_Rect target = rect ? *rect : SDL_Rect{0, 0, tw, th};
+  if (target.w <= 0 || target.h <= 0) {
+    return -1;
+  }
+  const int row_pitch = target.w * 4;
+  void* buf = std::calloc(static_cast<size_t>(target.h), static_cast<size_t>(row_pitch));
+  if (!buf) {
+    return -1;
+  }
+  MutexGuard lock(&g_locked_tex_mutex);
+  auto* grown = static_cast<GuestLockedTexture*>(
+      std::realloc(g_locked_textures, (g_locked_texture_count + 1) * sizeof(GuestLockedTexture)));
+  if (!grown) {
+    std::free(buf);
+    return -1;
+  }
+  g_locked_textures = grown;
+  g_locked_textures[g_locked_texture_count++] = GuestLockedTexture{texture, target, buf, row_pitch};
+  *pixels = buf;
+  *pitch = row_pitch;
+  return 0;
+}
+
+void SDL_UnlockTexture(SDL_Texture* texture) {
+  if (!texture) {
+    return;
+  }
+  SDL_Rect rect{};
+  void* buf = nullptr;
+  int pitch = 0;
+  {
+    MutexGuard lock(&g_locked_tex_mutex);
+    for (size_t i = 0; i < g_locked_texture_count; ++i) {
+      if (g_locked_textures[i].tex == texture) {
+        rect = g_locked_textures[i].rect;
+        buf = g_locked_textures[i].pixels;
+        pitch = g_locked_textures[i].pitch;
+        g_locked_textures[i] = g_locked_textures[g_locked_texture_count - 1];
+        --g_locked_texture_count;
+        break;
+      }
+    }
+  }
+  if (buf) {
+    (void)fexfn_pack_SDL_UpdateTexture(texture, &rect, buf, pitch);
+    std::free(buf);
+  }
+}
+
 } // extern "C"
