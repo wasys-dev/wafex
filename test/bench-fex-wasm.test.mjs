@@ -33,6 +33,10 @@ test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_re
     assert.equal(report1.benchmarks.gpu_submit_batch_latency.metric, "gpu_submit_batch_latency");
     assert.equal(report1.benchmarks.gpu_submit_batch_latency.unit, "us/batch");
     assert.ok(report1.benchmarks.gpu_submit_batch_latency.value > 0);
+    assert.ok(report1.benchmarks.audio_pcm_ring_throughput);
+    assert.equal(report1.benchmarks.audio_pcm_ring_throughput.metric, "audio_pcm_ring_throughput");
+    assert.equal(report1.benchmarks.audio_pcm_ring_throughput.unit, "MiB/s");
+    assert.ok(report1.benchmarks.audio_pcm_ring_throughput.value > 0);
 
     for (const [name, entry] of Object.entries(report1.benchmarks)) {
       assert.equal(entry.details.medianOf, 3, `${name} should record medianOf=3`);

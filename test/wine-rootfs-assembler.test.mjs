@@ -463,6 +463,7 @@ test("build-l2-wineserver-wasm64.py enforces out-of-tree --build-dir and execute
     fs.writeFileSync(
       configurePath,
       `#!/bin/sh
+echo "$*" >> configure_args.log
 mkdir -p server
 cat > Makefile << 'EOF'
 __tooldeps__:
@@ -502,6 +503,10 @@ EOF
     assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "wasm-wineserver");
     assert.ok(fs.existsSync(path.join(buildDir, "configure-wasm64")));
     assert.equal(typeof report.fileOutput, "string");
+    const stage2Args = fs.readFileSync(path.join(buildDir, "wasm64-server/configure_args.log"), "utf8");
+    assert.match(stage2Args, new RegExp(`--srcdir=${wineSrc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(stage2Args, /--disable-tests/);
+    assert.match(stage2Args, /--without-wayland/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

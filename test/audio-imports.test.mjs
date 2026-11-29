@@ -208,3 +208,35 @@ test("AudioImports reuses pre-allocated PCM scratch buffer across stream_write_n
   assert.ok(Math.abs(chunks[0].first - 0.5) < 1e-3);
   assert.ok(Math.abs(chunks[1].first + 0.5) < 1e-3);
 });
+
+test("AudioImports typed-array view cache handles memory growth and F32LE/S32LE wraparound", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push({ samples: c.samples.slice(), buf: c.samples.buffer }),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const ringOffset = 4096;
+  const capBytes = 16; // 4 F32LE mono samples
+  const handle = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  assert.ok(handle > 0);
+
+  // Grow memory to invalidate cached ArrayBuffer and verify view re-creation.
+  memory.grow(1);
+
+  const f32Input = new Float32Array([0.25, -0.5, 0.75]);
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(f32Input.buffer));
+  assert.equal(api.stream_write_notify(handle, 12), 12);
+
+  // Wrap around 16-byte ring with 3 more F32LE samples.
+  const f32Wrap = new Float32Array([-0.25, 0.125, -0.875]);
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(f32Wrap.buffer));
+  assert.equal(api.stream_write_notify(handle, 12), 12);
+
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].buf, chunks[1].buf);
+  assert.deepEqual(Array.from(chunks[0].samples), [0.25, -0.5, 0.75]);
+  assert.deepEqual(Array.from(chunks[1].samples), [-0.25, 0.125, -0.875]);
+  audio.retire();
+});

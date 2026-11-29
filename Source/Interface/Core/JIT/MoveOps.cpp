@@ -24,10 +24,10 @@ namespace {
 } // namespace
 
 void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Constant = IR.GetOp<IR::IROp_Constant>(CodeNode);
-  Function.I64Const(std::bit_cast<int64_t>(Constant->Constant));
-  NormalizeIntegerTop(Function, IROp->Size);
+  const uint64_t Normalized = Constant->Constant & LowBitsMask(BitWidth);
+  Function.I64Const(std::bit_cast<int64_t>(Normalized));
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }

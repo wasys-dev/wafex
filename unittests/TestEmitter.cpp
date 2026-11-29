@@ -770,6 +770,44 @@ void TestZeroConstPeepholes() {
   }
 }
 
+void TestRedundantMaskAndBitfieldElision() {
+  using namespace CodeEmitter;
+
+  // Full-width BFE (lsb == 0 && width == 64) lowers to a direct copy without shift/mask.
+  {
+    FunctionEmitter Direct{{ValType::I64}, {ValType::I64}};
+    Direct.LocalGet(0);
+    Direct.LocalSet(1);
+    Direct.Return();
+    const auto Body = Direct.Finish();
+    static const uint8_t Expected[] = {0x01, 0x01, 0x7E, 0x20, 0x00, 0x21, 0x01, 0x0F, 0x0B};
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+
+  // Identity bitwise/shift ops (or 0, xor 0, shl 0, shr_u 0) elide completely, saving bytes vs un-elided `and -1`.
+  {
+    FunctionEmitter Elided{{ValType::I64}};
+    Elided.LocalGet(0);
+    Elided.I64Const(0); Elided.I64Or();
+    Elided.I64Const(0); Elided.I64Xor();
+    Elided.I64Const(0); Elided.I64Shl();
+    Elided.I64Const(0); Elided.I64ShrU();
+    Elided.Return();
+    const auto ElidedBody = Elided.Finish();
+    static const uint8_t ExpectedElided[] = {0x00, 0x20, 0x00, 0x0F, 0x0B};
+    assert(ElidedBody.Size == sizeof(ExpectedElided));
+    assert(memcmp(ElidedBody.Data, ExpectedElided, sizeof(ExpectedElided)) == 0);
+
+    FunctionEmitter WithAndMinusOne{{ValType::I64}};
+    WithAndMinusOne.LocalGet(0);
+    WithAndMinusOne.I64Const(-1);
+    WithAndMinusOne.I64And();
+    WithAndMinusOne.Return();
+    assert(WithAndMinusOne.Finish().Size == ElidedBody.Size + 3);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -787,6 +825,7 @@ int main() {
   TestFunctionImportsAndAbsoluteIndices();
   TestSimdV128AndLocalTeePeephole();
   TestZeroConstPeepholes();
+  TestRedundantMaskAndBitfieldElision();
   printf("TestEmitter: all pass\n");
   return 0;
 }

@@ -520,6 +520,62 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Src1 = Binary->Src1;
     Src2 = Binary->Src2;
   }
+  const auto TryGetConstant = [&](IR::OrderedNodeWrapper Value, uint64_t& Out) -> bool {
+    if (Value.IsInvalid() || Value.IsImmediate()) {
+      return false;
+    }
+    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+      Out = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+      return true;
+    }
+    if (Header->Op == IR::IROps::OP_CONSTANT) {
+      Out = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
+      return true;
+    }
+    return false;
+  };
+  const auto NormalizeResult = [&]() {
+    if (BitWidth < 32) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(BitWidth)));
+      Function.I64And();
+    } else {
+      NormalizeIntegerTop(Function, IROp->Size);
+    }
+  };
+  const uint64_t WidthMask = LowBitsMask(BitWidth);
+  uint64_t ConstVal = 0;
+  std::optional<IR::OrderedNodeWrapper> IdentityOperand;
+  bool FoldToZero = false;
+  if (TryGetConstant(Src2, ConstVal)) {
+    const uint64_t Masked = ConstVal & WidthMask;
+    if (IROp->Op == IR::IROps::OP_AND) {
+      if (Masked == WidthMask) IdentityOperand = Src1;
+      else if (Masked == 0) FoldToZero = true;
+    } else if (Masked == 0) {
+      IdentityOperand = Src1;
+    }
+  } else if (TryGetConstant(Src1, ConstVal)) {
+    const uint64_t Masked = ConstVal & WidthMask;
+    if (IROp->Op == IR::IROps::OP_AND) {
+      if (Masked == WidthMask) IdentityOperand = Src2;
+      else if (Masked == 0) FoldToZero = true;
+    } else if (Masked == 0) {
+      IdentityOperand = Src2;
+    }
+  }
+  if (FoldToZero) {
+    Function.I64Const(0);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+  if (IdentityOperand.has_value()) {
+    EmitValue(Function, IR, *IdentityOperand, GuestEntry);
+    NormalizeResult();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
   EmitValue(Function, IR, Src1, GuestEntry);
   EmitValue(Function, IR, Src2, GuestEntry);
   if (IROp->Op == IR::IROps::OP_AND) {
@@ -529,12 +585,7 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   } else {
     Function.I64Xor();
   }
-  if (BitWidth < 32) {
-    Function.I64Const(static_cast<int64_t>(LowBitsMask(BitWidth)));
-    Function.I64And();
-  } else {
-    NormalizeIntegerTop(Function, IROp->Size);
-  }
+  NormalizeResult();
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -569,11 +620,15 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   NormalizeIntegerTop(Function, IROp->Size);
 
   if (IROp->Op == IR::IROps::OP_ORLSHL) {
-    Function.I64Const(BitShift);
-    Function.I64Shl();
+    if (BitShift != 0) {
+      Function.I64Const(BitShift);
+      Function.I64Shl();
+    }
   } else if (IROp->Op == IR::IROps::OP_ORLSHR) {
-    Function.I64Const(BitShift);
-    Function.I64ShrU();
+    if (BitShift != 0) {
+      Function.I64Const(BitShift);
+      Function.I64ShrU();
+    }
   } else if (BitWidth == 64) {
     Function.I64Const(BitShift);
     Function.I64Rotr();
@@ -753,26 +808,34 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
 
   if (Width == 0) {
     Function.I64Const(0);
-  } else {
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+  if (Width == BitWidth && LSB == 0) {
     EmitValue(Function, IR, Src, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
-    if (LSB != 0) {
-      Function.I64Const(LSB);
-      Function.I64ShrU();
-    }
-    if (Width != BitWidth) {
-      Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
-      Function.I64And();
-    }
-    if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
-      // Values live in i64 locals even for i32 IR. Move the extracted sign
-      // bit to bit 63 before the arithmetic shift, then normalize the result.
-      const uint32_t Shift = 64 - Width;
-      Function.I64Const(Shift);
-      Function.I64Shl();
-      Function.I64Const(Shift);
-      Function.I64ShrS();
-    }
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
+
+  EmitValue(Function, IR, Src, GuestEntry);
+  NormalizeIntegerTop(Function, IROp->Size);
+  if (LSB != 0) {
+    Function.I64Const(LSB);
+    Function.I64ShrU();
+  }
+  if (Width != BitWidth) {
+    Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
+    Function.I64And();
+  }
+  if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
+    // Values live in i64 locals even for i32 IR. Move the extracted sign
+    // bit to bit 63 before the arithmetic shift, then normalize the result.
+    const uint32_t Shift = 64 - Width;
+    Function.I64Const(Shift);
+    Function.I64Shl();
+    Function.I64Const(Shift);
+    Function.I64ShrS();
   }
   NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));

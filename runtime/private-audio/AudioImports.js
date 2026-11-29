@@ -89,6 +89,19 @@ export function createAudioImports(options) {
     return 0;
   }
 
+  function ensureStreamViews(stream, buffer) {
+    if (stream.cachedBuffer === buffer) {
+      return;
+    }
+    stream.cachedBuffer = buffer;
+    stream.hdrView = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    stream.dataView = new DataView(buffer);
+    stream.u8View = new Uint8Array(buffer);
+    stream.i16View = (buffer.byteLength & 1) === 0 ? new Int16Array(buffer) : null;
+    stream.f32View = (buffer.byteLength & 3) === 0 ? new Float32Array(buffer) : null;
+    stream.i32View = (buffer.byteLength & 3) === 0 ? new Int32Array(buffer) : null;
+  }
+
   function stream_open(sampleRate, channels, format, ringGuestPtr, capacityBytes) {
     const rate = sampleRate >>> 0;
     const ch = channels >>> 0;
@@ -140,7 +153,17 @@ export function createAudioImports(options) {
       totalBytesWritten: 0,
       totalBytesConsumed: 0,
       underrunCount: 0,
+      cachedBuffer: null,
+      hdrView: null,
+      dataView: null,
+      u8View: null,
+      i16View: null,
+      f32View: null,
+      i32View: null,
+      pcmScratch: null,
+      pcmScratchCursor: 0,
     };
+    ensureStreamViews(stream, buffer);
     streams.set(handle, stream);
 
     if (typeof onStreamOpen === "function") {
@@ -168,11 +191,7 @@ export function createAudioImports(options) {
       memory,
       stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
     );
-    if (stream.cachedBuffer !== buffer) {
-      stream.cachedBuffer = buffer;
-      stream.hdrView = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
-      stream.dataView = new DataView(buffer);
-    }
+    ensureStreamViews(stream, buffer);
     const view = stream.hdrView;
     const writePos = view.getUint32(0, true);
     const readPos = view.getUint32(4, true);
@@ -201,17 +220,77 @@ export function createAudioImports(options) {
       stream.pcmScratchCursor = startIdx + sampleCount;
       const bps = stream.frameBytes / stream.channels;
       const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
-      const dataView = stream.dataView;
+      const start = (readPos % stream.capacityBytes) >>> 0;
+      const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
+      const secondBytes = bytesToConsume - firstBytes;
+      const firstSamples = firstBytes / bps;
+      const absFirst = dataBase + start;
+      const absSecond = dataBase;
 
-      for (let i = 0; i < sampleCount; i += 1) {
-        const byteOff = ((readPos + i * bps) % stream.capacityBytes) >>> 0;
-        const absOff = dataBase + byteOff;
-        if (stream.format === FexAudioFormat.S16LE) {
-          samples[i] = dataView.getInt16(absOff, true) / 32768;
-        } else if (stream.format === FexAudioFormat.F32LE) {
-          samples[i] = dataView.getFloat32(absOff, true);
-        } else if (stream.format === FexAudioFormat.S32LE) {
-          samples[i] = dataView.getInt32(absOff, true) / 2147483648;
+      if (
+        stream.format === FexAudioFormat.S16LE &&
+        stream.i16View &&
+        (absFirst & 1) === 0 &&
+        (absSecond & 1) === 0
+      ) {
+        const i16 = stream.i16View;
+        const scale = 1 / 32768;
+        let idx = absFirst >>> 1;
+        for (let i = 0; i < firstSamples; i += 1) {
+          samples[i] = i16[idx + i] * scale;
+        }
+        if (secondBytes > 0) {
+          const secondSamples = sampleCount - firstSamples;
+          idx = absSecond >>> 1;
+          for (let i = 0; i < secondSamples; i += 1) {
+            samples[firstSamples + i] = i16[idx + i] * scale;
+          }
+        }
+      } else if (
+        stream.format === FexAudioFormat.F32LE &&
+        stream.f32View &&
+        (absFirst & 3) === 0 &&
+        (absSecond & 3) === 0
+      ) {
+        const f32 = stream.f32View;
+        let idx = absFirst >>> 2;
+        samples.set(f32.subarray(idx, idx + firstSamples), 0);
+        if (secondBytes > 0) {
+          const secondSamples = sampleCount - firstSamples;
+          idx = absSecond >>> 2;
+          samples.set(f32.subarray(idx, idx + secondSamples), firstSamples);
+        }
+      } else if (
+        stream.format === FexAudioFormat.S32LE &&
+        stream.i32View &&
+        (absFirst & 3) === 0 &&
+        (absSecond & 3) === 0
+      ) {
+        const i32 = stream.i32View;
+        const scale = 1 / 2147483648;
+        let idx = absFirst >>> 2;
+        for (let i = 0; i < firstSamples; i += 1) {
+          samples[i] = i32[idx + i] * scale;
+        }
+        if (secondBytes > 0) {
+          const secondSamples = sampleCount - firstSamples;
+          idx = absSecond >>> 2;
+          for (let i = 0; i < secondSamples; i += 1) {
+            samples[firstSamples + i] = i32[idx + i] * scale;
+          }
+        }
+      } else {
+        const dataView = stream.dataView;
+        for (let i = 0; i < sampleCount; i += 1) {
+          const byteOff = ((readPos + i * bps) % stream.capacityBytes) >>> 0;
+          const absOff = dataBase + byteOff;
+          if (stream.format === FexAudioFormat.S16LE) {
+            samples[i] = dataView.getInt16(absOff, true) / 32768;
+          } else if (stream.format === FexAudioFormat.F32LE) {
+            samples[i] = dataView.getFloat32(absOff, true);
+          } else if (stream.format === FexAudioFormat.S32LE) {
+            samples[i] = dataView.getInt32(absOff, true) / 2147483648;
+          }
         }
       }
       view.setUint32(4, (readPos + bytesToConsume) >>> 0, true);
@@ -260,7 +339,8 @@ export function createAudioImports(options) {
       memory,
       stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
     );
-    const header = new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    ensureStreamViews(stream, buffer);
+    const header = stream.hdrView;
     const writePos = header.getUint32(0, true);
     const readPos = header.getUint32(4, true);
     const availableBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
@@ -288,10 +368,11 @@ export function createAudioImports(options) {
       const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
       const start = (readPos % stream.capacityBytes) >>> 0;
       const firstLen = Math.min(bytesRead, stream.capacityBytes - start);
-      pcm.set(new Uint8Array(buffer, dataBase + start, firstLen), 0);
+      const u8 = stream.u8View;
+      pcm.set(u8.subarray(dataBase + start, dataBase + start + firstLen), 0);
       if (firstLen < bytesRead) {
         const secondLen = bytesRead - firstLen;
-        pcm.set(new Uint8Array(buffer, dataBase, secondLen), firstLen);
+        pcm.set(u8.subarray(dataBase, dataBase + secondLen), firstLen);
       }
       header.setUint32(4, (readPos + bytesRead) >>> 0, true);
       stream.totalBytesConsumed += bytesRead;
