@@ -940,16 +940,6 @@ void wl_display_cancel_read(wl_display* display) {
   (void)display;
 }
 
-int wl_display_dispatch_queue_pending(wl_display* display, struct wl_event_queue* queue) {
-  (void)queue;
-  return wl_display_dispatch_pending(display);
-}
-
-int wl_display_dispatch_queue(wl_display* display, struct wl_event_queue* queue) {
-  (void)queue;
-  return wl_display_dispatch(display);
-}
-
 int wl_display_dispatch_pending(wl_display* display) {
   if (!display) return -1;
   wl_display* real_disp = UnwrapDisplay(display);
@@ -968,6 +958,16 @@ int wl_display_dispatch(wl_display* display) {
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
   return n < 0 ? -1 : n;
+}
+
+int wl_display_dispatch_queue_pending(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_dispatch_pending(display);
+}
+
+int wl_display_dispatch_queue(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_dispatch(display);
 }
 
 int wl_display_roundtrip(wl_display* display) {

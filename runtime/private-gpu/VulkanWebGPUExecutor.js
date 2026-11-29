@@ -1393,7 +1393,7 @@ export function createVulkanWebGPUExecutor({
           const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
           let targetCount = 1;
           if (typeof fs?.wgsl === "string") {
-            const retMatch = fs.wgsl.match(/@fragment[\s\S]*?fn\s+\w+\s*\([^)]*\)\s*->\s*([A-Za-z_]\w*)/);
+            const retMatch = fs.wgsl.match(/@fragment[\s\S]*?fn\s+\w+\s*\([\s\S]*?\)\s*->\s*([A-Za-z_]\w*)\s*\{/);
             if (retMatch) {
               const structMatch = fs.wgsl.match(new RegExp(`struct\\s+${retMatch[1]}\\s*\\{([\\s\\S]*?)\\}`));
               if (structMatch) {

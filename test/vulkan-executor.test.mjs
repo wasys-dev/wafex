@@ -1566,7 +1566,7 @@ test("Vulkan 0x124 blitImage, 0x125 MRT render pass, and multi-set 0..3 binding"
     "// WGSL\n@group(0) @binding(0) var<uniform> u0: vec4<f32>;\n@vertex fn main() -> @builtin(position) vec4<f32> { return u0; }\n",
   );
   const fsMrtBytes = new TextEncoder().encode(
-    "// WGSL\nstruct FsOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn main() -> FsOut { var o: FsOut; o.c0 = vec4<f32>(1.0); o.c1 = vec4<f32>(0.5); return o; }\n",
+    "// WGSL\nstruct FsOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn main(@location(0) v_uv: vec2<f32>) -> FsOut { var o: FsOut; o.c0 = vec4<f32>(v_uv, 0.0, 1.0); o.c1 = vec4<f32>(0.5); return o; }\n",
   );
   const staging = new Uint8Array(1024);
   staging.set(vsBytes, 0);
