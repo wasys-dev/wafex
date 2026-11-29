@@ -72,6 +72,24 @@ template<>
 struct fex_gen_type<wl_pointer_listener> : fexgen::opaque_type {};
 
 template<>
+struct fex_gen_type<wl_subcompositor> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<wl_subsurface> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<wl_data_device_manager> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<wl_data_device> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<wl_data_source> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<wl_data_offer> : fexgen::opaque_type {};
+
+template<>
 struct fex_gen_config<&::fex_wl_display_connect> : fexgen::custom_host_impl {};
 
 template<>

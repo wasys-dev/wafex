@@ -8,7 +8,9 @@
 <pre id="progress"></pre>
 <div id="display-container" hidden>
   <canvas id="fex-display" tabindex="0" style="border: 1px solid #444; image-rendering: pixelated; outline: none;"></canvas>
+  <div id="multi-windows" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;"></div>
   <div id="display-status" style="font: 12px monospace; color: #666;"></div>
+  <div id="audio-status" style="font: 12px monospace; color: #666;"></div>
   <div id="gpu-status" style="font: 12px monospace; color: #666;"></div>
 </div>
 <script type="module">
@@ -207,15 +209,62 @@ async function runRound(kernel, initcpio, round, createDisk) {
   console.log(message);
 }
 
-function setupDisplayBridge(createGpuDisplayPresenter) {
+function setupDisplayBridge(createGpuDisplayPresenter, createMultiWindowCompositor, createWebAudioPlayer) {
   const container = document.querySelector("#display-container");
   const canvas = document.querySelector("#fex-display");
+  const multiWinContainer = document.querySelector("#multi-windows");
   const status = document.querySelector("#display-status");
+  const audioStatus = document.querySelector("#audio-status");
   const gpuStatus = document.querySelector("#gpu-status");
   container.hidden = false;
   let ctx = null;
   let presenter = null;
   let activeInputRing = null;
+  const compositor =
+    typeof createMultiWindowCompositor === "function"
+      ? createMultiWindowCompositor({
+          container: multiWinContainer,
+          createPresenter:
+            typeof createGpuDisplayPresenter === "function"
+              ? ({ canvas: winCanvas }) => createGpuDisplayPresenter({ canvas: winCanvas })
+              : undefined,
+        })
+      : null;
+  let maxConcurrentWindows = 0;
+  const seenWindowHandles = new Set();
+  const audioPlayer =
+    typeof createWebAudioPlayer === "function" ? createWebAudioPlayer() : null;
+  if (audioPlayer) {
+    const updateAudioStatus = () => {
+      const s = audioPlayer.getStats();
+      audioStatus.textContent = `audio=${s.backend} streams=${s.streams} chunks=${s.chunksReceived} frames=${s.framesEnqueued} rms=${s.peakRms.toFixed(3)}`;
+    };
+    globalThis.__fexAudioStats = () => audioPlayer.getStats();
+    globalThis.__fexAudioSink = (msg) => {
+      if (msg.type === "audio_pcm") {
+        audioPlayer.enqueuePcm({
+          handle: msg.handle,
+          sampleRate: msg.sampleRate,
+          channels: msg.channels,
+          samples: new Float32Array(msg.samples),
+        });
+        updateAudioStatus();
+      } else if (msg.type === "audio_pause") {
+        audioPlayer.setPaused(msg.handle, msg.paused);
+        updateAudioStatus();
+      } else if (msg.type === "audio_close") {
+        audioPlayer.closeStream(msg.handle);
+        updateAudioStatus();
+      }
+    };
+  }
+  globalThis.__fexMultiWindowInfo = () => ({
+    count: compositor ? compositor.getWindowCount() : 0,
+    maxCount: maxConcurrentWindows,
+    handles: compositor ? compositor.getWindowIds() : [],
+    seenHandles: Array.from(seenWindowHandles),
+    activeHandle: compositor ? compositor.getActiveHandle() : null,
+  });
 
   const ensureCtx2d = () => {
     if (!ctx && !presenter) {
@@ -229,7 +278,15 @@ function setupDisplayBridge(createGpuDisplayPresenter) {
     }
     return presenter;
   };
-  globalThis.__fexReadDisplayPixels = () => {
+  globalThis.__fexReadDisplayPixels = (handle) => {
+    if (handle != null && compositor) {
+      const win = compositor.getWindow(handle);
+      const px = compositor.readPixels(handle);
+      if (win && px) {
+        return { width: win.width, height: win.height, data: new Uint8ClampedArray(px.buffer) };
+      }
+      return null;
+    }
     const w = canvas.width | 0;
     const h = canvas.height | 0;
     if (w <= 0 || h <= 0) return null;
@@ -344,6 +401,11 @@ function setupDisplayBridge(createGpuDisplayPresenter) {
   };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "disp_surface_create") {
+      seenWindowHandles.add(msg.handle);
+      if (compositor) {
+        compositor.onSurfaceCreate(msg);
+        maxConcurrentWindows = Math.max(maxConcurrentWindows, compositor.getWindowCount());
+      }
       const dispPresenter = ensurePresenter();
       if (dispPresenter) {
         dispPresenter.onSurfaceCreate(msg);
@@ -355,15 +417,20 @@ function setupDisplayBridge(createGpuDisplayPresenter) {
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
       const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
-      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount})${scanoutTag}`;
+      const winCount = compositor ? compositor.getWindowCount() : 1;
+      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount}, windows=${winCount})${scanoutTag}`;
     } else if (msg.type === "disp_surface_present") {
+      const pixelsCopy = new Uint8ClampedArray(msg.pixels);
+      if (compositor) {
+        compositor.onSurfacePresent({ ...msg, pixels: pixelsCopy });
+      }
       const dispPresenter = ensurePresenter();
       if (dispPresenter) {
-        dispPresenter.onPresent({ ...msg, pixels: new Uint8ClampedArray(msg.pixels) });
+        dispPresenter.onPresent({ ...msg, pixels: pixelsCopy });
       } else {
         const c2d = ensureCtx2d();
         if (c2d) {
-          const imageData = new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height);
+          const imageData = new ImageData(pixelsCopy, msg.width, msg.height);
           c2d.putImageData(imageData, msg.x, msg.y);
         }
       }
@@ -373,8 +440,10 @@ function setupDisplayBridge(createGpuDisplayPresenter) {
       if (dispRoundPresents === 1) dispFirstPresentMs = nowMs;
       const fps = formatFps(dispRoundPresents, dispFirstPresentMs, nowMs);
       const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
-      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps})${scanoutTag}`;
+      const winCount = compositor ? compositor.getWindowCount() : 1;
+      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps}, windows=${winCount})${scanoutTag}`;
     } else if (msg.type === "disp_surface_destroy") {
+      compositor?.onSurfaceDestroy(msg);
       presenter?.onSurfaceDestroy(msg);
       activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
@@ -411,14 +480,30 @@ function setupDisplayBridge(createGpuDisplayPresenter) {
 }
 
 let createGpuDisplayPresenterFn = null;
+let createMultiWindowCompositorFn = null;
+let createWebAudioPlayerFn = null;
 if (displayEnabled && params.get("gpu") !== "1") {
   try {
     ({ createGpuDisplayPresenter: createGpuDisplayPresenterFn } = await import(
       "/kernel/dist/private-display/GpuDisplayPresenter.js"
     ));
   } catch {}
+  try {
+    ({ createMultiWindowCompositor: createMultiWindowCompositorFn } = await import(
+      "/kernel/dist/private-display/MultiWindowCompositor.js"
+    ));
+  } catch {}
 }
-if (displayEnabled || params.get("gpu") === "1") setupDisplayBridge(createGpuDisplayPresenterFn);
+if (displayEnabled || params.get("audio") === "1") {
+  try {
+    ({ createWebAudioPlayer: createWebAudioPlayerFn } = await import(
+      "/kernel/dist/private-audio/WebAudioPlayer.js"
+    ));
+  } catch {}
+}
+if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") {
+  setupDisplayBridge(createGpuDisplayPresenterFn, createMultiWindowCompositorFn, createWebAudioPlayerFn);
+}
 
 try {
   if (!crossOriginIsolated) throw new Error("shared browser memory unavailable");

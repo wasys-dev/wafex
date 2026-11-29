@@ -23,10 +23,10 @@ IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 DISP_NAMESPACE = "fex_disp_v1"
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events")
-DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter")
+DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor")
 AUDIO_NAMESPACE = "fex_audio_v1"
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
-AUDIO_SOURCES = ("AudioImports",)
+AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
 GPU_SOURCES = ("GpuImports", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
@@ -552,6 +552,21 @@ def patch_audio_kernel(source):
         anchor,
         anchor + '\nimport { createAudioImports } from "./private-audio/AudioImports.js";',
     )
+    anchor = '  | { type: "worker_exit" };'
+    replace_once(
+        worker,
+        anchor,
+        '''  | {
+      type: "audio_pcm";
+      handle: number;
+      sampleRate: number;
+      channels: number;
+      samples: ArrayBuffer;
+    }
+  | { type: "audio_pause"; handle: number; paused: boolean }
+  | { type: "audio_close"; handle: number }
+  | { type: "worker_exit" };''',
+    )
     anchor = "const active_generated_code_retires = new Set<() => void>();"
     replace_once(
         worker,
@@ -579,7 +594,28 @@ const retire_active_audios = () => {
         f'''    let audioBridge: ReturnType<typeof createAudioImports> | undefined;
     const ensureAudioBridge = () => {{
       if (!audioBridge) {{
-        audioBridge = createAudioImports({{ memory: context.memory }});
+        audioBridge = createAudioImports({{
+          memory: context.memory,
+          onPcmChunk(chunk) {{
+            const buf = chunk.samples.buffer as ArrayBuffer;
+            postMessage(
+              {{
+                type: "audio_pcm",
+                handle: chunk.handle,
+                sampleRate: chunk.sampleRate,
+                channels: chunk.channels,
+                samples: buf,
+              }},
+              [buf],
+            );
+          }},
+          onStreamPause(ev) {{
+            postMessage({{ type: "audio_pause", handle: ev.handle, paused: ev.paused }});
+          }},
+          onStreamClose(ev) {{
+            postMessage({{ type: "audio_close", handle: ev.handle }});
+          }},
+        }});
         active_audio_retires.add(() => audioBridge?.retire());
       }}
       return audioBridge;
@@ -628,6 +664,22 @@ const retire_active_audios = () => {
         }},
       }} : {{}}),
 ''',
+    )
+
+    index = source / "index.ts"
+    anchor = '            case "worker_exit": {'
+    replace_once(
+        index,
+        anchor,
+        '''            case "audio_pcm":
+            case "audio_pause":
+            case "audio_close": {
+              const sink = (globalThis as { __fexAudioSink?: (msg: unknown) => void }).__fexAudioSink;
+              sink?.(message);
+              break;
+            }
+'''
+        + anchor,
     )
 
 

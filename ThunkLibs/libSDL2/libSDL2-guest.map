@@ -20,6 +20,9 @@
     SDL_RenderDrawPoint;
     SDL_RenderDrawLine;
     SDL_RenderDrawRect;
+    SDL_RenderFillRect;
+    SDL_RenderFillRects;
+    SDL_UpdateYUVTexture;
     SDL_CreateTexture;
     SDL_CreateTextureFromSurface;
     SDL_DestroyTexture;
@@ -66,6 +69,20 @@
     SDL_GetQueuedAudioSize;
     SDL_ClearQueuedAudio;
     SDL_CloseAudioDevice;
+    SDL_MixAudioFormat;
+    SDL_CreateThread;
+    SDL_WaitThread;
+    SDL_CreateMutex;
+    SDL_DestroyMutex;
+    SDL_LockMutex;
+    SDL_UnlockMutex;
+    SDL_CreateCond;
+    SDL_DestroyCond;
+    SDL_CondSignal;
+    SDL_CondWait;
+    SDL_CondWaitTimeout;
+    SDL_getenv;
+    SDL_setenv;
   local:
     *;
 };
