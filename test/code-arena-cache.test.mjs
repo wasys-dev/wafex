@@ -112,6 +112,17 @@ test("GeneratedCodeArena reuses cached WebAssembly.Module across repeated publis
   assert.equal(stats.misses, 1);
   assert.equal(stats.bytesSaved, modBytes.byteLength);
 
+  // Unaligned view over same module bytes hits 1-entry MRU cache; clear() invalidates MRU.
+  const padded = new Uint8Array(modBytes.byteLength + 1);
+  padded.set(modBytes, 1);
+  const unaligned = padded.subarray(1);
+  assert.equal(hashWasmBytes(unaligned), hashWasmBytes(modBytes));
+  assert.equal(codeCache.getOrCompile(unaligned) instanceof WebAssembly.Module, true);
+  assert.equal(codeCache.getStats().hits, 2);
+  codeCache.clear();
+  assert.equal(codeCache.getStats().entries, 0);
+  assert.equal(codeCache.get(hashWasmBytes(modBytes)), undefined);
+
   arena.release(lease2);
   arena.close();
 });
