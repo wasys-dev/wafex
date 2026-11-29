@@ -267,6 +267,12 @@ test("MultiWindowCompositor manages concurrent windows, titles, focus, and readP
   const off = (2 * 4 + 1) * 4;
   assert.deepEqual(Array.from(snap.subarray(off, off + 4)), [0x10, 0x20, 0x30, 0xff]);
 
+  // Full-frame contiguous present fast-path on window 1
+  const fullFrame = new Uint8Array(4 * 4 * 4).fill(0x5a);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 4, height: 4, pixels: fullFrame }), true);
+  assert.equal(comp.readPixels(1)[0], 0x5a);
+  assert.equal(comp.readPixels(1)[63], 0x5a);
+
   assert.equal(comp.onSurfaceDestroy({ handle: 1 }), true);
   assert.equal(comp.getWindowCount(), 1);
   assert.equal(comp.getActiveHandle(), 2);
