@@ -557,6 +557,72 @@ void TestFunctionImportsAndAbsoluteIndices() {
   assert(LateImport.NumFunctions() == 1);
 }
 
+void TestSimdV128AndLocalTeePeephole() {
+  using namespace CodeEmitter;
+
+  // Verify Wasm SIMD 0xFD prefix + LEB128 subopcodes for v128 helpers.
+  {
+    FunctionEmitter FE{{ValType::I32, ValType::I32}};
+    FE.LocalGet(0);
+    assert(FE.V128Load(16));
+    const std::array<uint8_t, 16> K = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    FE.V128Const(K);
+    FE.I32x4Add();
+    FE.V128Const(K);
+    FE.I32x4Sub();
+    FE.V128Const(K);
+    FE.V128And();
+    FE.V128Const(K);
+    FE.V128Or();
+    FE.V128Const(K);
+    FE.V128Xor();
+    FE.V128Const(K);
+    FE.F32x4Add();
+    FE.V128Const(K);
+    FE.F32x4Mul();
+    FE.LocalGet(1);
+    FE.V128Store(32);
+    FE.Return();
+    const auto Body = FE.Finish();
+    // Check 0xFD prefix + 0x00 (V128Load) and 0xFD + 0xAE 0x01 (I32x4Add) + 0xFD + 0xE6 0x01 (F32x4Mul)
+    bool sawV128Load = false;
+    bool sawI32x4Add = false;
+    bool sawF32x4Mul = false;
+    for (size_t i = 0; i + 2 < Body.Size; ++i) {
+      if (Body.Data[i] == 0xFD && Body.Data[i + 1] == 0x00) sawV128Load = true;
+      if (Body.Data[i] == 0xFD && Body.Data[i + 1] == 0xAE && Body.Data[i + 2] == 0x01) sawI32x4Add = true;
+      if (Body.Data[i] == 0xFD && Body.Data[i + 1] == 0xE6 && Body.Data[i + 2] == 0x01) sawF32x4Mul = true;
+    }
+    assert(sawV128Load && sawI32x4Add && sawF32x4Mul);
+  }
+
+  // Verify local.set X; local.get X folds into local.tee X (saving 2 bytes per pair).
+  {
+    FunctionEmitter Folded{{ValType::I64}, {ValType::I64}};
+    Folded.LocalGet(0);
+    Folded.I64Const(7);
+    Folded.I64Add();
+    Folded.LocalSet(1);
+    Folded.LocalGet(1);
+    Folded.Return();
+    const auto Body = Folded.Finish();
+
+    // Expect: 1 local (0x01 0x01 0x7E), local.get 0 (0x20 0x00), i64.const 7 (0x42 0x07),
+    // i64.add (0x7C), local.tee 1 (0x22 0x01), return (0x0F), end (0x0B) => 12 bytes (saved 2 bytes).
+    static const uint8_t Expected[] = {
+        0x01, 0x01, 0x7E,
+        0x20, 0x00,
+        0x42, 0x07,
+        0x7C,
+        0x22, 0x01,
+        0x0F,
+        0x0B,
+    };
+    assert(Body.Size == sizeof(Expected));
+    assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -572,6 +638,7 @@ int main() {
   TestScalarOpcodeEncoding();
   TestSelectOpcode();
   TestFunctionImportsAndAbsoluteIndices();
+  TestSimdV128AndLocalTeePeephole();
   printf("TestEmitter: all pass\n");
   return 0;
 }
