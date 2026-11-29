@@ -31,6 +31,7 @@ function parseArgs(argv) {
     output: null,
     compare: null,
     browserJson: null,
+    samples: 5,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -42,6 +43,8 @@ function parseArgs(argv) {
       args.compare = [argv[++i], argv[++i]];
     } else if (a === "--browser-json") {
       args.browserJson = argv[++i];
+    } else if (a === "--samples") {
+      args.samples = Number.parseInt(argv[++i], 10);
     } else {
       throw new Error(`Unknown argument: ${a}`);
     }
@@ -49,7 +52,29 @@ function parseArgs(argv) {
   if (!["all", "host", "node"].includes(args.suite)) {
     throw new Error(`Invalid --suite: ${args.suite}`);
   }
+  if (!Number.isInteger(args.samples) || args.samples < 1 || args.samples > 101) {
+    throw new Error(`Invalid --samples: ${args.samples}`);
+  }
   return args;
+}
+
+async function sampleMedian(fn, samples) {
+  await fn(); // warmup
+  const runs = [];
+  for (let i = 0; i < samples; i++) {
+    runs.push(await fn());
+  }
+  const sorted = [...runs].sort((a, b) => a.value - b.value);
+  const mid = Math.floor(sorted.length / 2);
+  const chosen = sorted[mid];
+  return {
+    ...chosen,
+    details: {
+      ...(chosen.details || {}),
+      medianOf: samples,
+      samples: sorted.map((r) => r.value),
+    },
+  };
 }
 
 function formatDeltaTable(beforePath, afterPath) {
@@ -449,6 +474,53 @@ function benchCodeArenaModuleCache() {
   };
 }
 
+function benchDisplayBufferReuse() {
+  const width = 640;
+  const height = 360;
+  const frameBytes = width * height * 4;
+  const pages = Math.ceil((4096 + frameBytes) / 65536);
+  const memory = new WebAssembly.Memory({ initial: pages });
+  new Uint8Array(memory.buffer, 4096, frameBytes).fill(0x55);
+  let lastPixels = null;
+  const disp = createDisplayImports({
+    memory,
+    onSurfaceCreate: () => {},
+    onPresent: (ev) => {
+      lastPixels = ev.pixels;
+    },
+    onSurfaceDestroy: () => {},
+  });
+  const fexDisp = disp.imports.fex_disp_v1;
+  const handle = fexDisp.surface_create(width, height, 1, 4096n, width * 4);
+  const iterations = 60;
+
+  const tReused0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    fexDisp.surface_present(handle, 0, 0, width, height, 0);
+  }
+  const reusedMs = Math.max(0.001, performance.now() - tReused0);
+
+  const src = new Uint8Array(memory.buffer, 4096, frameBytes);
+  const tFresh0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    const fresh = new Uint8Array(frameBytes);
+    fresh.set(src);
+    lastPixels = fresh;
+  }
+  const freshMs = Math.max(0.001, performance.now() - tFresh0);
+  fexDisp.surface_destroy(handle);
+  void lastPixels;
+
+  return {
+    metric: "display_buffer_reuse_speedup",
+    unit: "x",
+    value: freshMs / reusedMs,
+    iterations,
+    durationMs: reusedMs,
+    details: { reusedMs, freshMs },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare) {
@@ -457,14 +529,15 @@ async function main() {
   }
 
   const benchmarks = {
-    wasm_js_boundary_latency: await benchWasmBoundary(),
-    opfs_block_device_io: await benchOpfsBlockDevice(),
-    gpu_command_ring_throughput: benchGpuCommandRing(),
-    naga_spirv_bridge_compile: await benchNagaSpirvBridge(),
-    display_imports_blit: benchDisplayImportsBlit(),
-    opfs_coalesced_write_io: await benchOpfsCoalescedWriteIo(),
-    vulkan_bindgroup_cache_hit: benchVulkanBindGroupCacheHit(),
-    code_arena_module_cache: benchCodeArenaModuleCache(),
+    wasm_js_boundary_latency: await sampleMedian(benchWasmBoundary, args.samples),
+    opfs_block_device_io: await sampleMedian(benchOpfsBlockDevice, args.samples),
+    gpu_command_ring_throughput: await sampleMedian(benchGpuCommandRing, args.samples),
+    naga_spirv_bridge_compile: await sampleMedian(benchNagaSpirvBridge, args.samples),
+    display_imports_blit: await sampleMedian(benchDisplayImportsBlit, args.samples),
+    opfs_coalesced_write_io: await sampleMedian(benchOpfsCoalescedWriteIo, args.samples),
+    vulkan_bindgroup_cache_hit: await sampleMedian(benchVulkanBindGroupCacheHit, args.samples),
+    code_arena_module_cache: await sampleMedian(benchCodeArenaModuleCache, args.samples),
+    display_buffer_reuse: await sampleMedian(benchDisplayBufferReuse, args.samples),
   };
 
   let browser = null;
@@ -475,6 +548,7 @@ async function main() {
   const report = {
     schemaVersion: 1,
     suite: args.suite,
+    samples: args.samples,
     timestamp: new Date().toISOString(),
     nodeVersion: process.version,
     platform: process.platform,
