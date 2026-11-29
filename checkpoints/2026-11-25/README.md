@@ -5593,3 +5593,18 @@ machine and both devices closed, page and browser closed):
     2. `0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan` / `Required Vulkan extension VK_KHR_surface not supported` (diagnose `winewayland.so` / `VK_KHR_wayland_surface` / `Xwayland` initialization).
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w27.json`)**: `gpu_command_ring_throughput` **`4.17B packets/s`** (`+175.63%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.16%`), `display_imports_blit` **`114855.67 GiB/s`** (`+1223.08%`), `opfs_block_device_io` **`1027.29 MiB/s`** (`+40.37%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.77%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 28 — 100% `libwayland-client.so.0` Symbol Parity, `GuestFork` `set_robust_list` + POSIX Passthrough, `VectorShuffleOps` Opt & `GeneratedCodeArena` MRU
+- **Commits**: `fex-wasm-jit` octopus (`0ad9026`, `474b5ca`, `7bd31f4`, `cfbc181`); `HighCWu/distro` `4b1fe6f` (`4a5a24b`).
+- **Worker Deliverables**:
+  - `@code-cache` (`0ad9026`): Implemented and exported all 12 remaining `libwayland-client.so.0` symbols (`wl_display_connect_to_fd`, `wl_display_get_error`, `wl_display_get_protocol_error`, `wl_display_roundtrip_queue`, `wl_proxy_create`, `wl_proxy_create_wrapper`, `wl_proxy_wrapper_destroy`, `wl_proxy_add_dispatcher`, `wl_proxy_marshal_array*`) in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` & `.map` (`MISSING_WL=0`, zero `libstdc++`, `WaylandThunkBridge` `1/1`).
+  - `@mntns-ioctl` (`474b5ca`): Returned `0` for `set_robust_list`/`get_robust_list`/`rseq` and added 23 safe POSIX passthroughs in `Source/Interface/HLE/GuestFork.cpp`; exported `FONTCONFIG_FILE=/etc/fonts/fonts.conf` in `wine-fast-run` (`assemble-wine-rootfs.py`, `14/14`).
+  - `@x87-fwait` (`7bd31f4`): Added 6-byte `EmitClearUpper64` and elided trivial `I8x16Shuffle` extracts in `Source/Interface/Core/JIT/VectorShuffleOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`cfbc181`): Added 1-entry MRU lease lookup cache and pre-built frozen `#importObject` in `Source/Interface/Utils/GeneratedCodeArena.mjs` (`10/10`).
+  - `@public-ntfs` (`4a5a24b` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/robust-list-fork-runtime/` (`ROBUST_LIST_FORK_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`104/104`** Passed (`2.63 sec`, `0` fail); **Guest thunks**: `MISSING_WL=0`, `LIBSTDCPP_CNT=0`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=281.3 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b/2a**: Eliminated `syscall 273 rejected` and Fontconfig spam; `notepad.exe` (`tid 0060`) ran without crashes (`::vm-test::pass`), pinning that `winewayland.so` was not activated yet (`+waylanddrv` did not emit — diagnose `WINEDEBUG=+loaddll,+user,+driver,+waylanddrv` / `Xwayland` fallback in Wave 29).
+  - **Phase 6 Median-of-5 (`bench-w28.json` vs `bench-baseline-w11.json`)**: `wasm_js_boundary_latency` **`5.49 ns/call`** (`-59.91%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.17%`), `vulkan_bindgroup_cache_hit` **`549257.10 batches/s`**, `opfs_coalesced_write_io` **`535.91 MiB/s`**, `gpu_command_ring_throughput` **`3.41B packets/s`** (`+125.40%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
