@@ -3,7 +3,9 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <thread>
 #include <vector>
 
@@ -106,6 +108,31 @@ int main() {
   assert(TotalHits.load() > 0);
   assert(StaleHits.load() == 0);
   assert(GlobalGuestMemoryRWLock.State.load() == 0);
+
+  // Micro-TLB hit verification and micro-benchmark for repeated same-page accesses.
+  Cache.Clear();
+  const uint64_t BenchEpoch = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+  Cache.Insert(GuestPage, HostPage, 3, Id1, BenchEpoch);
+  Cache.Insert(GuestPage + WasmMemoryPageSize, HostPage + WasmMemoryPageSize, 3, Id1, BenchEpoch);
+  // First lookup after second Insert misses micro-TLB (LastEntry was page+1), hits L1, populates LastEntry=GuestPage.
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, BenchEpoch) == HostPage + 0x10);
+  const uint64_t BeforeHits = Cache.MicroTlbHits;
+  const auto T0 = std::chrono::steady_clock::now();
+  uint64_t Sink = 0;
+  for (uint32_t i = 0; i < 100000; ++i) {
+    Sink += Cache.Lookup(GuestPage + (i & 0xFF8u), 8, 1, Id1, BenchEpoch);
+  }
+  const auto T1 = std::chrono::steady_clock::now();
+  assert(Sink != 0);
+  assert(Cache.MicroTlbHits == BeforeHits + 100000);
+  const double NsPerLookup =
+      std::chrono::duration<double, std::nano>(T1 - T0).count() / 100000.0;
+  std::printf("TestGuestMemoryCache: micro-TLB 100k same-page lookups = %.2f ns/op\n", NsPerLookup);
+
+  // Epoch bump invalidates micro-TLB as well as L1.
+  FEXWasmBumpGuestMemoryEpoch();
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, GlobalGuestMemoryEpoch.load()) == 0);
+  assert(Cache.LastEntry.GuestPage == 0);
 
   return 0;
 }

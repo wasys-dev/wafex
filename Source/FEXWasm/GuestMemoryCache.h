@@ -107,6 +107,8 @@ struct WasmMemoryPageCacheEntry {
 struct WasmMemoryPageCache {
   uint64_t LocalEpoch {};
   uint64_t BoundIdentity {};
+  uint64_t MicroTlbHits {};
+  WasmMemoryPageCacheEntry LastEntry {};
   std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
 
   static constexpr size_t Index(uint64_t GuestPage) noexcept {
@@ -115,13 +117,16 @@ struct WasmMemoryPageCache {
 
   void Clear() noexcept {
     Entries.fill({});
+    LastEntry = {};
     LocalEpoch = 0;
     BoundIdentity = 0;
+    MicroTlbHits = 0;
   }
 
   void Sync(uint64_t Epoch, uint64_t Identity) noexcept {
     if (LocalEpoch != Epoch || BoundIdentity != Identity) {
       Entries.fill({});
+      LastEntry = {};
       LocalEpoch = Epoch;
       BoundIdentity = Identity;
     }
@@ -131,15 +136,22 @@ struct WasmMemoryPageCache {
                   uint64_t AddressSpaceIdentity, uint64_t CurrentEpoch,
                   uint32_t ActiveThreads = 1) noexcept {
     (void)ActiveThreads;
+    const uint64_t PageOffset = Address & WasmMemoryPageMask;
     if (AddressSpaceIdentity == 0 || Address < WasmMemoryPageSize || Width == 0 ||
-        ((Address & WasmMemoryPageMask) + Width) > WasmMemoryPageSize) {
+        (PageOffset + Width) > WasmMemoryPageSize) {
       return 0;
     }
     Sync(CurrentEpoch, AddressSpaceIdentity);
-    const uint64_t GuestPage = Address & ~WasmMemoryPageMask;
+    const uint64_t GuestPage = Address - PageOffset;
+    if (__builtin_expect(LastEntry.GuestPage == GuestPage &&
+                         (LastEntry.Perms & RequiredPerm) == RequiredPerm, 1)) {
+      ++MicroTlbHits;
+      return LastEntry.HostPage + PageOffset;
+    }
     const auto& Entry = Entries[Index(GuestPage)];
     if (Entry.GuestPage == GuestPage && (Entry.Perms & RequiredPerm) == RequiredPerm) {
-      return Entry.HostPage + (Address & WasmMemoryPageMask);
+      LastEntry = Entry;
+      return Entry.HostPage + PageOffset;
     }
     return 0;
   }
@@ -150,7 +162,9 @@ struct WasmMemoryPageCache {
       return;
     }
     Sync(Epoch, AddressSpaceIdentity);
-    Entries[Index(GuestPage)] = {GuestPage, HostPage, Perms, 0};
+    const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, Perms, 0};
+    Entries[Index(GuestPage)] = Entry;
+    LastEntry = Entry;
   }
 };
 
