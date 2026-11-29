@@ -886,6 +886,36 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     add_test(NAME GuiBridgeSyscall COMMAND TestGuiBridgeSyscall)
   endif()
 
+  set(_FEX_WASM_DIR "")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
+  endif()
+  if(_FEX_WASM_DIR)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigValues.inl"
+      "OPT_BASE(bool, General, IS64BIT_MODE, Is64BitMode, false)\nOPT_BASE(bool, General, PROFILESTATS, ProfileStats, false)\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigOptions.inl" "")
+    add_executable(TestWineSehContext
+      unittests/TestWineSehContext.cpp
+      Source/Interface/HLE/SignalFrame64.cpp
+      Source/Interface/HLE/GuestThreadArea.cpp
+      Source/Interface/HLE/GuestThreadSegments.cpp)
+    target_include_directories(TestWineSehContext PRIVATE
+      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
+      ${_FEX_WASM_DIR}/Source
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_FEX_WASM_DIR}/External/unordered_dense/include
+      ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(TestWineSehContext PRIVATE
+      $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
+      -include x86intrin.h)
+    add_test(NAME WineSehContext COMMAND TestWineSehContext)
+  endif()
+
   add_executable(TestSDL2ThunkBridge
     unittests/TestSDL2ThunkBridge.cpp
     ThunkLibs/libSDL2/SDL2BridgeRuntime.cpp)

@@ -66,6 +66,10 @@ struct libdecor_frame {
   int ref_count;
   int content_width;
   int content_height;
+  int min_content_width;
+  int min_content_height;
+  int max_content_width;
+  int max_content_height;
   uint32_t window_state;
   bool visible;
   bool floating;
@@ -204,6 +208,22 @@ void libdecor_frame_set_title(struct libdecor_frame* frame, const char* title) {
 void libdecor_frame_set_app_id(struct libdecor_frame* frame, const char* app_id) {
   (void)frame;
   (void)app_id;
+}
+
+void libdecor_frame_set_min_content_size(struct libdecor_frame* frame,
+                                         int min_width,
+                                         int min_height) {
+  if (!frame) return;
+  frame->min_content_width = min_width;
+  frame->min_content_height = min_height;
+}
+
+void libdecor_frame_set_max_content_size(struct libdecor_frame* frame,
+                                         int max_width,
+                                         int max_height) {
+  if (!frame) return;
+  frame->max_content_width = max_width;
+  frame->max_content_height = max_height;
 }
 
 void libdecor_frame_set_fullscreen(struct libdecor_frame* frame, struct wl_output* output) {

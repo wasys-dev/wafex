@@ -57,10 +57,17 @@
     wl_proxy_destroy;
     wl_proxy_get_version;
     wl_proxy_get_id;
+    wl_proxy_set_tag;
+    wl_proxy_get_tag;
     wl_proxy_marshal;
     wl_proxy_marshal_constructor;
     wl_proxy_marshal_constructor_versioned;
     wl_proxy_marshal_flags;
+    wl_log_set_handler_client;
+    wl_array_init;
+    wl_array_release;
+    wl_array_add;
+    wl_array_copy;
     wl_display_interface;
     wl_registry_interface;
     wl_callback_interface;

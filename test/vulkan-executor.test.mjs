@@ -1842,3 +1842,196 @@ test("Vulkan 0x126..0x12A indirect/blend/stencil, compute push constants, and se
   assert.ok(ops.some((op) => op[0] === "drawIndexedIndirect" && op[1] === 1 && op[2] === 52));
   exec.destroy();
 });
+
+test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic state variants", async () => {
+  const { vkFormatToWebGpu } = await import("../runtime/private-gpu/VulkanWebGPUExecutor.js");
+
+  assert.equal(vkFormatToWebGpu(9), "r8unorm");
+  assert.equal(vkFormatToWebGpu(97), "rgba16float");
+  assert.equal(vkFormatToWebGpu(126), "depth32float");
+  assert.equal(vkFormatToWebGpu(131), "rgba8unorm");
+  const bcDevice = { features: { has: (f) => f === "texture-compression-bc" } };
+  assert.equal(vkFormatToWebGpu(131, bcDevice), "bc1-rgba-unorm");
+  assert.equal(vkFormatToWebGpu(145, bcDevice), "bc7-rgba-unorm");
+
+  const createdTextures = [];
+  const createdViews = [];
+  const createdPipelines = [];
+  const setPipelines = [];
+  let nextPipeId = 1;
+
+  const mockDevice = {
+    features: { has: (f) => f === "texture-compression-bc" },
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createTexture: (desc) => {
+      const tex = {
+        desc,
+        createView: (vdesc) => {
+          createdViews.push(vdesc);
+          return { vdesc };
+        },
+        destroy() {},
+      };
+      createdTextures.push(tex);
+      return tex;
+    },
+    createRenderPipeline: (desc) => {
+      const p = { id: nextPipeId++, desc, getBindGroupLayout: (s) => ({ s }) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => setPipelines.push(p.id),
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+
+  const vsWgsl = new TextEncoder().encode(
+    "// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n",
+  );
+  const fsWgsl = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  const staging = new Uint8Array(512);
+  staging.set(vsWgsl, 0);
+  staging.set(fsWgsl, 256);
+
+  const ring = new Uint8Array(1024);
+  const v = new DataView(ring.buffer);
+  const pkts = [];
+  let off = 0;
+  const push = (type, size, flags, fill) => {
+    writeHdr(v, off, type, size, flags);
+    fill(off);
+    pkts.push(decodeVulkanCommand(v, off, type, flags, size, staging));
+    off += size;
+  };
+
+  // 0x12B: Cube BC7 texture (6 layers, 4 mips, flags=1 CUBE_COMPATIBLE)
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, 48, 1, (o) => {
+    v.setUint32(o + 8, 10, true);
+    v.setUint32(o + 16, 128, true);
+    v.setUint32(o + 20, 128, true);
+    v.setUint32(o + 24, 6, true);
+    v.setUint32(o + 28, 145, true);
+    v.setUint32(o + 32, 0x04, true);
+    v.setUint32(o + 36, 4, true);
+    v.setUint32(o + 40, 1, true);
+    v.setUint32(o + 44, 1, true);
+  });
+  // 0x12B: 3D RGBA16F texture
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, 48, 0, (o) => {
+    v.setUint32(o + 8, 11, true);
+    v.setUint32(o + 16, 32, true);
+    v.setUint32(o + 20, 32, true);
+    v.setUint32(o + 24, 16, true);
+    v.setUint32(o + 28, 97, true);
+    v.setUint32(o + 32, 0x08, true);
+    v.setUint32(o + 36, 1, true);
+    v.setUint32(o + 40, 2, true);
+    v.setUint32(o + 44, 1, true);
+  });
+  // 0x12C: Cube view + depth-only 2d-array view
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, 48, 0, (o) => {
+    v.setUint32(o + 8, 20, true);
+    v.setUint32(o + 12, 10, true);
+    v.setUint32(o + 16, 145, true);
+    v.setUint32(o + 20, 1, true);
+    v.setUint32(o + 24, 3, true);
+    v.setUint32(o + 28, 1, true);
+    v.setUint32(o + 32, 2, true);
+    v.setUint32(o + 36, 0, true);
+    v.setUint32(o + 40, 6, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, 48, 0, (o) => {
+    v.setUint32(o + 8, 21, true);
+    v.setUint32(o + 12, 10, true);
+    v.setUint32(o + 16, 126, true);
+    v.setUint32(o + 20, 2, true);
+    v.setUint32(o + 24, 5, true);
+    v.setUint32(o + 28, 0, true);
+    v.setUint32(o + 32, 1, true);
+    v.setUint32(o + 36, 2, true);
+    v.setUint32(o + 40, 4, true);
+  });
+
+  // Pipeline & dynamic state 0x12D
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 0, true); v.setUint32(o + 20, vsWgsl.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, 24, 0, (o) => {
+    v.setUint32(o + 8, 2, true); v.setUint32(o + 12, 4, true); v.setUint32(o + 16, 256, true); v.setUint32(o + 20, fsWgsl.byteLength, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, 0, (o) => {
+    v.setUint32(o + 8, 50, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 20, 2, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, 0, (o) => {
+    v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 50, true);
+  });
+  // Draw 1: default pipeline (id=1)
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 1, true);
+  });
+  // Override cullMode=front (0,1), frontFace=cw (1,1), topology=triangle-strip (2,4), depthTest=1 (3,1), depthCompare=greater (5,4)
+  for (const [k, val] of [[0, 1], [1, 1], [2, 4], [3, 1], [5, 4]]) {
+    push(FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, 24, 0, (o) => {
+      v.setUint32(o + 8, k, true); v.setUint32(o + 12, val, true);
+    });
+  }
+  // Draw 2: creates variant (id=2)
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 1, true);
+  });
+  // Override cullMode=back (0,2), then back to front (0,1) to verify variant cache hit
+  push(FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, 24, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 2, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, 24, 0, (o) => {
+    v.setUint32(o + 8, 0, true); v.setUint32(o + 12, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true); v.setUint32(o + 12, 1, true);
+  });
+  push(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, 0, () => {});
+  push(FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, 16, 0, () => {});
+
+  exec.executeBatch(pkts);
+
+  assert.equal(createdTextures[0].desc.format, "bc7-rgba-unorm");
+  assert.equal(createdTextures[0].desc.textureBindingViewDimensions, "cube");
+  assert.deepEqual(createdTextures[0].desc.size, [128, 128, 6]);
+  assert.equal(createdTextures[1].desc.dimension, "3d");
+  assert.equal(createdTextures[1].desc.format, "rgba16float");
+  assert.equal(createdViews[0].dimension, "cube");
+  assert.equal(createdViews[0].baseMipLevel, 1);
+  assert.equal(createdViews[0].mipLevelCount, 2);
+  assert.equal(createdViews[1].dimension, "2d-array");
+  assert.equal(createdViews[1].aspect, "depth-only");
+  assert.equal(createdViews[1].baseArrayLayer, 2);
+  assert.equal(createdViews[1].arrayLayerCount, 4);
+  assert.equal(createdPipelines.length, 3);
+  assert.equal(createdPipelines[1].desc.primitive.cullMode, "front");
+  assert.equal(createdPipelines[1].desc.primitive.frontFace, "cw");
+  assert.equal(createdPipelines[1].desc.primitive.topology, "triangle-strip");
+  assert.equal(createdPipelines[1].desc.depthStencil.depthCompare, "greater");
+  assert.deepEqual(setPipelines, [1, 2, 3, 2]);
+  exec.destroy();
+});

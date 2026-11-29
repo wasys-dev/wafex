@@ -22,6 +22,8 @@ export function compileSpirvToWgsl(
   },
 ): { hash: string; wgsl: string; cached: boolean; info?: unknown };
 
+export function vkFormatToWebGpu(vkFormat: number, device?: unknown): string | null;
+
 export function createVulkanWebGPUExecutor(options: {
   device?: unknown;
   canvasContext?: unknown;

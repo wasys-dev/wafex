@@ -249,6 +249,9 @@ int fex_wl_display_roundtrip(wl_display* display) {
     listener.global(data, reg, 2, "wl_shm", 1);
     listener.global(data, reg, 3, "wl_seat", 5);
     listener.global(data, reg, 4, "xdg_wm_base", 2);
+    listener.global(data, reg, 5, "wl_output", 3);
+    listener.global(data, reg, 6, "wl_subcompositor", 1);
+    listener.global(data, reg, 7, "wl_data_device_manager", 3);
   }
   return fexfn_pack_fex_wl_display_roundtrip(display);
 }
@@ -656,6 +659,14 @@ enum GuestProxyKind {
   PROXY_SEAT,
   PROXY_POINTER,
   PROXY_KEYBOARD,
+  PROXY_TOUCH,
+  PROXY_OUTPUT,
+  PROXY_SUBCOMPOSITOR,
+  PROXY_SUBSURFACE,
+  PROXY_DATA_DEVICE_MANAGER,
+  PROXY_DATA_DEVICE,
+  PROXY_DATA_SOURCE,
+  PROXY_DATA_OFFER,
   PROXY_XDG_WM_BASE,
   PROXY_XDG_SURFACE,
   PROXY_XDG_TOPLEVEL,
@@ -671,6 +682,7 @@ struct GuestWlProxy {
   void* handle;
   void (**listener)(void);
   void* user_data;
+  const char* const* tag;
   wl_display* real_display;
   GuestWlProxy* parent_surface;
   GuestWlProxy* child_toplevel;
@@ -678,6 +690,7 @@ struct GuestWlProxy {
   bool done_pending;
   bool globals_sent;
   bool keymap_pending;
+  bool output_info_pending;
   int pipe_fds[2];
 };
 
@@ -829,11 +842,17 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     GuestWlProxy* cb = nullptr;
     GuestWlProxy* xs = nullptr;
     GuestWlProxy* kb = nullptr;
+    GuestWlProxy* out = nullptr;
     {
       MutexGuard lock(&g_wl_guest_mutex);
       for (size_t i = 0; i < g_proxy_count; ++i) {
         GuestWlProxy* p = g_proxies[i];
         if (!p || p->real_display != real_disp) continue;
+        if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) {
+          p->output_info_pending = false;
+          out = p;
+          break;
+        }
         if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) {
           p->keymap_pending = false;
           kb = p;
@@ -850,6 +869,27 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
           break;
         }
       }
+    }
+    if (out) {
+      if (out->listener[0]) {
+        using GeoFn = void (*)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t,
+                               const char*, const char*, int32_t);
+        reinterpret_cast<GeoFn>(out->listener[0])(out->user_data, out, 0, 0, 338, 190, 0,
+                                                 "FEX", "FEX-Wasm", 0);
+      }
+      if (out->listener[1]) {
+        using ModeFn = void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t);
+        reinterpret_cast<ModeFn>(out->listener[1])(out->user_data, out, 3u, 1280, 720, 60000);
+      }
+      if (out->version >= 2u && out->listener[3]) {
+        using ScaleFn = void (*)(void*, void*, int32_t);
+        reinterpret_cast<ScaleFn>(out->listener[3])(out->user_data, out, 1);
+      }
+      if (out->listener[2]) {
+        using DoneFn = void (*)(void*, void*);
+        reinterpret_cast<DoneFn>(out->listener[2])(out->user_data, out);
+      }
+      continue;
     }
     if (kb) {
       SendMinimalXkbKeymap(kb);
@@ -1012,6 +1052,9 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
   } else if (px->kind == PROXY_POINTER && px->handle) {
     const wl_pointer_listener fwd{&ForwardPointerMotion, &ForwardPointerButton};
     (void)fex_wl_pointer_add_listener(static_cast<wl_pointer*>(px->handle), &fwd, px);
+  } else if (px->kind == PROXY_OUTPUT) {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px->output_info_pending = true;
   }
   return 0;
 }
@@ -1045,6 +1088,80 @@ uint32_t wl_proxy_get_id(struct wl_proxy* proxy) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(proxy);
   return px ? px->id : 0u;
+}
+
+void wl_proxy_set_tag(struct wl_proxy* proxy, const char* const* tag) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  if (GuestWlProxy* px = FindProxyLocked(proxy)) {
+    px->tag = tag;
+  }
+}
+
+const char* const* wl_proxy_get_tag(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  return px ? px->tag : nullptr;
+}
+
+typedef void (*wl_log_func_t)(const char*, va_list);
+static wl_log_func_t g_wl_log_handler_client = nullptr;
+
+void wl_log_set_handler_client(wl_log_func_t handler) {
+  g_wl_log_handler_client = handler;
+}
+
+void wl_array_init(struct wl_std_array* array) {
+  if (!array) return;
+  array->size = 0;
+  array->alloc = 0;
+  array->data = nullptr;
+}
+
+void wl_array_release(struct wl_std_array* array) {
+  if (!array) return;
+  std::free(array->data);
+  array->data = nullptr;
+  array->size = 0;
+  array->alloc = 0;
+}
+
+void* wl_array_add(struct wl_std_array* array, size_t size) {
+  if (!array) return nullptr;
+  if (array->alloc > 0 && array->size + size <= array->alloc) {
+    void* p = static_cast<char*>(array->data) + array->size;
+    array->size += size;
+    return p;
+  }
+  size_t alloc = array->alloc ? array->alloc * 2 : 16;
+  while (alloc < array->size + size) {
+    if (alloc > (static_cast<size_t>(-1) / 2)) {
+      alloc = array->size + size;
+      break;
+    }
+    alloc *= 2;
+  }
+  void* data = std::realloc(array->data, alloc);
+  if (!data) return nullptr;
+  array->data = data;
+  array->alloc = alloc;
+  void* p = static_cast<char*>(array->data) + array->size;
+  array->size += size;
+  return p;
+}
+
+int wl_array_copy(struct wl_std_array* array, struct wl_std_array* source) {
+  if (!array || !source) return -1;
+  if (source->size > 0) {
+    if (array->alloc < source->size) {
+      void* p = std::realloc(array->data, source->size);
+      if (!p) return -1;
+      array->data = p;
+      array->alloc = source->size;
+    }
+    std::memcpy(array->data, source->data, source->size);
+  }
+  array->size = source->size;
+  return 0;
 }
 
 void wl_proxy_destroy(struct wl_proxy* proxy) {
@@ -1104,6 +1221,9 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         else if (std::strcmp(target_name, "wl_shm") == 0) kind = PROXY_SHM;
         else if (std::strcmp(target_name, "wl_seat") == 0) kind = PROXY_SEAT;
         else if (std::strcmp(target_name, "xdg_wm_base") == 0) kind = PROXY_XDG_WM_BASE;
+        else if (std::strcmp(target_name, "wl_output") == 0) kind = PROXY_OUTPUT;
+        else if (std::strcmp(target_name, "wl_subcompositor") == 0) kind = PROXY_SUBCOMPOSITOR;
+        else if (std::strcmp(target_name, "wl_data_device_manager") == 0) kind = PROXY_DATA_DEVICE_MANAGER;
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(kind, bound, ver ? ver : version, px->real_display));
       }
       break;
@@ -1144,9 +1264,25 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
         if (cb) cb->done_pending = true;
         ret = reinterpret_cast<struct wl_proxy*>(cb);
+      } else if (opcode == 4u || opcode == 5u) { // set_opaque_region / set_input_region
+        (void)va_arg(ap, void*);
       } else if (opcode == 6u) { // commit
         fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
         FlushPendingGuestEvents(px->real_display);
+      } else if (opcode == 7u || opcode == 8u) { // set_buffer_transform / set_buffer_scale
+        (void)va_arg(ap, int32_t);
+      } else if (opcode == 10u) { // offset
+        (void)va_arg(ap, int32_t);
+        (void)va_arg(ap, int32_t);
+      }
+      break;
+    }
+    case PROXY_REGION: {
+      if (opcode == 1u || opcode == 2u) { // add / subtract
+        (void)va_arg(ap, int32_t);
+        (void)va_arg(ap, int32_t);
+        (void)va_arg(ap, int32_t);
+        (void)va_arg(ap, int32_t);
       }
       break;
     }
@@ -1249,6 +1385,50 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         (void)va_arg(ap, void*);
         wl_keyboard* kb = fex_wl_seat_get_keyboard(static_cast<wl_seat*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_KEYBOARD, kb, px->version, px->real_display));
+      } else if (opcode == 2u) { // get_touch
+        (void)va_arg(ap, void*);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_TOUCH, nullptr, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_SUBCOMPOSITOR: {
+      if (opcode == 1u) { // get_subsurface
+        (void)va_arg(ap, void*);
+        void* surf_arg = va_arg(ap, void*);
+        void* parent_arg = va_arg(ap, void*);
+        GuestWlProxy* surf_px = nullptr;
+        GuestWlProxy* parent_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          surf_px = FindProxyLocked(surf_arg);
+          parent_px = FindProxyLocked(parent_arg);
+        }
+        wl_surface* real_surf = surf_px ? static_cast<wl_surface*>(surf_px->handle) : static_cast<wl_surface*>(surf_arg);
+        wl_surface* real_parent = parent_px ? static_cast<wl_surface*>(parent_px->handle) : static_cast<wl_surface*>(parent_arg);
+        wl_subsurface* sub = fex_wl_subcompositor_get_subsurface(
+            static_cast<wl_subcompositor*>(px->handle), real_surf, real_parent);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_SUBSURFACE, sub, px->version, px->real_display));
+      }
+      break;
+    }
+    case PROXY_DATA_DEVICE_MANAGER: {
+      if (opcode == 0u) { // create_data_source
+        (void)va_arg(ap, void*);
+        wl_data_source* src = fex_wl_data_device_manager_create_data_source(
+            static_cast<wl_data_device_manager*>(px->handle));
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_DATA_SOURCE, src, px->version, px->real_display));
+      } else if (opcode == 1u) { // get_data_device
+        (void)va_arg(ap, void*);
+        void* seat_arg = va_arg(ap, void*);
+        GuestWlProxy* seat_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          seat_px = FindProxyLocked(seat_arg);
+        }
+        wl_seat* real_seat = seat_px ? static_cast<wl_seat*>(seat_px->handle) : static_cast<wl_seat*>(seat_arg);
+        wl_data_device* dev = fex_wl_data_device_manager_get_data_device(
+            static_cast<wl_data_device_manager*>(px->handle), real_seat);
+        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_DATA_DEVICE, dev, px->version, px->real_display));
       }
       break;
     }
