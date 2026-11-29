@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
+#include <bit>
+#include <cstdint>
+
 namespace FEXCore::CPU::Wasm64 {
 
 void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -25,51 +28,84 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   const bool AllowsEightBit = IsPopcount || IsFindLSB;
   Require(HasWidth && (AllowsEightBit || Width != 8), "Wasm64 bit-count opcode {} does not support i{}", IR::GetName(IROp->Op), Width);
 
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  const uint64_t InputMask = Width == 64 ? ~uint64_t {0} : ((uint64_t {1} << Width) - 1);
+
+  if (!Src.IsInvalid() && !Src.IsImmediate()) {
+    const auto* SrcHeader = IR.GetOp<IR::IROp_Header>(Src);
+    uint64_t ConstVal = 0;
+    bool IsConst = false;
+    if (SrcHeader->Op == IR::IROps::OP_INLINECONSTANT) {
+      ConstVal = IR.GetOp<IR::IROp_InlineConstant>(Src)->Constant;
+      IsConst = true;
+    } else if (SrcHeader->Op == IR::IROps::OP_CONSTANT) {
+      ConstVal = IR.GetOp<IR::IROp_Constant>(Src)->Constant;
+      IsConst = true;
+    }
+    if (IsConst) {
+      const uint64_t Masked = ConstVal & InputMask;
+      uint64_t Result = 0;
+      if (IsPopcount) {
+        Result = static_cast<uint64_t>(std::popcount(Masked));
+      } else if (IsFindLSB || IsFindTrailingZeroes) {
+        Result = Masked == 0 ? Width : static_cast<uint64_t>(std::countr_zero(Masked));
+      } else if (IsFindMSB) {
+        Result = Masked == 0 ? 0 : static_cast<uint64_t>(63 - std::countl_zero(Masked));
+      } else if (IsCountLeadingZeroes) {
+        Result = static_cast<uint64_t>(std::countl_zero(Masked)) - (64 - Width);
+      }
+      Function.I64Const(std::bit_cast<int64_t>(Result));
+      Function.LocalSet(DestLocal);
+      return;
+    }
+  }
+
   // FEX permits garbage above Size in a GPR. Mask before every count so the
   // i64 instruction observes exactly the input width.
   EmitValue(Function, IR, Src, GuestEntry);
-  const int64_t InputMask = Width == 64 ? -1 : static_cast<int64_t>((uint64_t {1} << Width) - 1);
-  Function.I64Const(InputMask);
-  Function.I64And();
-  Function.LocalSet(WasmScratchLocal0);
+  if (Width < 64) {
+    Function.I64Const(std::bit_cast<int64_t>(InputMask));
+    Function.I64And();
+  }
 
   if (IsPopcount) {
-    Function.LocalGet(WasmScratchLocal0);
     Function.I64Popcnt();
   } else if (IsFindLSB || IsFindTrailingZeroes) {
-    // Both IR operations define no result for FindLSB(0), and return the input
-    // width for FindTrailingZeroes(0). Choose the width for both zero cases.
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Ctz();
-    Function.LocalSet(WasmScratchLocal1);
-    Function.I64Const(Width);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Eqz();
-    Function.Select();
+    if (Width == 64) {
+      // i64.ctz(0) == 64 == Width, so no zero-check select is needed at 64 bits.
+      Function.I64Ctz();
+    } else {
+      Function.LocalSet(WasmScratchLocal0);
+      Function.I64Const(Width);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Ctz();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eqz();
+      Function.Select();
+    }
   } else if (IsFindMSB) {
     // For nonzero x, 63 - clz64(x) is its highest set-bit index at any input
     // width after masking. FindMSB(0) is undefined; return a stable zero.
+    Function.LocalSet(WasmScratchLocal0);
+    Function.I64Const(0);
     Function.I64Const(63);
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Clz();
     Function.I64Sub();
-    Function.LocalSet(WasmScratchLocal1);
-    Function.I64Const(0);
-    Function.LocalGet(WasmScratchLocal1);
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Eqz();
     Function.Select();
   } else if (IsCountLeadingZeroes) {
     // i64.clz already returns Width for zero after masking. Subtract the
     // unused upper part to make smaller input widths report their own count.
-    Function.LocalGet(WasmScratchLocal0);
     Function.I64Clz();
-    Function.I64Const(64 - Width);
-    Function.I64Sub();
+    if (Width < 64) {
+      Function.I64Const(64 - Width);
+      Function.I64Sub();
+    }
   }
 
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(DestLocal);
   return;
 }
 
