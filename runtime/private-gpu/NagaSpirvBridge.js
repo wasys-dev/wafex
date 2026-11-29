@@ -146,23 +146,26 @@ export function splitCombinedImageSamplers(spvBytes) {
   }
 
   const out = [words[0], words[1], words[2], 0, words[4]];
-  let emittedSamplerDecls = !needEmitSamplerType && !needEmitSamplerPtrType;
+  let emittedSamplerType = !needEmitSamplerType;
+  let emittedSamplerPtrType = !needEmitSamplerPtrType;
   const emittedImgPtrTypes = new Set();
 
-  const emitSamplerDeclsIfNeeded = () => {
-    if (emittedSamplerDecls) return;
-    emittedSamplerDecls = true;
-    if (needEmitSamplerType) {
-      out.push(encodeWord(OP_TYPE_SAMPLER, 2), samplerTypeId);
-    }
-    if (needEmitSamplerPtrType) {
-      out.push(
-        encodeWord(OP_TYPE_POINTER, 4),
-        samplerPtrTypeId,
-        STORAGE_UNIFORM_CONSTANT,
-        samplerTypeId,
-      );
-    }
+  const emitSamplerTypeIfNeeded = () => {
+    if (emittedSamplerType) return;
+    emittedSamplerType = true;
+    out.push(encodeWord(OP_TYPE_SAMPLER, 2), samplerTypeId);
+  };
+
+  const emitSamplerPtrTypeIfNeeded = () => {
+    emitSamplerTypeIfNeeded();
+    if (emittedSamplerPtrType) return;
+    emittedSamplerPtrType = true;
+    out.push(
+      encodeWord(OP_TYPE_POINTER, 4),
+      samplerPtrTypeId,
+      STORAGE_UNIFORM_CONSTANT,
+      samplerTypeId,
+    );
   };
 
   idx = 5;
@@ -187,12 +190,14 @@ export function splitCombinedImageSamplers(spvBytes) {
       continue;
     }
 
-    if (op === OP_TYPE_SAMPLED_IMAGE || op === OP_FUNCTION) {
-      emitSamplerDeclsIfNeeded();
+    if (op === OP_TYPE_SAMPLED_IMAGE) {
+      emitSamplerTypeIfNeeded();
+    } else if (op === OP_FUNCTION) {
+      emitSamplerPtrTypeIfNeeded();
     }
 
     if (op === OP_VARIABLE && wc >= 4 && combinedVars.has(words[idx + 2])) {
-      emitSamplerDeclsIfNeeded();
+      emitSamplerPtrTypeIfNeeded();
       const info = combinedVars.get(words[idx + 2]);
       if (newImgPtrTypes.has(info.imageTypeId) && !emittedImgPtrTypes.has(info.imageTypeId)) {
         emittedImgPtrTypes.add(info.imageTypeId);

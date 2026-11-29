@@ -532,6 +532,74 @@ VkResult vkGetQueryPoolResults(VkDevice a, VkQueryPool b, uint32_t c, uint32_t d
                                void* f, VkDeviceSize g, VkFlags h) {
   return fex_vkGetQueryPoolResults(a, b, c, d, e, f, g, h);
 }
+void vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice a,
+                                          VkPhysicalDeviceMemoryProperties2* b) {
+  fex_vkGetPhysicalDeviceMemoryProperties2(a, b);
+}
+void vkGetPhysicalDeviceMemoryProperties2KHR(VkPhysicalDevice a,
+                                             VkPhysicalDeviceMemoryProperties2* b) {
+  fex_vkGetPhysicalDeviceMemoryProperties2(a, b);
+}
+void vkGetPhysicalDeviceQueueFamilyProperties2(VkPhysicalDevice a, uint32_t* b,
+                                               VkQueueFamilyProperties2* c) {
+  fex_vkGetPhysicalDeviceQueueFamilyProperties2(a, b, c);
+}
+void vkGetPhysicalDeviceQueueFamilyProperties2KHR(VkPhysicalDevice a, uint32_t* b,
+                                                  VkQueueFamilyProperties2* c) {
+  fex_vkGetPhysicalDeviceQueueFamilyProperties2(a, b, c);
+}
+VkResult vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice a,
+                                                   const VkPhysicalDeviceImageFormatInfo2* b,
+                                                   VkImageFormatProperties2* c) {
+  return fex_vkGetPhysicalDeviceImageFormatProperties2(a, b, c);
+}
+VkResult vkGetPhysicalDeviceImageFormatProperties2KHR(VkPhysicalDevice a,
+                                                      const VkPhysicalDeviceImageFormatInfo2* b,
+                                                      VkImageFormatProperties2* c) {
+  return fex_vkGetPhysicalDeviceImageFormatProperties2(a, b, c);
+}
+void vkGetBufferMemoryRequirements2(VkDevice a, const VkBufferMemoryRequirementsInfo2* b,
+                                    VkMemoryRequirements2* c) {
+  fex_vkGetBufferMemoryRequirements2(a, b, c);
+}
+void vkGetBufferMemoryRequirements2KHR(VkDevice a, const VkBufferMemoryRequirementsInfo2* b,
+                                       VkMemoryRequirements2* c) {
+  fex_vkGetBufferMemoryRequirements2(a, b, c);
+}
+void vkGetImageMemoryRequirements2(VkDevice a, const VkImageMemoryRequirementsInfo2* b,
+                                   VkMemoryRequirements2* c) {
+  fex_vkGetImageMemoryRequirements2(a, b, c);
+}
+void vkGetImageMemoryRequirements2KHR(VkDevice a, const VkImageMemoryRequirementsInfo2* b,
+                                      VkMemoryRequirements2* c) {
+  fex_vkGetImageMemoryRequirements2(a, b, c);
+}
+VkResult vkBindBufferMemory2(VkDevice a, uint32_t b, const VkBindBufferMemoryInfo* c) {
+  return fex_vkBindBufferMemory2(a, b, c);
+}
+VkResult vkBindBufferMemory2KHR(VkDevice a, uint32_t b, const VkBindBufferMemoryInfo* c) {
+  return fex_vkBindBufferMemory2(a, b, c);
+}
+VkResult vkBindImageMemory2(VkDevice a, uint32_t b, const VkBindImageMemoryInfo* c) {
+  return fex_vkBindImageMemory2(a, b, c);
+}
+VkResult vkBindImageMemory2KHR(VkDevice a, uint32_t b, const VkBindImageMemoryInfo* c) {
+  return fex_vkBindImageMemory2(a, b, c);
+}
+void vkGetDescriptorSetLayoutSupport(VkDevice a, const VkDescriptorSetLayoutCreateInfo* b,
+                                     VkDescriptorSetLayoutSupport* c) {
+  fex_vkGetDescriptorSetLayoutSupport(a, b, c);
+}
+void vkGetDescriptorSetLayoutSupportKHR(VkDevice a, const VkDescriptorSetLayoutCreateInfo* b,
+                                        VkDescriptorSetLayoutSupport* c) {
+  fex_vkGetDescriptorSetLayoutSupport(a, b, c);
+}
+void vkTrimCommandPool(VkDevice a, VkCommandPool b, VkFlags c) {
+  fex_vkTrimCommandPool(a, b, c);
+}
+void vkTrimCommandPoolKHR(VkDevice a, VkCommandPool b, VkFlags c) {
+  fex_vkTrimCommandPool(a, b, c);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -698,6 +766,18 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdWriteTimestamp2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWriteTimestamp2)},
     {"vkCmdWriteTimestamp2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWriteTimestamp2KHR)},
     {"vkGetQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&vkGetQueryPoolResults)},
+    {"vkGetBufferMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferMemoryRequirements2)},
+    {"vkGetBufferMemoryRequirements2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferMemoryRequirements2KHR)},
+    {"vkGetImageMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageMemoryRequirements2)},
+    {"vkGetImageMemoryRequirements2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageMemoryRequirements2KHR)},
+    {"vkBindBufferMemory2", reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory2)},
+    {"vkBindBufferMemory2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory2KHR)},
+    {"vkBindImageMemory2", reinterpret_cast<PFN_vkVoidFunction>(&vkBindImageMemory2)},
+    {"vkBindImageMemory2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkBindImageMemory2KHR)},
+    {"vkGetDescriptorSetLayoutSupport", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDescriptorSetLayoutSupport)},
+    {"vkGetDescriptorSetLayoutSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDescriptorSetLayoutSupportKHR)},
+    {"vkTrimCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&vkTrimCommandPool)},
+    {"vkTrimCommandPoolKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkTrimCommandPoolKHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
@@ -720,6 +800,12 @@ static const VkProcEntry kInstanceProcs[] = {
     {"vkGetPhysicalDeviceProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties2KHR)},
     {"vkGetPhysicalDeviceFormatProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFormatProperties2)},
     {"vkGetPhysicalDeviceFormatProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFormatProperties2KHR)},
+    {"vkGetPhysicalDeviceMemoryProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties2)},
+    {"vkGetPhysicalDeviceMemoryProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties2KHR)},
+    {"vkGetPhysicalDeviceQueueFamilyProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties2)},
+    {"vkGetPhysicalDeviceQueueFamilyProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties2KHR)},
+    {"vkGetPhysicalDeviceImageFormatProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceImageFormatProperties2)},
+    {"vkGetPhysicalDeviceImageFormatProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceImageFormatProperties2KHR)},
     {"vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties)},
     {"vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties)},
     {"vkGetPhysicalDeviceSurfaceSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceSupportKHR)},

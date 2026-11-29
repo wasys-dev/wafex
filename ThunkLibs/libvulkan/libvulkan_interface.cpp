@@ -199,3 +199,12 @@ template<> struct fex_gen_config<&::fex_vkCmdEndQuery> : fexgen::custom_host_imp
 template<> struct fex_gen_config<&::fex_vkCmdWriteTimestamp> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCmdWriteTimestamp2> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetQueryPoolResults> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceMemoryProperties2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceQueueFamilyProperties2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceImageFormatProperties2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetBufferMemoryRequirements2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetImageMemoryRequirements2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkBindBufferMemory2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkBindImageMemory2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetDescriptorSetLayoutSupport> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkTrimCommandPool> : fexgen::custom_host_impl {};

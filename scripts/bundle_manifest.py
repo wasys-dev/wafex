@@ -8,7 +8,7 @@ import re
 
 
 NIX_STORE = Path("/nix/store")
-MAX_DISK_BYTES = 64 * 1024 * 1024
+MAX_DISK_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def valid_disk_size(length):
@@ -56,6 +56,6 @@ def read_bundle_manifest(path, nix_store=None):
     disk = payload["disk"]
     if disk is None:
         return paths, None, None
-    if not isinstance(disk, dict) or disk.get("mode") not in ("snapshot", "data-ext4"):
-        raise ValueError("bundle manifest disk mode must be snapshot or data-ext4")
+    if not isinstance(disk, dict) or disk.get("mode") not in ("snapshot", "data-ext4", "opfs"):
+        raise ValueError("bundle manifest disk mode must be snapshot, data-ext4, or opfs")
     return paths, local_path("disk.path", disk.get("path")), disk["mode"]
