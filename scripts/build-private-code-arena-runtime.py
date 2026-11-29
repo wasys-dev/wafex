@@ -20,7 +20,7 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "fex_jit_v1"
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
-ARENA_SOURCES = ("GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
+ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 DISP_NAMESPACE = "fex_disp_v1"
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
 DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker")
@@ -480,6 +480,7 @@ const retire_active_displays = () => {
         ],
       ]),
     );
+    ensureDisplayBridge();
 {anchor}''',
     )
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
