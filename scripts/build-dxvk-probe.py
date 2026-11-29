@@ -194,6 +194,8 @@ def build_text(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("try_d3d9")
+    # mov rdi, rax
+    asm.emit(b"\x48\x89\xc7")
     # inc esi
     asm.emit(b"\xff\xc6")
     # mov qword ptr [rsp+0x50], 0; mov qword ptr [rsp+0x58], 0
@@ -210,8 +212,8 @@ def build_text(iat_rvas, strings):
     asm.emit(b"\x48\x8d\x44\x24\x50\x48\x89\x44\x24\x38")  # [rsp+0x38] = &pDev
     asm.emit(b"\x48\xc7\x44\x24\x40\x00\x00\x00\x00")  # pFeatureLevel = NULL
     asm.emit(b"\x48\x8d\x44\x24\x58\x48\x89\x44\x24\x48")  # [rsp+0x48] = &pCtx
-    # call rax
-    asm.emit(b"\xff\xd0")
+    # call rdi
+    asm.emit(b"\xff\xd7")
     # test eax, eax; jnz d3d11_loaded
     asm.emit(b"\x85\xc0")
     asm.jnz_label("d3d11_loaded")
@@ -232,10 +234,12 @@ def build_text(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("done")
+    # mov rdi, rax
+    asm.emit(b"\x48\x89\xc7")
     asm.emit(b"\xff\xc6")
     # Direct3DCreate9(32)
     asm.emit(b"\xb9\x20\x00\x00\x00")
-    asm.emit(b"\xff\xd0")
+    asm.emit(b"\xff\xd7")
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("d3d9_loaded")
     emit_write("msg_d3d9_ok")

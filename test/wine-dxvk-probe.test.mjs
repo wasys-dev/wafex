@@ -58,6 +58,22 @@ test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and mani
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker} in PE`);
     }
+
+    const textSection = pe.subarray(0x200, 0x400);
+    // D3D11CreateDevice: lea rax,[rsp+0x58]; mov [rsp+0x48],rax; call rdi (not call rax)
+    assert.ok(
+      textSection.includes(Buffer.from([0x48, 0x8d, 0x44, 0x24, 0x58, 0x48, 0x89, 0x44, 0x24, 0x48, 0xff, 0xd7])),
+      "expected D3D11CreateDevice call via rdi",
+    );
+    // Direct3DCreate9(32): mov ecx, 32; call rdi
+    assert.ok(
+      textSection.includes(Buffer.from([0xb9, 0x20, 0x00, 0x00, 0x00, 0xff, 0xd7])),
+      "expected Direct3DCreate9 call via rdi",
+    );
+    // mov rdi, rax emitted before both calls
+    const firstMovRdi = textSection.indexOf(Buffer.from([0x48, 0x89, 0xc7]));
+    assert.ok(firstMovRdi >= 0);
+    assert.ok(textSection.indexOf(Buffer.from([0x48, 0x89, 0xc7]), firstMovRdi + 3) > firstMovRdi);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
