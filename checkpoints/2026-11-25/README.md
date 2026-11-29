@@ -5510,3 +5510,18 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS, live `stderr`)**: Mounted cleanly (`uid=0`, zero `EXT4-fs` csum errors), `W22_START_CMD` printed live, and pinned exact next blocker in `services.exe` (`003c`): `Auto-start service L"MountMgr"/"wineusb"/"winebus"/"PlugPlay"/"Eventlog"/"nsiproxy"/"NDIS" failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) before 120s watchdog.
   - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w22.json`)**: `display_swizzle_throughput` **`4809.65 MiB/s`** (`+17.9%` vs W21), `display_imports_blit` **`86442.99 GiB/s`** (`+895.78%`), `opfs_block_device_io` **`999.70 MiB/s`** (`+36.60%`), `wasm_js_boundary_latency` **`5.85 ns/call`** (`-57.35%`), `gpu_command_ring_throughput` **`4.30B packets/s`** (`+184.23%`), `gpu_submit_batch_latency` **`2.37 us/batch`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 23 — Multithreaded `posix_spawn`, `ALUOps` Opt, `SpirvToWgsl` `1.00 us/op` (`-93.81%`), DXVK Probe & `vkcube` 267.2 fps
+- **Commits**: `fex-wasm-jit` octopus (`2e9deec`, `50a229b`, `f54a6e3`, `0e487fa`); `HighCWu/distro` `ad27550` (`daaef5b`).
+- **Worker Deliverables**:
+  - `@code-cache` (`2e9deec`): Unlocked multithreaded `posix_spawn` (`CLONE_VM | CLONE_VFORK`) in `Source/Interface/HLE/GuestFork.cpp` (`LaunchBorrowedChild` & 64-bit legacy `clone` with stack).
+  - `@x87-fwait` (`50a229b`): Constant folding, identity elision (`add 0`/`sub 0`/`mul 1`/`shl 0`/`or -1`), and `mul 2^k -> shl` strength reduction in `Source/Interface/Core/JIT/ALUOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@mntns-ioctl` (`f54a6e3`): Added pure-Python L3 Win64 PE32+ DXVK probe generator `scripts/build-dxvk-probe.py` (zero Wine source/headers) + `test/wine-dxvk-probe.test.mjs` (`1/1`).
+  - `@remap-alias` (`0e487fa`): Zero-copy 32-bit FNV-1a word hashing + 1-entry MRU cache in `runtime/private-gpu/SpirvToWgsl.js` + `test/spirv-wgsl.test.mjs` (`7/7`).
+  - `@public-ntfs` (`daaef5b` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/mt-posix-spawn-runtime/` (`MT_POSIX_SPAWN_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`29/29`** Passed; **Node tests**: **`100/100`** Passed (`1.98 sec`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=267.2 (640x480)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 + DXVK (`1920 MiB` OPFS)**: `services.exe` (`003c`) still logs `Auto-start service ... failed to start: 8` (`ERROR_NOT_ENOUGH_MEMORY`) — indicating `services.exe` either uses `clone` without `CLONE_VFORK | CLONE_VM` (e.g. `fork()`) or hits an address-space/virtual-memory limit when spawning `winedevice.exe` (to inspect in Wave 24).
+  - **Phase 6 Median-of-5 (`bench-baseline-w11.json` -> `bench-w23.json`)**: `naga_spirv_bridge_compile` **`1.00 us/op`** (`-93.81%` vs W11!), `opfs_block_device_io` **`1164.03 MiB/s`** (`+59.05%`), `display_imports_blit` **`104063.48 GiB/s`** (`+1098.76%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.77%`), `display_swizzle_throughput` **`4803.69 MiB/s`**, `vulkan_bindgroup_cache_hit` **`527586.16 batches/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
