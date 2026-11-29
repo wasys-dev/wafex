@@ -23,13 +23,35 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   let nextId = 1;
   let activeInvocations = 0;
   let retired = false;
+  let lastArenaId = -1;
+  let lastArena = null;
+
+  function getArenaFast(id) {
+    if (id === lastArenaId && lastArena !== null) return lastArena;
+    const record = arenas.get(id);
+    if (record !== undefined) {
+      lastArenaId = id;
+      lastArena = record;
+    }
+    return record;
+  }
 
   function create() {
     if (retired || arenas.size >= maxArenas || nextId > maxArenaId) return 0;
     try {
       const arena = new GeneratedCodeArena({ memory, helpers, maxSlots, maxBytes });
       const id = nextId;
-      arenas.set(id, { arena, active: 0, lastGeneration: -1, generations: new Map() });
+      const record = {
+        arena,
+        active: 0,
+        lastGeneration: -1,
+        generations: new Map(),
+        lastGenKey: -1,
+        lastGenLease: null,
+      };
+      arenas.set(id, record);
+      lastArenaId = id;
+      lastArena = record;
       nextId++;
       return id;
     } catch {
@@ -39,16 +61,20 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
 
   function destroy(id) {
     if (retired) return 0;
-    const record = arenas.get(id);
+    const record = getArenaFast(id);
     if (!record || record.active !== 0) return 0;
     record.arena.close();
     arenas.delete(id);
+    if (id === lastArenaId) {
+      lastArenaId = -1;
+      lastArena = null;
+    }
     return 1;
   }
 
   function publish(id, generation, bytes, size, count) {
     if (retired) return 0n;
-    const record = arenas.get(id);
+    const record = getArenaFast(id);
     const key = generationKey(generation);
     if (!record || key === undefined || key <= record.lastGeneration) return 0n;
     if (!Number.isInteger(count) || count <= 0 || count > maxArenaId) return 0n;
@@ -68,28 +94,49 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
       const lease = record.arena.publish(view, count);
       record.generations.set(key, lease);
       record.lastGeneration = key;
+      record.lastGenKey = key;
+      record.lastGenLease = lease;
       return BigInt(lease.firstSlot);
     } catch {
       record.generations.delete(key);
+      if (record.lastGenKey === key) {
+        record.lastGenKey = -1;
+        record.lastGenLease = null;
+      }
       return 0n;
     }
   }
 
   function release(id, generation) {
     if (retired) return 0;
-    const record = arenas.get(id);
+    const record = getArenaFast(id);
     const key = generationKey(generation);
-    const lease = record?.generations.get(key);
+    const lease = key === record?.lastGenKey && record.lastGenLease !== null
+      ? record.lastGenLease
+      : record?.generations.get(key);
     if (!lease || !record.arena.release(lease)) return 0;
     record.generations.delete(key);
+    if (record.lastGenKey === key) {
+      record.lastGenKey = -1;
+      record.lastGenLease = null;
+    }
     return 1;
   }
 
   function invoke(id, generation, ordinal, frame) {
     if (retired) throw new TypeError("unknown generated code arena or generation");
-    const record = arenas.get(id);
-    const lease = record?.generations.get(generationKey(generation));
-    if (!lease) throw new TypeError("unknown generated code arena or generation");
+    const record = getArenaFast(id);
+    if (!record) throw new TypeError("unknown generated code arena or generation");
+    const key = generationKey(generation);
+    let lease;
+    if (key !== undefined && key === record.lastGenKey && record.lastGenLease !== null) {
+      lease = record.lastGenLease;
+    } else {
+      lease = record.generations.get(key);
+      if (!lease) throw new TypeError("unknown generated code arena or generation");
+      record.lastGenKey = key;
+      record.lastGenLease = lease;
+    }
     record.active++;
     activeInvocations++;
     try {
@@ -103,6 +150,8 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   function closeArenas() {
     for (const record of arenas.values()) record.arena.close();
     arenas.clear();
+    lastArenaId = -1;
+    lastArena = null;
   }
 
   // Exec can replace the instance from inside a generated call. Existing
