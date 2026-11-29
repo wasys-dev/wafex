@@ -667,7 +667,13 @@ int WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork(std::unique_ptr<WasmG
         }
         Copy.BackingBase = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(CopyPtr));
         Copy.BackingOwner = std::move(CopyOwner);
+        Copy.FileSource.reset();
+        Copy.FileOffset = 0;
         Copy.PrivateFileState.reset();
+        Copy.PrivateFileImageOffset = 0;
+        Copy.SharedFileChunk.reset();
+        Copy.SharedAnonymousSource.reset();
+        Copy.SharedAnonymousOffset = 0;
       }
       ChildMappings.push_back(std::move(Copy));
     }
