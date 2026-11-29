@@ -1053,6 +1053,14 @@ typedef struct VkHeadlessSurfaceCreateInfoEXT {
   VkFlags flags;
 } VkHeadlessSurfaceCreateInfoEXT;
 
+typedef struct VkXcbSurfaceCreateInfoKHR {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  void* connection;
+  uint32_t window;
+} VkXcbSurfaceCreateInfoKHR;
+
 typedef struct VkXlibSurfaceCreateInfoKHR {
   uint32_t sType;
   const void* pNext;
@@ -1729,6 +1737,7 @@ VkResult fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physical
 VkResult fex_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pSurfaceFormatCount, VkSurfaceFormatKHR* pSurfaceFormats);
 VkResult fex_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pPresentModeCount, uint32_t* pPresentModes);
 VkResult fex_vkCreateHeadlessSurfaceEXT(VkInstance instance, const VkHeadlessSurfaceCreateInfoEXT* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
+VkResult fex_vkCreateXcbSurfaceKHR(VkInstance instance, const VkXcbSurfaceCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
 VkResult fex_vkCreateXlibSurfaceKHR(VkInstance instance, const VkXlibSurfaceCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
 VkResult fex_vkCreateWaylandSurfaceKHR(VkInstance instance, const VkWaylandSurfaceCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSurfaceKHR* pSurface);
 void fex_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const void* pAllocator);
@@ -1771,6 +1780,7 @@ VkResult fex_vkResetCommandBuffer(VkCommandBuffer commandBuffer, VkFlags flags);
 VkResult fex_vkResetCommandPool(VkDevice device, VkCommandPool commandPool, VkFlags flags);
 void fex_vkGetImageSubresourceLayout(VkDevice device, VkImage image, const VkImageSubresource* pSubresource, VkSubresourceLayout* pLayout);
 void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, uint32_t format, VkFormatProperties* pFormatProperties);
+VkBool32 fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, void* connection, uint32_t visual_id);
 VkBool32 fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, void* dpy, unsigned long visualID);
 VkBool32 fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, void* display);
 VkResult fex_vkEnumerateInstanceVersion(uint32_t* pApiVersion);

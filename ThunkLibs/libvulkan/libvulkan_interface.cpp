@@ -101,6 +101,7 @@ template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceSurfaceCapabilitiesKH
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceSurfaceFormatsKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceSurfacePresentModesKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateHeadlessSurfaceEXT> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCreateXcbSurfaceKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateXlibSurfaceKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkCreateWaylandSurfaceKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkDestroySurfaceKHR> : fexgen::custom_host_impl {};
@@ -141,6 +142,7 @@ template<> struct fex_gen_config<&::fex_vkResetCommandBuffer> : fexgen::custom_h
 template<> struct fex_gen_config<&::fex_vkResetCommandPool> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetImageSubresourceLayout> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceFormatProperties> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceXcbPresentationSupportKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceXlibPresentationSupportKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkEnumerateInstanceVersion> : fexgen::custom_host_impl {};
