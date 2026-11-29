@@ -435,7 +435,24 @@ function setupDisplayBridge(
     gpuFirstPresentMs = 0;
   };
   globalThis.__fexDisplaySink = (msg) => {
-    if (msg.type === "disp_surface_create") {
+    if (msg.type === "display_init") {
+      if (msg.sharedClipboardBuffer) {
+        activeClipboardBuffer = msg.sharedClipboardBuffer;
+        if (fallbackClipboardText) {
+          writeClipboardToSharedBuffer(activeClipboardBuffer, fallbackClipboardText);
+        }
+      }
+    } else if (msg.type === "clipboard_set") {
+      const text = String(msg.text ?? "");
+      lastGuestClipboardText = text;
+      fallbackClipboardText = text;
+      if (activeClipboardBuffer) {
+        writeClipboardToSharedBuffer(activeClipboardBuffer, text);
+      }
+      try {
+        navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+      } catch {}
+    } else if (msg.type === "disp_surface_create") {
       seenWindowHandles.add(msg.handle);
       if (compositor) {
         compositor.onSurfaceCreate(msg);
@@ -575,8 +592,46 @@ const updateWorkerGpuEnv = (workerGpuBackend) => {
 };
 
 let fallbackClipboardText = "";
+let lastGuestClipboardText = "";
+let activeClipboardBuffer = null;
+
+function writeClipboardToSharedBuffer(sab, text) {
+  if (!sab || sab.byteLength < 8) return 0;
+  const encoded = new TextEncoder().encode(String(text ?? ""));
+  const len = Math.min(sab.byteLength - 8, encoded.byteLength);
+  new Uint8Array(sab, 8, len).set(encoded.subarray(0, len));
+  const hdr = new Uint32Array(sab, 0, 2);
+  if (typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer) {
+    Atomics.store(hdr, 1, len);
+    Atomics.add(hdr, 0, 1);
+  } else {
+    hdr[1] = len;
+    hdr[0] = (hdr[0] + 1) >>> 0;
+  }
+  return len;
+}
+
+function readClipboardFromSharedBuffer(sab) {
+  if (!sab || sab.byteLength < 8) return "";
+  const hdr = new Uint32Array(sab, 0, 2);
+  const rawLen =
+    typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer
+      ? Atomics.load(hdr, 1)
+      : hdr[1];
+  const len = Math.min(sab.byteLength - 8, rawLen >>> 0);
+  if (len === 0) return "";
+  const copy = new Uint8Array(len);
+  copy.set(new Uint8Array(sab, 8, len));
+  return new TextDecoder().decode(copy);
+}
+
 globalThis.__fexClipboard = {
   async readText() {
+    if (lastGuestClipboardText) return lastGuestClipboardText;
+    if (activeClipboardBuffer) {
+      const sharedText = readClipboardFromSharedBuffer(activeClipboardBuffer);
+      if (sharedText) return sharedText;
+    }
     try {
       if (typeof navigator !== "undefined" && navigator?.clipboard?.readText) {
         return await navigator.clipboard.readText();
@@ -587,11 +642,20 @@ globalThis.__fexClipboard = {
   async writeText(text) {
     const normalized = String(text ?? "");
     fallbackClipboardText = normalized;
+    if (activeClipboardBuffer) {
+      writeClipboardToSharedBuffer(activeClipboardBuffer, normalized);
+    }
     try {
       if (typeof navigator !== "undefined" && navigator?.clipboard?.writeText) {
         await navigator.clipboard.writeText(normalized);
       }
     } catch {}
+  },
+  getState() {
+    return {
+      lastGuestText: lastGuestClipboardText,
+      sharedText: activeClipboardBuffer ? readClipboardFromSharedBuffer(activeClipboardBuffer) : "",
+    };
   },
 };
 

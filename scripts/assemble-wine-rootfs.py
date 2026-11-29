@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+
+"""Assemble an L3 Debian/Ubuntu Wine guest ext4 rootfs with FEX-Wasm thunks."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GUEST_THUNK_PREFIXES = (
+    "libvulkan",
+    "libwayland-client",
+    "libX11",
+    "libasound",
+    "libGL",
+    "libEGL",
+)
+DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash")
+
+
+def is_safe_work_dir(work_dir: Path) -> bool:
+    resolved = work_dir.resolve()
+    swarm_tmp = (REPO_ROOT / ".swarm-tmp").resolve()
+    if resolved == swarm_tmp or swarm_tmp in resolved.parents:
+        return True
+    if resolved != REPO_ROOT and REPO_ROOT not in resolved.parents:
+        return True
+    return False
+
+
+def discover_thunks(thunk_dir: Path | None):
+    host_thunks = []
+    guest_thunks = []
+    if thunk_dir is None:
+        return host_thunks, guest_thunks
+
+    resolved = thunk_dir.resolve(strict=True)
+    for entry in sorted(resolved.rglob("*.so*")):
+        if not entry.is_file():
+            continue
+        name = entry.name
+        if "Host" in str(entry.parent) or name.endswith("-host.so"):
+            host_thunks.append(entry)
+        elif any(name.startswith(prefix) for prefix in GUEST_THUNK_PREFIXES):
+            guest_thunks.append(entry)
+    return host_thunks, guest_thunks
+
+
+def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
+    for rel in (
+        "bin",
+        "dev",
+        "etc",
+        "proc",
+        "sys",
+        "tmp",
+        "usr/bin",
+        "usr/lib/x86_64-linux-gnu",
+        "usr/local/lib/fex-emu/HostThunks",
+        "usr/local/share/dxvk",
+    ):
+        (rootfs / rel).mkdir(parents=True, exist_ok=True)
+
+    staged_host = []
+    for src in host_thunks:
+        dst = rootfs / "usr/local/lib/fex-emu/HostThunks" / src.name
+        shutil.copy2(src, dst)
+        staged_host.append(str(dst.relative_to(rootfs)))
+
+    staged_guest = []
+    for src in guest_thunks:
+        dst = rootfs / "usr/lib/x86_64-linux-gnu" / src.name
+        shutil.copy2(src, dst)
+        staged_guest.append(str(dst.relative_to(rootfs)))
+
+    sh_link = rootfs / "bin/sh"
+    if sh_link.is_symlink() or sh_link.exists():
+        sh_link.unlink()
+    sh_link.symlink_to("dash")
+    return staged_host, staged_guest
+
+
+def resolve_apt_packages(packages):
+    cmd = [
+        "apt-cache",
+        "depends",
+        "--recurse",
+        "--no-recommends",
+        "--no-suggests",
+        "--no-conflicts",
+        "--no-breaks",
+        "--no-replaces",
+        "--no-enhances",
+        *packages,
+    ]
+    out = subprocess.check_output(cmd, text=True)
+    resolved = []
+    seen = set()
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.startswith("|") or line.startswith("<"):
+            continue
+        if ":" in line:
+            _, _, rhs = line.partition(":")
+            pkg = rhs.strip()
+        else:
+            pkg = line
+        if pkg and not pkg.startswith("<") and pkg not in seen:
+            seen.add(pkg)
+            resolved.append(pkg)
+    return resolved
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", type=Path, required=True, help="Working directory under .swarm-tmp/ or outside repo.")
+    parser.add_argument("--thunk-dir", type=Path, help="Directory containing built guest/host thunk .so files.")
+    parser.add_argument("--output-ext4", type=Path, help="Output ext4 image path.")
+    parser.add_argument("--size-mib", type=int, default=512, help="ext4 image size in MiB (default: 512).")
+    parser.add_argument("--download-apt", action="store_true", help="Download wine64/libwine/wine via apt-get download.")
+    parser.add_argument("--local-debs", type=Path, help="Directory of pre-downloaded .deb packages.")
+    parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
+    parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
+    parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
+    args = parser.parse_args()
+
+    if args.size_mib <= 0:
+        parser.error("--size-mib must be positive")
+    if not is_safe_work_dir(args.work_dir):
+        parser.error("--work-dir must be under .swarm-tmp/ or outside the repository")
+
+    work_dir = args.work_dir.resolve()
+    rootfs = work_dir / "rootfs"
+    debs_dir = work_dir / "debs"
+    manifest_out = args.manifest_out.resolve() if args.manifest_out else (work_dir / "wine-rootfs-manifest.json")
+
+    host_thunks, guest_thunks = discover_thunks(args.thunk_dir)
+
+    extracted_debs = []
+    if not args.dry_run:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        debs_dir.mkdir(parents=True, exist_ok=True)
+        staged_host, staged_guest = stage_rootfs(rootfs, host_thunks, guest_thunks)
+
+        if args.download_apt:
+            pkgs = resolve_apt_packages(DEFAULT_APT_PACKAGES)
+            subprocess.run(["apt-get", "download", *pkgs], cwd=debs_dir, check=True)
+            for deb in sorted(debs_dir.glob("*.deb")):
+                subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
+                extracted_debs.append(deb.name)
+
+        if args.local_debs is not None:
+            for deb in sorted(args.local_debs.resolve(strict=True).glob("*.deb")):
+                subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
+                extracted_debs.append(deb.name)
+
+        if args.dxvk_tarball is not None:
+            tarball = args.dxvk_tarball.resolve(strict=True)
+            subprocess.run(["tar", "-xf", str(tarball), "-C", str(rootfs / "usr/local/share/dxvk")], check=True)
+
+        if args.output_ext4 is not None:
+            out_ext4 = args.output_ext4.resolve()
+            out_ext4.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-d", str(rootfs), "-m", "0", "-F", str(out_ext4), f"{args.size_mib}M"],
+                check=True,
+            )
+    else:
+        staged_host = [f"usr/local/lib/fex-emu/HostThunks/{p.name}" for p in host_thunks]
+        staged_guest = [f"usr/lib/x86_64-linux-gnu/{p.name}" for p in guest_thunks]
+        if args.local_debs is not None and args.local_debs.is_dir():
+            extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
+
+    manifest = {
+        "schemaVersion": 1,
+        "dryRun": args.dry_run,
+        "workDir": str(work_dir),
+        "rootfsDir": str(rootfs),
+        "outputExt4": str(args.output_ext4.resolve()) if args.output_ext4 else None,
+        "sizeMib": args.size_mib,
+        "downloadApt": args.download_apt,
+        "aptPackages": list(DEFAULT_APT_PACKAGES) if args.download_apt else [],
+        "extractedDebs": extracted_debs,
+        "hostThunks": staged_host,
+        "guestThunks": staged_guest,
+        "dxvkTarball": str(args.dxvk_tarball.resolve()) if args.dxvk_tarball else None,
+        "shTarget": "dash",
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+    }
+    manifest_out.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(manifest))
+
+
+if __name__ == "__main__":
+    main()

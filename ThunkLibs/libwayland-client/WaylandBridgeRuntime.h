@@ -45,6 +45,7 @@ void fex_wl_data_source_offer(wl_data_source* source, const char* mime_type);
 void fex_wl_data_source_destroy(wl_data_source* source);
 void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* source,
                                       uint32_t serial);
+int fex_wl_data_device_add_listener(wl_data_device* device, void (**listener)(void), void* data);
 void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd);
 void fex_wl_data_offer_destroy(wl_data_offer* offer);
 void fex_wl_clipboard_set_text(const char* text, uint32_t len);

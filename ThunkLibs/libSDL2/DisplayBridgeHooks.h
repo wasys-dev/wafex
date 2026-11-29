@@ -60,6 +60,12 @@ int32_t fex_disp_surface_present(int32_t handle, uint32_t x, uint32_t y,
 
 __attribute__((import_module("fex_disp_v1"), import_name("poll_events")))
 int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_events);
+
+__attribute__((import_module("fex_disp_v1"), import_name("clipboard_set")))
+int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len);
+
+__attribute__((import_module("fex_disp_v1"), import_name("clipboard_get")))
+int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap);
 #else
 typedef struct FexDispHostDispatch {
   int32_t (*surface_create)(uint32_t width, uint32_t height, uint32_t format,
@@ -68,6 +74,8 @@ typedef struct FexDispHostDispatch {
   int32_t (*surface_present)(int32_t handle, uint32_t x, uint32_t y,
                              uint32_t w, uint32_t h, uint32_t flags, void* userdata);
   int32_t (*poll_events)(int32_t handle, uint64_t ring_ptr, uint32_t max_events, void* userdata);
+  int32_t (*clipboard_set)(uint64_t utf8_ptr, uint32_t utf8_len, void* userdata);
+  int32_t (*clipboard_get)(uint64_t out_ptr, uint32_t out_cap, void* userdata);
   void* userdata;
 } FexDispHostDispatch;
 
@@ -79,6 +87,8 @@ int32_t fex_disp_surface_destroy(int32_t handle);
 int32_t fex_disp_surface_present(int32_t handle, uint32_t x, uint32_t y,
                                  uint32_t w, uint32_t h, uint32_t flags);
 int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_events);
+int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len);
+int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap);
 #endif
 
 #ifdef __cplusplus

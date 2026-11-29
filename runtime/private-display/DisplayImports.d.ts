@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+export const FEX_DISP_CLIPBOARD_BUFFER_BYTES: number;
+export function createSharedClipboardBuffer(byteLength?: number): SharedArrayBuffer | ArrayBuffer;
+export function writeClipboardToSharedBuffer(sab: SharedArrayBuffer | ArrayBuffer, text: string): number;
+export function readClipboardFromSharedBuffer(sab: SharedArrayBuffer | ArrayBuffer): string;
+
 export interface DisplaySurfaceCreateEvent {
   handle: number;
   width: number;
@@ -39,7 +44,9 @@ export function createDisplayImports(options: {
   onSurfaceCreate?: (event: DisplaySurfaceCreateEvent) => void;
   onSurfaceDestroy?: (event: DisplaySurfaceDestroyEvent) => void;
   onPresent?: (event: DisplayPresentEvent) => void;
+  onClipboardSet?: (text: string) => void;
   sharedInputRing?: SharedArrayBuffer | ArrayBuffer;
+  sharedClipboardBuffer?: SharedArrayBuffer | ArrayBuffer;
   maxSurfaces?: number;
   maxWidth?: number;
   maxHeight?: number;
@@ -64,9 +71,12 @@ export function createDisplayImports(options: {
         flags: number,
       ): number;
       poll_events(handle: number, ringPtr: bigint, maxEvents: number): number;
+      clipboard_set(utf8Ptr: bigint | number, utf8Len: number): number;
+      clipboard_get(outPtr: bigint | number, outCap: number): number;
     };
   };
   sharedInputRing: SharedArrayBuffer | ArrayBuffer;
+  sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
   getSurface(handle: number): {
     handle: number;
     width: number;

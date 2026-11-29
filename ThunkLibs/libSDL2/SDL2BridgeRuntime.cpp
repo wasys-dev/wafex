@@ -260,6 +260,32 @@ int32_t fex_disp_poll_events(int32_t handle, uint64_t ring_ptr, uint32_t max_eve
   return 0;
 }
 
+__attribute__((weak))
+int32_t fex_disp_clipboard_set(uint64_t utf8_ptr, uint32_t utf8_len) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.clipboard_set) {
+    return dispatch.clipboard_set(utf8_ptr, utf8_len, dispatch.userdata);
+  }
+  return 0;
+}
+
+__attribute__((weak))
+int32_t fex_disp_clipboard_get(uint64_t out_ptr, uint32_t out_cap) {
+  FexDispHostDispatch dispatch{};
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    dispatch = g_host_dispatch;
+  }
+  if (dispatch.clipboard_get) {
+    return dispatch.clipboard_get(out_ptr, out_cap, dispatch.userdata);
+  }
+  return 0;
+}
+
 void fex_audio_set_host_dispatch(const FexAudioHostDispatch* dispatch) {
   std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   if (dispatch) {
