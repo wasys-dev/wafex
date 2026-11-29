@@ -934,6 +934,15 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libwayland-client)
   add_test(NAME X11ThunkBridge COMMAND TestX11ThunkBridge)
 
+  add_executable(TestAlsaThunkBridge
+    unittests/TestAlsaThunkBridge.cpp
+    ThunkLibs/libasound/AlsaBridgeRuntime.cpp)
+  target_include_directories(TestAlsaThunkBridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThunkLibs/libasound)
+  add_test(NAME AlsaThunkBridge COMMAND TestAlsaThunkBridge)
+
   add_executable(FEXWasmNodeModuleDump Source/Tools/RuntimeChain/RuntimeChain.cpp)
   target_compile_definitions(FEXWasmNodeModuleDump PRIVATE FEX_WASM_NODE_MODULE_DUMP=1)
   target_link_libraries(FEXWasmNodeModuleDump PRIVATE FEXWasmCodeRuntime)
