@@ -4,6 +4,46 @@ export const FEX_DISP_ABI_VERSION = 1;
 export const FEX_DISP_EVENT_RING_HEADER_BYTES = 16;
 export const FEX_DISP_EVENT_BYTES = 32;
 export const FEX_DISP_EVENT_RING_CAPACITY = 64;
+export const FEX_DISP_CLIPBOARD_BUFFER_BYTES = 65536;
+
+export function createSharedClipboardBuffer(byteLength = FEX_DISP_CLIPBOARD_BUFFER_BYTES) {
+  const bytes = Math.max(16, byteLength | 0);
+  if (typeof SharedArrayBuffer !== "undefined") {
+    return new SharedArrayBuffer(bytes);
+  }
+  return new ArrayBuffer(bytes);
+}
+
+export function writeClipboardToSharedBuffer(sab, text) {
+  if (!sab || sab.byteLength < 8) return 0;
+  const encoded = new TextEncoder().encode(String(text ?? ""));
+  const maxPayload = sab.byteLength - 8;
+  const len = Math.min(maxPayload, encoded.byteLength);
+  new Uint8Array(sab, 8, len).set(encoded.subarray(0, len));
+  const hdr = new Uint32Array(sab, 0, 2);
+  if (typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer) {
+    Atomics.store(hdr, 1, len);
+    Atomics.add(hdr, 0, 1);
+  } else {
+    hdr[1] = len;
+    hdr[0] = (hdr[0] + 1) >>> 0;
+  }
+  return len;
+}
+
+export function readClipboardFromSharedBuffer(sab) {
+  if (!sab || sab.byteLength < 8) return "";
+  const hdr = new Uint32Array(sab, 0, 2);
+  const rawLen =
+    typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer
+      ? Atomics.load(hdr, 1)
+      : hdr[1];
+  const len = Math.min(sab.byteLength - 8, rawLen >>> 0);
+  if (len === 0) return "";
+  const copy = new Uint8Array(len);
+  copy.set(new Uint8Array(sab, 8, len));
+  return new TextDecoder().decode(copy);
+}
 
 export const FexDispPixelFormat = Object.freeze({
   ARGB8888: 1,
@@ -200,7 +240,9 @@ export function createDisplayImports({
   onSurfaceCreate,
   onSurfaceDestroy,
   onPresent,
+  onClipboardSet,
   sharedInputRing = createSharedInputRing(),
+  sharedClipboardBuffer: providedClipboardBuffer = null,
   maxSurfaces = 16,
   maxWidth = 7680,
   maxHeight = 4320,
@@ -210,6 +252,8 @@ export function createDisplayImports({
     throw new TypeError("createDisplayImports requires a WebAssembly.Memory");
   }
 
+  const clipboardBuffer = providedClipboardBuffer ?? createSharedClipboardBuffer();
+  let lastClipboardText = "";
   const surfaces = new Map();
   const eventQueue = [];
   let nextHandle = 1;
@@ -395,6 +439,50 @@ export function createDisplayImports({
     return count;
   }
 
+  function clipboard_set(utf8Ptr, utf8Len) {
+    if (retired) return -EBADF;
+    const addr = typeof utf8Ptr === "bigint" ? Number(utf8Ptr) : (utf8Ptr >>> 0);
+    if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
+    const len = utf8Len | 0;
+    if (len < 0) return -EINVAL;
+    if (len === 0) {
+      lastClipboardText = "";
+      writeClipboardToSharedBuffer(clipboardBuffer, "");
+      onClipboardSet?.("");
+      return 0;
+    }
+    const buffer = refreshSharedMemory(memory, addr + len);
+    if (addr > buffer.byteLength || len > buffer.byteLength - addr) {
+      return -EINVAL;
+    }
+    const copy = new Uint8Array(len);
+    copy.set(new Uint8Array(buffer, addr, len));
+    const text = new TextDecoder().decode(copy);
+    lastClipboardText = text;
+    writeClipboardToSharedBuffer(clipboardBuffer, text);
+    onClipboardSet?.(text);
+    return 0;
+  }
+
+  function clipboard_get(outPtr, outCap) {
+    if (retired) return -EBADF;
+    const addr = typeof outPtr === "bigint" ? Number(outPtr) : (outPtr >>> 0);
+    if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
+    const cap = outCap | 0;
+    if (cap < 0) return -EINVAL;
+    const sharedText = readClipboardFromSharedBuffer(clipboardBuffer);
+    const text = sharedText || lastClipboardText;
+    const encoded = new TextEncoder().encode(text);
+    if (cap === 0) return encoded.byteLength;
+    const writeLen = Math.min(cap, encoded.byteLength);
+    const buffer = refreshSharedMemory(memory, addr + writeLen);
+    if (addr > buffer.byteLength || writeLen > buffer.byteLength - addr) {
+      return -EINVAL;
+    }
+    new Uint8Array(buffer, addr, writeLen).set(encoded.subarray(0, writeLen));
+    return writeLen;
+  }
+
   function retire() {
     if (retired) return;
     retired = true;
@@ -480,9 +568,12 @@ export function createDisplayImports({
         surface_destroy,
         surface_present,
         poll_events,
+        clipboard_set,
+        clipboard_get,
       },
     },
     sharedInputRing,
+    sharedClipboardBuffer: clipboardBuffer,
     getSurface,
     writeSurfaceRgba,
     pushEvent,

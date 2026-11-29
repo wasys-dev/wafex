@@ -5,11 +5,15 @@ import test from "node:test";
 import {
   FEX_DISP_EVENT_BYTES,
   FEX_DISP_EVENT_RING_HEADER_BYTES,
+  FEX_DISP_CLIPBOARD_BUFFER_BYTES,
   FexDispEventType,
   FexDispPixelFormat,
   FexDispPresentFlags,
   createDisplayImports,
   createSharedInputRing,
+  createSharedClipboardBuffer,
+  writeClipboardToSharedBuffer,
+  readClipboardFromSharedBuffer,
   pushEventToSharedRing,
 } from "../runtime/private-display/DisplayImports.js";
 import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
@@ -262,4 +266,51 @@ test("MultiWindowCompositor manages concurrent windows, titles, focus, and readP
   assert.equal(comp.getActiveHandle(), 2);
   comp.destroy();
   assert.equal(comp.getWindowCount(), 0);
+});
+
+test("DisplayImports clipboard_set/clipboard_get supports UTF-8 multi-byte, truncation, and SharedArrayBuffer sync", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const sab = createSharedClipboardBuffer();
+  assert.equal(sab.byteLength, FEX_DISP_CLIPBOARD_BUFFER_BYTES);
+
+  const events = [];
+  const disp = createDisplayImports({
+    memory,
+    sharedClipboardBuffer: sab,
+    onClipboardSet: (text) => events.push(text),
+  });
+  const api = disp.imports.fex_disp_v1;
+
+  // Guest -> Host UTF-8 multi-byte clipboard_set
+  const text1 = "Hello 🌍 剪贴板!";
+  const enc1 = new TextEncoder().encode(text1);
+  new Uint8Array(memory.buffer, 1024, enc1.byteLength).set(enc1);
+  assert.equal(api.clipboard_set(1024n, enc1.byteLength), 0);
+  assert.deepEqual(events, [text1]);
+  assert.equal(readClipboardFromSharedBuffer(sab), text1);
+
+  // Host -> Guest clipboard_get (full & truncated)
+  const text2 = "Host→Guest: αβγδ";
+  writeClipboardToSharedBuffer(sab, text2);
+  const enc2 = new TextEncoder().encode(text2);
+  assert.equal(api.clipboard_get(2048n, 0), enc2.byteLength);
+  const readBytes = api.clipboard_get(2048n, 64);
+  assert.equal(readBytes, enc2.byteLength);
+  const outCopy = new Uint8Array(readBytes);
+  outCopy.set(new Uint8Array(memory.buffer, 2048, readBytes));
+  assert.equal(new TextDecoder().decode(outCopy), text2);
+
+  // Truncated read
+  const truncBytes = api.clipboard_get(4096n, 4);
+  assert.equal(truncBytes, 4);
+  const truncCopy = new Uint8Array(4);
+  truncCopy.set(new Uint8Array(memory.buffer, 4096, 4));
+  assert.equal(new TextDecoder().decode(truncCopy), "Host");
+
+  // Empty set
+  assert.equal(api.clipboard_set(1024n, 0), 0);
+  assert.equal(readClipboardFromSharedBuffer(sab), "");
+  assert.deepEqual(events, [text1, ""]);
+
+  disp.close();
 });

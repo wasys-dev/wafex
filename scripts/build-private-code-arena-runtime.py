@@ -22,7 +22,7 @@ NAMESPACE = "fex_jit_v1"
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 DISP_NAMESPACE = "fex_disp_v1"
-DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events")
+DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
 DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice")
 AUDIO_NAMESPACE = "fex_audio_v1"
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
@@ -320,6 +320,8 @@ def patch_display_kernel(source):
       ["{DISP_NAMESPACE}", "surface_destroy", [i], i],
       ["{DISP_NAMESPACE}", "surface_present", [i, i, i, i, i, i], i],
       ["{DISP_NAMESPACE}", "poll_events", [i, w, i], i],
+      ["{DISP_NAMESPACE}", "clipboard_set", [w, i], i],
+      ["{DISP_NAMESPACE}", "clipboard_get", [w, i], i],
     );
   }}
 {anchor}''',
@@ -363,6 +365,14 @@ def patch_display_kernel(source):
       height: number;
       flags: number;
       pixels: ArrayBuffer;
+    }
+  | {
+      type: "display_init";
+      sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+    }
+  | {
+      type: "clipboard_set";
+      text: string;
     }
   | { type: "worker_exit" };''',
     )
@@ -425,6 +435,13 @@ const retire_active_displays = () => {
               [copy.buffer],
             );
           }},
+          onClipboardSet(text) {{
+            postMessage({{ type: "clipboard_set", text }});
+          }},
+        }});
+        postMessage({{
+          type: "display_init",
+          sharedClipboardBuffer: displayBridge.sharedClipboardBuffer,
         }});
         active_display_retires.add(() => displayBridge?.retire());
       }}
@@ -451,6 +468,16 @@ const retire_active_displays = () => {
           (handle: number, ringPtr: bigint, maxEvents: number) =>
             displayImports().poll_events(handle, ringPtr, maxEvents),
         ],
+        [
+          "clipboard_set",
+          (utf8Ptr: bigint, utf8Len: number) =>
+            displayImports().clipboard_set(utf8Ptr, utf8Len),
+        ],
+        [
+          "clipboard_get",
+          (outPtr: bigint, outCap: number) =>
+            displayImports().clipboard_get(outPtr, outCap),
+        ],
       ]),
     );
 {anchor}''',
@@ -473,6 +500,10 @@ const retire_active_displays = () => {
             displayImports().surface_present(handle, x, y, w, h, flags),
           poll_events: (handle: number, ringPtr: bigint, maxEvents: number) =>
             displayImports().poll_events(handle, ringPtr, maxEvents),
+          clipboard_set: (utf8Ptr: bigint, utf8Len: number) =>
+            displayImports().clipboard_set(utf8Ptr, utf8Len),
+          clipboard_get: (outPtr: bigint, outCap: number) =>
+            displayImports().clipboard_get(outPtr, outCap),
         }},
       }} : {{}}),
 ''',
@@ -483,7 +514,9 @@ const retire_active_displays = () => {
     replace_once(
         index,
         anchor,
-        '''            case "disp_surface_create":
+        '''            case "display_init":
+            case "clipboard_set":
+            case "disp_surface_create":
             case "disp_surface_destroy":
             case "disp_surface_present": {
               const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
@@ -565,6 +598,14 @@ def patch_audio_kernel(source):
     }
   | { type: "audio_pause"; handle: number; paused: boolean }
   | { type: "audio_close"; handle: number }
+  | {
+      type: "display_init";
+      sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+    }
+  | {
+      type: "clipboard_set";
+      text: string;
+    }
   | { type: "worker_exit" };''',
     )
     anchor = "const active_generated_code_retires = new Set<() => void>();"
@@ -818,6 +859,14 @@ let prewarmGpuReady: Promise<void> | null = null;
       detail: string;
       width: number;
       height: number;
+    }
+  | {
+      type: "display_init";
+      sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+    }
+  | {
+      type: "clipboard_set";
+      text: string;
     }
   | { type: "worker_exit" };''',
     )
