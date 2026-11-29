@@ -51,6 +51,13 @@ typedef void (*PFN_vkVoidFunction)(void);
 
 #define VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO 1000207002u
 #define VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO 1000207003u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 1000059000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 1000059001u
+#define VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2 1000059002u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES 51u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES 1000044002u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES 1000207000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT 1000267000u
 #define VK_SEMAPHORE_TYPE_BINARY 0u
 #define VK_SEMAPHORE_TYPE_TIMELINE 1u
 #ifndef VK_TIMEOUT
@@ -587,6 +594,42 @@ typedef struct VkPhysicalDeviceFeatures {
   VkBool32 features[55];
 } VkPhysicalDeviceFeatures;
 
+typedef struct VkPhysicalDeviceFeatures2 {
+  uint32_t sType;
+  void* pNext;
+  VkPhysicalDeviceFeatures features;
+} VkPhysicalDeviceFeatures2;
+
+typedef struct VkPhysicalDeviceProperties2 {
+  uint32_t sType;
+  void* pNext;
+  VkPhysicalDeviceProperties properties;
+} VkPhysicalDeviceProperties2;
+
+typedef struct VkPhysicalDeviceVulkan12Features {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 fields[47];
+} VkPhysicalDeviceVulkan12Features;
+
+typedef struct VkPhysicalDeviceDynamicRenderingFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 dynamicRendering;
+} VkPhysicalDeviceDynamicRenderingFeatures;
+
+typedef struct VkPhysicalDeviceTimelineSemaphoreFeatures {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 timelineSemaphore;
+} VkPhysicalDeviceTimelineSemaphoreFeatures;
+
+typedef struct VkPhysicalDeviceExtendedDynamicStateFeaturesEXT {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 extendedDynamicState;
+} VkPhysicalDeviceExtendedDynamicStateFeaturesEXT;
+
 typedef struct VkSurfaceCapabilitiesKHR {
   uint32_t minImageCount;
   uint32_t maxImageCount;
@@ -815,6 +858,12 @@ typedef struct VkFormatProperties {
   VkFlags bufferFeatures;
 } VkFormatProperties;
 
+typedef struct VkFormatProperties2 {
+  uint32_t sType;
+  void* pNext;
+  VkFormatProperties formatProperties;
+} VkFormatProperties2;
+
 typedef struct VkFenceCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -955,6 +1004,16 @@ void fex_vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkFlags faceMas
 VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t* pValue);
 VkResult fex_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo);
 VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitInfo, uint64_t timeout);
+void fex_vkCmdSetCullMode(VkCommandBuffer commandBuffer, VkFlags cullMode);
+void fex_vkCmdSetFrontFace(VkCommandBuffer commandBuffer, uint32_t frontFace);
+void fex_vkCmdSetPrimitiveTopology(VkCommandBuffer commandBuffer, uint32_t primitiveTopology);
+void fex_vkCmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 depthTestEnable);
+void fex_vkCmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 depthWriteEnable);
+void fex_vkCmdSetDepthCompareOp(VkCommandBuffer commandBuffer, uint32_t depthCompareOp);
+void fex_vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable);
+void fex_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures2* pFeatures);
+void fex_vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceProperties2* pProperties);
+void fex_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice, uint32_t format, VkFormatProperties2* pFormatProperties);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);

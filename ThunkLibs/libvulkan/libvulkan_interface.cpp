@@ -156,3 +156,13 @@ template<> struct fex_gen_config<&::fex_vkCmdSetStencilReference> : fexgen::cust
 template<> struct fex_gen_config<&::fex_vkGetSemaphoreCounterValue> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkSignalSemaphore> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_vkWaitSemaphores> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetCullMode> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetFrontFace> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetPrimitiveTopology> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetDepthTestEnable> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetDepthWriteEnable> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetDepthCompareOp> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkCmdSetStencilTestEnable> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceFeatures2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceProperties2> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_vkGetPhysicalDeviceFormatProperties2> : fexgen::custom_host_impl {};

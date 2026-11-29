@@ -827,6 +827,61 @@ int main() {
   fex_vkDestroyImage(dev, stor_img, nullptr);
   fex_vkDestroyBuffer(dev, ind_buf, nullptr);
 
+  // Wave 6: 0x12B CreateImageExt, 0x12C CreateImageViewExt, 0x12D ExtendedDynamicState,
+  // Features2/Properties2/FormatProperties2.
+  mock.decoded.clear();
+  VkImage cube_img = nullptr;
+  VkImageCreateInfo cube_ci{0, nullptr, 0x10u /* CUBE_COMPATIBLE */, 1, 37, {64, 64, 1},
+                            4, 6, 1, 0, 0x10u, 0, 0, nullptr, 0};
+  CHECK(fex_vkCreateImage(dev, &cube_ci, nullptr, &cube_img) == VK_SUCCESS && cube_img != nullptr);
+  VkImageView cube_view = nullptr;
+  VkImageViewCreateInfo cube_vci{0, nullptr, 0, cube_img, 3u /* CUBE */, 37,
+                                 {0, 0, 0, 0}, {0x1u, 1, 3, 0, 6}};
+  CHECK(fex_vkCreateImageView(dev, &cube_vci, nullptr, &cube_view) == VK_SUCCESS && cube_view != nullptr);
+
+  VkCommandBuffer w6_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w6_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w6_cmd, &cbbi) == VK_SUCCESS);
+  fex_vkCmdSetCullMode(w6_cmd, VK_CULL_MODE_BACK_BIT);
+  fex_vkCmdSetFrontFace(w6_cmd, VK_FRONT_FACE_CLOCKWISE);
+  fex_vkCmdSetPrimitiveTopology(w6_cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+  fex_vkCmdSetDepthTestEnable(w6_cmd, VK_TRUE);
+  fex_vkCmdSetDepthWriteEnable(w6_cmd, VK_TRUE);
+  fex_vkCmdSetDepthCompareOp(w6_cmd, 1u);
+  fex_vkCmdSetStencilTestEnable(w6_cmd, VK_FALSE);
+  CHECK(fex_vkEndCommandBuffer(w6_cmd) == VK_SUCCESS);
+  VkSubmitInfo w6_sub{0, nullptr, 0, nullptr, nullptr, 1, &w6_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w6_sub, nullptr) == VK_SUCCESS);
+
+  bool saw_img_ext = false, saw_view_ext = false;
+  uint32_t eds_mask = 0u;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_EXT && (c.flags & 1u) != 0u) saw_img_ext = true;
+    if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT) saw_view_ext = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE && c.w0 < 7u) {
+      eds_mask |= (1u << c.w0);
+    }
+  }
+  CHECK(saw_img_ext && saw_view_ext && eds_mask == 0x7Fu);
+
+  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, nullptr, {}};
+  VkPhysicalDeviceDynamicRenderingFeatures dr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, &f12, 0};
+  VkPhysicalDeviceTimelineSemaphoreFeatures ts{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, &dr, 0};
+  VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &ts, 0};
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &eds, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
+  CHECK(f12.fields[34] == VK_TRUE && dr.dynamicRendering == VK_TRUE &&
+        ts.timelineSemaphore == VK_TRUE && eds.extendedDynamicState == VK_TRUE);
+
+  VkFormatProperties2 fp2{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, nullptr, {}};
+  fex_vkGetPhysicalDeviceFormatProperties2(phys, 126u /* D32_SFLOAT */, &fp2);
+  CHECK((fp2.formatProperties.optimalTilingFeatures & 0x200u) != 0u);
+  CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFeatures2KHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdSetCullModeEXT") != nullptr);
+
+  fex_vkDestroyImageView(dev, cube_view, nullptr);
+  fex_vkDestroyImage(dev, cube_img, nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);

@@ -54,6 +54,9 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_DISPATCH_INDIRECT = 0x128,
   FEX_GPU_VK_CMD_SET_BLEND_CONSTANTS = 0x129,
   FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE = 0x12A,
+  FEX_GPU_VK_CMD_CREATE_IMAGE_EXT = 0x12B,
+  FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT = 0x12C,
+  FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE = 0x12D,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -433,6 +436,42 @@ typedef struct FexGpuVkCmdSetStencilReference {
   uint32_t reference;
 } FexGpuVkCmdSetStencilReference;
 
+typedef struct FexGpuVkCmdCreateImageExt {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t device_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t depth_or_layers;
+  uint32_t vk_format;
+  uint32_t usage;
+  uint32_t mip_levels;
+  uint32_t image_type;
+  uint32_t samples;
+} FexGpuVkCmdCreateImageExt;
+
+typedef struct FexGpuVkCmdCreateImageViewExt {
+  FexGpuCmdHeader hdr;
+  uint32_t view_id;
+  uint32_t image_id;
+  uint32_t vk_format;
+  uint32_t aspect_mask;
+  uint32_t view_type;
+  uint32_t base_mip_level;
+  uint32_t level_count;
+  uint32_t base_array_layer;
+  uint32_t layer_count;
+  uint32_t reserved;
+} FexGpuVkCmdCreateImageViewExt;
+
+typedef struct FexGpuVkCmdSetExtendedDynamicState {
+  FexGpuCmdHeader hdr;
+  uint32_t state_kind;
+  uint32_t value0;
+  uint32_t value1;
+  uint32_t reserved;
+} FexGpuVkCmdSetExtendedDynamicState;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -475,6 +514,9 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDrawIndexedIndirect) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDispatchIndirect) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetBlendConstants) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetStencilReference) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateImageExt) == 48, "size 48");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateImageViewExt) == 48, "size 48");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetExtendedDynamicState) == 24, "size 24");
 
 #undef FEX_VK_STATIC_ASSERT
 

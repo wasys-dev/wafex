@@ -1567,7 +1567,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
   if (!pPropertyCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  constexpr uint32_t kCount = 3u;
+  constexpr uint32_t kCount = 4u;
   if (!pProperties) {
     *pPropertyCount = kCount;
     return VK_SUCCESS;
@@ -1580,6 +1580,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_KHR_swapchain", 70u},
       {"VK_KHR_timeline_semaphore", 2u},
       {"VK_KHR_dynamic_rendering", 1u},
+      {"VK_EXT_extended_dynamic_state", 1u},
   };
   const uint32_t n = std::min(*pPropertyCount, kCount);
   for (uint32_t i = 0; i < n; ++i) {
@@ -1597,7 +1598,68 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
   (void)physicalDevice;
   if (pFeatures) {
     std::memset(pFeatures, 0, sizeof(*pFeatures));
+    // Core DXVK/Vulkan 1.0 features supported by the bridge.
+    pFeatures->features[1] = VK_TRUE;  // fullDrawIndexUint32
+    pFeatures->features[3] = VK_TRUE;  // independentBlend
+    pFeatures->features[9] = VK_TRUE;  // multiDrawIndirect
+    pFeatures->features[13] = VK_TRUE; // depthClamp
+    pFeatures->features[14] = VK_TRUE; // depthBiasClamp
+    pFeatures->features[19] = VK_TRUE; // samplerAnisotropy
+    pFeatures->features[22] = VK_TRUE; // textureCompressionBC
+    pFeatures->features[27] = VK_TRUE; // vertexPipelineStoresAndAtomics
+    pFeatures->features[28] = VK_TRUE; // fragmentStoresAndAtomics
+    pFeatures->features[50] = VK_TRUE; // shaderInt16
   }
+}
+
+namespace {
+void PopulateVulkanFeaturesPNext(void* pNext) {
+  struct BaseOut {
+    uint32_t sType;
+    void* pNext;
+  };
+  void* cur = pNext;
+  while (cur) {
+    auto* hdr = static_cast<BaseOut*>(cur);
+    if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+      auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(cur);
+      std::memset(f12->fields, 0, sizeof(f12->fields));
+      f12->fields[14] = VK_TRUE; // descriptorIndexing
+      f12->fields[28] = VK_TRUE; // scalarBlockLayout
+      f12->fields[32] = VK_TRUE; // separateDepthStencilLayouts
+      f12->fields[33] = VK_TRUE; // hostQueryReset
+      f12->fields[34] = VK_TRUE; // timelineSemaphore
+      f12->fields[36] = VK_TRUE; // bufferDeviceAddress
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES) {
+      auto* dr = static_cast<VkPhysicalDeviceDynamicRenderingFeatures*>(cur);
+      dr->dynamicRendering = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) {
+      auto* ts = static_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(cur);
+      ts->timelineSemaphore = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT) {
+      auto* eds = static_cast<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*>(cur);
+      eds->extendedDynamicState = VK_TRUE;
+    }
+    cur = hdr->pNext;
+  }
+}
+} // namespace
+
+void fex_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
+                                      VkPhysicalDeviceFeatures2* pFeatures) {
+  if (!pFeatures) {
+    return;
+  }
+  fex_vkGetPhysicalDeviceFeatures(physicalDevice, &pFeatures->features);
+  PopulateVulkanFeaturesPNext(pFeatures->pNext);
+}
+
+void fex_vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+                                        VkPhysicalDeviceProperties2* pProperties) {
+  if (!pProperties) {
+    return;
+  }
+  fex_vkGetPhysicalDeviceProperties(physicalDevice, &pProperties->properties);
 }
 
 VkResult fex_vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice,
@@ -1765,16 +1827,35 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
   img->width = pCreateInfo->extent.width ? pCreateInfo->extent.width : 1u;
   img->height = pCreateInfo->extent.height ? pCreateInfo->extent.height : 1u;
   img->format = pCreateInfo->format;
-  FexGpuVkCmdCreateImage pkt{};
-  pkt.image_id = img->id;
-  pkt.device_id = device->id;
-  pkt.width = img->width;
-  pkt.height = img->height;
-  pkt.format = img->format;
-  pkt.usage = pCreateInfo->usage;
-  const uint16_t img_flags = static_cast<uint16_t>(
-      (pCreateInfo->mipLevels & 0xFFu) | ((pCreateInfo->samples & 0xFFu) << 8));
-  device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE, pkt, img_flags);
+  const uint32_t depth = pCreateInfo->extent.depth ? pCreateInfo->extent.depth : 1u;
+  const uint32_t layers = pCreateInfo->arrayLayers ? pCreateInfo->arrayLayers : 1u;
+  if (layers > 1u || depth > 1u || pCreateInfo->imageType != 1u ||
+      (pCreateInfo->flags & 0x10u) != 0u) {
+    FexGpuVkCmdCreateImageExt pkt{};
+    pkt.image_id = img->id;
+    pkt.device_id = device->id;
+    pkt.width = img->width;
+    pkt.height = img->height;
+    pkt.depth_or_layers = (pCreateInfo->imageType == 2u) ? depth : layers;
+    pkt.vk_format = img->format;
+    pkt.usage = pCreateInfo->usage;
+    pkt.mip_levels = pCreateInfo->mipLevels ? pCreateInfo->mipLevels : 1u;
+    pkt.image_type = pCreateInfo->imageType;
+    pkt.samples = pCreateInfo->samples ? pCreateInfo->samples : 1u;
+    const uint16_t ext_flags = (pCreateInfo->flags & 0x10u) ? 1u : 0u;
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE_EXT, pkt, ext_flags);
+  } else {
+    FexGpuVkCmdCreateImage pkt{};
+    pkt.image_id = img->id;
+    pkt.device_id = device->id;
+    pkt.width = img->width;
+    pkt.height = img->height;
+    pkt.format = img->format;
+    pkt.usage = pCreateInfo->usage;
+    const uint16_t img_flags = static_cast<uint16_t>(
+        (pCreateInfo->mipLevels & 0xFFu) | ((pCreateInfo->samples & 0xFFu) << 8));
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE, pkt, img_flags);
+  }
   *pImage = img;
   return VK_SUCCESS;
 }
@@ -1823,12 +1904,28 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
   view->image = pCreateInfo->image;
   view->format = pCreateInfo->format;
   view->aspect_mask = pCreateInfo->subresourceRange.aspectMask;
-  FexGpuVkCmdCreateImageView pkt{};
-  pkt.view_id = view->id;
-  pkt.image_id = pCreateInfo->image ? pCreateInfo->image->id : 0u;
-  pkt.format = pCreateInfo->format;
-  pkt.aspect_mask = pCreateInfo->subresourceRange.aspectMask;
-  device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW, pkt);
+  const auto& sr = pCreateInfo->subresourceRange;
+  if (pCreateInfo->viewType != 1u || sr.baseMipLevel > 0u || sr.levelCount > 1u ||
+      sr.baseArrayLayer > 0u || sr.layerCount > 1u) {
+    FexGpuVkCmdCreateImageViewExt pkt{};
+    pkt.view_id = view->id;
+    pkt.image_id = pCreateInfo->image ? pCreateInfo->image->id : 0u;
+    pkt.vk_format = pCreateInfo->format;
+    pkt.aspect_mask = sr.aspectMask;
+    pkt.view_type = pCreateInfo->viewType;
+    pkt.base_mip_level = sr.baseMipLevel;
+    pkt.level_count = sr.levelCount ? sr.levelCount : 1u;
+    pkt.base_array_layer = sr.baseArrayLayer;
+    pkt.layer_count = sr.layerCount ? sr.layerCount : 1u;
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT, pkt);
+  } else {
+    FexGpuVkCmdCreateImageView pkt{};
+    pkt.view_id = view->id;
+    pkt.image_id = pCreateInfo->image ? pCreateInfo->image->id : 0u;
+    pkt.format = pCreateInfo->format;
+    pkt.aspect_mask = sr.aspectMask;
+    device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW, pkt);
+  }
   *pView = view;
   return VK_SUCCESS;
 }
@@ -2270,13 +2367,63 @@ void fex_vkGetImageSubresourceLayout(VkDevice device, VkImage image,
 void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, uint32_t format,
                                              VkFormatProperties* pFormatProperties) {
   (void)physicalDevice;
-  (void)format;
   if (!pFormatProperties) {
     return;
   }
-  pFormatProperties->linearTilingFeatures = 0x1Fu;
-  pFormatProperties->optimalTilingFeatures = 0x1Fu;
-  pFormatProperties->bufferFeatures = 0x1Fu;
+  switch (format) {
+    case 9u:   // R8_UNORM
+    case 16u:  // R8G8_UNORM
+    case 37u:  // R8G8B8A8_UNORM
+    case 43u:  // R8G8B8A8_SRGB
+    case 44u:  // B8G8R8A8_UNORM
+    case 50u:  // B8G8R8A8_SRGB
+    case 76u:  // R16_SFLOAT
+    case 83u:  // R16G16_SFLOAT
+    case 97u:  // R16G16B16A16_SFLOAT
+    case 100u: // R32_SFLOAT
+    case 103u: // R32G32_SFLOAT
+    case 109u: // R32G32B32A32_SFLOAT
+      pFormatProperties->linearTilingFeatures = 0xDD83u;
+      pFormatProperties->optimalTilingFeatures = 0xDD83u;
+      pFormatProperties->bufferFeatures = 0x1Fu;
+      break;
+    case 124u: // D16_UNORM
+    case 126u: // D32_SFLOAT
+    case 129u: // D24_UNORM_S8_UINT
+    case 130u: // D32_SFLOAT_S8_UINT
+      pFormatProperties->linearTilingFeatures = 0u;
+      pFormatProperties->optimalTilingFeatures = 0xC601u;
+      pFormatProperties->bufferFeatures = 0u;
+      break;
+    case 131u: // BC1_RGB_UNORM
+    case 132u: // BC1_RGB_SRGB
+    case 133u: // BC1_RGBA_UNORM
+    case 134u: // BC1_RGBA_SRGB
+    case 137u: // BC3_UNORM
+    case 138u: // BC3_SRGB
+    case 139u: // BC4_UNORM
+    case 141u: // BC5_UNORM
+    case 145u: // BC7_UNORM
+    case 146u: // BC7_SRGB
+      pFormatProperties->linearTilingFeatures = 0u;
+      pFormatProperties->optimalTilingFeatures = 0xD001u;
+      pFormatProperties->bufferFeatures = 0u;
+      break;
+    default:
+      pFormatProperties->linearTilingFeatures = 0x1Fu;
+      pFormatProperties->optimalTilingFeatures = 0x1Fu;
+      pFormatProperties->bufferFeatures = 0x1Fu;
+      break;
+  }
+}
+
+void fex_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice, uint32_t format,
+                                              VkFormatProperties2* pFormatProperties) {
+  if (!pFormatProperties) {
+    return;
+  }
+  fex_vkGetPhysicalDeviceFormatProperties(physicalDevice, format,
+                                          &pFormatProperties->formatProperties);
 }
 
 VkBool32 fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice physicalDevice,
@@ -2509,6 +2656,48 @@ void fex_vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkFlags faceMas
   commandBuffer->Record(FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE, pkt);
 }
 
+namespace {
+void RecordExtendedDynamicState(VkCommandBuffer commandBuffer, uint32_t state_kind, uint32_t value0,
+                                uint32_t value1 = 0u) {
+  if (!commandBuffer || !commandBuffer->recording) {
+    return;
+  }
+  FexGpuVkCmdSetExtendedDynamicState pkt{};
+  pkt.state_kind = state_kind;
+  pkt.value0 = value0;
+  pkt.value1 = value1;
+  commandBuffer->Record(FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE, pkt);
+}
+} // namespace
+
+void fex_vkCmdSetCullMode(VkCommandBuffer commandBuffer, VkFlags cullMode) {
+  RecordExtendedDynamicState(commandBuffer, 0u, cullMode);
+}
+
+void fex_vkCmdSetFrontFace(VkCommandBuffer commandBuffer, uint32_t frontFace) {
+  RecordExtendedDynamicState(commandBuffer, 1u, frontFace);
+}
+
+void fex_vkCmdSetPrimitiveTopology(VkCommandBuffer commandBuffer, uint32_t primitiveTopology) {
+  RecordExtendedDynamicState(commandBuffer, 2u, primitiveTopology);
+}
+
+void fex_vkCmdSetDepthTestEnable(VkCommandBuffer commandBuffer, VkBool32 depthTestEnable) {
+  RecordExtendedDynamicState(commandBuffer, 3u, depthTestEnable);
+}
+
+void fex_vkCmdSetDepthWriteEnable(VkCommandBuffer commandBuffer, VkBool32 depthWriteEnable) {
+  RecordExtendedDynamicState(commandBuffer, 4u, depthWriteEnable);
+}
+
+void fex_vkCmdSetDepthCompareOp(VkCommandBuffer commandBuffer, uint32_t depthCompareOp) {
+  RecordExtendedDynamicState(commandBuffer, 5u, depthCompareOp);
+}
+
+void fex_vkCmdSetStencilTestEnable(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable) {
+  RecordExtendedDynamicState(commandBuffer, 6u, stencilTestEnable);
+}
+
 void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
                             VkFlags stageFlags, uint32_t offset, uint32_t size,
                             const void* pValues) {
@@ -2594,6 +2783,9 @@ PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pN
   if (name == "vkGetPhysicalDeviceProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceProperties);
   if (name == "vkGetPhysicalDeviceFeatures") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFeatures);
   if (name == "vkGetPhysicalDeviceFormatProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFormatProperties);
+  if (name == "vkGetPhysicalDeviceFeatures2" || name == "vkGetPhysicalDeviceFeatures2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFeatures2);
+  if (name == "vkGetPhysicalDeviceProperties2" || name == "vkGetPhysicalDeviceProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceProperties2);
+  if (name == "vkGetPhysicalDeviceFormatProperties2" || name == "vkGetPhysicalDeviceFormatProperties2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceFormatProperties2);
   if (name == "vkGetPhysicalDeviceQueueFamilyProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceQueueFamilyProperties);
   if (name == "vkGetPhysicalDeviceMemoryProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceMemoryProperties);
   if (name == "vkGetPhysicalDeviceSurfaceSupportKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceSurfaceSupportKHR);
@@ -2694,6 +2886,13 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkGetSemaphoreCounterValue" || name == "vkGetSemaphoreCounterValueKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetSemaphoreCounterValue);
   if (name == "vkSignalSemaphore" || name == "vkSignalSemaphoreKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkSignalSemaphore);
   if (name == "vkWaitSemaphores" || name == "vkWaitSemaphoresKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkWaitSemaphores);
+  if (name == "vkCmdSetCullMode" || name == "vkCmdSetCullModeEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetCullMode);
+  if (name == "vkCmdSetFrontFace" || name == "vkCmdSetFrontFaceEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetFrontFace);
+  if (name == "vkCmdSetPrimitiveTopology" || name == "vkCmdSetPrimitiveTopologyEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetPrimitiveTopology);
+  if (name == "vkCmdSetDepthTestEnable" || name == "vkCmdSetDepthTestEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthTestEnable);
+  if (name == "vkCmdSetDepthWriteEnable" || name == "vkCmdSetDepthWriteEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthWriteEnable);
+  if (name == "vkCmdSetDepthCompareOp" || name == "vkCmdSetDepthCompareOpEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthCompareOp);
+  if (name == "vkCmdSetStencilTestEnable" || name == "vkCmdSetStencilTestEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetStencilTestEnable);
   if (name == "vkCmdBindDescriptorSets") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindDescriptorSets);
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);

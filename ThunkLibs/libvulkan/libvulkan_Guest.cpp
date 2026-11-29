@@ -347,6 +347,38 @@ VkResult vkWaitSemaphores(VkDevice a, const VkSemaphoreWaitInfo* b, uint64_t c) 
 VkResult vkWaitSemaphoresKHR(VkDevice a, const VkSemaphoreWaitInfo* b, uint64_t c) {
   return fex_vkWaitSemaphores(a, b, c);
 }
+void vkCmdSetCullMode(VkCommandBuffer a, VkFlags b) { fex_vkCmdSetCullMode(a, b); }
+void vkCmdSetCullModeEXT(VkCommandBuffer a, VkFlags b) { fex_vkCmdSetCullMode(a, b); }
+void vkCmdSetFrontFace(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetFrontFace(a, b); }
+void vkCmdSetFrontFaceEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetFrontFace(a, b); }
+void vkCmdSetPrimitiveTopology(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetPrimitiveTopology(a, b); }
+void vkCmdSetPrimitiveTopologyEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetPrimitiveTopology(a, b); }
+void vkCmdSetDepthTestEnable(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetDepthTestEnable(a, b); }
+void vkCmdSetDepthTestEnableEXT(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetDepthTestEnable(a, b); }
+void vkCmdSetDepthWriteEnable(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetDepthWriteEnable(a, b); }
+void vkCmdSetDepthWriteEnableEXT(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetDepthWriteEnable(a, b); }
+void vkCmdSetDepthCompareOp(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCompareOp(a, b); }
+void vkCmdSetDepthCompareOpEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCompareOp(a, b); }
+void vkCmdSetStencilTestEnable(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
+void vkCmdSetStencilTestEnableEXT(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
+void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice a, VkPhysicalDeviceFeatures2* b) {
+  fex_vkGetPhysicalDeviceFeatures2(a, b);
+}
+void vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice a, VkPhysicalDeviceFeatures2* b) {
+  fex_vkGetPhysicalDeviceFeatures2(a, b);
+}
+void vkGetPhysicalDeviceProperties2(VkPhysicalDevice a, VkPhysicalDeviceProperties2* b) {
+  fex_vkGetPhysicalDeviceProperties2(a, b);
+}
+void vkGetPhysicalDeviceProperties2KHR(VkPhysicalDevice a, VkPhysicalDeviceProperties2* b) {
+  fex_vkGetPhysicalDeviceProperties2(a, b);
+}
+void vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice a, uint32_t b, VkFormatProperties2* c) {
+  fex_vkGetPhysicalDeviceFormatProperties2(a, b, c);
+}
+void vkGetPhysicalDeviceFormatProperties2KHR(VkPhysicalDevice a, uint32_t b, VkFormatProperties2* c) {
+  fex_vkGetPhysicalDeviceFormatProperties2(a, b, c);
+}
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -454,6 +486,20 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkSignalSemaphoreKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkSignalSemaphoreKHR)},
     {"vkWaitSemaphores", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitSemaphores)},
     {"vkWaitSemaphoresKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitSemaphoresKHR)},
+    {"vkCmdSetCullMode", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetCullMode)},
+    {"vkCmdSetCullModeEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetCullModeEXT)},
+    {"vkCmdSetFrontFace", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetFrontFace)},
+    {"vkCmdSetFrontFaceEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetFrontFaceEXT)},
+    {"vkCmdSetPrimitiveTopology", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveTopology)},
+    {"vkCmdSetPrimitiveTopologyEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveTopologyEXT)},
+    {"vkCmdSetDepthTestEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthTestEnable)},
+    {"vkCmdSetDepthTestEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthTestEnableEXT)},
+    {"vkCmdSetDepthWriteEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthWriteEnable)},
+    {"vkCmdSetDepthWriteEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthWriteEnableEXT)},
+    {"vkCmdSetDepthCompareOp", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthCompareOp)},
+    {"vkCmdSetDepthCompareOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthCompareOpEXT)},
+    {"vkCmdSetStencilTestEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnable)},
+    {"vkCmdSetStencilTestEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnableEXT)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
@@ -470,6 +516,12 @@ static const VkProcEntry kInstanceProcs[] = {
     {"vkGetPhysicalDeviceProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties)},
     {"vkGetPhysicalDeviceFeatures", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFeatures)},
     {"vkGetPhysicalDeviceFormatProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFormatProperties)},
+    {"vkGetPhysicalDeviceFeatures2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFeatures2)},
+    {"vkGetPhysicalDeviceFeatures2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFeatures2KHR)},
+    {"vkGetPhysicalDeviceProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties2)},
+    {"vkGetPhysicalDeviceProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceProperties2KHR)},
+    {"vkGetPhysicalDeviceFormatProperties2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFormatProperties2)},
+    {"vkGetPhysicalDeviceFormatProperties2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceFormatProperties2KHR)},
     {"vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties)},
     {"vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties)},
     {"vkGetPhysicalDeviceSurfaceSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceSupportKHR)},
