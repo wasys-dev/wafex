@@ -9,7 +9,11 @@ namespace {
   using ByteShuffle = std::array<uint8_t, 16>;
 
   constexpr ByteShuffle ZeroVector {};
-  constexpr ByteShuffle Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+  void EmitClearUpper64(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the upper half of a 64-bit vector");
+  }
 
   void Require128BitVector(IR::OpSize Size, const char* Operation) {
     Require(Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 128-bit vectors", Operation);
@@ -116,8 +120,7 @@ namespace {
     }
     Require(Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid i8x16.shuffle selector");
     if (IsMMX) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      EmitClearUpper64(Function);
     }
     Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }
@@ -152,6 +155,12 @@ namespace {
     const uint32_t Start = Op->Index;
     if (Start >= 2 * Width) {
       Function.V128Const(ZeroVector);
+    } else if (Start == 0) {
+      EmitFPRValue(Function, Context.IR, Op->VectorUpper);
+      EmitClearUpper64(Function);
+    } else if (Start == Width) {
+      EmitFPRValue(Function, Context.IR, Op->VectorLower);
+      EmitClearUpper64(Function);
     } else if (Start < Width) {
       // The two MMX operands occupy separate v128 locals. Select only their
       // low qwords, with VectorUpper first as in the 128-bit VExtr path.
@@ -163,8 +172,7 @@ namespace {
       EmitFPRValue(Function, Context.IR, Op->VectorUpper);
       EmitFPRValue(Function, Context.IR, Op->VectorLower);
       Require(Function.I8x16Shuffle(Lanes), "Wasm64 generated an invalid 64-bit VExtr shuffle selector");
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      EmitClearUpper64(Function);
     } else {
       ByteShuffle Lanes;
       Lanes.fill(16);
@@ -195,7 +203,11 @@ namespace {
             Op->Index);
     if (StartByte >= 32) {
       Context.Function.V128Const(ZeroVector);
-    } else if (StartByte <= 16) {
+    } else if (StartByte == 0) {
+      EmitVectorValue(Context.Function, Context.IR, Op->VectorUpper, Context.GuestEntry);
+    } else if (StartByte == 16) {
+      EmitVectorValue(Context.Function, Context.IR, Op->VectorLower, Context.GuestEntry);
+    } else if (StartByte < 16) {
       ByteShuffle Lanes {};
       for (uint32_t Byte = 0; Byte < Lanes.size(); ++Byte) {
         Lanes[Byte] = static_cast<uint8_t>(StartByte + Byte);
@@ -235,8 +247,7 @@ namespace {
     Function.V128And();
     Function.I8x16Swizzle();
     if (IsMMX) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      EmitClearUpper64(Function);
     }
     Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }
@@ -262,16 +273,14 @@ namespace {
       // MMX PSHUFB has only eight table/index bytes. FPR locals are v128, so clear the
       // stale upper half before swizzle: indices 8..15 must see zero table bytes.
       EmitFPRValue(Context.Function, Context.IR, Value);
-      Context.Function.V128Const(Low64Mask);
-      Context.Function.V128And();
+      EmitClearUpper64(Context.Function);
     };
 
     EmitOperand(Op->VectorTable, "table");
     EmitOperand(Op->VectorIndices, "indices");
     Context.Function.I8x16Swizzle();
     if (Is64Bit) {
-      Context.Function.V128Const(Low64Mask);
-      Context.Function.V128And();
+      EmitClearUpper64(Context.Function);
     }
     Context.Function.LocalSet(VectorShuffleDestinationLocal(CodeNode));
   }

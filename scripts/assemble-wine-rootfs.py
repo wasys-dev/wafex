@@ -136,6 +136,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  export WINESERVER="${WINESERVER:-/usr/lib/wine/wineserver64}"\n'
         'fi\n'
         'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
+        "if [ -f /etc/fonts/fonts.conf ]; then\n"
+        '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
+        "fi\n"
         'exec "${WINELOADER}" "$@"\n',
         encoding="utf-8",
     )

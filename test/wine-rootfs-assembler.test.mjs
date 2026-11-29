@@ -665,6 +665,8 @@ test("wine-fast-run supports FEX_USE_WASM64_WINESERVER=1 and stages usr/lib/wine
     const wrapperText = fs.readFileSync(wrapperPath, "utf8");
     assert.match(wrapperText, /FEX_USE_WASM64_WINESERVER/);
     assert.match(wrapperText, /\/usr\/local\/bin\/wineserver-wasm64/);
+    assert.match(wrapperText, /FONTCONFIG_FILE/);
+    assert.match(wrapperText, /\/etc\/fonts\/fonts\.conf/);
 
     const printenvBin = "/usr/bin/env";
     const defaultOut = execFileSync(

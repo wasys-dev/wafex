@@ -629,6 +629,23 @@ struct wl_std_array {
   void* data;
 };
 
+struct wl_message;
+struct wl_object;
+
+union wl_argument {
+  int32_t i;
+  uint32_t u;
+  int32_t f;
+  const char* s;
+  struct wl_object* o;
+  uint32_t n;
+  struct wl_std_array* a;
+  int32_t h;
+};
+
+typedef int (*wl_dispatcher_func_t)(const void* implementation, void* target, uint32_t opcode,
+                                    const struct wl_message* message, union wl_argument* args);
+
 #define WL_IFACE_DEF(sym, ver) \
   const wl_std_interface sym = {#sym == nullptr ? "" : nullptr, ver, 0, nullptr, 0, nullptr}
 
@@ -694,12 +711,15 @@ struct GuestWlProxy {
   GuestProxyKind kind;
   void* handle;
   void (**listener)(void);
+  wl_dispatcher_func_t dispatcher;
+  const void* dispatcher_impl;
   void* user_data;
   const char* const* tag;
   ::wl_event_queue* queue;
   wl_display* real_display;
   GuestWlProxy* parent_surface;
   GuestWlProxy* child_toplevel;
+  bool is_wrapper;
   bool configured_sent;
   bool done_pending;
   bool globals_sent;
@@ -1146,6 +1166,23 @@ wl_display* wl_display_connect(const char* name) {
   return reinterpret_cast<wl_display*>(px);
 }
 
+wl_display* wl_display_connect_to_fd(int fd) {
+  (void)fd;
+  return wl_display_connect(nullptr);
+}
+
+int wl_display_get_error(wl_display* display) {
+  (void)display;
+  return 0;
+}
+
+uint32_t wl_display_get_protocol_error(wl_display* display, const struct wl_std_interface** interface, uint32_t* id) {
+  (void)display;
+  if (interface) *interface = nullptr;
+  if (id) *id = 0u;
+  return 0u;
+}
+
 void wl_display_disconnect(wl_display* display) {
   if (!display) return;
   wl_display* real_disp = UnwrapDisplay(display);
@@ -1319,6 +1356,106 @@ int wl_display_roundtrip(wl_display* display) {
   const int rc = fex_wl_display_roundtrip(real_disp);
   FlushPendingGuestEvents(real_disp);
   return rc < 0 ? -1 : 0;
+}
+
+int wl_display_roundtrip_queue(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_roundtrip(display);
+}
+
+static GuestProxyKind KindFromInterfaceName(const char* name) noexcept {
+  if (!name) return PROXY_REGION;
+  if (std::strcmp(name, "wl_display") == 0) return PROXY_DISPLAY;
+  if (std::strcmp(name, "wl_registry") == 0) return PROXY_REGISTRY;
+  if (std::strcmp(name, "wl_callback") == 0) return PROXY_CALLBACK;
+  if (std::strcmp(name, "wl_compositor") == 0) return PROXY_COMPOSITOR;
+  if (std::strcmp(name, "wl_surface") == 0) return PROXY_SURFACE;
+  if (std::strcmp(name, "wl_region") == 0) return PROXY_REGION;
+  if (std::strcmp(name, "wl_shm") == 0) return PROXY_SHM;
+  if (std::strcmp(name, "wl_shm_pool") == 0) return PROXY_SHM_POOL;
+  if (std::strcmp(name, "wl_buffer") == 0) return PROXY_BUFFER;
+  if (std::strcmp(name, "wl_seat") == 0) return PROXY_SEAT;
+  if (std::strcmp(name, "wl_pointer") == 0) return PROXY_POINTER;
+  if (std::strcmp(name, "wl_keyboard") == 0) return PROXY_KEYBOARD;
+  if (std::strcmp(name, "wl_touch") == 0) return PROXY_TOUCH;
+  if (std::strcmp(name, "wl_output") == 0) return PROXY_OUTPUT;
+  if (std::strcmp(name, "wl_subcompositor") == 0) return PROXY_SUBCOMPOSITOR;
+  if (std::strcmp(name, "wl_subsurface") == 0) return PROXY_SUBSURFACE;
+  if (std::strcmp(name, "wl_data_device_manager") == 0) return PROXY_DATA_DEVICE_MANAGER;
+  if (std::strcmp(name, "wl_data_device") == 0) return PROXY_DATA_DEVICE;
+  if (std::strcmp(name, "wl_data_source") == 0) return PROXY_DATA_SOURCE;
+  if (std::strcmp(name, "wl_data_offer") == 0) return PROXY_DATA_OFFER;
+  if (std::strcmp(name, "xdg_wm_base") == 0) return PROXY_XDG_WM_BASE;
+  if (std::strcmp(name, "xdg_surface") == 0) return PROXY_XDG_SURFACE;
+  if (std::strcmp(name, "xdg_toplevel") == 0) return PROXY_XDG_TOPLEVEL;
+  if (std::strcmp(name, "xdg_positioner") == 0) return PROXY_XDG_POSITIONER;
+  if (std::strcmp(name, "xdg_popup") == 0) return PROXY_XDG_POPUP;
+  return PROXY_REGION;
+}
+
+struct wl_proxy* wl_proxy_create(struct wl_proxy* factory, const struct wl_std_interface* interface) {
+  GuestWlProxy* factory_px = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    factory_px = FindProxyLocked(factory);
+  }
+  if (!factory_px) return nullptr;
+  const GuestProxyKind kind = KindFromInterfaceName(interface ? interface->name : nullptr);
+  const uint32_t ver = (interface && interface->version > 0) ? static_cast<uint32_t>(interface->version) : factory_px->version;
+  return reinterpret_cast<struct wl_proxy*>(AllocProxy(kind, nullptr, ver, factory_px->real_display));
+}
+
+void* wl_proxy_create_wrapper(void* proxy) {
+  GuestProxyKind kind = PROXY_REGION;
+  void* handle = nullptr;
+  uint32_t version = 1u;
+  wl_display* real_disp = nullptr;
+  uint32_t id = 0u;
+  ::wl_event_queue* queue = nullptr;
+  GuestWlProxy* parent_surface = nullptr;
+  GuestWlProxy* child_toplevel = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    GuestWlProxy* src = FindProxyLocked(proxy);
+    if (!src) return nullptr;
+    kind = src->kind;
+    handle = src->handle;
+    version = src->version;
+    real_disp = src->real_display;
+    id = src->id;
+    queue = src->queue;
+    parent_surface = src->parent_surface;
+    child_toplevel = src->child_toplevel;
+  }
+  GuestWlProxy* wrapper = AllocProxy(kind, handle, version, real_disp);
+  if (!wrapper) return nullptr;
+  wrapper->is_wrapper = true;
+  wrapper->id = id;
+  wrapper->queue = queue;
+  wrapper->parent_surface = parent_surface;
+  wrapper->child_toplevel = child_toplevel;
+  return wrapper;
+}
+
+void wl_proxy_wrapper_destroy(void* proxy_wrapper) {
+  GuestWlProxy* px = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px = FindProxyLocked(proxy_wrapper);
+  }
+  if (!px) return;
+  RemoveProxy(px);
+}
+
+int wl_proxy_add_dispatcher(struct wl_proxy* proxy, wl_dispatcher_func_t dispatcher_func,
+                            const void* implementation, void* data) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  if (!px) return -1;
+  px->dispatcher = dispatcher_func;
+  px->dispatcher_impl = implementation;
+  px->user_data = data;
+  return 0;
 }
 
 int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void), void* data) {
@@ -1583,19 +1720,43 @@ void wl_proxy_destroy(struct wl_proxy* proxy) {
     px = FindProxyLocked(proxy);
   }
   if (!px) return;
-  if (px->kind == PROXY_SURFACE && px->handle) {
-    fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
-  } else if (px->kind == PROXY_SHM_POOL && px->handle) {
-    fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
-  } else if (px->kind == PROXY_BUFFER && px->handle) {
-    fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
+  if (!px->is_wrapper) {
+    if (px->kind == PROXY_SURFACE && px->handle) {
+      fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
+    } else if (px->kind == PROXY_SHM_POOL && px->handle) {
+      fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
+    } else if (px->kind == PROXY_BUFFER && px->handle) {
+      fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
+    }
   }
   RemoveProxy(px);
 }
 
-static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
-                                      const struct wl_std_interface* interface,
-                                      uint32_t version, uint32_t flags, va_list ap) {
+struct MarshalArgReader {
+  const union wl_argument* args = nullptr;
+  va_list* ap = nullptr;
+  size_t idx = 0;
+
+  int32_t NextI32() {
+    return args ? args[idx++].i : va_arg(*ap, int32_t);
+  }
+  uint32_t NextU32() {
+    return args ? args[idx++].u : va_arg(*ap, uint32_t);
+  }
+  const char* NextStr() {
+    return args ? args[idx++].s : va_arg(*ap, const char*);
+  }
+  void* NextPtr() {
+    return args ? static_cast<void*>(args[idx++].o) : va_arg(*ap, void*);
+  }
+  int32_t NextFd() {
+    return args ? args[idx++].h : va_arg(*ap, int32_t);
+  }
+};
+
+static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode,
+                                          const struct wl_std_interface* interface,
+                                          uint32_t version, uint32_t flags, MarshalArgReader& reader) {
   GuestWlProxy* px = nullptr;
   {
     MutexGuard lock(&g_wl_guest_mutex);
@@ -1608,12 +1769,12 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
   switch (px->kind) {
     case PROXY_DISPLAY: {
       if (opcode == 0u) { // sync
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
         if (cb) cb->done_pending = true;
         ret = reinterpret_cast<struct wl_proxy*>(cb);
       } else if (opcode == 1u) { // get_registry
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         wl_registry* reg = fex_wl_display_get_registry(px->real_display);
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_REGISTRY, reg, 1, px->real_display));
       }
@@ -1621,10 +1782,10 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_REGISTRY: {
       if (opcode == 0u) { // bind
-        const uint32_t name = va_arg(ap, uint32_t);
-        const char* iface_name = va_arg(ap, const char*);
-        const uint32_t ver = va_arg(ap, uint32_t);
-        (void)va_arg(ap, void*);
+        const uint32_t name = reader.NextU32();
+        const char* iface_name = reader.NextStr();
+        const uint32_t ver = reader.NextU32();
+        (void)reader.NextPtr();
         const char* target_name = iface_name ? iface_name : (interface ? interface->name : "");
         const wl_interface tmp_iface{target_name, static_cast<int>(ver ? ver : version)};
         void* bound = fex_wl_registry_bind(static_cast<wl_registry*>(px->handle), name, &tmp_iface, tmp_iface.version);
@@ -1642,22 +1803,22 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_COMPOSITOR: {
       if (opcode == 0u) { // create_surface
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         wl_surface* surf = fex_wl_compositor_create_surface(static_cast<wl_compositor*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_SURFACE, surf, px->version, px->real_display));
       } else if (opcode == 1u) { // create_region
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_REGION, nullptr, px->version, px->real_display));
       }
       break;
     }
     case PROXY_SURFACE: {
       if (opcode == 0u) { // destroy
-        if (px->handle) fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
+        if (px->handle && !px->is_wrapper) fex_wl_surface_destroy(static_cast<wl_surface*>(px->handle));
       } else if (opcode == 1u) { // attach
-        void* buf_arg = va_arg(ap, void*);
-        const int32_t x = va_arg(ap, int32_t);
-        const int32_t y = va_arg(ap, int32_t);
+        void* buf_arg = reader.NextPtr();
+        const int32_t x = reader.NextI32();
+        const int32_t y = reader.NextI32();
         GuestWlProxy* buf_px = nullptr;
         {
           MutexGuard lock(&g_wl_guest_mutex);
@@ -1666,47 +1827,47 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         wl_buffer* real_buf = buf_px ? static_cast<wl_buffer*>(buf_px->handle) : static_cast<wl_buffer*>(buf_arg);
         fex_wl_surface_attach(static_cast<wl_surface*>(px->handle), real_buf, x, y);
       } else if (opcode == 2u || opcode == 9u) { // damage / damage_buffer
-        const int32_t x = va_arg(ap, int32_t);
-        const int32_t y = va_arg(ap, int32_t);
-        const int32_t w = va_arg(ap, int32_t);
-        const int32_t h = va_arg(ap, int32_t);
+        const int32_t x = reader.NextI32();
+        const int32_t y = reader.NextI32();
+        const int32_t w = reader.NextI32();
+        const int32_t h = reader.NextI32();
         fex_wl_surface_damage(static_cast<wl_surface*>(px->handle), x, y, w, h);
       } else if (opcode == 3u) { // frame
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
         if (cb) cb->done_pending = true;
         ret = reinterpret_cast<struct wl_proxy*>(cb);
       } else if (opcode == 4u || opcode == 5u) { // set_opaque_region / set_input_region
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
       } else if (opcode == 6u) { // commit
         fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
         FlushPendingGuestEvents(px->real_display);
       } else if (opcode == 7u || opcode == 8u) { // set_buffer_transform / set_buffer_scale
-        (void)va_arg(ap, int32_t);
+        (void)reader.NextI32();
       } else if (opcode == 10u) { // offset
-        (void)va_arg(ap, int32_t);
-        (void)va_arg(ap, int32_t);
+        (void)reader.NextI32();
+        (void)reader.NextI32();
       }
       break;
     }
     case PROXY_REGION: {
       if (opcode == 1u || opcode == 2u) { // add / subtract
-        (void)va_arg(ap, int32_t);
-        (void)va_arg(ap, int32_t);
-        (void)va_arg(ap, int32_t);
-        (void)va_arg(ap, int32_t);
+        (void)reader.NextI32();
+        (void)reader.NextI32();
+        (void)reader.NextI32();
+        (void)reader.NextI32();
       }
       break;
     }
     case PROXY_XDG_WM_BASE: {
       if (opcode == 1u) { // create_positioner
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         xdg_positioner* pos = fex_xdg_wm_base_create_positioner(static_cast<xdg_wm_base*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(
             AllocProxy(PROXY_XDG_POSITIONER, pos, px->version, px->real_display));
       } else if (opcode == 2u) { // get_xdg_surface
-        (void)va_arg(ap, void*);
-        void* surf_arg = va_arg(ap, void*);
+        (void)reader.NextPtr();
+        void* surf_arg = reader.NextPtr();
         GuestWlProxy* surf_px = nullptr;
         {
           MutexGuard lock(&g_wl_guest_mutex);
@@ -1722,15 +1883,15 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_XDG_SURFACE: {
       if (opcode == 1u) { // get_toplevel
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         xdg_toplevel* tl = fex_xdg_surface_get_toplevel(static_cast<xdg_surface*>(px->handle));
         GuestWlProxy* tl_px = AllocProxy(PROXY_XDG_TOPLEVEL, tl, px->version, px->real_display);
         if (tl_px) px->child_toplevel = tl_px;
         ret = reinterpret_cast<struct wl_proxy*>(tl_px);
       } else if (opcode == 2u) { // get_popup
-        (void)va_arg(ap, void*);
-        void* parent_arg = va_arg(ap, void*);
-        void* pos_arg = va_arg(ap, void*);
+        (void)reader.NextPtr();
+        void* parent_arg = reader.NextPtr();
+        void* pos_arg = reader.NextPtr();
         GuestWlProxy* parent_px = nullptr;
         GuestWlProxy* pos_px = nullptr;
         {
@@ -1753,24 +1914,24 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
       if (opcode == 0u && px->handle) { // destroy
         fex_xdg_positioner_destroy(static_cast<xdg_positioner*>(px->handle));
       } else if (opcode == 1u && px->handle) { // set_size
-        const int32_t w = va_arg(ap, int32_t);
-        const int32_t h = va_arg(ap, int32_t);
+        const int32_t w = reader.NextI32();
+        const int32_t h = reader.NextI32();
         fex_xdg_positioner_set_size(static_cast<xdg_positioner*>(px->handle), w, h);
       } else if (opcode == 2u && px->handle) { // set_anchor_rect
-        const int32_t x = va_arg(ap, int32_t);
-        const int32_t y = va_arg(ap, int32_t);
-        const int32_t w = va_arg(ap, int32_t);
-        const int32_t h = va_arg(ap, int32_t);
+        const int32_t x = reader.NextI32();
+        const int32_t y = reader.NextI32();
+        const int32_t w = reader.NextI32();
+        const int32_t h = reader.NextI32();
         fex_xdg_positioner_set_anchor_rect(static_cast<xdg_positioner*>(px->handle), x, y, w, h);
       } else if (opcode == 3u && px->handle) { // set_anchor
-        const uint32_t anchor = va_arg(ap, uint32_t);
+        const uint32_t anchor = reader.NextU32();
         fex_xdg_positioner_set_anchor(static_cast<xdg_positioner*>(px->handle), anchor);
       } else if (opcode == 4u && px->handle) { // set_gravity
-        const uint32_t gravity = va_arg(ap, uint32_t);
+        const uint32_t gravity = reader.NextU32();
         fex_xdg_positioner_set_gravity(static_cast<xdg_positioner*>(px->handle), gravity);
       } else if (opcode == 6u && px->handle) { // set_offset
-        const int32_t x = va_arg(ap, int32_t);
-        const int32_t y = va_arg(ap, int32_t);
+        const int32_t x = reader.NextI32();
+        const int32_t y = reader.NextI32();
         fex_xdg_positioner_set_offset(static_cast<xdg_positioner*>(px->handle), x, y);
       }
       break;
@@ -1783,31 +1944,31 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_XDG_TOPLEVEL: {
       if (opcode == 2u) { // set_title
-        const char* title = va_arg(ap, const char*);
+        const char* title = reader.NextStr();
         fex_xdg_toplevel_set_title(static_cast<xdg_toplevel*>(px->handle), title);
       }
       break;
     }
     case PROXY_SEAT: {
       if (opcode == 0u) { // get_pointer
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         wl_pointer* ptr = fex_wl_seat_get_pointer(static_cast<wl_seat*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_POINTER, ptr, px->version, px->real_display));
       } else if (opcode == 1u) { // get_keyboard
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         wl_keyboard* kb = fex_wl_seat_get_keyboard(static_cast<wl_seat*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_KEYBOARD, kb, px->version, px->real_display));
       } else if (opcode == 2u) { // get_touch
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_TOUCH, nullptr, px->version, px->real_display));
       }
       break;
     }
     case PROXY_SUBCOMPOSITOR: {
       if (opcode == 1u) { // get_subsurface
-        (void)va_arg(ap, void*);
-        void* surf_arg = va_arg(ap, void*);
-        void* parent_arg = va_arg(ap, void*);
+        (void)reader.NextPtr();
+        void* surf_arg = reader.NextPtr();
+        void* parent_arg = reader.NextPtr();
         GuestWlProxy* surf_px = nullptr;
         GuestWlProxy* parent_px = nullptr;
         {
@@ -1825,13 +1986,13 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_DATA_DEVICE_MANAGER: {
       if (opcode == 0u) { // create_data_source
-        (void)va_arg(ap, void*);
+        (void)reader.NextPtr();
         wl_data_source* src = fex_wl_data_device_manager_create_data_source(
             static_cast<wl_data_device_manager*>(px->handle));
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_DATA_SOURCE, src, px->version, px->real_display));
       } else if (opcode == 1u) { // get_data_device
-        (void)va_arg(ap, void*);
-        void* seat_arg = va_arg(ap, void*);
+        (void)reader.NextPtr();
+        void* seat_arg = reader.NextPtr();
         GuestWlProxy* seat_px = nullptr;
         {
           MutexGuard lock(&g_wl_guest_mutex);
@@ -1846,9 +2007,9 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_SHM: {
       if (opcode == 0u) { // create_pool
-        (void)va_arg(ap, void*);
-        const int32_t fd = va_arg(ap, int32_t);
-        const int32_t size = va_arg(ap, int32_t);
+        (void)reader.NextPtr();
+        const int32_t fd = reader.NextFd();
+        const int32_t size = reader.NextI32();
         wl_shm_pool* pool = fex_wl_shm_create_pool(static_cast<wl_shm*>(px->handle), fd, size);
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_SHM_POOL, pool, px->version, px->real_display));
       }
@@ -1856,28 +2017,28 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_SHM_POOL: {
       if (opcode == 0u) { // create_buffer
-        (void)va_arg(ap, void*);
-        const int32_t off = va_arg(ap, int32_t);
-        const int32_t w = va_arg(ap, int32_t);
-        const int32_t h = va_arg(ap, int32_t);
-        const int32_t stride = va_arg(ap, int32_t);
-        const uint32_t fmt = va_arg(ap, uint32_t);
+        (void)reader.NextPtr();
+        const int32_t off = reader.NextI32();
+        const int32_t w = reader.NextI32();
+        const int32_t h = reader.NextI32();
+        const int32_t stride = reader.NextI32();
+        const uint32_t fmt = reader.NextU32();
         wl_buffer* buf = fex_wl_shm_pool_create_buffer(static_cast<wl_shm_pool*>(px->handle), off, w, h, stride, fmt);
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_BUFFER, buf, px->version, px->real_display));
       } else if (opcode == 1u) { // destroy
-        if (px->handle) fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
+        if (px->handle && !px->is_wrapper) fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
       }
       break;
     }
     case PROXY_BUFFER: {
-      if (opcode == 0u && px->handle) {
+      if (opcode == 0u && px->handle && !px->is_wrapper) {
         fex_wl_buffer_destroy(static_cast<wl_buffer*>(px->handle));
       }
       break;
     }
     case PROXY_DATA_SOURCE: {
       if (opcode == 0u && px->handle) { // offer
-        const char* mime = va_arg(ap, const char*);
+        const char* mime = reader.NextStr();
         fex_wl_data_source_offer(static_cast<wl_data_source*>(px->handle), mime);
       } else if (opcode == 1u && px->handle) { // destroy
         fex_wl_data_source_destroy(static_cast<wl_data_source*>(px->handle));
@@ -1886,8 +2047,8 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_DATA_DEVICE: {
       if (opcode == 1u && px->handle) { // set_selection
-        void* src_arg = va_arg(ap, void*);
-        const uint32_t serial = va_arg(ap, uint32_t);
+        void* src_arg = reader.NextPtr();
+        const uint32_t serial = reader.NextU32();
         GuestWlProxy* src_px = nullptr;
         {
           MutexGuard lock(&g_wl_guest_mutex);
@@ -1929,8 +2090,8 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     }
     case PROXY_DATA_OFFER: {
       if (opcode == 1u) { // receive
-        const char* mime = va_arg(ap, const char*);
-        const int32_t fd = va_arg(ap, int32_t);
+        const char* mime = reader.NextStr();
+        const int32_t fd = reader.NextFd();
         if (px->handle != nullptr) {
           fex_wl_data_offer_receive(static_cast<wl_data_offer*>(px->handle), mime, fd);
         } else if (fd >= 0) {
@@ -1962,6 +2123,44 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
     RemoveProxy(px);
   }
   return ret;
+}
+
+static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
+                                      const struct wl_std_interface* interface,
+                                      uint32_t version, uint32_t flags, va_list ap) {
+  MarshalArgReader reader{};
+  va_list ap_copy;
+  va_copy(ap_copy, ap);
+  reader.ap = &ap_copy;
+  struct wl_proxy* r = ProxyMarshalImpl(proxy, opcode, interface, version, flags, reader);
+  va_end(ap_copy);
+  return r;
+}
+
+struct wl_proxy* wl_proxy_marshal_array_flags(struct wl_proxy* proxy, uint32_t opcode,
+                                              const struct wl_std_interface* interface,
+                                              uint32_t version, uint32_t flags, union wl_argument* args) {
+  MarshalArgReader reader{};
+  reader.args = args;
+  return ProxyMarshalImpl(proxy, opcode, interface, version, flags, reader);
+}
+
+struct wl_proxy* wl_proxy_marshal_array_constructor_versioned(struct wl_proxy* proxy, uint32_t opcode,
+                                                                union wl_argument* args,
+                                                                const struct wl_std_interface* interface,
+                                                                uint32_t version) {
+  return wl_proxy_marshal_array_flags(proxy, opcode, interface, version, 0u, args);
+}
+
+struct wl_proxy* wl_proxy_marshal_array_constructor(struct wl_proxy* proxy, uint32_t opcode,
+                                                      union wl_argument* args,
+                                                      const struct wl_std_interface* interface) {
+  const uint32_t ver = interface ? static_cast<uint32_t>(interface->version) : 1u;
+  return wl_proxy_marshal_array_flags(proxy, opcode, interface, ver, 0u, args);
+}
+
+void wl_proxy_marshal_array(struct wl_proxy* proxy, uint32_t opcode, union wl_argument* args) {
+  (void)wl_proxy_marshal_array_flags(proxy, opcode, nullptr, 1u, 0u, args);
 }
 
 struct wl_proxy* wl_proxy_marshal_flags(struct wl_proxy* proxy, uint32_t opcode,

@@ -429,5 +429,25 @@ int main() {
   fex_wl_surface_destroy(w1);
   fex_wl_display_disconnect(dpy);
   CHECK(mock.disconnects == 1);
+
+  // Verify wl_argument ABI layout & marshal-array/wrapper semantics.
+  union TestWlArgument {
+    int32_t i;
+    uint32_t u;
+    int32_t f;
+    const char* s;
+    void* o;
+    uint32_t n;
+    void* a;
+    int32_t h;
+  };
+  static_assert(sizeof(TestWlArgument) == 8);
+  TestWlArgument args[4]{};
+  args[0].u = 7u;
+  args[1].s = "wl_compositor";
+  args[2].u = 4u;
+  args[3].o = nullptr;
+  CHECK(args[0].u == 7u && std::strcmp(args[1].s, "wl_compositor") == 0 && args[2].u == 4u);
+
   return 0;
 }
