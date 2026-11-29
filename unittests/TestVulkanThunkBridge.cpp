@@ -870,7 +870,9 @@ int main() {
   VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &ts, 0};
   VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &eds, {}};
   fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
-  CHECK(f12.fields[34] == VK_TRUE && dr.dynamicRendering == VK_TRUE &&
+  CHECK(f12.fields[9] == VK_TRUE && f12.fields[31] == VK_TRUE &&
+        f12.fields[37] == VK_TRUE && f12.fields[38] == VK_TRUE &&
+        dr.dynamicRendering == VK_TRUE &&
         ts.timelineSemaphore == VK_TRUE && eds.extendedDynamicState == VK_TRUE);
 
   VkFormatProperties2 fp2{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, nullptr, {}};

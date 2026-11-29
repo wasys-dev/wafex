@@ -1645,12 +1645,14 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
       auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(cur);
       std::memset(f12->fields, 0, sizeof(f12->fields));
-      f12->fields[14] = VK_TRUE; // descriptorIndexing
-      f12->fields[28] = VK_TRUE; // scalarBlockLayout
-      f12->fields[32] = VK_TRUE; // separateDepthStencilLayouts
-      f12->fields[33] = VK_TRUE; // hostQueryReset
-      f12->fields[34] = VK_TRUE; // timelineSemaphore
-      f12->fields[36] = VK_TRUE; // bufferDeviceAddress
+      f12->fields[9] = VK_TRUE;  // descriptorIndexing
+      f12->fields[31] = VK_TRUE; // scalarBlockLayout
+      f12->fields[32] = VK_TRUE; // imagelessFramebuffer
+      f12->fields[33] = VK_TRUE; // uniformBufferStandardLayout
+      f12->fields[35] = VK_TRUE; // separateDepthStencilLayouts
+      f12->fields[36] = VK_TRUE; // hostQueryReset
+      f12->fields[37] = VK_TRUE; // timelineSemaphore
+      f12->fields[38] = VK_TRUE; // bufferDeviceAddress
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES) {
       auto* dr = static_cast<VkPhysicalDeviceDynamicRenderingFeatures*>(cur);
       dr->dynamicRendering = VK_TRUE;
