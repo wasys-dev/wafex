@@ -18,6 +18,7 @@ const EINVAL = 22;
 const ENOMEM = 12;
 const EBADF = 9;
 const MAX_STREAM_HANDLE = 0x7fffffff;
+const EMPTY_U8 = new Uint8Array(0);
 
 function sampleByteSize(format) {
   switch (format >>> 0) {
@@ -77,6 +78,20 @@ export function createAudioImports(options) {
 
   const streams = new Map();
   let nextHandle = 1;
+  let lastStreamId = -1;
+  let lastStream = null;
+
+  function getStreamFast(handle) {
+    if (handle === lastStreamId && lastStream !== null) {
+      return lastStream;
+    }
+    const stream = streams.get(handle);
+    if (stream !== undefined) {
+      lastStreamId = handle;
+      lastStream = stream;
+    }
+    return stream;
+  }
 
   function allocateHandle() {
     for (let i = 0; i < MAX_STREAM_HANDLE; i += 1) {
@@ -146,6 +161,7 @@ export function createAudioImports(options) {
       sampleRate: rate,
       channels: ch,
       format: fmt,
+      sampleBytes: bps,
       frameBytes,
       ringOffset,
       capacityBytes: cap,
@@ -165,6 +181,8 @@ export function createAudioImports(options) {
     };
     ensureStreamViews(stream, buffer);
     streams.set(handle, stream);
+    lastStreamId = handle;
+    lastStream = stream;
 
     if (typeof onStreamOpen === "function") {
       onStreamOpen({
@@ -180,7 +198,7 @@ export function createAudioImports(options) {
   }
 
   function stream_write_notify(handle, bytesWritten) {
-    const stream = streams.get(handle);
+    const stream = getStreamFast(handle);
     if (!stream) {
       return -EBADF;
     }
@@ -218,7 +236,7 @@ export function createAudioImports(options) {
       const startIdx = stream.pcmScratchCursor ?? 0;
       const samples = stream.pcmScratch.subarray(startIdx, startIdx + sampleCount);
       stream.pcmScratchCursor = startIdx + sampleCount;
-      const bps = stream.frameBytes / stream.channels;
+      const bps = stream.sampleBytes;
       const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
       const start = (readPos % stream.capacityBytes) >>> 0;
       const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
@@ -306,7 +324,7 @@ export function createAudioImports(options) {
   }
 
   function stream_pause(handle, paused) {
-    const stream = streams.get(handle);
+    const stream = getStreamFast(handle);
     if (!stream) {
       return -EBADF;
     }
@@ -318,11 +336,15 @@ export function createAudioImports(options) {
   }
 
   function stream_close(handle) {
-    const stream = streams.get(handle);
+    const stream = getStreamFast(handle);
     if (!stream) {
       return -EBADF;
     }
     streams.delete(handle);
+    if (handle === lastStreamId) {
+      lastStreamId = -1;
+      lastStream = null;
+    }
     if (typeof onStreamClose === "function") {
       onStreamClose({ handle });
     }
@@ -330,7 +352,7 @@ export function createAudioImports(options) {
   }
 
   function consumeFrames(handle, maxFrames) {
-    const stream = streams.get(handle);
+    const stream = getStreamFast(handle);
     if (!stream) {
       return null;
     }
@@ -351,7 +373,7 @@ export function createAudioImports(options) {
         framesRead: 0,
         bytesRead: 0,
         underrun: false,
-        pcm: new Uint8Array(0),
+        pcm: EMPTY_U8,
       };
     }
 
@@ -363,7 +385,7 @@ export function createAudioImports(options) {
       header.setUint32(28, stream.underrunCount >>> 0, true);
     }
 
-    const pcm = new Uint8Array(bytesRead);
+    const pcm = bytesRead > 0 ? new Uint8Array(bytesRead) : EMPTY_U8;
     if (bytesRead > 0) {
       const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
       const start = (readPos % stream.capacityBytes) >>> 0;
@@ -402,7 +424,7 @@ export function createAudioImports(options) {
       },
     },
     getStream(handle) {
-      const s = streams.get(handle);
+      const s = getStreamFast(handle);
       if (!s) return undefined;
       return {
         handle: s.handle,
