@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { performance } from "node:perf_hooks";
+
+import { createDisplayImports } from "../runtime/private-display/DisplayImports.js";
+import { createOpfsBlockDevice } from "../runtime/private-display/OpfsBlockDevice.js";
+import {
+  FEX_GPU_RING_HEADER_BYTES,
+  FEX_GPU_RING_MAGIC,
+  FexGpuOpcode,
+  createGpuImports,
+  createTraceBackend,
+} from "../runtime/private-gpu/GpuImports.js";
+import {
+  createNagaSpirvCompiler,
+  lowerPushConstantsWgsl,
+  splitCombinedImageSamplers,
+} from "../runtime/private-gpu/NagaSpirvBridge.js";
+import { translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
+
+function parseArgs(argv) {
+  const args = {
+    suite: "node",
+    output: null,
+    compare: null,
+    browserJson: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--suite") {
+      args.suite = argv[++i];
+    } else if (a === "--output") {
+      args.output = argv[++i];
+    } else if (a === "--compare") {
+      args.compare = [argv[++i], argv[++i]];
+    } else if (a === "--browser-json") {
+      args.browserJson = argv[++i];
+    } else {
+      throw new Error(`Unknown argument: ${a}`);
+    }
+  }
+  if (!["all", "host", "node"].includes(args.suite)) {
+    throw new Error(`Invalid --suite: ${args.suite}`);
+  }
+  return args;
+}
+
+function formatDeltaTable(beforePath, afterPath) {
+  const before = JSON.parse(fs.readFileSync(beforePath, "utf8"));
+  const after = JSON.parse(fs.readFileSync(afterPath, "utf8"));
+  const names = new Set([
+    ...Object.keys(before.benchmarks || {}),
+    ...Object.keys(after.benchmarks || {}),
+  ]);
+  const lines = [
+    "| Benchmark | Metric | Before | After | Delta |",
+    "| --- | --- | ---: | ---: | ---: |",
+  ];
+  for (const name of Array.from(names).sort()) {
+    const b = before.benchmarks?.[name];
+    const a = after.benchmarks?.[name];
+    const metric = a?.metric ?? b?.metric ?? "-";
+    const unit = a?.unit ?? b?.unit ?? "";
+    const bVal = b?.value;
+    const aVal = a?.value;
+    let delta = "N/A";
+    if (typeof bVal === "number" && typeof aVal === "number" && bVal !== 0) {
+      const pct = ((aVal - bVal) / bVal) * 100;
+      delta = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+    }
+    lines.push(
+      `| ${name} | ${metric} (${unit}) | ${bVal !== undefined ? bVal.toFixed(2) : "N/A"} | ${aVal !== undefined ? aVal.toFixed(2) : "N/A"} | ${delta} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function createInMemoryOpfsRoot() {
+  const files = new Map();
+  return {
+    async getFileHandle(name) {
+      if (!files.has(name)) files.set(name, new Uint8Array(0));
+      return {
+        async getFile() {
+          const data = files.get(name);
+          return {
+            size: data.byteLength,
+            async arrayBuffer() {
+              return data.slice().buffer;
+            },
+            slice(s = 0, e = data.byteLength) {
+              return {
+                async arrayBuffer() {
+                  return data.slice(s, e).buffer;
+                },
+              };
+            },
+          };
+        },
+        async createWritable({ keepExistingData = false } = {}) {
+          let buf = keepExistingData ? files.get(name).slice() : new Uint8Array(0);
+          return {
+            async truncate(sz) {
+              const next = new Uint8Array(sz);
+              next.set(buf.subarray(0, Math.min(buf.byteLength, sz)), 0);
+              buf = next;
+            },
+            async write(chunk) {
+              if (chunk?.type === "write") {
+                const end = chunk.position + chunk.data.byteLength;
+                if (end > buf.byteLength) {
+                  const grown = new Uint8Array(end);
+                  grown.set(buf, 0);
+                  buf = grown;
+                }
+                buf.set(chunk.data, chunk.position);
+              }
+            },
+            async close() {
+              files.set(name, buf);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+async function benchWasmBoundary() {
+  // Minimal Wasm module exporting `ping() -> i32` calling imported `js_pong() -> i32`.
+  const wasmBytes = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+    0x02, 0x0c, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x04, 0x70, 0x6f, 0x6e, 0x67, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x08, 0x01, 0x04, 0x70, 0x69, 0x6e, 0x67, 0x00, 0x01,
+    0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
+  ]);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, { env: { pong: () => 1 } });
+  const ping = instance.exports.ping;
+  const iterations = 100_000;
+  for (let i = 0; i < 1000; i++) ping();
+  const t0 = performance.now();
+  let acc = 0;
+  for (let i = 0; i < iterations; i++) acc += ping();
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  return {
+    metric: "boundary_latency",
+    unit: "ns/call",
+    value: (durationMs * 1e6) / iterations,
+    iterations,
+    durationMs,
+    details: { acc },
+  };
+}
+
+async function benchOpfsBlockDevice() {
+  const storageRoot = createInMemoryOpfsRoot();
+  const capacity = 4 * 1024 * 1024;
+  const dev = await createOpfsBlockDevice({
+    name: "bench.img",
+    capacity,
+    storageRoot,
+    pageSize: 65536,
+    maxCachedBytes: 2 * 1024 * 1024,
+  });
+  const block = new Uint8Array(4096).fill(0x5a);
+  const out = new Uint8Array(4096);
+  const iterations = 512; // 2 MiB sequential write + 2 MiB read
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    const res = dev.write(i * 4096, block);
+    if (res instanceof Promise) await res;
+  }
+  await dev.flush();
+  for (let i = 0; i < iterations; i++) {
+    const res = dev.read(i * 4096, out);
+    if (res instanceof Promise) await res;
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  const totalMiB = (iterations * 4096 * 2) / (1024 * 1024);
+  const stats = dev.getStats();
+  await dev.close();
+  return {
+    metric: "paged_io_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { cacheHits: stats.cacheHits, cacheMisses: stats.cacheMisses, evictions: stats.evictions },
+  };
+}
+
+function benchGpuCommandRing() {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  const view = new DataView(memory.buffer);
+  const cmdOffset = 4096;
+  const packetCount = 128;
+  const cmdBytes = FEX_GPU_RING_HEADER_BYTES + packetCount * 8;
+  view.setUint32(cmdOffset + 0, FEX_GPU_RING_MAGIC, true);
+  view.setUint32(cmdOffset + 4, 1, true);
+  view.setUint32(cmdOffset + 8, packetCount * 8, true);
+  view.setUint32(cmdOffset + 12, packetCount, true);
+  for (let i = 0; i < packetCount; i++) {
+    const off = cmdOffset + FEX_GPU_RING_HEADER_BYTES + i * 8;
+    view.setUint16(off + 0, FexGpuOpcode.NOP ?? 0, true);
+    view.setUint16(off + 2, 0, true);
+    view.setUint32(off + 4, 8, true);
+  }
+  const backend = createTraceBackend();
+  const gpu = createGpuImports({ memory, backend });
+  const fexGpu = gpu.imports.fex_gpu_v1;
+  const ctx = fexGpu.context_create(0, 0);
+  const iterations = 1000;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    fexGpu.submit(ctx, cmdOffset, cmdBytes, 0, 0);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  fexGpu.context_destroy(ctx);
+  return {
+    metric: "packet_decode_rate",
+    unit: "packets/s",
+    value: (iterations * packetCount) / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { packetsPerBatch: packetCount },
+  };
+}
+
+async function benchNagaSpirvBridge() {
+  // Minimal valid GLCompute SPIR-V module (`main` returning void).
+  const words = new Uint32Array([
+    0x07230203, 0x00010000, 0x00080001, 6, 0,
+    (2 << 16) | 17, 1,
+    (3 << 16) | 14, 0, 1,
+    (5 << 16) | 15, 5, 1, 0x6e69616d, 0,
+    (6 << 16) | 16, 1, 17, 1, 1, 1,
+    (2 << 16) | 19, 2,
+    (3 << 16) | 33, 3, 2,
+    (5 << 16) | 54, 2, 1, 0, 3,
+    (2 << 16) | 248, 4,
+    (1 << 16) | 253,
+    (1 << 16) | 56,
+  ]);
+  const bytes = new Uint8Array(words.buffer);
+  let naga = null;
+  const nagaWasmPath = process.env.NAGA_SPV_WGSL_WASM;
+  if (nagaWasmPath && fs.existsSync(nagaWasmPath)) {
+    naga = await createNagaSpirvCompiler(fs.readFileSync(nagaWasmPath));
+  }
+  const iterations = 500;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    const split = splitCombinedImageSamplers(bytes);
+    const wgsl = translateSpirvToWgsl(split.spvBytes ?? bytes);
+    lowerPushConstantsWgsl(wgsl);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  return {
+    metric: "spirv_bridge_compile_latency",
+    unit: "us/op",
+    value: (durationMs * 1000) / iterations,
+    iterations,
+    durationMs,
+    details: { hasNagaWasm: Boolean(naga) },
+  };
+}
+
+function benchDisplayImportsBlit() {
+  const width = 1280;
+  const height = 720;
+  const frameBytes = width * height * 4;
+  const pages = Math.ceil((4096 + frameBytes) / 65536);
+  const memory = new WebAssembly.Memory({ initial: pages });
+  const pixels = new Uint8Array(memory.buffer, 4096, frameBytes);
+  pixels.fill(0x7f);
+  const disp = createDisplayImports({
+    memory,
+    onSurfaceCreate: () => {},
+    onPresent: () => {},
+    onSurfaceDestroy: () => {},
+  });
+  const fexDisp = disp.imports.fex_disp_v1;
+  const handle = fexDisp.surface_create(width, height, 1);
+  const iterations = 120;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    fexDisp.surface_present(handle, 0, 0, width, height, 4096, width * 4, 0);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  fexDisp.surface_destroy(handle);
+  const totalGiB = (iterations * frameBytes) / (1024 * 1024 * 1024);
+  return {
+    metric: "display_blit_throughput",
+    unit: "GiB/s",
+    value: totalGiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { width, height },
+  };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.compare) {
+    console.log(formatDeltaTable(args.compare[0], args.compare[1]));
+    return;
+  }
+
+  const benchmarks = {
+    wasm_js_boundary_latency: await benchWasmBoundary(),
+    opfs_block_device_io: await benchOpfsBlockDevice(),
+    gpu_command_ring_throughput: benchGpuCommandRing(),
+    naga_spirv_bridge_compile: await benchNagaSpirvBridge(),
+    display_imports_blit: benchDisplayImportsBlit(),
+  };
+
+  let browser = null;
+  if (args.browserJson) {
+    browser = JSON.parse(fs.readFileSync(args.browserJson, "utf8"));
+  }
+
+  const report = {
+    schemaVersion: 1,
+    suite: args.suite,
+    timestamp: new Date().toISOString(),
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    benchmarks,
+    browser,
+  };
+
+  const jsonText = JSON.stringify(report, null, 2);
+  if (args.output) {
+    fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
+    fs.writeFileSync(args.output, jsonText + "\n", "utf8");
+  }
+  console.log(jsonText);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
