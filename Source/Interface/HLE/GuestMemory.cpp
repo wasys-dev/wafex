@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
-#include "FEXWasm/GuestMemoryCache.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>
@@ -19,9 +19,6 @@
 
 namespace FEXCore::CPU {
 namespace {
-  // Every guest memory helper, including aligned accesses, shares this lock.
-  alignas(64) std::atomic_flag GuestMemoryLock = ATOMIC_FLAG_INIT;
-
 #if defined(ARCHITECTURE_wasm64)
   constinit thread_local WasmMemoryPageCache ThreadGuestMemoryPageCache {};
 
@@ -105,7 +102,7 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
   void PopulateFastPathPageLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address,
                                   const WasmGuestMemoryGuard& Guard) noexcept {
-    if (Frame->WasmAddressSpace == nullptr || GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1) {
+    if (Frame->WasmAddressSpace == nullptr) {
       return;
     }
     const uint64_t GuestPage = Address & ~WasmMemoryPageMask;
@@ -423,11 +420,11 @@ namespace {
 } // namespace
 
 WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept {
-  while (GuestMemoryLock.test_and_set(std::memory_order_acquire)) {}
+  GlobalGuestMemoryRWLock.LockWrite();
 }
 
 WasmGuestMemoryGuard::~WasmGuestMemoryGuard() {
-  GuestMemoryLock.clear(std::memory_order_release);
+  GlobalGuestMemoryRWLock.UnlockWrite();
 }
 
 void FEXWasmClearGuestMemoryPageCache() noexcept {
@@ -445,6 +442,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, F
 
 #if defined(ARCHITECTURE_wasm64)
   if (std::endian::native == std::endian::little) {
+    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
     if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Read);
         FastHostAddr != 0) {
       return ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
@@ -478,6 +476,7 @@ bool FEXCore::CPU::AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value,
 
 #if defined(ARCHITECTURE_wasm64)
   if (Write && std::endian::native == std::endian::little) {
+    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
     if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
         FastHostAddr != 0) {
       WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
@@ -544,6 +543,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(
 
 #if defined(ARCHITECTURE_wasm64)
   if (std::endian::native == std::endian::little) {
+    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
     if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Read);
         FastHostAddr != 0) {
       std::array<uint8_t, 16> Bytes {};
@@ -585,6 +585,7 @@ FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore:
 
 #if defined(ARCHITECTURE_wasm64)
   if (std::endian::native == std::endian::little) {
+    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
     if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
         FastHostAddr != 0) {
       const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
