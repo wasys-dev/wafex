@@ -856,10 +856,21 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
   }
   HostBuf<VkSubmitInfo> local_subs;
   HostBuf<HostBuf<VkCommandBuffer>> local_cbs;
+  HostBuf<HostBuf<VkSemaphore>> local_waits;
+  HostBuf<HostBuf<VkSemaphore>> local_sigs;
+  HostBuf<VkTimelineSemaphoreSubmitInfo> local_ts;
+  HostBuf<HostBuf<uint64_t>> local_wait_vals;
+  HostBuf<HostBuf<uint64_t>> local_sig_vals;
   if (b > 0) {
     local_subs = AllocHostBuf<VkSubmitInfo>(b);
     local_cbs = HostBuf<HostBuf<VkCommandBuffer>>{static_cast<HostBuf<VkCommandBuffer>*>(std::calloc(b, sizeof(HostBuf<VkCommandBuffer>)))};
-    if (!local_subs || !local_cbs ||
+    local_waits = HostBuf<HostBuf<VkSemaphore>>{static_cast<HostBuf<VkSemaphore>*>(std::calloc(b, sizeof(HostBuf<VkSemaphore>)))};
+    local_sigs = HostBuf<HostBuf<VkSemaphore>>{static_cast<HostBuf<VkSemaphore>*>(std::calloc(b, sizeof(HostBuf<VkSemaphore>)))};
+    local_ts = AllocHostBuf<VkTimelineSemaphoreSubmitInfo>(b);
+    local_wait_vals = HostBuf<HostBuf<uint64_t>>{static_cast<HostBuf<uint64_t>*>(std::calloc(b, sizeof(HostBuf<uint64_t>)))};
+    local_sig_vals = HostBuf<HostBuf<uint64_t>>{static_cast<HostBuf<uint64_t>*>(std::calloc(b, sizeof(HostBuf<uint64_t>)))};
+    if (!local_subs || !local_cbs || !local_waits || !local_sigs || !local_ts ||
+        !local_wait_vals || !local_sig_vals ||
         !FEXWasmReadThunkArguments(local_subs.get(), reinterpret_cast<uint64_t>(c),
                                    static_cast<size_t>(b) * sizeof(VkSubmitInfo))) {
       return VK_ERROR_INITIALIZATION_FAILED;
@@ -874,6 +885,71 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
           return VK_ERROR_INITIALIZATION_FAILED;
         }
         local_subs[s].pCommandBuffers = local_cbs[s].get();
+      }
+      if (local_subs[s].waitSemaphoreCount > 0 && local_subs[s].pWaitSemaphores) {
+        local_waits[s] = AllocHostBuf<VkSemaphore>(local_subs[s].waitSemaphoreCount);
+        if (!local_waits[s] ||
+            !FEXWasmReadThunkArguments(local_waits[s].get(),
+                                       reinterpret_cast<uint64_t>(local_subs[s].pWaitSemaphores),
+                                       local_subs[s].waitSemaphoreCount * sizeof(VkSemaphore))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_subs[s].pWaitSemaphores = local_waits[s].get();
+      }
+      if (local_subs[s].signalSemaphoreCount > 0 && local_subs[s].pSignalSemaphores) {
+        local_sigs[s] = AllocHostBuf<VkSemaphore>(local_subs[s].signalSemaphoreCount);
+        if (!local_sigs[s] ||
+            !FEXWasmReadThunkArguments(local_sigs[s].get(),
+                                       reinterpret_cast<uint64_t>(local_subs[s].pSignalSemaphores),
+                                       local_subs[s].signalSemaphoreCount * sizeof(VkSemaphore))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_subs[s].pSignalSemaphores = local_sigs[s].get();
+      }
+      const void* next_ptr = local_subs[s].pNext;
+      local_subs[s].pNext = nullptr;
+      while (next_ptr) {
+        struct BaseHdr {
+          uint32_t sType;
+          const void* pNext;
+        } hdr{};
+        if (!FEXWasmReadThunkArguments(&hdr, reinterpret_cast<uint64_t>(next_ptr), sizeof(hdr))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if (hdr.sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
+          if (!FEXWasmReadThunkArguments(&local_ts[s], reinterpret_cast<uint64_t>(next_ptr),
+                                         sizeof(VkTimelineSemaphoreSubmitInfo))) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+          }
+          local_ts[s].pNext = nullptr;
+          if (local_ts[s].waitSemaphoreValueCount > 0 && local_ts[s].pWaitSemaphoreValues) {
+            local_wait_vals[s] = AllocHostBuf<uint64_t>(local_ts[s].waitSemaphoreValueCount);
+            if (!local_wait_vals[s] ||
+                !FEXWasmReadThunkArguments(local_wait_vals[s].get(),
+                                           reinterpret_cast<uint64_t>(local_ts[s].pWaitSemaphoreValues),
+                                           local_ts[s].waitSemaphoreValueCount * sizeof(uint64_t))) {
+              return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            local_ts[s].pWaitSemaphoreValues = local_wait_vals[s].get();
+          } else {
+            local_ts[s].pWaitSemaphoreValues = nullptr;
+          }
+          if (local_ts[s].signalSemaphoreValueCount > 0 && local_ts[s].pSignalSemaphoreValues) {
+            local_sig_vals[s] = AllocHostBuf<uint64_t>(local_ts[s].signalSemaphoreValueCount);
+            if (!local_sig_vals[s] ||
+                !FEXWasmReadThunkArguments(local_sig_vals[s].get(),
+                                           reinterpret_cast<uint64_t>(local_ts[s].pSignalSemaphoreValues),
+                                           local_ts[s].signalSemaphoreValueCount * sizeof(uint64_t))) {
+              return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            local_ts[s].pSignalSemaphoreValues = local_sig_vals[s].get();
+          } else {
+            local_ts[s].pSignalSemaphoreValues = nullptr;
+          }
+          local_subs[s].pNext = &local_ts[s];
+          break;
+        }
+        next_ptr = hdr.pNext;
       }
     }
   }
@@ -1320,11 +1396,40 @@ static void fexfn_impl_libvulkan_fex_vkDestroyFence(VkDevice a, VkFence b, const
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateSemaphore(VkDevice a, const VkSemaphoreCreateInfo* b, const void* c, VkSemaphore* d) {
-  (void)b;
   (void)c;
   if (!d) return VK_ERROR_INITIALIZATION_FAILED;
+  VkSemaphoreCreateInfo local_ci{};
+  VkSemaphoreTypeCreateInfo local_type{};
+  const VkSemaphoreCreateInfo* ci_ptr = nullptr;
+  if (b) {
+    if (!FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    const void* next_ptr = local_ci.pNext;
+    local_ci.pNext = nullptr;
+    while (next_ptr) {
+      struct BaseHdr {
+        uint32_t sType;
+        const void* pNext;
+      } hdr{};
+      if (!FEXWasmReadThunkArguments(&hdr, reinterpret_cast<uint64_t>(next_ptr), sizeof(hdr))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      if (hdr.sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) {
+        if (!FEXWasmReadThunkArguments(&local_type, reinterpret_cast<uint64_t>(next_ptr),
+                                       sizeof(local_type))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        local_type.pNext = nullptr;
+        local_ci.pNext = &local_type;
+        break;
+      }
+      next_ptr = hdr.pNext;
+    }
+    ci_ptr = &local_ci;
+  }
   VkSemaphore local_s = nullptr;
-  const VkResult rc = ::fex_vkCreateSemaphore(a, nullptr, nullptr, &local_s);
+  const VkResult rc = ::fex_vkCreateSemaphore(a, ci_ptr, nullptr, &local_s);
   if (rc == VK_SUCCESS && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_s, sizeof(local_s))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -1654,6 +1759,96 @@ static void fexfn_impl_libvulkan_fex_vkCmdBeginRendering(VkCommandBuffer a, cons
 
 static void fexfn_impl_libvulkan_fex_vkCmdEndRendering(VkCommandBuffer a) {
   ::fex_vkCmdEndRendering(a);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdDrawIndirect(VkCommandBuffer a, VkBuffer b, VkDeviceSize c,
+                                                       uint32_t d, uint32_t e) {
+  ::fex_vkCmdDrawIndirect(a, b, c, d, e);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdDrawIndexedIndirect(VkCommandBuffer a, VkBuffer b,
+                                                              VkDeviceSize c, uint32_t d,
+                                                              uint32_t e) {
+  ::fex_vkCmdDrawIndexedIndirect(a, b, c, d, e);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdDispatchIndirect(VkCommandBuffer a, VkBuffer b,
+                                                           VkDeviceSize c) {
+  ::fex_vkCmdDispatchIndirect(a, b, c);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetBlendConstants(VkCommandBuffer a, const float b[4]) {
+  if (!b) {
+    return;
+  }
+  float local_c[4]{};
+  if (!FEXWasmReadThunkArguments(local_c, reinterpret_cast<uint64_t>(b), sizeof(local_c))) {
+    return;
+  }
+  ::fex_vkCmdSetBlendConstants(a, local_c);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdSetStencilReference(VkCommandBuffer a, VkFlags b,
+                                                              uint32_t c) {
+  ::fex_vkCmdSetStencilReference(a, b, c);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkGetSemaphoreCounterValue(VkDevice a, VkSemaphore b,
+                                                                    uint64_t* c) {
+  if (!c) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  uint64_t val = 0;
+  const VkResult rc = ::fex_vkGetSemaphoreCounterValue(a, b, &val);
+  if (rc == VK_SUCCESS &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &val, sizeof(val))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return rc;
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkSignalSemaphore(VkDevice a,
+                                                           const VkSemaphoreSignalInfo* b) {
+  if (!b) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkSemaphoreSignalInfo local_si{};
+  if (!FEXWasmReadThunkArguments(&local_si, reinterpret_cast<uint64_t>(b), sizeof(local_si))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return ::fex_vkSignalSemaphore(a, &local_si);
+}
+
+static VkResult fexfn_impl_libvulkan_fex_vkWaitSemaphores(VkDevice a, const VkSemaphoreWaitInfo* b,
+                                                          uint64_t c) {
+  if (!b) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkSemaphoreWaitInfo local_wi{};
+  if (!FEXWasmReadThunkArguments(&local_wi, reinterpret_cast<uint64_t>(b), sizeof(local_wi))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  HostBuf<VkSemaphore> local_sems;
+  HostBuf<uint64_t> local_vals;
+  if (local_wi.semaphoreCount > 0) {
+    if (!local_wi.pSemaphores || !local_wi.pValues) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    local_sems = AllocHostBuf<VkSemaphore>(local_wi.semaphoreCount);
+    local_vals = AllocHostBuf<uint64_t>(local_wi.semaphoreCount);
+    if (!local_sems || !local_vals ||
+        !FEXWasmReadThunkArguments(local_sems.get(),
+                                   reinterpret_cast<uint64_t>(local_wi.pSemaphores),
+                                   local_wi.semaphoreCount * sizeof(VkSemaphore)) ||
+        !FEXWasmReadThunkArguments(local_vals.get(),
+                                   reinterpret_cast<uint64_t>(local_wi.pValues),
+                                   local_wi.semaphoreCount * sizeof(uint64_t))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    local_wi.pSemaphores = local_sems.get();
+    local_wi.pValues = local_vals.get();
+  }
+  return ::fex_vkWaitSemaphores(a, &local_wi, c);
 }
 
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libvulkan() {

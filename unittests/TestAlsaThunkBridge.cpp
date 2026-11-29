@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT
+#include "include/FEXWasm/AudioBridgeABI.h"
+#include "ThunkLibs/libasound/AlsaBridgeRuntime.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+struct MockAlsaAudio {
+  int32_t next_handle = 50;
+  int open_calls = 0;
+  int notify_calls = 0;
+  int pause_calls = 0;
+  int close_calls = 0;
+  uint32_t last_sample_rate = 0;
+  uint32_t last_channels = 0;
+  uint32_t last_format = 0;
+  uint32_t last_paused = 0;
+  uint64_t ring_ptr = 0;
+  uint32_t capacity = 0;
+};
+
+int32_t MockOpen(uint32_t sample_rate, uint32_t channels, uint32_t format,
+                 uint64_t ring_guest_ptr, uint32_t capacity_bytes, void* userdata) {
+  auto* st = static_cast<MockAlsaAudio*>(userdata);
+  ++st->open_calls;
+  st->last_sample_rate = sample_rate;
+  st->last_channels = channels;
+  st->last_format = format;
+  st->ring_ptr = ring_guest_ptr;
+  st->capacity = capacity_bytes;
+  return st->next_handle++;
+}
+
+int32_t MockNotify(int32_t handle, uint32_t bytes_written, void* userdata) {
+  (void)handle;
+  (void)bytes_written;
+  auto* st = static_cast<MockAlsaAudio*>(userdata);
+  ++st->notify_calls;
+  return 0;
+}
+
+int32_t MockPause(int32_t handle, uint32_t paused, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockAlsaAudio*>(userdata);
+  ++st->pause_calls;
+  st->last_paused = paused;
+  return 0;
+}
+
+int32_t MockClose(int32_t handle, void* userdata) {
+  (void)handle;
+  auto* st = static_cast<MockAlsaAudio*>(userdata);
+  ++st->close_calls;
+  return 0;
+}
+
+void TestSetParamsAndWriteiS16LE() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock{};
+  FexAudioHostDispatch dispatch{
+      .stream_open = &MockOpen,
+      .stream_write_notify = &MockNotify,
+      .stream_pause = &MockPause,
+      .stream_close = &MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 && pcm != nullptr);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+  assert(mock.open_calls == 1 && mock.last_sample_rate == 48000 && mock.last_channels == 2 &&
+         mock.last_format == FEX_AUDIO_FORMAT_S16LE && mock.capacity == 65536u);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_frames_to_bytes(pcm, 10) == 40);
+  assert(snd_pcm_bytes_to_frames(pcm, 40) == 10);
+  assert(snd_pcm_format_physical_width(SND_PCM_FORMAT_S16_LE) == 16);
+
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  assert(hdr != nullptr && hdr->capacity_bytes == 65536u && hdr->frame_bytes == 4u);
+
+  std::vector<int16_t> samples(1000 * 2, 0x1234);
+  assert(snd_pcm_writei(pcm, samples.data(), 1000) == 1000);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
+  assert(hdr->write_pos == 4000u && mock.notify_calls == 1);
+
+  snd_pcm_sframes_t delay = 0;
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 1000);
+  assert(snd_pcm_avail_update(pcm) == static_cast<snd_pcm_sframes_t>((65536u - 4000u) / 4u));
+
+  assert(snd_pcm_pause(pcm, 1) == 0 && mock.pause_calls == 1 && mock.last_paused == 1u);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
+  assert(snd_pcm_drain(pcm) == 0 && snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_close(pcm) == 0 && mock.close_calls == 1);
+}
+
+void TestHwParamsAndFloatLEWraparound() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock{};
+  FexAudioHostDispatch dispatch{
+      .stream_open = &MockOpen,
+      .stream_write_notify = &MockNotify,
+      .stream_pause = &MockPause,
+      .stream_close = &MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "hw:0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0 && hw != nullptr);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_FLOAT_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2) == 0);
+  unsigned int rate = 44100;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  snd_pcm_uframes_t buf_sz = 4096;
+  snd_pcm_uframes_t per_sz = 512;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &buf_sz) == 0);
+  assert(snd_pcm_hw_params_set_period_size_near(pcm, hw, &per_sz, &dir) == 0);
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+
+  unsigned int got_ch = 0, got_rate = 0;
+  snd_pcm_uframes_t got_buf = 0, got_per = 0;
+  assert(snd_pcm_hw_params_get_channels(hw, &got_ch) == 0 && got_ch == 2);
+  assert(snd_pcm_hw_params_get_rate(hw, &got_rate, &dir) == 0 && got_rate == 44100);
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &got_buf) == 0 && got_buf == 4096);
+  assert(snd_pcm_hw_params_get_period_size(hw, &got_per, &dir) == 0 && got_per == 512);
+  snd_pcm_hw_params_free(hw);
+
+  assert(mock.last_format == FEX_AUDIO_FORMAT_F32LE && mock.last_sample_rate == 44100);
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  assert(hdr->frame_bytes == 8u);
+
+  // Write 7500 frames (60000 bytes), advance read_pos, then write 1000 frames (8000 bytes) to wrap.
+  std::vector<float> f1(7500 * 2, 0.25f);
+  assert(snd_pcm_writei(pcm, f1.data(), 7500) == 7500);
+  assert(hdr->write_pos == 60000u);
+  hdr->read_pos = 60000u;
+
+  std::vector<float> f2(1000 * 2, -0.5f);
+  assert(snd_pcm_writei(pcm, f2.data(), 1000) == 1000);
+  assert(hdr->write_pos == 68000u);
+
+  const uint8_t* ring_data = reinterpret_cast<const uint8_t*>(hdr) + FEX_AUDIO_RING_HEADER_BYTES;
+  float first_val = 0.0f, wrapped_val = 0.0f;
+  std::memcpy(&first_val, ring_data + 60000, sizeof(float));
+  std::memcpy(&wrapped_val, ring_data + 0, sizeof(float));
+  assert(first_val == -0.5f && wrapped_val == -0.5f);
+
+  assert(snd_pcm_close(pcm) == 0);
+}
+
+} // namespace
+
+int main() {
+  TestSetParamsAndWriteiS16LE();
+  TestHwParamsAndFloatLEWraparound();
+  return 0;
+}

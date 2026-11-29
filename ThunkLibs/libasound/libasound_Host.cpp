@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: MIT
+/*
+$info$
+tags: thunklibs|asound
+$end_info$
+*/
+
+#include "AlsaBridgeRuntime.h"
+#include "common/Host.h"
+#include "FEXWasm/ThunkArguments.h"
+
+#include <cerrno>
+#include <cstdlib>
+#include <memory>
+
+#include "thunkgen_host_libasound.inl"
+
+namespace {
+struct FreeDeleter {
+  void operator()(void* p) const noexcept { std::free(p); }
+};
+template <typename T>
+using HostBuf = std::unique_ptr<T[], FreeDeleter>;
+
+template <typename T>
+HostBuf<T> AllocHostBuf(size_t count) noexcept {
+  if (count == 0) return {};
+  return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
+}
+
+template <typename T>
+bool ReadGuest(const T* guest_ptr, T* out) {
+  if (!guest_ptr) return false;
+  return FEXWasmReadThunkArguments(out, reinterpret_cast<uint64_t>(guest_ptr), sizeof(T));
+}
+
+template <typename T>
+bool WriteGuest(T* guest_ptr, const T& val) {
+  if (!guest_ptr) return false;
+  return FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(guest_ptr), &val, sizeof(T));
+}
+} // namespace
+
+static int fexfn_impl_libasound_snd_pcm_open(snd_pcm_t** pcmp, const char* name,
+                                             snd_pcm_stream_t stream, int mode) {
+  char name_buf[256] = {};
+  const char* host_name = "default";
+  if (name) {
+    size_t len = 0;
+    if (FEXWasmReadThunkString(name_buf, reinterpret_cast<uint64_t>(name), sizeof(name_buf), &len) ==
+        FEXWasmThunkStringReadResult::Success) {
+      host_name = name_buf;
+    }
+  }
+  snd_pcm_t* local_pcm = nullptr;
+  const int rc = ::snd_pcm_open(&local_pcm, host_name, stream, mode);
+  if (rc == 0 && pcmp && !WriteGuest(pcmp, local_pcm)) {
+    ::snd_pcm_close(local_pcm);
+    return -EFAULT;
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_close(snd_pcm_t* pcm) { return ::snd_pcm_close(pcm); }
+static const char* fexfn_impl_libasound_snd_pcm_name(snd_pcm_t* pcm) { return ::snd_pcm_name(pcm); }
+static snd_pcm_type_t fexfn_impl_libasound_snd_pcm_type(snd_pcm_t* pcm) { return ::snd_pcm_type(pcm); }
+static snd_pcm_stream_t fexfn_impl_libasound_snd_pcm_stream(snd_pcm_t* pcm) { return ::snd_pcm_stream(pcm); }
+static snd_pcm_state_t fexfn_impl_libasound_snd_pcm_state(snd_pcm_t* pcm) { return ::snd_pcm_state(pcm); }
+static int fexfn_impl_libasound_snd_pcm_prepare(snd_pcm_t* pcm) { return ::snd_pcm_prepare(pcm); }
+static int fexfn_impl_libasound_snd_pcm_start(snd_pcm_t* pcm) { return ::snd_pcm_start(pcm); }
+static int fexfn_impl_libasound_snd_pcm_drop(snd_pcm_t* pcm) { return ::snd_pcm_drop(pcm); }
+static int fexfn_impl_libasound_snd_pcm_drain(snd_pcm_t* pcm) { return ::snd_pcm_drain(pcm); }
+static int fexfn_impl_libasound_snd_pcm_pause(snd_pcm_t* pcm, int enable) { return ::snd_pcm_pause(pcm, enable); }
+static int fexfn_impl_libasound_snd_pcm_reset(snd_pcm_t* pcm) { return ::snd_pcm_reset(pcm); }
+static int fexfn_impl_libasound_snd_pcm_recover(snd_pcm_t* pcm, int err, int silent) { return ::snd_pcm_recover(pcm, err, silent); }
+static int fexfn_impl_libasound_snd_pcm_nonblock(snd_pcm_t* pcm, int nonblock) { return ::snd_pcm_nonblock(pcm, nonblock); }
+
+static int fexfn_impl_libasound_snd_pcm_set_params(snd_pcm_t* pcm, snd_pcm_format_t format,
+                                                   snd_pcm_access_t access, unsigned int channels,
+                                                   unsigned int rate, int soft_resample,
+                                                   unsigned int latency) {
+  return ::snd_pcm_set_params(pcm, format, access, channels, rate, soft_resample, latency);
+}
+
+static size_t fexfn_impl_libasound_snd_pcm_hw_params_sizeof(void) { return ::snd_pcm_hw_params_sizeof(); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_malloc(snd_pcm_hw_params_t** ptr) {
+  snd_pcm_hw_params_t* local = nullptr;
+  const int rc = ::snd_pcm_hw_params_malloc(&local);
+  if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
+    ::snd_pcm_hw_params_free(local);
+    return -EFAULT;
+  }
+  return rc;
+}
+static void fexfn_impl_libasound_snd_pcm_hw_params_free(snd_pcm_hw_params_t* obj) { ::snd_pcm_hw_params_free(obj); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_any(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) { return ::snd_pcm_hw_params_any(pcm, params); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_access(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_access_t access) { return ::snd_pcm_hw_params_set_access(pcm, params, access); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_format(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_format_t val) { return ::snd_pcm_hw_params_set_format(pcm, params, val); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_channels(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val) { return ::snd_pcm_hw_params_set_channels(pcm, params, val); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_rate(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val, int dir) { return ::snd_pcm_hw_params_set_rate(pcm, params, val, dir); }
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  unsigned int lval = 0;
+  int ldir = 0;
+  if (!ReadGuest(val, &lval)) return -EFAULT;
+  if (dir) (void)ReadGuest(dir, &ldir);
+  const int rc = ::snd_pcm_hw_params_set_rate_near(pcm, params, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    (void)WriteGuest(val, lval);
+    if (dir) (void)WriteGuest(dir, ldir);
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
+  snd_pcm_uframes_t lval = 0;
+  if (!ReadGuest(val, &lval)) return -EFAULT;
+  const int rc = ::snd_pcm_hw_params_set_buffer_size_near(pcm, params, &lval);
+  if (rc == 0) (void)WriteGuest(val, lval);
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_period_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir) {
+  snd_pcm_uframes_t lval = 0;
+  int ldir = 0;
+  if (!ReadGuest(val, &lval)) return -EFAULT;
+  if (dir) (void)ReadGuest(dir, &ldir);
+  const int rc = ::snd_pcm_hw_params_set_period_size_near(pcm, params, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    (void)WriteGuest(val, lval);
+    if (dir) (void)WriteGuest(dir, ldir);
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  unsigned int lval = 0;
+  int ldir = 0;
+  if (!ReadGuest(val, &lval)) return -EFAULT;
+  if (dir) (void)ReadGuest(dir, &ldir);
+  const int rc = ::snd_pcm_hw_params_set_buffer_time_near(pcm, params, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    (void)WriteGuest(val, lval);
+    if (dir) (void)WriteGuest(dir, ldir);
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_period_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  unsigned int lval = 0;
+  int ldir = 0;
+  if (!ReadGuest(val, &lval)) return -EFAULT;
+  if (dir) (void)ReadGuest(dir, &ldir);
+  const int rc = ::snd_pcm_hw_params_set_period_time_near(pcm, params, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    (void)WriteGuest(val, lval);
+    if (dir) (void)WriteGuest(dir, ldir);
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_get_buffer_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
+  snd_pcm_uframes_t lval = 0;
+  const int rc = ::snd_pcm_hw_params_get_buffer_size(params, &lval);
+  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* frames, int* dir) {
+  snd_pcm_uframes_t lf = 0;
+  int ldir = 0;
+  const int rc = ::snd_pcm_hw_params_get_period_size(params, &lf, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    if (frames && !WriteGuest(frames, lf)) return -EFAULT;
+    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_get_channels(const snd_pcm_hw_params_t* params, unsigned int* val) {
+  unsigned int lval = 0;
+  const int rc = ::snd_pcm_hw_params_get_channels(params, &lval);
+  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  unsigned int lval = 0;
+  int ldir = 0;
+  const int rc = ::snd_pcm_hw_params_get_rate(params, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    if (val && !WriteGuest(val, lval)) return -EFAULT;
+    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
+  }
+  return rc;
+}
+
+static int fexfn_impl_libasound_snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) { return ::snd_pcm_hw_params(pcm, params); }
+
+static size_t fexfn_impl_libasound_snd_pcm_sw_params_sizeof(void) { return ::snd_pcm_sw_params_sizeof(); }
+static int fexfn_impl_libasound_snd_pcm_sw_params_malloc(snd_pcm_sw_params_t** ptr) {
+  snd_pcm_sw_params_t* local = nullptr;
+  const int rc = ::snd_pcm_sw_params_malloc(&local);
+  if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
+    ::snd_pcm_sw_params_free(local);
+    return -EFAULT;
+  }
+  return rc;
+}
+static void fexfn_impl_libasound_snd_pcm_sw_params_free(snd_pcm_sw_params_t* obj) { ::snd_pcm_sw_params_free(obj); }
+static int fexfn_impl_libasound_snd_pcm_sw_params_current(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) { return ::snd_pcm_sw_params_current(pcm, params); }
+static int fexfn_impl_libasound_snd_pcm_sw_params_set_start_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) { return ::snd_pcm_sw_params_set_start_threshold(pcm, params, val); }
+static int fexfn_impl_libasound_snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) { return ::snd_pcm_sw_params_set_avail_min(pcm, params, val); }
+static int fexfn_impl_libasound_snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) { return ::snd_pcm_sw_params(pcm, params); }
+
+static size_t fexfn_impl_libasound_snd_pcm_info_sizeof(void) { return ::snd_pcm_info_sizeof(); }
+static int fexfn_impl_libasound_snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
+  snd_pcm_info_t* local = nullptr;
+  const int rc = ::snd_pcm_info_malloc(&local);
+  if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
+    ::snd_pcm_info_free(local);
+    return -EFAULT;
+  }
+  return rc;
+}
+static void fexfn_impl_libasound_snd_pcm_info_free(snd_pcm_info_t* obj) { ::snd_pcm_info_free(obj); }
+static int fexfn_impl_libasound_snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) { return ::snd_pcm_info(pcm, info); }
+
+static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
+  if (!pcm || !buffer) return -EINVAL;
+  if (size == 0) return 0;
+  const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
+  if (total_bytes <= 0) return 0;
+  auto local = AllocHostBuf<uint8_t>(static_cast<size_t>(total_bytes));
+  if (!local || !FEXWasmReadThunkArguments(local.get(), reinterpret_cast<uint64_t>(buffer),
+                                           static_cast<size_t>(total_bytes))) {
+    return -EFAULT;
+  }
+  return ::snd_pcm_writei(pcm, local.get(), size);
+}
+
+static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_avail(snd_pcm_t* pcm) { return ::snd_pcm_avail(pcm); }
+static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_avail_update(snd_pcm_t* pcm) { return ::snd_pcm_avail_update(pcm); }
+static int fexfn_impl_libasound_snd_pcm_delay(snd_pcm_t* pcm, snd_pcm_sframes_t* delayp) {
+  snd_pcm_sframes_t ld = 0;
+  const int rc = ::snd_pcm_delay(pcm, &ld);
+  if (rc == 0 && delayp && !WriteGuest(delayp, ld)) return -EFAULT;
+  return rc;
+}
+static int fexfn_impl_libasound_snd_pcm_wait(snd_pcm_t* pcm, int timeout) { return ::snd_pcm_wait(pcm, timeout); }
+static ssize_t fexfn_impl_libasound_snd_pcm_frames_to_bytes(snd_pcm_t* pcm, snd_pcm_sframes_t frames) { return ::snd_pcm_frames_to_bytes(pcm, frames); }
+static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_bytes_to_frames(snd_pcm_t* pcm, ssize_t bytes) { return ::snd_pcm_bytes_to_frames(pcm, bytes); }
+static int fexfn_impl_libasound_snd_pcm_format_physical_width(snd_pcm_format_t format) { return ::snd_pcm_format_physical_width(format); }
+static const char* fexfn_impl_libasound_snd_strerror(int errnum) { return ::snd_strerror(errnum); }
+
+extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libasound() {
+  return exports;
+}

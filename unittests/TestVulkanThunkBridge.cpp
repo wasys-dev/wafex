@@ -729,6 +729,104 @@ int main() {
     CHECK(fex_vkGetDeviceProcAddr(dev, p) != nullptr);
   }
 
+  // Wave 5: separate sampler/sampled-image/storage-image, indirect draw/dispatch,
+  // blend constants, stencil ref, and timeline semaphores.
+  mock.decoded.clear();
+  VkBuffer ind_buf = nullptr;
+  VkBufferCreateInfo ind_ci{0, nullptr, 0, 256, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, 0, 0, nullptr};
+  CHECK(fex_vkCreateBuffer(dev, &ind_ci, nullptr, &ind_buf) == VK_SUCCESS && ind_buf != nullptr);
+
+  VkImage stor_img = nullptr;
+  VkImageCreateInfo stor_ci{0, nullptr, 0, 1, 37, {32, 32, 1}, 1, 1, 1, 0,
+                            VK_IMAGE_USAGE_STORAGE_BIT, 0, 0, nullptr, 0};
+  CHECK(fex_vkCreateImage(dev, &stor_ci, nullptr, &stor_img) == VK_SUCCESS && stor_img != nullptr);
+  VkImageView stor_view = nullptr;
+  VkImageViewCreateInfo stor_vci{0, nullptr, 0, stor_img, 1, 37, {0, 0, 0, 0}, {0x1u, 0, 1, 0, 1}};
+  CHECK(fex_vkCreateImageView(dev, &stor_vci, nullptr, &stor_view) == VK_SUCCESS);
+
+  VkDescriptorImageInfo sep_smp{smp, nullptr, 0};
+  VkDescriptorImageInfo sep_tex{nullptr, tex_view, 0};
+  VkDescriptorImageInfo sep_stor{nullptr, stor_view, 0};
+  VkWriteDescriptorSet sep_writes[3]{};
+  sep_writes[0].dstSet = dset;
+  sep_writes[0].dstBinding = 0;
+  sep_writes[0].descriptorCount = 1;
+  sep_writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+  sep_writes[0].pImageInfo = &sep_smp;
+  sep_writes[1].dstSet = dset;
+  sep_writes[1].dstBinding = 1;
+  sep_writes[1].descriptorCount = 1;
+  sep_writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  sep_writes[1].pImageInfo = &sep_tex;
+  sep_writes[2].dstSet = dset;
+  sep_writes[2].dstBinding = 2;
+  sep_writes[2].descriptorCount = 1;
+  sep_writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+  sep_writes[2].pImageInfo = &sep_stor;
+  fex_vkUpdateDescriptorSets(dev, 3, sep_writes, 0, nullptr);
+
+  VkCommandBuffer w5_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w5_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w5_cmd, &cbbi) == VK_SUCCESS);
+  const float blend_c[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+  fex_vkCmdSetBlendConstants(w5_cmd, blend_c);
+  fex_vkCmdSetStencilReference(w5_cmd, 3u, 0x5Au);
+  fex_vkCmdDrawIndirect(w5_cmd, ind_buf, 0, 2, 16);
+  fex_vkCmdDrawIndexedIndirect(w5_cmd, ind_buf, 64, 3, 20);
+  fex_vkCmdDispatchIndirect(w5_cmd, ind_buf, 128);
+  CHECK(fex_vkEndCommandBuffer(w5_cmd) == VK_SUCCESS);
+
+  VkSemaphoreTypeCreateInfo tl_type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, nullptr,
+                                    VK_SEMAPHORE_TYPE_TIMELINE, 5ull};
+  VkSemaphoreCreateInfo tl_ci{0, &tl_type, 0};
+  VkSemaphore tl_sem = nullptr;
+  CHECK(fex_vkCreateSemaphore(dev, &tl_ci, nullptr, &tl_sem) == VK_SUCCESS && tl_sem != nullptr);
+  uint64_t tl_val = 0;
+  CHECK(fex_vkGetSemaphoreCounterValue(dev, tl_sem, &tl_val) == VK_SUCCESS && tl_val == 5ull);
+
+  uint64_t wait_v = 5ull, sig_v = 10ull;
+  VkTimelineSemaphoreSubmitInfo tl_sub{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, nullptr,
+                                       1, &wait_v, 1, &sig_v};
+  uint32_t wait_stage = 0;
+  VkSubmitInfo w5_sub{0, &tl_sub, 1, &tl_sem, &wait_stage, 1, &w5_cmd, 1, &tl_sem};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w5_sub, nullptr) == VK_SUCCESS);
+  CHECK(fex_vkGetSemaphoreCounterValue(dev, tl_sem, &tl_val) == VK_SUCCESS && tl_val == 10ull);
+
+  VkSemaphoreSignalInfo sig_info{0, nullptr, tl_sem, 15ull};
+  CHECK(fex_vkSignalSemaphore(dev, &sig_info) == VK_SUCCESS);
+  uint64_t wait_target = 15ull;
+  VkSemaphoreWaitInfo wait_info{0, nullptr, 0, 1, &tl_sem, &wait_target};
+  CHECK(fex_vkWaitSemaphores(dev, &wait_info, 1000000ull) == VK_SUCCESS);
+
+  uint64_t timeout_target = 99ull;
+  VkSemaphoreWaitInfo to_info{0, nullptr, 0, 1, &tl_sem, &timeout_target};
+  CHECK(fex_vkWaitSemaphores(dev, &to_info, 1000ull) == VK_TIMEOUT);
+
+  bool saw_smp_only = false, saw_tex_only = false, saw_stor_img = false;
+  bool saw_draw_ind = false, saw_draw_idx_ind = false, saw_disp_ind = false;
+  bool saw_blend = false, saw_stencil = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
+      if (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY) saw_smp_only = true;
+      if (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY) saw_tex_only = true;
+      if (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE) saw_stor_img = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_DRAW_INDIRECT) saw_draw_ind = true;
+    if (c.type == FEX_GPU_VK_CMD_DRAW_INDEXED_INDIRECT) saw_draw_idx_ind = true;
+    if (c.type == FEX_GPU_VK_CMD_DISPATCH_INDIRECT) saw_disp_ind = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_BLEND_CONSTANTS) saw_blend = true;
+    if (c.type == FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE && c.w0 == 3u && c.w1 == 0x5Au) saw_stencil = true;
+  }
+  CHECK(saw_smp_only && saw_tex_only && saw_stor_img);
+  CHECK(saw_draw_ind && saw_draw_idx_ind && saw_disp_ind && saw_blend && saw_stencil);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkWaitSemaphoresKHR") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdDrawIndirect") != nullptr);
+
+  fex_vkDestroySemaphore(dev, tl_sem, nullptr);
+  fex_vkDestroyImageView(dev, stor_view, nullptr);
+  fex_vkDestroyImage(dev, stor_img, nullptr);
+  fex_vkDestroyBuffer(dev, ind_buf, nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);

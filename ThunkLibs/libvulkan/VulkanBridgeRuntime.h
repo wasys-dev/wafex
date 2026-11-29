@@ -36,12 +36,26 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_BUFFER_USAGE_STORAGE_BUFFER_BIT 0x00000020u
 #define VK_BUFFER_USAGE_INDEX_BUFFER_BIT 0x00000040u
 #define VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 0x00000080u
+#define VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT 0x00000100u
 
+#define VK_IMAGE_USAGE_STORAGE_BIT 0x00000008u
+
+#define VK_DESCRIPTOR_TYPE_SAMPLER 0u
 #define VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1u
+#define VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE 2u
+#define VK_DESCRIPTOR_TYPE_STORAGE_IMAGE 3u
 #define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER 6u
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
 #define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC 8u
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC 9u
+
+#define VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO 1000207002u
+#define VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO 1000207003u
+#define VK_SEMAPHORE_TYPE_BINARY 0u
+#define VK_SEMAPHORE_TYPE_TIMELINE 1u
+#ifndef VK_TIMEOUT
+#define VK_TIMEOUT 2
+#endif
 
 #define VK_ATTACHMENT_LOAD_OP_LOAD 0u
 #define VK_ATTACHMENT_LOAD_OP_CLEAR 1u
@@ -813,6 +827,38 @@ typedef struct VkSemaphoreCreateInfo {
   VkFlags flags;
 } VkSemaphoreCreateInfo;
 
+typedef struct VkSemaphoreTypeCreateInfo {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t semaphoreType;
+  uint64_t initialValue;
+} VkSemaphoreTypeCreateInfo;
+
+typedef struct VkTimelineSemaphoreSubmitInfo {
+  uint32_t sType;
+  const void* pNext;
+  uint32_t waitSemaphoreValueCount;
+  const uint64_t* pWaitSemaphoreValues;
+  uint32_t signalSemaphoreValueCount;
+  const uint64_t* pSignalSemaphoreValues;
+} VkTimelineSemaphoreSubmitInfo;
+
+typedef struct VkSemaphoreWaitInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t semaphoreCount;
+  const VkSemaphore* pSemaphores;
+  const uint64_t* pValues;
+} VkSemaphoreWaitInfo;
+
+typedef struct VkSemaphoreSignalInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkSemaphore semaphore;
+  uint64_t value;
+} VkSemaphoreSignalInfo;
+
 typedef struct VkAttachmentDescription {
   VkFlags flags;
   uint32_t format;
@@ -901,6 +947,14 @@ void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassB
 void fex_vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_t srcImageLayout, VkImage dstImage, uint32_t dstImageLayout, uint32_t regionCount, const VkImageBlit* pRegions, uint32_t filter);
 void fex_vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo);
 void fex_vkCmdEndRendering(VkCommandBuffer commandBuffer);
+void fex_vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
+void fex_vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
+void fex_vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset);
+void fex_vkCmdSetBlendConstants(VkCommandBuffer commandBuffer, const float blendConstants[4]);
+void fex_vkCmdSetStencilReference(VkCommandBuffer commandBuffer, VkFlags faceMask, uint32_t reference);
+VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t* pValue);
+VkResult fex_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo);
+VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitInfo, uint64_t timeout);
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount, const VkBuffer* pBuffers, const VkDeviceSize* pOffsets);
 void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t indexType);
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
