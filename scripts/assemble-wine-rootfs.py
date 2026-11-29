@@ -346,6 +346,7 @@ def main():
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
+    parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
     args = parser.parse_args()
@@ -409,6 +410,15 @@ def main():
             ws_dst.chmod(0o755)
             staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64"
 
+        staged_dxvk_probe = None
+        if args.dxvk_probe is not None:
+            probe_src = args.dxvk_probe.resolve(strict=True)
+            probe_dst = rootfs / "tmp/wineprefix/drive_c/dxvk_probe.exe"
+            probe_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(probe_src, probe_dst)
+            probe_dst.chmod(0o755)
+            staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe"
+
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
@@ -425,6 +435,7 @@ def main():
         staged_dxvk_dlls = []
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
+        staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe" if args.dxvk_probe is not None else None
 
     manifest = {
         "schemaVersion": 1,
@@ -440,6 +451,7 @@ def main():
         "guestThunks": staged_guest,
         "dxvkTarball": str(dxvk_tarball_path) if dxvk_tarball_path else None,
         "dxvkDlls": staged_dxvk_dlls,
+        "dxvkProbe": staged_dxvk_probe,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
         "wineserverWasm64": staged_wineserver_wasm64,
