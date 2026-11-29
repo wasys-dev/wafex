@@ -625,6 +625,60 @@ void TestClientSideVertexArraysOnDrawArrays() {
   fex::gpu::DestroyGpuContext(ctx);
 }
 
+void TestClientIndexStagingAndGLES3InstancedMipmap() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(14);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  const float verts[8] = {0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f};
+  const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+  fex_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, verts);
+  fex_glEnableVertexAttribArray(0);
+  fex_glDrawElements(GL_TRIANGLES, 6, 0x1403u /* GL_UNSIGNED_SHORT */, indices);
+
+  fex_glVertexAttribDivisor(1, 2);
+  fex_glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 4);
+  fex_glDrawElementsInstanced(GL_TRIANGLES, 6, 0x1403u, indices, 5);
+  fex_glGenerateMipmap(GL_TEXTURE_2D);
+  fex_glFlush();
+
+  bool saw_synthetic_ebo = false;
+  bool saw_draw_elements_zero_off = false;
+  bool saw_divisor = false;
+  bool saw_draw_arrays_inst = false;
+  bool saw_draw_elements_inst = false;
+  bool saw_gen_mipmap = false;
+  for (const auto& p : mock.decoded) {
+    if (p.type == FEX_GPU_CMD_CREATE_BUFFER && p.arg0 == 0x80000100u) {
+      saw_synthetic_ebo = true;
+    } else if (p.type == FEX_GPU_CMD_DRAW_ELEMENTS && p.arg0 == GL_TRIANGLES && p.arg1 == 6u) {
+      saw_draw_elements_zero_off = true;
+    } else if (p.type == FEX_GPU_GL_CMD_VERTEX_ATTRIB_DIVISOR && p.arg0 == 1u && p.arg1 == 2u) {
+      saw_divisor = true;
+    } else if (p.type == FEX_GPU_GL_CMD_DRAW_ARRAYS_INSTANCED && p.arg0 == GL_TRIANGLES) {
+      saw_draw_arrays_inst = true;
+    } else if (p.type == FEX_GPU_GL_CMD_DRAW_ELEMENTS_INSTANCED && p.arg0 == GL_TRIANGLES && p.arg1 == 6u) {
+      saw_draw_elements_inst = true;
+    } else if (p.type == FEX_GPU_GL_CMD_GENERATE_MIPMAP && p.arg0 == GL_TEXTURE_2D) {
+      saw_gen_mipmap = true;
+    }
+  }
+  assert(saw_synthetic_ebo && saw_draw_elements_zero_off);
+  assert(saw_divisor && saw_draw_arrays_inst && saw_draw_elements_inst && saw_gen_mipmap);
+
+  fex::gpu::DestroyGpuContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -635,5 +689,6 @@ int main() {
   TestFBOAndResourceLifecycleOpcodes();
   TestGL1DisplayListAndMatrixPipeline();
   TestClientSideVertexArraysOnDrawArrays();
+  TestClientIndexStagingAndGLES3InstancedMipmap();
   return 0;
 }

@@ -734,6 +734,76 @@ void StageClientVertexArrays(fex::gpu::GpuContextState* ctx, GLint first, GLsize
     ctx->Enqueue(FEX_GPU_CMD_VERTEX_ATTRIB_PTR, ptr_pkt);
   }
 }
+bool StageClientElementIndices(fex::gpu::GpuContextState* ctx, GLsizei count, GLenum type,
+                               const void* indices, uint32_t& out_index_offset) {
+  if (!ctx || count < 0) {
+    return false;
+  }
+  if (ctx->bound_element_buffer != 0 || !indices || count == 0) {
+    out_index_offset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(indices));
+    return true;
+  }
+  size_t elem_size = 0;
+  switch (type) {
+    case 0x1401u: // GL_UNSIGNED_BYTE
+      elem_size = 1u;
+      break;
+    case 0x1403u: // GL_UNSIGNED_SHORT
+      elem_size = 2u;
+      break;
+    case 0x1405u: // GL_UNSIGNED_INT
+      elem_size = 4u;
+      break;
+    default:
+      return false;
+  }
+  const size_t total_bytes = static_cast<size_t>(count) * elem_size;
+  if (total_bytes == 0 || total_bytes > 16u * 1024u * 1024u) {
+    return false;
+  }
+  std::vector<uint8_t> idx_buf(total_bytes);
+  if (!ReadClientArrayBytes(idx_buf.data(), reinterpret_cast<uint64_t>(indices), total_bytes)) {
+    return false;
+  }
+  uint32_t max_idx = 0;
+  for (GLsizei i = 0; i < count; ++i) {
+    uint32_t val = 0;
+    if (elem_size == 1u) {
+      val = idx_buf[static_cast<size_t>(i)];
+    } else if (elem_size == 2u) {
+      uint16_t v16 = 0;
+      std::memcpy(&v16, idx_buf.data() + static_cast<size_t>(i) * 2u, 2u);
+      val = v16;
+    } else {
+      std::memcpy(&val, idx_buf.data() + static_cast<size_t>(i) * 4u, 4u);
+    }
+    if (val > max_idx) {
+      max_idx = val;
+    }
+  }
+  StageClientVertexArrays(ctx, 0, static_cast<GLsizei>(max_idx + 1u));
+
+  constexpr uint32_t kSyntheticEboId = 0x80000100u;
+  FexGpuCmdCreateBuffer create_pkt{};
+  create_pkt.buffer_id = kSyntheticEboId;
+  create_pkt.target = GL_ELEMENT_ARRAY_BUFFER;
+  ctx->Enqueue(FEX_GPU_CMD_CREATE_BUFFER, create_pkt);
+
+  const uint32_t off = ctx->AllocStaging(idx_buf.data(), static_cast<uint32_t>(total_bytes));
+  if (off == UINT32_MAX) {
+    return false;
+  }
+  FexGpuCmdBufferDataStaging data_pkt{};
+  data_pkt.buffer_id = kSyntheticEboId;
+  data_pkt.target = GL_ELEMENT_ARRAY_BUFFER;
+  data_pkt.staging_offset = off;
+  data_pkt.data_bytes = static_cast<uint32_t>(total_bytes);
+  data_pkt.usage = 0x88E0u; // GL_STREAM_DRAW
+  ctx->Enqueue(FEX_GPU_CMD_BUFFER_DATA_STAGING, data_pkt);
+
+  out_index_offset = 0u;
+  return true;
+}
 } // namespace
 
 void fex_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
@@ -754,12 +824,70 @@ void fex_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
   if (!ctx || count < 0) {
     return;
   }
+  uint32_t index_offset = 0u;
+  if (!StageClientElementIndices(ctx, count, type, indices, index_offset)) {
+    return;
+  }
   FexGpuCmdDrawElements pkt{};
   pkt.mode = mode;
   pkt.count = static_cast<uint32_t>(count);
   pkt.index_type = type;
-  pkt.index_offset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(indices));
+  pkt.index_offset = index_offset;
   ctx->Enqueue(FEX_GPU_CMD_DRAW_ELEMENTS, pkt);
+}
+
+void fex_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || count < 0 || instancecount < 0) {
+    return;
+  }
+  StageClientVertexArrays(ctx, first, count);
+  FexGpuCmdDrawArraysInstanced pkt{};
+  pkt.mode = mode;
+  pkt.first = first;
+  pkt.count = static_cast<uint32_t>(count);
+  pkt.instance_count = static_cast<uint32_t>(instancecount);
+  ctx->Enqueue(FEX_GPU_GL_CMD_DRAW_ARRAYS_INSTANCED, pkt);
+}
+
+void fex_glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void* indices,
+                                 GLsizei instancecount) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx || count < 0 || instancecount < 0) {
+    return;
+  }
+  uint32_t index_offset = 0u;
+  if (!StageClientElementIndices(ctx, count, type, indices, index_offset)) {
+    return;
+  }
+  FexGpuCmdDrawElementsInstanced pkt{};
+  pkt.mode = mode;
+  pkt.count = static_cast<uint32_t>(count);
+  pkt.index_type = type;
+  pkt.index_offset = index_offset;
+  pkt.instance_count = static_cast<uint32_t>(instancecount);
+  ctx->Enqueue(FEX_GPU_GL_CMD_DRAW_ELEMENTS_INSTANCED, pkt);
+}
+
+void fex_glVertexAttribDivisor(GLuint index, GLuint divisor) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdVertexAttribDivisor pkt{};
+  pkt.index = index;
+  pkt.divisor = divisor;
+  ctx->Enqueue(FEX_GPU_GL_CMD_VERTEX_ATTRIB_DIVISOR, pkt);
+}
+
+void fex_glGenerateMipmap(GLenum target) {
+  auto* ctx = fex::gpu::GetCurrentGpuContext();
+  if (!ctx) {
+    return;
+  }
+  FexGpuCmdGenerateMipmap pkt{};
+  pkt.target = target;
+  ctx->Enqueue(FEX_GPU_GL_CMD_GENERATE_MIPMAP, pkt);
 }
 
 void fex_glFlush(void) {

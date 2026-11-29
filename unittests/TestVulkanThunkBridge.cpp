@@ -543,6 +543,78 @@ int main() {
   CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdCopyImage") != nullptr);
   fex_vkDestroyFramebuffer(dev, off_fb, nullptr);
 
+  // Wave 3: loadOp=LOAD -> 0x10D flag 2u, STORAGE_BUFFER/_DYNAMIC -> 0x10A flag 4u,
+  // CreateImage mipLevels+samples -> 0x106 hdr.flags, STORAGE_BUFFER_BIT in CreateBuffer.
+  mock.decoded.clear();
+  VkAttachmentDescription load_att{0, 44, 1, VK_ATTACHMENT_LOAD_OP_LOAD, 0, 2, 2, 0, 1};
+  VkRenderPassCreateInfo load_rpci{0, nullptr, 0, 1, &load_att, 0, nullptr, 0, nullptr};
+  VkRenderPass load_rp = nullptr;
+  CHECK(fex_vkCreateRenderPass(dev, &load_rpci, nullptr, &load_rp) == VK_SUCCESS && load_rp != nullptr);
+
+  VkCommandBuffer w3_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w3_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w3_cmd, &cbbi) == VK_SUCCESS);
+  VkRenderPassBeginInfo load_rpbi{0, nullptr, load_rp, fb, {{0, 0}, {64, 64}}, 0, nullptr};
+  fex_vkCmdBeginRenderPass(w3_cmd, &load_rpbi, 0);
+  fex_vkCmdEndRenderPass(w3_cmd);
+  CHECK(fex_vkEndCommandBuffer(w3_cmd) == VK_SUCCESS);
+  VkSubmitInfo w3_sub{0, nullptr, 0, nullptr, nullptr, 1, &w3_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w3_sub, nullptr) == VK_SUCCESS);
+
+  VkBuffer storage_buf = nullptr;
+  VkBufferCreateInfo sbuf_ci{0, nullptr, 0, 128,
+                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             0, 0, nullptr};
+  CHECK(fex_vkCreateBuffer(dev, &sbuf_ci, nullptr, &storage_buf) == VK_SUCCESS && storage_buf != nullptr);
+
+  VkDescriptorBufferInfo sb_info{storage_buf, 0, 128};
+  VkWriteDescriptorSet sb_writes[2]{};
+  sb_writes[0].dstSet = dset;
+  sb_writes[0].dstBinding = 2;
+  sb_writes[0].descriptorCount = 1;
+  sb_writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  sb_writes[0].pBufferInfo = &sb_info;
+  sb_writes[1].dstSet = dset;
+  sb_writes[1].dstBinding = 3;
+  sb_writes[1].descriptorCount = 1;
+  sb_writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+  sb_writes[1].pBufferInfo = &sb_info;
+  fex_vkUpdateDescriptorSets(dev, 2, sb_writes, 0, nullptr);
+
+  VkImage mip_img = nullptr;
+  VkImageCreateInfo mip_ci{0, nullptr, 0, 1, 44, {32, 32, 1}, 4, 1, 2, 0, 0x10u, 0, 0, nullptr, 0};
+  CHECK(fex_vkCreateImage(dev, &mip_ci, nullptr, &mip_img) == VK_SUCCESS && mip_img != nullptr);
+  CHECK(fex_vkQueueSubmit(queue, 0, nullptr, nullptr) == VK_SUCCESS);
+
+  bool saw_load_color = false;
+  uint32_t storage_bg_count = 0;
+  bool saw_mip_samples_flags = false;
+  bool saw_storage_buf_create = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDER_PASS &&
+        (c.flags & FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR) != 0u) {
+      saw_load_color = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP &&
+        (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER) != 0u) {
+      ++storage_bg_count;
+    }
+    if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE &&
+        (c.flags & 0xFFu) == 4u && ((c.flags >> 8) & 0xFFu) == 2u) {
+      saw_mip_samples_flags = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER && c.w0 != 0u) {
+      saw_storage_buf_create = true;
+    }
+  }
+  CHECK(saw_load_color);
+  CHECK(storage_bg_count == 2u);
+  CHECK(saw_mip_samples_flags);
+  CHECK(saw_storage_buf_create);
+  fex_vkDestroyImage(dev, mip_img, nullptr);
+  fex_vkDestroyBuffer(dev, storage_buf, nullptr);
+  fex_vkDestroyRenderPass(dev, load_rp, nullptr);
+
   fex_vkDestroyPipelineCache(dev, pc, nullptr);
   fex_vkDestroyFramebuffer(dev, fb, nullptr);
   fex_vkDestroyRenderPass(dev, rp, nullptr);

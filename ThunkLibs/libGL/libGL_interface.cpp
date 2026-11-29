@@ -35,6 +35,10 @@ template<> struct fex_gen_config<&::fex_glBindTexture> : fexgen::custom_host_imp
 template<> struct fex_gen_config<&::fex_glTexImage2D> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glDrawArrays> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glDrawElements> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glDrawArraysInstanced> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glDrawElementsInstanced> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glVertexAttribDivisor> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_glGenerateMipmap> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glFlush> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glFinish> : fexgen::custom_host_impl {};
 template<> struct fex_gen_config<&::fex_glEnable> : fexgen::custom_host_impl {};
