@@ -472,6 +472,9 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
       }
       return ErrorResult(EOPNOTSUPP);
     case FEX::HLE::x64::SYSCALL_x64_madvise:
+    case FEX::HLE::x64::SYSCALL_x64_set_robust_list:
+    case FEX::HLE::x64::SYSCALL_x64_get_robust_list:
+    case FEX::HLE::x64::SYSCALL_x64_rseq:
       return 0;
     case FEX::HLE::x64::SYSCALL_x64_arch_prctl:
     case FEX::HLE::x64::SYSCALL_x64_rt_sigreturn:
@@ -531,6 +534,29 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     case FEX::HLE::x64::SYSCALL_x64_sched_yield:
     case FEX::HLE::x64::SYSCALL_x64_prlimit_64:
     case FEX::HLE::x64::SYSCALL_x64_set_tid_address:
+    case FEX::HLE::x64::SYSCALL_x64_getrandom:
+    case FEX::HLE::x64::SYSCALL_x64_prctl:
+    case FEX::HLE::x64::SYSCALL_x64_sigaltstack:
+    case FEX::HLE::x64::SYSCALL_x64_eventfd2:
+    case FEX::HLE::x64::SYSCALL_x64_epoll_create1:
+    case FEX::HLE::x64::SYSCALL_x64_epoll_ctl:
+    case FEX::HLE::x64::SYSCALL_x64_epoll_wait:
+    case FEX::HLE::x64::SYSCALL_x64_epoll_pwait:
+    case FEX::HLE::x64::SYSCALL_x64_memfd_create:
+    case FEX::HLE::x64::SYSCALL_x64_ftruncate:
+    case FEX::HLE::x64::SYSCALL_x64_statx:
+    case FEX::HLE::x64::SYSCALL_x64_fstatfs:
+    case FEX::HLE::x64::SYSCALL_x64_readlink:
+    case FEX::HLE::x64::SYSCALL_x64_readlinkat:
+    case FEX::HLE::x64::SYSCALL_x64_getcwd:
+    case FEX::HLE::x64::SYSCALL_x64_getdents64:
+    case FEX::HLE::x64::SYSCALL_x64_flock:
+    case FEX::HLE::x64::SYSCALL_x64_fsync:
+    case FEX::HLE::x64::SYSCALL_x64_fdatasync:
+    case FEX::HLE::x64::SYSCALL_x64_sched_getaffinity:
+    case FEX::HLE::x64::SYSCALL_x64_sched_setaffinity:
+    case FEX::HLE::x64::SYSCALL_x64_getpriority:
+    case FEX::HLE::x64::SYSCALL_x64_setpriority:
     case FEX::HLE::x64::SYSCALL_x64_execve:
     case FEX::HLE::x64::SYSCALL_x64_execveat:
       return std::nullopt;
