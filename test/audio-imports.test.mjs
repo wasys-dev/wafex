@@ -8,6 +8,7 @@ import {
   FexAudioFormat,
   createAudioImports,
 } from "../runtime/private-audio/AudioImports.js";
+import { createWebAudioPlayer } from "../runtime/private-audio/WebAudioPlayer.js";
 
 function writeRingBytes(memory, ringOffset, capacityBytes, payload) {
   const header = new DataView(memory.buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
@@ -88,4 +89,93 @@ test("fex_audio_v1 stream_open, write_notify, wraparound, pause, underrun, and r
   assert.equal(audio.getStream(handle), undefined);
   assert.equal(api.stream_close(handle), -9);
   assert.equal(events[events.length - 1][0], "close");
+});
+
+test("AudioImports onPcmChunk wraparound + WebAudioPlayer headless and buffersource backends", () => {
+  const player = createWebAudioPlayer();
+  assert.equal(player.getStats().backend, "headless");
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (chunk) => {
+      chunks.push(chunk);
+      player.enqueuePcm(chunk);
+    },
+    onStreamPause: (ev) => player.setPaused(ev.handle, ev.paused),
+    onStreamClose: (ev) => player.closeStream(ev.handle),
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  const ringOffset = 3072;
+  const capacityBytes = 8; // 2 stereo S16LE frames
+  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  assert.equal(handle, 1);
+
+  // Frame 1: [+16384, -16384] -> [+0.5, -0.5]
+  const f1 = new Uint8Array(4);
+  new DataView(f1.buffer).setInt16(0, 16384, true);
+  new DataView(f1.buffer).setInt16(2, -16384, true);
+  writeRingBytes(memory, ringOffset, capacityBytes, f1);
+  assert.equal(api.stream_write_notify(handle, 4), 4);
+
+  // Frame 2 + Frame 3 (wraps around 8B ring): [+32767, 0], [-32768, +16384]
+  const f23 = new Uint8Array(8);
+  const dv23 = new DataView(f23.buffer);
+  dv23.setInt16(0, 32767, true);
+  dv23.setInt16(2, 0, true);
+  dv23.setInt16(4, -32768, true);
+  dv23.setInt16(6, 16384, true);
+  writeRingBytes(memory, ringOffset, capacityBytes, f23);
+  assert.equal(api.stream_write_notify(handle, 8), 8);
+
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].samples instanceof Float32Array);
+  assert.ok(Math.abs(chunks[0].samples[0] - 0.5) < 1e-4);
+  assert.ok(Math.abs(chunks[0].samples[1] + 0.5) < 1e-4);
+
+  const stats = player.getStats();
+  assert.equal(stats.streams, 1);
+  assert.equal(stats.chunksReceived, 2);
+  assert.equal(stats.framesEnqueued, 3);
+  assert.equal(stats.framesPlayed, 3);
+  assert.ok(stats.peakRms > 0.4);
+
+  // Pause & close
+  assert.equal(api.stream_pause(handle, 1), 0);
+  player.enqueuePcm({ handle, sampleRate: 48000, channels: 2, samples: new Float32Array([1, 1]) });
+  assert.equal(player.getStats().framesEnqueued, 4);
+  assert.equal(player.getStats().framesPlayed, 3);
+
+  assert.equal(api.stream_close(handle), 0);
+  assert.equal(player.getStats().streams, 0);
+  player.close();
+
+  // Mock buffersource AudioContext
+  const started = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = "running";
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    createBuffer(channels, length, sampleRate) {
+      const chData = Array.from({ length: channels }, () => new Float32Array(length));
+      return { channels, length, sampleRate, getChannelData: (c) => chData[c] };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect: () => {},
+        start: (t) => started.push(t),
+      };
+    }
+    close() {}
+  }
+  const bufPlayer = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  assert.equal(bufPlayer.getStats().backend, "buffersource");
+  bufPlayer.enqueuePcm({ handle: 2, sampleRate: 48000, channels: 2, samples: new Float32Array([0.25, -0.25]) });
+  assert.equal(started.length, 1);
+  bufPlayer.close();
 });

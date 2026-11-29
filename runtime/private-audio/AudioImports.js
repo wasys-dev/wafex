@@ -65,6 +65,7 @@ export function createAudioImports(options) {
     memory,
     onStreamOpen,
     onStreamWrite,
+    onPcmChunk,
     onStreamPause,
     onStreamClose,
     maxStreams = 16,
@@ -177,6 +178,35 @@ export function createAudioImports(options) {
         handle,
         bytesWritten: written,
         queuedBytes,
+      });
+    }
+    if (typeof onPcmChunk === "function" && queuedBytes >= stream.frameBytes) {
+      const frames = Math.floor(queuedBytes / stream.frameBytes);
+      const bytesToConsume = frames * stream.frameBytes;
+      const sampleCount = frames * stream.channels;
+      const samples = new Float32Array(sampleCount);
+      const bps = stream.frameBytes / stream.channels;
+      const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+      const dataView = new DataView(buffer);
+
+      for (let i = 0; i < sampleCount; i += 1) {
+        const byteOff = ((readPos + i * bps) % stream.capacityBytes) >>> 0;
+        const absOff = dataBase + byteOff;
+        if (stream.format === FexAudioFormat.S16LE) {
+          samples[i] = dataView.getInt16(absOff, true) / 32768;
+        } else if (stream.format === FexAudioFormat.F32LE) {
+          samples[i] = dataView.getFloat32(absOff, true);
+        } else if (stream.format === FexAudioFormat.S32LE) {
+          samples[i] = dataView.getInt32(absOff, true) / 2147483648;
+        }
+      }
+      view.setUint32(4, (readPos + bytesToConsume) >>> 0, true);
+      stream.totalBytesConsumed += bytesToConsume;
+      onPcmChunk({
+        handle,
+        sampleRate: stream.sampleRate,
+        channels: stream.channels,
+        samples,
       });
     }
     return queuedBytes;
