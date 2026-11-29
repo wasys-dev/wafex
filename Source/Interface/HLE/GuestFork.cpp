@@ -166,6 +166,9 @@ int RunBorrowedChild(void* Opaque) {
       }
     }
     Handler->RegisterTLSState(Child);
+    if (Launch.PrivateCopy) {
+      Child->Thread->CurrentFrame->WasmAddressSpace = ChildAddressSpace.get();
+    }
     Handler->TM.TrackThread(Child);
     Child->StatusCode = 125;
     BorrowedChildDispatch Dispatch {*Child, Launch};
@@ -463,7 +466,17 @@ std::optional<std::uint64_t> TryWasmBorrowedForkSyscall(FEXCore::Core::CpuStateF
     case FEX::HLE::x64::SYSCALL_x64_mprotect:
     case FEX::HLE::x64::SYSCALL_x64_mremap:
     case FEX::HLE::x64::SYSCALL_x64_brk:
+      if (ShouldTraceFork()) {
+        std::fprintf(stderr, "[fex-fork] TryWasmBorrowedForkSyscall(private=1): memory syscall %llu rejected (-EOPNOTSUPP)\n",
+                     static_cast<unsigned long long>(Number));
+      }
       return ErrorResult(EOPNOTSUPP);
+    case FEX::HLE::x64::SYSCALL_x64_madvise:
+      return 0;
+    case FEX::HLE::x64::SYSCALL_x64_arch_prctl:
+    case FEX::HLE::x64::SYSCALL_x64_rt_sigreturn:
+    case FEX::HLE::x64::SYSCALL_x64_getrlimit:
+    case FEX::HLE::x64::SYSCALL_x64_setrlimit:
     case FEX::HLE::x64::SYSCALL_x64_read:
     case FEX::HLE::x64::SYSCALL_x64_write:
     case FEX::HLE::x64::SYSCALL_x64_writev:
