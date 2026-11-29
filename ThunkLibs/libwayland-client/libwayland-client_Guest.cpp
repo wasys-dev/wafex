@@ -21,6 +21,8 @@ $end_info$
 
 LOAD_LIB(libwayland-client)
 
+struct wl_event_queue;
+
 namespace {
 
 struct MutexGuard {
@@ -693,6 +695,7 @@ struct GuestWlProxy {
   void (**listener)(void);
   void* user_data;
   const char* const* tag;
+  ::wl_event_queue* queue;
   wl_display* real_display;
   GuestWlProxy* parent_surface;
   GuestWlProxy* child_toplevel;
@@ -1227,6 +1230,37 @@ int wl_display_prepare_read(wl_display* display) {
   return display ? 0 : -1;
 }
 
+struct wl_event_queue {
+  wl_display* display;
+};
+
+struct wl_event_queue* wl_display_create_queue(wl_display* display) {
+  if (!display) return nullptr;
+  auto* q = static_cast<struct wl_event_queue*>(std::calloc(1, sizeof(struct wl_event_queue)));
+  if (q) {
+    q->display = display;
+  }
+  return q;
+}
+
+void wl_event_queue_destroy(struct wl_event_queue* queue) {
+  if (!queue) return;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    for (size_t i = 0; i < g_proxy_count; ++i) {
+      if (g_proxies[i] && g_proxies[i]->queue == queue) {
+        g_proxies[i]->queue = nullptr;
+      }
+    }
+  }
+  std::free(queue);
+}
+
+int wl_display_prepare_read_queue(wl_display* display, struct wl_event_queue* queue) {
+  (void)queue;
+  return wl_display_prepare_read(display);
+}
+
 int wl_display_read_events(wl_display* display) {
   if (!display) return -1;
   SyncWakePipe(display, false);
@@ -1350,6 +1384,47 @@ uint32_t wl_proxy_get_id(struct wl_proxy* proxy) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(proxy);
   return px ? px->id : 0u;
+}
+
+const char* wl_proxy_get_class(struct wl_proxy* proxy) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestWlProxy* px = FindProxyLocked(proxy);
+  if (!px) return nullptr;
+  switch (px->kind) {
+    case PROXY_DISPLAY: return "wl_display";
+    case PROXY_REGISTRY: return "wl_registry";
+    case PROXY_CALLBACK: return "wl_callback";
+    case PROXY_COMPOSITOR: return "wl_compositor";
+    case PROXY_SURFACE: return "wl_surface";
+    case PROXY_REGION: return "wl_region";
+    case PROXY_SHM: return "wl_shm";
+    case PROXY_SHM_POOL: return "wl_shm_pool";
+    case PROXY_BUFFER: return "wl_buffer";
+    case PROXY_SEAT: return "wl_seat";
+    case PROXY_POINTER: return "wl_pointer";
+    case PROXY_KEYBOARD: return "wl_keyboard";
+    case PROXY_TOUCH: return "wl_touch";
+    case PROXY_OUTPUT: return "wl_output";
+    case PROXY_SUBCOMPOSITOR: return "wl_subcompositor";
+    case PROXY_SUBSURFACE: return "wl_subsurface";
+    case PROXY_DATA_DEVICE_MANAGER: return "wl_data_device_manager";
+    case PROXY_DATA_DEVICE: return "wl_data_device";
+    case PROXY_DATA_SOURCE: return "wl_data_source";
+    case PROXY_DATA_OFFER: return "wl_data_offer";
+    case PROXY_XDG_WM_BASE: return "xdg_wm_base";
+    case PROXY_XDG_SURFACE: return "xdg_surface";
+    case PROXY_XDG_TOPLEVEL: return "xdg_toplevel";
+    case PROXY_XDG_POSITIONER: return "xdg_positioner";
+    case PROXY_XDG_POPUP: return "xdg_popup";
+    default: return nullptr;
+  }
+}
+
+void wl_proxy_set_queue(struct wl_proxy* proxy, struct wl_event_queue* queue) {
+  MutexGuard lock(&g_wl_guest_mutex);
+  if (GuestWlProxy* px = FindProxyLocked(proxy)) {
+    px->queue = queue;
+  }
 }
 
 void wl_proxy_set_tag(struct wl_proxy* proxy, const char* const* tag) {
@@ -1745,6 +1820,34 @@ static struct wl_proxy* ProxyMarshalV(struct wl_proxy* proxy, uint32_t opcode,
         }
         wl_data_source* real_src =
             src_px ? static_cast<wl_data_source*>(src_px->handle) : static_cast<wl_data_source*>(src_arg);
+        if (src_px && src_px->kind == PROXY_DATA_SOURCE && src_px->listener && src_px->listener[1] &&
+            real_src) {
+          int fds[2]{-1, -1};
+          if (::pipe2(fds, O_CLOEXEC) == 0) {
+            using SendFn = void (*)(void*, void*, const char*, int32_t);
+            reinterpret_cast<SendFn>(src_px->listener[1])(
+                src_px->user_data, src_px, "text/plain;charset=utf-8", fds[1]);
+            (void)::fcntl(fds[0], F_SETFL, O_NONBLOCK);
+            constexpr size_t kPrefixLen = 23; // strlen("__fex_clipboard_utf8__:")
+            constexpr size_t kMaxClip = 65536;
+            auto* buf = static_cast<char*>(std::malloc(kPrefixLen + kMaxClip + 1));
+            if (buf) {
+              std::memcpy(buf, "__fex_clipboard_utf8__:", kPrefixLen);
+              size_t total = 0;
+              while (total < kMaxClip) {
+                const ssize_t n = ::read(fds[0], buf + kPrefixLen + total, kMaxClip - total);
+                if (n <= 0) break;
+                total += static_cast<size_t>(n);
+              }
+              if (total > 0) {
+                buf[kPrefixLen + total] = '\0';
+                fex_wl_data_source_offer(real_src, buf);
+              }
+              std::free(buf);
+            }
+            ::close(fds[0]);
+          }
+        }
         fex_wl_data_device_set_selection(static_cast<wl_data_device*>(px->handle), real_src, serial);
       }
       break;
@@ -1840,5 +1943,22 @@ void wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t 
   fex_wl_data_offer_receive(offer, mime_type, fd);
 }
 void wl_data_offer_destroy(wl_data_offer* offer) { fex_wl_data_offer_destroy(offer); }
+
+static char* g_guest_clipboard_text = nullptr;
+static uint32_t g_guest_clipboard_len = 0;
+
+void fex_wl_clipboard_set_text(const char* text, uint32_t len) {
+  std::free(g_guest_clipboard_text);
+  g_guest_clipboard_text = nullptr;
+  g_guest_clipboard_len = 0;
+  if (text && len > 0) {
+    g_guest_clipboard_text = static_cast<char*>(std::malloc(len + 1));
+    if (g_guest_clipboard_text) {
+      std::memcpy(g_guest_clipboard_text, text, len);
+      g_guest_clipboard_text[len] = '\0';
+      g_guest_clipboard_len = len;
+    }
+  }
+}
 
 } // extern "C"

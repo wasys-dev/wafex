@@ -1180,6 +1180,58 @@ int main() {
   CHECK(fex_vkGetDeviceProcAddr(dev, "vkCreateSamplerYcbcrConversionKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(dev, "vkGetImageSubresourceLayout") != nullptr);
 
+  // Wave 11: Mesa 25.2 Zink extensions, vkCmdBindVertexBuffers2{,EXT}, dynamic state 2.
+  uint32_t w11_ext_count = 0u;
+  CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &w11_ext_count, nullptr) ==
+        VK_SUCCESS);
+  std::vector<VkExtensionProperties> w11_exts(w11_ext_count);
+  CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &w11_ext_count, w11_exts.data()) ==
+        VK_SUCCESS);
+  auto has_ext = [&](const char* target) {
+    for (const auto& e : w11_exts) {
+      if (std::strcmp(e.extensionName, target) == 0) return true;
+    }
+    return false;
+  };
+  CHECK(has_ext("VK_KHR_maintenance3") && has_ext("VK_KHR_bind_memory2") &&
+        has_ext("VK_KHR_get_memory_requirements2") && has_ext("VK_KHR_dedicated_allocation") &&
+        has_ext("VK_KHR_external_memory") && has_ext("VK_KHR_external_semaphore") &&
+        has_ext("VK_KHR_external_fence") && has_ext("VK_EXT_extended_dynamic_state2") &&
+        has_ext("VK_KHR_swapchain_mutable_format") && has_ext("VK_KHR_image_format_list"));
+
+  VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2_f{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, nullptr, 0, 0, 0};
+  VkPhysicalDeviceFeatures2 f2_w11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &eds2_f, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w11);
+  CHECK(eds2_f.extendedDynamicState2 == VK_TRUE && eds2_f.extendedDynamicState2LogicOp == VK_TRUE &&
+        eds2_f.extendedDynamicState2PatchControlPoints == VK_TRUE);
+
+  mock.decoded.clear();
+  VkCommandBuffer w11_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w11_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w11_cmd, &cbbi) == VK_SUCCESS);
+  VkDeviceSize vb2_off = 16ull, vb2_sz = 128ull, vb2_str = 32ull;
+  fex_vkCmdBindVertexBuffers2(w11_cmd, 1u, 1u, &buf, &vb2_off, &vb2_sz, &vb2_str);
+  fex_vkCmdSetPatchControlPointsEXT(w11_cmd, 3u);
+  fex_vkCmdSetRasterizerDiscardEnable(w11_cmd, VK_FALSE);
+  fex_vkCmdSetDepthBiasEnable(w11_cmd, VK_TRUE);
+  fex_vkCmdSetLogicOpEXT(w11_cmd, 3u);
+  fex_vkCmdSetPrimitiveRestartEnable(w11_cmd, VK_FALSE);
+  CHECK(fex_vkEndCommandBuffer(w11_cmd) == VK_SUCCESS);
+  VkSubmitInfo w11_sub{0, nullptr, 0, nullptr, nullptr, 1, &w11_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w11_sub, nullptr) == VK_SUCCESS);
+
+  bool saw_vb2 = false;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS && c.w0 == 1u) {
+      saw_vb2 = true;
+    }
+  }
+  CHECK(saw_vb2);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdBindVertexBuffers2EXT") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdSetPrimitiveRestartEnableEXT") != nullptr);
+  CHECK(fex_vkGetDeviceProcAddr(dev, "vkCmdSetPatchControlPointsEXT") != nullptr);
+
   fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
   fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
   fex_vkDestroyImageView(dev, mrt_v0, nullptr);

@@ -378,6 +378,9 @@ int main() {
     ::close(clip_pipe[0]);
     fex_wl_data_offer_destroy(dd_state.last_sel);
   }
+  fex_wl_data_source_offer(dsrc, "__fex_clipboard_utf8__:guest-pipe-selection");
+  fex_wl_data_device_set_selection(ddev, dsrc, 43u);
+  CHECK(g_mock_host_clipboard == "guest-pipe-selection");
   fex_wl_data_source_destroy(dsrc);
 
   xdg_surface* xdg_parent = fex_xdg_wm_base_get_xdg_surface(nullptr, w1);

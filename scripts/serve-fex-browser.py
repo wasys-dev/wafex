@@ -13,11 +13,11 @@ from urllib.parse import urlencode
 from bundle_manifest import NIX_STORE, read_bundle_manifest, valid_disk_size
 
 
-JS_TYPE = "text/javascript; charset=utf-8"
+JS_TYPE = "application/javascript; charset=utf-8"
 DISK_ROUTE = "/disk.img"
 MAX_CPUS = 0xFFFF_FFFF
 KERNEL_PREFIX = "/kernel/dist/"
-KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js")
+KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:js|mjs)")
 BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
 
 
@@ -70,7 +70,7 @@ def handler_for(assets, kernel_dist):
                 except (OSError, RuntimeError):
                     self.send_error(404)
                     return
-                if not candidate.is_relative_to(kernel_dist) or candidate.suffix != ".js":
+                if not candidate.is_relative_to(kernel_dist) or candidate.suffix not in (".js", ".mjs"):
                     self.send_error(404)
                     return
                 asset = (candidate, JS_TYPE)

@@ -438,7 +438,10 @@ function setupDisplayBridge(
     if (msg.type === "display_init") {
       if (msg.sharedClipboardBuffer) {
         activeClipboardBuffer = msg.sharedClipboardBuffer;
-        if (fallbackClipboardText) {
+        if (pendingClipboardText !== null) {
+          writeClipboardToSharedBuffer(activeClipboardBuffer, pendingClipboardText);
+          pendingClipboardText = null;
+        } else if (fallbackClipboardText) {
           writeClipboardToSharedBuffer(activeClipboardBuffer, fallbackClipboardText);
         }
       }
@@ -592,6 +595,7 @@ const updateWorkerGpuEnv = (workerGpuBackend) => {
 };
 
 let fallbackClipboardText = "";
+let pendingClipboardText = null;
 let lastGuestClipboardText = "";
 let activeClipboardBuffer = null;
 
@@ -627,6 +631,7 @@ function readClipboardFromSharedBuffer(sab) {
 
 globalThis.__fexClipboard = {
   async readText() {
+    if (pendingClipboardText !== null) return pendingClipboardText;
     if (lastGuestClipboardText) return lastGuestClipboardText;
     if (activeClipboardBuffer) {
       const sharedText = readClipboardFromSharedBuffer(activeClipboardBuffer);
@@ -639,11 +644,17 @@ globalThis.__fexClipboard = {
     } catch {}
     return fallbackClipboardText;
   },
+  async getText() {
+    return this.readText();
+  },
   async writeText(text) {
     const normalized = String(text ?? "");
     fallbackClipboardText = normalized;
     if (activeClipboardBuffer) {
       writeClipboardToSharedBuffer(activeClipboardBuffer, normalized);
+      pendingClipboardText = null;
+    } else {
+      pendingClipboardText = normalized;
     }
     try {
       if (typeof navigator !== "undefined" && navigator?.clipboard?.writeText) {
@@ -651,9 +662,13 @@ globalThis.__fexClipboard = {
       }
     } catch {}
   },
+  async setText(text) {
+    return this.writeText(text);
+  },
   getState() {
     return {
       lastGuestText: lastGuestClipboardText,
+      pendingText: pendingClipboardText,
       sharedText: activeClipboardBuffer ? readClipboardFromSharedBuffer(activeClipboardBuffer) : "",
     };
   },
