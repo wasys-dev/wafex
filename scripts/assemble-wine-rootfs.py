@@ -12,9 +12,13 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DXVK_VERSION = "2.4.1"
+DXVK_URL = f"https://github.com/doitsujin/dxvk/releases/download/v{DXVK_VERSION}/dxvk-{DXVK_VERSION}.tar.gz"
+DXVK_DLLS = ("d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")
 GUEST_THUNK_PREFIXES = (
     "libvulkan",
     "libwayland-client",
@@ -114,7 +118,13 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     wine_fast_run = rootfs / "usr/local/bin/wine-fast-run"
     wine_fast_run.write_text(
         "#!/bin/sh\n"
-        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"\n'
+        'export WINEARCH="${WINEARCH:-win64}"\n'
+        'export WINEDEBUG="${WINEDEBUG:--all}"\n'
+        "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml=}"\n'
+        "else\n"
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"\n'
+        "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
         'export WINESERVER="${WINESERVER:-/usr/bin/wineserver}"\n'
@@ -170,6 +180,31 @@ def resolve_apt_packages(packages):
     ]
     out = subprocess.check_output(cmd, text=True)
     return parse_apt_depends_output(out)
+
+
+def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets):
+    dxvk_extract = rootfs / "usr/local/share/dxvk"
+    dxvk_extract.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-xf", str(tarball), "-C", str(dxvk_extract)], check=True)
+
+    dxvk_x64_dst = rootfs / "usr/share/dxvk/x64"
+    dxvk_x64_dst.mkdir(parents=True, exist_ok=True)
+
+    staged_dlls = []
+    for dll_name in DXVK_DLLS:
+        matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file() and p.parent.name == "x64")
+        if not matches:
+            matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file())
+        if not matches:
+            continue
+        src_dll = matches[0]
+        shutil.copy2(src_dll, dxvk_x64_dst / dll_name)
+        staged_dlls.append(f"usr/share/dxvk/x64/{dll_name}")
+        for prefix_rel in preseeded_targets:
+            sys32 = rootfs / prefix_rel / "drive_c/windows/system32"
+            sys32.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_dll, sys32 / dll_name)
+    return staged_dlls
 
 
 def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
@@ -229,6 +264,7 @@ def main():
     parser.add_argument("--download-apt", action="store_true", help="Download wine64/libwine/wine via apt-get download.")
     parser.add_argument("--local-debs", type=Path, help="Directory of pre-downloaded .deb packages.")
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
+    parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
@@ -267,13 +303,21 @@ def main():
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
 
-        if args.dxvk_tarball is not None:
-            tarball = args.dxvk_tarball.resolve(strict=True)
-            subprocess.run(["tar", "-xf", str(tarball), "-C", str(rootfs / "usr/local/share/dxvk")], check=True)
-
         preseeded_targets = []
         if args.preseed_prefix is not None:
             preseeded_targets = stage_preseed_prefix(rootfs, args.preseed_prefix)
+
+        dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True) if args.dxvk_tarball is not None else None
+        if dxvk_tarball_path is None and args.download_dxvk:
+            cache_dir = work_dir / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            dxvk_tarball_path = cache_dir / f"dxvk-{DXVK_VERSION}.tar.gz"
+            if not dxvk_tarball_path.is_file():
+                urllib.request.urlretrieve(DXVK_URL, dxvk_tarball_path)
+
+        staged_dxvk_dlls = []
+        if dxvk_tarball_path is not None:
+            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets)
 
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
@@ -288,6 +332,8 @@ def main():
         if args.local_debs is not None and args.local_debs.is_dir():
             extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
         preseeded_targets = ["root/.wine", "tmp/wineprefix"] if args.preseed_prefix is not None else []
+        staged_dxvk_dlls = []
+        dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
 
     manifest = {
         "schemaVersion": 1,
@@ -301,7 +347,8 @@ def main():
         "extractedDebs": extracted_debs,
         "hostThunks": staged_host,
         "guestThunks": staged_guest,
-        "dxvkTarball": str(args.dxvk_tarball.resolve()) if args.dxvk_tarball else None,
+        "dxvkTarball": str(dxvk_tarball_path) if dxvk_tarball_path else None,
+        "dxvkDlls": staged_dxvk_dlls,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
         "wineFastRun": "usr/local/bin/wine-fast-run",
