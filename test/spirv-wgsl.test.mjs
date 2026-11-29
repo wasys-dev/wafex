@@ -145,4 +145,13 @@ void main() { frag_color = vec4(0.25, 0.5, 0.75, 1.0); }`,
   assert.equal(mid.misses, before.misses + 1);
   assert.equal(after.hits, mid.hits + 1);
   assert.ok(after.size >= 1);
+
+  // Unaligned Uint8Array view over same SPIR-V bytes must also hit cache cleanly.
+  const padded = new Uint8Array(spv.byteLength + 1);
+  padded.set(spv, 1);
+  const unaligned = padded.subarray(1);
+  const wgsl3 = translateSpirvToWgsl(unaligned);
+  const afterUnaligned = getCacheStats();
+  assert.equal(wgsl3, wgsl1);
+  assert.equal(afterUnaligned.hits, after.hits + 1);
 });

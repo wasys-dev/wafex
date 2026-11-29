@@ -30,6 +30,22 @@ uint64_t LowBitsMask(uint32_t Width) {
   return (uint64_t {1} << Width) - 1;
 }
 
+bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out) {
+  if (Value.IsInvalid() || Value.IsImmediate()) {
+    return false;
+  }
+  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+    Out = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+    return true;
+  }
+  if (Header->Op == IR::IROps::OP_CONSTANT) {
+    Out = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
+    return true;
+  }
+  return false;
+}
+
 void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
                     uint64_t GuestEntry) {
   EmitValue(Function, IR, Count, GuestEntry);
@@ -179,24 +195,69 @@ void LoweringContext::Op_LoadDirectionFlag(IR::Ref CodeNode, const IR::IROp_Head
 }
 
 void LoweringContext::Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  const uint64_t Mask = LowBitsMask(BitWidth);
   const auto* Add = IR.GetOp<IR::IROp_Add>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  uint64_t C1 = 0;
+  uint64_t C2 = 0;
+  const bool HasC1 = TryGetIntegerConstant(IR, Add->Src1, C1);
+  const bool HasC2 = TryGetIntegerConstant(IR, Add->Src2, C2);
+  if (HasC1 && HasC2) {
+    Function.I64Const(std::bit_cast<int64_t>((C1 + C2) & Mask));
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (HasC2 && (C2 & Mask) == 0) {
+    EmitValue(Function, IR, Add->Src1, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (HasC1 && (C1 & Mask) == 0) {
+    EmitValue(Function, IR, Add->Src2, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(DestLocal);
+    return;
+  }
   EmitValue(Function, IR, Add->Src1, GuestEntry);
   EmitValue(Function, IR, Add->Src2, GuestEntry);
   Function.I64Add();
   NormalizeIntegerTop(Function, IROp->Size);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(DestLocal);
   return;
 }
 
 void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)RequireIntegerBitWidth(IROp->Size);
+  const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+  const uint64_t Mask = LowBitsMask(BitWidth);
   const auto* Sub = IR.GetOp<IR::IROp_Sub>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  uint64_t C1 = 0;
+  uint64_t C2 = 0;
+  const bool HasC1 = TryGetIntegerConstant(IR, Sub->Src1, C1);
+  const bool HasC2 = TryGetIntegerConstant(IR, Sub->Src2, C2);
+  if (HasC1 && HasC2) {
+    Function.I64Const(std::bit_cast<int64_t>((C1 - C2) & Mask));
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (HasC2 && (C2 & Mask) == 0) {
+    EmitValue(Function, IR, Sub->Src1, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (!Sub->Src1.IsInvalid() && !Sub->Src2.IsInvalid() && Sub->Src1.ID().Value == Sub->Src2.ID().Value) {
+    Function.I64Const(0);
+    Function.LocalSet(DestLocal);
+    return;
+  }
   EmitValue(Function, IR, Sub->Src1, GuestEntry);
   EmitValue(Function, IR, Sub->Src2, GuestEntry);
   Function.I64Sub();
   NormalizeIntegerTop(Function, IROp->Size);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  Function.LocalSet(DestLocal);
   return;
 }
 
@@ -327,6 +388,41 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 
   if (!IsHigh && !IsLong) {
     // Signed and unsigned multiplication have the same low W bits.
+    const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+    const uint64_t Mask = LowBitsMask(Width);
+    uint64_t C1 = 0;
+    uint64_t C2 = 0;
+    const bool HasC1 = TryGetIntegerConstant(IR, Src1, C1);
+    const bool HasC2 = TryGetIntegerConstant(IR, Src2, C2);
+    if (HasC1 && HasC2) {
+      Function.I64Const(std::bit_cast<int64_t>((C1 * C2) & Mask));
+      Function.LocalSet(DestLocal);
+      return;
+    }
+    if (HasC2 || HasC1) {
+      const uint64_t Masked = (HasC2 ? C2 : C1) & Mask;
+      const IR::OrderedNodeWrapper VarOperand = HasC2 ? Src1 : Src2;
+      if (Masked == 0) {
+        Function.I64Const(0);
+        Function.LocalSet(DestLocal);
+        return;
+      }
+      if (Masked == 1) {
+        EmitValue(Function, IR, VarOperand, GuestEntry);
+        NormalizeIntegerTop(Function, IROp->Size);
+        Function.LocalSet(DestLocal);
+        return;
+      }
+      if (std::has_single_bit(Masked)) {
+        EmitValue(Function, IR, VarOperand, GuestEntry);
+        Function.I64Const(std::countr_zero(Masked));
+        Function.I64Shl();
+        NormalizeIntegerTop(Function, IROp->Size);
+        Function.LocalSet(DestLocal);
+        return;
+      }
+    }
+
     EmitValue(Function, IR, Src1, GuestEntry);
     if (Width == 32) {
       NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
@@ -337,7 +433,7 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     }
     Function.I64Mul();
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    Function.LocalSet(DestLocal);
     return;
   }
 
@@ -520,21 +616,6 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Src1 = Binary->Src1;
     Src2 = Binary->Src2;
   }
-  const auto TryGetConstant = [&](IR::OrderedNodeWrapper Value, uint64_t& Out) -> bool {
-    if (Value.IsInvalid() || Value.IsImmediate()) {
-      return false;
-    }
-    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
-    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
-      Out = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
-      return true;
-    }
-    if (Header->Op == IR::IROps::OP_CONSTANT) {
-      Out = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
-      return true;
-    }
-    return false;
-  };
   const auto NormalizeResult = [&]() {
     if (BitWidth < 32) {
       Function.I64Const(static_cast<int64_t>(LowBitsMask(BitWidth)));
@@ -543,36 +624,44 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       NormalizeIntegerTop(Function, IROp->Size);
     }
   };
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
   const uint64_t WidthMask = LowBitsMask(BitWidth);
-  uint64_t ConstVal = 0;
+  uint64_t C1 = 0;
+  uint64_t C2 = 0;
+  const bool HasC1 = TryGetIntegerConstant(IR, Src1, C1);
+  const bool HasC2 = TryGetIntegerConstant(IR, Src2, C2);
+  if (HasC1 && HasC2) {
+    const uint64_t M1 = C1 & WidthMask;
+    const uint64_t M2 = C2 & WidthMask;
+    const uint64_t Folded = IROp->Op == IR::IROps::OP_AND ? (M1 & M2) : (IROp->Op == IR::IROps::OP_OR ? (M1 | M2) : (M1 ^ M2));
+    Function.I64Const(std::bit_cast<int64_t>(Folded));
+    Function.LocalSet(DestLocal);
+    return;
+  }
   std::optional<IR::OrderedNodeWrapper> IdentityOperand;
-  bool FoldToZero = false;
-  if (TryGetConstant(Src2, ConstVal)) {
-    const uint64_t Masked = ConstVal & WidthMask;
+  std::optional<uint64_t> ConstResult;
+  if (HasC2 || HasC1) {
+    const uint64_t Masked = (HasC2 ? C2 : C1) & WidthMask;
+    const IR::OrderedNodeWrapper Other = HasC2 ? Src1 : Src2;
     if (IROp->Op == IR::IROps::OP_AND) {
-      if (Masked == WidthMask) IdentityOperand = Src1;
-      else if (Masked == 0) FoldToZero = true;
+      if (Masked == WidthMask) IdentityOperand = Other;
+      else if (Masked == 0) ConstResult = 0;
+    } else if (IROp->Op == IR::IROps::OP_OR) {
+      if (Masked == 0) IdentityOperand = Other;
+      else if (Masked == WidthMask) ConstResult = WidthMask;
     } else if (Masked == 0) {
-      IdentityOperand = Src1;
-    }
-  } else if (TryGetConstant(Src1, ConstVal)) {
-    const uint64_t Masked = ConstVal & WidthMask;
-    if (IROp->Op == IR::IROps::OP_AND) {
-      if (Masked == WidthMask) IdentityOperand = Src2;
-      else if (Masked == 0) FoldToZero = true;
-    } else if (Masked == 0) {
-      IdentityOperand = Src2;
+      IdentityOperand = Other;
     }
   }
-  if (FoldToZero) {
-    Function.I64Const(0);
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  if (ConstResult.has_value()) {
+    Function.I64Const(std::bit_cast<int64_t>(*ConstResult));
+    Function.LocalSet(DestLocal);
     return;
   }
   if (IdentityOperand.has_value()) {
     EmitValue(Function, IR, *IdentityOperand, GuestEntry);
     NormalizeResult();
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    Function.LocalSet(DestLocal);
     return;
   }
 
@@ -670,6 +759,13 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const auto* Shift = IR.GetOp<IR::IROp_Ashr>(CodeNode);
     Src1 = Shift->Src1;
     Src2 = Shift->Src2;
+  }
+  uint64_t ConstShift = 0;
+  if (TryGetIntegerConstant(IR, Src2, ConstShift) && (ConstShift & (BitWidth - 1)) == 0) {
+    EmitValue(Function, IR, Src1, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
   }
   EmitValue(Function, IR, Src1, GuestEntry);
   if (IROp->Op == IR::IROps::OP_ASHR && BitWidth == 32) {

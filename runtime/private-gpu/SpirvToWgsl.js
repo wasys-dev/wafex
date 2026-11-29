@@ -2,30 +2,57 @@
 // Pure-JS SPIR-V 1.0-1.5 binary decoder & WGSL translator for fex_gpu_v1.
 
 const SPIRV_MAGIC = 0x07230203;
-const FNV_OFFSET_64 = 0xcbf29ce484222325n;
-const FNV_PRIME_64 = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
+const FNV_OFFSET_32 = 0x811c9dc5;
+const FNV_PRIME_32 = 0x01000193;
 const MAX_WGSL_LRU_ENTRIES = 256;
 
 const wgslLruCache = new Map();
 let wgslCacheHits = 0;
 let wgslCacheMisses = 0;
+let lastCacheKey = -1;
+let lastCacheEntry = null;
 
-function hashSpirvFnv1a64Key(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const wordCount = bytes.byteLength >>> 2;
-  let h = FNV_OFFSET_64;
-  for (let i = 0; i < wordCount; i++) {
-    h ^= BigInt(view.getUint32(i * 4, true));
-    h = (h * FNV_PRIME_64) & MASK_64;
-  }
-  return (h << 32n) | BigInt(bytes.byteLength);
+function readU32LE(bytes, byteOffset) {
+  return (
+    (bytes[byteOffset] |
+      (bytes[byteOffset + 1] << 8) |
+      (bytes[byteOffset + 2] << 16) |
+      (bytes[byteOffset + 3] << 24)) >>>
+    0
+  );
 }
 
-function bytesEqual(a, b) {
-  if (a.byteLength !== b.byteLength) return false;
-  for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false;
+function hashSpirv53BitKey(bytes, alignedU32, wordCount) {
+  let h1 = FNV_OFFSET_32;
+  let h2 = (FNV_OFFSET_32 ^ wordCount) >>> 0;
+  if (alignedU32 !== null) {
+    for (let i = 0; i < wordCount; i++) {
+      const w = alignedU32[i];
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    }
+  } else {
+    for (let i = 0; i < wordCount; i++) {
+      const w = readU32LE(bytes, i * 4);
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    }
+  }
+  return (h1 & 0x1fffff) * 0x100000000 + h2;
+}
+
+function spirvMatchesEntry(entry, bytes, alignedU32, wordCount) {
+  if (entry.bytes.byteLength !== bytes.byteLength) return false;
+  const cachedWords = entry.words;
+  if (alignedU32 !== null) {
+    for (let i = 0; i < wordCount; i++) {
+      if (cachedWords[i] !== alignedU32[i]) return false;
+    }
+    return true;
+  }
+  const cachedBytes = entry.bytes;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    if (cachedBytes[i] !== bytes[i]) return false;
   }
   return true;
 }
@@ -228,29 +255,49 @@ export function translateSpirvToWgsl(bytes, _info) {
   if (bytes.byteLength < 20 || (bytes.byteLength & 3) !== 0) {
     throw new Error(`SpirvToWgsl: invalid SPIR-V byte length ${bytes.byteLength}`);
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const wordCountTotal = bytes.byteLength >>> 2;
-  const words = new Uint32Array(wordCountTotal);
-  for (let i = 0; i < wordCountTotal; i++) {
-    words[i] = view.getUint32(i * 4, true);
+  const alignedU32 =
+    (bytes.byteOffset & 3) === 0
+      ? new Uint32Array(bytes.buffer, bytes.byteOffset, wordCountTotal)
+      : null;
+  const magic = alignedU32 !== null ? alignedU32[0] : readU32LE(bytes, 0);
+  if (magic !== SPIRV_MAGIC) {
+    throw new Error(`SpirvToWgsl: bad SPIR-V magic 0x${magic.toString(16)}`);
   }
-  if (words[0] !== SPIRV_MAGIC) {
-    throw new Error(`SpirvToWgsl: bad SPIR-V magic 0x${words[0].toString(16)}`);
-  }
-  const bound = words[3];
-  if (bound === 0 || words[4] !== 0) {
+  const bound = alignedU32 !== null ? alignedU32[3] : readU32LE(bytes, 12);
+  const schema = alignedU32 !== null ? alignedU32[4] : readU32LE(bytes, 16);
+  if (bound === 0 || schema !== 0) {
     throw new Error("SpirvToWgsl: invalid SPIR-V header bound or schema");
   }
 
-  const cacheKey = hashSpirvFnv1a64Key(bytes);
+  const cacheKey = hashSpirv53BitKey(bytes, alignedU32, wordCountTotal);
+  if (
+    cacheKey === lastCacheKey &&
+    lastCacheEntry !== null &&
+    spirvMatchesEntry(lastCacheEntry, bytes, alignedU32, wordCountTotal)
+  ) {
+    wgslCacheHits++;
+    return lastCacheEntry.wgsl;
+  }
   const cachedEntry = wgslLruCache.get(cacheKey);
-  if (cachedEntry && bytesEqual(cachedEntry.bytes, bytes)) {
+  if (cachedEntry && spirvMatchesEntry(cachedEntry, bytes, alignedU32, wordCountTotal)) {
     wgslLruCache.delete(cacheKey);
     wgslLruCache.set(cacheKey, cachedEntry);
+    lastCacheKey = cacheKey;
+    lastCacheEntry = cachedEntry;
     wgslCacheHits++;
     return cachedEntry.wgsl;
   }
   wgslCacheMisses++;
+
+  const words = new Uint32Array(wordCountTotal);
+  if (alignedU32 !== null) {
+    words.set(alignedU32);
+  } else {
+    for (let i = 0; i < wordCountTotal; i++) {
+      words[i] = readU32LE(bytes, i * 4);
+    }
+  }
 
   const names = new Map();
   const memberNames = new Map();
@@ -844,9 +891,17 @@ export function translateSpirvToWgsl(bytes, _info) {
 
   lines.push("}");
   const wgsl = lines.join("\n") + "\n";
-  wgslLruCache.set(cacheKey, { wgsl, bytes: new Uint8Array(bytes) });
+  const newEntry = { wgsl, bytes: new Uint8Array(bytes), words };
+  wgslLruCache.set(cacheKey, newEntry);
+  lastCacheKey = cacheKey;
+  lastCacheEntry = newEntry;
   if (wgslLruCache.size > MAX_WGSL_LRU_ENTRIES) {
-    wgslLruCache.delete(wgslLruCache.keys().next().value);
+    const oldestKey = wgslLruCache.keys().next().value;
+    wgslLruCache.delete(oldestKey);
+    if (oldestKey === lastCacheKey) {
+      lastCacheKey = -1;
+      lastCacheEntry = null;
+    }
   }
   return wgsl;
 }

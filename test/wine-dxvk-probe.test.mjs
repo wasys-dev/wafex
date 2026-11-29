@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and manifest", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-probe-test-"));
+  try {
+    const exePath = path.join(tmpDir, "dxvk-probe.exe");
+    const manifestPath = path.join(tmpDir, "dxvk-probe.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.machine, "AMD64");
+    assert.equal(manifest.subsystem, "WINDOWS_CUI");
+    assert.deepEqual(manifest.probes, ["d3d11.dll:D3D11CreateDevice", "d3d9.dll:Direct3DCreate9"]);
+
+    const pe = fs.readFileSync(exePath);
+    assert.equal(pe.byteLength, manifest.sizeBytes);
+    assert.equal(pe.readUInt16LE(0), 0x5a4d); // MZ
+    const peOff = pe.readUInt32LE(0x3c);
+    assert.equal(pe.subarray(peOff, peOff + 4).toString("ascii"), "PE\0\0");
+    assert.equal(pe.readUInt16LE(peOff + 4), 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    assert.equal(pe.readUInt16LE(peOff + 6), 2); // NumberOfSections
+    assert.equal(pe.readUInt16LE(peOff + 24), 0x020b); // PE32+
+    assert.equal(pe.readUInt32LE(peOff + 40), 0x1000); // AddressOfEntryPoint
+    assert.equal(pe.readUInt16LE(peOff + 92), 3); // WINDOWS_CUI
+
+    const text = pe.toString("latin1");
+    for (const marker of [
+      "KERNEL32.dll",
+      "LoadLibraryA",
+      "GetProcAddress",
+      "d3d11.dll",
+      "D3D11CreateDevice",
+      "d3d9.dll",
+      "Direct3DCreate9",
+      "DXVK_D3D11_OK",
+      "DXVK_D3D9_OK",
+    ]) {
+      assert.ok(text.includes(marker), `missing marker ${marker} in PE`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

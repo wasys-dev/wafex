@@ -166,7 +166,7 @@ int RunBorrowedChild(void* Opaque) {
 std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestStackPointer) {
   auto* Handler = _SyscallHandler;
   auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
-  if (BorrowedChild || !Handler->TM.WaitForOnlyWasmThread(Parent) || Handler->SeccompEmulator.HasFilter(Frame)) {
+  if (BorrowedChild || Handler->SeccompEmulator.HasFilter(Frame)) {
     return ErrorResult(EOPNOTSUPP);
   }
 
@@ -453,11 +453,21 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     if (!Frame || !Frame->Thread || !Frame->WasmAddressSpace) {
       return ErrorResult(EFAULT);
     }
-    if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth ||
-        ThreadManager::GetStateObjectFromCPUState(Frame)->ExecutionThread) {
+    if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth) {
       return ErrorResult(EOPNOTSUPP);
     }
     return LaunchBorrowedChild(Frame, Args.stack + Args.stack_size);
+  }
+  if (Is64Bit && Clone.Type != TYPE_CLONE3 && Args.exit_signal == SIGCHLD &&
+      Flags == (CLONE_VM | CLONE_VFORK) && Args.stack != 0 &&
+      Args.stack <= SyscallHandler::TASK_MAX_64BIT && !Args.set_tid && !Args.set_tid_size) {
+    if (!Frame || !Frame->Thread || !Frame->WasmAddressSpace) {
+      return ErrorResult(EFAULT);
+    }
+    if (Frame->WasmSyscallDepth != 1 || Frame->WasmSignalHandlerDepth) {
+      return ErrorResult(EOPNOTSUPP);
+    }
+    return LaunchBorrowedChild(Frame, Args.stack);
   }
 #endif
   if ((UseVForkPipe && (!Is64Bit || Args.stack || Args.stack_size)) || Args.exit_signal != SIGCHLD ||
