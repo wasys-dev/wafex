@@ -62,12 +62,16 @@ export function createWaylandCompositor({
   onXdgClose,
   onKeyboardEvent,
   onPointerEvent,
+  onClipboardChange,
 } = {}) {
   let nextPoolId = 1;
   let nextBufferId = 1;
   let nextSurfaceId = 1;
   let nextXdgSurfaceId = 1;
   let nextToplevelId = 1;
+  let nextSubsurfaceId = 1;
+  let nextDataSourceId = 1;
+  let nextDataOfferId = 1;
   let nextSerial = 1;
 
   const shmPools = new Map();
@@ -75,6 +79,16 @@ export function createWaylandCompositor({
   const surfaces = new Map();
   const xdgSurfaces = new Map();
   const toplevels = new Map();
+  const subsurfaces = new Map();
+  const dataSources = new Map();
+  const dataOffers = new Map();
+
+  const clipboard = {
+    sourceId: 0,
+    serial: 0,
+    mimeTypes: [],
+    dataByMime: new Map(),
+  };
 
   const seat = {
     keyboardFocus: 0,
@@ -420,11 +434,162 @@ export function createWaylandCompositor({
     }
   }
 
+  function getSubsurface(surfaceId, parentId) {
+    const child = surfaces.get(surfaceId);
+    const parent = surfaces.get(parentId);
+    if (!child || !parent) throw new Error(`invalid subsurface pair (${surfaceId}, ${parentId})`);
+    const id = nextSubsurfaceId++;
+    if (!Array.isArray(parent.subsurfaces)) parent.subsurfaces = [];
+    parent.subsurfaces.push(id);
+    const sub = {
+      id,
+      surfaceId,
+      parentId,
+      x: 0,
+      y: 0,
+      sync: true,
+    };
+    subsurfaces.set(id, sub);
+    return id;
+  }
+
+  function subsurfaceSetPosition(subsurfaceId, x, y) {
+    const sub = subsurfaces.get(subsurfaceId);
+    if (!sub) throw new Error(`unknown wl_subsurface ${subsurfaceId}`);
+    sub.x = x | 0;
+    sub.y = y | 0;
+  }
+
+  function reorderSubsurface(subsurfaceId, siblingSurfaceId, above) {
+    const sub = subsurfaces.get(subsurfaceId);
+    if (!sub) throw new Error(`unknown wl_subsurface ${subsurfaceId}`);
+    const parent = surfaces.get(sub.parentId);
+    if (!parent || !Array.isArray(parent.subsurfaces)) return;
+    const list = parent.subsurfaces.filter((id) => id !== subsurfaceId);
+    if (siblingSurfaceId === sub.parentId) {
+      if (above) list.push(subsurfaceId);
+      else list.unshift(subsurfaceId);
+    } else {
+      let targetIdx = list.findIndex((id) => subsurfaces.get(id)?.surfaceId === siblingSurfaceId);
+      if (targetIdx === -1) {
+        if (above) list.push(subsurfaceId);
+        else list.unshift(subsurfaceId);
+      } else {
+        list.splice(above ? targetIdx + 1 : targetIdx, 0, subsurfaceId);
+      }
+    }
+    parent.subsurfaces = list;
+  }
+
+  function subsurfacePlaceAbove(subsurfaceId, siblingSurfaceId) {
+    reorderSubsurface(subsurfaceId, siblingSurfaceId, true);
+  }
+
+  function subsurfacePlaceBelow(subsurfaceId, siblingSurfaceId) {
+    reorderSubsurface(subsurfaceId, siblingSurfaceId, false);
+  }
+
+  function subsurfaceSetSync(subsurfaceId) {
+    const sub = subsurfaces.get(subsurfaceId);
+    if (!sub) throw new Error(`unknown wl_subsurface ${subsurfaceId}`);
+    sub.sync = true;
+  }
+
+  function subsurfaceSetDesync(subsurfaceId) {
+    const sub = subsurfaces.get(subsurfaceId);
+    if (!sub) throw new Error(`unknown wl_subsurface ${subsurfaceId}`);
+    sub.sync = false;
+  }
+
+  function destroySubsurface(subsurfaceId) {
+    const sub = subsurfaces.get(subsurfaceId);
+    if (!sub) return;
+    const parent = surfaces.get(sub.parentId);
+    if (parent && Array.isArray(parent.subsurfaces)) {
+      parent.subsurfaces = parent.subsurfaces.filter((id) => id !== subsurfaceId);
+    }
+    subsurfaces.delete(subsurfaceId);
+  }
+
+  function createDataSource() {
+    const id = nextDataSourceId++;
+    dataSources.set(id, { id, mimeTypes: [], dataByMime: new Map() });
+    return id;
+  }
+
+  function dataSourceOffer(sourceId, mimeType) {
+    const src = dataSources.get(sourceId);
+    if (!src) throw new Error(`unknown wl_data_source ${sourceId}`);
+    const mime = String(mimeType ?? "");
+    if (mime && !src.mimeTypes.includes(mime)) src.mimeTypes.push(mime);
+  }
+
+  function dataSourceSetContent(sourceId, mimeType, data) {
+    const src = dataSources.get(sourceId);
+    if (!src) throw new Error(`unknown wl_data_source ${sourceId}`);
+    const mime = String(mimeType ?? "text/plain;charset=utf-8");
+    if (!src.mimeTypes.includes(mime)) src.mimeTypes.push(mime);
+    const bytes =
+      data instanceof Uint8Array
+        ? new Uint8Array(data)
+        : new TextEncoder().encode(String(data ?? ""));
+    src.dataByMime.set(mime, bytes);
+  }
+
+  function destroyDataSource(sourceId) {
+    dataSources.delete(sourceId);
+  }
+
+  function setSelection(sourceId, serial = nextSerial++) {
+    const src = dataSources.get(sourceId);
+    clipboard.sourceId = sourceId;
+    clipboard.serial = serial >>> 0;
+    clipboard.mimeTypes = src ? [...src.mimeTypes] : [];
+    clipboard.dataByMime = new Map();
+    if (src) {
+      for (const [k, v] of src.dataByMime.entries()) {
+        clipboard.dataByMime.set(k, new Uint8Array(v));
+      }
+    }
+    const offerId = nextDataOfferId++;
+    dataOffers.set(offerId, {
+      id: offerId,
+      mimeTypes: [...clipboard.mimeTypes],
+      dataByMime: new Map(clipboard.dataByMime),
+    });
+    const textBytes =
+      clipboard.dataByMime.get("text/plain;charset=utf-8") ??
+      clipboard.dataByMime.get("text/plain") ??
+      null;
+    onClipboardChange?.({
+      sourceId: clipboard.sourceId,
+      serial: clipboard.serial,
+      offerId,
+      mimeTypes: [...clipboard.mimeTypes],
+      text: textBytes ? new TextDecoder().decode(textBytes) : null,
+    });
+    return offerId;
+  }
+
+  function readClipboard(mimeType = "text/plain;charset=utf-8") {
+    const bytes =
+      clipboard.dataByMime.get(mimeType) ??
+      clipboard.dataByMime.get("text/plain") ??
+      null;
+    return bytes ? new TextDecoder().decode(bytes) : null;
+  }
+
+  function destroyDataOffer(offerId) {
+    dataOffers.delete(offerId);
+  }
+
   return {
     seat,
     surfaces,
     xdgSurfaces,
     toplevels,
+    subsurfaces,
+    clipboard,
     createShmPool,
     resizeShmPool,
     destroyShmPool,
@@ -443,6 +608,20 @@ export function createWaylandCompositor({
     configureToplevel,
     ackConfigure,
     closeToplevel,
+    getSubsurface,
+    subsurfaceSetPosition,
+    subsurfacePlaceAbove,
+    subsurfacePlaceBelow,
+    subsurfaceSetSync,
+    subsurfaceSetDesync,
+    destroySubsurface,
+    createDataSource,
+    dataSourceOffer,
+    dataSourceSetContent,
+    destroyDataSource,
+    setSelection,
+    readClipboard,
+    destroyDataOffer,
     setKeyboardFocus,
     setPointerFocus,
     dispatchInputEvent,

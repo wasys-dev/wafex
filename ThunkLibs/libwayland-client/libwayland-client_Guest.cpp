@@ -1261,4 +1261,40 @@ void wl_proxy_marshal(struct wl_proxy* proxy, uint32_t opcode, ...) {
   va_end(ap);
 }
 
+wl_subsurface* wl_subcompositor_get_subsurface(wl_subcompositor* sc, wl_surface* surf,
+                                               wl_surface* parent) {
+  return fex_wl_subcompositor_get_subsurface(sc, surf, parent);
+}
+void wl_subsurface_set_position(wl_subsurface* sub, int32_t x, int32_t y) {
+  fex_wl_subsurface_set_position(sub, x, y);
+}
+void wl_subsurface_place_above(wl_subsurface* sub, wl_surface* sibling) {
+  fex_wl_subsurface_place_above(sub, sibling);
+}
+void wl_subsurface_place_below(wl_subsurface* sub, wl_surface* sibling) {
+  fex_wl_subsurface_place_below(sub, sibling);
+}
+void wl_subsurface_set_sync(wl_subsurface* sub) { fex_wl_subsurface_set_sync(sub); }
+void wl_subsurface_set_desync(wl_subsurface* sub) { fex_wl_subsurface_set_desync(sub); }
+void wl_subsurface_destroy(wl_subsurface* sub) { fex_wl_subsurface_destroy(sub); }
+
+wl_data_source* wl_data_device_manager_create_data_source(wl_data_device_manager* mgr) {
+  return fex_wl_data_device_manager_create_data_source(mgr);
+}
+wl_data_device* wl_data_device_manager_get_data_device(wl_data_device_manager* mgr,
+                                                       wl_seat* seat) {
+  return fex_wl_data_device_manager_get_data_device(mgr, seat);
+}
+void wl_data_source_offer(wl_data_source* src, const char* mime_type) {
+  fex_wl_data_source_offer(src, mime_type);
+}
+void wl_data_source_destroy(wl_data_source* src) { fex_wl_data_source_destroy(src); }
+void wl_data_device_set_selection(wl_data_device* dev, wl_data_source* src, uint32_t serial) {
+  fex_wl_data_device_set_selection(dev, src, serial);
+}
+void wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd) {
+  fex_wl_data_offer_receive(offer, mime_type, fd);
+}
+void wl_data_offer_destroy(wl_data_offer* offer) { fex_wl_data_offer_destroy(offer); }
+
 } // extern "C"

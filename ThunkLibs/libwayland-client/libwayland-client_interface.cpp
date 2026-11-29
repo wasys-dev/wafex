@@ -168,3 +168,18 @@ struct fex_gen_config<&::FEXWasmWaylandUploadSurfacePixels>
 template<>
 struct fex_gen_config<&::FEXWasmWaylandPollEvents>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<> struct fex_gen_config<&::fex_wl_subcompositor_get_subsurface> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_set_position> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_place_above> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_place_below> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_set_sync> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_set_desync> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_subsurface_destroy> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_device_manager_create_data_source> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_device_manager_get_data_device> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_source_offer> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_source_destroy> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_device_set_selection> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_offer_receive> : fexgen::custom_host_impl {};
+template<> struct fex_gen_config<&::fex_wl_data_offer_destroy> : fexgen::custom_host_impl {};

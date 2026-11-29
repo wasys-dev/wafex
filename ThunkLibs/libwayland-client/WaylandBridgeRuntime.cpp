@@ -799,4 +799,119 @@ int fex_wl_pointer_add_listener(wl_pointer* pointer, const wl_pointer_listener* 
   return 0;
 }
 
+struct wl_subcompositor {
+  int dummy = 0;
+};
+
+struct wl_subsurface {
+  wl_surface* surface = nullptr;
+  wl_surface* parent = nullptr;
+  int32_t x = 0;
+  int32_t y = 0;
+  bool sync = true;
+  uint32_t z_order = 0;
+};
+
+struct wl_data_device_manager {
+  int dummy = 0;
+};
+
+struct wl_data_source {
+  std::vector<std::string> mime_types;
+};
+
+struct wl_data_device {
+  wl_seat* seat = nullptr;
+  wl_data_source* selection = nullptr;
+  uint32_t selection_serial = 0;
+};
+
+struct wl_data_offer {
+  std::vector<std::string> mime_types;
+};
+
+static uint32_t g_next_subsurface_z = 1;
+
+wl_subsurface* fex_wl_subcompositor_get_subsurface(wl_subcompositor* subcompositor,
+                                                   wl_surface* surface, wl_surface* parent) {
+  (void)subcompositor;
+  if (!surface || !parent) {
+    return nullptr;
+  }
+  auto* sub = new wl_subsurface();
+  sub->surface = surface;
+  sub->parent = parent;
+  sub->z_order = g_next_subsurface_z++;
+  return sub;
+}
+
+void fex_wl_subsurface_set_position(wl_subsurface* subsurface, int32_t x, int32_t y) {
+  if (!subsurface) return;
+  subsurface->x = x;
+  subsurface->y = y;
+}
+
+void fex_wl_subsurface_place_above(wl_subsurface* subsurface, wl_surface* sibling) {
+  (void)sibling;
+  if (!subsurface) return;
+  subsurface->z_order = g_next_subsurface_z++;
+}
+
+void fex_wl_subsurface_place_below(wl_subsurface* subsurface, wl_surface* sibling) {
+  (void)sibling;
+  if (!subsurface) return;
+  subsurface->z_order = 0;
+}
+
+void fex_wl_subsurface_set_sync(wl_subsurface* subsurface) {
+  if (subsurface) subsurface->sync = true;
+}
+
+void fex_wl_subsurface_set_desync(wl_subsurface* subsurface) {
+  if (subsurface) subsurface->sync = false;
+}
+
+void fex_wl_subsurface_destroy(wl_subsurface* subsurface) {
+  delete subsurface;
+}
+
+wl_data_source* fex_wl_data_device_manager_create_data_source(wl_data_device_manager* mgr) {
+  (void)mgr;
+  return new wl_data_source();
+}
+
+wl_data_device* fex_wl_data_device_manager_get_data_device(wl_data_device_manager* mgr,
+                                                             wl_seat* seat) {
+  (void)mgr;
+  auto* dev = new wl_data_device();
+  dev->seat = seat;
+  return dev;
+}
+
+void fex_wl_data_source_offer(wl_data_source* source, const char* mime_type) {
+  if (!source || !mime_type) return;
+  source->mime_types.emplace_back(mime_type);
+}
+
+void fex_wl_data_source_destroy(wl_data_source* source) {
+  delete source;
+}
+
+void fex_wl_data_device_set_selection(wl_data_device* device, wl_data_source* source,
+                                      uint32_t serial) {
+  if (!device) return;
+  device->selection = source;
+  device->selection_serial = serial;
+}
+
+void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int32_t fd) {
+  (void)offer;
+  (void)mime_type;
+  (void)fd;
+}
+
+void fex_wl_data_offer_destroy(wl_data_offer* offer) {
+  delete offer;
+}
+
 } // extern "C"

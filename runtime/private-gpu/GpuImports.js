@@ -58,6 +58,10 @@ export const FexGpuOpcode = Object.freeze({
   DELETE_RESOURCE: 0x33,
   CULL_FRONT_FACE: 0x34,
   UNIFORM_1F_2F_3F: 0x35,
+  DRAW_ARRAYS_INSTANCED: 0x36,
+  DRAW_ELEMENTS_INSTANCED: 0x37,
+  VERTEX_ATTRIB_DIVISOR: 0x38,
+  GENERATE_MIPMAP: 0x39,
 });
 
 const EINVAL = 22;
@@ -513,6 +517,42 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) 
         v1: view.getFloat32(offset + 20, true),
         v2: view.getFloat32(offset + 24, true),
         componentCount: view.getUint32(offset + 28, true),
+      };
+    case FexGpuOpcode.DRAW_ARRAYS_INSTANCED:
+      if (sizeBytes < 24) throw new RangeError("truncated DRAW_ARRAYS_INSTANCED packet");
+      return {
+        type,
+        flags,
+        mode: view.getUint32(offset + 8, true),
+        first: view.getInt32(offset + 12, true),
+        count: view.getUint32(offset + 16, true),
+        instanceCount: view.getUint32(offset + 20, true),
+      };
+    case FexGpuOpcode.DRAW_ELEMENTS_INSTANCED:
+      if (sizeBytes < 32) throw new RangeError("truncated DRAW_ELEMENTS_INSTANCED packet");
+      return {
+        type,
+        flags,
+        mode: view.getUint32(offset + 8, true),
+        count: view.getUint32(offset + 12, true),
+        indexType: view.getUint32(offset + 16, true),
+        indexOffset: view.getUint32(offset + 20, true),
+        instanceCount: view.getUint32(offset + 24, true),
+      };
+    case FexGpuOpcode.VERTEX_ATTRIB_DIVISOR:
+      if (sizeBytes < 16) throw new RangeError("truncated VERTEX_ATTRIB_DIVISOR packet");
+      return {
+        type,
+        flags,
+        index: view.getUint32(offset + 8, true),
+        divisor: view.getUint32(offset + 12, true),
+      };
+    case FexGpuOpcode.GENERATE_MIPMAP:
+      if (sizeBytes < 16) throw new RangeError("truncated GENERATE_MIPMAP packet");
+      return {
+        type,
+        flags,
+        target: view.getUint32(offset + 8, true),
       };
     default:
       if (isVulkanOpcode(type)) {
@@ -1441,6 +1481,24 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             }
             break;
           }
+          case FexGpuOpcode.DRAW_ARRAYS_INSTANCED:
+            gl.drawArraysInstanced?.(cmd.mode, cmd.first, cmd.count, cmd.instanceCount);
+            break;
+          case FexGpuOpcode.DRAW_ELEMENTS_INSTANCED:
+            gl.drawElementsInstanced?.(
+              cmd.mode,
+              cmd.count,
+              cmd.indexType,
+              cmd.indexOffset,
+              cmd.instanceCount,
+            );
+            break;
+          case FexGpuOpcode.VERTEX_ATTRIB_DIVISOR:
+            gl.vertexAttribDivisor?.(cmd.index, cmd.divisor);
+            break;
+          case FexGpuOpcode.GENERATE_MIPMAP:
+            gl.generateMipmap?.(cmd.target);
+            break;
           default:
             break;
         }

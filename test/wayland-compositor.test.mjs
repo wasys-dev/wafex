@@ -135,3 +135,46 @@ test("xdg_toplevel configure/ack/resize and wl_seat keyboard/pointer dispatch", 
   assert.equal(gpuPresents[0].gpuCtxHandle, 7);
   assert.deepEqual(gpuPresents[0].damage, { x: 10, y: 20, width: 100, height: 50 });
 });
+
+test("WaylandCompositor handles subsurfaces, clipboard selection, and multi-window titles", () => {
+  const titles = [];
+  const clipEvents = [];
+  const compositor = createWaylandCompositor({
+    onTitleChange: (ev) => titles.push(ev),
+    onClipboardChange: (ev) => clipEvents.push(ev),
+  });
+
+  const w1 = compositor.createSurface();
+  const w2 = compositor.createSurface();
+  const childA = compositor.createSurface();
+  const childB = compositor.createSurface();
+
+  const xdg1 = compositor.getXdgSurface(w1);
+  const tl1 = compositor.getToplevel(xdg1);
+  const xdg2 = compositor.getXdgSurface(w2);
+  const tl2 = compositor.getToplevel(xdg2);
+  compositor.setTitle(tl1, "Main Window");
+  compositor.setTitle(tl2, "Tool Palette");
+  assert.equal(titles.length, 2);
+  assert.equal(titles[1].title, "Tool Palette");
+
+  const subA = compositor.getSubsurface(childA, w1);
+  const subB = compositor.getSubsurface(childB, w1);
+  compositor.subsurfaceSetPosition(subA, 12, 24);
+  compositor.subsurfaceSetDesync(subA);
+  compositor.subsurfacePlaceBelow(subB, childA);
+  assert.deepEqual(compositor.surfaces.get(w1).subsurfaces, [subB, subA]);
+  compositor.subsurfacePlaceAbove(subB, childA);
+  assert.deepEqual(compositor.surfaces.get(w1).subsurfaces, [subA, subB]);
+  compositor.destroySubsurface(subB);
+  assert.deepEqual(compositor.surfaces.get(w1).subsurfaces, [subA]);
+
+  const src = compositor.createDataSource();
+  compositor.dataSourceOffer(src, "text/plain;charset=utf-8");
+  compositor.dataSourceSetContent(src, "text/plain;charset=utf-8", "hello-wayland-clip");
+  compositor.setSelection(src, 99);
+  assert.equal(clipEvents.length, 1);
+  assert.equal(clipEvents[0].text, "hello-wayland-clip");
+  assert.equal(compositor.readClipboard(), "hello-wayland-clip");
+  compositor.destroyDataSource(src);
+});
