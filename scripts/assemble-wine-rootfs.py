@@ -167,7 +167,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'else\n'
         '  export WINESERVER="${WINESERVER:-/usr/lib/wine/wineserver64}"\n'
         'fi\n'
-        'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
+        'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
         "if [ -f /etc/fonts/fonts.conf ]; then\n"
         '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
         "fi\n"
@@ -588,6 +588,10 @@ def main():
         "dxvkProbe": staged_dxvk_probe,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
+        "preseededHasKernel32": bool(
+            args.preseed_prefix is not None
+            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
+        ),
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "/usr/bin/dash",
