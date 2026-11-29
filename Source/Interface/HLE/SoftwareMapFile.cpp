@@ -305,7 +305,7 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   // blocking IPC. Keep that work outside both the memory guard and VMA lock.
   RetiredSnapshot.reset();
   if (Shared) {
-    FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
+    FEXWasmRefreshSharedMappingsAfterIpcRecv(Thread ? Thread->CurrentFrame : nullptr);
   }
   Handler->InvalidateCodeRangeIfNecessary(Thread, Mapping->GuestBase, Mapping->Length, PendingResourceDeletion);
   if (LateMetadata) {
