@@ -91,6 +91,23 @@ uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper 
   return 0;
 }
 
+bool IsZeroConstantForWidth(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width) {
+  if (Value.IsInvalid() || Value.IsImmediate()) {
+    return false;
+  }
+  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  uint64_t Constant = 0;
+  if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+    Constant = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+  } else if (Header->Op == IR::IROps::OP_CONSTANT) {
+    Constant = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
+  } else {
+    return false;
+  }
+  const uint64_t Mask = Width == 64 ? ~uint64_t {0} : ((uint64_t {1} << Width) - 1);
+  return (Constant & Mask) == 0;
+}
+
 void EmitCompareOperand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width,
                         uint64_t GuestEntry, bool Signed) {
   EmitValue(Function, IR, Value, GuestEntry);
@@ -235,6 +252,18 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
 
   const bool Signed = Condition == IR::CondClass::SGE || Condition == IR::CondClass::SLT ||
                       Condition == IR::CondClass::SGT || Condition == IR::CondClass::SLE;
+  const bool Cmp2IsZero = IsZeroConstantForWidth(IR, CondJump->Cmp2, Width);
+  const bool Cmp1IsZero = !Cmp2IsZero && IsZeroConstantForWidth(IR, CondJump->Cmp1, Width);
+  if (Width == 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
+    EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
+    return;
+  }
+  if ((Width == 32 || Width == 64) && Condition == IR::CondClass::EQ && (Cmp2IsZero || Cmp1IsZero)) {
+    EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
+    Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
+    return;
+  }
+
   EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, Signed);
   EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, Signed);
   switch (Condition) {
