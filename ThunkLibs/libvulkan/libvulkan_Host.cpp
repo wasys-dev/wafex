@@ -1604,6 +1604,58 @@ static void fexfn_impl_libvulkan_fex_vkGetDeviceQueue2(VkDevice a, const VkDevic
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_q, sizeof(local_q));
 }
 
+static void fexfn_impl_libvulkan_fex_vkCmdBlitImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d,
+                                                   uint32_t e, uint32_t f, const VkImageBlit* g,
+                                                   uint32_t h) {
+  if (!g || f == 0) {
+    return;
+  }
+  auto local_regs = AllocHostBuf<VkImageBlit>(f);
+  if (!local_regs ||
+      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(g),
+                                 static_cast<size_t>(f) * sizeof(VkImageBlit))) {
+    return;
+  }
+  ::fex_vkCmdBlitImage(a, b, c, d, e, f, local_regs.get(), h);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdBeginRendering(VkCommandBuffer a, const VkRenderingInfo* b) {
+  if (!b) {
+    return;
+  }
+  VkRenderingInfo local_ri{};
+  if (!FEXWasmReadThunkArguments(&local_ri, reinterpret_cast<uint64_t>(b), sizeof(local_ri))) {
+    return;
+  }
+  HostBuf<VkRenderingAttachmentInfo> local_colors;
+  if (local_ri.colorAttachmentCount > 0 && local_ri.pColorAttachments) {
+    local_colors = AllocHostBuf<VkRenderingAttachmentInfo>(local_ri.colorAttachmentCount);
+    if (!local_colors ||
+        !FEXWasmReadThunkArguments(local_colors.get(),
+                                   reinterpret_cast<uint64_t>(local_ri.pColorAttachments),
+                                   static_cast<size_t>(local_ri.colorAttachmentCount) *
+                                       sizeof(VkRenderingAttachmentInfo))) {
+      return;
+    }
+    local_ri.pColorAttachments = local_colors.get();
+  } else {
+    local_ri.pColorAttachments = nullptr;
+  }
+  VkRenderingAttachmentInfo local_depth{};
+  if (local_ri.pDepthAttachment) {
+    if (!FEXWasmReadThunkArguments(&local_depth, reinterpret_cast<uint64_t>(local_ri.pDepthAttachment),
+                                   sizeof(local_depth))) {
+      return;
+    }
+    local_ri.pDepthAttachment = &local_depth;
+  }
+  ::fex_vkCmdBeginRendering(a, &local_ri);
+}
+
+static void fexfn_impl_libvulkan_fex_vkCmdEndRendering(VkCommandBuffer a) {
+  ::fex_vkCmdEndRendering(a);
+}
+
 extern "C" __attribute__((visibility("default"))) ExportEntry* fexthunks_exports_libvulkan() {
   return exports;
 }

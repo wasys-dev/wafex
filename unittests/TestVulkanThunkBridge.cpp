@@ -615,6 +615,130 @@ int main() {
   fex_vkDestroyBuffer(dev, storage_buf, nullptr);
   fex_vkDestroyRenderPass(dev, load_rp, nullptr);
 
+  // Wave 4: Multi-Set 0..3, 0x124 BlitImage, 0x125 MRT + dynamic rendering, vkcube entrypoints.
+  mock.decoded.clear();
+  VkDescriptorSetLayout set_layouts[4] = {dsl, dsl, dsl, dsl};
+  VkPipelineLayoutCreateInfo pl4_ci{0, nullptr, 0, 4, set_layouts, 0, nullptr};
+  VkPipelineLayout pl4 = nullptr;
+  CHECK(fex_vkCreatePipelineLayout(dev, &pl4_ci, nullptr, &pl4) == VK_SUCCESS && pl4 != nullptr);
+  VkDescriptorSet sets4[4] = {dset, dset, dset, dset};
+
+  VkImage mrt_c0 = nullptr, mrt_c1 = nullptr, mrt_depth = nullptr;
+  VkImageCreateInfo color_ci{0, nullptr, 0, 1, 44, {64, 64, 1}, 1, 1, 1, 0, 0x10u, 0, 0, nullptr, 0};
+  VkImageCreateInfo depth_ci{0, nullptr, 0, 1, 126, {64, 64, 1}, 1, 1, 1, 0, 0x20u, 0, 0, nullptr, 0};
+  CHECK(fex_vkCreateImage(dev, &color_ci, nullptr, &mrt_c0) == VK_SUCCESS);
+  CHECK(fex_vkCreateImage(dev, &color_ci, nullptr, &mrt_c1) == VK_SUCCESS);
+  CHECK(fex_vkCreateImage(dev, &depth_ci, nullptr, &mrt_depth) == VK_SUCCESS);
+
+  VkImageView mrt_v0 = nullptr, mrt_v1 = nullptr, mrt_vd = nullptr;
+  VkImageViewCreateInfo v_c0{0, nullptr, 0, mrt_c0, 1, 44, {0, 0, 0, 0}, {0x1u, 0, 1, 0, 1}};
+  VkImageViewCreateInfo v_c1{0, nullptr, 0, mrt_c1, 1, 44, {0, 0, 0, 0}, {0x1u, 0, 1, 0, 1}};
+  VkImageViewCreateInfo v_dp{0, nullptr, 0, mrt_depth, 1, 126, {0, 0, 0, 0}, {0x2u, 0, 1, 0, 1}};
+  CHECK(fex_vkCreateImageView(dev, &v_c0, nullptr, &mrt_v0) == VK_SUCCESS);
+  CHECK(fex_vkCreateImageView(dev, &v_c1, nullptr, &mrt_v1) == VK_SUCCESS);
+  CHECK(fex_vkCreateImageView(dev, &v_dp, nullptr, &mrt_vd) == VK_SUCCESS);
+
+  VkImageView mrt_atts[3] = {mrt_v0, mrt_v1, mrt_vd};
+  VkFramebufferCreateInfo mrt_fbci{0, nullptr, 0, rp, 3, mrt_atts, 64, 64, 1};
+  VkFramebuffer mrt_fb = nullptr;
+  CHECK(fex_vkCreateFramebuffer(dev, &mrt_fbci, nullptr, &mrt_fb) == VK_SUCCESS);
+
+  VkAttachmentDescription load_att4{0, 44, 1, VK_ATTACHMENT_LOAD_OP_LOAD, 0, 2, 2, 0, 1};
+  VkRenderPassCreateInfo load_rpci4{0, nullptr, 0, 1, &load_att4, 0, nullptr, 0, nullptr};
+  VkRenderPass load_rp4 = nullptr;
+  CHECK(fex_vkCreateRenderPass(dev, &load_rpci4, nullptr, &load_rp4) == VK_SUCCESS);
+
+  VkCommandBuffer w4_cmd = nullptr;
+  CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w4_cmd) == VK_SUCCESS);
+  CHECK(fex_vkBeginCommandBuffer(w4_cmd, &cbbi) == VK_SUCCESS);
+
+  VkRenderPassBeginInfo mrt_rpbi{0, nullptr, load_rp4, mrt_fb, {{0, 0}, {64, 64}}, 1, &clear_val};
+  fex_vkCmdBeginRenderPass(w4_cmd, &mrt_rpbi, 0);
+  fex_vkCmdBindDescriptorSets(w4_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl4, 0, 4, sets4, 0, nullptr);
+  fex_vkCmdEndRenderPass(w4_cmd);
+
+  VkImageBlit blit_reg{{0x1u, 0, 0, 1}, {{0, 0, 0}, {32, 32, 1}},
+                       {0x1u, 0, 0, 1}, {{0, 0, 0}, {64, 64, 1}}};
+  fex_vkCmdBlitImage(w4_cmd, mrt_c0, 0, mrt_c1, 0, 1, &blit_reg, 1u);
+
+  VkRenderingAttachmentInfo dyn_colors[2]{};
+  dyn_colors[0].imageView = mrt_v0;
+  dyn_colors[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  dyn_colors[1].imageView = mrt_v1;
+  dyn_colors[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  VkRenderingAttachmentInfo dyn_depth{};
+  dyn_depth.imageView = mrt_vd;
+  VkRenderingInfo dyn_ri{0, nullptr, 0, {{0, 0}, {64, 64}}, 1, 0, 2, dyn_colors, &dyn_depth, nullptr};
+  fex_vkCmdBeginRendering(w4_cmd, &dyn_ri);
+  fex_vkCmdEndRendering(w4_cmd);
+
+  CHECK(fex_vkEndCommandBuffer(w4_cmd) == VK_SUCCESS);
+  VkSubmitInfo w4_sub{0, nullptr, 0, nullptr, nullptr, 1, &w4_cmd, 0, nullptr};
+  CHECK(fex_vkQueueSubmit(queue, 1, &w4_sub, nullptr) == VK_SUCCESS);
+
+  uint32_t seen_sets_mask = 0u;
+  bool saw_blit_linear = false;
+  uint32_t mrt_rp_count = 0u;
+  bool saw_mrt_load_depth = false;
+  uint32_t end_rp_count = 0u;
+  for (const auto& c : mock.decoded) {
+    if (c.type == FEX_GPU_VK_CMD_BIND_BIND_GROUP && c.w1 < 4u) {
+      seen_sets_mask |= (1u << c.w1);
+    }
+    if (c.type == FEX_GPU_VK_CMD_BLIT_IMAGE &&
+        (c.flags & FEX_GPU_VK_BLIT_FILTER_LINEAR) != 0u) {
+      saw_blit_linear = true;
+    }
+    if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT && c.w0 == 2u) {
+      ++mrt_rp_count;
+      if (c.flags == (FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR |
+                      FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH)) {
+        saw_mrt_load_depth = true;
+      }
+    }
+    if (c.type == FEX_GPU_VK_CMD_END_RENDER_PASS) {
+      ++end_rp_count;
+    }
+  }
+  CHECK(seen_sets_mask == 0xFu);
+  CHECK(saw_blit_linear);
+  CHECK(mrt_rp_count == 2u);
+  CHECK(saw_mrt_load_depth);
+  CHECK(end_rp_count == 2u);
+
+  const char* vkcube_inst_procs[] = {
+      "vkEnumerateInstanceExtensionProperties",
+      "vkCreateWaylandSurfaceKHR",
+      "vkGetPhysicalDeviceWaylandPresentationSupportKHR",
+      "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+      "vkGetPhysicalDeviceSurfaceFormatsKHR",
+      "vkGetPhysicalDeviceSurfacePresentModesKHR",
+  };
+  for (const char* p : vkcube_inst_procs) {
+    CHECK(fex_vkGetInstanceProcAddr(inst, p) != nullptr);
+  }
+  const char* vkcube_dev_procs[] = {
+      "vkCreateSwapchainKHR",     "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR",
+      "vkQueuePresentKHR",        "vkCreateImageView",       "vkCreateSampler",
+      "vkCmdCopyBufferToImage",   "vkCmdPipelineBarrier",    "vkCreateFence",
+      "vkCreateSemaphore",        "vkWaitForFences",         "vkResetFences",
+      "vkCmdBlitImage",           "vkCmdBeginRendering",     "vkCmdBeginRenderingKHR",
+      "vkCmdEndRendering",        "vkCmdEndRenderingKHR",
+  };
+  for (const char* p : vkcube_dev_procs) {
+    CHECK(fex_vkGetDeviceProcAddr(dev, p) != nullptr);
+  }
+
+  fex_vkDestroyRenderPass(dev, load_rp4, nullptr);
+  fex_vkDestroyFramebuffer(dev, mrt_fb, nullptr);
+  fex_vkDestroyImageView(dev, mrt_v0, nullptr);
+  fex_vkDestroyImageView(dev, mrt_v1, nullptr);
+  fex_vkDestroyImageView(dev, mrt_vd, nullptr);
+  fex_vkDestroyImage(dev, mrt_c0, nullptr);
+  fex_vkDestroyImage(dev, mrt_c1, nullptr);
+  fex_vkDestroyImage(dev, mrt_depth, nullptr);
+  fex_vkDestroyPipelineLayout(dev, pl4, nullptr);
+
   fex_vkDestroyPipelineCache(dev, pc, nullptr);
   fex_vkDestroyFramebuffer(dev, fb, nullptr);
   fex_vkDestroyRenderPass(dev, rp, nullptr);

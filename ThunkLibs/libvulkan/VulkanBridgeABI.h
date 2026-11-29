@@ -47,6 +47,8 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_COPY_BUFFER = 0x121,
   FEX_GPU_VK_CMD_COPY_IMAGE = 0x122,
   FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT = 0x123,
+  FEX_GPU_VK_CMD_BLIT_IMAGE = 0x124,
+  FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT = 0x125,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -54,6 +56,9 @@ enum FexGpuVulkanOpcode {
 #define FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR 2u
 #define FEX_GPU_VK_BIND_GROUP_FLAG_DYNAMIC_OFFSET 2u
 #define FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER 4u
+#define FEX_GPU_VK_BLIT_FILTER_LINEAR 1u
+#define FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR 1u
+#define FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH 2u
 
 typedef struct FexGpuVkCmdCreateInstance {
   FexGpuCmdHeader hdr;
@@ -354,6 +359,33 @@ typedef struct FexGpuVkCmdSetVertexLayout {
   uint32_t data_bytes;
 } FexGpuVkCmdSetVertexLayout;
 
+typedef struct FexGpuVkCmdBlitImage {
+  FexGpuCmdHeader hdr;
+  uint32_t src_image_id;
+  uint32_t dst_image_id;
+  int32_t src_x0;
+  int32_t src_y0;
+  int32_t src_x1;
+  int32_t src_y1;
+  int32_t dst_x0;
+  int32_t dst_y0;
+  int32_t dst_x1;
+  int32_t dst_y1;
+} FexGpuVkCmdBlitImage;
+
+typedef struct FexGpuVkCmdBeginRenderPassMrt {
+  FexGpuCmdHeader hdr;
+  uint32_t color_count;
+  uint32_t color_image_ids[4];
+  uint32_t depth_image_id;
+  uint32_t width;
+  uint32_t height;
+  float clear_r;
+  float clear_g;
+  float clear_b;
+  float clear_a;
+} FexGpuVkCmdBeginRenderPassMrt;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -389,6 +421,8 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdPushConstants) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyBuffer) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCopyImage) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetVertexLayout) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBlitImage) == 48, "size 48");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRenderPassMrt) == 56, "size 56");
 
 #undef FEX_VK_STATIC_ASSERT
 

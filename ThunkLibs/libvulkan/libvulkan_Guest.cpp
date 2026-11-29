@@ -309,6 +309,11 @@ VkResult vkEnumerateInstanceVersion(uint32_t* a) { return fex_vkEnumerateInstanc
 VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice a, uint32_t* b, VkLayerProperties* c) { return fex_vkEnumerateDeviceLayerProperties(a, b, c); }
 void vkCmdCopyBuffer(VkCommandBuffer a, VkBuffer b, VkBuffer c, uint32_t d, const VkBufferCopy* e) { fex_vkCmdCopyBuffer(a, b, c, d, e); }
 void vkCmdCopyImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e, uint32_t f, const VkImageCopy* g) { fex_vkCmdCopyImage(a, b, c, d, e, f, g); }
+void vkCmdBlitImage(VkCommandBuffer a, VkImage b, uint32_t c, VkImage d, uint32_t e, uint32_t f, const VkImageBlit* g, uint32_t h) { fex_vkCmdBlitImage(a, b, c, d, e, f, g, h); }
+void vkCmdBeginRendering(VkCommandBuffer a, const VkRenderingInfo* b) { fex_vkCmdBeginRendering(a, b); }
+void vkCmdBeginRenderingKHR(VkCommandBuffer a, const VkRenderingInfo* b) { fex_vkCmdBeginRendering(a, b); }
+void vkCmdEndRendering(VkCommandBuffer a) { fex_vkCmdEndRendering(a); }
+void vkCmdEndRenderingKHR(VkCommandBuffer a) { fex_vkCmdEndRendering(a); }
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
@@ -400,6 +405,11 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdPushConstants)},
     {"vkCmdUpdateBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdUpdateBuffer)},
     {"vkGetDeviceQueue2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceQueue2)},
+    {"vkCmdBlitImage", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBlitImage)},
+    {"vkCmdBeginRendering", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRendering)},
+    {"vkCmdBeginRenderingKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginRenderingKHR)},
+    {"vkCmdEndRendering", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRendering)},
+    {"vkCmdEndRenderingKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndRenderingKHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
