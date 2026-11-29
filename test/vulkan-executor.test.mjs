@@ -2499,3 +2499,60 @@ test("VulkanWebGPUExecutor caches GPURenderPipeline and GPUBindGroup and tracks 
   assert.equal(stats.packetsProcessed, pkts.length);
   exec.destroy();
 });
+
+test("VulkanWebGPUExecutor dynamic state variants and push constant cache hit counters", () => {
+  let pipeCreates = 0;
+  let bgCreates = 0;
+  const mockDevice = {
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createShaderModule: ({ code }) => ({ code }),
+    createBindGroup: (desc) => {
+      bgCreates++;
+      return { desc };
+    },
+    createRenderPipeline: (desc) => {
+      pipeCreates++;
+      return { desc, getBindGroupLayout: (s) => ({ __id: s }) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const exec = createVulkanWebGPUExecutor({ device: mockDevice });
+  const vsBytes = new TextEncoder().encode(
+    "// WGSL\nstruct PC { v: vec4<f32> }\nvar<immediate> pc: PC;\n@vertex fn main() -> @builtin(position) vec4<f32> { return pc.v; }\n",
+  );
+  const fsBytes = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  const pcData = new Uint8Array(16);
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 32, height: 32, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, flags: 0, layoutId: 1, stageFlags: 1, dstOffset: 0, dataBytes: 16, data: pcData },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, flags: 0, stateKind: 0, value0: 1, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, flags: 0, stateKind: 0, value0: 2, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, flags: 0, stateKind: 0, value0: 1, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+  ]);
+  const stats = exec.getStats();
+  assert.equal(pipeCreates, 3);
+  assert.equal(stats.pipelineCacheHits, 1);
+  assert.ok(bgCreates >= 1);
+  assert.ok(stats.bindGroupCacheHits >= 3);
+  exec.destroy();
+});

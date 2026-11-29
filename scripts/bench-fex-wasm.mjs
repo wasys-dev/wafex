@@ -559,6 +559,72 @@ function benchDisplaySwizzleThroughput() {
   };
 }
 
+function benchGpuSubmitBatchLatency() {
+  const mockDevice = {
+    queue: { submit: () => {}, writeBuffer: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: (s) => ({ __id: s }) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: { getCurrentTexture: () => ({ createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+  const vsWgsl = new TextEncoder().encode(
+    "// WGSL\n@group(0) @binding(0) var<uniform> u: vec4<f32>;\n@vertex fn main() -> @builtin(position) vec4<f32> { return u; }\n",
+  );
+  const fsWgsl = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, flags: 0, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, flags: 0, groupId: 1, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 0, attribMask: 0, depthEnable: 0, cullMode: 0 },
+  ]);
+  const batch = [
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 64, height: 64, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, flags: 0, bindPoint: 0, setIndex: 0, groupId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 0 },
+  ];
+  const iterations = 500;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    exec.executeBatch(batch);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  const stats = exec.getStats();
+  exec.destroy();
+  return {
+    metric: "gpu_submit_batch_latency",
+    unit: "us/batch",
+    value: (durationMs * 1000) / iterations,
+    iterations,
+    durationMs,
+    details: {
+      pipelineCacheHits: stats.pipelineCacheHits,
+      bindGroupCacheHits: stats.bindGroupCacheHits,
+    },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare) {
@@ -577,6 +643,7 @@ async function main() {
     code_arena_module_cache: await sampleMedian(benchCodeArenaModuleCache, args.samples),
     display_buffer_reuse: await sampleMedian(benchDisplayBufferReuse, args.samples),
     display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
+    gpu_submit_batch_latency: await sampleMedian(benchGpuSubmitBatchLatency, args.samples),
   };
 
   let browser = null;

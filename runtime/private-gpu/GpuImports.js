@@ -128,7 +128,7 @@ export function copyStagingRange(slab, stagingView, offset, bytes) {
   return slab.buffer.subarray(start, start + bytes);
 }
 
-function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) {
+function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, copyStagingFn) {
   const sliceStaging = (off, len) => copyStagingRange(slab, stagingView, off, len);
   switch (type) {
     case FexGpuOpcode.NOP:
@@ -556,15 +556,21 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab) 
       };
     default:
       if (isVulkanOpcode(type)) {
-        return decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, (sv, off, len) =>
-          copyStagingRange(slab, sv, off, len),
+        return decodeVulkanCommand(
+          view,
+          offset,
+          type,
+          flags,
+          sizeBytes,
+          stagingView,
+          copyStagingFn ?? ((sv, off, len) => copyStagingRange(slab, sv, off, len)),
         );
       }
       throw new RangeError(`unknown fex_gpu_v1 opcode: ${type}`);
   }
 }
 
-function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, outCommands) {
+function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, outCommands, copyStagingFn) {
   let cursor = start;
   while (cursor < end) {
     if (cursor + FEX_GPU_CMD_HEADER_BYTES > end) {
@@ -580,7 +586,7 @@ function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, ou
     if (cursor + sizeBytes > end) {
       throw new RangeError("fex_gpu_v1 packet exceeds range");
     }
-    const cmd = decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab);
+    const cmd = decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab, copyStagingFn);
     if (cmd.type !== FexGpuOpcode.NOP) {
       outCommands.push(cmd);
     }
@@ -1683,13 +1689,14 @@ export function createGpuImports({
     if (readOffset > ctx.dataBytes) return -EINVAL;
 
     const commands = [];
+    const copyStagingFn = ctx.copyStagingFn ?? (ctx.copyStagingFn = (sv, off, len) => copyStagingRange(stagingSlab, sv, off, len));
     stagingSlab.cursor = 0;
     try {
       if (wOff >= readOffset) {
-        decodeRingRange(ringView, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands);
+        decodeRingRange(ringView, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands, copyStagingFn);
       } else {
-        decodeRingRange(ringView, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands);
-        decodeRingRange(ringView, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands);
+        decodeRingRange(ringView, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, copyStagingFn);
+        decodeRingRange(ringView, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn);
       }
     } catch {
       return -EINVAL;
