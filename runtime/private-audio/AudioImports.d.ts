@@ -29,6 +29,13 @@ export interface AudioStreamWriteEvent {
   queuedBytes: number;
 }
 
+export interface AudioPcmChunkEvent {
+  handle: number;
+  sampleRate: number;
+  channels: number;
+  samples: Float32Array;
+}
+
 export interface AudioStreamPauseEvent {
   handle: number;
   paused: boolean;
@@ -62,6 +69,7 @@ export function createAudioImports(options: {
   memory: WebAssembly.Memory;
   onStreamOpen?: (event: AudioStreamOpenEvent) => void;
   onStreamWrite?: (event: AudioStreamWriteEvent) => void;
+  onPcmChunk?: (chunk: AudioPcmChunkEvent) => void;
   onStreamPause?: (event: AudioStreamPauseEvent) => void;
   onStreamClose?: (event: AudioStreamCloseEvent) => void;
   maxStreams?: number;

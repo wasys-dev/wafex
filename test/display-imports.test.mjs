@@ -13,6 +13,7 @@ import {
   pushEventToSharedRing,
 } from "../runtime/private-display/DisplayImports.js";
 import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
+import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
 
 function makeRingInMemory(memory, offset, capacity) {
   const view = new DataView(memory.buffer, offset);
@@ -226,4 +227,39 @@ test("GpuDisplayPresenter uses WebGL2 texSubImage2D quad and falls back to Canva
   assert.equal(putCalls.length, 1);
   assert.deepEqual(putCalls[0], { x: 1, y: 2, w: 2, h: 2, len: 16 });
   c2dPresenter.destroy();
+});
+
+test("MultiWindowCompositor manages concurrent windows, titles, focus, and readPixels", () => {
+  const appended = [];
+  const focuses = [];
+  const comp = createMultiWindowCompositor({
+    container: { appendChild: (el) => appended.push(el) },
+    onFocus: (ev) => focuses.push(ev.handle),
+  });
+
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4, title: "Win A" }), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 2, width: 2, height: 2, title: "Win B" }), true);
+  assert.equal(appended.length, 2);
+  assert.equal(comp.getWindowCount(), 2);
+  assert.deepEqual(comp.getWindowIds(), [1, 2]);
+  assert.equal(comp.getActiveHandle(), 2);
+
+  assert.equal(comp.onSurfaceTitle(1, "Renamed A"), true);
+  assert.equal(comp.getWindow(1).title, "Renamed A");
+  assert.equal(comp.focusWindow(1), true);
+  assert.equal(comp.getActiveHandle(), 1);
+  assert.equal(focuses[focuses.length - 1], 1);
+
+  const patch = new Uint8Array([0x10, 0x20, 0x30, 0xff]);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 1, y: 2, width: 1, height: 1, pixels: patch }), true);
+  const snap = comp.readPixels(1);
+  assert.equal(snap.byteLength, 4 * 4 * 4);
+  const off = (2 * 4 + 1) * 4;
+  assert.deepEqual(Array.from(snap.subarray(off, off + 4)), [0x10, 0x20, 0x30, 0xff]);
+
+  assert.equal(comp.onSurfaceDestroy({ handle: 1 }), true);
+  assert.equal(comp.getWindowCount(), 1);
+  assert.equal(comp.getActiveHandle(), 2);
+  comp.destroy();
+  assert.equal(comp.getWindowCount(), 0);
 });
