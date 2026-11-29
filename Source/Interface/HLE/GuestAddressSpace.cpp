@@ -216,12 +216,14 @@ void WasmGuestAddressSpace::MergeAdjacent(Snapshot& State) noexcept {
         Previous->second.WipeOnFork == Current->second.WipeOnFork &&
         Previous->second.DontFork == Current->second.DontFork &&
         Previous->second.Shared == Current->second.Shared && Previous->second.GrowDown == Current->second.GrowDown &&
+        Previous->second.LazyUnbacked == Current->second.LazyUnbacked &&
         CanMergeSharedAnonymousRanges(Previous->second, Previous->first, Current->second) &&
         CanMergeFileRanges(Previous->second, Previous->first, Current->second) &&
         CanMergePrivateFileState(Previous->second, Previous->second.End - Previous->first, Current->second) &&
         SameAuxiliaryReadBacking(Previous->second.AuxiliaryReadBacking, Current->second.AuxiliaryReadBacking) &&
         SameSharedFileChunk(Previous->second.SharedFileChunk, Current->second.SharedFileChunk) &&
-        PreviousHostEnd == Current->second.HostBase && SameOwner(Previous->second.BackingOwner, Current->second.BackingOwner)) {
+        (Previous->second.LazyUnbacked || PreviousHostEnd == Current->second.HostBase) &&
+        SameOwner(Previous->second.BackingOwner, Current->second.BackingOwner)) {
       Previous->second.End = Current->second.End;
       Current = State.Regions.erase(Current);
     } else {
@@ -239,8 +241,11 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
                                        const std::shared_ptr<const WasmGuestSharedAnonymousSource>& SharedAnonymousSource,
                                        uint64_t SharedAnonymousOffset, bool WipeOnFork, bool DontFork,
                                        const std::shared_ptr<const WasmGuestAuxiliaryReadBacking>& AuxiliaryReadBacking,
-                                       bool HasExplicitBackingBase) {
+                                       bool HasExplicitBackingBase, bool LazyUnbacked) {
   if (!IsValidProtection(Protection) || !IsValidProtection(MaximumProtection)) {
+    return -EINVAL;
+  }
+  if (LazyUnbacked && (Protection != 0 || Shared || BusError || FileSource || BackingOwner || AuxiliaryReadBacking || HostBase != 0)) {
     return -EINVAL;
   }
   if (!IsValidFileRange(FileSource, FileOffset, End - Base)) {
@@ -293,7 +298,7 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
     }
     if (Existing.End > End) {
       Region Right = Existing;
-      if (!Right.BusError) {
+      if (!Right.BusError && !Right.LazyUnbacked) {
         Right.HostBase += End - RegionStart;
       }
       if (Right.FileSource) {
@@ -311,7 +316,8 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
 
   Updated.emplace(Base, Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
                                 FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
-                                SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, AuxiliaryReadBacking});
+                                SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, AuxiliaryReadBacking,
+                                LazyUnbacked});
   State.Regions.swap(Updated);
   MergeAdjacent(State);
   return 0;
@@ -332,7 +338,7 @@ int WasmGuestAddressSpace::UnmapSnapshot(Snapshot& State, uint64_t Base, uint64_
     }
     if (Existing.End > End) {
       Region Right = Existing;
-      if (!Right.BusError) {
+      if (!Right.BusError && !Right.LazyUnbacked) {
         Right.HostBase += End - RegionStart;
       }
       if (Right.FileSource) {
@@ -400,20 +406,46 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
 
     const uint64_t ProtectedStart = std::max(RegionStart, Base);
     const uint64_t ProtectedEnd = std::min(Existing.End, End);
-    const uint64_t ProtectedHostBase = Existing.BusError ? 0 : Existing.HostBase + (ProtectedStart - RegionStart);
+    uint64_t ProtectedHostBase = (Existing.BusError || Existing.LazyUnbacked) ? 0 : Existing.HostBase + (ProtectedStart - RegionStart);
+    std::shared_ptr<void> ProtectedBackingOwner = Existing.BackingOwner;
+    bool ProtectedLazyUnbacked = Existing.LazyUnbacked;
+    if (Existing.LazyUnbacked && Protection != 0) {
+      const uint64_t SubLen = ProtectedEnd - ProtectedStart;
+      auto Backing = WasmGuestBacking::Allocate(SubLen);
+      if (!Backing) {
+        return -ENOMEM;
+      }
+      uint64_t SubHostBase = Backing->HostBase();
+      if ((SubHostBase & (GuestPageSize - 1)) != 0) {
+        if (SubLen > std::numeric_limits<uint64_t>::max() - (GuestPageSize - 1)) {
+          return -ENOMEM;
+        }
+        Backing.reset();
+        Backing = WasmGuestBacking::Allocate(SubLen + GuestPageSize - 1);
+        if (!Backing) {
+          return -ENOMEM;
+        }
+        const uint64_t UnalignedBase = Backing->HostBase();
+        const uint64_t Offset = (GuestPageSize - (UnalignedBase & (GuestPageSize - 1))) & (GuestPageSize - 1);
+        SubHostBase = UnalignedBase + Offset;
+      }
+      ProtectedHostBase = SubHostBase;
+      ProtectedBackingOwner = std::shared_ptr<void> {Backing};
+      ProtectedLazyUnbacked = false;
+    }
     const uint64_t ProtectedFileOffset = Existing.FileSource ? Existing.FileOffset + (ProtectedStart - RegionStart) : 0;
     const uint64_t ProtectedImageOffset = Existing.PrivateFileState ? Existing.PrivateFileImageOffset + (ProtectedStart - RegionStart) : 0;
     const uint64_t ProtectedSharedAnonymousOffset =
       Existing.SharedAnonymousSource ? Existing.SharedAnonymousOffset + (ProtectedStart - RegionStart) : 0;
-    Updated.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), Existing.BackingOwner,
+    Updated.emplace(ProtectedStart, Region {ProtectedEnd, ProtectedHostBase, static_cast<uint8_t>(Protection), ProtectedBackingOwner,
                                             Existing.BusError, Existing.MaximumProtection, Existing.Shared, Existing.FileSource,
                                             ProtectedFileOffset, Existing.PrivateFileState, ProtectedImageOffset, Existing.SharedFileChunk,
                                             Existing.GrowDown, Existing.SharedAnonymousSource, ProtectedSharedAnonymousOffset,
-                                            Existing.WipeOnFork, Existing.DontFork, Existing.AuxiliaryReadBacking});
+                                            Existing.WipeOnFork, Existing.DontFork, Existing.AuxiliaryReadBacking, ProtectedLazyUnbacked});
 
     if (Existing.End > End) {
       Region Right = Existing;
-      if (!Right.BusError) {
+      if (!Right.BusError && !Right.LazyUnbacked) {
         Right.HostBase += End - RegionStart;
       }
       if (Right.FileSource) {
@@ -578,7 +610,7 @@ int WasmGuestAddressSpace::CaptureForkWipeRanges(std::vector<ForkWipeRange>& Out
   try {
     std::vector<ForkWipeRange> Captured;
     for (const auto& [GuestBase, Region] : Current->Regions) {
-      if (Region.WipeOnFork && !Region.DontFork && !Region.AuxiliaryReadBacking) {
+      if (Region.WipeOnFork && !Region.DontFork && !Region.AuxiliaryReadBacking && !Region.LazyUnbacked) {
         Captured.push_back({GuestBase, Region.HostBase, Region.End - GuestBase});
       }
     }
@@ -795,7 +827,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
                                          Mapping.MaximumProtection, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                          Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
                                          Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork, Mapping.DontFork,
-                                         Mapping.AuxiliaryReadBacking});
+                                         Mapping.AuxiliaryReadBacking, Mapping.LazyUnbacked});
       }
     }
 
@@ -806,7 +838,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
                                             Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                             Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
                                             Mapping.SharedAnonymousSource, Mapping.SharedAnonymousOffset, Mapping.WipeOnFork, Mapping.DontFork,
-                                            Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value());
+                                            Mapping.AuxiliaryReadBacking, Mapping.BackingBase.has_value(), Mapping.LazyUnbacked);
       if (OverlayResult != 0) {
         return OverlayResult;
       }
@@ -1087,9 +1119,10 @@ int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* P
     for (const auto& [Base, Region] : Current->Regions) {
       const uint64_t Length = Region.End - Base;
       Captured.push_back(
-        {Base, Length, Region.Protection, Region.HostBase, Region.BackingOwner, Region.BusError, Region.MaximumProtection, Region.Shared,
-         Region.FileSource, Region.FileOffset, Region.PrivateFileState, Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown,
-         Region.SharedAnonymousSource, Region.SharedAnonymousOffset, Region.WipeOnFork, Region.DontFork, Region.AuxiliaryReadBacking});
+        {Base, Length, Region.Protection, Region.LazyUnbacked ? std::nullopt : std::optional<uint64_t> {Region.HostBase}, Region.BackingOwner,
+         Region.BusError, Region.MaximumProtection, Region.Shared, Region.FileSource, Region.FileOffset, Region.PrivateFileState,
+         Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown, Region.SharedAnonymousSource, Region.SharedAnonymousOffset,
+         Region.WipeOnFork, Region.DontFork, Region.AuxiliaryReadBacking, Region.LazyUnbacked});
     }
     Output.swap(Captured);
     if (PermissionsEnabled != nullptr) {
@@ -1178,7 +1211,7 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
                                              PreparedMappings& Prepared, std::shared_ptr<void> BackingOwner, uint32_t MaximumProtection,
                                              bool Shared, bool GrowDown,
                                              std::shared_ptr<const WasmGuestSharedAnonymousSource> SharedAnonymousSource,
-                                             uint64_t SharedAnonymousOffset, bool WipeOnFork, bool DontFork) const noexcept {
+                                             uint64_t SharedAnonymousOffset, bool WipeOnFork, bool DontFork, bool LazyUnbacked) const noexcept {
   uint64_t End {};
   if (!IsValidPageRange(GuestBase, Length, End) || !IsValidBackingRange(HostBase, Length) || !IsValidProtection(Protection) ||
       !IsValidProtection(MaximumProtection)) {
@@ -1198,7 +1231,7 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
     auto Updated = std::make_shared<Snapshot>(*Previous);
     const int MapResult =
       MapSnapshot(*Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0, {},
-                  GrowDown, SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, {}, false);
+                  GrowDown, SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, {}, false, LazyUnbacked);
     if (MapResult != 0) {
       return MapResult;
     }
@@ -1525,6 +1558,9 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
   if (!HasEffectiveProtection(RegionIt->second.Protection, RequiredProtection)) {
     return {CheckKind::Protection, GuestAddress, 0, 0, RegionIt->second.Protection};
   }
+  if (RegionIt->second.LazyUnbacked) {
+    return {CheckKind::Protection, GuestAddress, 0, 0, RegionIt->second.Protection};
+  }
   if (RegionIt->second.BusError) {
     return {CheckKind::BusError, GuestAddress, 0, 0};
   }
@@ -1560,7 +1596,7 @@ std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::Tr
     return std::nullopt;
   }
   const Region& R = RegionIt->second;
-  if (R.BusError || R.AuxiliaryReadBacking) {
+  if (R.LazyUnbacked || R.BusError || R.AuxiliaryReadBacking) {
     return std::nullopt;
   }
   uint32_t Perms = 0;
