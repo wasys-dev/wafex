@@ -961,3 +961,62 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py filters libvulkan1 in resolve_apt_packages and prunes debs/rootfs with --prune-work-after-ext4", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-prune-libvulkan1-"));
+  try {
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, json, unittest.mock
+spec = importlib.util.spec_from_file_location("asm", ${JSON.stringify(path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"))})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with unittest.mock.patch("subprocess.check_output", return_value="wine64\\n  Depends: libvulkan1\\n  Depends: libc6\\n"):
+    pkgs = mod.resolve_apt_packages(["wine64"])
+print(json.dumps({"pkgs": pkgs}))
+        `,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.deepEqual(JSON.parse(pyOut).pkgs, ["wine64", "libc6"]);
+
+    const binDir = path.join(tmpDir, "bin");
+    const workDir = path.join(tmpDir, "work");
+    const outExt4 = path.join(tmpDir, "out/wine.ext4");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeMke2fs = path.join(binDir, "mke2fs");
+    fs.writeFileSync(fakeMke2fs, "#!/bin/sh\nfor a in \"$@\"; do prev=\"$last\"; last=\"$a\"; done\ntouch \"$prev\"\n", { mode: 0o755 });
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--output-ext4",
+        outExt4,
+        "--size-mib",
+        "16",
+        "--prune-work-after-ext4",
+        "--manifest-out",
+        manifestPath,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.prunedWorkAfterExt4, true);
+    assert.ok(fs.existsSync(outExt4));
+    assert.ok(!fs.existsSync(path.join(workDir, "debs")));
+    assert.ok(!fs.existsSync(path.join(workDir, "rootfs")));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
