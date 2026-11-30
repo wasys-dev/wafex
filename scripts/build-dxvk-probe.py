@@ -29,6 +29,7 @@ KERNEL32_IMPORTS = (
     "GetModuleHandleA",
     "GetLastError",
     "Sleep",
+    "GetTickCount64",
 )
 
 USER32_IMPORTS = (
@@ -100,18 +101,19 @@ def build_rdata(mode: str = "probe"):
             ("wnd_class", b"STATIC\x00"),
             ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
             ("msg_step0_start", b"DXVK_PRESENT_STEP0_START\n"),
-            ("msg_step1_hwnd", b"DXVK_PRESENT_STEP1_HWND\n"),
+            ("msg_step1_hwnd", b"DXVK_PRESENT_HWND_OK\n"),
             ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
             ("msg_step2_dll", b"DXVK_PRESENT_STEP2_D3D11_DLL\n"),
             ("msg_step2_err", b"DXVK_PRESENT_STEP2_D3D11_ERR 0x"),
-            ("msg_step3_ok", b"DXVK_PRESENT_STEP3_DEVICE_OK\n"),
+            ("msg_step3_ok", b"DXVK_D3D11_DEVICE_OK\n"),
             ("msg_step3_err", b"DXVK_PRESENT_STEP3_DEVICE_ERR 0x"),
             ("msg_step4_ok", b"DXVK_PRESENT_STEP4_GETBUF_OK\n"),
             ("msg_step4_err", b"DXVK_PRESENT_STEP4_GETBUF_ERR 0x"),
             ("msg_step5_ok", b"DXVK_PRESENT_STEP5_RTV_OK\n"),
             ("msg_step5_err", b"DXVK_PRESENT_STEP5_RTV_ERR 0x"),
             ("msg_present_err", b"DXVK_PRESENT_STEP6_PRESENT_ERR 0x"),
-            ("msg_present_ok", b"DXVK_D3D11_PRESENT_OK\n"),
+            ("msg_present_ok", b"DXVK_PRESENT_FRAMES_OK\n"),
+            ("msg_fps_prefix", b"DXVK_PRESENT_FPS="),
             ("d3d9_dll", b"d3d9.dll\x00"),
             ("d3d9_fn", b"Direct3DCreate9\x00"),
             ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
@@ -140,10 +142,10 @@ def build_rdata(mode: str = "probe"):
             buf.append(0)
         strings["iid_id3d11texture2d"] = (RDATA_RVA + len(buf), 16)
         buf.extend(struct.pack("<IHH8B", 0x6F15AAF2, 0xD208, 0x4E89, 0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C))
-        strings["clear_cyan"] = (RDATA_RVA + len(buf), 16)
-        buf.extend(struct.pack("<4f", 0.0, 1.0, 1.0, 1.0))
-        strings["clear_magenta"] = (RDATA_RVA + len(buf), 16)
-        buf.extend(struct.pack("<4f", 1.0, 0.0, 1.0, 1.0))
+        strings["clear_color_a"] = (RDATA_RVA + len(buf), 16)
+        buf.extend(struct.pack("<4f", 0.95, 0.25, 0.15, 1.0))
+        strings["clear_color_b"] = (RDATA_RVA + len(buf), 16)
+        buf.extend(struct.pack("<4f", 0.10, 0.85, 0.35, 1.0))
 
     return bytes(buf), iat_rvas, strings, RDATA_RVA + iat_start_offset, iat_total_size, idt_size
 
@@ -491,13 +493,16 @@ def build_text_present(iat_rvas, strings):
     asm.jnz_label("fail_step5")
     emit_write("msg_step5_ok")
 
-    # Present 6 frames alternating cyan and magenta
+    # Record start_ms = GetTickCount64() at [rsp+0xf8], then present 24 alternating frames
+    asm.call_iat(iat_rvas["GetTickCount64"])
+    asm.emit(b"\x48\x89\x84\x24\xf8\x00\x00\x00")
+
     asm.emit(b"\x31\xf6")  # xor esi, esi
     asm.label("present_loop")
-    asm.lea_r8(strings["clear_cyan"][0])
+    asm.lea_r8(strings["clear_color_a"][0])
     asm.emit(b"\xf7\xc6\x01\x00\x00\x00")  # test esi, 1
     asm.jz_label("do_clear")
-    asm.lea_r8(strings["clear_magenta"][0])
+    asm.lea_r8(strings["clear_color_b"][0])
     asm.label("do_clear")
     # pContext->ClearRenderTargetView(pRTV, color) (vtable +0x190)
     asm.emit(b"\x48\x8b\x8c\x24\xd8\x00\x00\x00")
@@ -508,10 +513,41 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x8b\x01\xff\x50\x40")
     asm.emit(b"\x85\xc0")
     asm.jnz_label("fail_present")
-    asm.emit(b"\xff\xc6\x83\xfe\x06")  # inc esi; cmp esi, 6
+    asm.emit(b"\xb9\x19\x00\x00\x00")  # mov ecx, 25
+    asm.call_iat(iat_rvas["Sleep"])
+    asm.emit(b"\xff\xc6\x83\xfe\x18")  # inc esi; cmp esi, 24
     asm.jnz_label("present_loop")
 
     emit_write("msg_present_ok")
+
+    # Compute elapsed_ms = max(1, GetTickCount64() - start_ms) and fps = 24000 / elapsed_ms
+    asm.call_iat(iat_rvas["GetTickCount64"])
+    asm.emit(b"\x48\x2b\x84\x24\xf8\x00\x00\x00")  # sub rax, [rsp+0xf8]
+    asm.emit(b"\x48\x85\xc0\x75\x02\xff\xc0")      # test rax, rax; jnz +2; inc eax
+    asm.emit(b"\x48\x89\xc1")                      # mov rcx, rax
+    asm.emit(b"\xb8\xc0\x5d\x00\x00")              # mov eax, 24000
+    asm.emit(b"\x31\xd2\x48\xf7\xf1")              # xor edx, edx; div rcx
+    asm.emit(b"\x89\xc7")                          # mov edi, eax (save fps)
+    emit_write("msg_fps_prefix")
+    asm.emit(b"\x89\xf8")                          # mov eax, edi
+    asm.emit(b"\x4c\x8d\x84\x24\xb7\x00\x00\x00")  # lea r8, [rsp+0xb7]
+    asm.emit(b"\x41\xc6\x00\x0a")                  # mov byte ptr [r8], '\n'
+    asm.emit(b"\x41\xb9\x0a\x00\x00\x00")          # mov r9d, 10
+    asm.label("fps_digit_loop")
+    asm.emit(b"\x31\xd2\x41\xf7\xf1")              # xor edx, edx; div r9d
+    asm.emit(b"\x80\xc2\x30")                      # add dl, '0'
+    asm.emit(b"\x49\xff\xc8")                      # dec r8
+    asm.emit(b"\x41\x88\x10")                      # mov [r8], dl
+    asm.emit(b"\x85\xc0")                          # test eax, eax
+    asm.jnz_label("fps_digit_loop")
+    asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
+    asm.emit(b"\x4d\x29\xc1")                      # sub r9, r8
+    asm.emit(b"\x48\x89\xd9")                      # mov rcx, rbx
+    asm.emit(b"\x4c\x89\xc2")                      # mov rdx, r8
+    asm.emit(b"\x45\x89\xc8")                      # mov r8d, r9d
+    asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["WriteFile"])
 
     # Also probe d3d9.dll:Direct3DCreate9(32) -> DXVK_D3D9_OK
     asm.lea_rcx(strings["d3d9_dll"][0])
