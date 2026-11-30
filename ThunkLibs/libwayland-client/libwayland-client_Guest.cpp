@@ -1275,6 +1275,17 @@ void SyncWakePipe(wl_display* display, bool force_arm) noexcept {
   }
 }
 
+void SyncWakePipeByRealDisplay(wl_display* real_disp) noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  if (!HasPendingGuestEventsLocked(real_disp)) return;
+  for (size_t i = 0; i < g_proxy_count; ++i) {
+    GuestWlProxy* p = g_proxies[i];
+    if (p && p->real_display == real_disp && p->kind == PROXY_DISPLAY && p->pipe_fds[0] >= 0) {
+      ArmWakePipeLocked(p);
+    }
+  }
+}
+
 int wl_display_get_fd(wl_display* display) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
@@ -1385,6 +1396,7 @@ int wl_display_roundtrip(wl_display* display) {
   }
   const int rc = fex_wl_display_roundtrip(real_disp);
   FlushPendingGuestEvents(real_disp);
+  SyncWakePipe(display, false);
   return rc < 0 ? -1 : 0;
 }
 
@@ -1806,6 +1818,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         (void)reader.NextPtr();
         GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
         if (cb) cb->done_pending = true;
+        SyncWakePipeByRealDisplay(px->real_display);
         ret = reinterpret_cast<struct wl_proxy*>(cb);
       } else if (opcode == 1u) { // get_registry
         (void)reader.NextPtr();
@@ -1872,6 +1885,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         (void)reader.NextPtr();
         GuestWlProxy* cb = AllocProxy(PROXY_CALLBACK, nullptr, 1, px->real_display);
         if (cb) cb->done_pending = true;
+        SyncWakePipeByRealDisplay(px->real_display);
         ret = reinterpret_cast<struct wl_proxy*>(cb);
       } else if (opcode == 4u || opcode == 5u) { // set_opaque_region / set_input_region
         (void)reader.NextPtr();
@@ -1884,7 +1898,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
           }
           px->attached_buffer = nullptr;
         }
-        FlushPendingGuestEvents(px->real_display);
+        SyncWakePipeByRealDisplay(px->real_display);
       } else if (opcode == 7u || opcode == 8u) { // set_buffer_transform / set_buffer_scale
         (void)reader.NextI32();
       } else if (opcode == 10u) { // offset

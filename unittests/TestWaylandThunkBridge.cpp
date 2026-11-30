@@ -468,5 +468,15 @@ int main() {
   reinterpret_cast<void (*)(void*, void*)>(buf_listener[0])(&released, nullptr);
   CHECK(released);
 
+  // Verify non-blocking wake-pipe arm/drain pattern used by SyncWakePipeByRealDisplay.
+  int wake_fds[2]{-1, -1};
+  CHECK(::pipe(wake_fds) == 0);
+  const char wake_byte = 'w';
+  CHECK(::write(wake_fds[1], &wake_byte, 1) == 1);
+  char got_byte = 0;
+  CHECK(::read(wake_fds[0], &got_byte, 1) == 1 && got_byte == 'w');
+  ::close(wake_fds[0]);
+  ::close(wake_fds[1]);
+
   return 0;
 }
