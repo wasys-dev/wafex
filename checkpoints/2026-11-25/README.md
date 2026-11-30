@@ -6016,3 +6016,10 @@ machine and both devices closed, page and browser closed):
   - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w50.json` generated.
   - Chrome 153 Lovelace (`wine9-w50.ext4`, `preseededDisabledServices=13`, `wineUnixDrivers=['winex11.so', 'winewayland.so']`): `wineserver-wasm64` `0.87s`, `Xwayland :0` `3.35s`, `DXVK_PRESENT_STEP0_START` reached, followed by `ShellExecuteEx failed: Not enough memory.` and `0034:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`), with zero `+x11drv`/`+waylanddrv` trace lines.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 51 (2026-11-30) — Lean Daemon Overrides, `winex11.drv` + `XRandR 1.4` Live in Chrome 153
+- **Octopus Merge**: `fex-wasm-jit` (`3a460e9`, `88e0621`, `c66c578`, `4a5573b` + `std::string_view` fix in `FusedFloatOps.cpp`), `HighCWu/distro` `2a6b447` (`sched-yield-affinity-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w51.json` generated.
+  - Chrome 153 Lovelace: lean `WINEDLLOVERRIDES` (`services.exe,plugplay.exe,rpcss.exe,svchost.exe,winedevice.exe=`) eliminated `Not enough memory`. `winex11.drv` initialized cleanly on `Xwayland :0` (`XComposite`, `XRandR 1.4`, `Wine Adapter` `640x480`, `X11DRV_create_win_data` `win 0x5002a/400004` / `0x10032/400004`). `dxvk_present.exe` hit the 30s `nodrv_CreateWindow` timeout ~2s before `explorer.exe` finished initializing; `notepad-wasm64` had zero `nodrv_CreateWindow` errors.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.

@@ -6,13 +6,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
   constexpr std::array<uint8_t, 16> ZeroVector {};
 
-  bool IsDeadFusedFloatResult(IR::Ref CodeNode, const char* Operation) {
+  bool IsDeadFusedFloatResult(IR::Ref CodeNode, std::string_view Operation) {
     const IR::PhysicalRegister Destination {CodeNode};
     if (!Destination.IsInvalid()) {
       return false;
