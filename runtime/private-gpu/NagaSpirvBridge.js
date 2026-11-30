@@ -241,12 +241,11 @@ export function splitCombinedImageSamplers(spvBytes) {
   }
 
   out[3] = nextId;
-  const result = new Uint8Array(out.length * 4);
-  const outView = new DataView(result.buffer);
+  const resultU32 = new Uint32Array(out.length);
   for (let i = 0; i < out.length; i++) {
-    outView.setUint32(i * 4, out[i], true);
+    resultU32[i] = out[i];
   }
-  return result;
+  return new Uint8Array(resultU32.buffer);
 }
 
 const PUSH_CONST_RE = /\bvar\s*<\s*(?:push_constant|immediate)\s*>\s*([A-Za-z0-9_]+)\s*:\s*([^;]+);/g;
@@ -305,37 +304,37 @@ export function getCacheStats() {
 
 function readU32LE(bytes, byteOffset) {
   return (
-    (bytes[byteOffset] |
-      (bytes[byteOffset + 1] << 8) |
-      (bytes[byteOffset + 2] << 16) |
-      (bytes[byteOffset + 3] << 24)) >>>
-    0
+    bytes[byteOffset] |
+    (bytes[byteOffset + 1] << 8) |
+    (bytes[byteOffset + 2] << 16) |
+    (bytes[byteOffset + 3] << 24)
   );
 }
 
 function hashSpirv53BitKey(bytes, alignedU32) {
-  const wordCount = bytes.byteLength >>> 2;
-  let h1 = FNV_OFFSET_32;
-  let h2 = (FNV_OFFSET_32 ^ bytes.byteLength) >>> 0;
+  const len = bytes.byteLength;
+  const wordCount = len >>> 2;
+  let h1 = FNV_OFFSET_32 | 0;
+  let h2 = (FNV_OFFSET_32 ^ len) | 0;
   if (alignedU32 !== null) {
     for (let i = 0; i < wordCount; i++) {
       const w = alignedU32[i];
-      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
-      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32);
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b);
     }
   } else {
     for (let i = 0; i < wordCount; i++) {
       const w = readU32LE(bytes, i * 4);
-      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
-      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32);
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b);
     }
   }
-  for (let i = wordCount * 4; i < bytes.byteLength; i++) {
+  for (let i = wordCount * 4; i < len; i++) {
     const b = bytes[i];
-    h1 = Math.imul(h1 ^ b, FNV_PRIME_32) >>> 0;
-    h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
+    h1 = Math.imul(h1 ^ b, FNV_PRIME_32);
+    h2 = Math.imul(h2 ^ b, 0x85ebca6b);
   }
-  return (h1 & 0x1fffff) * 0x100000000 + h2;
+  return (h1 & 0x1fffff) * 0x100000000 + (h2 >>> 0);
 }
 
 function spirvMatchesEntry(entry, bytes, alignedU32) {
@@ -367,7 +366,9 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
   let lastKey = -1;
   let lastEntry = null;
   const syncGlobalStats = () => {
-    lastNagaStats = { hits, misses, size: lruCache.size };
+    lastNagaStats.hits = hits;
+    lastNagaStats.misses = misses;
+    lastNagaStats.size = lruCache.size;
   };
   syncGlobalStats();
   const bytes = wasmBytes instanceof Uint8Array
@@ -389,13 +390,16 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
   const decoder = new TextDecoder("utf-8");
   let cachedMemBuffer = null;
   let cachedMemU8 = null;
+  let cachedMemU32 = null;
   let cachedMemView = null;
+  let persistentScratchPtr = 0;
 
   function ensureMemoryViews() {
     const buf = memory.buffer;
     if (cachedMemBuffer !== buf) {
       cachedMemBuffer = buf;
       cachedMemU8 = new Uint8Array(buf);
+      cachedMemU32 = new Uint32Array(buf);
       cachedMemView = new DataView(buf);
     }
   }
@@ -450,10 +454,12 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     spv = splitCombinedImageSamplers(spv);
 
     const inPtr = alloc(spv.byteLength) >>> 0;
-    const scratchPtr = alloc(8) >>> 0;
+    if (persistentScratchPtr === 0) {
+      persistentScratchPtr = alloc(8) >>> 0;
+    }
+    const scratchPtr = persistentScratchPtr;
     if (inPtr === 0 || scratchPtr === 0) {
       if (inPtr !== 0) dealloc(inPtr, spv.byteLength);
-      if (scratchPtr !== 0) dealloc(scratchPtr, 8);
       throw new Error("nagaCompile: Wasm allocation failed");
     }
 
@@ -465,11 +471,16 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       cachedMemU8.set(spv, inPtr);
       rc = spv_to_wgsl(inPtr, spv.byteLength, scratchPtr, (scratchPtr + 4) >>> 0);
       ensureMemoryViews();
-      outPtr = cachedMemView.getUint32(scratchPtr, true);
-      outLen = cachedMemView.getUint32(scratchPtr + 4, true);
+      if ((scratchPtr & 3) === 0) {
+        const idx = scratchPtr >>> 2;
+        outPtr = cachedMemU32[idx];
+        outLen = cachedMemU32[idx + 1];
+      } else {
+        outPtr = cachedMemView.getUint32(scratchPtr, true);
+        outLen = cachedMemView.getUint32(scratchPtr + 4, true);
+      }
     } finally {
       dealloc(inPtr, spv.byteLength);
-      dealloc(scratchPtr, 8);
     }
 
     let text = "";
