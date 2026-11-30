@@ -94,22 +94,31 @@ function alignUp(value, align) {
   return (value + (align - 1)) & ~(align - 1);
 }
 
+const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
+
 /**
  * Reusable non-shared staging transfer slab. Reset once per submit() so
  * multiple commands in a single batch never alias, while avoiding per-command
  * Uint8Array allocations.
  */
 export function createStagingSlab(initialBytes = 65536) {
+  const buffer = new Uint8Array(initialBytes);
   return {
-    buffer: new Uint8Array(initialBytes),
+    buffer,
+    empty: buffer.subarray(0, 0),
+    dv: new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength),
     cursor: 0,
   };
 }
 
-export function copyStagingRange(slab, stagingView, offset, bytes) {
+export function copyStagingRange(
+  slab,
+  stagingView,
+  offset,
+  bytes,
+  isShared = HAS_SAB && stagingView.buffer instanceof SharedArrayBuffer,
+) {
   if (bytes === 0) return slab.empty ?? (slab.empty = slab.buffer.subarray(0, 0));
-  const isShared =
-    typeof SharedArrayBuffer !== "undefined" && stagingView.buffer instanceof SharedArrayBuffer;
   if (!isShared) {
     return stagingView.subarray(offset, offset + bytes);
   }
@@ -122,6 +131,7 @@ export function copyStagingRange(slab, stagingView, offset, bytes) {
     grown.set(slab.buffer.subarray(0, slab.cursor));
     slab.buffer = grown;
     slab.empty = grown.subarray(0, 0);
+    slab.dv = new DataView(grown.buffer, grown.byteOffset, grown.byteLength);
   }
   const start = slab.cursor;
   slab.buffer.set(stagingView.subarray(offset, offset + bytes), start);
@@ -341,8 +351,13 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, 
       }
       const bytes = sliceStaging(stagingOffset, byteLen);
       const floats = new Float32Array(count * 16);
-      const fv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      for (let i = 0; i < count * 16; i++) floats[i] = fv.getFloat32(i * 4, true);
+      if (bytes.buffer === slab?.buffer && slab.dv) {
+        const base = bytes.byteOffset - slab.buffer.byteOffset;
+        for (let i = 0; i < count * 16; i++) floats[i] = slab.dv.getFloat32(base + i * 4, true);
+      } else {
+        const fv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let i = 0; i < count * 16; i++) floats[i] = fv.getFloat32(i * 4, true);
+      }
       return {
         type,
         flags,
@@ -571,25 +586,37 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, 
   }
 }
 
-function decodeRingRange(ringView, dataOffset, start, end, stagingView, slab, outCommands, copyStagingFn, sliceStagingFn) {
+function decodeRingRange(ringView, ringU32, dataOffset, start, end, stagingView, slab, outCommands, copyStagingFn, sliceStagingFn) {
   let cursor = start;
   while (cursor < end) {
     if (cursor + FEX_GPU_CMD_HEADER_BYTES > end) {
       throw new RangeError("truncated fex_gpu_v1 packet header");
     }
     const off = dataOffset + cursor;
-    const type = ringView.getUint16(off + 0, true);
-    const flags = ringView.getUint16(off + 2, true);
-    const sizeBytes = ringView.getUint32(off + 4, true);
+    let type;
+    let flags;
+    let sizeBytes;
+    if (ringU32) {
+      const u32Off = off >>> 2;
+      const hdr0 = ringU32[u32Off];
+      type = hdr0 & 0xffff;
+      flags = hdr0 >>> 16;
+      sizeBytes = ringU32[u32Off + 1];
+    } else {
+      type = ringView.getUint16(off + 0, true);
+      flags = ringView.getUint16(off + 2, true);
+      sizeBytes = ringView.getUint32(off + 4, true);
+    }
     if (sizeBytes < FEX_GPU_CMD_HEADER_BYTES || (sizeBytes & (FEX_GPU_CMD_ALIGN - 1)) !== 0) {
       throw new RangeError(`invalid fex_gpu_v1 packet size: ${sizeBytes}`);
     }
     if (cursor + sizeBytes > end) {
       throw new RangeError("fex_gpu_v1 packet exceeds range");
     }
-    const cmd = decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab, copyStagingFn, sliceStagingFn);
-    if (cmd.type !== FexGpuOpcode.NOP) {
-      outCommands.push(cmd);
+    if (type !== FexGpuOpcode.NOP) {
+      outCommands.push(
+        decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab, copyStagingFn, sliceStagingFn),
+      );
     }
     cursor += sizeBytes;
   }
@@ -1728,7 +1755,9 @@ export function createGpuImports({
       stagingAddr: stgAddr,
       stagingBytes: stgBytes,
       cachedBuffer: buffer,
+      isSharedBuffer: HAS_SAB && buffer instanceof SharedArrayBuffer,
       ringView: new DataView(buffer, ringAddr, ringBytes),
+      ringU32: (ringAddr & 3) === 0 ? new Uint32Array(buffer, ringAddr, ringBytes >>> 2) : null,
       stagingView: new Uint8Array(buffer, stgAddr, stgBytes),
     };
     contexts.set(handle, ctx);
@@ -1784,33 +1813,46 @@ export function createGpuImports({
 
     if (ctx.cachedBuffer !== buffer) {
       ctx.cachedBuffer = buffer;
+      ctx.isSharedBuffer = HAS_SAB && buffer instanceof SharedArrayBuffer;
       ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
+      ctx.ringU32 = (ctx.ringAddr & 3) === 0 ? new Uint32Array(buffer, ctx.ringAddr, ctx.ringBytes >>> 2) : null;
       ctx.stagingView = new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes);
     }
     const ringView = ctx.ringView;
+    const ringU32 = ctx.ringU32;
     const stagingView = ctx.stagingView;
-    const readOffset = ringView.getUint32(16, true);
+    const readOffset = ringU32 ? ringU32[4] : ringView.getUint32(16, true);
     if (readOffset > ctx.dataBytes) return -EINVAL;
 
     const commands = [];
-    const copyStagingFn = ctx.copyStagingFn ?? (ctx.copyStagingFn = (sv, off, len) => copyStagingRange(stagingSlab, sv, off, len));
-    const sliceStagingFn = ctx.sliceStagingFn ?? (ctx.sliceStagingFn = (off, len) => copyStagingRange(stagingSlab, ctx.stagingView, off, len));
+    const copyStagingFn =
+      ctx.copyStagingFn ??
+      (ctx.copyStagingFn = (sv, off, len) => copyStagingRange(stagingSlab, sv, off, len, ctx.isSharedBuffer));
+    const sliceStagingFn =
+      ctx.sliceStagingFn ??
+      (ctx.sliceStagingFn = (off, len) => copyStagingRange(stagingSlab, ctx.stagingView, off, len, ctx.isSharedBuffer));
     stagingSlab.cursor = 0;
     try {
       if (wOff >= readOffset) {
-        decodeRingRange(ringView, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
       } else {
-        decodeRingRange(ringView, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
-        decodeRingRange(ringView, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
       }
     } catch {
       return -EINVAL;
     }
 
-    ringView.setUint32(16, wOff, true); // read_offset
-    ringView.setUint32(20, wOff, true); // write_offset
-    const prevSeq = ringView.getUint32(24, true);
-    ringView.setUint32(24, (prevSeq + 1) >>> 0, true); // submit_seq
+    if (ringU32) {
+      ringU32[4] = wOff; // read_offset
+      ringU32[5] = wOff; // write_offset
+      ringU32[6] = (ringU32[6] + 1) >>> 0; // submit_seq
+    } else {
+      ringView.setUint32(16, wOff, true); // read_offset
+      ringView.setUint32(20, wOff, true); // write_offset
+      const prevSeq = ringView.getUint32(24, true);
+      ringView.setUint32(24, (prevSeq + 1) >>> 0, true); // submit_seq
+    }
 
     activeBackend.executeBatch(ctx, commands, uFlags);
     return 0;

@@ -12,6 +12,15 @@ namespace {
   constexpr uint32_t MXCSRDEBit = 1;
   constexpr uint32_t MXCSRIEBit = 0;
 
+  bool IsDeadScalarFloatCompareResult(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 VFCMPScalarInsert has an unallocated live result");
+    return true;
+  }
+
   uint32_t ScalarFloatCompareDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -27,23 +36,23 @@ namespace {
   void EmitScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Vector, bool IsF32, uint32_t DestinationLocal) {
     auto& Function = Context.Function;
     EmitFPRValue(Function, Context.IR, Vector);
-    Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar compare input bits");
     if (IsF32) {
-      Function.I32WrapI64();
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract scalar f32 compare input bits");
       Function.I64ExtendI32U();
+    } else {
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 compare input bits");
     }
     Function.LocalSet(DestinationLocal);
   }
 
-  void EmitScalarF32Value(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal) {
+  void EmitScalarFloatValue(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
     Function.LocalGet(BitsLocal);
-    Function.I32WrapI64();
-    Function.F32ReinterpretI32();
-  }
-
-  void EmitScalarF64Value(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal) {
-    Function.LocalGet(BitsLocal);
-    Function.F64ReinterpretI64();
+    if (IsF32) {
+      Function.I32WrapI64();
+      Function.F32ReinterpretI32();
+    } else {
+      Function.F64ReinterpretI64();
+    }
   }
 
   void EmitIsSubnormal(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
@@ -60,7 +69,6 @@ namespace {
     Function.I64Eqz();
     Function.I32Eqz();
     Function.I32And();
-    Function.I64ExtendI32U();
   }
 
   void EmitIsNaN(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
@@ -93,9 +101,9 @@ namespace {
   void EmitApplyDAZ(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
     const uint64_t SignMask = IsF32 ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
     Function.LocalGet(WasmForeignGenerationLocal);
-    EmitIsSubnormal(Function, BitsLocal, IsF32);
-    Function.I64And();
     Function.I32WrapI64();
+    EmitIsSubnormal(Function, BitsLocal, IsF32);
+    Function.I32And();
     Function.If();
     Function.LocalGet(BitsLocal);
     Function.I64Const(SignMask);
@@ -122,20 +130,16 @@ namespace {
     // suppresses DE for these scalar comparisons.
     EmitIsSubnormal(Function, WasmScratchLocal0, IsF32);
     EmitIsSubnormal(Function, WasmScratchLocal1, IsF32);
-    Function.I64Or();
+    Function.I32Or();
     Function.LocalGet(WasmForeignGenerationLocal);
     Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64And();
+    Function.I32And();
     EmitIsNaN(Function, WasmScratchLocal0, IsF32);
     Function.I32Eqz();
-    Function.I64ExtendI32U();
-    Function.I64And();
+    Function.I32And();
     EmitIsNaN(Function, WasmScratchLocal1, IsF32);
     Function.I32Eqz();
-    Function.I64ExtendI32U();
-    Function.I64And();
-    Function.I32WrapI64();
+    Function.I32And();
     EmitSetCompareFlagIf(Function, 1U << MXCSRDEBit);
 
     // Quiet predicates raise IE only for an sNaN. Signaling predicates raise
@@ -160,91 +164,56 @@ namespace {
     Require(Function.I64Store32(MXCSROffset), "Wasm64 could not merge scalar compare flags into MXCSR");
   }
 
-  void EmitScalarF32Predicate(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal1, uint32_t BitsLocal2, IR::FloatCompareOp Compare) {
+  void EmitScalarFloatPredicate(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal1, uint32_t BitsLocal2, IR::FloatCompareOp Compare,
+                                bool IsF32) {
     switch (Compare) {
     case IR::FloatCompareOp::EQ:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Eq();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Eq();
+      else Function.F64Eq();
       return;
     case IR::FloatCompareOp::LT:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Lt();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Lt();
+      else Function.F64Lt();
       return;
     case IR::FloatCompareOp::LE:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Le();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Le();
+      else Function.F64Le();
       return;
     case IR::FloatCompareOp::UNO:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal1);
-      Function.F32Ne();
-      EmitScalarF32Value(Function, BitsLocal2);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Ne();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      if (IsF32) Function.F32Ne();
+      else Function.F64Ne();
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Ne();
+      else Function.F64Ne();
       Function.I32Or();
       return;
     case IR::FloatCompareOp::NEQ:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Ne();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Ne();
+      else Function.F64Ne();
       return;
     case IR::FloatCompareOp::ORD:
-      EmitScalarF32Value(Function, BitsLocal1);
-      EmitScalarF32Value(Function, BitsLocal1);
-      Function.F32Eq();
-      EmitScalarF32Value(Function, BitsLocal2);
-      EmitScalarF32Value(Function, BitsLocal2);
-      Function.F32Eq();
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+      if (IsF32) Function.F32Eq();
+      else Function.F64Eq();
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      EmitScalarFloatValue(Function, BitsLocal2, IsF32);
+      if (IsF32) Function.F32Eq();
+      else Function.F64Eq();
       Function.I32And();
       return;
-    default: Require(false, "Wasm64 scalar f32 compare received unsupported predicate {}", static_cast<uint8_t>(Compare)); return;
-    }
-  }
-
-  void EmitScalarF64Predicate(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal1, uint32_t BitsLocal2, IR::FloatCompareOp Compare) {
-    switch (Compare) {
-    case IR::FloatCompareOp::EQ:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Eq();
-      return;
-    case IR::FloatCompareOp::LT:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Lt();
-      return;
-    case IR::FloatCompareOp::LE:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Le();
-      return;
-    case IR::FloatCompareOp::UNO:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal1);
-      Function.F64Ne();
-      EmitScalarF64Value(Function, BitsLocal2);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Ne();
-      Function.I32Or();
-      return;
-    case IR::FloatCompareOp::NEQ:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Ne();
-      return;
-    case IR::FloatCompareOp::ORD:
-      EmitScalarF64Value(Function, BitsLocal1);
-      EmitScalarF64Value(Function, BitsLocal1);
-      Function.F64Eq();
-      EmitScalarF64Value(Function, BitsLocal2);
-      EmitScalarF64Value(Function, BitsLocal2);
-      Function.F64Eq();
-      Function.I32And();
-      return;
-    default: Require(false, "Wasm64 scalar f64 compare received unsupported predicate {}", static_cast<uint8_t>(Compare)); return;
+    default: Require(false, "Wasm64 scalar {} compare received unsupported predicate {}", IsF32 ? "f32" : "f64", static_cast<uint8_t>(Compare)); return;
     }
   }
 } // namespace
@@ -254,15 +223,11 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
           static_cast<uint8_t>(IROp->Size) * 8);
 
   const auto* Op = Context.IR.GetOp<IR::IROp_VFCMPScalarInsert>(CodeNode);
-  const uint32_t DestinationLocal = ScalarFloatCompareDestinationLocal(CodeNode);
   const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
   Require(IsF32 || IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 scalar float compare supports only f32/f64 elements (got {} bits)",
           static_cast<uint8_t>(IROp->ElementSize) * 8);
 
   auto& Function = Context.Function;
-  EmitFPRValue(Function, Context.IR, Op->Vector1);
-  Function.LocalSet(WasmSystemVectorLocal);
-
   EmitScalarBits(Context, Op->Vector1, IsF32, WasmScratchLocal0);
   EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
 
@@ -278,22 +243,26 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
   EmitMergeCompareFlags(Function);
   EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);
 
+  if (IsDeadScalarFloatCompareResult(CodeNode)) {
+    return;
+  }
+
   EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
   EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
 
-  Function.LocalGet(WasmSystemVectorLocal);
+  EmitFPRValue(Function, Context.IR, Op->Vector1);
   if (IsF32) {
     Function.I32Const(0);
-    EmitScalarF32Predicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op);
+    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, true);
     Function.I32Sub();
     Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 comparison mask");
   } else {
     Function.I64Const(0);
-    EmitScalarF64Predicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op);
+    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, false);
     Function.I64ExtendI32U();
     Function.I64Sub();
     Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 comparison mask");
   }
-  Function.LocalSet(DestinationLocal);
+  Function.LocalSet(ScalarFloatCompareDestinationLocal(CodeNode));
 }
 } // namespace FEXCore::CPU::Wasm64
