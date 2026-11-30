@@ -10,6 +10,15 @@ namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSRRCOffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
 
+  bool IsDeadVectorFloatRoundResult(IR::Ref CodeNode) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 Vector_FToI has an unallocated live result");
+    return true;
+  }
+
   uint32_t VectorFloatRoundDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 vector float "
@@ -53,32 +62,22 @@ namespace {
   }
 
   void EmitRoundOneLane(CodeEmitter::FunctionEmitter& Function, IR::OpSize ElementSize, uint32_t Lane, IR::RoundMode Round, uint32_t VectorLocal) {
+    Function.LocalGet(VectorLocal);
+    Function.LocalGet(VectorLocal);
     if (ElementSize == IR::OpSize::i32Bit) {
-      Function.LocalGet(VectorLocal);
       Require(Function.I32x4ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 could not extract f32 round lane {}", Lane);
       Function.F32ReinterpretI32();
       EmitF32Round(Function, Round);
       Function.I32ReinterpretF32();
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal0);
-
-      Function.LocalGet(VectorLocal);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I32WrapI64();
       Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace f32 round lane {}", Lane);
       Function.LocalSet(VectorLocal);
       return;
     }
 
-    Function.LocalGet(VectorLocal);
     Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 could not extract f64 round lane {}", Lane);
     Function.F64ReinterpretI64();
     EmitF64Round(Function, Round);
     Function.I64ReinterpretF64();
-    Function.LocalSet(WasmScratchLocal0);
-
-    Function.LocalGet(VectorLocal);
-    Function.LocalGet(WasmScratchLocal0);
     Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace f64 round lane {}", Lane);
     Function.LocalSet(VectorLocal);
   }
@@ -129,23 +128,25 @@ namespace {
   void EmitSSEVectorFToI(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_Vector_FToI* Op,
                          uint32_t LaneCount) {
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = VectorFloatRoundDestinationLocal(CodeNode);
+    const bool DeadResult = IsDeadVectorFloatRoundResult(CodeNode);
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
 
-    // Keep the original input and build the result separately so unmasked
-    // exceptions leave the destination untouched even when it aliases source.
+    // Keep the original input and build the result on the Wasm operand stack
+    // so unmasked exceptions leave the destination untouched even when it
+    // aliases source.
     if (IROp->Size == IR::OpSize::i128Bit) {
       EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
     } else {
       EmitFPRValue(Function, Context.IR, Op->Vector);
     }
     Function.LocalSet(WasmSystemVectorLocal);
-    Function.LocalGet(WasmSystemVectorLocal);
-    if (IROp->Size == IR::OpSize::i64Bit) {
-      Function.I64Const(0);
-      Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the high half of a 64-bit SSE ROUND result");
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      if (IROp->Size == IR::OpSize::i64Bit) {
+        Function.I64Const(0);
+        Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the high half of a 64-bit SSE ROUND result");
+      }
     }
-    Function.LocalSet(WasmSecondaryVectorLocal);
 
     FloatRoundOps::EmitLoadControls(Function);
     FloatRoundOps::EmitClearFlags(Function);
@@ -162,28 +163,28 @@ namespace {
 
       FloatRoundOps::EmitLane(Function, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
 
-      Function.LocalGet(WasmSecondaryVectorLocal);
-      Function.LocalGet(WasmScratchLocal2);
-      if (IsF32) {
-        Function.I32WrapI64();
-        Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace packed f32 ROUND lane {}", Lane);
-      } else {
-        Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace packed f64 ROUND lane {}", Lane);
+      if (!DeadResult) {
+        Function.LocalGet(WasmScratchLocal2);
+        if (IsF32) {
+          Function.I32WrapI64();
+          Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace packed f32 ROUND lane {}", Lane);
+        } else {
+          Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace packed f64 ROUND lane {}", Lane);
+        }
       }
-      Function.LocalSet(WasmSecondaryVectorLocal);
     }
 
     // Merge every lane's new flags, then report the highest-priority unmasked
     // exception before committing the vector destination.
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalSet(DestinationLocal);
+    if (!DeadResult) {
+      Function.LocalSet(VectorFloatRoundDestinationLocal(CodeNode));
+    }
   }
 
   void EmitVectorFToI(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const auto* Op = Context.IR.GetOp<IR::IROp_Vector_FToI>(CodeNode);
     const uint32_t LaneCount = VectorFloatRoundLaneCount(IROp->Size, IROp->ElementSize);
-    const uint32_t DestinationLocal = VectorFloatRoundDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
     if (!Op->Vector.IsImmediate()) {
@@ -199,6 +200,12 @@ namespace {
       EmitSSEVectorFToI(Context, CodeNode, IROp, Op, LaneCount);
       return;
     }
+
+    if (IsDeadVectorFloatRoundResult(CodeNode)) {
+      return;
+    }
+
+    const uint32_t DestinationLocal = VectorFloatRoundDestinationLocal(CodeNode);
 
     // Snapshot the input before writing the result. For a 64-bit vector,
     // clear the unused upper qword so no stale bits escape in the result.
