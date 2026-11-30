@@ -175,8 +175,9 @@ export async function createOpfsBlockDevice(options = {}) {
             continue;
           }
           const chunk = view.slice();
+          const chunkLen = chunk.byteLength;
           const res = await workerCall({ op: "write", offset: off, buffer: chunk.buffer }, [chunk.buffer]);
-          assertFullWrite(res.bytesWritten, chunk.byteLength, off, "OpfsBlockDevice worker seed");
+          assertFullWrite(res.bytesWritten, chunkLen, off, "OpfsBlockDevice worker seed");
         }
         seededFromInitial = true;
       } else if (seedChunkReader !== null) {
@@ -407,9 +408,10 @@ export async function createOpfsBlockDevice(options = {}) {
     if (worker) {
       for (const run of runs) {
         const buf = buildRunBuffer(run, true);
+        const expectedBytes = buf.byteLength;
         const offset = run[0][0] * pageSize;
         const res = await workerCall({ op: "write", offset, buffer: buf.buffer }, [buf.buffer]);
-        assertFullWrite(res.bytesWritten, buf.byteLength, offset, "OpfsBlockDevice worker");
+        assertFullWrite(res.bytesWritten, expectedBytes, offset, "OpfsBlockDevice worker");
         for (const [pageIndex, entry] of run) {
           entry.dirty = false;
           clearPageSectors(pageIndex, entry.data.byteLength);

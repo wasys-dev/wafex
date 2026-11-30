@@ -5798,3 +5798,21 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 Check 2b (`wine9-w36.ext4` `2112 MiB` with `dxvk-2.4.1`, `wineserver-wasm64`, `PRESEED_KERNEL32_OK`)**: `@remap-alias`'s new short-write guard caught the exact root cause of Wave 35's `l_intl.nls` issue: **`OpfsBlockWorker short write at 1946157056: wrote 4294967288 of 4194304 bytes`** (`4294967288 = 0xFFFFFFF8 = -8 = FILE_ERROR_NO_SPACE` from Chrome headless's ephemeral `user_data_dir` OPFS origin quota at `~1.81 GiB`) -> fix via `--user-data-dir` / `--unlimited-storage` or sparse-zero OPFS seeding in Wave 37.
   - **Phase 6 Median-of-5 (`bench-w36.json` vs `bench-baseline-w11.json`)**: `display_imports_blit` **`66385.32 GiB/s`** (`+664.73%`), `gpu_command_ring_throughput` **`3.67B packets/s`** (`+142.88%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.12%`), `opfs_block_device_io` **`1066.57 MiB/s`** (`+45.74%`), `vulkan_bindgroup_cache_hit` **`538804.43 batches/s`**, `wasm_js_boundary_latency` **`5.86 ns/call`** (`-57.23%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 37 — Zero-Chunk OPFS Seeding + Detached-`ArrayBuffer` Fix, `--slim-rootfs` (`1600 MiB`), `VK_KHR_driver_properties`, `VectorMinMaxOps` Opt & Wine 9.0 `Xwayland` + `notepad.exe` + `vkcube` `331.1 fps`
+- **Commits**: `fex-wasm-jit` octopus (`a3d8043`, `ae3668c`, `d56a850`, `b9c80db`) + detached-`ArrayBuffer` OPFS fix; `HighCWu/distro` `799ce3e`.
+- **Worker Deliverables**:
+  - `@remap-alias` (`a3d8043` + coordinator detached-`ArrayBuffer` fix): Skipped all-zero 4 MiB chunks in `OpfsBlockDevice.js` (`seedSkippedZeroChunks`), decoded `0xFFFFFFF8` as `FILE_ERROR_NO_SPACE (-8)` in `OpfsBlockWorker.js`, and captured `byteLength` BEFORE `ArrayBuffer` transfer in `workerCall` (`13/13`).
+  - `@mntns-ioctl` (`ae3668c`): Added `--slim-rootfs` (pruning `doc`/`man`/`info`/`lintian` + hardlink-deduping identical `system32` DLLs while preserving DXVK DLLs) in `scripts/assemble-wine-rootfs.py` (`20/20`).
+  - `@code-cache` (`d56a850`): Added `VK_KHR_driver_properties` to `fex_vkEnumerateDeviceExtensionProperties` (`ThunkLibs/libvulkan/VulkanBridgeRuntime.cpp`, `TestVulkanThunkBridge.cpp` `1/1`).
+  - `@x87-fwait` (`b9c80db`): Generalized `IsDeadMinMaxResult`, replaced 18B `V128Const` bias with `I64Const; I64x2Splat`, and moved `EmitClearUpper64` to output in `Source/Interface/Core/JIT/VectorMinMaxOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@public-ntfs` (`799ce3e` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/sparse-zero-seek-runtime/` (`SPARSE_ZERO_SEEK_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`119/119`** Passed (`0` fail); **Guest thunks**: `libstdc++ CLEAN` across 11 `.so`s, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=331.1 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w37.ext4` `1600 MiB` on OPFS `worker-sync-access-handle`, `seedSkippedZeroChunks: 90`)**:
+    - `W37_NLS_STAT rc=0 size=5546 errno=0`, `W37_XWAYLAND_UP=1 W37_XWAYLAND_ALIVE=1`, `xkbcomp` succeeded, ZERO `BorrowedFault`.
+    - **Check 2a (`notepad.exe`)**: **`CANVAS_ACTIVE`** `{'w': 640, 'h': 480, 'nonZero': 4491}` (`presents=2, fps=9.9, windows=1`), `PAGE_ERRORS: []`.
+    - **Check 2b (`dxvk_probe.exe`)**: Pinned two items for Wave 38: (1) `system.reg` had truncated lines from Pass 1 `wineboot --init` exiting before `wineserver64 -w`; (2) `munmap_chunk(): invalid pointer` during `dxvk_probe.exe`.
+  - **Phase 6 Median-of-5 (`bench-w37.json` vs `bench-baseline-w11.json`)**: `display_imports_blit` **`70245.06 GiB/s`** (`+709.19%`), `gpu_command_ring_throughput` **`3.34B packets/s`** (`+121.11%`), `naga_spirv_bridge_compile` **`0.68 us/op`** (`-95.82%`), `opfs_block_device_io` **`1041.76 MiB/s`** (`+42.35%`), `vulkan_bindgroup_cache_hit` **`531808.53 batches/s`**, `wasm_js_boundary_latency` **`5.51 ns/call`** (`-59.78%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.

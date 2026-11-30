@@ -906,3 +906,49 @@ test("OpfsBlockDevice skips all-zero chunks during seeding and OpfsBlockWorker d
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockDevice worker backend captures byteLength before ArrayBuffer transfer detaches buffer", async () => {
+  const origWorker = globalThis.Worker;
+  const backing = new Uint8Array(65536);
+
+  class DetachingMockWorker {
+    postMessage(msg, transfer = []) {
+      const cloned = structuredClone(msg, { transfer });
+      setTimeout(() => {
+        if (cloned.op === "open") {
+          this.onmessage?.({ data: { id: cloned.id, ok: true, existingSize: 0, needsSeed: true } });
+        } else if (cloned.op === "write") {
+          const view = new Uint8Array(cloned.buffer);
+          backing.set(view, cloned.offset);
+          this.onmessage?.({ data: { id: cloned.id, ok: true, bytesWritten: view.byteLength } });
+        } else if (cloned.op === "read") {
+          const out = backing.slice(cloned.offset, cloned.offset + cloned.length);
+          this.onmessage?.({ data: { id: cloned.id, ok: true, buffer: out.buffer, bytesRead: out.byteLength } });
+        } else {
+          this.onmessage?.({ data: { id: cloned.id, ok: true } });
+        }
+      }, 0);
+    }
+    terminate() {}
+  }
+
+  globalThis.Worker = DetachingMockWorker;
+  try {
+    const initial = new Uint8Array(65536).fill(0x2a);
+    const dev = await createOpfsBlockDevice({
+      name: "detach-test.img",
+      capacity: 65536,
+      reset: true,
+      initialImage: initial,
+    });
+    const dirty = new Uint8Array(512).fill(0x7c);
+    assert.equal(await dev.write(0, dirty), 512);
+    await dev.flush();
+    assert.equal(backing[0], 0x7c);
+    assert.equal(backing[512], 0x2a);
+    await dev.close();
+  } finally {
+    if (origWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = origWorker;
+  }
+});
