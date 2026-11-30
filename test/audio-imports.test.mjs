@@ -274,3 +274,31 @@ test("AudioImports 1-entry MRU stream cache hits on repeated notifies and invali
   assert.equal(api.stream_write_notify(h2, 2), -9);
   assert.equal(audio.getStream(h2), undefined);
 });
+
+test("AudioImports hdrU32 and power-of-2 ring wraparound handle S32LE and F32LE cleanly", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c.samples.slice()),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const ringOffset = 4096; // 4-byte aligned -> hdrU32 fast-path
+  const capBytes = 16; // power-of-2 (4 S32LE mono frames)
+  const h = api.stream_open(48000, 1, FexAudioFormat.S32LE, BigInt(ringOffset), capBytes);
+  assert.ok(h > 0);
+
+  const s1 = new Int32Array([1073741824, -1073741824, 536870912]);
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(s1.buffer));
+  assert.equal(api.stream_write_notify(h, 12), 12);
+
+  // Wrap around 16-byte ring with 3 more S32LE samples
+  const s2 = new Int32Array([-536870912, 268435456, -268435456]);
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(s2.buffer));
+  assert.equal(api.stream_write_notify(h, 12), 12);
+
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(Array.from(chunks[0]), [0.5, -0.5, 0.25]);
+  assert.deepEqual(Array.from(chunks[1]), [-0.25, 0.125, -0.125]);
+  audio.retire();
+});

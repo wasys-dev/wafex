@@ -643,7 +643,7 @@ def build_pe64(mode: str = "probe") -> bytes:
         rdata_raw_aligned,
         rdata_ptr,
         0, 0, 0, 0,
-        0x40000040,  # CNT_INITIALIZED_DATA | MEM_READ
+        0xC0000040,  # CNT_INITIALIZED_DATA | MEM_READ | MEM_WRITE (IAT patching)
     )
 
     image = bytearray()
@@ -759,7 +759,7 @@ def build_pe32_console() -> bytes:
     text_ptr = headers_size
     rdata_ptr = text_ptr + text_raw_aligned
     sec_text = struct.pack("<8sIIIIIIHHI", b".text\x00\x00\x00", len(text_raw), TEXT_RVA, text_raw_aligned, text_ptr, 0, 0, 0, 0, 0x60000020)
-    sec_rdata = struct.pack("<8sIIIIIIHHI", b".rdata\x00\x00", len(rdata_raw), RDATA_RVA, rdata_raw_aligned, rdata_ptr, 0, 0, 0, 0, 0x40000040)
+    sec_rdata = struct.pack("<8sIIIIIIHHI", b".rdata\x00\x00", len(rdata_raw), RDATA_RVA, rdata_raw_aligned, rdata_ptr, 0, 0, 0, 0, 0xC0000040)
 
     image = bytearray()
     image.extend(dos_header)

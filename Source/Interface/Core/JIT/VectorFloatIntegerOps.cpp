@@ -13,6 +13,15 @@ namespace {
   constexpr uint32_t MXCSRPrecisionFlag = 1u << 5;
   constexpr uint64_t PackedDAZBit = 1u << 2;
 
+  bool IsDeadVectorFloatIntegerResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t VectorFloatIntegerDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -310,7 +319,13 @@ namespace {
     Function.LocalSet(WasmArithmeticResultLocal);
   }
 
-  void EmitF32I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t DestinationLocal, uint32_t Lane) {
+  void EmitReplaceI32LaneOnStack(CodeEmitter::FunctionEmitter& Function, uint32_t Lane) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace i32 conversion lane {}", Lane);
+  }
+
+  void EmitF32I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Lane, bool DeadResult) {
     // Keep the original op input separate from the truncated value so valid
     // fractional conversions set PE while invalid conversions set IE only.
     EmitF32SourceLane(Function, SourceLocal, Lane);
@@ -338,25 +353,27 @@ namespace {
     Function.F32Ne();
     EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
 
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I32WrapI64();
-    Function.F32ReinterpretI32();
-    Function.I32TruncF32S();
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmArithmeticResultLocal);
+    if (!DeadResult) {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I32WrapI64();
+      Function.F32ReinterpretI32();
+      Function.I32TruncF32S();
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
     Function.Else();
     EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
-    EmitI32Indefinite(Function);
+    if (!DeadResult) {
+      EmitI32Indefinite(Function);
+    }
     Function.End();
 
-    Function.LocalGet(DestinationLocal);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I32WrapI64();
-    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace i32 conversion lane {}", Lane);
-    Function.LocalSet(DestinationLocal);
+    if (!DeadResult) {
+      EmitReplaceI32LaneOnStack(Function, Lane);
+    }
   }
 
-  void EmitF32S32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t DestinationLocal, uint32_t Lane) {
+  void EmitF32S32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Lane, bool DeadResult) {
     EmitF32RoundedBits(Function, SourceLocal, Lane);
     EmitF32RoundedRangeCheck(Function);
 
@@ -370,25 +387,27 @@ namespace {
     Function.F32Ne();
     EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
 
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I32WrapI64();
-    Function.F32ReinterpretI32();
-    Function.I32TruncF32S();
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmArithmeticResultLocal);
+    if (!DeadResult) {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I32WrapI64();
+      Function.F32ReinterpretI32();
+      Function.I32TruncF32S();
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
     Function.Else();
     EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
-    EmitI32Indefinite(Function);
+    if (!DeadResult) {
+      EmitI32Indefinite(Function);
+    }
     Function.End();
 
-    Function.LocalGet(DestinationLocal);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I32WrapI64();
-    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace host-rounded i32 lane {}", Lane);
-    Function.LocalSet(DestinationLocal);
+    if (!DeadResult) {
+      EmitReplaceI32LaneOnStack(Function, Lane);
+    }
   }
 
-  void EmitF64I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t DestinationLocal, uint32_t Lane, IR::RoundMode Round) {
+  void EmitF64I32Lane(CodeEmitter::FunctionEmitter& Function, uint32_t Lane, IR::RoundMode Round, bool DeadResult) {
     EmitApplyF64DAZ(Function, WasmScratchLocal0);
     EmitF64RoundedBits(Function, Round);
     EmitF64I32RangeCheck(Function);
@@ -401,29 +420,26 @@ namespace {
     Function.F64Ne();
     EmitRecordMXCSRStatusFlagIf(Function, MXCSRPrecisionFlag);
 
-    Function.LocalGet(WasmScratchLocal2);
-    Function.F64ReinterpretI64();
-    Function.I32TruncF64S();
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmArithmeticResultLocal);
+    if (!DeadResult) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.F64ReinterpretI64();
+      Function.I32TruncF64S();
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
     Function.Else();
     EmitRecordMXCSRStatusFlag(Function, MXCSRInvalidFlag);
-    EmitI32Indefinite(Function);
+    if (!DeadResult) {
+      EmitI32Indefinite(Function);
+    }
     Function.End();
 
-    Function.LocalGet(DestinationLocal);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I32WrapI64();
-    Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)), "Wasm64 could not replace i32 conversion lane {}", Lane);
-    Function.LocalSet(DestinationLocal);
+    if (!DeadResult) {
+      EmitReplaceI32LaneOnStack(Function, Lane);
+    }
   }
 
-  void EmitZeroVector(CodeEmitter::FunctionEmitter& Function, uint32_t DestinationLocal) {
-    Function.V128Const(std::array<uint8_t, 16> {});
-    Function.LocalSet(DestinationLocal);
-  }
-
-  void EmitFinishVectorFloatInteger(LoweringContext& Context, uint32_t DestinationLocal) {
+  void EmitFinishVectorFloatInteger(LoweringContext& Context, IR::Ref CodeNode, bool DeadResult) {
     auto& Function = Context.Function;
     EmitApplyUnmaskedExceptionPriority(Function);
     // Publish sticky flags before fault delivery so the signal frame has the
@@ -437,8 +453,9 @@ namespace {
     Require(Function.I64Store32(MXCSROffset, 2), "Wasm64 could not store packed conversion status");
 
     EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalSet(DestinationLocal);
+    if (!DeadResult) {
+      Function.LocalSet(VectorFloatIntegerDestinationLocal(CodeNode));
+    }
   }
 
   void EmitVectorFToZS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -450,23 +467,25 @@ namespace {
     const uint32_t SourceBytes = VectorFloatInputSizeBytes(Context.IR, Op->Vector, Operation);
     Require(SourceBytes >= ResultBytes, "Wasm64 Vector_FToZS source is narrower than its result");
     const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
-    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
 
     Function.I64Const(0);
     Function.LocalSet(WasmForeignGenerationLocal);
     EmitLoadMXCSRDAZ(Function, WasmScratchLocal2);
 
-    // Snapshot before clearing the destination so post-RA source/destination
-    // aliasing cannot destroy unconverted lanes.
+    // Snapshot before building the result on the Wasm operand stack so
+    // post-RA source/destination aliasing cannot destroy unconverted lanes.
     EmitFPRValue(Function, Context.IR, Op->Vector);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+    if (!DeadResult) {
+      Function.V128Const(std::array<uint8_t, 16> {});
+    }
 
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
-      EmitF32I32Lane(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, Lane);
+      EmitF32I32Lane(Function, WasmSystemVectorLocal, Lane, DeadResult);
     }
-    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+    EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
   }
 
   void EmitVectorFToS(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -478,7 +497,7 @@ namespace {
     const uint32_t SourceBytes = VectorFloatInputSizeBytes(Context.IR, Op->Vector, Operation);
     Require(SourceBytes >= ResultBytes, "Wasm64 Vector_FToS source is narrower than its result");
     const uint32_t LaneCount = ResultBytes / sizeof(uint32_t);
-    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
 
     Function.I64Const(0);
@@ -489,12 +508,14 @@ namespace {
 
     EmitFPRValue(Function, Context.IR, Op->Vector);
     Function.LocalSet(WasmSystemVectorLocal);
-    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+    if (!DeadResult) {
+      Function.V128Const(std::array<uint8_t, 16> {});
+    }
 
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
-      EmitF32S32Lane(Function, WasmSystemVectorLocal, WasmSecondaryVectorLocal, Lane);
+      EmitF32S32Lane(Function, WasmSystemVectorLocal, Lane, DeadResult);
     }
-    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+    EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
   }
 
   void EmitVectorF64ToI32(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -505,7 +526,7 @@ namespace {
     const uint32_t LaneCount = SourceBytes / sizeof(uint64_t);
     Require(LaneCount <= 2 && LaneCount <= ResultBytes / sizeof(uint32_t),
             "Wasm64 Vector_F64ToI32 source/result widths do not match supported 64/128-bit packed lanes");
-    const uint32_t DestinationLocal = VectorFloatIntegerDestinationLocal(CodeNode);
+    const bool DeadResult = IsDeadVectorFloatIntegerResult(CodeNode, Operation);
     auto& Function = Context.Function;
 
     Function.I64Const(0);
@@ -526,13 +547,15 @@ namespace {
     // the split AVX producer still consumes only the low 64 bits from each
     // result before zipping lanes, so zero-initializing the unobserved high
     // half is deterministic and preserves the consumer's contract.
-    EmitZeroVector(Function, WasmSecondaryVectorLocal);
+    if (!DeadResult) {
+      Function.V128Const(std::array<uint8_t, 16> {});
+    }
 
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitF64SourceLaneBits(Function, WasmSystemVectorLocal, Lane);
-      EmitF64I32Lane(Function, WasmSecondaryVectorLocal, Lane, Op->Round);
+      EmitF64I32Lane(Function, Lane, Op->Round, DeadResult);
     }
-    EmitFinishVectorFloatInteger(Context, DestinationLocal);
+    EmitFinishVectorFloatInteger(Context, CodeNode, DeadResult);
   }
 } // namespace
 
