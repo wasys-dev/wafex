@@ -209,7 +209,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  runner="/usr/local/bin/wine-wayland-run"\n'
         '  display_sock="${XDG_RUNTIME_DIR:-/tmp}/${WAYLAND_DISPLAY:-wayland-0}"\n'
         "else\n"
-        '  runner="/usr/local/bin/wine-fast-run"\n'
+        '  runner="/usr/local/bin/wine-x11-run"\n'
         '  display_sock="/tmp/.X11-unix/X0"\n'
         "fi\n"
         'if [ "$#" -gt 0 ]; then\n'
@@ -314,6 +314,17 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         encoding="utf-8",
     )
     wine_wayland_run.chmod(0o755)
+
+    wine_x11_run = rootfs / "usr/local/bin/wine-x11-run"
+    wine_x11_run.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "unset WAYLAND_DISPLAY\n"
+        'export DISPLAY="${DISPLAY:-:0}"\n'
+        'exec /usr/local/bin/wine-fast-run "$@"\n',
+        encoding="utf-8",
+    )
+    wine_x11_run.chmod(0o755)
 
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
@@ -1082,6 +1093,7 @@ def main():
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "wineDesktopWarm": "usr/local/bin/wine-desktop-warm",
         "wineWaylandRun": "usr/local/bin/wine-wayland-run",
+        "wineX11Run": "usr/local/bin/wine-x11-run",
         "shTarget": "/usr/bin/dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
