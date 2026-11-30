@@ -1081,3 +1081,75 @@ test("assemble-wine-rootfs.py --slim-rootfs prunes docs and hardlink-deduplicate
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py records preseededSystemRegBytes/HasHeader and passes through DXVK_LOG_LEVEL", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-sysreg-dxvklog-"));
+  try {
+    const validPrefix = path.join(tmpDir, "valid-preseed");
+    fs.mkdirSync(validPrefix, { recursive: true });
+    const validReg = "WINE REGISTRY Version 2\n[Software\\\\Wine]\n";
+    fs.writeFileSync(path.join(validPrefix, "system.reg"), validReg);
+
+    const workDir1 = path.join(tmpDir, "work1");
+    const manifest1 = path.join(tmpDir, "manifest1.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir1,
+        "--preseed-prefix",
+        validPrefix,
+        "--manifest-out",
+        manifest1,
+      ],
+      { encoding: "utf8" },
+    );
+    const m1 = JSON.parse(fs.readFileSync(manifest1, "utf8"));
+    assert.equal(m1.preseededSystemRegBytes, Buffer.byteLength(validReg));
+    assert.equal(m1.preseededSystemRegHasHeader, true);
+
+    const wrapperPath = path.join(workDir1, "rootfs/usr/local/bin/wine-fast-run");
+    const defaultLogLevel = execFileSync(
+      "sh",
+      [wrapperPath, "DXVK_LOG_LEVEL"],
+      { encoding: "utf8", env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv" } },
+    ).trim();
+    assert.equal(defaultLogLevel, "none");
+
+    const customLogLevel = execFileSync(
+      "sh",
+      [wrapperPath, "DXVK_LOG_LEVEL"],
+      {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv", DXVK_LOG_LEVEL: "info" },
+      },
+    ).trim();
+    assert.equal(customLogLevel, "info");
+
+    const badPrefix = path.join(tmpDir, "bad-preseed");
+    fs.mkdirSync(badPrefix, { recursive: true });
+    fs.writeFileSync(path.join(badPrefix, "system.reg"), "BAD_HEADER\n");
+
+    const workDir2 = path.join(tmpDir, "work2");
+    const manifest2 = path.join(tmpDir, "manifest2.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir2,
+        "--preseed-prefix",
+        badPrefix,
+        "--manifest-out",
+        manifest2,
+      ],
+      { encoding: "utf8" },
+    );
+    const m2 = JSON.parse(fs.readFileSync(manifest2, "utf8"));
+    assert.equal(m2.preseededSystemRegBytes, Buffer.byteLength("BAD_HEADER\n"));
+    assert.equal(m2.preseededSystemRegHasHeader, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

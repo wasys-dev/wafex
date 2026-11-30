@@ -29,9 +29,9 @@ namespace {
               "Wasm64 {} 64-bit vector source must be 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
     }
 
-    // MMX values occupy a v128 local, but only the low qword participates.
+    // All comparisons here are lane-wise, so upper 64 bits of an MMX input
+    // cannot affect low 64-bit lanes; ClearComparisonUpper64 clears output once.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    EmitClearUpper64(Context.Function, Operation);
   }
 
   void ClearComparisonUpper64(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
@@ -100,11 +100,7 @@ namespace {
     Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 {} i256 destination FPR {} is out of range", Operation, Destination.Reg);
   }
 
-  bool IsDeadComparisonResult(IR::OpSize Size, IR::Ref CodeNode, const char* Operation) {
-    if (Size != IR::OpSize::i256Bit) {
-      return false;
-    }
-
+  bool IsDeadComparisonResult(IR::Ref CodeNode, const char* Operation) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (!Destination.IsInvalid()) {
       return false;
@@ -178,7 +174,29 @@ namespace {
     const uint32_t ElementBytes = VectorComparisonElementBytes(IROp->ElementSize, Operation);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
 
-    if (IsDeadComparisonResult(IROp->Size, CodeNode, Operation)) {
+    if (IsDeadComparisonResult(CodeNode, Operation)) {
+      return;
+    }
+
+    const bool SameOperand = !Op->Vector1.IsInvalid() && !Op->Vector2.IsInvalid() &&
+                             Op->Vector1.ID().Value == Op->Vector2.ID().Value;
+    if (SameOperand) {
+      const auto EmitSelfMask = [&]() {
+        Context.Function.I64Const(GreaterThan ? 0 : -1);
+        Context.Function.I64x2Splat();
+      };
+      if (IROp->Size == IR::OpSize::i256Bit) {
+        ValidateI256Destination(CodeNode, Operation);
+        EmitSelfMask();
+        EmitSelfMask();
+        EmitComparisonResultStore(Context, CodeNode, IROp->Size);
+        return;
+      }
+      EmitSelfMask();
+      if (!GreaterThan) {
+        ClearComparisonUpper64(Context.Function, IROp->Size);
+      }
+      EmitComparisonResultStore(Context, CodeNode, IROp->Size);
       return;
     }
 
@@ -215,7 +233,7 @@ namespace {
     const uint32_t ElementBytes = VectorComparisonElementBytes(IROp->ElementSize, Operation);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
 
-    if (IsDeadComparisonResult(IROp->Size, CodeNode, Operation)) {
+    if (IsDeadComparisonResult(CodeNode, Operation)) {
       return;
     }
 
