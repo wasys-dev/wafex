@@ -1157,6 +1157,7 @@ export function createVulkanWebGPUExecutor({
       const h = Math.max(1, height | 0);
       if (!state.depthTexture || state.depthWidth !== w || state.depthHeight !== h) {
         state.depthTexture?.destroy?.();
+        state.depthTextureView = null;
         state.depthTexture = device.createTexture({
           size: [w, h, 1],
           format: "depth24plus",
@@ -1166,6 +1167,13 @@ export function createVulkanWebGPUExecutor({
         state.depthHeight = h;
       }
       return state.depthTexture;
+    };
+    const ensureDepthView = (width, height) => {
+      const tex = ensureDepthTexture(width, height);
+      if (!state.depthTextureView) {
+        state.depthTextureView = tex.createView();
+      }
+      return state.depthTextureView;
     };
 
     const renderPassUsesDepth = (startIndex) => {
@@ -1339,7 +1347,11 @@ export function createVulkanWebGPUExecutor({
     };
     const getFrameSwapchainTex = () => {
       if (!state.frameSwapchainTex) {
-        state.frameSwapchainTex = canvasContext?.getCurrentTexture?.() ?? null;
+        try {
+          state.frameSwapchainTex = canvasContext?.getCurrentTexture?.() ?? null;
+        } catch {
+          state.frameSwapchainTex = null;
+        }
       }
       return state.frameSwapchainTex;
     };
@@ -1349,6 +1361,23 @@ export function createVulkanWebGPUExecutor({
       }
       return state.frameSwapchainView;
     };
+    const resolveImageView = (imageId) => {
+      if (!imageId) return null;
+      const explicit = getImageViewFast(imageId);
+      if (explicit) return explicit;
+      const img = getImageFast(imageId);
+      if (!img) return null;
+      if (!img.__defaultView && typeof img.createView === "function") {
+        img.__defaultView = img.createView();
+      }
+      return img.__defaultView ?? null;
+    };
+    const sanitizeClearColor = (cmd) => ({
+      r: Number.isFinite(cmd.r) ? cmd.r : 0,
+      g: Number.isFinite(cmd.g) ? cmd.g : 0,
+      b: Number.isFinite(cmd.b) ? cmd.b : 0,
+      a: Number.isFinite(cmd.a) ? cmd.a : 1,
+    });
     const invalidateFrameSwapchain = () => {
       state.frameSwapchainTex = null;
       state.frameSwapchainView = null;
@@ -1547,6 +1576,7 @@ export function createVulkanWebGPUExecutor({
       const h = Math.max(1, height | 0);
       if (!state.depthTexture || state.depthWidth !== w || state.depthHeight !== h) {
         state.depthTexture?.destroy?.();
+        state.depthTextureView = null;
         state.depthTexture = device.createTexture({
           size: [w, h, 1],
           format: "depth24plus",
@@ -1556,6 +1586,13 @@ export function createVulkanWebGPUExecutor({
         state.depthHeight = h;
       }
       return state.depthTexture;
+    };
+    const ensureDepthView = (width, height) => {
+      const tex = ensureDepthTexture(width, height);
+      if (!state.depthTextureView) {
+        state.depthTextureView = tex.createView();
+      }
+      return state.depthTextureView;
     };
 
     const renderPassUsesDepth = (startIndex) => {
@@ -1607,11 +1644,25 @@ export function createVulkanWebGPUExecutor({
               canvas.height = cmd.height;
             }
           }
-          canvasContext?.configure?.({
-            device,
-            format: scFormat,
-            alphaMode: "opaque",
-          });
+          if (typeof canvasContext?.configure === "function") {
+            try {
+              canvasContext.configure({
+                device,
+                format: scFormat,
+                alphaMode: "opaque",
+              });
+            } catch {
+              if (scFormat !== format) {
+                try {
+                  canvasContext.configure({
+                    device,
+                    format,
+                    alphaMode: "opaque",
+                  });
+                } catch {}
+              }
+            }
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
@@ -2197,10 +2248,7 @@ export function createVulkanWebGPUExecutor({
           endRender();
           state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
           const isOffscreen = (cmd.flags & 1) !== 0 && cmd.framebufferId;
-          const offscreenView = isOffscreen
-            ? (getImageViewFast(cmd.framebufferId) ??
-              getImageFast(cmd.framebufferId)?.createView?.())
-            : null;
+          const offscreenView = isOffscreen ? resolveImageView(cmd.framebufferId) : null;
           const view = offscreenView ?? getFrameSwapchainView();
           const sc = getSwapchainFast(state.activeSwapchainId);
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
@@ -2208,7 +2256,7 @@ export function createVulkanWebGPUExecutor({
           const useDepth = renderPassUsesDepth(cmdIndex);
           const depthStencilAttachment = useDepth
             ? {
-                view: ensureDepthTexture(rpWidth, rpHeight).createView(),
+                view: ensureDepthView(rpWidth, rpHeight),
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
                 depthStoreOp: "store",
@@ -2218,7 +2266,7 @@ export function createVulkanWebGPUExecutor({
             colorAttachments: [
               {
                 view,
-                clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                clearValue: sanitizeClearColor(cmd),
                 loadOp: (cmd.flags & 2) !== 0 || cmd.loadOp === 0 ? "load" : "clear",
                 storeOp: "store",
               },
@@ -2238,31 +2286,24 @@ export function createVulkanWebGPUExecutor({
           const sc = state.swapchains.get(state.activeSwapchainId);
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
-          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => {
-            const view =
-              state.imageViews.get(imgId) ??
-              state.images.get(imgId)?.createView?.() ??
-              (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
-            return {
-              view,
-              clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
-              loadOp,
-              storeOp: "store",
-            };
-          });
+          const clearValue = sanitizeClearColor(cmd);
+          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => ({
+            view: resolveImageView(imgId) ?? getFrameSwapchainView(),
+            clearValue,
+            loadOp,
+            storeOp: "store",
+          }));
           if (colorAttachments.length === 0) {
             colorAttachments.push({
-              view: canvasContext?.getCurrentTexture?.().createView?.() ?? {},
-              clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+              view: getFrameSwapchainView(),
+              clearValue,
               loadOp,
               storeOp: "store",
             });
           }
           const depthView = hasDepth
-            ? (cmd.depthImageId
-                ? (state.imageViews.get(cmd.depthImageId) ??
-                   state.images.get(cmd.depthImageId)?.createView?.())
-                : null) ?? ensureDepthTexture(rpWidth, rpHeight).createView()
+            ? (cmd.depthImageId ? resolveImageView(cmd.depthImageId) : null) ??
+              ensureDepthView(rpWidth, rpHeight)
             : null;
           const depthStencilAttachment = depthView
             ? {
@@ -2308,7 +2349,6 @@ export function createVulkanWebGPUExecutor({
           if (!targetPass) break;
           let boundObj = bg;
           if (
-            bg.entriesByBinding?.size > 0 &&
             typeof device.createBindGroup === "function" &&
             typeof targetPipeline?.getBindGroupLayout === "function"
           ) {
@@ -2329,35 +2369,45 @@ export function createVulkanWebGPUExecutor({
               if (boundObj) {
                 state.stats.bindGroupCacheHits++;
               } else {
-                const layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
+                let layout = null;
+                try {
+                  layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
+                } catch {
+                  layout = null;
+                }
+                if (!layout) {
+                  break;
+                }
                 const entries = [];
                 const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
-                for (const e of bg.entriesByBinding.values()) {
-                  if (e.kind === "textureView" || e.kind === "storageTextureView") {
-                    const view =
-                      state.imageViews.get(e.viewId) ??
-                      state.images.get(e.viewId)?.createView?.();
-                    if (view) {
-                      entries.push({ binding: e.binding, resource: view });
-                      sigParts.push(`${e.binding}:v:${e.viewId}`);
+                if (bg.entriesByBinding?.size > 0) {
+                  for (const e of bg.entriesByBinding.values()) {
+                    if (e.kind === "textureView" || e.kind === "storageTextureView") {
+                      const view = resolveImageView(e.viewId);
+                      if (view) {
+                        entries.push({ binding: e.binding, resource: view });
+                        sigParts.push(`${e.binding}:v:${e.viewId}`);
+                      }
+                    } else if (e.kind === "sampler") {
+                      const smp = state.samplers.get(e.samplerId);
+                      if (smp) {
+                        entries.push({ binding: e.binding, resource: smp });
+                        sigParts.push(`${e.binding}:s:${e.samplerId}`);
+                      }
+                    } else {
+                      const gpuBuf = state.buffers.get(e.bufferId);
+                      if (gpuBuf) {
+                        const resource = {
+                          buffer: gpuBuf,
+                          offset: e.offset || 0,
+                          ...(e.range > 0 && Number.isSafeInteger(e.range)
+                            ? { size: e.range }
+                            : {}),
+                        };
+                        entries.push({ binding: e.binding, resource });
+                        sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                      }
                     }
-                  } else if (e.kind === "sampler") {
-                    const smp = state.samplers.get(e.samplerId);
-                    if (smp) {
-                      entries.push({ binding: e.binding, resource: smp });
-                      sigParts.push(`${e.binding}:s:${e.samplerId}`);
-                    }
-                  } else {
-                    const gpuBuf = state.buffers.get(e.bufferId);
-                    const resource = {
-                      buffer: gpuBuf,
-                      offset: e.offset || 0,
-                      ...(e.range > 0 && Number.isSafeInteger(e.range)
-                        ? { size: e.range }
-                        : {}),
-                    };
-                    entries.push({ binding: e.binding, resource });
-                    sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
                   }
                 }
                 const bgSig = `${sigParts.join("|")}@${layout?.__id ?? ""}`;
@@ -2374,6 +2424,8 @@ export function createVulkanWebGPUExecutor({
               bg.lastSetIndex = cmd.setIndex;
               bg.lastGpuBindGroup = boundObj;
             }
+          } else if ((bg.entriesByBinding?.size ?? 0) === 0 && typeof device.createBindGroup === "function") {
+            break;
           }
           if ((cmd.flags & 2) !== 0) {
             targetPass.setBindGroup(cmd.setIndex, boundObj, [cmd.dynamicOffset | 0]);
