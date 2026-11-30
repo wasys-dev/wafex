@@ -25,6 +25,14 @@ KERNEL32_IMPORTS = (
     "GetStdHandle",
     "WriteFile",
     "ExitProcess",
+    "GetModuleHandleA",
+)
+
+USER32_IMPORTS = (
+    "RegisterClassExA",
+    "CreateWindowExA",
+    "ShowWindow",
+    "DefWindowProcA",
 )
 
 
@@ -32,71 +40,96 @@ def align_up(value: int, align: int) -> int:
     return (value + align - 1) & ~(align - 1)
 
 
-def build_rdata():
+def build_rdata(mode: str = "probe"):
     buf = bytearray()
-    # Import Directory Table: 1 entry (KERNEL32.dll) + 1 null entry = 40 bytes at RDATA_RVA + 0x00
-    idt_size = 40
+    dll_specs = [("KERNEL32.dll", KERNEL32_IMPORTS if mode == "d3d11-present" else KERNEL32_IMPORTS[:5])]
+    if mode == "d3d11-present":
+        dll_specs.append(("USER32.dll", USER32_IMPORTS))
+
+    # Import Directory Table: 1 entry per DLL + 1 null terminator entry (20 bytes each)
+    idt_size = (len(dll_specs) + 1) * 20
     buf.extend(b"\x00" * idt_size)
-
-    # ILT (6 * 8 = 48 bytes) at 0x2030 (aligned to 16)
-    while len(buf) < 0x30:
-        buf.append(0)
-    ilt_offset = len(buf)
-    buf.extend(b"\x00" * 48)
-
-    # IAT (6 * 8 = 48 bytes) at 0x2060
-    iat_offset = len(buf)
-    buf.extend(b"\x00" * 48)
-
-    # DLL name
-    dll_name_rva = RDATA_RVA + len(buf)
-    buf.extend(b"KERNEL32.dll\x00")
-    if len(buf) % 2:
+    while len(buf) % 16:
         buf.append(0)
 
-    # Hint/Name entries
+    ilt_offsets = []
+    for _, funcs in dll_specs:
+        ilt_offsets.append(len(buf))
+        buf.extend(b"\x00" * ((len(funcs) + 1) * 8))
+
+    iat_start_offset = len(buf)
+    iat_offsets = []
+    for _, funcs in dll_specs:
+        iat_offsets.append(len(buf))
+        buf.extend(b"\x00" * ((len(funcs) + 1) * 8))
+    iat_total_size = len(buf) - iat_start_offset
+
     iat_rvas = {}
-    for idx, name in enumerate(KERNEL32_IMPORTS):
+    for dll_idx, (dll_name, funcs) in enumerate(dll_specs):
         if len(buf) % 2:
             buf.append(0)
-        hn_rva = RDATA_RVA + len(buf)
-        buf.extend(struct.pack("<H", 0))
-        buf.extend(name.encode("ascii") + b"\x00")
-        struct.pack_into("<Q", buf, ilt_offset + idx * 8, hn_rva)
-        struct.pack_into("<Q", buf, iat_offset + idx * 8, hn_rva)
-        iat_rvas[name] = RDATA_RVA + iat_offset + idx * 8
+        dll_name_rva = RDATA_RVA + len(buf)
+        buf.extend(dll_name.encode("ascii") + b"\x00")
+        struct.pack_into(
+            "<IIIII",
+            buf,
+            dll_idx * 20,
+            RDATA_RVA + ilt_offsets[dll_idx],
+            0,
+            0,
+            dll_name_rva,
+            RDATA_RVA + iat_offsets[dll_idx],
+        )
+        for fn_idx, name in enumerate(funcs):
+            if len(buf) % 2:
+                buf.append(0)
+            hn_rva = RDATA_RVA + len(buf)
+            buf.extend(struct.pack("<H", 0))
+            buf.extend(name.encode("ascii") + b"\x00")
+            struct.pack_into("<Q", buf, ilt_offsets[dll_idx] + fn_idx * 8, hn_rva)
+            struct.pack_into("<Q", buf, iat_offsets[dll_idx] + fn_idx * 8, hn_rva)
+            iat_rvas[name] = RDATA_RVA + iat_offsets[dll_idx] + fn_idx * 8
 
-    # Patch Import Directory Table entry 0
-    struct.pack_into(
-        "<IIIII",
-        buf,
-        0,
-        RDATA_RVA + ilt_offset,
-        0,
-        0,
-        dll_name_rva,
-        RDATA_RVA + iat_offset,
-    )
-
-    # Probe strings
+    # Probe / present strings & constants
     strings = {}
-    for key, text in (
-        ("d3d11_dll", b"d3d11.dll\x00"),
-        ("d3d11_fn", b"D3D11CreateDevice\x00"),
-        ("d3d9_dll", b"d3d9.dll\x00"),
-        ("d3d9_fn", b"Direct3DCreate9\x00"),
-        ("msg_d3d11_device_ok", b"DXVK_D3D11_DEVICE_OK\n"),
-        ("msg_d3d11_device_err", b"DXVK_D3D11_DEVICE_ERR 0x"),
-        ("msg_d3d11_loaded", b"DXVK_D3D11_LOADED\n"),
-        ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
-        ("msg_d3d9_null", b"DXVK_D3D9_NULL\n"),
-        ("msg_d3d9_loaded", b"DXVK_D3D9_LOADED\n"),
-        ("msg_fail", b"DXVK_PROBE_FAIL\n"),
-    ):
+    if mode == "d3d11-present":
+        entries = (
+            ("d3d11_dll", b"d3d11.dll\x00"),
+            ("d3d11_swapchain_fn", b"D3D11CreateDeviceAndSwapChain\x00"),
+            ("wnd_class", b"FexDxvkPresentWnd\x00"),
+            ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
+            ("msg_present_ok", b"DXVK_D3D11_PRESENT_OK\n"),
+            ("msg_fail", b"DXVK_PRESENT_FAIL\n"),
+        )
+    else:
+        entries = (
+            ("d3d11_dll", b"d3d11.dll\x00"),
+            ("d3d11_fn", b"D3D11CreateDevice\x00"),
+            ("d3d9_dll", b"d3d9.dll\x00"),
+            ("d3d9_fn", b"Direct3DCreate9\x00"),
+            ("msg_d3d11_device_ok", b"DXVK_D3D11_DEVICE_OK\n"),
+            ("msg_d3d11_device_err", b"DXVK_D3D11_DEVICE_ERR 0x"),
+            ("msg_d3d11_loaded", b"DXVK_D3D11_LOADED\n"),
+            ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
+            ("msg_d3d9_null", b"DXVK_D3D9_NULL\n"),
+            ("msg_d3d9_loaded", b"DXVK_D3D9_LOADED\n"),
+            ("msg_fail", b"DXVK_PROBE_FAIL\n"),
+        )
+    for key, text in entries:
         strings[key] = (RDATA_RVA + len(buf), len(text))
         buf.extend(text)
 
-    return bytes(buf), iat_rvas, strings, RDATA_RVA + iat_offset, len(KERNEL32_IMPORTS) * 8 + 8
+    if mode == "d3d11-present":
+        while len(buf) % 16:
+            buf.append(0)
+        strings["iid_id3d11texture2d"] = (RDATA_RVA + len(buf), 16)
+        buf.extend(struct.pack("<IHH8B", 0x6F15AAF2, 0xD208, 0x4E89, 0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C))
+        strings["clear_cyan"] = (RDATA_RVA + len(buf), 16)
+        buf.extend(struct.pack("<4f", 0.1, 0.85, 0.95, 1.0))
+        strings["clear_magenta"] = (RDATA_RVA + len(buf), 16)
+        buf.extend(struct.pack("<4f", 0.95, 0.1, 0.85, 1.0))
+
+    return bytes(buf), iat_rvas, strings, RDATA_RVA + iat_start_offset, iat_total_size, idt_size
 
 
 class X64Builder:
@@ -128,6 +161,18 @@ class X64Builder:
     def lea_rdx(self, target_rva: int):
         self.emit(b"\x48\x8d\x15")
         self._emit_rip_rel32(target_rva)
+
+    def lea_r8(self, target_rva: int):
+        self.emit(b"\x4c\x8d\x05")
+        self._emit_rip_rel32(target_rva)
+
+    def lea_rax(self, target_rva: int):
+        self.emit(b"\x48\x8d\x05")
+        self._emit_rip_rel32(target_rva)
+
+    def mov_rax_iat(self, slot_rva: int):
+        self.emit(b"\x48\x8b\x05")
+        self._emit_rip_rel32(slot_rva)
 
     def call_iat(self, slot_rva: int):
         self.emit(b"\xff\x15")
@@ -303,9 +348,170 @@ def build_text(iat_rvas, strings):
     return asm.finalize()
 
 
-def build_pe64() -> bytes:
-    rdata_raw, iat_rvas, strings, iat_rva, iat_size = build_rdata()
-    text_raw = build_text(iat_rvas, strings)
+def build_text_present(iat_rvas, strings):
+    asm = X64Builder(TEXT_RVA)
+    # Prologue: push rbx; push rsi; push rdi; push rbp; sub rsp, 0x108
+    # rbx = hStdOut, rsi = frame idx, rdi = fn ptr, rbp = HWND
+    asm.emit(b"\x53\x56\x57\x55\x48\x81\xec\x08\x01\x00\x00")
+
+    # GetStdHandle(-11) -> rbx
+    asm.emit(b"\xb9\xf5\xff\xff\xff")
+    asm.call_iat(iat_rvas["GetStdHandle"])
+    asm.emit(b"\x48\x89\xc3")
+
+    def emit_write(str_key: str):
+        rva, length = strings[str_key]
+        asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
+        asm.lea_rdx(rva)
+        asm.emit(b"\x41\xb8" + struct.pack("<I", length))
+        asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
+        asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+        asm.call_iat(iat_rvas["WriteFile"])
+
+    # GetModuleHandleA(NULL) -> [rsp+0xf0]
+    asm.emit(b"\x31\xc9")
+    asm.call_iat(iat_rvas["GetModuleHandleA"])
+    asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
+
+    # Zero WNDCLASSEXA (80 bytes at [rsp+0x60..0xaf])
+    asm.emit(b"\x31\xc0")
+    for off in range(0x60, 0xB0, 8):
+        asm.emit(b"\x48\x89\x44\x24" + struct.pack("<B", off))
+    # cbSize = 80, style = 3
+    asm.emit(b"\xc7\x44\x24\x60\x50\x00\x00\x00")
+    asm.emit(b"\xc7\x44\x24\x64\x03\x00\x00\x00")
+    # lpfnWndProc = DefWindowProcA
+    asm.mov_rax_iat(iat_rvas["DefWindowProcA"])
+    asm.emit(b"\x48\x89\x44\x24\x68")
+    # hInstance
+    asm.emit(b"\x48\x8b\x84\x24\xf0\x00\x00\x00")
+    asm.emit(b"\x48\x89\x44\x24\x78")
+    # lpszClassName = wnd_class
+    asm.lea_rax(strings["wnd_class"][0])
+    asm.emit(b"\x48\x89\x84\x24\x98\x00\x00\x00")
+    # RegisterClassExA(&wc)
+    asm.emit(b"\x48\x8d\x4c\x24\x60")
+    asm.call_iat(iat_rvas["RegisterClassExA"])
+
+    # CreateWindowExA(0, wnd_class, wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
+    asm.emit(b"\x31\xc9")
+    asm.lea_rdx(strings["wnd_class"][0])
+    asm.lea_r8(strings["wnd_title"][0])
+    asm.emit(b"\x41\xb9\x00\x00\xcf\x10")
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x28\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x30\x00\x01\x00\x00")  # width = 256
+    asm.emit(b"\x48\xc7\x44\x24\x38\x00\x01\x00\x00")  # height = 256
+    asm.emit(b"\x48\xc7\x44\x24\x40\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x48\x00\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x84\x24\xf0\x00\x00\x00\x48\x89\x44\x24\x50")
+    asm.emit(b"\x48\xc7\x44\x24\x58\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["CreateWindowExA"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("fail")
+    asm.emit(b"\x48\x89\xc5")  # mov rbp, rax (HWND)
+
+    # ShowWindow(hwnd, SW_SHOW=5)
+    asm.emit(b"\x48\x89\xe9\xba\x05\x00\x00\x00")
+    asm.call_iat(iat_rvas["ShowWindow"])
+
+    # LoadLibraryA("d3d11.dll") + GetProcAddress("D3D11CreateDeviceAndSwapChain")
+    asm.lea_rcx(strings["d3d11_dll"][0])
+    asm.call_iat(iat_rvas["LoadLibraryA"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("fail")
+    asm.emit(b"\x48\x89\xc1")
+    asm.lea_rdx(strings["d3d11_swapchain_fn"][0])
+    asm.call_iat(iat_rvas["GetProcAddress"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("fail")
+    asm.emit(b"\x48\x89\xc7")  # mov rdi, rax
+
+    # Zero DXGI_SWAP_CHAIN_DESC (72 bytes at [rsp+0x60..0xa7])
+    asm.emit(b"\x31\xc0")
+    for off in range(0x60, 0xA8, 8):
+        asm.emit(b"\x48\x89\x44\x24" + struct.pack("<B", off))
+    asm.emit(b"\xc7\x44\x24\x60\x00\x01\x00\x00")  # Width = 256
+    asm.emit(b"\xc7\x44\x24\x64\x00\x01\x00\x00")  # Height = 256
+    asm.emit(b"\xc7\x44\x24\x68\x3c\x00\x00\x00")  # RefreshRate.Numerator = 60
+    asm.emit(b"\xc7\x44\x24\x6c\x01\x00\x00\x00")  # RefreshRate.Denominator = 1
+    asm.emit(b"\xc7\x44\x24\x70\x1c\x00\x00\x00")  # Format = DXGI_FORMAT_R8G8B8A8_UNORM (28)
+    asm.emit(b"\xc7\x44\x24\x7c\x01\x00\x00\x00")  # SampleDesc.Count = 1
+    asm.emit(b"\xc7\x84\x24\x84\x00\x00\x00\x20\x00\x00\x00")  # BufferUsage = 0x20
+    asm.emit(b"\xc7\x84\x24\x88\x00\x00\x00\x02\x00\x00\x00")  # BufferCount = 2
+    asm.emit(b"\x48\x89\xac\x24\x90\x00\x00\x00")  # OutputWindow = rbp
+    asm.emit(b"\xc7\x84\x24\x98\x00\x00\x00\x01\x00\x00\x00")  # Windowed = TRUE
+
+    # Zero outputs [rsp+0xe8]=pSwapChain, [rsp+0xe0]=pDev, [rsp+0xd8]=pCtx, [rsp+0xd0]=pBB, [rsp+0xc8]=pRTV
+    for off in (0xE8, 0xE0, 0xD8, 0xD0, 0xC8):
+        asm.emit(b"\x48\x89\x84\x24" + struct.pack("<I", off))
+
+    # D3D11CreateDeviceAndSwapChain(NULL, 1, NULL, 0, NULL, 0, 7, &sd, &sc, &dev, &fl, &ctx)
+    asm.emit(b"\x31\xc9\xba\x01\x00\x00\x00\x45\x31\xc0\x45\x31\xc9")
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x28\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x30\x07\x00\x00\x00")
+    asm.emit(b"\x48\x8d\x44\x24\x60\x48\x89\x44\x24\x38")
+    asm.emit(b"\x48\x8d\x84\x24\xe8\x00\x00\x00\x48\x89\x44\x24\x40")
+    asm.emit(b"\x48\x8d\x84\x24\xe0\x00\x00\x00\x48\x89\x44\x24\x48")
+    asm.emit(b"\x48\x8d\x84\x24\xc0\x00\x00\x00\x48\x89\x44\x24\x50")
+    asm.emit(b"\x48\x8d\x84\x24\xd8\x00\x00\x00\x48\x89\x44\x24\x58")
+    asm.emit(b"\xff\xd7")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail")
+
+    # pSwapChain->GetBuffer(0, &IID_ID3D11Texture2D, &pBB) (vtable +0x48)
+    asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2")
+    asm.lea_r8(strings["iid_id3d11texture2d"][0])
+    asm.emit(b"\x4c\x8d\x8c\x24\xd0\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x01\xff\x50\x48")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail")
+
+    # pDevice->CreateRenderTargetView(pBB, NULL, &pRTV) (vtable +0x48)
+    asm.emit(b"\x48\x8b\x8c\x24\xe0\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x94\x24\xd0\x00\x00\x00")
+    asm.emit(b"\x45\x31\xc0")
+    asm.emit(b"\x4c\x8d\x8c\x24\xc8\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x01\xff\x50\x48")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail")
+
+    # Present 6 frames alternating cyan and magenta
+    asm.emit(b"\x31\xf6")  # xor esi, esi
+    asm.label("present_loop")
+    asm.lea_r8(strings["clear_cyan"][0])
+    asm.emit(b"\xf7\xc6\x01\x00\x00\x00")  # test esi, 1
+    asm.jz_label("do_clear")
+    asm.lea_r8(strings["clear_magenta"][0])
+    asm.label("do_clear")
+    # pContext->ClearRenderTargetView(pRTV, color) (vtable +0x190)
+    asm.emit(b"\x48\x8b\x8c\x24\xd8\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x94\x24\xc8\x00\x00\x00")
+    asm.emit(b"\x48\x8b\x01\xff\x90\x90\x01\x00\x00")
+    # pSwapChain->Present(0, 0) (vtable +0x40)
+    asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2\x45\x31\xc0")
+    asm.emit(b"\x48\x8b\x01\xff\x50\x40")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail")
+    asm.emit(b"\xff\xc6\x83\xfe\x06")  # inc esi; cmp esi, 6
+    asm.jnz_label("present_loop")
+
+    emit_write("msg_present_ok")
+    asm.emit(b"\x31\xc9")
+    asm.call_iat(iat_rvas["ExitProcess"])
+
+    asm.label("fail")
+    emit_write("msg_fail")
+    asm.emit(b"\xb9\x01\x00\x00\x00")
+    asm.call_iat(iat_rvas["ExitProcess"])
+
+    return asm.finalize()
+
+
+def build_pe64(mode: str = "probe") -> bytes:
+    rdata_raw, iat_rvas, strings, iat_rva, iat_size, idt_size = build_rdata(mode)
+    text_raw = build_text_present(iat_rvas, strings) if mode == "d3d11-present" else build_text(iat_rvas, strings)
 
     headers_size = FILE_ALIGNMENT
     text_raw_aligned = align_up(len(text_raw), FILE_ALIGNMENT)
@@ -363,7 +569,7 @@ def build_pe64() -> bytes:
         16,             # NumberOfRvaAndSizes
     )
     # DataDirectory[1] = Import Table
-    struct.pack_into("<II", opt, 112 + 1 * 8, RDATA_RVA, 40)
+    struct.pack_into("<II", opt, 112 + 1 * 8, RDATA_RVA, idt_size)
     # DataDirectory[12] = IAT
     struct.pack_into("<II", opt, 112 + 12 * 8, iat_rva, iat_size)
 
@@ -409,25 +615,34 @@ def build_pe64() -> bytes:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Output Win64 PE32+ executable path.")
+    parser.add_argument("--mode", choices=("probe", "d3d11-present"), default="probe", help="Generator mode (default: probe).")
     parser.add_argument("--manifest-out", type=Path, help="Optional JSON manifest output path.")
     parser.add_argument("--dry-run", action="store_true", help="Build in memory and emit manifest without writing output exe.")
     args = parser.parse_args()
 
-    pe_bytes = build_pe64()
+    pe_bytes = build_pe64(mode=args.mode)
     if not args.dry_run:
         out_path = args.output.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(pe_bytes)
 
+    if args.mode == "d3d11-present":
+        imports = list(KERNEL32_IMPORTS) + list(USER32_IMPORTS)
+        probes = ["user32.dll:CreateWindowExA", "d3d11.dll:D3D11CreateDeviceAndSwapChain", "IDXGISwapChain::Present"]
+    else:
+        imports = list(KERNEL32_IMPORTS[:5])
+        probes = ["d3d11.dll:D3D11CreateDevice", "d3d9.dll:Direct3DCreate9"]
+
     manifest = {
         "schemaVersion": 1,
+        "mode": args.mode,
         "dryRun": args.dry_run,
         "output": str(args.output.resolve()),
         "sizeBytes": len(pe_bytes),
         "machine": "AMD64",
         "subsystem": "WINDOWS_CUI",
-        "imports": list(KERNEL32_IMPORTS),
-        "probes": ["d3d11.dll:D3D11CreateDevice", "d3d9.dll:Direct3DCreate9"],
+        "imports": imports,
+        "probes": probes,
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
     if args.manifest_out is not None:
