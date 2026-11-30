@@ -5879,3 +5879,20 @@ machine and both devices closed, page and browser closed):
     - **Check 1c (`pe32-wasm64`)**: Booted Wine (`0058`/`0060`) cleanly, hit 180s watchdog right after `services.exe` (`>220s` needed or run `pe32_console.exe` directly after `wineboot` in Wave 42).
   - **Phase 6 (`bench-w41.json`)**: `gpu_command_ring_throughput` **`4.13B packets/s`**, `vulkan_bindgroup_cache_hit` **`528621.69 batches/s`**, `code_arena_module_cache` **`184475.81 publishes/s`**, `naga_spirv_bridge_compile` **`0.64 us/op`**, `audio_pcm_ring_throughput` **`2713.33 MiB/s`**, `opfs_block_device_io` **`1087.30 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 42 — `vkEnumeratePhysicalDeviceGroups`, `OpfsBlockDevice` Batch/Fast-Path (`976.11 MiB/s`), `VectorFloatCompareOps` Opt & `dxvk_present` / `pe32` Root Causes Pinned
+- **Commits**: `fex-wasm-jit` octopus (`be3adac`, `f8b6e5a`, `94f44f9`, `c43c7b3`); `HighCWu/distro` `d62cb5c` (`distro/futex-robust-list-runtime`).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`be3adac`): Added step-by-step `DXVK_PRESENT_STEP*` + `GetLastError()`/`HRESULT` hex markers to `scripts/build-dxvk-probe.py` (`4/4` in `dxvk-probe.test.mjs`).
+  - `@code-cache` (`f8b6e5a`): Implemented `fex_vkEnumeratePhysicalDeviceGroups` (`VkPhysicalDeviceGroupProperties`) and registered `vkEnumeratePhysicalDeviceGroups{,KHR}` in `VulkanBridgeRuntime.{h,cpp}` (`VulkanThunkBridge` `1/1`).
+  - `@remap-alias` (`94f44f9`): Added aligned single-page MRU fast-path and consecutive page `readSpanFromOpfs` batching (`batchedReads`) in `OpfsBlockDevice.js` (`14/14`).
+  - `@x87-fwait` (`c43c7b3`): Added `IsDeadVectorFloatCompareResult` and shared stack-based `EmitLaneCompareResult` in `Source/Interface/Core/JIT/VectorFloatCompareOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`d62cb5c` on `HighCWu/distro`): Added dual-arch `distro/futex-robust-list-runtime/` (`FUTEX_ROBUST_LIST_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`128/128`** Passed (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=286.3 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w42.ext4` `1600 MiB`, `preseededHasKernel32: true`)**:
+    - **Check 2b (`dxvk-present-wasm64`)**: `W42_XWAYLAND_UP=1 W42_XWAYLAND_ALIVE=1`, desktop canvas `640x480` `nonZero=4833`, `PAGE_ERRORS: []`; pinned exact `CreateWindowExA` failure: **`DXVK_PRESENT_STEP1_HWND_ERR 0x00000583`** (`ERROR_CLASS_DOES_NOT_EXIST` in `build-dxvk-probe.py` `RegisterClassExA` -> switch to `"STATIC"` class or fix `WNDCLASSEXA` in Wave 43).
+    - **Check 1c (`pe32-wasm64`)**: Wine invoked `experimental wow64 mode` (`0074:err:environ:init_peb starting L"C:\\pe32_console.exe" in experimental wow64 mode`) and pinned missing `i386-windows` WoW64 PE DLLs (`ShellExecuteEx failed:Internal error.`) -> Wave 43.
+  - **Phase 6 (`bench-w42.json`)**: `code_arena_module_cache` **`210818.58 publishes/s`**, `opfs_coalesced_write_io` **`976.11 MiB/s`**, `gpu_command_ring_throughput` **`4.12B packets/s`**, `display_imports_blit` **`69604.21 GiB/s`**, `opfs_block_device_io` **`1005.85 MiB/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
