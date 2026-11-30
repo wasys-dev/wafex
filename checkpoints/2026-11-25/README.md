@@ -5846,3 +5846,19 @@ machine and both devices closed, page and browser closed):
     - **Check 2b-2 (`dxvk-x86`) & Check 2a (`notepad.exe`)**: Also hit `W39_XWAYLAND_UP=0 W39_XWAYLAND_ALIVE=0`, `MALFORMED_COUNT: 0`, `PAGE_ERRORS: []`.
   - **Phase 6 (`bench-w39.json`)**: `wasm_js_boundary_latency` **`5.66 ns/call`**, `naga_spirv_bridge_compile` **`0.68 us/op`**, `gpu_command_ring_throughput` **`3.19B packets/s`**, `opfs_block_device_io` **`1022.50 MiB/s`**, `display_imports_blit` **`67683.15 GiB/s`**, `vulkan_bindgroup_cache_hit` **`509798.84 batches/s`**.
 - **Cleanup & Isolation**: Restored persistent `96c859e` SDK closure in `.swarm-tmp/sdk-96c859e-store` (`gui-smoke-runtime` `vmlinux.wasm` valid), `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 40 — Persistent `dabbc19` Kernel + `96c859e` SDK Alignment, `Xwayland` + `notepad.exe` Restored (`4833` px), `d3d11-present` Generator & `init_vulkan` Root Cause Pinned
+- **Commits**: `fex-wasm-jit` octopus (`1e8de65`, `c21351f`, `37d77d5`, `58a69a0`). (`@public-ntfs` hit two 10m API stream timeouts and was cleanly paused/cancelled without `kill`.)
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`1e8de65`): Added `--mode d3d11-present` (`256x256` Win32 window + `D3D11CreateDeviceAndSwapChain` + `ClearRenderTargetView` + 6x `Present`, strictly L3 standalone) to `scripts/build-dxvk-probe.py` + `test/dxvk-probe.test.mjs` (`3/3`).
+  - `@code-cache` (`c21351f`): Added `VK_FORMAT_R8G8B8A8_UNORM` (`37u`) to `fex_vkGetPhysicalDeviceSurfaceFormatsKHR` and hardened `fex_vkCreateSwapchainKHR` / `AcquireNextImageKHR` / `QueuePresentKHR` (`VulkanThunkBridge` `1/1`).
+  - `@remap-alias` (`37d77d5`): Hardened `VulkanWebGPUExecutor.js` swapchain `VK_CMD_CLEAR_COLOR_IMAGE` / `BLIT_IMAGE` / `COPY_IMAGE` and `bgra8unorm`/`rgba8unorm` present paths (`23/23`).
+  - `@x87-fwait` (`58a69a0`): Added `IsDeadVectorFloatResult`, removed redundant `EmitClearUpper64`, and eliminated scratch spills in `Source/Interface/Core/JIT/VectorFloatOps.cpp` (`0` `ID()` refs).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`1.03s`); **Node tests**: **`126/126`** Passed (`2.65s`, `0` fail); **Guest thunks**: rebuilt against `96c859e` SDK (`libstdc++ CLEAN across 11 guest .so files`, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`).
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=337.6 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w40.ext4` `1600 MiB`, `preseededHasKernel32: true`, `l_intl.nls` `5546` B, `dabbc19` `vmlinux.wasm`)**:
+    - **Check 2a (`notepad.exe` + `KeyA`)**: **`W40_XWAYLAND_UP=1 W40_XWAYLAND_ALIVE=1`**, **`CANVAS` `640x480` `nonZero=4833`** (`sum=4235692`, `sample=[0, 28, 124, 255]`), `MALFORMED_COUNT: 0`, `PAGE_ERRORS: []`.
+    - **Check 2b-1 (`dxvk-wasm64`)**: `W40_XWAYLAND_UP=1 W40_XWAYLAND_ALIVE=1`, `DXVK_D3D11_LOADED`, `DXVK v2.4.1`, `Found vkGetInstanceProcAddr in winevulkan.dll @ 0x6ffffd944000`, `DXVK_D3D9_LOADED`, `PAGE_ERRORS: []`; pinned exact blocker: **`0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan.`** -> `Required Vulkan extension VK_KHR_surface not supported` (`WINEDEBUG=+vulkan,+x11drv,+waylanddrv` + `user32` pre-init queued for Wave 41).
+  - **Phase 6 (`bench-w40.json`)**: `wasm_js_boundary_latency` **`5.32 ns/call`**, `code_arena_module_cache` **`183381.76 publishes/s`**, `gpu_command_ring_throughput` **`3.60B packets/s`**, `opfs_block_device_io` **`1135.10 MiB/s`**, `display_imports_blit` **`69428.26 GiB/s`**, `vulkan_bindgroup_cache_hit` **`519716.21 batches/s`**.
+- **Cleanup & Isolation**: Persistent `dabbc19` base kernel + `96c859e` SDK store in `.swarm-tmp/`, `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
