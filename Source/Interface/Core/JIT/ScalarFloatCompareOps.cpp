@@ -121,7 +121,7 @@ namespace {
     Function.End();
   }
 
-  void EmitCompareExceptionFlags(LoweringContext& Context, const IR::IROp_VFCMPScalarInsert* Op, bool IsF32) {
+  void EmitCompareExceptionFlags(LoweringContext& Context, const IR::IROp_VFCMPScalarInsert* Op, bool IsF32, bool SameOperand) {
     auto& Function = Context.Function;
     Function.I64Const(0);
     Function.LocalSet(WasmScratchLocal2);
@@ -129,29 +129,38 @@ namespace {
     // A denormal operand raises DE unless DAZ is enabled. A NaN operand
     // suppresses DE for these scalar comparisons.
     EmitIsSubnormal(Function, WasmScratchLocal0, IsF32);
-    EmitIsSubnormal(Function, WasmScratchLocal1, IsF32);
-    Function.I32Or();
+    if (!SameOperand) {
+      EmitIsSubnormal(Function, WasmScratchLocal1, IsF32);
+      Function.I32Or();
+    }
     Function.LocalGet(WasmForeignGenerationLocal);
     Function.I64Eqz();
     Function.I32And();
     EmitIsNaN(Function, WasmScratchLocal0, IsF32);
     Function.I32Eqz();
     Function.I32And();
-    EmitIsNaN(Function, WasmScratchLocal1, IsF32);
-    Function.I32Eqz();
-    Function.I32And();
+    if (!SameOperand) {
+      EmitIsNaN(Function, WasmScratchLocal1, IsF32);
+      Function.I32Eqz();
+      Function.I32And();
+    }
     EmitSetCompareFlagIf(Function, 1U << MXCSRDEBit);
 
     // Quiet predicates raise IE only for an sNaN. Signaling predicates raise
     // IE for either qNaN or sNaN; the IR preserves this distinction explicitly.
     if (Op->Signaling) {
       EmitIsNaN(Function, WasmScratchLocal0, IsF32);
-      EmitIsNaN(Function, WasmScratchLocal1, IsF32);
+      if (!SameOperand) {
+        EmitIsNaN(Function, WasmScratchLocal1, IsF32);
+        Function.I32Or();
+      }
     } else {
       EmitIsSignalingNaN(Function, WasmScratchLocal0, IsF32);
-      EmitIsSignalingNaN(Function, WasmScratchLocal1, IsF32);
+      if (!SameOperand) {
+        EmitIsSignalingNaN(Function, WasmScratchLocal1, IsF32);
+        Function.I32Or();
+      }
     }
-    Function.I32Or();
     EmitSetCompareFlagIf(Function, 1U << MXCSRIEBit);
   }
 
@@ -165,7 +174,33 @@ namespace {
   }
 
   void EmitScalarFloatPredicate(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal1, uint32_t BitsLocal2, IR::FloatCompareOp Compare,
-                                bool IsF32) {
+                                bool IsF32, bool SameOperand) {
+    if (SameOperand) {
+      switch (Compare) {
+      case IR::FloatCompareOp::LT:
+        Function.I32Const(0);
+        return;
+      case IR::FloatCompareOp::EQ:
+      case IR::FloatCompareOp::LE:
+      case IR::FloatCompareOp::ORD:
+        EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+        EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+        if (IsF32) Function.F32Eq();
+        else Function.F64Eq();
+        return;
+      case IR::FloatCompareOp::UNO:
+      case IR::FloatCompareOp::NEQ:
+        EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+        EmitScalarFloatValue(Function, BitsLocal1, IsF32);
+        if (IsF32) Function.F32Ne();
+        else Function.F64Ne();
+        return;
+      default:
+        Require(false, "Wasm64 scalar {} compare received unsupported predicate {}", IsF32 ? "f32" : "f64", static_cast<uint8_t>(Compare));
+        return;
+      }
+    }
+
     switch (Compare) {
     case IR::FloatCompareOp::EQ:
       EmitScalarFloatValue(Function, BitsLocal1, IsF32);
@@ -228,8 +263,11 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
           static_cast<uint8_t>(IROp->ElementSize) * 8);
 
   auto& Function = Context.Function;
+  const bool SameOperand = IsSameOperand(Op->Vector1, Op->Vector2);
   EmitScalarBits(Context, Op->Vector1, IsF32, WasmScratchLocal0);
-  EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
+  if (!SameOperand) {
+    EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
+  }
 
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
@@ -239,7 +277,7 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
   Function.I64And();
   Function.LocalSet(WasmForeignGenerationLocal);
 
-  EmitCompareExceptionFlags(Context, Op, IsF32);
+  EmitCompareExceptionFlags(Context, Op, IsF32, SameOperand);
   EmitMergeCompareFlags(Function);
   EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);
 
@@ -248,19 +286,29 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
   }
 
   EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
-  EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+  if (!SameOperand) {
+    EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+  }
 
   EmitFPRValue(Function, Context.IR, Op->Vector1);
   if (IsF32) {
-    Function.I32Const(0);
-    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, true);
-    Function.I32Sub();
+    if (SameOperand && Op->Op == IR::FloatCompareOp::LT) {
+      Function.I32Const(0);
+    } else {
+      Function.I32Const(0);
+      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, true, SameOperand);
+      Function.I32Sub();
+    }
     Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 comparison mask");
   } else {
-    Function.I64Const(0);
-    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, false);
-    Function.I64ExtendI32U();
-    Function.I64Sub();
+    if (SameOperand && Op->Op == IR::FloatCompareOp::LT) {
+      Function.I64Const(0);
+    } else {
+      Function.I64Const(0);
+      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, Op->Op, false, SameOperand);
+      Function.I64ExtendI32U();
+      Function.I64Sub();
+    }
     Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 comparison mask");
   }
   Function.LocalSet(ScalarFloatCompareDestinationLocal(CodeNode));
