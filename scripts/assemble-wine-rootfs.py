@@ -252,7 +252,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "        in_drv=0\n"
         '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
         "        ;;\n"
-        '      \'"Graphics"="wayland"\')\n'
+        '      \'"Graphics"="wayland"\'|\'"Graphics"="wayland,x11"\')\n'
         '        if [ "$in_drv" -eq 1 ]; then\n'
         "          already_wayland=1\n"
         "          replaced=1\n"
@@ -273,7 +273,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "    esac\n"
         '  done < "$WINEPREFIX/user.reg"\n'
         '  if [ "$already_wayland" -eq 1 ]; then\n'
-        '    rm -f "$tmp_reg"\n'
+        '    : > "$tmp_reg"\n'
         "  else\n"
         '    if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
         '      printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
@@ -281,7 +281,11 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '    if [ "$found_drv" -eq 0 ]; then\n'
         '      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
         "    fi\n"
-        '    mv "$tmp_reg" "$WINEPREFIX/user.reg"\n'
+        '    : > "$WINEPREFIX/user.reg"\n'
+        '    while IFS= read -r l || [ -n "$l" ]; do\n'
+        '      printf \'%s\\n\' "$l"\n'
+        '    done < "$tmp_reg" >> "$WINEPREFIX/user.reg"\n'
+        '    : > "$tmp_reg"\n'
         "  fi\n"
         "fi\n"
         'exec /usr/local/bin/wine-fast-run "$@"\n',

@@ -1596,7 +1596,7 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const waylandText = fs.readFileSync(waylandRunPath, "utf8");
     assert.match(waylandText, /unset DISPLAY/);
     assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
-    assert.doesNotMatch(waylandText, /\b(grep|sed|awk)\b/);
+    assert.doesNotMatch(waylandText, /\b(mv|cp|rm|cat|grep|sed|awk)\b/);
 
     const testPrefix = path.join(tmpDir, "test-prefix");
     fs.mkdirSync(testPrefix, { recursive: true });
@@ -1628,15 +1628,35 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const emptyPrefix = path.join(tmpDir, "empty-prefix");
     fs.mkdirSync(emptyPrefix, { recursive: true });
     fs.writeFileSync(path.join(emptyPrefix, "user.reg"), "WINE REGISTRY Version 2\n");
-    execFileSync("/bin/sh", [wrappedWayland], {
+    const pureBuiltinWrapper = path.join(tmpDir, "wine-wayland-run-empty-path");
+    fs.writeFileSync(
+      pureBuiltinWrapper,
+      waylandText.replace('exec /usr/local/bin/wine-fast-run "$@"', "exit 0"),
+      { mode: 0o755 },
+    );
+    execFileSync("/bin/sh", [pureBuiltinWrapper], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: "",
         WINEPREFIX: emptyPrefix,
       },
     });
     const appendedUserReg = fs.readFileSync(path.join(emptyPrefix, "user.reg"), "utf8");
     assert.match(appendedUserReg, /\[Software\\\\Wine\\\\Drivers\]\n"Graphics"="wayland"/);
+
+    const waylandX11Prefix = path.join(tmpDir, "wayland-x11-prefix");
+    fs.mkdirSync(waylandX11Prefix, { recursive: true });
+    const waylandX11Reg =
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n';
+    fs.writeFileSync(path.join(waylandX11Prefix, "user.reg"), waylandX11Reg);
+    execFileSync("/bin/sh", [pureBuiltinWrapper], {
+      encoding: "utf8",
+      env: {
+        PATH: "",
+        WINEPREFIX: waylandX11Prefix,
+      },
+    });
+    assert.equal(fs.readFileSync(path.join(waylandX11Prefix, "user.reg"), "utf8"), waylandX11Reg);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
