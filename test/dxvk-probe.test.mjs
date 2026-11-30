@@ -94,6 +94,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DXVK_PRESENT_HWND_OK",
       "DXVK_PRESENT_STEP2_D3D11_DLL",
       "DXVK_D3D11_DEVICE_OK",
+      "DXVK_D3D11_SWAPCHAIN_OK",
       "DXVK_D3D11_SWAPCHAIN_ERR=0x",
       "DXVK_D3D11_HEADLESS_OK",
       "DXVK_D3D11_HEADLESS_ERR=0x",
@@ -126,9 +127,10 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x01, 0x00, 0x00])));
     // Present vtable call [rax+0x40]
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x50, 0x40])));
-    // Sleep(25) and loop count 24 (cmp esi, 24)
+    // Sleep(25), loop count 24 (cmp esi, 24), and final Sleep(2000)
     assert.ok(textSection.includes(Buffer.from([0xb9, 0x19, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0xff, 0xc6, 0x83, 0xfe, 0x18])));
+    assert.ok(textSection.includes(Buffer.from([0xb9, 0xd0, 0x07, 0x00, 0x00])));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
