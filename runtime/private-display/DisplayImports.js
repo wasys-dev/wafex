@@ -251,6 +251,23 @@ function getReusableRgbaOut(scratch, needed) {
 }
 
 function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw, rh, scratch = null) {
+  rx |= 0;
+  ry |= 0;
+  rw |= 0;
+  rh |= 0;
+  if (rx < 0) {
+    rw += rx;
+    rx = 0;
+  }
+  if (ry < 0) {
+    rh += ry;
+    ry = 0;
+  }
+  if (rx + rw > width) rw = width - rx;
+  if (ry + rh > height) rh = height - ry;
+  if (rw <= 0 || rh <= 0) {
+    return new Uint8Array(0);
+  }
   const dstRowBytes = rw * 4;
   const needed = dstRowBytes * rh;
   const { out, dstU32: cachedDstU32 } = getReusableRgbaOut(scratch, needed);
@@ -592,8 +609,8 @@ export function createDisplayImports({
     if (!surface) return -EBADF;
 
     const uFlags = flags >>> 0;
-    let rx = x >>> 0;
-    let ry = y >>> 0;
+    let rx = x | 0;
+    let ry = y | 0;
     let rw = w >>> 0;
     let rh = h >>> 0;
     if ((uFlags & FexDispPresentFlags.FULL) !== 0 || (rw === 0 && rh === 0)) {
@@ -602,11 +619,27 @@ export function createDisplayImports({
       rw = surface.width;
       rh = surface.height;
     } else {
-      if (rx >= surface.width || ry >= surface.height || rw === 0 || rh === 0) {
-        return -EINVAL;
+      if (rw === 0 || rh === 0) {
+        return 0;
       }
-      if (rx + rw > surface.width) rw = surface.width - rx;
-      if (ry + rh > surface.height) rh = surface.height - ry;
+      if (rx < 0) {
+        if (rw <= -rx) return 0;
+        rw += rx;
+        rx = 0;
+      }
+      if (ry < 0) {
+        if (rh <= -ry) return 0;
+        rh += ry;
+        ry = 0;
+      }
+      if (rx >= surface.width || ry >= surface.height) {
+        return 0;
+      }
+      if (rw > surface.width - rx) rw = surface.width - rx;
+      if (rh > surface.height - ry) rh = surface.height - ry;
+      if (rw === 0 || rh === 0) {
+        return 0;
+      }
     }
 
     const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
