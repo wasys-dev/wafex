@@ -192,3 +192,54 @@ test("build-dxvk-probe.py --mode pe32-console emits valid 32-bit x86 PE32 execut
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-dxvk-probe.py --mode d3d11-present --subsystem gui emits WINDOWS_GUI PE32+ executable", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-gui-"));
+  try {
+    const exePath = path.join(tmpDir, "dxvk-present-gui.exe");
+    const manifestPath = path.join(tmpDir, "dxvk-present-gui.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--mode",
+        "d3d11-present",
+        "--subsystem",
+        "gui",
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.subsystem, "WINDOWS_GUI");
+
+    const pe = fs.readFileSync(exePath);
+    const peOff = pe.readUInt32LE(0x3c);
+    const optOff = peOff + 24;
+    assert.equal(pe.readUInt16LE(optOff), 0x020b); // PE32+
+    assert.equal(pe.readUInt16LE(optOff + 68), 2); // IMAGE_SUBSYSTEM_WINDOWS_GUI
+
+    const text = pe.toString("latin1");
+    for (const marker of [
+      "DXVK_PRESENT_STEP0_START",
+      "DXVK_CREATEWIN_OK",
+      "DXVK_D3D11_LOAD_OK",
+      "DXVK_SWAPCHAIN_CALL",
+      "DXVK_D3D11_SWAPCHAIN_OK",
+      "DXVK_D3D11_DEVICE_OK",
+      "DXVK_PRESENT_FRAME0_OK",
+      "DXVK_PRESENT_FRAMES_OK",
+      "DXVK_PRESENT_FPS=",
+      "DXVK_D3D9_OK",
+    ]) {
+      assert.ok(text.includes(marker), `missing marker ${marker}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
