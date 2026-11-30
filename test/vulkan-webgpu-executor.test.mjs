@@ -307,3 +307,57 @@ test("VulkanWebGPUExecutor propagates CLEAR_COLOR_IMAGE + BEGIN_RENDER_PASS clea
   assert.equal(presents[1].format, "rgba8unorm");
   assert.deepEqual(presents[1].clearColor, { r: 0.1, g: 0.85, b: 0.35, a: 1.0 });
 });
+
+test("VulkanWebGPUExecutor submits zero-draw clear-only DXVK swapchain presents across B8G8R8A8_UNORM, R8G8B8A8_UNORM, and B8G8R8A8_SRGB", () => {
+  let queueSubmits = 0;
+  let endedPasses = 0;
+  const presents = [];
+
+  const mockDevice = {
+    queue: {
+      writeBuffer: () => {},
+      submit: (cmds) => {
+        queueSubmits += cmds.length;
+      },
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        end: () => {
+          endedPasses++;
+        },
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const executor = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  const formats = [
+    { vk: 44, wgpu: "bgra8unorm", color: { r: 0.0, g: 1.0, b: 1.0, a: 1.0 } }, // B8G8R8A8_UNORM (cyan)
+    { vk: 37, wgpu: "rgba8unorm", color: { r: 1.0, g: 0.0, b: 1.0, a: 1.0 } }, // R8G8B8A8_UNORM (magenta)
+    { vk: 50, wgpu: "bgra8unorm-srgb", color: { r: 0.95, g: 0.25, b: 0.15, a: 1.0 } }, // B8G8R8A8_SRGB
+  ];
+
+  for (let i = 0; i < formats.length; i++) {
+    const f = formats[i];
+    executor.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: i + 1, dispHandle: i + 1, width: 256, height: 256, format: f.vk },
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: i + 1, flags: 0, loadOp: 1, ...f.color },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: i + 1, imageIndex: i, dispHandle: i + 1 },
+    ]);
+    assert.deepEqual(executor.getStats().lastClearColor, f.color);
+    assert.equal(executor.getStats().swapchainPresents, i + 1);
+    assert.equal(presents[i].format, f.wgpu);
+    assert.deepEqual(presents[i].clearColor, f.color);
+  }
+
+  assert.equal(endedPasses, 3);
+  assert.equal(queueSubmits, 3);
+});
