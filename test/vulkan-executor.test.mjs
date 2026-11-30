@@ -2716,3 +2716,91 @@ test("VulkanWebGPUExecutor handles swapchain VK_CMD_CLEAR_COLOR_IMAGE, format-aw
   assert.equal(presented[0].format, "bgra8unorm-srgb");
   exec.destroy();
 });
+
+test("VulkanWebGPUExecutor caches per-frame swapchain texture/view and blit bind group layout across frames", () => {
+  let getCurrentTexCount = 0;
+  let createViewCount = 0;
+  let getBglCount = 0;
+  const presented = [];
+  const clearedValues = [];
+  const swapchainTex = {
+    createView: () => {
+      createViewCount += 1;
+      return { viewId: createViewCount };
+    },
+  };
+
+  const mockDevice = {
+    createTexture: (desc) => ({ desc, createView: () => ({ texDesc: desc }), destroy() {} }),
+    createShaderModule: ({ code }) => ({ code }),
+    createSampler: (desc) => ({ desc }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({
+      desc,
+      getBindGroupLayout: () => {
+        getBglCount += 1;
+        return { bglId: getBglCount };
+      },
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        if (desc.colorAttachments?.[0]?.loadOp === "clear") {
+          clearedValues.push(desc.colorAttachments[0].clearValue);
+        }
+        return {
+          setPipeline() {},
+          setViewport() {},
+          setScissorRect() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+      copyTextureToTexture() {},
+      finish: () => ({}),
+    }),
+    queue: { submit() {} },
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure() {},
+      getCurrentTexture: () => {
+        getCurrentTexCount += 1;
+        return swapchainTex;
+      },
+    },
+    canvas: { width: 64, height: 64 },
+    onPresent: (ev) => presented.push(ev),
+  });
+
+  // Frame 1: R8G8B8A8_UNORM (37) swapchain with clear + render pass + blit -> only 1 getCurrentTexture/createView
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, flags: 0, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, flags: 0, imageId: 10, imageType: 1, vkFormat: 44, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, samples: 1, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, flags: 0, imageId: 1, r: 0.0, g: 1.0, b: 1.0, a: 1.0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 2, swapchainId: 1, framebufferId: 0, width: 64, height: 64, loadOp: 0, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, flags: 1, srcImageId: 10, dstImageId: 1, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 64, dstY1: 64 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 0 },
+  ]);
+  assert.equal(getCurrentTexCount, 1);
+  assert.equal(createViewCount, 1);
+  assert.equal(getBglCount, 1);
+  assert.equal(presented[0].format, "rgba8unorm");
+  assert.deepEqual(clearedValues[0], { r: 0.0, g: 1.0, b: 1.0, a: 1.0 });
+
+  // Frame 2: refreshes swapchain texture/view once, reuses cached blitBindGroupLayout
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, flags: 0, imageId: 1, r: 1.0, g: 0.0, b: 1.0, a: 1.0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, flags: 1, srcImageId: 10, dstImageId: 1, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 64, dstY1: 64 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 1 },
+  ]);
+  assert.equal(getCurrentTexCount, 2);
+  assert.equal(createViewCount, 2);
+  assert.equal(getBglCount, 1);
+  assert.deepEqual(clearedValues[1], { r: 1.0, g: 0.0, b: 1.0, a: 1.0 });
+
+  exec.destroy();
+});

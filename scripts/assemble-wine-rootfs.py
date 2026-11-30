@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 
@@ -514,6 +515,96 @@ def inspect_preseed_system_reg(preseed_prefix: Path | None) -> tuple[int, bool]:
     return len(data), data.startswith(b"WINE REGISTRY Version 2")
 
 
+WOW64_MAX_FULL_BYTES = 150 * 1024 * 1024
+WOW64_CORE_PE_FILES = {
+    "ntdll.dll",
+    "kernel32.dll",
+    "kernelbase.dll",
+    "ucrtbase.dll",
+    "msvcrt.dll",
+    "user32.dll",
+    "gdi32.dll",
+    "advapi32.dll",
+    "rpcrt4.dll",
+    "sechost.dll",
+    "win32u.dll",
+    "ws2_32.dll",
+    "ole32.dll",
+    "combase.dll",
+    "shell32.dll",
+    "shlwapi.dll",
+    "imm32.dll",
+    "version.dll",
+}
+
+
+def is_core_wow64_pe(filename: str) -> bool:
+    lower = filename.lower()
+    if lower in WOW64_CORE_PE_FILES:
+        return True
+    if lower.startswith("wow64") and lower.endswith(".dll"):
+        return True
+    if lower.startswith("winecrt0"):
+        return True
+    return False
+
+
+def stage_wow64_pe(rootfs: Path, local_debs: Path | None, download_apt: bool) -> list[str]:
+    staged = []
+    with tempfile.TemporaryDirectory(prefix="fex-wow64-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        deb_dir = tmp_dir / "debs"
+        extract_dir = tmp_dir / "extract"
+        deb_dir.mkdir(parents=True, exist_ok=True)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        deb_files = []
+        if download_apt:
+            subprocess.run(["apt-get", "download", "libwine:i386"], cwd=deb_dir, check=True)
+            deb_files = sorted(deb_dir.glob("*.deb"))
+        elif local_debs is not None:
+            resolved = local_debs.resolve(strict=True)
+            deb_files = sorted(p for p in resolved.glob("*.deb") if "i386" in p.name)
+
+        if not deb_files:
+            return staged
+
+        for deb in deb_files:
+            subprocess.run(["dpkg-deb", "-x", str(deb), str(extract_dir)], check=True)
+
+        src_dirs = sorted(extract_dir.glob("usr/lib/*/wine/i386-windows"))
+        if not src_dirs:
+            return staged
+
+        candidates = []
+        total_bytes = 0
+        for src_dir in src_dirs:
+            if not src_dir.is_dir():
+                continue
+            for item in sorted(src_dir.iterdir()):
+                if item.is_file() and not item.is_symlink():
+                    candidates.append(item)
+                    total_bytes += item.stat().st_size
+
+        filter_core = total_bytes > WOW64_MAX_FULL_BYTES
+        dst_dir = rootfs / "usr/lib/i386-linux-gnu/wine/i386-windows"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for item in candidates:
+            if filter_core and not is_core_wow64_pe(item.name):
+                continue
+            dst_file = dst_dir / item.name
+            dst_file.unlink(missing_ok=True)
+            shutil.copy2(item, dst_file)
+            staged.append(f"usr/lib/i386-linux-gnu/wine/i386-windows/{item.name}")
+
+        x64_wine_dir = rootfs / "usr/lib/x86_64-linux-gnu/wine"
+        x64_wine_dir.mkdir(parents=True, exist_ok=True)
+        x64_wow64_link = x64_wine_dir / "i386-windows"
+        remove_path_if_exists(x64_wow64_link)
+        x64_wow64_link.symlink_to("../../i386-linux-gnu/wine/i386-windows")
+    return staged
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True, help="Working directory under .swarm-tmp/ or outside repo.")
@@ -522,6 +613,7 @@ def main():
     parser.add_argument("--size-mib", type=int, default=512, help="ext4 image size in MiB (default: 512).")
     parser.add_argument("--download-apt", action="store_true", help="Download wine64/libwine/wine via apt-get download.")
     parser.add_argument("--include-xwayland", action="store_true", help="Include xwayland and x11-xkb-utils in apt download list.")
+    parser.add_argument("--include-wow64", action="store_true", help="Download libwine:i386 and stage i386-windows PE DLLs/EXEs without i386 ELF libs.")
     parser.add_argument("--local-debs", type=Path, help="Directory of pre-downloaded .deb packages.")
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
@@ -572,8 +664,14 @@ def main():
 
         if args.local_debs is not None:
             for deb in sorted(args.local_debs.resolve(strict=True).glob("*.deb")):
+                if args.include_wow64 and "i386" in deb.name:
+                    continue
                 subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
                 extracted_debs.append(deb.name)
+
+        staged_wow64_files = []
+        if args.include_wow64:
+            staged_wow64_files = stage_wow64_pe(rootfs, args.local_debs, args.download_apt)
 
         if args.slim_rootfs:
             prune_non_runtime_docs(rootfs)
@@ -642,6 +740,7 @@ def main():
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
         staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe" if args.dxvk_probe is not None else None
+        staged_wow64_files = []
 
     manifest = {
         "schemaVersion": 1,
@@ -655,6 +754,8 @@ def main():
         "sizeMib": args.size_mib,
         "downloadApt": args.download_apt,
         "includeXwayland": args.include_xwayland,
+        "includeWow64": bool(args.include_wow64),
+        "wow64PeFiles": staged_wow64_files,
         "aptPackages": apt_packages if args.download_apt else [],
         "extractedDebs": extracted_debs,
         "hostThunks": staged_host,
