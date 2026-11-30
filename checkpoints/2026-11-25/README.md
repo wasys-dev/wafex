@@ -5986,3 +5986,16 @@ machine and both devices closed, page and browser closed):
     - **`dxvk-present-wasm64` & `notepad-wasm64`**: `W47_XWAYLAND_UP=1`, `640x480` `nonZero=4833`; `services.exe` / `wineboot` was still running after the 60s `explorer.exe` prewarm (`0044:err:winediag:nodrv_CreateWindow` fired before `services.exe` finished).
   - **Phase 6 (`bench-w47.json`)**: `wasm_js_boundary_latency` **`5.35 ns/call`**, `opfs_block_device_io` **`1052.83 MiB/s`**, `gpu_command_ring_throughput` **`3.93B packets/s`**, `vulkan_bindgroup_cache_hit` **`524345.08 batches/s`**, `display_swizzle_throughput` **`4732.45 MiB/s`**, `gpu_submit_batch_latency` **`2.69 us/batch`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 48 (2026-11-30) — Wine Autostart Service Trim, OPFS Scratch Optimization, `VectorFloatReductionOps` & `pipe2` Runtime
+- **Octopus Merge**: `6cbe39e` (`fex-wasm-jit`), `868cc08` (`HighCWu/distro`).
+  - `@public-ntfs` (`c1b8bb6`): `assemble-wine-rootfs.py` `disable_heavy_autostart_services()` rewriting `Start=dword:00000004` in `system.reg` + `winebus.sys,wineusb.sys,mountmgr.sys=` in `WINEDLLOVERRIDES` (`25/25` unit tests).
+  - `@x87-fwait` (`2d9ad0d`): `build-dxvk-probe.py` `DXVK_PRESENT_STEP0_START` diagnostics.
+  - `@code-cache` (`b3965b8`): `OpfsBlockWorker.js` growable scratch buffer (`15/15` unit tests).
+  - `@remap-alias` (`6fc0f07`): `VectorFloatReductionOps.cpp` refactoring (`0` `ID()` refs, `IsSameOperand()`).
+  - `@mntns-ioctl` (`868cc08`): `HighCWu/distro` `pipe2-nonblock-eagain-runtime`.
+- **Verification**:
+  - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w48.json` (5-round Node median vs `bench-baseline-w11.json`): `wasm_js_boundary_latency` `13.71 -> 5.97 ns/call` (`2.30x`), `opfs_block_device_io` `731.85 -> 943.95 MiB/s` (`1.29x`), `gpu_command_ring_throughput` `1.51B -> 4.23B packets/s` (`2.80x`), `naga_spirv_bridge_compile` `16.16 -> 0.68 us/op` (`23.7x`), `display_imports_blit` `8680.91 -> 70715.29 GiB/s` (`8.15x`).
+  - Chrome 153 NVIDIA Lovelace: `vkcube` `PASS` (`293.5 fps`, `PAGE_ERRORS: []`); `dxvk-present-wasm64` & `notepad-wasm64` (`W48_XWAYLAND_UP=1 W48_XWAYLAND_ALIVE=1`, canvas `640x480` `nonZero=4833`, `sample=[0,28,124,255]`, `PAGE_ERRORS: []`, timed out at 300s during `wineboot --init`); `pe32-wasm64` hit `experimental wow64 mode` -> `ShellExecuteEx failed:Internal error.` (`W48_PE32_EXIT=1`, FEX-Wasm64 x86-32 `CS=0x23` segment switch boundary vs Native `bwrap` `W41_PE32_WOW64_OK` `PASS`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
