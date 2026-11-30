@@ -19,6 +19,15 @@ namespace {
   constexpr uint32_t HalfToSingleDirection = 0;
   constexpr uint32_t SingleToHalfDirection = 1;
 
+  bool IsDeadVectorFloatConvertResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t VectorFloatConvertDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -213,8 +222,10 @@ namespace {
     }
 
     EmitCommitHalfConversionFlags(Context);
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    if (!IsDeadVectorFloatConvertResult(CodeNode, "Vector_FToF")) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
   }
 
   void EmitScalarHalfConversion(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize DestinationElementSize,
@@ -228,7 +239,6 @@ namespace {
     const uint32_t Import = RequireSSEHalfConvertImport(Context);
     const uint32_t Direction = SourceElementSize == IR::OpSize::i16Bit ? HalfToSingleDirection : SingleToHalfDirection;
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = VectorFloatConvertDestinationLocal(CodeNode);
 
     EmitFPRValue(Function, Context.IR, ScalarSource);
     Function.LocalSet(WasmSystemVectorLocal);
@@ -249,8 +259,10 @@ namespace {
     EmitHalfConversionRuntimeCall(Context, Import, Direction, 0);
     EmitReplaceHalfConversionLane(Function, Direction, 0);
     EmitCommitHalfConversionFlags(Context);
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalSet(DestinationLocal);
+    if (!IsDeadVectorFloatConvertResult(CodeNode, DestinationVector ? "VFToFScalarInsert" : "Float_FToF")) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
   }
 
   void EmitMXCSRRC(CodeEmitter::FunctionEmitter& Function) {
@@ -631,7 +643,6 @@ namespace {
 
   void EmitF64ToF32(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Source) {
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = VectorFloatConvertDestinationLocal(CodeNode);
     constexpr uint32_t ResultLocal = WasmSecondaryVectorLocal;
 
     // Snapshot before writing the result: post-RA allocation can alias both
@@ -660,8 +671,10 @@ namespace {
     // an unmasked SIMD exception. The result is committed only after the fault
     // check returns normally.
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-    Function.LocalGet(ResultLocal);
-    Function.LocalSet(DestinationLocal);
+    if (!IsDeadVectorFloatConvertResult(CodeNode, "Vector_FToF")) {
+      Function.LocalGet(ResultLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
   }
 
   void EmitF32Promote(CodeEmitter::FunctionEmitter& Function) {
@@ -769,7 +782,6 @@ namespace {
 
   void EmitF32ToF64(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Source) {
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = VectorFloatConvertDestinationLocal(CodeNode);
     constexpr uint32_t ResultLocal = WasmSecondaryVectorLocal;
 
     // Preserve both input lanes before writing the result in case post-RA
@@ -799,8 +811,10 @@ namespace {
 
     // Only sticky exception bits are changed; control bits are retained.
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-    Function.LocalGet(ResultLocal);
-    Function.LocalSet(DestinationLocal);
+    if (!IsDeadVectorFloatConvertResult(CodeNode, "Vector_FToF")) {
+      Function.LocalGet(ResultLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
   }
 
   void EmitScalarFloatWidthConversionImpl(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize DestinationElementSize, IR::OpSize SourceElementSize,
@@ -816,7 +830,10 @@ namespace {
             static_cast<uint8_t>(DestinationElementSize) * 8, static_cast<uint8_t>(SourceElementSize) * 8);
 
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = VectorFloatConvertDestinationLocal(CodeNode);
+    const char* Operation = DestinationVector ? "VFToFScalarInsert" : "Float_FToF";
+    if (DestinationElementSize == SourceElementSize && IsDeadVectorFloatConvertResult(CodeNode, Operation)) {
+      return;
+    }
 
     // Snapshot the scalar source before writing any result. Post-RA allocation
     // may alias the source and destination FPR locals.
@@ -845,7 +862,7 @@ namespace {
         Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract same-width scalar f64 bits");
         Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert same-width scalar f64 bits");
       }
-      Function.LocalSet(DestinationLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
       return;
     }
 
@@ -874,15 +891,17 @@ namespace {
     // an unmasked #XM before changing the architectural destination.
     EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
 
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalGet(WasmScratchLocal2);
-    if (DestinationElementSize == IR::OpSize::i32Bit) {
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 conversion result");
-    } else {
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 conversion result");
+    if (!IsDeadVectorFloatConvertResult(CodeNode, Operation)) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.LocalGet(WasmScratchLocal2);
+      if (DestinationElementSize == IR::OpSize::i32Bit) {
+        Function.I32WrapI64();
+        Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 conversion result");
+      } else {
+        Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 conversion result");
+      }
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
-    Function.LocalSet(DestinationLocal);
   }
 
   void EmitScalarSoftFloatWidthConversion(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Float_FToF* Op) {
@@ -898,7 +917,6 @@ namespace {
     const auto FromConversion =
       SourceElementSize == IR::OpSize::i32Bit ? WasmSoftFloatConversion::FromFloat32 : WasmSoftFloatConversion::FromFloat64;
     const auto ToConversion = DestinationElementSize == IR::OpSize::i32Bit ? WasmSoftFloatConversion::ToFloat32 : WasmSoftFloatConversion::ToFloat64;
-    const uint32_t DestinationLocal = VectorFloatConvertDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
     // Preserve the source across the materialize/restore boundary, including
@@ -928,16 +946,18 @@ namespace {
 
     // The helper returns a scalar padded vector, but reconstruct lane zero
     // explicitly so the IR's zero-upper-bits result rule is evident here.
-    Function.V128Const(std::array<uint8_t, 16> {});
-    Function.LocalGet(WasmSystemVectorLocal);
-    if (DestinationElementSize == IR::OpSize::i32Bit) {
-      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract reduced x87 f32 conversion result");
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert reduced x87 f32 conversion result");
-    } else {
-      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract reduced x87 f64 conversion result");
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert reduced x87 f64 conversion result");
+    if (!IsDeadVectorFloatConvertResult(CodeNode, "Float_FToF")) {
+      Function.V128Const(std::array<uint8_t, 16> {});
+      Function.LocalGet(WasmSystemVectorLocal);
+      if (DestinationElementSize == IR::OpSize::i32Bit) {
+        Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract reduced x87 f32 conversion result");
+        Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert reduced x87 f32 conversion result");
+      } else {
+        Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract reduced x87 f64 conversion result");
+        Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert reduced x87 f64 conversion result");
+      }
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
-    Function.LocalSet(DestinationLocal);
   }
 } // namespace
 
@@ -1009,7 +1029,5 @@ void EmitVectorFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR
     Require(false, "Wasm64 Vector_FToF supports only f32<->f64 conversion (dst={} bits, src={} bits)",
             static_cast<uint8_t>(DestinationElementSize) * 8, static_cast<uint8_t>(SourceElementSize) * 8);
   }
-
-  Context.Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
 }
 } // namespace FEXCore::CPU::Wasm64
