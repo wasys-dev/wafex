@@ -361,9 +361,18 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   }
 
-  async function evictIfNeeded() {
+  async function evictIfNeeded(protectFirst = -1, protectLast = -1) {
     while (pageCache.size >= maxPages) {
-      const evictIndex = pageCache.keys().next().value;
+      let evictIndex = -1;
+      for (const idx of pageCache.keys()) {
+        if (idx < protectFirst || idx > protectLast) {
+          evictIndex = idx;
+          break;
+        }
+      }
+      if (evictIndex === -1) {
+        break;
+      }
       const evictEntry = pageCache.get(evictIndex);
       pageCache.delete(evictIndex);
       if (evictIndex === lastPageIndex) {
@@ -377,8 +386,8 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   }
 
-  async function loadPage(pageIndex) {
-    await evictIfNeeded();
+  async function loadPage(pageIndex, protectFirst = -1, protectLast = -1) {
+    await evictIfNeeded(protectFirst, protectLast);
     const pageStart = pageIndex * pageSize;
     const len = pageByteLength(pageIndex);
     const data = new Uint8Array(len);
@@ -429,7 +438,7 @@ export async function createOpfsBlockDevice(options = {}) {
         touchPage(p, existing);
       } else {
         cacheMisses += 1;
-        await loadPage(p);
+        await loadPage(p, firstPage, lastPage);
       }
     }
   }

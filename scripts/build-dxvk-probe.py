@@ -85,9 +85,11 @@ def build_rdata():
         ("d3d11_fn", b"D3D11CreateDevice\x00"),
         ("d3d9_dll", b"d3d9.dll\x00"),
         ("d3d9_fn", b"Direct3DCreate9\x00"),
-        ("msg_d3d11_ok", b"DXVK_D3D11_OK\n"),
+        ("msg_d3d11_device_ok", b"DXVK_D3D11_DEVICE_OK\n"),
+        ("msg_d3d11_device_err", b"DXVK_D3D11_DEVICE_ERR 0x"),
         ("msg_d3d11_loaded", b"DXVK_D3D11_LOADED\n"),
         ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
+        ("msg_d3d9_null", b"DXVK_D3D9_NULL\n"),
         ("msg_d3d9_loaded", b"DXVK_D3D9_LOADED\n"),
         ("msg_fail", b"DXVK_PROBE_FAIL\n"),
     ):
@@ -198,10 +200,12 @@ def build_text(iat_rvas, strings):
     asm.emit(b"\x48\x89\xc7")
     # inc esi
     asm.emit(b"\xff\xc6")
-    # mov qword ptr [rsp+0x50], 0; mov qword ptr [rsp+0x58], 0
+    emit_write("msg_d3d11_loaded")
+    # mov qword ptr [rsp+0x50], 0; mov qword ptr [rsp+0x58], 0; mov dword ptr [rsp+0x68], 0
     asm.emit(b"\x48\xc7\x44\x24\x50\x00\x00\x00\x00")
     asm.emit(b"\x48\xc7\x44\x24\x58\x00\x00\x00\x00")
-    # D3D11CreateDevice(NULL, 1, NULL, 0, NULL, 0, 7, &pDev, NULL, &pCtx)
+    asm.emit(b"\xc7\x44\x24\x68\x00\x00\x00\x00")
+    # D3D11CreateDevice(NULL, 1, NULL, 0, NULL, 0, 7, &pDev, &fl, &pCtx)
     asm.emit(b"\x31\xc9")  # xor ecx, ecx
     asm.emit(b"\xba\x01\x00\x00\x00")  # mov edx, 1
     asm.emit(b"\x45\x31\xc0")  # xor r8d, r8d
@@ -210,18 +214,50 @@ def build_text(iat_rvas, strings):
     asm.emit(b"\x48\xc7\x44\x24\x28\x00\x00\x00\x00")  # FeatureLevels = 0
     asm.emit(b"\x48\xc7\x44\x24\x30\x07\x00\x00\x00")  # SDKVersion = 7
     asm.emit(b"\x48\x8d\x44\x24\x50\x48\x89\x44\x24\x38")  # [rsp+0x38] = &pDev
-    asm.emit(b"\x48\xc7\x44\x24\x40\x00\x00\x00\x00")  # pFeatureLevel = NULL
+    asm.emit(b"\x48\x8d\x44\x24\x68\x48\x89\x44\x24\x40")  # [rsp+0x40] = &fl
     asm.emit(b"\x48\x8d\x44\x24\x58\x48\x89\x44\x24\x48")  # [rsp+0x48] = &pCtx
     # call rdi
     asm.emit(b"\xff\xd7")
-    # test eax, eax; jnz d3d11_loaded
-    asm.emit(b"\x85\xc0")
-    asm.jnz_label("d3d11_loaded")
-    emit_write("msg_d3d11_ok")
+    # mov edi, eax; test eax, eax; jnz d3d11_err
+    asm.emit(b"\x89\xc7\x85\xc0")
+    asm.jnz_label("d3d11_err")
+    emit_write("msg_d3d11_device_ok")
+    # if (pCtx) pCtx->Release()
+    asm.emit(b"\x48\x8b\x4c\x24\x58\x48\x85\xc9")
+    asm.jz_label("skip_ctx_release")
+    asm.emit(b"\x48\x8b\x01\xff\x50\x10")
+    asm.label("skip_ctx_release")
+    # if (pDev) pDev->Release()
+    asm.emit(b"\x48\x8b\x4c\x24\x50\x48\x85\xc9")
+    asm.jz_label("try_d3d9")
+    asm.emit(b"\x48\x8b\x01\xff\x50\x10")
     asm.jmp_label("try_d3d9")
 
-    asm.label("d3d11_loaded")
-    emit_write("msg_d3d11_loaded")
+    asm.label("d3d11_err")
+    emit_write("msg_d3d11_device_err")
+    # Format edi (HRESULT) as 8 uppercase hex chars + '\n' at [rsp+0x50..0x58]
+    asm.emit(b"\xb9\x08\x00\x00\x00")  # mov ecx, 8
+    asm.emit(b"\x48\x8d\x54\x24\x57")  # lea rdx, [rsp+0x57]
+    asm.label("d3d11_hex_loop")
+    asm.emit(b"\x89\xf8")              # mov eax, edi
+    asm.emit(b"\x83\xe0\x0f")          # and eax, 0x0f
+    asm.emit(b"\x3c\x0a")              # cmp al, 10
+    asm.emit(b"\x72\x02")              # jb +2
+    asm.emit(b"\x04\x07")              # add al, 7
+    asm.emit(b"\x04\x30")              # add al, '0'
+    asm.emit(b"\x88\x02")              # mov [rdx], al
+    asm.emit(b"\xc1\xef\x04")          # shr edi, 4
+    asm.emit(b"\x48\xff\xca")          # dec rdx
+    asm.emit(b"\xff\xc9")              # dec ecx
+    asm.jnz_label("d3d11_hex_loop")
+    asm.emit(b"\xc6\x44\x24\x58\x0a")  # mov byte ptr [rsp+0x58], '\n'
+    # WriteFile(rbx, rsp+0x50, 9, &written [rsp+0x60], 0)
+    asm.emit(b"\x48\x89\xd9")
+    asm.emit(b"\x48\x8d\x54\x24\x50")
+    asm.emit(b"\x41\xb8\x09\x00\x00\x00")
+    asm.emit(b"\x4c\x8d\x4c\x24\x60")
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["WriteFile"])
 
     # --- D3D9 probe ---
     asm.label("try_d3d9")
@@ -237,16 +273,20 @@ def build_text(iat_rvas, strings):
     # mov rdi, rax
     asm.emit(b"\x48\x89\xc7")
     asm.emit(b"\xff\xc6")
+    emit_write("msg_d3d9_loaded")
     # Direct3DCreate9(32)
     asm.emit(b"\xb9\x20\x00\x00\x00")
     asm.emit(b"\xff\xd7")
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("d3d9_loaded")
+    asm.jz_label("d3d9_null")
+    # Save d3d9 in rdi, print DXVK_D3D9_OK, then d3d9->Release()
+    asm.emit(b"\x48\x89\xc7")
     emit_write("msg_d3d9_ok")
+    asm.emit(b"\x48\x89\xf9\x48\x8b\x01\xff\x50\x10")
     asm.jmp_label("done")
 
-    asm.label("d3d9_loaded")
-    emit_write("msg_d3d9_loaded")
+    asm.label("d3d9_null")
+    emit_write("msg_d3d9_null")
 
     asm.label("done")
     # test esi, esi; jnz exit_ok
