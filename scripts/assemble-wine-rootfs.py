@@ -174,6 +174,14 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "if [ -f /etc/fonts/fonts.conf ]; then\n"
         '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
         "fi\n"
+        'if [ -n "${WINEPREFIX:-}" ]; then\n'
+        '  if [ -f /usr/x86_64-w64-mingw32/lib/zlib1.dll ] && [ -d "$WINEPREFIX/drive_c/windows/system32" ] && [ ! -f "$WINEPREFIX/drive_c/windows/system32/zlib1.dll" ]; then\n'
+        '    cp -f /usr/x86_64-w64-mingw32/lib/zlib1.dll "$WINEPREFIX/drive_c/windows/system32/zlib1.dll"\n'
+        "  fi\n"
+        '  if [ -f /usr/i686-w64-mingw32/lib/zlib1.dll ] && [ -d "$WINEPREFIX/drive_c/windows/syswow64" ] && [ ! -f "$WINEPREFIX/drive_c/windows/syswow64/zlib1.dll" ]; then\n'
+        '    cp -f /usr/i686-w64-mingw32/lib/zlib1.dll "$WINEPREFIX/drive_c/windows/syswow64/zlib1.dll"\n'
+        "  fi\n"
+        "fi\n"
         'exec "${WINELOADER}" "$@"\n',
         encoding="utf-8",
     )
@@ -316,20 +324,32 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wa
 
 
 def ensure_wine_zlib_dll(rootfs: Path):
-    src = rootfs / "usr/x86_64-w64-mingw32/lib/zlib1.dll"
-    if not src.is_file():
-        return []
     copied = []
-    wine_win64 = rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-windows"
-    wine_win64.mkdir(parents=True, exist_ok=True)
-    dst_wine = wine_win64 / "zlib1.dll"
-    shutil.copy2(src, dst_wine)
-    copied.append("usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll")
+    targets = [
+        (
+            "usr/x86_64-w64-mingw32/lib/zlib1.dll",
+            "usr/lib/x86_64-linux-gnu/wine/x86_64-windows",
+            "tmp/wineprefix/drive_c/windows/system32",
+        ),
+        (
+            "usr/i686-w64-mingw32/lib/zlib1.dll",
+            "usr/lib/i386-linux-gnu/wine/i386-windows",
+            "tmp/wineprefix/drive_c/windows/syswow64",
+        ),
+    ]
+    for src_rel, wine_dir_rel, prefix_dir_rel in targets:
+        src = rootfs / src_rel
+        if not src.is_file():
+            continue
+        wine_dir = rootfs / wine_dir_rel
+        wine_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, wine_dir / "zlib1.dll")
+        copied.append(f"{wine_dir_rel}/zlib1.dll")
 
-    sys32 = rootfs / "tmp/wineprefix/drive_c/windows/system32"
-    if sys32.is_dir():
-        shutil.copy2(src, sys32 / "zlib1.dll")
-        copied.append("tmp/wineprefix/drive_c/windows/system32/zlib1.dll")
+        prefix_dir = rootfs / prefix_dir_rel
+        if prefix_dir.is_dir():
+            shutil.copy2(src, prefix_dir / "zlib1.dll")
+            copied.append(f"{prefix_dir_rel}/zlib1.dll")
     return copied
 
 
@@ -549,12 +569,31 @@ WOW64_CORE_PE_FILES = {
     "userenv.dll",
     "winmm.dll",
     "comctl32.dll",
+    "rundll32.exe",
+    "services.exe",
+    "winedevice.exe",
+    "plugplay.exe",
+    "svchost.exe",
+    "rpcss.exe",
+    "winex11.drv",
+    "winewayland.drv",
+    "winevulkan.dll",
+    "setupapi.dll",
+    "cfgmgr32.dll",
+    "powrprof.dll",
+    "iphlpapi.dll",
+    "dnsapi.dll",
+    "netapi32.dll",
+    "msvcp_win.dll",
+    "vcruntime140.dll",
 }
 
 
 def is_core_wow64_pe(filename: str) -> bool:
     lower = filename.lower()
     if lower in WOW64_CORE_PE_FILES:
+        return True
+    if lower.startswith("api-ms-win-"):
         return True
     if lower.startswith("wow64") and lower.endswith(".dll"):
         return True

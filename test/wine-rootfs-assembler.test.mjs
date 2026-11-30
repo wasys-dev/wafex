@@ -736,10 +736,15 @@ test("assemble-wine-rootfs.py sets Graphics=wayland,x11 in user.reg and copies m
     const rootfsDir = path.join(tmpDir, "rootfs");
     const prefixDir = path.join(rootfsDir, "tmp/wineprefix");
     const sys32Dir = path.join(prefixDir, "drive_c/windows/system32");
+    const syswow64Dir = path.join(prefixDir, "drive_c/windows/syswow64");
     fs.mkdirSync(sys32Dir, { recursive: true });
+    fs.mkdirSync(syswow64Dir, { recursive: true });
     const mingwZlib = path.join(rootfsDir, "usr/x86_64-w64-mingw32/lib/zlib1.dll");
     fs.mkdirSync(path.dirname(mingwZlib), { recursive: true });
     fs.writeFileSync(mingwZlib, "ZLIB_DLL_BYTES");
+    const mingwZlib32 = path.join(rootfsDir, "usr/i686-w64-mingw32/lib/zlib1.dll");
+    fs.mkdirSync(path.dirname(mingwZlib32), { recursive: true });
+    fs.writeFileSync(mingwZlib32, "ZLIB32_DLL_BYTES");
 
     const pyOut = execFileSync(
       "python3",
@@ -754,7 +759,13 @@ spec.loader.exec_module(mod)
 rootfs = Path(${JSON.stringify(rootfsDir)})
 mod.ensure_dxvk_user_reg_overrides(rootfs / "tmp/wineprefix")
 copied = mod.ensure_wine_zlib_dll(rootfs)
-print(json.dumps({"copied": copied}))
+core_checks = {
+    "api_ms": mod.is_core_wow64_pe("api-ms-win-core-synch-l1-2-0.dll"),
+    "winex11": mod.is_core_wow64_pe("winex11.drv"),
+    "rundll32": mod.is_core_wow64_pe("rundll32.exe"),
+    "vcruntime140": mod.is_core_wow64_pe("vcruntime140.dll"),
+}
+print(json.dumps({"copied": copied, "core_checks": core_checks}))
         `,
       ],
       { encoding: "utf8" },
@@ -763,7 +774,15 @@ print(json.dumps({"copied": copied}))
     assert.deepEqual(parsed.copied, [
       "usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll",
       "tmp/wineprefix/drive_c/windows/system32/zlib1.dll",
+      "usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll",
+      "tmp/wineprefix/drive_c/windows/syswow64/zlib1.dll",
     ]);
+    assert.deepEqual(parsed.core_checks, {
+      api_ms: true,
+      winex11: true,
+      rundll32: true,
+      vcruntime140: true,
+    });
     assert.equal(
       fs.readFileSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll"), "utf8"),
       "ZLIB_DLL_BYTES",
@@ -771,6 +790,14 @@ print(json.dumps({"copied": copied}))
     assert.equal(
       fs.readFileSync(path.join(sys32Dir, "zlib1.dll"), "utf8"),
       "ZLIB_DLL_BYTES",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll"), "utf8"),
+      "ZLIB32_DLL_BYTES",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(syswow64Dir, "zlib1.dll"), "utf8"),
+      "ZLIB32_DLL_BYTES",
     );
 
     const userReg = fs.readFileSync(path.join(prefixDir, "user.reg"), "utf8");
@@ -940,6 +967,8 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
       fastRunText,
       /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-windows:\/usr\/lib\/i386-linux-gnu\/wine\/i386-windows:\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix:\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
     );
+    assert.match(fastRunText, /\$WINEPREFIX\/drive_c\/windows\/system32\/zlib1\.dll/);
+    assert.match(fastRunText, /\$WINEPREFIX\/drive_c\/windows\/syswow64\/zlib1\.dll/);
 
     const preseedWithK32 = path.join(tmpDir, "preseed-with-k32");
     fs.mkdirSync(path.join(preseedWithK32, "drive_c/windows/system32"), { recursive: true });
