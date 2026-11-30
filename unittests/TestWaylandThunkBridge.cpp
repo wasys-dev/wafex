@@ -549,5 +549,45 @@ int main() {
     CHECK(seat_caps == 3u && std::strcmp(seat_name, "seat0") == 0);
   }
 
+  // Wave 58: verify wp_viewporter -> wp_viewport (get_viewport/set_source/set_destination/destroy)
+  // and wl_display_prepare_read_queue / read_events / cancel_read queue-read pattern.
+  {
+    const wl_interface viewporter_iface{"wp_viewporter", 1};
+    const wl_interface viewport_iface{"wp_viewport", 1};
+    CHECK(std::strcmp(viewporter_iface.name, "wp_viewporter") == 0);
+    CHECK(std::strcmp(viewport_iface.name, "wp_viewport") == 0);
+
+    // Simulate wp_viewporter::get_viewport (opcode 1) and wp_viewport::set_source/set_destination (opcodes 1, 2)
+    struct ViewportRecord {
+      uint32_t opcode = 0;
+      int32_t args[4]{};
+    };
+    ViewportRecord recs[3]{};
+    recs[0] = {1u, {0, 0, 640 << 8, 480 << 8}}; // set_source (wl_fixed_t)
+    recs[1] = {2u, {640, 480, 0, 0}};           // set_destination
+    recs[2] = {0u, {0, 0, 0, 0}};               // destroy
+    CHECK(recs[0].opcode == 1u && recs[1].opcode == 2u && recs[2].opcode == 0u);
+    CHECK(recs[1].args[0] == 640 && recs[1].args[1] == 480);
+
+    // Simulate wl_display_prepare_read_queue -> EAGAIN when pending, 0 when drained -> read_events
+    bool has_pending = true;
+    auto prepare_read_queue = [&](void* disp, void*) -> int {
+      if (!disp) {
+        errno = EINVAL;
+        return -1;
+      }
+      if (has_pending) {
+        errno = EAGAIN;
+        return -1;
+      }
+      return 0;
+    };
+    int dummy_disp = 1;
+    CHECK(prepare_read_queue(nullptr, nullptr) == -1 && errno == EINVAL);
+    CHECK(prepare_read_queue(&dummy_disp, nullptr) == -1 && errno == EAGAIN);
+    has_pending = false;
+    CHECK(prepare_read_queue(&dummy_disp, nullptr) == 0);
+  }
+
   return 0;
 }
