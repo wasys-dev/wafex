@@ -266,4 +266,13 @@ test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evi
   const w1c = compiler(padded.subarray(1));
   assert.equal(w1c, w1a);
   assert.deepEqual(compiler.getCacheStats(), { hits: 3, misses: 3, size: 2 });
+
+  // ArrayBuffer and Uint32Array views over spv1 also hit cache cleanly, and getCacheStats returns a copy.
+  const abCopy = spv1.slice().buffer;
+  assert.equal(compiler(abCopy), w1a);
+  assert.equal(compiler(new Uint32Array(abCopy)), w1a);
+  const snap = getCacheStats();
+  assert.deepEqual(snap, { hits: 5, misses: 3, size: 2 });
+  snap.hits = 999;
+  assert.deepEqual(getCacheStats(), { hits: 5, misses: 3, size: 2 });
 });
