@@ -89,6 +89,8 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "D3D11CreateDeviceAndSwapChain",
       "D3D11CreateDevice",
       "DXVK_PRESENT_STEP0_START",
+      "DXVK_CREATEWIN_OK",
+      "DXVK_CREATEWIN_ERR=0x",
       "DXVK_PRESENT_HWND_OK",
       "DXVK_PRESENT_STEP2_D3D11_DLL",
       "DXVK_D3D11_DEVICE_OK",
@@ -97,6 +99,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DXVK_D3D11_HEADLESS_ERR=0x",
       "DXVK_PRESENT_STEP4_GETBUF_OK",
       "DXVK_PRESENT_STEP5_RTV_OK",
+      "DXVK_PRESENT_FRAME0_OK",
       "DXVK_PRESENT_FRAMES_OK",
       "DXVK_PRESENT_FPS=",
       "DXVK_D3D9_OK",
@@ -113,8 +116,8 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.ok(textSection.includes(Buffer.from([0x41, 0xb9, 0x00, 0x00, 0xcf, 0x10])));
     assert.ok(textSection.includes(Buffer.from([0x48, 0xc7, 0x44, 0x24, 0x20, 0x40, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00, 0x00])));
-    // Sleep(1000) retry guard: mov esi, 40 ... mov edi, eax; dec esi ... mov ecx, 1000
-    assert.ok(textSection.includes(Buffer.from([0xbe, 0x28, 0x00, 0x00, 0x00])));
+    // Sleep(1000) retry guard: mov esi, 60 ... mov edi, eax; dec esi ... mov ecx, 1000
+    assert.ok(textSection.includes(Buffer.from([0xbe, 0x3c, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0x89, 0xc7, 0xff, 0xce])));
     assert.ok(textSection.includes(Buffer.from([0xb9, 0xe8, 0x03, 0x00, 0x00])));
     // Direct3DCreate9(32): mov ecx, 32; call rax
