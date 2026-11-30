@@ -3,6 +3,29 @@
 let fileHandle = null;
 let syncHandle = null;
 let rpcChain = Promise.resolve();
+let scratchBuffer = null;
+let cachedScratchLen = 0;
+let cachedScratchView = null;
+
+function getScratchView(byteLength) {
+  const len = byteLength >>> 0;
+  if (!scratchBuffer || scratchBuffer.byteLength < len) {
+    let nextCap = scratchBuffer ? scratchBuffer.byteLength : 65536;
+    while (nextCap < len) nextCap *= 2;
+    scratchBuffer = new Uint8Array(nextCap);
+    cachedScratchLen = 0;
+    cachedScratchView = null;
+  }
+  if (len === scratchBuffer.byteLength) {
+    return scratchBuffer;
+  }
+  if (cachedScratchLen === len && cachedScratchView) {
+    return cachedScratchView;
+  }
+  cachedScratchLen = len;
+  cachedScratchView = scratchBuffer.subarray(0, len);
+  return cachedScratchView;
+}
 
 const FILE_ERROR_NAMES = {
   [-1]: "FILE_ERROR_FAILED",
@@ -54,15 +77,16 @@ export async function handleOpfsWorkerMessage(msg) {
 
     if (op === "read") {
       const { offset, length } = msg;
-      const buf = new Uint8Array(length);
-      const bytesRead = syncHandle.read(buf, { at: offset });
-      self.postMessage({ id, ok: true, buffer: buf.buffer, bytesRead }, [buf.buffer]);
+      const scratchView = getScratchView(length);
+      const bytesRead = syncHandle.read(scratchView, { at: offset });
+      const out = scratchView.slice(0, length);
+      self.postMessage({ id, ok: true, buffer: out.buffer, bytesRead }, [out.buffer]);
       return;
     }
 
     if (op === "write") {
       const { offset, buffer } = msg;
-      const view = new Uint8Array(buffer);
+      const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
       const bytesWritten = syncHandle.write(view, { at: offset });
       if (bytesWritten !== view.byteLength) {
         if (bytesWritten > view.byteLength || bytesWritten < 0) {
@@ -93,6 +117,9 @@ export async function handleOpfsWorkerMessage(msg) {
         syncHandle.close();
         syncHandle = null;
         fileHandle = null;
+        scratchBuffer = null;
+        cachedScratchLen = 0;
+        cachedScratchView = null;
       }
       self.postMessage({ id, ok: true });
       return;

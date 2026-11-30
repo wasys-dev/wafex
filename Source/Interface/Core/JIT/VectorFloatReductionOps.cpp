@@ -10,8 +10,16 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr std::array<uint8_t, 16> ZeroVector {};
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+
+  bool IsDeadVectorFloatReductionResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
 
   uint32_t VectorFloatReductionDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
@@ -36,11 +44,9 @@ namespace {
               "Wasm64 {} 64-bit vector source must be typed 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize) * 8);
     }
 
-    // MMX sources use only the low qword, even when register allocation keeps
-    // their storage in a full v128 local.
+    // MMX sources use only the low qword; callers extract only low lanes, so no
+    // upper-64 mask is needed here.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
   }
 
   void EmitF32LaneAdd(LoweringContext& Context, IR::OrderedNodeWrapper LHS, uint32_t LHSLane, IR::OrderedNodeWrapper RHS, uint32_t RHSLane,
@@ -130,20 +136,15 @@ namespace {
 
   template<typename EmitLeft, typename EmitRight>
   void EmitSSEFloatReductionAdd(LoweringContext& Context, uint32_t Import, const char* Operation, EmitLeft&& EmitLeftOperand,
-                                EmitRight&& EmitRightOperand) {
+                                EmitRight&& EmitRightOperand, bool CaptureResult) {
     auto& Function = Context.Function;
-    EmitLeftOperand();
-    Function.LocalSet(WasmScratchLocal0);
-    EmitRightOperand();
-    Function.LocalSet(WasmScratchLocal1);
-
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(WasmSSEOperation::Add));
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
+    EmitLeftOperand();
+    EmitRightOperand();
     Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
     EmitFinishPureForeignCall(Function);
@@ -156,9 +157,11 @@ namespace {
     Function.LocalGet(WasmScratchLocal2);
     Require(Function.I64Store32(MXCSROffset, 2), "Wasm64 {} could not restore MXCSR between reduction adds", Operation);
 
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Require(Function.I64x2ExtractLane(0), "Wasm64 {} could not extract an SSE reduction result", Operation);
-    Function.LocalSet(WasmArithmeticResultLocal);
+    if (CaptureResult) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Require(Function.I64x2ExtractLane(0), "Wasm64 {} could not extract an SSE reduction result", Operation);
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
     Function.LocalGet(WasmSecondaryVectorLocal);
     Require(Function.I64x2ExtractLane(1), "Wasm64 {} could not extract SSE reduction flags", Operation);
     Function.I64Or();
@@ -203,74 +206,96 @@ namespace {
   void EmitVectorFloatAddPSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddP* Op) {
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddP");
+    const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddP");
     auto& Function = Context.Function;
-    Function.V128Const(ZeroVector);
-    Function.LocalSet(WasmSystemVectorLocal);
+    if (!DeadResult) {
+      Function.V128Const(ZeroVector);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
     EmitBeginSSEFloatReduction(Context, "VFAddP");
 
     if (IsF32) {
       for (uint32_t Pair = 0; Pair < 4; Pair += 2) {
         EmitSSEFloatReductionAdd(
           Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorLower, Pair, true, "VFAddP"); },
-          [&]() { EmitReductionLaneBits(Context, Op->VectorLower, Pair + 1, true, "VFAddP"); });
-        EmitUpdateReductionResultLane(Function, Pair / 2, true, "VFAddP");
+          [&]() { EmitReductionLaneBits(Context, Op->VectorLower, Pair + 1, true, "VFAddP"); }, !DeadResult);
+        if (!DeadResult) {
+          EmitUpdateReductionResultLane(Function, Pair / 2, true, "VFAddP");
+        }
       }
       for (uint32_t Pair = 0; Pair < 4; Pair += 2) {
         EmitSSEFloatReductionAdd(
           Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, Pair, true, "VFAddP"); },
-          [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, Pair + 1, true, "VFAddP"); });
-        EmitUpdateReductionResultLane(Function, 2 + Pair / 2, true, "VFAddP");
+          [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, Pair + 1, true, "VFAddP"); }, !DeadResult);
+        if (!DeadResult) {
+          EmitUpdateReductionResultLane(Function, 2 + Pair / 2, true, "VFAddP");
+        }
       }
     } else {
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorLower, 0, false, "VFAddP"); },
-        [&]() { EmitReductionLaneBits(Context, Op->VectorLower, 1, false, "VFAddP"); });
-      EmitUpdateReductionResultLane(Function, 0, false, "VFAddP");
+        [&]() { EmitReductionLaneBits(Context, Op->VectorLower, 1, false, "VFAddP"); }, !DeadResult);
+      if (!DeadResult) {
+        EmitUpdateReductionResultLane(Function, 0, false, "VFAddP");
+      }
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddP", [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, 0, false, "VFAddP"); },
-        [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, 1, false, "VFAddP"); });
-      EmitUpdateReductionResultLane(Function, 1, false, "VFAddP");
+        [&]() { EmitReductionLaneBits(Context, Op->VectorUpper, 1, false, "VFAddP"); }, !DeadResult);
+      if (!DeadResult) {
+        EmitUpdateReductionResultLane(Function, 1, false, "VFAddP");
+      }
     }
 
     EmitCommitSSEFloatReduction(Context, "VFAddP");
-    Function.LocalGet(WasmSystemVectorLocal);
-    Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    }
   }
 
   void EmitVectorFloatAddVSSE(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, const IR::IROp_VFAddV* Op) {
     const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32, "VFAddV");
+    const bool DeadResult = IsDeadVectorFloatReductionResult(CodeNode, "VFAddV");
     auto& Function = Context.Function;
-    Function.V128Const(ZeroVector);
-    Function.LocalSet(WasmSystemVectorLocal);
+    if (IsF32 || !DeadResult) {
+      Function.V128Const(ZeroVector);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
     EmitBeginSSEFloatReduction(Context, "VFAddV");
 
     if (IsF32) {
       // Preserve the producer's exact tree: (lane0 + lane1) + (lane2 + lane3).
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 0, true, "VFAddV"); },
-        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, true, "VFAddV"); });
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, true, "VFAddV"); }, true);
       EmitUpdateReductionResultLane(Function, 0, true, "VFAddV");
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 2, true, "VFAddV"); },
-        [&]() { EmitReductionLaneBits(Context, Op->Vector, 3, true, "VFAddV"); });
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 3, true, "VFAddV"); }, true);
       EmitUpdateReductionResultLane(Function, 1, true, "VFAddV");
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddV", [&]() { EmitCandidateLaneBits(Function, 0, true, "VFAddV"); },
-        [&]() { EmitCandidateLaneBits(Function, 1, true, "VFAddV"); });
-      Function.V128Const(ZeroVector);
-      Function.LocalSet(WasmSystemVectorLocal);
-      EmitUpdateReductionResultLane(Function, 0, true, "VFAddV");
+        [&]() { EmitCandidateLaneBits(Function, 1, true, "VFAddV"); }, !DeadResult);
+      if (!DeadResult) {
+        Function.V128Const(ZeroVector);
+        Function.LocalSet(WasmSystemVectorLocal);
+        EmitUpdateReductionResultLane(Function, 0, true, "VFAddV");
+      }
     } else {
       EmitSSEFloatReductionAdd(
         Context, Import, "VFAddV", [&]() { EmitReductionLaneBits(Context, Op->Vector, 0, false, "VFAddV"); },
-        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, false, "VFAddV"); });
-      EmitUpdateReductionResultLane(Function, 0, false, "VFAddV");
+        [&]() { EmitReductionLaneBits(Context, Op->Vector, 1, false, "VFAddV"); }, !DeadResult);
+      if (!DeadResult) {
+        EmitUpdateReductionResultLane(Function, 0, false, "VFAddV");
+      }
     }
 
     EmitCommitSSEFloatReduction(Context, "VFAddV");
-    Function.LocalGet(WasmSystemVectorLocal);
-    Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalSet(VectorFloatReductionDestinationLocal(CodeNode));
+    }
   }
 
   void EmitVectorFloatAddP(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -293,6 +318,10 @@ namespace {
 
     // The 64-bit 3DNow pairwise operation retains its existing Wasm numeric
     // behavior and does not use SSE MXCSR state.
+    if (IsDeadVectorFloatReductionResult(CodeNode, "VFAddP")) {
+      return;
+    }
+
     Function.V128Const(ZeroVector);
     if (IROp->ElementSize == IR::OpSize::i32Bit) {
       const uint32_t LanesPerSource = ConsumerSize == IR::OpSize::i64Bit ? 2 : 4;

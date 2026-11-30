@@ -1002,3 +1002,77 @@ test("OpfsBlockDevice batches consecutive multi-page reads and hits single-page 
 
   await dev.close();
 });
+
+test("OpfsBlockWorker reuses and grows scratch Uint8Array buffer across reads and clears on close", async () => {
+  const workerReplies = [];
+  const readScratchBuffers = [];
+  const backing = new Uint8Array(131072);
+  backing.fill(0x41, 0, 4096);
+  backing.fill(0x52, 0, 131072);
+  backing.fill(0x41, 0, 4096);
+
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  globalThis.self = {
+    postMessage(msg) {
+      workerReplies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => backing.byteLength,
+                    truncate: () => {},
+                    write: (buf, { at }) => {
+                      backing.set(buf, at);
+                      return buf.byteLength;
+                    },
+                    read: (buf, { at }) => {
+                      readScratchBuffers.push(buf.buffer);
+                      const slice = backing.subarray(at, at + buf.byteLength);
+                      buf.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    flush: () => {},
+                    close: () => {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js");
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "scratch.img", totalBytes: 131072, reset: false });
+    await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 4096 });
+    await handleOpfsWorkerMessage({ id: 3, op: "read", offset: 4096, length: 4096 });
+    // Trigger scratch growth (>64 KiB)
+    await handleOpfsWorkerMessage({ id: 4, op: "read", offset: 0, length: 131072 });
+    await handleOpfsWorkerMessage({ id: 5, op: "close" });
+
+    assert.equal(readScratchBuffers.length, 3);
+    assert.equal(readScratchBuffers[0], readScratchBuffers[1]);
+    assert.notEqual(readScratchBuffers[2], readScratchBuffers[0]);
+    assert.equal(workerReplies[1].ok, true);
+    assert.equal(new Uint8Array(workerReplies[1].buffer)[0], 0x41);
+    assert.equal(new Uint8Array(workerReplies[2].buffer)[0], 0x52);
+    assert.equal(new Uint8Array(workerReplies[3].buffer).byteLength, 131072);
+    assert.equal(workerReplies[4].ok, true);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
