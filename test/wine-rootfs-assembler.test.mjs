@@ -1521,8 +1521,20 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", warmPath]);
     const warmText = fs.readFileSync(warmPath, "utf8");
+    assert.match(warmText, /if \[ "\$#" -gt 0 \]; then\n\s*exec \/usr\/local\/bin\/wine-fast-run explorer\.exe \/desktop=shell,640x480 "\$@"\nfi/);
     assert.match(warmText, /wine-fast-run explorer\.exe \/desktop=shell,640x480/);
     assert.match(warmText, /-lt 50/);
+
+    const wrappedScript = path.join(tmpDir, "wine-desktop-warm-test");
+    fs.writeFileSync(
+      wrappedScript,
+      warmText.replace("exec /usr/local/bin/wine-fast-run", "exec /bin/echo"),
+      { mode: 0o755 },
+    );
+    const wrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe", "--flag"], {
+      encoding: "utf8",
+    });
+    assert.equal(wrappedOut.trim(), "explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe --flag");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

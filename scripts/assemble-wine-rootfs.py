@@ -198,6 +198,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "set -eu\n"
         'export WINEPREFIX="${WINEPREFIX:-/tmp/wineprefix}"\n'
         'export WINEARCH="${WINEARCH:-win64}"\n'
+        'if [ "$#" -gt 0 ]; then\n'
+        '  exec /usr/local/bin/wine-fast-run explorer.exe /desktop=shell,640x480 "$@"\n'
+        "fi\n"
         "/usr/local/bin/wine-fast-run explorer.exe /desktop=shell,640x480 >/dev/null 2>&1 &\n"
         "desktop_pid=$!\n"
         "i=0\n"
