@@ -5999,3 +5999,13 @@ machine and both devices closed, page and browser closed):
   - `bench-w48.json` (5-round Node median vs `bench-baseline-w11.json`): `wasm_js_boundary_latency` `13.71 -> 5.97 ns/call` (`2.30x`), `opfs_block_device_io` `731.85 -> 943.95 MiB/s` (`1.29x`), `gpu_command_ring_throughput` `1.51B -> 4.23B packets/s` (`2.80x`), `naga_spirv_bridge_compile` `16.16 -> 0.68 us/op` (`23.7x`), `display_imports_blit` `8680.91 -> 70715.29 GiB/s` (`8.15x`).
   - Chrome 153 NVIDIA Lovelace: `vkcube` `PASS` (`293.5 fps`, `PAGE_ERRORS: []`); `dxvk-present-wasm64` & `notepad-wasm64` (`W48_XWAYLAND_UP=1 W48_XWAYLAND_ALIVE=1`, canvas `640x480` `nonZero=4833`, `sample=[0,28,124,255]`, `PAGE_ERRORS: []`, timed out at 300s during `wineboot --init`); `pe32-wasm64` hit `experimental wow64 mode` -> `ShellExecuteEx failed:Internal error.` (`W48_PE32_EXIT=1`, FEX-Wasm64 x86-32 `CS=0x23` segment switch boundary vs Native `bwrap` `W41_PE32_WOW64_OK` `PASS`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 49 (2026-11-30) — Service Autostart Fix (`preseededDisabledServices=13`), `vkcube` PASS, `wineserver-wasm64` `0.85s` Warmup & `pe32-wasm64` Trace
+- **Octopus Merge**: `fex-wasm-jit` (`3a6cd12`, `42e81bf`, `1c8718d`, `0ab25f1` + `std::string_view` fix in `FloatIntegerOps.cpp`), `HighCWu/distro` `05219f3` (`fcntl-dupfd-cloexec-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `139/139` (`NAGA_SPV_WGSL_WASM`), 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w49.json` vs `bench-baseline-w11.json`: `display_imports_blit` `67828.005 GiB/s`, `gpu_command_ring_throughput` `4.35B packets/s`, `naga_spirv_bridge_compile` `0.726 us/op`, `opfs_block_device_io` `1061.832 MiB/s`, `wasm_js_boundary_latency` `5.671 ns/call`.
+  - Chrome 153 Lovelace `vkcube --wsi wayland --c 20 --naga-wasm`: `PASS`, `Selected GPU 0: FEX WebGPU Bridge ICD, type: DiscreteGpu`, `PAGE_ERRORS: []`.
+  - Native `bwrap` Preflight (`wine9-w49.ext4`, `preseededDisabledServices=13`): `W49_FAST_OK` + `W41_PE32_WOW64_OK`.
+  - Chrome 153 Wine 9.0 (skipping `wineboot --init`): `wineserver-wasm64` warm in `0.85s`, `Xwayland :0` up in `3.32s`, `wineusb`/`winebus` fail-fast (`126`), `DXVK_PRESENT_STEP0_START` reached, `0024:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`); `pe32-wasm64` trace pinned failure immediately after `load_wow64_ntdll loaded L"\??\C:\windows\syswow64\ntdll.dll" at 0x7bd10000` -> `ShellExecuteEx failed:Internal error.` (`W49_PE32_EXIT=1`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.

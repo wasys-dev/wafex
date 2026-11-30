@@ -5,12 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
 
-  bool IsDeadFloatIntegerResult(IR::Ref CodeNode, const char* Operation) {
+  bool IsDeadFloatIntegerResult(IR::Ref CodeNode, std::string_view Operation) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (!Destination.IsInvalid()) {
       return false;
