@@ -6023,3 +6023,10 @@ machine and both devices closed, page and browser closed):
   - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w51.json` generated.
   - Chrome 153 Lovelace: lean `WINEDLLOVERRIDES` (`services.exe,plugplay.exe,rpcss.exe,svchost.exe,winedevice.exe=`) eliminated `Not enough memory`. `winex11.drv` initialized cleanly on `Xwayland :0` (`XComposite`, `XRandR 1.4`, `Wine Adapter` `640x480`, `X11DRV_create_win_data` `win 0x5002a/400004` / `0x10032/400004`). `dxvk_present.exe` hit the 30s `nodrv_CreateWindow` timeout ~2s before `explorer.exe` finished initializing; `notepad-wasm64` had zero `nodrv_CreateWindow` errors.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 52 (2026-11-30) — `wine-desktop-warm`, `FlushFileBuffers`, `GpuImports` Guard, `ScalarFloatOps` & `clock_nanosleep`
+- **Octopus Merge**: `fex-wasm-jit` (`d5d1d67`, `19c806a`, `5656fa0`, `cbd2b15`), `HighCWu/distro` `a2b11e1` (`clock-nanosleep-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w52.json` generated.
+  - Chrome 153 Lovelace: `wineserver-wasm64` `0.88s`, `Xwayland :0` `3.59s`, `explorer.exe /desktop` 45s warmup -> `dxvk-present-wasm64` printed `DXVK_PRESENT_STEP0_START` then `0044:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`); `notepad-wasm64` ran with zero `nodrv_CreateWindow` errors, canvas `640x480` `nonZero=4833`, `PAGE_ERRORS: []`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
