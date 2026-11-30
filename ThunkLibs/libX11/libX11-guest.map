@@ -35,6 +35,14 @@
     XResizeWindow;
     XLookupKeysym;
     XParseGeometry;
+    XMatchVisualInfo;
+    XVisualIDFromVisual;
+    XDefaultVisual;
+    XDisplayString;
+    XScreenNumberOfScreen;
+    XGetWindowAttributes;
+    XSetErrorHandler;
+    XSetIOErrorHandler;
     fex_XOpenDisplay;
     fex_XCloseDisplay;
     fex_XDefaultScreen;

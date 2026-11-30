@@ -5862,3 +5862,20 @@ machine and both devices closed, page and browser closed):
     - **Check 2b-1 (`dxvk-wasm64`)**: `W40_XWAYLAND_UP=1 W40_XWAYLAND_ALIVE=1`, `DXVK_D3D11_LOADED`, `DXVK v2.4.1`, `Found vkGetInstanceProcAddr in winevulkan.dll @ 0x6ffffd944000`, `DXVK_D3D9_LOADED`, `PAGE_ERRORS: []`; pinned exact blocker: **`0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan.`** -> `Required Vulkan extension VK_KHR_surface not supported` (`WINEDEBUG=+vulkan,+x11drv,+waylanddrv` + `user32` pre-init queued for Wave 41).
   - **Phase 6 (`bench-w40.json`)**: `wasm_js_boundary_latency` **`5.32 ns/call`**, `code_arena_module_cache` **`183381.76 publishes/s`**, `gpu_command_ring_throughput` **`3.60B packets/s`**, `opfs_block_device_io` **`1135.10 MiB/s`**, `display_imports_blit` **`69428.26 GiB/s`**, `vulkan_bindgroup_cache_hit` **`519716.21 batches/s`**.
 - **Cleanup & Isolation**: Persistent `dabbc19` base kernel + `96c859e` SDK store in `.swarm-tmp/`, `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 41 — `libX11` Visual/Error-Handler Exports, `--mode pe32-console`, `DisplayImports` Zero-Alloc & `dxvk_present.exe` Win32 Window Creation (`nonZero=4833`)
+- **Commits**: `fex-wasm-jit` octopus (`1ed067a`, `8e0012c`, `cbd83b2`, `0d3574d`) + `ThunkLibs/libX11/libX11-guest.map`; `HighCWu/distro` `b98e6e9` (`distro/epoll-timer-pipe-stress-runtime`).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`1ed067a`): Added `--mode pe32-console` (`0x014C` i386 PE32, `W41_PE32_WOW64_OK`) to `scripts/build-dxvk-probe.py` (`4/4` in `dxvk-probe.test.mjs`).
+  - `@code-cache` (`8e0012c` + `libX11-guest.map`): Implemented & exported `XMatchVisualInfo`, `XVisualIDFromVisual`, `XDefaultVisual`, `XDisplayString`, `XScreenNumberOfScreen`, `XGetWindowAttributes`, `XSetErrorHandler`, `XSetIOErrorHandler` in `libX11_Guest.cpp` (`X11ThunkBridge` `1/1`).
+  - `@remap-alias` (`cbd83b2`): Added `WeakMap` view caches and pre-allocated `rgbaBuffer`/`rgbaU32`/`rgbaSubarray` reuse in `runtime/private-display/DisplayImports.js` (`11/11`).
+  - `@x87-fwait` (`0d3574d`): Added `IsDeadVectorFloatConvertResult` dead-store elision in `Source/Interface/Core/JIT/VectorFloatConvertOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`b98e6e9` on `HighCWu/distro`): Added dual-arch `distro/epoll-timer-pipe-stress-runtime/` (`EPOLL_TIMER_PIPE_STRESS_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`1.09s`); **Node tests**: `0` fail; **Guest thunks**: `libstdc++ CLEAN`, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=335.8 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w41.ext4` `1600 MiB`, `preseededHasKernel32: true`)**:
+    - **Check 2b (`dxvk-present-wasm64`)**: `W41_XWAYLAND_UP=1 W41_XWAYLAND_ALIVE=1`, Win32 `CreateWindowExA` + `ShowWindow` rendered live X11 window (`CANVAS` `640x480` `nonZero=4833`, `sample=[0, 28, 124, 255]`), ZERO `init_vulkan` errors, `PAGE_ERRORS: []`; `dxvk_present.exe` exited `DXVK_PRESENT_FAIL` (`W41_DXVK_EXIT=1`) without DXVK init logs -> Wave 42 will print exact `HRESULT`/step in `dxvk_present.exe` + check `dxvk_probe.exe` `D3D11CreateDevice` with `CreateWindowExA` & `libX11` `XOpenDisplay`+`winex11`!
+    - **Check 1c (`pe32-wasm64`)**: Booted Wine (`0058`/`0060`) cleanly, hit 180s watchdog right after `services.exe` (`>220s` needed or run `pe32_console.exe` directly after `wineboot` in Wave 42).
+  - **Phase 6 (`bench-w41.json`)**: `gpu_command_ring_throughput` **`4.13B packets/s`**, `vulkan_bindgroup_cache_hit` **`528621.69 batches/s`**, `code_arena_module_cache` **`184475.81 publishes/s`**, `naga_spirv_bridge_compile` **`0.64 us/op`**, `audio_pcm_ring_throughput` **`2713.33 MiB/s`**, `opfs_block_device_io` **`1087.30 MiB/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
