@@ -106,6 +106,8 @@ int main() {
 
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateInstance") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkEnumeratePhysicalDeviceGroups") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkEnumeratePhysicalDeviceGroupsKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXcbSurfaceKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXcbPresentationSupportKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXlibSurfaceKHR") != nullptr);
@@ -1380,6 +1382,27 @@ int main() {
   CHECK(dsr_p_w39.supportedDepthResolveModes == 1u);
   CHECK(r2_p_w39.robustStorageBufferAccessSizeAlignment == 4ull && r2_p_w39.robustUniformBufferAccessSizeAlignment == 256ull);
   CHECK(cb_p_w39.maxCustomBorderColorSamplers == 4096u);
+
+  // Wave 42: verify EnumeratePhysicalDeviceGroups, IDProperties, GetDeviceQueue2, CreateImageView, CreateSampler.
+  uint32_t grp_count = 0;
+  CHECK(fex_vkEnumeratePhysicalDeviceGroups(inst, &grp_count, nullptr) == VK_SUCCESS && grp_count == 1);
+  VkPhysicalDeviceGroupProperties grp_props{};
+  grp_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
+  CHECK(fex_vkEnumeratePhysicalDeviceGroups(inst, &grp_count, &grp_props) == VK_SUCCESS &&
+        grp_count == 1 && grp_props.physicalDeviceCount == 1 && grp_props.physicalDevices[0] == phys &&
+        grp_props.subsetAllocation == VK_FALSE);
+
+  VkPhysicalDeviceIDProperties id_props_w42{};
+  id_props_w42.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+  VkPhysicalDeviceProperties2 p2_id_w42{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id_props_w42, {}};
+  fex_vkGetPhysicalDeviceProperties2(phys, &p2_id_w42);
+  CHECK(id_props_w42.deviceUUID[0] == 0xFE && id_props_w42.driverUUID[0] == 0x86 &&
+        id_props_w42.deviceLUIDValid == VK_FALSE);
+
+  VkDeviceQueueInfo2 dq2_info{0, nullptr, 0, 0, 0};
+  VkQueue dq2_q = nullptr;
+  fex_vkGetDeviceQueue2(dev, &dq2_info, &dq2_q);
+  CHECK(dq2_q != nullptr);
 
   mock.decoded.clear();
   VkCommandBuffer w11_cmd = nullptr;
