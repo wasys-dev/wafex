@@ -6030,3 +6030,11 @@ machine and both devices closed, page and browser closed):
   - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w52.json` generated.
   - Chrome 153 Lovelace: `wineserver-wasm64` `0.88s`, `Xwayland :0` `3.59s`, `explorer.exe /desktop` 45s warmup -> `dxvk-present-wasm64` printed `DXVK_PRESENT_STEP0_START` then `0044:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`); `notepad-wasm64` ran with zero `nodrv_CreateWindow` errors, canvas `640x480` `nonZero=4833`, `PAGE_ERRORS: []`.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 53 (2026-11-30) — `wine-desktop-warm` Wrapper, `WS_VISIBLE`, `VulkanWebGPUExecutor` Clear Color, `ReducedFloatOps` & `RLIMIT_NOFILE`
+- **Octopus Merge**: `fex-wasm-jit` (`3e42279`, `5fbd16e`, `84e46d5`, `aeb8e14` + `Context.IR.GetNode` fix in `ReducedFloatOps.cpp`), `HighCWu/distro` `2efcb2b` (`rlimit-nofile-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w53.json` generated.
+  - Native `bwrap` Preflight: `wine-desktop-warm cmd /c echo W53_DESKTOP_OK` -> `PASS`.
+  - Chrome 153 Lovelace: `explorer.exe /desktop=shell,640x480` eliminated `nodrv_CreateWindow` completely in both `dxvk-present-wasm64` and `notepad-wasm64`; both reached `004c:err:explorer:initialize_display_settings Failed to initialize registry display settings for L"\\.\DISPLAY1".` (`nonZero=4833`, `PAGE_ERRORS: []`) and timed out at 240s before spawning child `dxvk_present.exe` / `notepad.exe`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.

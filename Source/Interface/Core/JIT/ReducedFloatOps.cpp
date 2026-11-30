@@ -13,15 +13,6 @@ namespace {
   constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   constexpr std::array<uint8_t, 16> ZeroVector {};
 
-  bool IsDeadReducedFloatResult(IR::OrderedNodeWrapper Node, std::string_view Operation) {
-    const IR::PhysicalRegister Destination(Node);
-    if (!Destination.IsInvalid()) {
-      return false;
-    }
-    Require(Node.GetNode()->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
-    return true;
-  }
-
   bool IsDeadReducedFloatResult(IR::Ref CodeNode, std::string_view Operation) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (!Destination.IsInvalid()) {
@@ -133,8 +124,8 @@ namespace {
     Require(Context.IR.GetOp<IR::IROp_Header>(CodeNode)->Size == IR::OpSize::i64Bit, "Wasm64 F64SINCOS requires a 64-bit result");
     RequireUnaryImport(Context, OperationName);
     const auto* Op = Context.IR.GetOp<IR::IROp_F64SINCOS>(CodeNode);
-    const bool SinDead = IsDeadReducedFloatResult(Op->OutSin, OperationName);
-    const bool CosDead = IsDeadReducedFloatResult(Op->OutCos, OperationName);
+    const bool SinDead = IsDeadReducedFloatResult(Context.IR.GetNode(Op->OutSin), OperationName);
+    const bool CosDead = IsDeadReducedFloatResult(Context.IR.GetNode(Op->OutCos), OperationName);
     const uint32_t SinDestination = SinDead ? 0 : RequireFPRDestination(IR::PhysicalRegister(Op->OutSin), OperationName);
     const uint32_t CosDestination = CosDead ? 0 : RequireFPRDestination(IR::PhysicalRegister(Op->OutCos), OperationName);
 
