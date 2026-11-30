@@ -409,13 +409,13 @@ def build_text_present(iat_rvas, strings):
     # Retry CreateWindowExA up to 40 times with Sleep(1000) (40s) if it returns NULL
     asm.emit(b"\xbe\x28\x00\x00\x00")  # mov esi, 40
     asm.label("hwnd_retry")
-    # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
+    # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 64, 64, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
     asm.lea_rdx(strings["wnd_class"][0])
     asm.lea_r8(strings["wnd_title"][0])
     asm.emit(b"\x41\xb9\x00\x00\xcf\x10")
-    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
-    asm.emit(b"\x48\xc7\x44\x24\x28\x00\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x20\x40\x00\x00\x00")  # x = 64
+    asm.emit(b"\x48\xc7\x44\x24\x28\x40\x00\x00\x00")  # y = 64
     asm.emit(b"\x48\xc7\x44\x24\x30\x00\x01\x00\x00")  # width = 256
     asm.emit(b"\x48\xc7\x44\x24\x38\x00\x01\x00\x00")  # height = 256
     asm.emit(b"\x48\xc7\x44\x24\x40\x00\x00\x00\x00")

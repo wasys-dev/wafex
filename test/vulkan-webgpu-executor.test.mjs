@@ -252,3 +252,58 @@ test("VulkanWebGPUExecutor tracks multi-image swapchain presents, PRESENT_SRC_KH
   assert.deepEqual(sc.imageLayouts, [1000001002, 1000001002, 1000001002]);
   assert.equal(sc.lastPresentedImageIndex, 2);
 });
+
+test("VulkanWebGPUExecutor propagates CLEAR_COLOR_IMAGE + BEGIN_RENDER_PASS clear values and exposes getStats().lastClearColor", () => {
+  const passes = [];
+  const presents = [];
+  const scView = { __scView: true };
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        passes.push(desc.colorAttachments[0]);
+        return { setPipeline: () => {}, setBindGroup: () => {}, end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const executor = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => scView }) },
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  // B8G8R8A8_UNORM swapchain clear via VK_CMD_CLEAR_COLOR_IMAGE followed by loadOp=load render pass
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 1, r: 0.95, g: 0.25, b: 0.15, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 2, loadOp: 0, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+
+  assert.equal(passes.length, 2);
+  assert.equal(passes[0].loadOp, "clear");
+  assert.deepEqual(passes[0].clearValue, { r: 0.95, g: 0.25, b: 0.15, a: 1.0 });
+  assert.equal(passes[1].loadOp, "load"); // Preserves prior clear instead of overwriting with black
+  assert.deepEqual(executor.getStats().lastClearColor, { r: 0.95, g: 0.25, b: 0.15, a: 1.0 });
+  assert.deepEqual(presents[0].clearColor, { r: 0.95, g: 0.25, b: 0.15, a: 1.0 });
+
+  // R8G8B8A8_UNORM swapchain clear via VK_CMD_BEGIN_RENDER_PASS
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 2, dispHandle: 2, width: 256, height: 256, format: 37 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 2, flags: 0, loadOp: 1, r: 0.1, g: 0.85, b: 0.35, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 2, imageIndex: 0, dispHandle: 2 },
+  ]);
+
+  assert.equal(passes[2].loadOp, "clear");
+  assert.deepEqual(passes[2].clearValue, { r: 0.1, g: 0.85, b: 0.35, a: 1.0 });
+  assert.deepEqual(executor.getStats().lastClearColor, { r: 0.1, g: 0.85, b: 0.35, a: 1.0 });
+  assert.equal(presents[1].format, "rgba8unorm");
+  assert.deepEqual(presents[1].clearColor, { r: 0.1, g: 0.85, b: 0.35, a: 1.0 });
+});
