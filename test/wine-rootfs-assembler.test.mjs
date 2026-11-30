@@ -1451,3 +1451,52 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs records wineUnixDrivers, updates ld.so.conf, and wine-fast-run preserves caller env", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-unix-drivers-test-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const unixDir = path.join(workDir, "rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-unix");
+    fs.mkdirSync(unixDir, { recursive: true });
+    fs.writeFileSync(path.join(unixDir, "winex11.so"), "ELF");
+    fs.writeFileSync(path.join(unixDir, "winewayland.so"), "ELF");
+
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.deepEqual(manifest.wineUnixDrivers, ["winex11.so", "winewayland.so"]);
+
+    const ldConf = fs.readFileSync(path.join(workDir, "rootfs/etc/ld.so.conf"), "utf8");
+    assert.match(ldConf, /^\/usr\/lib\/x86_64-linux-gnu\/wine$/m);
+    assert.match(ldConf, /^\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix$/m);
+
+    assert.equal(
+      fs.readlinkSync(path.join(workDir, "rootfs/usr/lib/wine/x86_64-unix")),
+      "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
+    );
+
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const envOut = execFileSync(fastRunPath, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/env",
+        DISPLAY: ":99",
+        XDG_RUNTIME_DIR: "/tmp/xdg-custom",
+        WINEDLLPATH: "/custom/dllpath",
+      },
+    });
+    assert.match(envOut, /^DISPLAY=:99$/m);
+    assert.match(envOut, /^XDG_RUNTIME_DIR=\/tmp\/xdg-custom$/m);
+    assert.match(envOut, /^WINEDLLPATH=\/custom\/dllpath$/m);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

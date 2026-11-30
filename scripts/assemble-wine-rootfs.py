@@ -148,7 +148,12 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks)
 
     (rootfs / "etc/ld.so.conf").write_text(
-        "/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/wine\n",
+        "/usr/local/lib\n"
+        "/usr/lib/x86_64-linux-gnu\n"
+        "/lib/x86_64-linux-gnu\n"
+        "/usr/lib/wine\n"
+        "/usr/lib/x86_64-linux-gnu/wine\n"
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix\n",
         encoding="utf-8",
     )
 
@@ -516,6 +521,16 @@ def ensure_wine_paths(rootfs: Path):
     return created
 
 
+def inspect_wine_unix_drivers(rootfs: Path):
+    unix_dir = rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-unix"
+    drivers = []
+    for name in ("winex11.so", "winewayland.so"):
+        candidate = unix_dir / name
+        if candidate.is_file() or candidate.is_symlink():
+            drivers.append(name)
+    return drivers
+
+
 def ensure_multiarch_soname_symlinks(rootfs: Path):
     created = []
     soname_re = re.compile(r"^(lib.+\.so\.[0-9]+)\..+$")
@@ -799,6 +814,7 @@ def main():
                 extracted_debs.append(deb.name)
 
         staged_wow64_files = []
+        wine_unix_drivers = []
         if args.include_wow64:
             staged_wow64_files = stage_wow64_pe(rootfs, args.local_debs, args.download_apt, debs_dir=debs_dir)
 
@@ -810,6 +826,7 @@ def main():
         created_ld_link = ensure_dynamic_linker_symlink(rootfs)
         created_wine_links = ensure_wine_launcher_symlinks(rootfs)
         created_wine_paths = ensure_wine_paths(rootfs)
+        wine_unix_drivers = inspect_wine_unix_drivers(rootfs)
 
         preseeded_targets = []
         preseeded_disabled_services = 0
@@ -872,6 +889,7 @@ def main():
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
         staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe" if args.dxvk_probe is not None else None
         staged_wow64_files = []
+        wine_unix_drivers = []
 
     manifest = {
         "schemaVersion": 1,
@@ -909,6 +927,7 @@ def main():
             and inspect_preseed_system_reg(args.preseed_prefix)[1]
         ),
         "wineserverWasm64": staged_wineserver_wasm64,
+        "wineUnixDrivers": wine_unix_drivers,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "/usr/bin/dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
