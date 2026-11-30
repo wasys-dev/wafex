@@ -87,6 +87,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "ShowWindow",
       "d3d11.dll",
       "D3D11CreateDeviceAndSwapChain",
+      "DXVK_PRESENT_STEP0_START",
       "DXVK_PRESENT_STEP1_HWND",
       "DXVK_PRESENT_STEP2_D3D11_DLL",
       "DXVK_PRESENT_STEP3_DEVICE_OK",
@@ -103,7 +104,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       assert.ok(text.includes(marker), `missing marker ${marker}`);
     }
 
-    const textSection = pe.subarray(0x200, 0x600);
+    const textSection = pe.subarray(0x200, 0x800);
     // Sleep(500) retry guard: mov esi, 20 ... mov edi, eax; dec esi ... mov ecx, 500
     assert.ok(textSection.includes(Buffer.from([0xbe, 0x14, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0x89, 0xc7, 0xff, 0xce])));

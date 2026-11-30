@@ -99,6 +99,7 @@ def build_rdata(mode: str = "probe"):
             ("d3d11_swapchain_fn", b"D3D11CreateDeviceAndSwapChain\x00"),
             ("wnd_class", b"STATIC\x00"),
             ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
+            ("msg_step0_start", b"DXVK_PRESENT_STEP0_START\n"),
             ("msg_step1_hwnd", b"DXVK_PRESENT_STEP1_HWND\n"),
             ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
             ("msg_step2_dll", b"DXVK_PRESENT_STEP2_D3D11_DLL\n"),
@@ -382,6 +383,8 @@ def build_text_present(iat_rvas, strings):
         asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
         asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
         asm.call_iat(iat_rvas["WriteFile"])
+
+    emit_write("msg_step0_start")
 
     # GetModuleHandleA(NULL) -> [rsp+0xf0]
     asm.emit(b"\x31\xc9")
