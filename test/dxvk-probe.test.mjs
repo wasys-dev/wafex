@@ -93,6 +93,8 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DXVK_CREATEWIN_ERR=0x",
       "DXVK_PRESENT_HWND_OK",
       "DXVK_PRESENT_STEP2_D3D11_DLL",
+      "DXVK_D3D11_LOAD_OK",
+      "DXVK_SWAPCHAIN_CALL",
       "DXVK_D3D11_DEVICE_OK",
       "DXVK_D3D11_SWAPCHAIN_OK",
       "DXVK_D3D11_SWAPCHAIN_ERR=0x",
