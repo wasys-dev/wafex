@@ -404,6 +404,8 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["CreateWindowExA"])
     asm.emit(b"\x48\x85\xc0")
     asm.jnz_label("hwnd_ok")
+    asm.call_iat(iat_rvas["GetLastError"])
+    asm.emit(b"\x89\xc7")  # mov edi, eax
     asm.emit(b"\xff\xce")  # dec esi
     asm.jz_label("fail_step1")
     asm.emit(b"\xb9\x2c\x01\x00\x00")  # mov ecx, 300
@@ -508,8 +510,6 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["ExitProcess"])
 
     asm.label("fail_step1")
-    asm.call_iat(iat_rvas["GetLastError"])
-    asm.emit(b"\x89\xc7")
     emit_write("msg_step1_err")
     asm.jmp_label("fail_hex_out")
 
