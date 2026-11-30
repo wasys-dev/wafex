@@ -91,6 +91,7 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
   100: "r32float",
   103: "rg32float",
   109: "rgba32float",
+  122: "rg11b10ufloat",
   124: "depth16unorm",
   126: "depth32float",
   129: "depth24plus-stencil8",
@@ -1014,8 +1015,10 @@ export function createVulkanWebGPUExecutor({
     imageViews: new Map(),
     samplers: new Map(),
     setLayouts: new Map(),
+    bindGroupLayoutCache: new Map(),
     vertexLayouts: new Map(),
     pipelineLayouts: new Map(),
+    pipelineLayoutCache: new Map(),
     bindGroups: new Map(),
     bindGroupCache: new Map(),
     pipelines: new Map(),
@@ -1035,6 +1038,8 @@ export function createVulkanWebGPUExecutor({
     stats: {
       pipelineCacheHits: 0,
       bindGroupCacheHits: 0,
+      pipelineLayoutCacheHits: 0,
+      pipelineLayoutCacheMisses: 0,
       mruPipelineHits: 0,
       mruBufferHits: 0,
       mruBindGroupHits: 0,
@@ -1846,12 +1851,47 @@ export function createVulkanWebGPUExecutor({
           }
           break;
         }
-        case FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT:
-          state.setLayouts.set(cmd.layoutId, { bindingCount: cmd.bindingCount });
+        case FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT: {
+          const bglKey = `bgl:${cmd.bindingCount}:${cmd.flags}:${cmd.bytes ?? 0}`;
+          let entry = state.bindGroupLayoutCache.get(bglKey);
+          if (!entry) {
+            let gpuLayout = null;
+            if (typeof device.createBindGroupLayout === "function" && cmd.bindingCount > 0) {
+              const entries = [];
+              for (let b = 0; b < cmd.bindingCount; b++) {
+                entries.push({ binding: b, visibility: 0x7, buffer: { type: "uniform" } });
+              }
+              gpuLayout = device.createBindGroupLayout({ entries });
+            }
+            entry = { bindingCount: cmd.bindingCount, key: bglKey, gpuLayout };
+            state.bindGroupLayoutCache.set(bglKey, entry);
+          }
+          state.setLayouts.set(cmd.layoutId, entry);
           break;
-        case FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT:
-          state.pipelineLayouts.set(cmd.layoutId, { setLayoutId: cmd.setLayoutId });
+        }
+        case FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT: {
+          const setLayout = state.setLayouts.get(cmd.setLayoutId);
+          const plKey = `pl:${setLayout?.key ?? cmd.setLayoutId}:${cmd.pushConstBytes ?? 0}:${cmd.flags}`;
+          let cachedPl = state.pipelineLayoutCache.get(plKey);
+          if (cachedPl) {
+            state.stats.pipelineLayoutCacheHits++;
+          } else {
+            state.stats.pipelineLayoutCacheMisses++;
+            const gpuPipelineLayout =
+              typeof device.createPipelineLayout === "function" && setLayout?.gpuLayout
+                ? device.createPipelineLayout({ bindGroupLayouts: [setLayout.gpuLayout] })
+                : null;
+            cachedPl = {
+              setLayoutId: cmd.setLayoutId,
+              pushConstBytes: cmd.pushConstBytes ?? 0,
+              key: plKey,
+              gpuPipelineLayout,
+            };
+            state.pipelineLayoutCache.set(plKey, cachedPl);
+          }
+          state.pipelineLayouts.set(cmd.layoutId, cachedPl);
           break;
+        }
         case FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP: {
           let bg = state.bindGroups.get(cmd.groupId);
           if (!bg || !(bg.entriesByBinding instanceof Map)) {
@@ -3028,6 +3068,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.renderPipelineCache.clear();
     state.shaders.clear();
     state.vertexLayouts.clear();
+    state.bindGroupLayoutCache.clear();
+    state.pipelineLayoutCache.clear();
     state.mruBufferId = -1;
     state.mruBuffer = null;
     state.mruPipelineId = -1;
@@ -3046,12 +3088,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     return {
       pipelineCacheHits: state.stats.pipelineCacheHits,
       bindGroupCacheHits: state.stats.bindGroupCacheHits,
+      pipelineLayoutCacheHits: state.stats.pipelineLayoutCacheHits,
+      pipelineLayoutCacheMisses: state.stats.pipelineLayoutCacheMisses,
       mruPipelineHits: state.stats.mruPipelineHits,
       mruBufferHits: state.stats.mruBufferHits,
       mruBindGroupHits: state.stats.mruBindGroupHits,
       packetsProcessed: state.stats.packetsProcessed,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,
+      pipelineLayoutCacheSize: state.pipelineLayoutCache.size,
     };
   }
 
