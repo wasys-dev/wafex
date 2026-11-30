@@ -31,10 +31,8 @@ KERNEL32_IMPORTS = (
 )
 
 USER32_IMPORTS = (
-    "RegisterClassExA",
     "CreateWindowExA",
     "ShowWindow",
-    "DefWindowProcA",
 )
 
 
@@ -98,7 +96,7 @@ def build_rdata(mode: str = "probe"):
         entries = (
             ("d3d11_dll", b"d3d11.dll\x00"),
             ("d3d11_swapchain_fn", b"D3D11CreateDeviceAndSwapChain\x00"),
-            ("wnd_class", b"FexDxvkPresentWnd\x00"),
+            ("wnd_class", b"STATIC\x00"),
             ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
             ("msg_step1_hwnd", b"DXVK_PRESENT_STEP1_HWND\n"),
             ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
@@ -138,9 +136,9 @@ def build_rdata(mode: str = "probe"):
         strings["iid_id3d11texture2d"] = (RDATA_RVA + len(buf), 16)
         buf.extend(struct.pack("<IHH8B", 0x6F15AAF2, 0xD208, 0x4E89, 0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C))
         strings["clear_cyan"] = (RDATA_RVA + len(buf), 16)
-        buf.extend(struct.pack("<4f", 0.1, 0.85, 0.95, 1.0))
+        buf.extend(struct.pack("<4f", 0.0, 1.0, 1.0, 1.0))
         strings["clear_magenta"] = (RDATA_RVA + len(buf), 16)
-        buf.extend(struct.pack("<4f", 0.95, 0.1, 0.85, 1.0))
+        buf.extend(struct.pack("<4f", 1.0, 0.0, 1.0, 1.0))
 
     return bytes(buf), iat_rvas, strings, RDATA_RVA + iat_start_offset, iat_total_size, idt_size
 
@@ -386,27 +384,7 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
-    # Zero WNDCLASSEXA (80 bytes at [rsp+0x60..0xaf])
-    asm.emit(b"\x31\xc0")
-    for off in range(0x60, 0xB0, 8):
-        asm.emit(b"\x48\x89\x44\x24" + struct.pack("<B", off))
-    # cbSize = 80, style = 3
-    asm.emit(b"\xc7\x44\x24\x60\x50\x00\x00\x00")
-    asm.emit(b"\xc7\x44\x24\x64\x03\x00\x00\x00")
-    # lpfnWndProc = DefWindowProcA
-    asm.mov_rax_iat(iat_rvas["DefWindowProcA"])
-    asm.emit(b"\x48\x89\x44\x24\x68")
-    # hInstance
-    asm.emit(b"\x48\x8b\x84\x24\xf0\x00\x00\x00")
-    asm.emit(b"\x48\x89\x44\x24\x78")
-    # lpszClassName = wnd_class
-    asm.lea_rax(strings["wnd_class"][0])
-    asm.emit(b"\x48\x89\x84\x24\x98\x00\x00\x00")
-    # RegisterClassExA(&wc)
-    asm.emit(b"\x48\x8d\x4c\x24\x60")
-    asm.call_iat(iat_rvas["RegisterClassExA"])
-
-    # CreateWindowExA(0, wnd_class, wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
+    # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
     asm.lea_rdx(strings["wnd_class"][0])
     asm.lea_r8(strings["wnd_title"][0])

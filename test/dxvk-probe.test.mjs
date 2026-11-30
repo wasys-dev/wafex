@@ -66,7 +66,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.equal(manifest.mode, "d3d11-present");
     assert.equal(manifest.machine, "AMD64");
     assert.equal(manifest.subsystem, "WINDOWS_CUI");
-    for (const imp of ["RegisterClassExA", "CreateWindowExA", "ShowWindow", "DefWindowProcA", "GetModuleHandleA"]) {
+    for (const imp of ["CreateWindowExA", "ShowWindow", "GetModuleHandleA", "GetLastError"]) {
       assert.ok(manifest.imports.includes(imp), `missing import ${imp}`);
     }
 
@@ -82,10 +82,9 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     for (const marker of [
       "KERNEL32.dll",
       "USER32.dll",
-      "RegisterClassExA",
+      "STATIC",
       "CreateWindowExA",
       "ShowWindow",
-      "DefWindowProcA",
       "d3d11.dll",
       "D3D11CreateDeviceAndSwapChain",
       "DXVK_PRESENT_STEP1_HWND",
