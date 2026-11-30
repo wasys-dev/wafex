@@ -5816,3 +5816,16 @@ machine and both devices closed, page and browser closed):
     - **Check 2b (`dxvk_probe.exe`)**: Pinned two items for Wave 38: (1) `system.reg` had truncated lines from Pass 1 `wineboot --init` exiting before `wineserver64 -w`; (2) `munmap_chunk(): invalid pointer` during `dxvk_probe.exe`.
   - **Phase 6 Median-of-5 (`bench-w37.json` vs `bench-baseline-w11.json`)**: `display_imports_blit` **`70245.06 GiB/s`** (`+709.19%`), `gpu_command_ring_throughput` **`3.34B packets/s`** (`+121.11%`), `naga_spirv_bridge_compile` **`0.68 us/op`** (`-95.82%`), `opfs_block_device_io` **`1041.76 MiB/s`** (`+42.35%`), `vulkan_bindgroup_cache_hit` **`531808.53 batches/s`**, `wasm_js_boundary_latency` **`5.51 ns/call`** (`-59.78%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 38 — `IsSameOperand` Physical-Register Aliasing Fix, Clean `system.reg` Preseed, `vkcube` PASS (`433.3 fps`) & Wine 9.0 `notepad.exe` + `dxvk_probe` Triage
+- **Commits**: `fex-wasm-jit` octopus `8e287c9` (`0f91b51`, `f2f184a`, `700e8e3`, `694a182`) + `IsSameOperand` fix (`IRCompiler.h`, `VectorCompareOps.cpp`, `VectorMinMaxOps.cpp`, `ALUOps.cpp`); `HighCWu/distro` `7db41ac`.
+- **Root Cause & Fix (`IsSameOperand`)**: `OrderedNodeWrapper::ID()` (`NodeOffset / 20`) aliased up to 20 distinct `PhysicalRegister`s when `IsImmediate()` was set after register allocation, miscompiling `pcmpeqb`, `pminub`, and `sub` across distinct registers. Added `IsSameOperand(A, B)` in `IRCompiler.h` (checking `!IsInvalid()`, `GetImmediate()` when `IsImmediate()`, else `ClearKill()` + `operator==`) and updated `VectorCompareOps.cpp`, `VectorMinMaxOps.cpp`, and `ALUOps.cpp`.
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`0.08s`); **Node tests**: **`121/121`** Passed (`3.01s`, `0` fail); **Guest thunks**: `libstdc++ CLEAN` across 11 `.so`s, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:swiftshader+WebKit WebGL shader=naga presents=40 fps=433.3 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w38.ext4` `1600 MiB` on OPFS, `preseededSystemRegHasHeader: true`, `l_intl.nls` `5546` B)**:
+    - `W38_NLS_STAT rc=0 size=5546 errno=0`, `W38_XWAYLAND_UP=1 W38_XWAYLAND_ALIVE=1`, ZERO `system.reg: Malformed value`, ZERO `munmap_chunk()`, ZERO `BorrowedFault`.
+    - **Check 2a (`notepad.exe` + `KeyA`)**: **`CANVAS` `640x480` `nonZero=1`**, `MALFORMED_COUNT: 0`, `PAGE_ERRORS: []`.
+    - **Check 2b-1 (`dxvk-wasm64`) & Check 2b-2 (`dxvk-x86`)**: Both exited `W38_DXVK_EXIT=53` (`wine: could not load kernel32.dll, status c0000135`, matching `preseededHasKernel32: false`) -> Wave 39 will seed `system32` PE DLLs / `WINEDLLPATH` lookup in `wineboot --init` + `assemble-wine-rootfs.py`.
+  - **Phase 6 (`bench-w38.json`)**: `display_imports_blit` **`69393.18 GiB/s`**, `gpu_command_ring_throughput` **`3.76B packets/s`**, `naga_spirv_bridge_compile` **`0.61 us/op`**, `opfs_block_device_io` **`1136.53 MiB/s`**, `wasm_js_boundary_latency` **`5.59 ns/call`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.

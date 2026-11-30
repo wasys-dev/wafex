@@ -385,5 +385,17 @@ namespace Wasm64 {
   void EmitVectorNarrowShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+
+  [[nodiscard]] inline bool IsSameOperand(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
+    if (A.IsInvalid() || B.IsInvalid()) {
+      return false;
+    }
+    if (A.IsImmediate() || B.IsImmediate()) {
+      return A.IsImmediate() && B.IsImmediate() && A.GetImmediate() == B.GetImmediate();
+    }
+    A.ClearKill();
+    B.ClearKill();
+    return A == B;
+  }
 } // namespace Wasm64
 } // namespace FEXCore::CPU

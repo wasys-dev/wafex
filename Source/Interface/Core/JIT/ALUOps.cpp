@@ -248,7 +248,7 @@ void LoweringContext::Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(DestLocal);
     return;
   }
-  if (!Sub->Src1.IsInvalid() && !Sub->Src2.IsInvalid() && Sub->Src1.ID().Value == Sub->Src2.ID().Value) {
+  if (IsSameOperand(Sub->Src1, Sub->Src2)) {
     Function.I64Const(0);
     Function.LocalSet(DestLocal);
     return;

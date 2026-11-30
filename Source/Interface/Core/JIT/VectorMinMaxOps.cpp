@@ -180,8 +180,7 @@ namespace {
       return;
     }
 
-    const bool SameOperand = !Op->Vector1.IsInvalid() && !Op->Vector2.IsInvalid() &&
-                             Op->Vector1.ID().Value == Op->Vector2.ID().Value;
+    const bool SameOperand = IsSameOperand(Op->Vector1, Op->Vector2);
     if (SameOperand) {
       if (IROp->Size == IR::OpSize::i256Bit) {
         ValidateI256Destination(CodeNode, Operation);
