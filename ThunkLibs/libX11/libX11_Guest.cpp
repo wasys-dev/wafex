@@ -265,7 +265,6 @@ int XNextEvent(Display* display, XEvent* event_return) {
 
 XVisualInfo* XGetVisualInfo(Display* dpy, long vinfo_mask, XVisualInfo* vinfo_template,
                             int* nitems_return) {
-  (void)dpy;
   (void)vinfo_mask;
   (void)vinfo_template;
   auto* info = static_cast<XVisualInfo*>(std::calloc(1, sizeof(XVisualInfo)));
@@ -275,7 +274,9 @@ XVisualInfo* XGetVisualInfo(Display* dpy, long vinfo_mask, XVisualInfo* vinfo_te
     }
     return nullptr;
   }
-  info->visual = reinterpret_cast<Visual*>(static_cast<uintptr_t>(0x21u));
+  auto* wrapper = FindWrapper(dpy);
+  info->visual = wrapper ? reinterpret_cast<Visual*>(&wrapper->visual)
+                         : reinterpret_cast<Visual*>(static_cast<uintptr_t>(0x21u));
   info->visualid = 0x21ul;
   info->screen = 0;
   info->depth = 24;
@@ -289,6 +290,93 @@ XVisualInfo* XGetVisualInfo(Display* dpy, long vinfo_mask, XVisualInfo* vinfo_te
     *nitems_return = 1;
   }
   return info;
+}
+
+int XMatchVisualInfo(Display* dpy, int screen, int depth, int clazz, XVisualInfo* vinfo_return) {
+  (void)screen;
+  if (!vinfo_return) {
+    return 0;
+  }
+  if ((depth != 24 && depth != 32) || clazz != 4) {
+    return 0;
+  }
+  auto* wrapper = FindWrapper(dpy);
+  std::memset(vinfo_return, 0, sizeof(*vinfo_return));
+  vinfo_return->visual = wrapper ? reinterpret_cast<Visual*>(&wrapper->visual)
+                                 : reinterpret_cast<Visual*>(static_cast<uintptr_t>(0x21u));
+  vinfo_return->visualid = 0x21ul;
+  vinfo_return->screen = 0;
+  vinfo_return->depth = depth;
+  vinfo_return->c_class = 4;
+  vinfo_return->red_mask = 0xff0000ul;
+  vinfo_return->green_mask = 0x00ff00ul;
+  vinfo_return->blue_mask = 0x0000fful;
+  vinfo_return->colormap_size = 256;
+  vinfo_return->bits_per_rgb = 8;
+  return 1;
+}
+
+VisualID XVisualIDFromVisual(Visual* visual) {
+  if (!visual) {
+    return 0;
+  }
+  if (reinterpret_cast<uintptr_t>(visual) == 0x21u) {
+    return 0x21ul;
+  }
+  return reinterpret_cast<const GuestXVisual*>(visual)->visualid;
+}
+
+Visual* XDefaultVisual(Display* dpy, int screen_number) {
+  (void)screen_number;
+  if (auto* wrapper = FindWrapper(dpy)) {
+    return reinterpret_cast<Visual*>(&wrapper->visual);
+  }
+  return reinterpret_cast<Visual*>(static_cast<uintptr_t>(0x21u));
+}
+
+char* XDisplayString(Display* dpy) {
+  (void)dpy;
+  return const_cast<char*>(":0");
+}
+
+int XScreenNumberOfScreen(void* screen) {
+  (void)screen;
+  return 0;
+}
+
+int XGetWindowAttributes(Display* dpy, Window w, void* window_attributes_return) {
+  (void)w;
+  if (!window_attributes_return) {
+    return 0;
+  }
+  std::memset(window_attributes_return, 0, 136);
+  auto* wrapper = FindWrapper(dpy);
+  WriteOffset<int>(window_attributes_return, 8, 800);
+  WriteOffset<int>(window_attributes_return, 12, 600);
+  WriteOffset<int>(window_attributes_return, 20, 24);
+  WriteOffset<Visual*>(window_attributes_return, 24, XDefaultVisual(dpy, 0));
+  WriteOffset<Window>(window_attributes_return, 32, fex_XDefaultRootWindow(UnwrapDisplay(dpy)));
+  WriteOffset<int>(window_attributes_return, 40, 1); // InputOutput
+  WriteOffset<Colormap>(window_attributes_return, 80, 1);
+  WriteOffset<Bool>(window_attributes_return, 88, 1);
+  WriteOffset<int>(window_attributes_return, 92, 2); // IsViewable
+  if (wrapper) {
+    WriteOffset<GuestXScreen*>(window_attributes_return, 128, &wrapper->screen);
+  }
+  return 1;
+}
+
+typedef int (*GuestXErrorHandler)(Display*, void*);
+typedef int (*GuestXIOErrorHandler)(Display*);
+static GuestXErrorHandler g_x_error_handler = nullptr;
+static GuestXIOErrorHandler g_x_io_error_handler = nullptr;
+
+GuestXErrorHandler XSetErrorHandler(GuestXErrorHandler handler) {
+  return __atomic_exchange_n(&g_x_error_handler, handler, __ATOMIC_ACQ_REL);
+}
+
+GuestXIOErrorHandler XSetIOErrorHandler(GuestXIOErrorHandler handler) {
+  return __atomic_exchange_n(&g_x_io_error_handler, handler, __ATOMIC_ACQ_REL);
 }
 
 Colormap XCreateColormap(Display* dpy, Window w, Visual* visual, int alloc) {
