@@ -234,7 +234,7 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const fastRunText = fs.readFileSync(fastRunPath, "utf8");
-    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml=/);
+    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
     assert.match(fastRunText, /LD_LIBRARY_PATH=/);
     assert.match(fastRunText, /WINELOADER=/);
     assert.match(fastRunText, /WINESERVER=/);
@@ -1383,6 +1383,56 @@ test("assemble-wine-rootfs Pass 2 --local-debs with amd64+i386 debs and --includ
       fs.readlinkSync(path.join(rootfs, "usr/lib/x86_64-linux-gnu/wine/i386-windows")),
       "../../i386-linux-gnu/wine/i386-windows",
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabled and wine-fast-run disables heavy .sys", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-disable-services-test-"));
+  try {
+    const preseedDir = path.join(tmpDir, "preseed");
+    fs.mkdirSync(path.join(preseedDir, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(preseedDir, "drive_c/windows/system32/kernel32.dll"), "MZ");
+    fs.writeFileSync(
+      path.join(preseedDir, "system.reg"),
+      [
+        "WINE REGISTRY Version 2",
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\MountMgr] 1700000000",
+        '"Start"=dword:00000002',
+        '"Type"=dword:00000001',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\WineBus] 1700000000",
+        '"Start"=dword:00000000',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\wineusb] 1700000000",
+        '"Start"=dword:00000001',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\RpcSs] 1700000000",
+        '"Start"=dword:00000002',
+        "",
+      ].join("\n"),
+    );
+
+    const workDir = path.join(tmpDir, "work");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--preseed-prefix",
+      preseedDir,
+    ]);
+
+    const sysReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8");
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\MountMgr\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\WineBus\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\wineusb\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\RpcSs\] 1700000000\n"Start"=dword:00000002/);
+
+    const fastRunText = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
+    assert.match(fastRunText, /mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

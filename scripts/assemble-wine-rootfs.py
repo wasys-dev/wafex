@@ -159,9 +159,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys=}"\n'
         "else\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys=}"\n'
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
@@ -364,6 +364,55 @@ def remove_path_if_exists(path: Path):
         shutil.rmtree(path)
 
 
+HEAVY_AUTOSTART_SERVICES = {
+    "mountmgr",
+    "winebus",
+    "wineusb",
+    "winehid",
+    "plugplay",
+    "nsiproxy",
+    "ndis",
+    "eventlog",
+    "lanmanserver",
+    "lanmanworkstation",
+    "spooler",
+    "sharedgpuresources",
+    "winebth",
+}
+
+_SERVICE_SECTION_RE = re.compile(
+    r"^\[System\\\\CurrentControlSet\\\\Services\\\\([^\\\]]+)\]",
+    re.IGNORECASE,
+)
+_START_AUTO_RE = re.compile(r'^("Start"\s*=\s*dword:)0000000[012](\s*)$', re.IGNORECASE)
+
+
+def disable_heavy_autostart_services(prefix_dir: Path) -> int:
+    sys_reg = prefix_dir / "system.reg"
+    if not sys_reg.is_file():
+        return 0
+    lines = sys_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+    out_lines = []
+    in_target_service = False
+    rewritten = 0
+    for line in lines:
+        if line.startswith("["):
+            match = _SERVICE_SECTION_RE.match(line)
+            in_target_service = bool(match and match.group(1).lower() in HEAVY_AUTOSTART_SERVICES)
+            out_lines.append(line)
+            continue
+        if in_target_service:
+            start_match = _START_AUTO_RE.match(line)
+            if start_match:
+                out_lines.append(f"{start_match.group(1)}00000004{start_match.group(2)}")
+                rewritten += 1
+                continue
+        out_lines.append(line)
+    if rewritten > 0:
+        sys_reg.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return rewritten
+
+
 def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
     src = preseed_prefix.resolve(strict=True)
     if not src.is_dir():
@@ -376,6 +425,7 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
 
     wineprefix_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, wineprefix_dst, symlinks=True)
+    disable_heavy_autostart_services(wineprefix_dst)
     has_kernel32 = (wineprefix_dst / "drive_c/windows/system32/kernel32.dll").is_file()
     _, has_sysreg_header = inspect_preseed_system_reg(wineprefix_dst)
     update_ts = wineprefix_dst / ".update-timestamp"
