@@ -5671,6 +5671,24 @@ machine and both devices closed, page and browser closed):
   - **Phase 6 Median-of-5 (`bench-w33.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1237.87 MiB/s`** (`+69.14%`), `gpu_command_ring_throughput` **`4.23B packets/s`** (`+179.76%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.19%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.75%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
 
+## Wave 34 — Chrome 153 `Xwayland :0` + Wine 9.0 `notepad.exe` Live Rendering (`nonZero: 6357`), Non-Reentrant `wl_surface.commit` & `vkcube` `401.0 fps`
+- **Commits**: `fex-wasm-jit` octopus (`a43e373`, `56a2a05`, `d297b4e`, `18c37d6`); `HighCWu/distro` `748e377`.
+- **Worker Deliverables**:
+  - `@code-cache` (`a43e373`): Removed re-entrant `FlushPendingGuestEvents` inside `wl_surface.commit` (`PROXY_SURFACE` opcode `6u`) and added `SyncWakePipeByRealDisplay()` wake-pipe arming in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` (`WaylandThunkBridge` `1/1`), eliminating the `Xwayland` `0xffffffffffffffe8` (`-24`) segfault.
+  - `@mntns-ioctl` (`56a2a05`): Recorded `preseededHasKernel32` and added `x86_64-windows` to `WINEDLLPATH` in `scripts/assemble-wine-rootfs.py` (`18/18`).
+  - `@x87-fwait` (`d297b4e`): Added dead-result (`!DestinationLocal`) fast-path in `Source/Interface/Core/JIT/VectorBroadcastOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`18c37d6`): Added 1-entry MRU surface lookup cache (`getSurfaceFast`) and zero-alloc `retire()` in `runtime/private-display/DisplayImports.js` (`10/10`).
+  - `@public-ntfs` (`748e377` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/unix-stream-poll-runtime/` (`UNIX_STREAM_POLL_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`113/113`** Passed (`2.74 sec`, `0` fail); **Guest thunks**: `libstdc++ check: CLEAN across 11 guest .so files`, `Xwayland wl/xdg/libdecor missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=401.0 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w34.ext4` + `Xwayland :0 -noreset -ac -shm -geometry 800x600` + `wine64 notepad.exe`)**:
+    - **`W34_XWAYLAND_UP=1 W34_XWAYLAND_ALIVE=1`**, `xkbcomp` succeeded, ZERO `BorrowedFault: sig=11`, ZERO `Xwayland` segfault!
+    - **`CANVAS_ACTIVE`**: `{'w': 640, 'h': 480, 'mw': 0, 'ds': 'surface #1: 640x480 (presents=2, fps=6.6, windows=1) scanout=canvas2d', 'nonZero': 6357}`, `PAGE_ERRORS: []`!
+  - **Chrome 153 Wine 9.0 Check 2b (`dxvk_probe.exe`)**: Hit `failed to load /mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` & `XKB` on the second `opfsReset=1` invocation -> diagnose in Wave 35 alongside `xterm`/`zenity` & Phase 6 optimizations.
+  - **Phase 6 Median-of-5 (`bench-w34.json` vs `bench-baseline-w11.json`)**: `naga_spirv_bridge_compile` **`0.61 us/op`** (`-96.23%`), `vulkan_bindgroup_cache_hit` **`504092.73 batches/s`**, `opfs_block_device_io` **`1035.61 MiB/s`** (`+41.51%`), `gpu_command_ring_throughput` **`3.46B packets/s`** (`+129.25%`), `wasm_js_boundary_latency` **`6.10 ns/call`** (`-55.48%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
 ## Wave 32 — `PrivateCopy` `BorrowedFault` Eliminated (`0` Faults!), `Xwayland` Connected (`W32_XWAYLAND_ALIVE=1`), `VectorShiftOps` Opt & `GpuImports` MRU
 - **Commits**: `fex-wasm-jit` octopus (`9016ed5`, `a0b2abd`, `6077a27`, `72d67b1`); `HighCWu/distro` `e5ad563` (local merged).
 - **Worker Deliverables**:
@@ -5701,4 +5719,22 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=370.4 (640x480)`, `PAGE_ERRORS: []`.
   - **Chrome 153 Wine 9.0 Check 2a (`wine9-w33.ext4` + `Xwayland :0 -noreset -ac -shm -geometry 800x600`)**: `Xwayland` passed Wayland connect and XKB init (`Xwayland wl/xdg/libdecor imports: 48, missing: []`), pinning exact stack trace `Xwayland+0x4c60d -> wl_proxy_marshal_flags -> libwayland-client_Guest -> Xwayland+0x4eaf8` (`Segmentation fault at address 0xffffffffffffffe8`, `-24` `container_of` on a NULL/unmatched proxy) for Wave 34.
   - **Phase 6 Median-of-5 (`bench-w33.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1237.87 MiB/s`** (`+69.14%`), `gpu_command_ring_throughput` **`4.23B packets/s`** (`+179.76%`), `naga_spirv_bridge_compile` **`0.62 us/op`** (`-96.19%`), `wasm_js_boundary_latency` **`5.65 ns/call`** (`-58.75%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 34 — Chrome 153 `Xwayland :0` + Wine 9.0 `notepad.exe` Live Rendering (`nonZero: 6357`), Non-Reentrant `wl_surface.commit` & `vkcube` `401.0 fps`
+- **Commits**: `fex-wasm-jit` octopus (`a43e373`, `56a2a05`, `d297b4e`, `18c37d6`); `HighCWu/distro` `748e377`.
+- **Worker Deliverables**:
+  - `@code-cache` (`a43e373`): Removed re-entrant `FlushPendingGuestEvents` inside `wl_surface.commit` (`PROXY_SURFACE` opcode `6u`) and added `SyncWakePipeByRealDisplay()` wake-pipe arming in `ThunkLibs/libwayland-client/libwayland-client_Guest.cpp` (`WaylandThunkBridge` `1/1`), eliminating the `Xwayland` `0xffffffffffffffe8` (`-24`) segfault.
+  - `@mntns-ioctl` (`56a2a05`): Recorded `preseededHasKernel32` and added `x86_64-windows` to `WINEDLLPATH` in `scripts/assemble-wine-rootfs.py` (`18/18`).
+  - `@x87-fwait` (`d297b4e`): Added dead-result (`!DestinationLocal`) fast-path in `Source/Interface/Core/JIT/VectorBroadcastOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`18c37d6`): Added 1-entry MRU surface lookup cache (`getSurfaceFast`) and zero-alloc `retire()` in `runtime/private-display/DisplayImports.js` (`10/10`).
+  - `@public-ntfs` (`748e377` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/unix-stream-poll-runtime/` (`UNIX_STREAM_POLL_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`113/113`** Passed (`2.74 sec`, `0` fail); **Guest thunks**: `libstdc++ check: CLEAN across 11 guest .so files`, `Xwayland wl/xdg/libdecor missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=401.0 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2a (`wine9-w34.ext4` + `Xwayland :0 -noreset -ac -shm -geometry 800x600` + `wine64 notepad.exe`)**:
+    - **`W34_XWAYLAND_UP=1 W34_XWAYLAND_ALIVE=1`**, `xkbcomp` succeeded, ZERO `BorrowedFault: sig=11`, ZERO `Xwayland` segfault!
+    - **`CANVAS_ACTIVE`**: `{'w': 640, 'h': 480, 'mw': 0, 'ds': 'surface #1: 640x480 (presents=2, fps=6.6, windows=1) scanout=canvas2d', 'nonZero': 6357}`, `PAGE_ERRORS: []`!
+  - **Chrome 153 Wine 9.0 Check 2b (`dxvk_probe.exe`)**: Hit `failed to load /mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` & `XKB` on the second `opfsReset=1` invocation -> diagnose in Wave 35 alongside `xterm`/`zenity` & Phase 6 optimizations.
+  - **Phase 6 Median-of-5 (`bench-w34.json` vs `bench-baseline-w11.json`)**: `naga_spirv_bridge_compile` **`0.61 us/op`** (`-96.23%`), `vulkan_bindgroup_cache_hit` **`504092.73 batches/s`**, `opfs_block_device_io` **`1035.61 MiB/s`** (`+41.51%`), `gpu_command_ring_throughput` **`3.46B packets/s`** (`+129.25%`), `wasm_js_boundary_latency` **`6.10 ns/call`** (`-55.48%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
