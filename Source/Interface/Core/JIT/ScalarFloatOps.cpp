@@ -3,8 +3,29 @@
 #include "FEXWasm/SSEFloat.h"
 #include "SSEExceptionOps.h"
 
+#include <string_view>
+
 namespace FEXCore::CPU::Wasm64 {
 namespace {
+  bool IsDeadScalarFloatResult(IR::Ref CodeNode, std::string_view Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
+  bool ValidateScalarFloatSizes(const IR::IROp_Header* IROp, std::string_view OpLabel) {
+    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 {} currently supports only 128-bit vectors (got {} bits)",
+            OpLabel, static_cast<uint8_t>(IROp->Size) * 8);
+    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
+    const bool IsF64 = IROp->ElementSize == IR::OpSize::i64Bit;
+    Require(IsF32 || IsF64, "Wasm64 {} supports only f32/f64 elements (got {} bits)",
+            OpLabel, static_cast<uint8_t>(IROp->ElementSize) * 8);
+    return IsF32;
+  }
+
   uint32_t ScalarFloatDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -52,7 +73,7 @@ namespace {
 
   template <typename EmitOperandsFn>
   void EmitScalarFloatCallAndInsert(LoweringContext& Context, IR::Ref CodeNode, bool IsF32, uint32_t Import,
-                                    WasmSSEOperation Operation, EmitOperandsFn&& EmitOperands) {
+                                    WasmSSEOperation Operation, bool DeadResult, EmitOperandsFn&& EmitOperands) {
     auto& Function = Context.Function;
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
@@ -64,72 +85,90 @@ namespace {
     Function.LocalSet(WasmSecondaryVectorLocal);
     EmitFinishPureForeignCall(Function);
 
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar SSE arithmetic result bits");
-    Function.LocalSet(WasmArithmeticResultLocal);
+    if (!DeadResult) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar SSE arithmetic result bits");
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
     Function.LocalGet(WasmSecondaryVectorLocal);
     Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract scalar SSE arithmetic flags");
     Function.LocalSet(WasmForeignGenerationLocal);
     EmitSSEArithmeticExceptionIf(Context, WasmForeignGenerationLocal);
 
-    Function.LocalGet(WasmSystemVectorLocal);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    if (IsF32) {
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 arithmetic result");
-    } else {
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 arithmetic result");
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmArithmeticResultLocal);
+      if (IsF32) {
+        Function.I32WrapI64();
+        Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 arithmetic result");
+      } else {
+        Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 arithmetic result");
+      }
+      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
     }
-    Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
   }
 
   void EmitScalarFloatBinary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                              IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits, IR::IROps Opcode) {
-    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 scalar float operations currently support only 128-bit vectors (got {} bits)",
-            static_cast<uint8_t>(IROp->Size) * 8);
     (void)ZeroUpperBits; // A 128-bit Wasm value has no upper XMM/YMM half to clear.
-
-    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
-    const bool IsF64 = IROp->ElementSize == IR::OpSize::i64Bit;
-    Require(IsF32 || IsF64, "Wasm64 scalar float operations support only f32/f64 elements (got {} bits)",
-            static_cast<uint8_t>(IROp->ElementSize) * 8);
-
+    const bool IsF32 = ValidateScalarFloatSizes(IROp, "scalar float operations");
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
     const WasmSSEOperation Operation = ScalarFloatOperation(Opcode);
+    const bool DeadResult = IsDeadScalarFloatResult(CodeNode, IR::GetName(IROp->Op));
+    const bool SameOperand = IsSameOperand(Vector1, Vector2);
     auto& Function = Context.Function;
 
-    // Hold the original Vector1 until exception delivery is checked. In VEX
-    // forms it may differ from the destination and must remain untouched on #XM.
-    EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-    Function.LocalSet(WasmSystemVectorLocal);
+    // Hold the original Vector1 until exception delivery is checked when the
+    // result is live. In VEX forms it may differ from destination on #XM.
+    if (!DeadResult) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
 
-    EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, [&]() {
-      Function.LocalGet(WasmSystemVectorLocal);
-      EmitScalarFloatLaneBits(Function, IsF32);
-      EmitScalarFloatBits(Context, Vector2, IsF32);
+    EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, DeadResult, [&]() {
+      if (!DeadResult) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitScalarFloatLaneBits(Function, IsF32);
+        if (SameOperand) {
+          Function.LocalGet(WasmSystemVectorLocal);
+          EmitScalarFloatLaneBits(Function, IsF32);
+        } else {
+          EmitScalarFloatBits(Context, Vector2, IsF32);
+        }
+      } else {
+        EmitScalarFloatBits(Context, Vector1, IsF32);
+        if (SameOperand) {
+          EmitScalarFloatBits(Context, Vector1, IsF32);
+        } else {
+          EmitScalarFloatBits(Context, Vector2, IsF32);
+        }
+      }
     });
   }
 
   void EmitScalarFloatSqrt(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                            IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits) {
-    Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 scalar sqrt currently supports only 128-bit vectors (got {} bits)",
-            static_cast<uint8_t>(IROp->Size) * 8);
     (void)ZeroUpperBits; // This flag clears the upper YMM half for 256-bit operations only.
-
-    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
-    const bool IsF64 = IROp->ElementSize == IR::OpSize::i64Bit;
-    Require(IsF32 || IsF64, "Wasm64 scalar sqrt supports only f32/f64 elements (got {} bits)",
-            static_cast<uint8_t>(IROp->ElementSize) * 8);
+    const bool IsF32 = ValidateScalarFloatSizes(IROp, "scalar sqrt");
     const uint32_t Import = RequireSSEFloatImport(Context, IsF32);
+    const bool DeadResult = IsDeadScalarFloatResult(CodeNode, IR::GetName(IROp->Op));
+    const bool SameOperand = IsSameOperand(Vector1, Vector2);
     auto& Function = Context.Function;
 
-    // Vector1 supplies the untouched scalar-result lanes. Vector2 supplies the
-    // sqrt operand; the runtime helper applies MXCSR rounding and status rules.
-    EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
-    Function.LocalSet(WasmSystemVectorLocal);
+    // Vector1 supplies the untouched scalar-result lanes when live. Vector2
+    // supplies the sqrt operand; the runtime helper applies MXCSR rules.
+    if (!DeadResult) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
 
-    EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, WasmSSEOperation::SquareRoot, [&]() {
-      EmitScalarFloatBits(Context, Vector2, IsF32);
+    EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, WasmSSEOperation::SquareRoot, DeadResult, [&]() {
+      if (!DeadResult && SameOperand) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        EmitScalarFloatLaneBits(Function, IsF32);
+      } else {
+        EmitScalarFloatBits(Context, Vector2, IsF32);
+      }
       Function.I64Const(0);
     });
   }
