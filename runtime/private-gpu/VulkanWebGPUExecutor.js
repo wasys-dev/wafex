@@ -1555,14 +1555,19 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CREATE_DEVICE:
           state.devices.add(cmd.deviceId);
           break;
-        case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN:
+        case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN: {
+          const scFormat = vkFormatToWebGpu(cmd.format, device) ?? format;
           state.swapchains.set(cmd.swapchainId, {
             dispHandle: cmd.dispHandle,
             width: cmd.width,
             height: cmd.height,
             format: cmd.format,
+            wgpuFormat: scFormat,
           });
-          if (state.mruSwapchainId === cmd.swapchainId) state.mruSwapchainId = -1;
+          if (state.mruSwapchainId === cmd.swapchainId) {
+            state.mruSwapchainId = -1;
+            state.mruSwapchain = null;
+          }
           state.activeSwapchainId = cmd.swapchainId;
           if (cmd.width > 0 && cmd.height > 0 && canvas) {
             if (canvas.width !== cmd.width || canvas.height !== cmd.height) {
@@ -1572,10 +1577,11 @@ export function createVulkanWebGPUExecutor({
           }
           canvasContext?.configure?.({
             device,
-            format,
+            format: scFormat,
             alphaMode: "opaque",
           });
           break;
+        }
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
           const compiled = compileSpirvToWgsl(cmd.code, {
             stageHint: cmd.stageHint,
@@ -2538,9 +2544,9 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE: {
           endCompute();
           endRender();
-          const tex = state.images.get(cmd.imageId);
-          const levels = Math.max(1, cmd.levelCount || 1);
-          const layers = Math.max(1, cmd.layerCount || 1);
+          const tex = getImageFast(cmd.imageId);
+          const levels = tex ? Math.max(1, cmd.levelCount || 1) : 1;
+          const layers = tex ? Math.max(1, cmd.layerCount || 1) : 1;
           const enc = ensureEncoder();
           for (let m = 0; m < levels; m++) {
             for (let l = 0; l < layers; l++) {
@@ -2864,13 +2870,14 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
           flushEncoder();
           const scId = cmd.swapchainId || state.activeSwapchainId;
-          const sc = state.swapchains.get(scId);
+          const sc = getSwapchainFast(scId);
           onPresent?.({
             swapchainId: scId,
             imageIndex: cmd.imageIndex,
             dispHandle: cmd.dispHandle || sc?.dispHandle || 0,
             width: sc?.width || canvas?.width || 0,
             height: sc?.height || canvas?.height || 0,
+            format: sc?.wgpuFormat ?? format,
           });
           break;
         }
@@ -2932,8 +2939,12 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE: {
           endCompute();
           endRender();
-          const srcTex = state.images.get(cmd.srcImageId);
-          const dstTex = state.images.get(cmd.dstImageId);
+          const srcTex = getImageFast(cmd.srcImageId);
+          const dstTex =
+            getImageFast(cmd.dstImageId) ??
+            (cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId)
+              ? canvasContext?.getCurrentTexture?.()
+              : null);
           if (srcTex && dstTex) {
             const srcX = Math.min(cmd.srcX0, cmd.srcX1);
             const srcY = Math.min(cmd.srcY0, cmd.srcY1);
@@ -2943,7 +2954,12 @@ export function createVulkanWebGPUExecutor({
             const dstY = Math.min(cmd.dstY0, cmd.dstY1);
             const dstW = Math.max(1, Math.abs(cmd.dstX1 - cmd.dstX0));
             const dstH = Math.max(1, Math.abs(cmd.dstY1 - cmd.dstY0));
+            const srcFmt = state.imageMeta.get(cmd.srcImageId)?.format;
+            const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
+            const dstFmt = state.imageMeta.get(cmd.dstImageId)?.format ?? scFmt ?? format;
+            const formatMatches = !srcFmt || srcFmt === dstFmt;
             const sameSize =
+              formatMatches &&
               srcW === dstW &&
               srcH === dstH &&
               cmd.srcX0 <= cmd.srcX1 &&
@@ -2959,7 +2975,11 @@ export function createVulkanWebGPUExecutor({
               typeof dstTex.createView === "function" &&
               typeof srcTex.createView === "function"
             ) {
-              const blitWgsl = `
+              if (!state.blitPipelines) state.blitPipelines = new Map();
+              let blitPipeline = state.blitPipelines.get(dstFmt);
+              if (!blitPipeline) {
+                if (!state.blitShaderModule) {
+                  const blitWgsl = `
 @group(0) @binding(0) var blitTex: texture_2d<f32>;
 @group(0) @binding(1) var blitSmp: sampler;
 struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
@@ -2974,13 +2994,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   return textureSample(blitTex, blitSmp, in.uv);
 }`;
-              if (!state.blitPipeline) {
-                const mod = device.createShaderModule({ code: blitWgsl });
-                state.blitPipeline = device.createRenderPipeline({
+                  state.blitShaderModule = device.createShaderModule({ code: blitWgsl });
+                }
+                blitPipeline = device.createRenderPipeline({
                   layout: "auto",
-                  vertex: { module: mod, entryPoint: "vs_main" },
-                  fragment: { module: mod, entryPoint: "fs_main", targets: [{ format }] },
+                  vertex: { module: state.blitShaderModule, entryPoint: "vs_main" },
+                  fragment: { module: state.blitShaderModule, entryPoint: "fs_main", targets: [{ format: dstFmt }] },
                 });
+                state.blitPipelines.set(dstFmt, blitPipeline);
               }
               const smpKey = linear ? "linear" : "nearest";
               if (!state.blitSamplers) state.blitSamplers = new Map();
@@ -2990,7 +3011,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 state.blitSamplers.set(smpKey, smp);
               }
               const bg = device.createBindGroup({
-                layout: state.blitPipeline.getBindGroupLayout(0),
+                layout: blitPipeline.getBindGroupLayout(0),
                 entries: [
                   { binding: 0, resource: srcTex.createView() },
                   { binding: 1, resource: smp },
@@ -2999,7 +3020,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               const pass = ensureEncoder().beginRenderPass({
                 colorAttachments: [{ view: dstTex.createView(), loadOp: "load", storeOp: "store" }],
               });
-              pass.setPipeline(state.blitPipeline);
+              pass.setPipeline(blitPipeline);
               pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
               pass.setScissorRect?.(dstX, dstY, dstW, dstH);
               pass.setBindGroup(0, bg);
@@ -3020,8 +3041,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE: {
           endCompute();
           endRender();
-          const srcTex = state.images.get(cmd.srcImageId);
-          const dstTex = state.images.get(cmd.dstImageId);
+          const srcTex = getImageFast(cmd.srcImageId);
+          const dstTex =
+            getImageFast(cmd.dstImageId) ??
+            (cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId)
+              ? canvasContext?.getCurrentTexture?.()
+              : null);
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             ensureEncoder().copyTextureToTexture?.(
               { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
