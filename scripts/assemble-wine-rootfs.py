@@ -192,6 +192,30 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     )
     wine_fast_run.chmod(0o755)
 
+    wine_desktop_warm = rootfs / "usr/local/bin/wine-desktop-warm"
+    wine_desktop_warm.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'export WINEPREFIX="${WINEPREFIX:-/tmp/wineprefix}"\n'
+        'export WINEARCH="${WINEARCH:-win64}"\n'
+        "/usr/local/bin/wine-fast-run explorer.exe /desktop=shell,640x480 >/dev/null 2>&1 &\n"
+        "desktop_pid=$!\n"
+        "i=0\n"
+        'while [ "$i" -lt 50 ]; do\n'
+        '  if ! kill -0 "$desktop_pid" 2>/dev/null; then\n'
+        "    break\n"
+        "  fi\n"
+        "  if ls /tmp/.wine-*/server-*/socket >/dev/null 2>&1 && [ -S /tmp/.X11-unix/X0 ]; then\n"
+        "    exit 0\n"
+        "  fi\n"
+        "  sleep 1\n"
+        "  i=$((i + 1))\n"
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    wine_desktop_warm.chmod(0o755)
+
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
         sh_link.unlink()
@@ -929,6 +953,7 @@ def main():
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineUnixDrivers": wine_unix_drivers,
         "wineFastRun": "usr/local/bin/wine-fast-run",
+        "wineDesktopWarm": "usr/local/bin/wine-desktop-warm",
         "shTarget": "/usr/bin/dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }

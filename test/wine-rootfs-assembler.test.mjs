@@ -1500,3 +1500,30 @@ test("assemble-wine-rootfs records wineUnixDrivers, updates ld.so.conf, and wine
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs stages executable wine-desktop-warm helper and records manifest.wineDesktopWarm", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-desktop-warm-test-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.wineDesktopWarm, "usr/local/bin/wine-desktop-warm");
+
+    const warmPath = path.join(workDir, "rootfs/usr/local/bin/wine-desktop-warm");
+    assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
+    execFileSync("sh", ["-n", warmPath]);
+    const warmText = fs.readFileSync(warmPath, "utf8");
+    assert.match(warmText, /wine-fast-run explorer\.exe \/desktop=shell,640x480/);
+    assert.match(warmText, /-lt 50/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

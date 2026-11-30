@@ -382,7 +382,11 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetStdHandle"])
     asm.emit(b"\x48\x89\xc3")
 
-    def emit_write(str_key: str):
+    def emit_flush():
+        asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
+        asm.call_iat(iat_rvas["FlushFileBuffers"])
+
+    def emit_write(str_key: str, flush: bool = False):
         rva, length = strings[str_key]
         asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
         asm.lea_rdx(rva)
@@ -390,8 +394,10 @@ def build_text_present(iat_rvas, strings):
         asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
         asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
         asm.call_iat(iat_rvas["WriteFile"])
+        if flush:
+            emit_flush()
 
-    emit_write("msg_step0_start")
+    emit_write("msg_step0_start", flush=True)
     # Default exit code 0 at [rsp+0xc4]
     asm.emit(b"\xc7\x84\x24\xc4\x00\x00\x00\x00\x00\x00\x00")
 
@@ -428,7 +434,7 @@ def build_text_present(iat_rvas, strings):
     asm.jmp_label("hwnd_retry")
     asm.label("hwnd_ok")
     asm.emit(b"\x48\x89\xc5")  # mov rbp, rax (HWND)
-    emit_write("msg_step1_hwnd")
+    emit_write("msg_step1_hwnd", flush=True)
 
     # ShowWindow(hwnd, SW_SHOW=5)
     asm.emit(b"\x48\x89\xe9\xba\x05\x00\x00\x00")
@@ -480,7 +486,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\xff\xd7")
     asm.emit(b"\x85\xc0")
     asm.jnz_label("swapchain_fallback")
-    emit_write("msg_step3_ok")
+    emit_write("msg_step3_ok", flush=True)
 
     # pSwapChain->GetBuffer(0, &IID_ID3D11Texture2D, &pBB) (vtable +0x48)
     asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2")
@@ -526,7 +532,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\xff\xc6\x83\xfe\x18")  # inc esi; cmp esi, 24
     asm.jnz_label("present_loop")
 
-    emit_write("msg_present_ok")
+    emit_write("msg_present_ok", flush=True)
 
     # Compute elapsed_ms = max(1, GetTickCount64() - start_ms) and fps = 24000 / elapsed_ms
     asm.call_iat(iat_rvas["GetTickCount64"])
@@ -556,6 +562,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
     asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
     asm.call_iat(iat_rvas["WriteFile"])
+    emit_flush()
 
     def emit_hex_flush(loop_label: str):
         asm.emit(b"\xb9\x08\x00\x00\x00")
@@ -589,7 +596,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("present_exit_ok")
     asm.emit(b"\x48\x89\xc7")          # mov rdi, rax
-    emit_write("msg_d3d9_ok")
+    emit_write("msg_d3d9_ok", flush=True)
     asm.emit(b"\x48\x89\xf9\x48\x8b\x01\xff\x50\x10")  # d3d9->Release()
 
     asm.label("present_exit_ok")

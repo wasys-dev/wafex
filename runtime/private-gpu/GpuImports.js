@@ -1754,6 +1754,7 @@ export function createGpuImports({
       dataBytes,
       stagingAddr: stgAddr,
       stagingBytes: stgBytes,
+      maxEnd,
       cachedBuffer: buffer,
       isSharedBuffer: HAS_SAB && buffer instanceof SharedArrayBuffer,
       ringView: new DataView(buffer, ringAddr, ringBytes),
@@ -1802,16 +1803,18 @@ export function createGpuImports({
     const uFlags = flags >>> 0;
     if (wOff > ctx.dataBytes) return -EINVAL;
 
-    const maxEnd = Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
+    const maxEnd = ctx.maxEnd ?? Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
     const buffer = refreshSharedMemory(memory, maxEnd);
-    if (
-      ctx.ringAddr + ctx.ringBytes > buffer.byteLength ||
-      ctx.stagingAddr + ctx.stagingBytes > buffer.byteLength
-    ) {
+    if (maxEnd > buffer.byteLength) {
       return -EINVAL;
     }
 
-    if (ctx.cachedBuffer !== buffer) {
+    if (
+      ctx.cachedBuffer !== buffer ||
+      ctx.ringView?.buffer !== buffer ||
+      (ctx.ringU32 !== null && ctx.ringU32.buffer !== buffer) ||
+      ctx.stagingView?.buffer !== buffer
+    ) {
       ctx.cachedBuffer = buffer;
       ctx.isSharedBuffer = HAS_SAB && buffer instanceof SharedArrayBuffer;
       ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
@@ -1823,6 +1826,20 @@ export function createGpuImports({
     const stagingView = ctx.stagingView;
     const readOffset = ringU32 ? ringU32[4] : ringView.getUint32(16, true);
     if (readOffset > ctx.dataBytes) return -EINVAL;
+
+    if (wOff === readOffset) {
+      if (ringU32) {
+        ringU32[5] = wOff; // write_offset
+        ringU32[6] = (ringU32[6] + 1) >>> 0; // submit_seq
+      } else {
+        ringView.setUint32(20, wOff, true);
+        ringView.setUint32(24, (ringView.getUint32(24, true) + 1) >>> 0, true);
+      }
+      if (uFlags !== FexGpuSubmitFlags.NONE) {
+        activeBackend.executeBatch(ctx, [], uFlags);
+      }
+      return 0;
+    }
 
     const commands = [];
     const copyStagingFn =
@@ -1854,7 +1871,9 @@ export function createGpuImports({
       ringView.setUint32(24, (prevSeq + 1) >>> 0, true); // submit_seq
     }
 
-    activeBackend.executeBatch(ctx, commands, uFlags);
+    if (commands.length > 0 || uFlags !== FexGpuSubmitFlags.NONE) {
+      activeBackend.executeBatch(ctx, commands, uFlags);
+    }
     return 0;
   }
 
