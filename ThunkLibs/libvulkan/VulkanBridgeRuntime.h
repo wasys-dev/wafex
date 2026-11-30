@@ -75,6 +75,10 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES 1000108000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT 1000259000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT 1000028000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT 1000028001u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES 1000199000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES 1000413000u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES 1000413001u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES 1000196000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES 1000071004u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES 1000168000u
@@ -774,6 +778,42 @@ typedef struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
   VkBool32 transformFeedback;
   VkBool32 geometryStreams;
 } VkPhysicalDeviceTransformFeedbackFeaturesEXT;
+
+typedef struct VkPhysicalDeviceTransformFeedbackPropertiesEXT {
+  uint32_t sType;
+  void* pNext;
+  uint32_t maxTransformFeedbackStreams;
+  uint32_t maxTransformFeedbackBuffers;
+  VkDeviceSize maxTransformFeedbackBufferSize;
+  uint32_t maxTransformFeedbackStreamDataSize;
+  uint32_t maxTransformFeedbackBufferDataSize;
+  uint32_t maxTransformFeedbackBufferDataStride;
+  VkBool32 transformFeedbackQueries;
+  VkBool32 transformFeedbackStreamsLinesTriangles;
+  VkBool32 transformFeedbackRasterizationStreamSelect;
+  VkBool32 transformFeedbackDraw;
+} VkPhysicalDeviceTransformFeedbackPropertiesEXT;
+
+typedef struct VkPhysicalDeviceDepthStencilResolveProperties {
+  uint32_t sType;
+  void* pNext;
+  VkFlags supportedDepthResolveModes;
+  VkFlags supportedStencilResolveModes;
+  VkBool32 independentResolveNone;
+  VkBool32 independentResolve;
+} VkPhysicalDeviceDepthStencilResolveProperties;
+
+typedef struct VkPhysicalDeviceMaintenance4Features {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 maintenance4;
+} VkPhysicalDeviceMaintenance4Features;
+
+typedef struct VkPhysicalDeviceMaintenance4Properties {
+  uint32_t sType;
+  void* pNext;
+  VkDeviceSize maxBufferSize;
+} VkPhysicalDeviceMaintenance4Properties;
 
 typedef struct VkPhysicalDeviceVulkan11Properties {
   uint32_t sType;
