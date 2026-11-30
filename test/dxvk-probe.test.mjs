@@ -88,8 +88,14 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DefWindowProcA",
       "d3d11.dll",
       "D3D11CreateDeviceAndSwapChain",
+      "DXVK_PRESENT_STEP1_HWND",
+      "DXVK_PRESENT_STEP2_D3D11_DLL",
+      "DXVK_PRESENT_STEP3_DEVICE_OK",
+      "DXVK_PRESENT_STEP3_DEVICE_ERR 0x",
+      "DXVK_PRESENT_STEP4_GETBUF_OK",
+      "DXVK_PRESENT_STEP5_RTV_OK",
       "DXVK_D3D11_PRESENT_OK",
-      "DXVK_PRESENT_FAIL",
+      "GetLastError",
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker}`);
     }
