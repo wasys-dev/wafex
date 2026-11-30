@@ -5689,6 +5689,21 @@ machine and both devices closed, page and browser closed):
   - **Phase 6 Median-of-5 (`bench-w34.json` vs `bench-baseline-w11.json`)**: `naga_spirv_bridge_compile` **`0.61 us/op`** (`-96.23%`), `vulkan_bindgroup_cache_hit` **`504092.73 batches/s`**, `opfs_block_device_io` **`1035.61 MiB/s`** (`+41.51%`), `gpu_command_ring_throughput` **`3.46B packets/s`** (`+129.25%`), `wasm_js_boundary_latency` **`6.10 ns/call`** (`-55.48%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
 
+## Wave 35 — Vulkan 1.1/1.2 Extension Parity, Upgraded `dxvk_probe.exe`, `OpfsBlockWorker` RPC Serialization, `VectorUnaryOps` Opt & `vkcube` `402.5 fps`
+- **Commits**: `fex-wasm-jit` octopus (`50ec6b9`, `c4d8642`, `2273ba1`, `d34ee3f`); `HighCWu/distro` `50e3ba3`.
+- **Worker Deliverables**:
+  - `@code-cache` (`50ec6b9`): Added `VK_KHR_maintenance1`, `VK_KHR_sampler_mirror_clamp_to_edge`, `VK_KHR_shader_draw_parameters`, and `VK_KHR_depth_stencil_resolve` to `fex_vkEnumerateDeviceExtensionProperties` (`ThunkLibs/libvulkan/VulkanBridgeRuntime.cpp`, `TestVulkanThunkBridge.cpp` `1/1`).
+  - `@mntns-ioctl` (`c4d8642`): Upgraded `scripts/build-dxvk-probe.py` to invoke `D3D11CreateDevice` (`DXVK_D3D11_DEVICE_OK` / `ERR` + `Release()`) and `Direct3DCreate9` (`DXVK_D3D9_OK` / `NULL` + `Release()`, `1/1`).
+  - `@x87-fwait` (`2273ba1`): Replaced 19B `Low64Mask` with 6B `I64Const(0); I64x2ReplaceLane(1)`, 18B `ZeroVector` with 4B `EmitZeroVector`, and deduplicated `VAbs` in `Source/Interface/Core/JIT/VectorUnaryOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`d34ee3f`): Serialized `OpfsBlockWorker.js` `onmessage` RPCs + `reset` `truncate(0)` ordering, and added multi-page span eviction protection in `OpfsBlockDevice.js` (`10/10`).
+  - `@public-ntfs` (`50e3ba3` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/ext4-large-read-coherence-runtime/` (`EXT4_LARGE_READ_COHERENCE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`114/114`** Passed (`2.32 sec`, `0` fail); **Guest thunks**: `libstdc++ CLEAN` across 11 guest `.so`s, `Xwayland wl/xdg/libdecor missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=402.5 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b/2a**: Pinned exact OPFS >1.85 GiB block read issue (`W35_NLS_STAT rc=-1 errno=2` inside guest even though `debugfs -R "stat usr/share/wine/nls/l_intl.nls"` confirmed `Inode: 7835`, `EXTENTS: (0-1):485671-485672` at ~1.85 GiB in `wine9-w35.ext4` -> inspect `mke2fs` image size / `OpfsBlockWorker` >1.8 GiB seeding in Wave 36).
+  - **Phase 6 Median-of-5 (`bench-w35.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1220.83 MiB/s`** (`+66.81%`), `vulkan_bindgroup_cache_hit` **`506967.76 batches/s`**, `audio_pcm_ring_throughput` **`2725.36 MiB/s`**, `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.07%`), `wasm_js_boundary_latency` **`5.87 ns/call`** (`-57.21%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
 ## Wave 32 — `PrivateCopy` `BorrowedFault` Eliminated (`0` Faults!), `Xwayland` Connected (`W32_XWAYLAND_ALIVE=1`), `VectorShiftOps` Opt & `GpuImports` MRU
 - **Commits**: `fex-wasm-jit` octopus (`9016ed5`, `a0b2abd`, `6077a27`, `72d67b1`); `HighCWu/distro` `e5ad563` (local merged).
 - **Worker Deliverables**:
@@ -5737,4 +5752,19 @@ machine and both devices closed, page and browser closed):
     - **`CANVAS_ACTIVE`**: `{'w': 640, 'h': 480, 'mw': 0, 'ds': 'surface #1: 640x480 (presents=2, fps=6.6, windows=1) scanout=canvas2d', 'nonZero': 6357}`, `PAGE_ERRORS: []`!
   - **Chrome 153 Wine 9.0 Check 2b (`dxvk_probe.exe`)**: Hit `failed to load /mnt/data/usr/lib/wine/../../share/wine/nls/l_intl.nls` & `XKB` on the second `opfsReset=1` invocation -> diagnose in Wave 35 alongside `xterm`/`zenity` & Phase 6 optimizations.
   - **Phase 6 Median-of-5 (`bench-w34.json` vs `bench-baseline-w11.json`)**: `naga_spirv_bridge_compile` **`0.61 us/op`** (`-96.23%`), `vulkan_bindgroup_cache_hit` **`504092.73 batches/s`**, `opfs_block_device_io` **`1035.61 MiB/s`** (`+41.51%`), `gpu_command_ring_throughput` **`3.46B packets/s`** (`+129.25%`), `wasm_js_boundary_latency` **`6.10 ns/call`** (`-55.48%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 35 — Vulkan 1.1/1.2 Extension Parity, Upgraded `dxvk_probe.exe`, `OpfsBlockWorker` RPC Serialization, `VectorUnaryOps` Opt & `vkcube` `402.5 fps`
+- **Commits**: `fex-wasm-jit` octopus (`50ec6b9`, `c4d8642`, `2273ba1`, `d34ee3f`); `HighCWu/distro` `50e3ba3`.
+- **Worker Deliverables**:
+  - `@code-cache` (`50ec6b9`): Added `VK_KHR_maintenance1`, `VK_KHR_sampler_mirror_clamp_to_edge`, `VK_KHR_shader_draw_parameters`, and `VK_KHR_depth_stencil_resolve` to `fex_vkEnumerateDeviceExtensionProperties` (`ThunkLibs/libvulkan/VulkanBridgeRuntime.cpp`, `TestVulkanThunkBridge.cpp` `1/1`).
+  - `@mntns-ioctl` (`c4d8642`): Upgraded `scripts/build-dxvk-probe.py` to invoke `D3D11CreateDevice` (`DXVK_D3D11_DEVICE_OK` / `ERR` + `Release()`) and `Direct3DCreate9` (`DXVK_D3D9_OK` / `NULL` + `Release()`, `1/1`).
+  - `@x87-fwait` (`2273ba1`): Replaced 19B `Low64Mask` with 6B `I64Const(0); I64x2ReplaceLane(1)`, 18B `ZeroVector` with 4B `EmitZeroVector`, and deduplicated `VAbs` in `Source/Interface/Core/JIT/VectorUnaryOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`d34ee3f`): Serialized `OpfsBlockWorker.js` `onmessage` RPCs + `reset` `truncate(0)` ordering, and added multi-page span eviction protection in `OpfsBlockDevice.js` (`10/10`).
+  - `@public-ntfs` (`50e3ba3` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/ext4-large-read-coherence-runtime/` (`EXT4_LARGE_READ_COHERENCE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: **`114/114`** Passed (`2.32 sec`, `0` fail); **Guest thunks**: `libstdc++ CLEAN` across 11 guest `.so`s, `Xwayland wl/xdg/libdecor missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=402.5 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b/2a**: Pinned exact OPFS >1.85 GiB block read issue (`W35_NLS_STAT rc=-1 errno=2` inside guest even though `debugfs -R "stat usr/share/wine/nls/l_intl.nls"` confirmed `Inode: 7835`, `EXTENTS: (0-1):485671-485672` at ~1.85 GiB in `wine9-w35.ext4` -> inspect `mke2fs` image size / `OpfsBlockWorker` >1.8 GiB seeding in Wave 36).
+  - **Phase 6 Median-of-5 (`bench-w35.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1220.83 MiB/s`** (`+66.81%`), `vulkan_bindgroup_cache_hit` **`506967.76 batches/s`**, `audio_pcm_ring_throughput` **`2725.36 MiB/s`**, `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.07%`), `wasm_js_boundary_latency` **`5.87 ns/call`** (`-57.21%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
