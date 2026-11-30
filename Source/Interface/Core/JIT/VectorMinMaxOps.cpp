@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
-#include <array>
 #include <cstdint>
+#include <limits>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr std::array<uint8_t, 16> I64UnsignedCompareBias {
-    0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x80,
-  };
+  void EmitClearUpper64(CodeEmitter::FunctionEmitter& Function, const char* Operation) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
+  }
+
+  void EmitI64UnsignedCompareBias(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(std::numeric_limits<int64_t>::min());
+    Function.I64x2Splat();
+  }
 
   enum class MinMaxKind {
     UnsignedMin,
@@ -36,11 +42,9 @@ namespace {
               "Wasm64 {} 64-bit vector source must be typed 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize) * 8);
     }
 
-    // MMX values occupy the low qword of an FPR local. Clear the unused high
-    // qword even when the producer is a typed 128-bit value.
+    // All min/max operations are lane-wise, so upper 64 bits of an MMX input
+    // cannot affect the low 64-bit lanes; output upper 64 bits are cleared once.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.I64Const(0);
-    Require(Context.Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
   }
 
   IR::PhysicalRegister MinMaxOperandRegister(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Operation) {
@@ -95,11 +99,7 @@ namespace {
     return HighLocalForRegister(Destination);
   }
 
-  bool IsDeadI256Result(IR::OpSize Size, IR::Ref CodeNode, const char* Operation) {
-    if (Size != IR::OpSize::i256Bit) {
-      return false;
-    }
-
+  bool IsDeadMinMaxResult(IR::Ref CodeNode, const char* Operation) {
     const IR::PhysicalRegister Destination {CodeNode};
     if (!Destination.IsInvalid()) {
       return false;
@@ -156,12 +156,12 @@ namespace {
 
     EmitMinMaxVectorOperandHalf(Context, Op->Vector1, ConsumerSize, Half, Operation);
     if (IsUnsigned) {
-      Context.Function.V128Const(I64UnsignedCompareBias);
+      EmitI64UnsignedCompareBias(Context.Function);
       Context.Function.V128Xor();
     }
     EmitMinMaxVectorOperandHalf(Context, Op->Vector2, ConsumerSize, Half, Operation);
     if (IsUnsigned) {
-      Context.Function.V128Const(I64UnsignedCompareBias);
+      EmitI64UnsignedCompareBias(Context.Function);
       Context.Function.V128Xor();
     }
     Context.Function.I64x2GtS();
@@ -176,7 +176,7 @@ namespace {
             "Wasm64 {} supports only 8/16/32/64-bit lanes (got {} bytes)", Operation, LaneBytes);
 
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
-    if (IsDeadI256Result(IROp->Size, CodeNode, Operation)) {
+    if (IsDeadMinMaxResult(CodeNode, Operation)) {
       return;
     }
 
@@ -198,8 +198,22 @@ namespace {
         }
         return;
       }
+      const uint32_t DestLocal = MinMaxDestinationLocal(CodeNode);
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        const IR::PhysicalRegister SrcReg =
+          Op->Vector1.IsImmediate() ? IR::PhysicalRegister(Op->Vector1) : IR::PhysicalRegister(Context.IR.GetNode(Op->Vector1));
+        const bool ValidSourceSize =
+          Op->Vector1.IsImmediate() || Context.IR.GetOp<IR::IROp_Header>(Op->Vector1)->Size == IR::OpSize::i128Bit;
+        if (ValidSourceSize && (SrcReg.AsRegClass() == IR::RegClass::FPR || SrcReg.AsRegClass() == IR::RegClass::FPRFixed) &&
+            LocalForRegister(SrcReg) == DestLocal) {
+          return;
+        }
+      }
       EmitMinMaxVectorOperand(Context, Op->Vector1, IROp->Size, Operation);
-      Context.Function.LocalSet(MinMaxDestinationLocal(CodeNode));
+      if (IROp->Size == IR::OpSize::i64Bit) {
+        EmitClearUpper64(Context.Function, Operation);
+      }
+      Context.Function.LocalSet(DestLocal);
       return;
     }
 
@@ -227,6 +241,9 @@ namespace {
       EmitMinMaxVectorOperandHalf(Context, Op->Vector1, IROp->Size, 0, Operation);
       EmitMinMaxVectorOperandHalf(Context, Op->Vector2, IROp->Size, 0, Operation);
       EmitSmallLaneMinMax(Context.Function, LaneBytes, Kind, Operation);
+    }
+    if (IROp->Size == IR::OpSize::i64Bit) {
+      EmitClearUpper64(Context.Function, Operation);
     }
     Context.Function.LocalSet(MinMaxDestinationLocal(CodeNode));
   }
