@@ -150,8 +150,17 @@ test("build-dxvk-probe.py --mode pe32-console emits valid 32-bit x86 PE32 execut
     assert.equal(pe.subarray(peOff, peOff + 4).toString("ascii"), "PE\0\0");
     assert.equal(pe.readUInt16LE(peOff + 4), 0x014c); // IMAGE_FILE_MACHINE_I386
     assert.equal(pe.readUInt16LE(peOff + 20), 224); // SizeOfOptionalHeader
-    assert.equal(pe.readUInt16LE(peOff + 24), 0x010b); // PE32 OptionalHeader magic
-    assert.equal(pe.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+    const optOff = peOff + 24;
+    assert.equal(pe.readUInt16LE(optOff), 0x010b); // PE32 OptionalHeader magic
+    assert.equal(pe.readUInt32LE(optOff + 32), 0x1000); // SectionAlignment
+    assert.equal(pe.readUInt32LE(optOff + 36), 0x0200); // FileAlignment
+    assert.equal(pe.readUInt16LE(optOff + 40), 6); // MajorOperatingSystemVersion
+    assert.equal(pe.readUInt32LE(optOff + 60), 0x0200); // SizeOfHeaders
+    assert.equal(pe.readUInt16LE(optOff + 68), 3); // WINDOWS_CUI
+    assert.equal(pe.readUInt16LE(optOff + 70), 0); // DllCharacteristics
+    assert.equal(pe.readUInt32LE(optOff + 92), 16); // NumberOfRvaAndSizes
+    const rdataSecOff = optOff + 224 + 40;
+    assert.equal(pe.readUInt32LE(rdataSecOff + 36), 0xc0000040); // .rdata MEM_WRITE for IAT patching
 
     const text = pe.toString("latin1");
     for (const marker of ["KERNEL32.dll", "GetStdHandle", "WriteFile", "ExitProcess", "W41_PE32_WOW64_OK\n"]) {
