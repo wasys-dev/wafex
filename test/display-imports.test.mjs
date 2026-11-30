@@ -429,3 +429,29 @@ test("DisplayImports ARGB8888 and XRGB8888 swizzle matches byte-exact RGBA for a
 
   disp.close();
 });
+
+test("DisplayImports 1-entry MRU surface lookup cache hits on repeated presents and invalidates on destroy/retire", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(ev.handle),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const h1 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 1024n, 16);
+  const h2 = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 2048n, 16);
+  assert.ok(h1 > 0 && h2 > 0);
+
+  for (let i = 0; i < 4; i++) {
+    assert.equal(api.surface_present(h1, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  }
+  assert.deepEqual(presented, [h1, h1, h1, h1]);
+  assert.equal(api.surface_destroy(h1), 0);
+  assert.equal(api.surface_present(h1, 0, 0, 4, 4, FexDispPresentFlags.FULL), -9);
+  assert.equal(disp.getSurface(h1), undefined);
+
+  assert.equal(api.surface_present(h2, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  disp.retire();
+  assert.equal(api.surface_present(h2, 0, 0, 4, 4, FexDispPresentFlags.FULL), -9);
+  assert.equal(disp.getSurface(h2), undefined);
+});

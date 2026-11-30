@@ -906,3 +906,58 @@ test("assemble-wine-rootfs.py overwrites pre-existing deb SONAME symlinks with g
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-windows in WINEDLLPATH", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-preseed-kernel32-"));
+  try {
+    const preseedNoK32 = path.join(tmpDir, "preseed-no-k32");
+    fs.mkdirSync(preseedNoK32, { recursive: true });
+    fs.writeFileSync(path.join(preseedNoK32, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const workDir1 = path.join(tmpDir, "work1");
+    const manifest1 = path.join(tmpDir, "manifest1.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir1,
+        "--preseed-prefix",
+        preseedNoK32,
+        "--manifest-out",
+        manifest1,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(JSON.parse(fs.readFileSync(manifest1, "utf8")).preseededHasKernel32, false);
+
+    const fastRunText = fs.readFileSync(path.join(workDir1, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(
+      fastRunText,
+      /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-windows:\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix:\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
+    );
+
+    const preseedWithK32 = path.join(tmpDir, "preseed-with-k32");
+    fs.mkdirSync(path.join(preseedWithK32, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(preseedWithK32, "drive_c/windows/system32/kernel32.dll"), "MZ");
+
+    const workDir2 = path.join(tmpDir, "work2");
+    const manifest2 = path.join(tmpDir, "manifest2.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir2,
+        "--preseed-prefix",
+        preseedWithK32,
+        "--manifest-out",
+        manifest2,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(JSON.parse(fs.readFileSync(manifest2, "utf8")).preseededHasKernel32, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

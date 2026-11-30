@@ -109,6 +109,17 @@ void EmitVectorBroadcast(LoweringContext& Context, IR::Ref CodeNode, const IR::I
   }
 
   EmitValue(Context.Function, Context.IR, Op.Address, Context.GuestEntry);
+  if (!DestinationLocal) {
+    if (Op.ElementSize == IR::OpSize::i128Bit) {
+      Require(RegisterWidth >= 128, "Wasm64 i128 VBroadcastFromMem requires at least a 128-bit result");
+      EmitGuestMemoryVectorLoad(Context, IR::OpSize::i128Bit);
+    } else {
+      EmitGuestMemoryLoad(Context, Op.ElementSize);
+    }
+    Context.Function.Drop();
+    return;
+  }
+
   if (Op.ElementSize == IR::OpSize::i128Bit) {
     Require(RegisterWidth >= 128, "Wasm64 i128 VBroadcastFromMem requires at least a 128-bit result");
     EmitGuestMemoryVectorLoad(Context, IR::OpSize::i128Bit);
@@ -120,16 +131,12 @@ void EmitVectorBroadcast(LoweringContext& Context, IR::Ref CodeNode, const IR::I
     }
   }
 
-  if (DestinationLocal) {
-    Context.Function.LocalSet(*DestinationLocal);
-    if (RegisterWidth == 256) {
-      // One scalar or 128-bit load produces one v128 value. Duplicate that
-      // completed value only after the guest read has passed its fault check.
-      Context.Function.LocalGet(*DestinationLocal);
-      Context.Function.LocalSet(HighLocalForRegister(Destination));
-    }
-  } else {
-    Context.Function.Drop();
+  Context.Function.LocalSet(*DestinationLocal);
+  if (RegisterWidth == 256) {
+    // One scalar or 128-bit load produces one v128 value. Duplicate that
+    // completed value only after the guest read has passed its fault check.
+    Context.Function.LocalGet(*DestinationLocal);
+    Context.Function.LocalSet(HighLocalForRegister(Destination));
   }
 }
 } // namespace FEXCore::CPU::Wasm64

@@ -391,10 +391,24 @@ export function createDisplayImports({
   const eventQueue = [];
   let nextHandle = 1;
   let retired = false;
+  let lastSurfaceId = -1;
+  let lastSurface = null;
   let cachedRingBuffer = null;
   let cachedRingAddr = -1;
   let cachedRingBytes = -1;
   let cachedRingView = null;
+
+  function getSurfaceFast(id) {
+    if (id === lastSurfaceId && lastSurface !== null) {
+      return lastSurface;
+    }
+    const surface = surfaces.get(id);
+    if (surface !== undefined) {
+      lastSurfaceId = id;
+      lastSurface = surface;
+    }
+    return surface;
+  }
 
   function ensureSurfaceViews(surface, buffer) {
     if (surface.shmBuffer === buffer) return;
@@ -457,6 +471,8 @@ export function createDisplayImports({
       byteLength,
     };
     surfaces.set(handle, surface);
+    lastSurfaceId = handle;
+    lastSurface = surface;
     onSurfaceCreate?.({
       handle,
       width: w,
@@ -473,6 +489,10 @@ export function createDisplayImports({
     const id = handle | 0;
     if (!surfaces.has(id)) return -EBADF;
     surfaces.delete(id);
+    if (id === lastSurfaceId) {
+      lastSurfaceId = -1;
+      lastSurface = null;
+    }
     onSurfaceDestroy?.({ handle: id });
     return 0;
   }
@@ -480,7 +500,7 @@ export function createDisplayImports({
   function surface_present(handle, x, y, w, h, flags) {
     if (retired) return -EBADF;
     const id = handle | 0;
-    const surface = surfaces.get(id);
+    const surface = getSurfaceFast(id);
     if (!surface) return -EBADF;
 
     const uFlags = flags >>> 0;
@@ -534,7 +554,7 @@ export function createDisplayImports({
   function poll_events(handle, ringPtr, maxEvents) {
     if (retired) return -EBADF;
     const id = handle | 0;
-    if (id !== 0 && !surfaces.has(id)) return -EBADF;
+    if (id !== 0 && !getSurfaceFast(id)) return -EBADF;
     if (typeof ringPtr !== "bigint" || ringPtr < 0n) return -EINVAL;
     const limit = maxEvents >>> 0;
     const addr = Number(ringPtr);
@@ -655,15 +675,17 @@ export function createDisplayImports({
   function retire() {
     if (retired) return;
     retired = true;
-    for (const handle of Array.from(surfaces.keys())) {
+    for (const handle of surfaces.keys()) {
       surfaces.delete(handle);
       onSurfaceDestroy?.({ handle });
     }
+    lastSurfaceId = -1;
+    lastSurface = null;
     eventQueue.length = 0;
   }
 
   function getSurface(handle) {
-    const surface = surfaces.get(handle | 0);
+    const surface = getSurfaceFast(handle | 0);
     if (!surface) return undefined;
     return {
       handle: surface.handle,
@@ -678,7 +700,7 @@ export function createDisplayImports({
   function writeSurfaceRgba(handle, rgbaPixels, x = 0, y = 0, w, h) {
     if (retired) return -EBADF;
     const id = handle | 0;
-    const surface = surfaces.get(id);
+    const surface = getSurfaceFast(id);
     if (!surface) return -EBADF;
     const rx = x >>> 0;
     const ry = y >>> 0;
