@@ -23,6 +23,15 @@ namespace {
     Require(Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 128-bit vectors", Operation);
   }
 
+  bool IsDeadVectorFloatMinMaxResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t VectorFloatMinMaxDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 packed float "
@@ -152,7 +161,6 @@ namespace {
     const uint32_t ElementBytes = VectorFloatMinMaxElementBytes(IROp->ElementSize, Operation);
     const uint32_t LaneCount = VectorFloatMinMaxLaneCount(ElementBytes);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
-    const uint32_t DestinationLocal = VectorFloatMinMaxDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
     // Snapshot both vectors before writing the destination; post-RA allocation
@@ -191,9 +199,14 @@ namespace {
     Require(Function.I64Store32(MXCSROffset), "Wasm64 {} could not store MXCSR exception flags", Operation);
     EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
 
-    // Second pass computes the value only after #XM has been ruled out. Reuse
-    // the source-1 snapshot as a temporary result: each lane is read before
-    // that same lane is replaced, leaving all yet-unprocessed inputs intact.
+    if (IsDeadVectorFloatMinMaxResult(CodeNode, Operation)) {
+      return;
+    }
+
+    // Second pass computes the value only after #XM has been ruled out. Keep
+    // the source-1 snapshot on the Wasm operand stack as the accumulator: each
+    // lane is read before that same lane is replaced.
+    Function.LocalGet(WasmSystemVectorLocal);
     for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitLaneBits(Function, WasmSystemVectorLocal, Lane, ElementBytes, WasmScratchLocal0, Operation);
       EmitLaneBits(Function, WasmSecondaryVectorLocal, Lane, ElementBytes, WasmScratchLocal1, Operation);
@@ -203,6 +216,8 @@ namespace {
       EmitDAZNormalizedBits(Function, WasmScratchLocal1, ElementBytes);
       Function.LocalSet(WasmScratchLocal1);
 
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
       if (Kind == FloatMinMaxKind::Min) {
         // Select source 1 when source 2 is strictly greater. Ties and
         // unordered comparisons select source 2, preserving x86 payload/zero
@@ -220,29 +235,17 @@ namespace {
       } else {
         Function.F64Gt();
       }
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-
-      Function.LocalGet(WasmScratchLocal0);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I32WrapI64();
       Function.Select();
-      Function.LocalSet(WasmScratchLocal2);
 
-      Function.LocalGet(WasmSystemVectorLocal);
-      Function.LocalGet(WasmScratchLocal2);
       if (ElementBytes == sizeof(float)) {
         Function.I32WrapI64();
         Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not replace f32 lane {}", Operation, Lane);
       } else {
         Require(Function.I64x2ReplaceLane(Lane), "Wasm64 {} could not replace f64 lane {}", Operation, Lane);
       }
-      Function.LocalSet(WasmSystemVectorLocal);
     }
 
-    Function.LocalGet(WasmSystemVectorLocal);
-    Function.LocalSet(DestinationLocal);
+    Function.LocalSet(VectorFloatMinMaxDestinationLocal(CodeNode));
   }
 } // namespace
 
