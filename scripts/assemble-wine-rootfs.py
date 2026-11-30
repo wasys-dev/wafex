@@ -5,6 +5,7 @@
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -452,6 +453,50 @@ def ensure_multiarch_soname_symlinks(rootfs: Path):
     return created
 
 
+def _sha256_file(path: Path) -> bytes:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.digest()
+
+
+def prune_non_runtime_docs(rootfs: Path):
+    for rel in ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/lintian"):
+        target = rootfs / rel
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+
+
+def dedupe_system32_dlls(rootfs: Path) -> int:
+    wine_win64 = rootfs / "usr/lib/x86_64-linux-gnu/wine/x86_64-windows"
+    sys32 = rootfs / "tmp/wineprefix/drive_c/windows/system32"
+    if not wine_win64.is_dir() or not sys32.is_dir():
+        return 0
+    deduped = 0
+    for entry in sorted(sys32.iterdir()):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        src = wine_win64 / entry.name
+        if src.is_symlink() or not src.is_file():
+            continue
+        entry_st = entry.stat()
+        src_st = src.stat()
+        if entry_st.st_size != src_st.st_size or entry_st.st_ino == src_st.st_ino:
+            continue
+        if _sha256_file(entry) != _sha256_file(src):
+            continue
+        entry.unlink()
+        os.link(src, entry)
+        deduped += 1
+    return deduped
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True, help="Working directory under .swarm-tmp/ or outside repo.")
@@ -469,6 +514,7 @@ def main():
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
+    parser.add_argument("--slim-rootfs", action="store_true", help="Prune non-runtime docs and hardlink-deduplicate identical system32 DLLs.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
     args = parser.parse_args()
 
@@ -494,6 +540,7 @@ def main():
     )
 
     extracted_debs = []
+    deduped_system32_dlls = 0
     if not args.dry_run:
         work_dir.mkdir(parents=True, exist_ok=True)
         debs_dir.mkdir(parents=True, exist_ok=True)
@@ -510,6 +557,9 @@ def main():
             for deb in sorted(args.local_debs.resolve(strict=True).glob("*.deb")):
                 subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
                 extracted_debs.append(deb.name)
+
+        if args.slim_rootfs:
+            prune_non_runtime_docs(rootfs)
 
         created_symlinks = ensure_multiarch_soname_symlinks(rootfs)
         staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks, preserve_real_x11=args.include_xwayland)
@@ -534,6 +584,8 @@ def main():
             staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets, graphics_drivers=graphics_drivers)
 
         ensure_wine_zlib_dll(rootfs)
+        if args.slim_rootfs and args.preseed_prefix is not None:
+            deduped_system32_dlls = dedupe_system32_dlls(rootfs)
 
         staged_wineserver_wasm64 = None
         if args.wineserver_wasm64 is not None:
@@ -581,6 +633,8 @@ def main():
         "rootfsDir": str(rootfs),
         "outputExt4": str(args.output_ext4.resolve()) if args.output_ext4 else None,
         "prunedWorkAfterExt4": bool(args.prune_work_after_ext4 and args.output_ext4 is not None and not args.dry_run),
+        "slimRootfs": bool(args.slim_rootfs),
+        "dedupedSystem32Dlls": deduped_system32_dlls,
         "sizeMib": args.size_mib,
         "downloadApt": args.download_apt,
         "includeXwayland": args.include_xwayland,

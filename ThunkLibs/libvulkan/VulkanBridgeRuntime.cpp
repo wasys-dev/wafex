@@ -1619,6 +1619,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_EXT_depth_clip_enable", 1u},
       {"VK_EXT_custom_border_color", 12u},
       {"VK_EXT_robustness2", 1u},
+      {"VK_KHR_driver_properties", 1u},
   };
   constexpr uint32_t kCount = sizeof(kExts) / sizeof(kExts[0]);
   if (!pProperties) {
