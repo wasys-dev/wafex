@@ -5933,3 +5933,21 @@ machine and both devices closed, page and browser closed):
     - **Check 3 (`pe32-wasm64`)**: `wow64PeFilesCount: 18` staged in `i386-windows`, still hit `ShellExecuteEx failed:Internal error.` -> Wave 45 will check `i386-windows` vs `syswow64` DLL coverage (`18` core vs `explorer.exe` / `kernel32` deps).
   - **Phase 6 (`bench-w44.json`)**: `wasm_js_boundary_latency` **`5.79 ns/call`**, `opfs_block_device_io` **`1034.35 MiB/s`**, `gpu_command_ring_throughput` **`3.84B packets/s`**, `naga_spirv_bridge_compile` **`0.76 us/op`**, `display_buffer_reuse` **`2.03 x`**, `display_swizzle_throughput` **`4591.84 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 45 — 5 `dlopen` X11 Libs for `winex11.so`, 32-File WoW64 PE Staging, `NagaSpirvBridge` Fast-Path, `VectorFloatRoundOps` Opt & `signalfd-mask-runtime`
+- **Commits**: `fex-wasm-jit` octopus (`c3c7707`, `83cf315`, `43c8a83`, `4b4a1ba`); `HighCWu/distro` `a09f88c` (`distro/signalfd-mask-runtime`).
+- **Worker Deliverables**:
+  - `@code-cache` (`c3c7707`): Added `libxcomposite1`, `libxcursor1`, `libxfixes3`, `libxi6`, `libxinerama1` under `--include-xwayland`, raised `WOW64_MAX_FULL_BYTES` to `450 MiB` + expanded `WOW64_CORE_PE_FILES` + added `/usr/lib/i386-linux-gnu/wine/i386-windows` to `WINEDLLPATH` (`24/24` in `wine-rootfs-assembler.test.mjs`).
+  - `@mntns-ioctl` (`83cf315`): Preserved `GetLastError()` across `Sleep(300)` retry loop in `scripts/build-dxvk-probe.py` (`4/4`).
+  - `@remap-alias` (`43c8a83`): Tightened `hashSpirv53BitKey`, in-place `syncGlobalStats()`, and persistent `scratchPtr`/`Uint32Array` in `runtime/private-gpu/NagaSpirvBridge.js` (`9/9`).
+  - `@x87-fwait` (`4b4a1ba`): Added `IsDeadVectorFloatRoundResult` and stack-only `EmitRoundOneLane`/`EmitSSEVectorFToI` in `Source/Interface/Core/JIT/VectorFloatRoundOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`a09f88c` on `HighCWu/distro`): Added dual-arch `distro/signalfd-mask-runtime/` (`SIGNALFD_MASK_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: 100% pass (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=197.8 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w45.ext4` `1600 MiB`, `includeWow64: True`, `wow64PeFilesCount: 32`)**:
+    - **Check 1 (`notepad-wasm64`)**: `W45_XWAYLAND_UP=1 W45_XWAYLAND_ALIVE=1`, desktop canvas `640x480` `nonZero=4833` (`sum=766760`), `PAGE_ERRORS: []`.
+    - **Check 2a/2b (`dxvk-present-wasm64` & `dxvk-probe-wasm64`)**: `W45_XWAYLAND_UP=1 W45_XWAYLAND_ALIVE=1`, still hit `0024:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."` and `0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan.` even with all 5 X11 `dlopen` libs -> re-plan Wave 46 to isolate `explorer.exe`/`winex11` vs `winewayland` directly in native `bwrap` + `FEX` (`Wineserver` / `explorer.exe` / `WINEDLLOVERRIDES`).
+    - **Check 3 (`pe32-wasm64`)**: Still hit `ShellExecuteEx failed:Internal error.` -> re-plan Wave 46 to test `pe32_console.exe` natively in `bwrap` with `wineboot --init` + `i386-windows`.
+  - **Phase 6 (`bench-w45.json`)**: `wasm_js_boundary_latency` **`6.18 ns/call`**, `opfs_block_device_io` **`894.80 MiB/s`**, `gpu_command_ring_throughput` **`2.67B packets/s`**, `naga_spirv_bridge_compile` **`0.65 us/op`**, `display_buffer_reuse` **`2.06 x`**, `display_swizzle_throughput` **`4379.04 MiB/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
