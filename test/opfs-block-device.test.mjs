@@ -786,3 +786,123 @@ test("OpfsBlockDevice and OpfsBlockWorker throw cleanly on short syncHandle.writ
     /short write/,
   );
 });
+
+test("OpfsBlockDevice skips all-zero chunks during seeding and OpfsBlockWorker decodes 0xFFFFFFF8 as FILE_ERROR_NO_SPACE", async () => {
+  // 1. All-zero chunk skipping during seedChunkReader
+  const chunkBytes = 4 * 1024 * 1024;
+  const capacity = 3 * chunkBytes; // 12 MiB (chunks 0 and 2 all-zero, chunk 1 non-zero)
+  const writtenOffsets = [];
+  const backingChunks = new Map();
+
+  const sparseRoot = {
+    async getFileHandle() {
+      let size = 0;
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => size,
+            truncate: (sz) => {
+              size = sz;
+              if (sz === 0) backingChunks.clear();
+            },
+            read: (buf, { at }) => {
+              const stored = backingChunks.get(at);
+              if (stored) buf.set(stored.subarray(0, buf.byteLength), 0);
+              else buf.fill(0);
+              return buf.byteLength;
+            },
+            write: (buf, { at }) => {
+              writtenOffsets.push(at);
+              backingChunks.set(at, buf.slice(0, 4096));
+              return buf.byteLength;
+            },
+            flush: () => {},
+            close: () => {},
+          };
+        },
+      };
+    },
+  };
+
+  const zeroChunk = new Uint8Array(chunkBytes);
+  const dev = await createOpfsBlockDevice({
+    name: "sparse-zero-skip.img",
+    capacity,
+    reset: true,
+    storageRoot: sparseRoot,
+    seedChunkReader: async (off, len) => {
+      if (off === chunkBytes) {
+        const nz = new Uint8Array(len);
+        nz[0] = 0x9e;
+        nz[511] = 0x4b;
+        return nz;
+      }
+      return zeroChunk;
+    },
+  });
+
+  assert.equal(dev.getStats().seedSkippedZeroChunks, 2);
+  assert.deepEqual(writtenOffsets, [chunkBytes]);
+
+  const out = new Uint8Array(512);
+  assert.equal(await dev.read(0, out), 512);
+  assert.equal(out[0], 0);
+  assert.equal(await dev.read(chunkBytes, out), 512);
+  assert.equal(out[0], 0x9e);
+  assert.equal(out[511], 0x4b);
+  assert.equal(await dev.read(2 * chunkBytes, out), 512);
+  assert.equal(out[0], 0);
+  await dev.close();
+
+  // 2. OpfsBlockWorker decodes 0xFFFFFFF8 (-8) as FILE_ERROR_NO_SPACE
+  const workerReplies = [];
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  globalThis.self = {
+    postMessage(msg) {
+      workerReplies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => 4096,
+                    truncate: () => {},
+                    write: () => 0xfffffff8, // 4294967288 (-8 = FILE_ERROR_NO_SPACE)
+                    read: (buf) => buf.byteLength,
+                    flush: () => {},
+                    close: () => {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js");
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "nospace.img", totalBytes: 4096, reset: false });
+    await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(512) });
+
+    assert.equal(workerReplies.length, 2);
+    assert.equal(workerReplies[0].ok, true);
+    assert.equal(workerReplies[1].ok, false);
+    assert.match(workerReplies[1].error, /FILE_ERROR_NO_SPACE/);
+    assert.match(workerReplies[1].error, /-8/);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

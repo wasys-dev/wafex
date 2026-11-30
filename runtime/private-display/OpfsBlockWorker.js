@@ -4,7 +4,26 @@ let fileHandle = null;
 let syncHandle = null;
 let rpcChain = Promise.resolve();
 
-async function handleMessage(msg) {
+const FILE_ERROR_NAMES = {
+  [-1]: "FILE_ERROR_FAILED",
+  [-2]: "FILE_ERROR_IN_USE",
+  [-3]: "FILE_ERROR_EXISTS",
+  [-4]: "FILE_ERROR_NOT_FOUND",
+  [-5]: "FILE_ERROR_ACCESS_DENIED",
+  [-6]: "FILE_ERROR_TOO_MANY_OPENED",
+  [-7]: "FILE_ERROR_NO_MEMORY",
+  [-8]: "FILE_ERROR_NO_SPACE",
+  [-9]: "FILE_ERROR_NOT_A_DIRECTORY",
+  [-10]: "FILE_ERROR_INVALID_OPERATION",
+  [-11]: "FILE_ERROR_SECURITY",
+  [-12]: "FILE_ERROR_ABORT",
+  [-13]: "FILE_ERROR_NOT_A_FILE",
+  [-14]: "FILE_ERROR_NOT_EMPTY",
+  [-15]: "FILE_ERROR_INVALID_URL",
+  [-16]: "FILE_ERROR_IO",
+};
+
+export async function handleOpfsWorkerMessage(msg) {
   const { id, op } = msg;
 
   try {
@@ -46,6 +65,13 @@ async function handleMessage(msg) {
       const view = new Uint8Array(buffer);
       const bytesWritten = syncHandle.write(view, { at: offset });
       if (bytesWritten !== view.byteLength) {
+        if (bytesWritten > view.byteLength || bytesWritten < 0) {
+          const signed = bytesWritten | 0;
+          const errName = FILE_ERROR_NAMES[signed] ?? "FILE_ERROR_UNKNOWN";
+          throw new Error(
+            `OpfsBlockWorker write failed at ${offset}: ${errName} (${signed}, raw=${bytesWritten}, expected=${view.byteLength})`,
+          );
+        }
         throw new Error(
           `OpfsBlockWorker short write at ${offset}: wrote ${bytesWritten} of ${view.byteLength} bytes`,
         );
@@ -82,8 +108,9 @@ async function handleMessage(msg) {
   }
 }
 
-self.onmessage = (event) => {
+const workerScope = typeof self !== "undefined" ? self : globalThis;
+workerScope.onmessage = (event) => {
   const msg = event?.data;
   if (!msg || typeof msg !== "object") return;
-  rpcChain = rpcChain.then(() => handleMessage(msg), () => handleMessage(msg));
+  rpcChain = rpcChain.then(() => handleOpfsWorkerMessage(msg), () => handleOpfsWorkerMessage(msg));
 };

@@ -30,8 +30,50 @@ function validateSpan(offset, length, capacity, sectorSize, opName) {
   }
 }
 
+const FILE_ERROR_NAMES = {
+  [-1]: "FILE_ERROR_FAILED",
+  [-2]: "FILE_ERROR_IN_USE",
+  [-3]: "FILE_ERROR_EXISTS",
+  [-4]: "FILE_ERROR_NOT_FOUND",
+  [-5]: "FILE_ERROR_ACCESS_DENIED",
+  [-6]: "FILE_ERROR_TOO_MANY_OPENED",
+  [-7]: "FILE_ERROR_NO_MEMORY",
+  [-8]: "FILE_ERROR_NO_SPACE",
+  [-9]: "FILE_ERROR_NOT_A_DIRECTORY",
+  [-10]: "FILE_ERROR_INVALID_OPERATION",
+  [-11]: "FILE_ERROR_SECURITY",
+  [-12]: "FILE_ERROR_ABORT",
+  [-13]: "FILE_ERROR_NOT_A_FILE",
+  [-14]: "FILE_ERROR_NOT_EMPTY",
+  [-15]: "FILE_ERROR_INVALID_URL",
+  [-16]: "FILE_ERROR_IO",
+};
+
+function isAllZeroChunk(bytes) {
+  const len = bytes.byteLength;
+  let i = 0;
+  if ((bytes.byteOffset & 3) === 0 && len >= 4) {
+    const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, len >>> 2);
+    for (let w = 0; w < u32.length; w++) {
+      if (u32[w] !== 0) return false;
+    }
+    i = u32.length << 2;
+  }
+  for (; i < len; i++) {
+    if (bytes[i] !== 0) return false;
+  }
+  return true;
+}
+
 function assertFullWrite(bytesWritten, expectedBytes, offset, label) {
   if (bytesWritten !== expectedBytes) {
+    if (bytesWritten > expectedBytes || bytesWritten < 0) {
+      const signed = bytesWritten | 0;
+      const errName = FILE_ERROR_NAMES[signed] ?? "FILE_ERROR_UNKNOWN";
+      throw new Error(
+        `${label} write failed at ${offset}: ${errName} (${signed}, raw=${bytesWritten}, expected=${expectedBytes})`,
+      );
+    }
     throw new Error(
       `${label} short write at ${offset}: wrote ${bytesWritten} of ${expectedBytes} bytes`,
     );
@@ -93,6 +135,7 @@ export async function createOpfsBlockDevice(options = {}) {
   let syncHandle = null;
   let backend = "writable-stream";
   let seededFromInitial = false;
+  let seedSkippedZeroChunks = 0;
 
   function workerCall(payload, transfer = []) {
     return new Promise((resolve, reject) => {
@@ -126,7 +169,12 @@ export async function createOpfsBlockDevice(options = {}) {
     if (openRes.needsSeed) {
       if (seedBytes !== null) {
         for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
-          const chunk = seedBytes.slice(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+          const view = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+          if (isAllZeroChunk(view)) {
+            seedSkippedZeroChunks += 1;
+            continue;
+          }
+          const chunk = view.slice();
           const res = await workerCall({ op: "write", offset: off, buffer: chunk.buffer }, [chunk.buffer]);
           assertFullWrite(res.bytesWritten, chunk.byteLength, off, "OpfsBlockDevice worker seed");
         }
@@ -137,6 +185,10 @@ export async function createOpfsBlockDevice(options = {}) {
           const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
           if (chunk.byteLength !== chunkLen) {
             throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
+          }
+          if (isAllZeroChunk(chunk)) {
+            seedSkippedZeroChunks += 1;
+            continue;
           }
           const copy = chunk.slice();
           const res = await workerCall({ op: "write", offset: off, buffer: copy.buffer }, [copy.buffer]);
@@ -169,8 +221,15 @@ export async function createOpfsBlockDevice(options = {}) {
         }
         syncHandle.truncate(capacity);
         if (seedBytes !== null) {
-          const written = syncHandle.write(seedBytes, { at: 0 });
-          assertFullWrite(written, seedBytes.byteLength, 0, "OpfsBlockDevice syncHandle seed");
+          for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
+            const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+            if (isAllZeroChunk(chunk)) {
+              seedSkippedZeroChunks += 1;
+              continue;
+            }
+            const written = syncHandle.write(chunk, { at: off });
+            assertFullWrite(written, chunk.byteLength, off, "OpfsBlockDevice syncHandle seed");
+          }
           seededFromInitial = true;
         } else if (seedChunkReader !== null) {
           for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
@@ -178,6 +237,10 @@ export async function createOpfsBlockDevice(options = {}) {
             const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
             if (chunk.byteLength !== chunkLen) {
               throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
+            }
+            if (isAllZeroChunk(chunk)) {
+              seedSkippedZeroChunks += 1;
+              continue;
             }
             const written = syncHandle.write(chunk, { at: off });
             assertFullWrite(written, chunkLen, off, "OpfsBlockDevice syncHandle seed");
@@ -202,7 +265,14 @@ export async function createOpfsBlockDevice(options = {}) {
             });
           }
           if (seedBytes !== null) {
-            await writable.write({ type: "write", position: 0, data: seedBytes.slice() });
+            for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
+              const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+              if (isAllZeroChunk(chunk)) {
+                seedSkippedZeroChunks += 1;
+                continue;
+              }
+              await writable.write({ type: "write", position: off, data: chunk.slice() });
+            }
             if (seedBytes.byteLength < capacity && typeof writable.truncate !== "function") {
               await writable.write({
                 type: "write",
@@ -217,6 +287,10 @@ export async function createOpfsBlockDevice(options = {}) {
               const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
               if (chunk.byteLength !== chunkLen) {
                 throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
+              }
+              if (isAllZeroChunk(chunk)) {
+                seedSkippedZeroChunks += 1;
+                continue;
               }
               await writable.write({ type: "write", position: off, data: chunk.slice() });
             }
@@ -718,6 +792,7 @@ export async function createOpfsBlockDevice(options = {}) {
         maxCachedBytes,
         backend,
         seededFromInitial,
+        seedSkippedZeroChunks,
         closed,
         cachedPages: pageCache.size,
         dirtyPageCount,
