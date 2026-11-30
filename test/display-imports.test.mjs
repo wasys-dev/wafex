@@ -494,5 +494,11 @@ test("DisplayImports reuses exact pixel view references on repeated full-frame a
   assert.equal(presented[2], presented[3]);
   assert.equal(presented[2].byteLength, 4 * 4 * 4);
 
+  // ABGR8888 dirty-rect 32-bit copy with padded stride preserves exact bytes
+  const hAbgr = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 4096n, 24);
+  memBytes.set([0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff], 4096 + 2 * 24 + 1 * 4);
+  assert.equal(api.surface_present(hAbgr, 1, 2, 2, 1, 0), 0);
+  assert.deepEqual(Array.from(presented[4]), [0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff]);
+
   disp.close();
 });

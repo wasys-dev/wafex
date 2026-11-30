@@ -255,21 +255,45 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
   const needed = dstRowBytes * rh;
   const { out, dstU32: cachedDstU32 } = getReusableRgbaOut(scratch, needed);
   const contiguous = rx === 0 && rw === width && strideBytes === dstRowBytes;
+  const alignedU32 = (src.byteOffset & 3) === 0 && (strideBytes & 3) === 0;
 
   if (format === FexDispPixelFormat.ABGR8888) {
     if (contiguous) {
-      const start = ry * strideBytes;
-      out.set(src.subarray(start, start + needed));
+      if (ry === 0 && src.byteLength === needed) {
+        out.set(src);
+      } else {
+        const start = ry * strideBytes;
+        out.set(src.subarray(start, start + needed));
+      }
       return out;
     }
+    if (alignedU32) {
+      const srcU32 =
+        scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
+      const dstU32 =
+        cachedDstU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
+      const srcStrideU32 = strideBytes >>> 2;
+      let sBase = ry * srcStrideU32 + rx;
+      let dBase = 0;
+      for (let row = 0; row < rh; row++) {
+        for (let col = 0; col < rw; col++) {
+          dstU32[dBase + col] = srcU32[sBase + col];
+        }
+        sBase += srcStrideU32;
+        dBase += rw;
+      }
+      return out;
+    }
+    let srcStart = ry * strideBytes + rx * 4;
+    let dstStart = 0;
     for (let row = 0; row < rh; row++) {
-      const srcStart = (ry + row) * strideBytes + rx * 4;
-      out.set(src.subarray(srcStart, srcStart + dstRowBytes), row * dstRowBytes);
+      out.set(src.subarray(srcStart, srcStart + dstRowBytes), dstStart);
+      srcStart += strideBytes;
+      dstStart += dstRowBytes;
     }
     return out;
   }
 
-  const alignedU32 = (src.byteOffset & 3) === 0 && (strideBytes & 3) === 0;
   if (alignedU32) {
     const srcU32 =
       scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
@@ -288,14 +312,16 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
         }
         return out;
       }
+      let sBase = ry * srcStrideU32 + rx;
+      let dBase = 0;
       for (let row = 0; row < rh; row++) {
-        const sBase = (ry + row) * srcStrideU32 + rx;
-        const dBase = row * rw;
         for (let col = 0; col < rw; col++) {
           const px = srcU32[sBase + col];
           dstU32[dBase + col] =
             (px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16);
         }
+        sBase += srcStrideU32;
+        dBase += rw;
       }
       return out;
     }
@@ -314,9 +340,9 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
         }
         return out;
       }
+      let sBase = ry * srcStrideU32 + rx;
+      let dBase = 0;
       for (let row = 0; row < rh; row++) {
-        const sBase = (ry + row) * srcStrideU32 + rx;
-        const dBase = row * rw;
         for (let col = 0; col < rw; col++) {
           const px = srcU32[sBase + col];
           dstU32[dBase + col] =
@@ -325,6 +351,8 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
             ((px & 0x000000ff) << 16) |
             0xff000000;
         }
+        sBase += srcStrideU32;
+        dBase += rw;
       }
       return out;
     }
@@ -343,9 +371,9 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
       }
       return out;
     }
+    let sBase = ry * srcStrideU32 + rx;
+    let dBase = 0;
     for (let row = 0; row < rh; row++) {
-      const sBase = (ry + row) * srcStrideU32 + rx;
-      const dBase = row * rw;
       for (let col = 0; col < rw; col++) {
         const px = srcU32[sBase + col];
         dstU32[dBase + col] =
@@ -354,6 +382,8 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
           ((px >>> 8) & 0xff00) |
           (px >>> 24);
       }
+      sBase += srcStrideU32;
+      dBase += rw;
     }
     return out;
   }
