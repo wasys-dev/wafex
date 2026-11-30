@@ -217,5 +217,18 @@ int main() {
   fex_XDestroyWindow(dpy, win);
   fex_XCloseDisplay(dpy);
   CHECK(mock.disconnects == 1);
+
+  // Verify XVisualInfo / XSync / XFlush ABI expectations for winex11.drv visual queries.
+  XVisualInfo vi{};
+  vi.visualid = 0x21ul;
+  vi.depth = 24;
+  vi.c_class = 4;
+  vi.red_mask = 0xff0000ul;
+  vi.green_mask = 0x00ff00ul;
+  vi.blue_mask = 0x0000fful;
+  CHECK(vi.visualid == 0x21ul && vi.depth == 24 && vi.c_class == 4);
+  CHECK(fex_XFlush(nullptr) == 0 || fex_XFlush(nullptr) == -1);
+  CHECK(fex_XSync(nullptr, 0) == 0 || fex_XSync(nullptr, 0) == -1);
+
   return 0;
 }

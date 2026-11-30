@@ -16,15 +16,43 @@ export function createSharedClipboardBuffer(byteLength = FEX_DISP_CLIPBOARD_BUFF
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const SHARED_CLIPBOARD_VIEWS = new WeakMap();
+const SHARED_RING_VIEWS = new WeakMap();
+const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
+
+function getClipboardViews(sab) {
+  let cached = SHARED_CLIPBOARD_VIEWS.get(sab);
+  if (!cached) {
+    cached = {
+      u8: new Uint8Array(sab),
+      hdr: new Uint32Array(sab, 0, 2),
+      scratch: null,
+    };
+    SHARED_CLIPBOARD_VIEWS.set(sab, cached);
+  }
+  return cached;
+}
+
+function getSharedRingViews(sab) {
+  let cached = SHARED_RING_VIEWS.get(sab);
+  if (!cached) {
+    cached = {
+      words: new Int32Array(sab),
+      view: new DataView(sab),
+    };
+    SHARED_RING_VIEWS.set(sab, cached);
+  }
+  return cached;
+}
 
 export function writeClipboardToSharedBuffer(sab, text) {
   if (!sab || sab.byteLength < 8) return 0;
   const encoded = TEXT_ENCODER.encode(String(text ?? ""));
   const maxPayload = sab.byteLength - 8;
   const len = Math.min(maxPayload, encoded.byteLength);
-  new Uint8Array(sab, 8, len).set(encoded.subarray(0, len));
-  const hdr = new Uint32Array(sab, 0, 2);
-  if (typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer) {
+  const { u8, hdr } = getClipboardViews(sab);
+  u8.set(encoded.subarray(0, len), 8);
+  if (HAS_SAB && sab instanceof SharedArrayBuffer) {
     Atomics.store(hdr, 1, len);
     Atomics.add(hdr, 0, 1);
   } else {
@@ -36,15 +64,20 @@ export function writeClipboardToSharedBuffer(sab, text) {
 
 export function readClipboardFromSharedBuffer(sab) {
   if (!sab || sab.byteLength < 8) return "";
-  const hdr = new Uint32Array(sab, 0, 2);
-  const rawLen =
-    typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer
-      ? Atomics.load(hdr, 1)
-      : hdr[1];
+  const views = getClipboardViews(sab);
+  const { u8, hdr } = views;
+  const isSab = HAS_SAB && sab instanceof SharedArrayBuffer;
+  const rawLen = isSab ? Atomics.load(hdr, 1) : hdr[1];
   const len = Math.min(sab.byteLength - 8, rawLen >>> 0);
   if (len === 0) return "";
-  const copy = new Uint8Array(len);
-  copy.set(new Uint8Array(sab, 8, len));
+  if (!isSab) {
+    return TEXT_DECODER.decode(u8.subarray(8, 8 + len));
+  }
+  if (!views.scratch || views.scratch.byteLength < len) {
+    views.scratch = new Uint8Array(Math.max(256, len));
+  }
+  const copy = views.scratch.subarray(0, len);
+  copy.set(u8.subarray(8, 8 + len));
   return TEXT_DECODER.decode(copy);
 }
 
@@ -124,11 +157,10 @@ export function createSharedInputRing(capacity = FEX_DISP_EVENT_RING_CAPACITY) {
  * Returns true if enqueued, false if full.
  */
 export function pushEventToSharedRing(sab, event) {
-  const words = new Int32Array(sab);
-  const view = new DataView(sab);
+  const { words, view } = getSharedRingViews(sab);
   const capacity = words[2] >>> 0;
   if (capacity === 0) return false;
-  const useAtomics = typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer;
+  const useAtomics = HAS_SAB && sab instanceof SharedArrayBuffer;
   const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
   if (((tail - head) >>> 0) >= capacity) {
@@ -150,11 +182,16 @@ export function pushEventToSharedRing(sab, event) {
 }
 
 function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, cachedView = null) {
-  const words = cachedWords ?? new Int32Array(sab);
-  const view = cachedView ?? new DataView(sab);
+  let words = cachedWords;
+  let view = cachedView;
+  if (!words || !view) {
+    const cached = getSharedRingViews(sab);
+    words = words ?? cached.words;
+    view = view ?? cached.view;
+  }
   const capacity = words[2] >>> 0;
   if (capacity === 0) return 0;
-  const useAtomics = typeof SharedArrayBuffer !== "undefined" && sab instanceof SharedArrayBuffer;
+  const useAtomics = HAS_SAB && sab instanceof SharedArrayBuffer;
   let head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
   let count = 0;
@@ -186,28 +223,43 @@ function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, ca
 // - ABGR8888 (3): (a<<24)|(b<<16)|(g<<8)|r -> bytes [r, g, b, a]
 // - ARGB8888 (1): (a<<24)|(r<<16)|(g<<8)|b -> bytes [b, g, r, a]
 // - RGBA8888 (2): (r<<24)|(g<<16)|(b<<8)|a -> bytes [a, b, g, r]
+function getReusableRgbaOut(scratch, needed) {
+  if (!scratch) {
+    return { out: new Uint8Array(needed), dstU32: null };
+  }
+  if (!scratch.rgbaBuffer || scratch.rgbaBuffer.byteLength < needed) {
+    scratch.rgbaBuffer = new Uint8Array(needed);
+    scratch.rgbaU32 = new Uint32Array(
+      scratch.rgbaBuffer.buffer,
+      scratch.rgbaBuffer.byteOffset,
+      scratch.rgbaBuffer.byteLength >>> 2,
+    );
+    scratch.rgbaSubarray = null;
+    scratch.rgbaSubarrayLen = 0;
+  }
+  let out;
+  if (needed === scratch.rgbaBuffer.byteLength) {
+    out = scratch.rgbaBuffer;
+  } else if (scratch.rgbaSubarrayLen === needed && scratch.rgbaSubarray) {
+    out = scratch.rgbaSubarray;
+  } else {
+    out = scratch.rgbaBuffer.subarray(0, needed);
+    scratch.rgbaSubarray = out;
+    scratch.rgbaSubarrayLen = needed;
+  }
+  return { out, dstU32: scratch.rgbaU32 };
+}
+
 function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw, rh, scratch = null) {
   const dstRowBytes = rw * 4;
   const needed = dstRowBytes * rh;
-  let out;
-  if (scratch) {
-    if (!scratch.rgbaBuffer || scratch.rgbaBuffer.byteLength < needed) {
-      scratch.rgbaBuffer = new Uint8Array(needed);
-      scratch.rgbaU32 = new Uint32Array(
-        scratch.rgbaBuffer.buffer,
-        scratch.rgbaBuffer.byteOffset,
-        scratch.rgbaBuffer.byteLength >>> 2,
-      );
-    }
-    out = scratch.rgbaBuffer.subarray(0, needed);
-  } else {
-    out = new Uint8Array(needed);
-  }
+  const { out, dstU32: cachedDstU32 } = getReusableRgbaOut(scratch, needed);
+  const contiguous = rx === 0 && rw === width && strideBytes === dstRowBytes;
 
   if (format === FexDispPixelFormat.ABGR8888) {
-    if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
+    if (contiguous) {
       const start = ry * strideBytes;
-      out.set(src.subarray(start, start + dstRowBytes * rh));
+      out.set(src.subarray(start, start + needed));
       return out;
     }
     for (let row = 0; row < rh; row++) {
@@ -217,118 +269,77 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
     return out;
   }
 
-  if (format === FexDispPixelFormat.ARGB8888) {
-    if ((src.byteOffset & 3) === 0 && (strideBytes & 3) === 0) {
-      const srcU32 =
-        scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
-      const dstU32 =
-        scratch?.rgbaU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
-      const srcStrideU32 = strideBytes >>> 2;
-      if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
-        const sBase = ry * srcStrideU32;
-        const count = rw * rh;
-        for (let i = 0; i < count; i++) {
-          const px = srcU32[sBase + i];
-          dstU32[i] =
-            ((px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16)) >>> 0;
-        }
-        return out;
-      }
-      for (let row = 0; row < rh; row++) {
-        const sBase = (ry + row) * srcStrideU32 + rx;
-        const dBase = row * rw;
-        for (let col = 0; col < rw; col++) {
-          const px = srcU32[sBase + col];
-          dstU32[dBase + col] =
-            ((px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16)) >>> 0;
-        }
-      }
-      return out;
-    }
-    for (let row = 0; row < rh; row++) {
-      let s = (ry + row) * strideBytes + rx * 4;
-      let d = row * dstRowBytes;
-      for (let col = 0; col < rw; col++) {
-        out[d] = src[s + 2];
-        out[d + 1] = src[s + 1];
-        out[d + 2] = src[s];
-        out[d + 3] = src[s + 3];
-        s += 4;
-        d += 4;
-      }
-    }
-    return out;
-  }
-
-  if (format === FexDispPixelFormat.XRGB8888) {
-    if ((src.byteOffset & 3) === 0 && (strideBytes & 3) === 0) {
-      const srcU32 =
-        scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
-      const dstU32 =
-        scratch?.rgbaU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
-      const srcStrideU32 = strideBytes >>> 2;
-      if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
-        const sBase = ry * srcStrideU32;
-        const count = rw * rh;
-        for (let i = 0; i < count; i++) {
-          const px = srcU32[sBase + i];
-          dstU32[i] =
-            ((px & 0x0000ff00) |
-              ((px & 0x00ff0000) >>> 16) |
-              ((px & 0x000000ff) << 16) |
-              0xff000000) >>>
-            0;
-        }
-        return out;
-      }
-      for (let row = 0; row < rh; row++) {
-        const sBase = (ry + row) * srcStrideU32 + rx;
-        const dBase = row * rw;
-        for (let col = 0; col < rw; col++) {
-          const px = srcU32[sBase + col];
-          dstU32[dBase + col] =
-            ((px & 0x0000ff00) |
-              ((px & 0x00ff0000) >>> 16) |
-              ((px & 0x000000ff) << 16) |
-              0xff000000) >>>
-            0;
-        }
-      }
-      return out;
-    }
-    for (let row = 0; row < rh; row++) {
-      let s = (ry + row) * strideBytes + rx * 4;
-      let d = row * dstRowBytes;
-      for (let col = 0; col < rw; col++) {
-        out[d] = src[s + 2];
-        out[d + 1] = src[s + 1];
-        out[d + 2] = src[s];
-        out[d + 3] = 0xff;
-        s += 4;
-        d += 4;
-      }
-    }
-    return out;
-  }
-
-  // FexDispPixelFormat.RGBA8888: bytes [a, b, g, r] -> [r, g, b, a]
-  if ((src.byteOffset & 3) === 0 && (strideBytes & 3) === 0) {
+  const alignedU32 = (src.byteOffset & 3) === 0 && (strideBytes & 3) === 0;
+  if (alignedU32) {
     const srcU32 =
       scratch?.shmU32 ?? new Uint32Array(src.buffer, src.byteOffset, src.byteLength >>> 2);
     const dstU32 =
-      scratch?.rgbaU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
+      cachedDstU32 ?? new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
     const srcStrideU32 = strideBytes >>> 2;
-    if (rx === 0 && rw === width && strideBytes === dstRowBytes) {
+
+    if (format === FexDispPixelFormat.ARGB8888) {
+      if (contiguous) {
+        const sBase = ry * srcStrideU32;
+        const count = rw * rh;
+        for (let i = 0; i < count; i++) {
+          const px = srcU32[sBase + i];
+          dstU32[i] =
+            (px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16);
+        }
+        return out;
+      }
+      for (let row = 0; row < rh; row++) {
+        const sBase = (ry + row) * srcStrideU32 + rx;
+        const dBase = row * rw;
+        for (let col = 0; col < rw; col++) {
+          const px = srcU32[sBase + col];
+          dstU32[dBase + col] =
+            (px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16);
+        }
+      }
+      return out;
+    }
+
+    if (format === FexDispPixelFormat.XRGB8888) {
+      if (contiguous) {
+        const sBase = ry * srcStrideU32;
+        const count = rw * rh;
+        for (let i = 0; i < count; i++) {
+          const px = srcU32[sBase + i];
+          dstU32[i] =
+            (px & 0x0000ff00) |
+            ((px & 0x00ff0000) >>> 16) |
+            ((px & 0x000000ff) << 16) |
+            0xff000000;
+        }
+        return out;
+      }
+      for (let row = 0; row < rh; row++) {
+        const sBase = (ry + row) * srcStrideU32 + rx;
+        const dBase = row * rw;
+        for (let col = 0; col < rw; col++) {
+          const px = srcU32[sBase + col];
+          dstU32[dBase + col] =
+            (px & 0x0000ff00) |
+            ((px & 0x00ff0000) >>> 16) |
+            ((px & 0x000000ff) << 16) |
+            0xff000000;
+        }
+      }
+      return out;
+    }
+
+    // FexDispPixelFormat.RGBA8888: bytes [a, b, g, r] -> [r, g, b, a]
+    if (contiguous) {
       const sBase = ry * srcStrideU32;
       const count = rw * rh;
       for (let i = 0; i < count; i++) {
         const px = srcU32[sBase + i];
         dstU32[i] =
-          (((px & 0xff) << 24) |
-            ((px & 0xff00) << 8) |
-            ((px >>> 8) & 0xff00) |
-            (px >>> 24)) >>>
-          0;
+          ((px & 0xff) << 24) |
+          ((px & 0xff00) << 8) |
+          ((px >>> 8) & 0xff00) |
+          (px >>> 24);
       }
       return out;
     }
@@ -338,15 +349,33 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
       for (let col = 0; col < rw; col++) {
         const px = srcU32[sBase + col];
         dstU32[dBase + col] =
-          (((px & 0xff) << 24) |
-            ((px & 0xff00) << 8) |
-            ((px >>> 8) & 0xff00) |
-            (px >>> 24)) >>>
-          0;
+          ((px & 0xff) << 24) |
+          ((px & 0xff00) << 8) |
+          ((px >>> 8) & 0xff00) |
+          (px >>> 24);
       }
     }
     return out;
   }
+
+  // Unaligned byte-by-byte fallback for ARGB8888, XRGB8888, RGBA8888
+  if (format === FexDispPixelFormat.ARGB8888 || format === FexDispPixelFormat.XRGB8888) {
+    const forceOpaque = format === FexDispPixelFormat.XRGB8888;
+    for (let row = 0; row < rh; row++) {
+      let s = (ry + row) * strideBytes + rx * 4;
+      let d = row * dstRowBytes;
+      for (let col = 0; col < rw; col++) {
+        out[d] = src[s + 2];
+        out[d + 1] = src[s + 1];
+        out[d + 2] = src[s];
+        out[d + 3] = forceOpaque ? 0xff : src[s + 3];
+        s += 4;
+        d += 4;
+      }
+    }
+    return out;
+  }
+
   for (let row = 0; row < rh; row++) {
     let s = (ry + row) * strideBytes + rx * 4;
     let d = row * dstRowBytes;
@@ -397,6 +426,17 @@ export function createDisplayImports({
   let cachedRingAddr = -1;
   let cachedRingBytes = -1;
   let cachedRingView = null;
+  let cachedMemBuffer = null;
+  let cachedMemU8 = null;
+  let cachedClipboardScratch = null;
+
+  function ensureMemU8(buffer) {
+    if (cachedMemBuffer !== buffer) {
+      cachedMemBuffer = buffer;
+      cachedMemU8 = new Uint8Array(buffer);
+    }
+    return cachedMemU8;
+  }
 
   function getSurfaceFast(id) {
     if (id === lastSurfaceId && lastSurface !== null) {
@@ -461,6 +501,13 @@ export function createDisplayImports({
       return -EINVAL;
     }
     const handle = nextHandle++;
+    const fullRgbaBytes = w * h * 4;
+    let rgbaBuffer = null;
+    let rgbaU32 = null;
+    if (fullRgbaBytes <= 16 * 1024 * 1024) {
+      rgbaBuffer = new Uint8Array(fullRgbaBytes);
+      rgbaU32 = new Uint32Array(rgbaBuffer.buffer, rgbaBuffer.byteOffset, fullRgbaBytes >>> 2);
+    }
     const surface = {
       handle,
       width: w,
@@ -469,6 +516,17 @@ export function createDisplayImports({
       shmAddr: addr,
       strideBytes: stride,
       byteLength,
+      shmBuffer: null,
+      shmView: null,
+      shmU32: null,
+      rgbaBuffer,
+      rgbaU32,
+      rgbaSubarray: null,
+      rgbaSubarrayLen: 0,
+      writeSrcBuffer: null,
+      writeSrcOffset: -1,
+      writeSrcLen: -1,
+      writeSrcU32: null,
     };
     surfaces.set(handle, surface);
     lastSurfaceId = handle;
@@ -644,9 +702,18 @@ export function createDisplayImports({
     if (addr > buffer.byteLength || len > buffer.byteLength - addr) {
       return -EINVAL;
     }
-    const copy = new Uint8Array(len);
-    copy.set(new Uint8Array(buffer, addr, len));
-    const text = TEXT_DECODER.decode(copy);
+    const memU8 = ensureMemU8(buffer);
+    let srcView;
+    if (HAS_SAB && buffer instanceof SharedArrayBuffer) {
+      if (!cachedClipboardScratch || cachedClipboardScratch.byteLength < len) {
+        cachedClipboardScratch = new Uint8Array(Math.max(256, len));
+      }
+      srcView = cachedClipboardScratch.subarray(0, len);
+      srcView.set(memU8.subarray(addr, addr + len));
+    } else {
+      srcView = memU8.subarray(addr, addr + len);
+    }
+    const text = TEXT_DECODER.decode(srcView);
     lastClipboardText = text;
     writeClipboardToSharedBuffer(clipboardBuffer, text);
     onClipboardSet?.(text);
@@ -668,7 +735,7 @@ export function createDisplayImports({
     if (addr > buffer.byteLength || writeLen > buffer.byteLength - addr) {
       return -EINVAL;
     }
-    new Uint8Array(buffer, addr, writeLen).set(encoded.subarray(0, writeLen));
+    ensureMemU8(buffer).set(encoded.subarray(0, writeLen), addr);
     return writeLen;
   }
 
@@ -731,11 +798,24 @@ export function createDisplayImports({
       return 0;
     }
     if (surface.shmU32 && (rgbaPixels.byteOffset & 3) === 0) {
-      const srcU32 = new Uint32Array(
-        rgbaPixels.buffer,
-        rgbaPixels.byteOffset,
-        (rw * rh),
-      );
+      const pxCount = rw * rh;
+      let srcU32;
+      if (rgbaPixels instanceof Uint32Array) {
+        srcU32 = rgbaPixels;
+      } else if (
+        surface.writeSrcBuffer === rgbaPixels.buffer &&
+        surface.writeSrcOffset === rgbaPixels.byteOffset &&
+        surface.writeSrcLen >= pxCount &&
+        surface.writeSrcU32
+      ) {
+        srcU32 = surface.writeSrcU32;
+      } else {
+        srcU32 = new Uint32Array(rgbaPixels.buffer, rgbaPixels.byteOffset, pxCount);
+        surface.writeSrcBuffer = rgbaPixels.buffer;
+        surface.writeSrcOffset = rgbaPixels.byteOffset;
+        surface.writeSrcLen = pxCount;
+        surface.writeSrcU32 = srcU32;
+      }
       const dstU32 = surface.shmU32;
       const dstStrideU32 = surface.strideBytes >>> 2;
       const isArgb = surface.format === FexDispPixelFormat.ARGB8888 || surface.format === FexDispPixelFormat.XRGB8888;
@@ -746,17 +826,16 @@ export function createDisplayImports({
           for (let col = 0; col < rw; col++) {
             const px = srcU32[sBase + col];
             dstU32[dBase + col] =
-              ((px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16)) >>> 0;
+              (px & 0xff00ff00) | ((px & 0x00ff0000) >>> 16) | ((px & 0x000000ff) << 16);
           }
         } else {
           for (let col = 0; col < rw; col++) {
             const px = srcU32[sBase + col];
             dstU32[dBase + col] =
-              (((px & 0xff) << 24) |
-                ((px & 0xff00) << 8) |
-                ((px >>> 8) & 0xff00) |
-                (px >>> 24)) >>>
-              0;
+              ((px & 0xff) << 24) |
+              ((px & 0xff00) << 8) |
+              ((px >>> 8) & 0xff00) |
+              (px >>> 24);
           }
         }
       }

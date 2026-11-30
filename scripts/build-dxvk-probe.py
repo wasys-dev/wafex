@@ -14,6 +14,7 @@ import struct
 
 
 IMAGE_BASE = 0x140000000
+IMAGE_BASE_PE32 = 0x00400000
 SECTION_ALIGNMENT = 0x1000
 FILE_ALIGNMENT = 0x200
 TEXT_RVA = 0x1000
@@ -612,24 +613,145 @@ def build_pe64(mode: str = "probe") -> bytes:
     return bytes(image)
 
 
+def build_pe32_console() -> bytes:
+    imports = ("GetStdHandle", "WriteFile", "ExitProcess")
+    buf = bytearray()
+    idt_size = 40
+    buf.extend(b"\x00" * idt_size)
+    while len(buf) % 16:
+        buf.append(0)
+
+    ilt_offset = len(buf)
+    buf.extend(b"\x00" * ((len(imports) + 1) * 4))
+    iat_offset = len(buf)
+    buf.extend(b"\x00" * ((len(imports) + 1) * 4))
+    iat_size = (len(imports) + 1) * 4
+
+    dll_name_rva = RDATA_RVA + len(buf)
+    buf.extend(b"KERNEL32.dll\x00")
+    if len(buf) % 2:
+        buf.append(0)
+
+    struct.pack_into("<IIIII", buf, 0, RDATA_RVA + ilt_offset, 0, 0, dll_name_rva, RDATA_RVA + iat_offset)
+
+    iat_rvas = {}
+    for idx, name in enumerate(imports):
+        if len(buf) % 2:
+            buf.append(0)
+        hn_rva = RDATA_RVA + len(buf)
+        buf.extend(struct.pack("<H", 0))
+        buf.extend(name.encode("ascii") + b"\x00")
+        struct.pack_into("<I", buf, ilt_offset + idx * 4, hn_rva)
+        struct.pack_into("<I", buf, iat_offset + idx * 4, hn_rva)
+        iat_rvas[name] = RDATA_RVA + iat_offset + idx * 4
+
+    msg = b"W41_PE32_WOW64_OK\n"
+    msg_rva = RDATA_RVA + len(buf)
+    buf.extend(msg)
+    rdata_raw = bytes(buf)
+
+    code = bytearray()
+    code.extend(b"\x83\xec\x08")  # sub esp, 8
+    code.extend(b"\x6a\xf5")      # push -11 (STD_OUTPUT_HANDLE)
+    code.extend(b"\xff\x15" + struct.pack("<I", IMAGE_BASE_PE32 + iat_rvas["GetStdHandle"]))
+    code.extend(b"\x8d\x0c\x24")  # lea ecx, [esp]
+    code.extend(b"\x6a\x00")      # push 0 (lpOverlapped)
+    code.extend(b"\x51")          # push ecx (&written)
+    code.extend(b"\x6a" + struct.pack("<B", len(msg)))  # push len(msg)
+    code.extend(b"\x68" + struct.pack("<I", IMAGE_BASE_PE32 + msg_rva))
+    code.extend(b"\x50")          # push eax (hStdOut)
+    code.extend(b"\xff\x15" + struct.pack("<I", IMAGE_BASE_PE32 + iat_rvas["WriteFile"]))
+    code.extend(b"\x6a\x00")      # push 0
+    code.extend(b"\xff\x15" + struct.pack("<I", IMAGE_BASE_PE32 + iat_rvas["ExitProcess"]))
+    text_raw = bytes(code)
+
+    headers_size = FILE_ALIGNMENT
+    text_raw_aligned = align_up(len(text_raw), FILE_ALIGNMENT)
+    rdata_raw_aligned = align_up(len(rdata_raw), FILE_ALIGNMENT)
+    size_of_image = RDATA_RVA + align_up(len(rdata_raw), SECTION_ALIGNMENT)
+
+    dos_header = bytearray(64)
+    struct.pack_into("<H", dos_header, 0, 0x5A4D)
+    struct.pack_into("<I", dos_header, 0x3C, 0x40)
+
+    pe_sig = b"PE\x00\x00"
+    coff = struct.pack("<HHIIIHH", 0x014C, 2, 0, 0, 0, 224, 0x0102)
+
+    opt = bytearray(224)
+    struct.pack_into(
+        "<HBBIIIIIIIIIHHHHHHIIIIHHIIIIII",
+        opt,
+        0,
+        0x010B,             # Magic: PE32
+        14, 0,
+        text_raw_aligned,
+        rdata_raw_aligned,
+        0,
+        TEXT_RVA,
+        TEXT_RVA,
+        RDATA_RVA,          # BaseOfData
+        IMAGE_BASE_PE32,
+        SECTION_ALIGNMENT,
+        FILE_ALIGNMENT,
+        6, 0, 0, 0, 6, 0,
+        0,
+        size_of_image,
+        headers_size,
+        0,
+        3,                  # Subsystem: WINDOWS_CUI
+        0,                  # DllCharacteristics (fixed base)
+        0x100000, 0x1000,
+        0x100000, 0x1000,
+        0,
+        16,
+    )
+    struct.pack_into("<II", opt, 96 + 1 * 8, RDATA_RVA, idt_size)
+    struct.pack_into("<II", opt, 96 + 12 * 8, RDATA_RVA + iat_offset, iat_size)
+
+    text_ptr = headers_size
+    rdata_ptr = text_ptr + text_raw_aligned
+    sec_text = struct.pack("<8sIIIIIIHHI", b".text\x00\x00\x00", len(text_raw), TEXT_RVA, text_raw_aligned, text_ptr, 0, 0, 0, 0, 0x60000020)
+    sec_rdata = struct.pack("<8sIIIIIIHHI", b".rdata\x00\x00", len(rdata_raw), RDATA_RVA, rdata_raw_aligned, rdata_ptr, 0, 0, 0, 0, 0x40000040)
+
+    image = bytearray()
+    image.extend(dos_header)
+    image.extend(pe_sig)
+    image.extend(coff)
+    image.extend(opt)
+    image.extend(sec_text)
+    image.extend(sec_rdata)
+    image.extend(b"\x00" * (headers_size - len(image)))
+    image.extend(text_raw)
+    image.extend(b"\x00" * (text_raw_aligned - len(text_raw)))
+    image.extend(rdata_raw)
+    image.extend(b"\x00" * (rdata_raw_aligned - len(rdata_raw)))
+    return bytes(image)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Output Win64 PE32+ executable path.")
-    parser.add_argument("--mode", choices=("probe", "d3d11-present"), default="probe", help="Generator mode (default: probe).")
+    parser.add_argument("--mode", choices=("probe", "d3d11-present", "pe32-console"), default="probe", help="Generator mode (default: probe).")
     parser.add_argument("--manifest-out", type=Path, help="Optional JSON manifest output path.")
     parser.add_argument("--dry-run", action="store_true", help="Build in memory and emit manifest without writing output exe.")
     args = parser.parse_args()
 
-    pe_bytes = build_pe64(mode=args.mode)
+    pe_bytes = build_pe32_console() if args.mode == "pe32-console" else build_pe64(mode=args.mode)
     if not args.dry_run:
         out_path = args.output.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(pe_bytes)
 
     if args.mode == "d3d11-present":
+        machine = "AMD64"
         imports = list(KERNEL32_IMPORTS) + list(USER32_IMPORTS)
         probes = ["user32.dll:CreateWindowExA", "d3d11.dll:D3D11CreateDeviceAndSwapChain", "IDXGISwapChain::Present"]
+    elif args.mode == "pe32-console":
+        machine = "I386"
+        imports = ["GetStdHandle", "WriteFile", "ExitProcess"]
+        probes = ["kernel32.dll:WriteFile", "kernel32.dll:ExitProcess"]
     else:
+        machine = "AMD64"
         imports = list(KERNEL32_IMPORTS[:5])
         probes = ["d3d11.dll:D3D11CreateDevice", "d3d9.dll:Direct3DCreate9"]
 
@@ -639,7 +761,7 @@ def main():
         "dryRun": args.dry_run,
         "output": str(args.output.resolve()),
         "sizeBytes": len(pe_bytes),
-        "machine": "AMD64",
+        "machine": machine,
         "subsystem": "WINDOWS_CUI",
         "imports": imports,
         "probes": probes,

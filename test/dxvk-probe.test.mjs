@@ -105,3 +105,49 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-dxvk-probe.py --mode pe32-console emits valid 32-bit x86 PE32 executable", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-pe32-console-"));
+  try {
+    const exePath = path.join(tmpDir, "pe32-console.exe");
+    const manifestPath = path.join(tmpDir, "pe32-console.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--mode",
+        "pe32-console",
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.mode, "pe32-console");
+    assert.equal(manifest.machine, "I386");
+    assert.equal(manifest.subsystem, "WINDOWS_CUI");
+    assert.deepEqual(manifest.imports, ["GetStdHandle", "WriteFile", "ExitProcess"]);
+
+    const pe = fs.readFileSync(exePath);
+    assert.equal(pe.byteLength, manifest.sizeBytes);
+    assert.equal(pe.readUInt16LE(0), 0x5a4d);
+    const peOff = pe.readUInt32LE(0x3c);
+    assert.equal(pe.subarray(peOff, peOff + 4).toString("ascii"), "PE\0\0");
+    assert.equal(pe.readUInt16LE(peOff + 4), 0x014c); // IMAGE_FILE_MACHINE_I386
+    assert.equal(pe.readUInt16LE(peOff + 20), 224); // SizeOfOptionalHeader
+    assert.equal(pe.readUInt16LE(peOff + 24), 0x010b); // PE32 OptionalHeader magic
+    assert.equal(pe.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+
+    const text = pe.toString("latin1");
+    for (const marker of ["KERNEL32.dll", "GetStdHandle", "WriteFile", "ExitProcess", "W41_PE32_WOW64_OK\n"]) {
+      assert.ok(text.includes(marker), `missing marker ${marker}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
