@@ -1291,3 +1291,67 @@ test("assemble-wine-rootfs --include-wow64 extracts i386-windows PE DLLs without
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs Pass 2 --local-debs with amd64+i386 debs and --include-wow64 stages PE DLLs without i386 ELF libs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-wow64-pass2-test-"));
+  try {
+    const pkg64 = path.join(tmpDir, "pkg64");
+    fs.mkdirSync(path.join(pkg64, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkg64, "DEBIAN/control"),
+      "Package: wine64\nVersion: 9.0\nArchitecture: amd64\nMaintainer: test\nDescription: test\n",
+    );
+    fs.mkdirSync(path.join(pkg64, "usr/lib/wine"), { recursive: true });
+    fs.writeFileSync(path.join(pkg64, "usr/lib/wine/wine64"), "ELF_WINE64");
+
+    const pkg32 = path.join(tmpDir, "pkg32");
+    fs.mkdirSync(path.join(pkg32, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkg32, "DEBIAN/control"),
+      "Package: libwine\nVersion: 9.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    fs.mkdirSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows"), { recursive: true });
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"), "PE_NTDLL_32");
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"), "PE_K32_32");
+    fs.mkdirSync(path.join(pkg32, "usr/lib/i386-linux-gnu"), { recursive: true });
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/libc.so.6"), "ELF_I386_SHOULD_NOT_STAGE");
+
+    const debsDir = path.join(tmpDir, "debs");
+    fs.mkdirSync(debsDir, { recursive: true });
+    execFileSync("dpkg-deb", ["--build", pkg64, path.join(debsDir, "wine64_9.0_amd64.deb")]);
+    execFileSync("dpkg-deb", ["--build", pkg32, path.join(debsDir, "libwine_9.0_i386.deb")]);
+
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--local-debs",
+      debsDir,
+      "--include-wow64",
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.includeWow64, true);
+    assert.deepEqual(manifest.extractedDebs, ["wine64_9.0_amd64.deb"]);
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"));
+
+    const rootfs = path.join(workDir, "rootfs");
+    assert.equal(fs.readFileSync(path.join(rootfs, "usr/lib/wine/wine64"), "utf8"), "ELF_WINE64");
+    assert.equal(
+      fs.readFileSync(path.join(rootfs, "usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"), "utf8"),
+      "PE_NTDLL_32",
+    );
+    assert.ok(!fs.existsSync(path.join(rootfs, "usr/lib/i386-linux-gnu/libc.so.6")));
+    assert.equal(
+      fs.readlinkSync(path.join(rootfs, "usr/lib/x86_64-linux-gnu/wine/i386-windows")),
+      "../../i386-linux-gnu/wine/i386-windows",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

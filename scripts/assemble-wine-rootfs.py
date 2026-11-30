@@ -549,19 +549,24 @@ def is_core_wow64_pe(filename: str) -> bool:
     return False
 
 
-def stage_wow64_pe(rootfs: Path, local_debs: Path | None, download_apt: bool) -> list[str]:
+def stage_wow64_pe(
+    rootfs: Path,
+    local_debs: Path | None,
+    download_apt: bool,
+    debs_dir: Path | None = None,
+) -> list[str]:
     staged = []
     with tempfile.TemporaryDirectory(prefix="fex-wow64-") as tmp_str:
         tmp_dir = Path(tmp_str)
-        deb_dir = tmp_dir / "debs"
         extract_dir = tmp_dir / "extract"
-        deb_dir.mkdir(parents=True, exist_ok=True)
         extract_dir.mkdir(parents=True, exist_ok=True)
 
         deb_files = []
         if download_apt:
-            subprocess.run(["apt-get", "download", "libwine:i386"], cwd=deb_dir, check=True)
-            deb_files = sorted(deb_dir.glob("*.deb"))
+            dl_dir = debs_dir if debs_dir is not None else (tmp_dir / "debs")
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["apt-get", "download", "libwine:i386"], cwd=dl_dir, check=True)
+            deb_files = sorted(p for p in dl_dir.glob("*.deb") if "i386" in p.name)
         elif local_debs is not None:
             resolved = local_debs.resolve(strict=True)
             deb_files = sorted(p for p in resolved.glob("*.deb") if "i386" in p.name)
@@ -659,6 +664,8 @@ def main():
             pkgs = resolve_apt_packages(apt_packages)
             subprocess.run(["apt-get", "download", *pkgs], cwd=debs_dir, check=True)
             for deb in sorted(debs_dir.glob("*.deb")):
+                if args.include_wow64 and "i386" in deb.name:
+                    continue
                 subprocess.run(["dpkg-deb", "-x", str(deb), str(rootfs)], check=True)
                 extracted_debs.append(deb.name)
 
@@ -671,7 +678,7 @@ def main():
 
         staged_wow64_files = []
         if args.include_wow64:
-            staged_wow64_files = stage_wow64_pe(rootfs, args.local_debs, args.download_apt)
+            staged_wow64_files = stage_wow64_pe(rootfs, args.local_debs, args.download_apt, debs_dir=debs_dir)
 
         if args.slim_rootfs:
             prune_non_runtime_docs(rootfs)
