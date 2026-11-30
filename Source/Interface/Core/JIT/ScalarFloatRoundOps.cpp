@@ -5,9 +5,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
+  bool IsDeadScalarFloatRoundResult(IR::Ref CodeNode, std::string_view Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t ScalarRoundDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 VFToIScalarInsert "
@@ -49,10 +59,18 @@ namespace {
     }
 
     auto& Function = Context.Function;
-    const uint32_t DestinationLocal = ScalarRoundDestinationLocal(CodeNode);
+    const bool DeadResult = IsDeadScalarFloatRoundResult(CodeNode, IR::GetName(IROp->Op));
+    const uint32_t DestinationLocal = DeadResult ? 0 : ScalarRoundDestinationLocal(CodeNode);
+    const bool SameOperand = !DeadResult && IsSameOperand(Op->Vector1, Op->Vector2);
 
     // Snapshot both inputs before writing the destination, which may alias either one.
-    EmitFPRValue(Function, Context.IR, Op->Vector2);
+    if (SameOperand) {
+      EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+    } else {
+      EmitFPRValue(Function, Context.IR, Op->Vector2);
+    }
     if (IROp->ElementSize == IR::OpSize::i32Bit) {
       Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract the low f32 scalar round source");
       Function.I64ExtendI32U();
@@ -61,20 +79,24 @@ namespace {
     }
     Function.LocalSet(WasmScratchLocal0);
 
-    EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
-    Function.LocalSet(WasmSystemVectorLocal);
+    if (!DeadResult && !SameOperand) {
+      EmitVectorValue(Function, Context.IR, Op->Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+    }
 
     EmitRoundScalar(Context, IROp->ElementSize, Op->Round, Op->SuppressPrecision);
 
-    Function.LocalGet(WasmSystemVectorLocal);
-    Function.LocalGet(WasmScratchLocal2);
-    if (IROp->ElementSize == IR::OpSize::i32Bit) {
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert rounded f32 scalar into the result");
-    } else {
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert rounded f64 scalar into the result");
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmScratchLocal2);
+      if (IROp->ElementSize == IR::OpSize::i32Bit) {
+        Function.I32WrapI64();
+        Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert rounded f32 scalar into the result");
+      } else {
+        Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert rounded f64 scalar into the result");
+      }
+      Function.LocalSet(DestinationLocal);
     }
-    Function.LocalSet(DestinationLocal);
 
     // ZeroUpperBits concerns the non-returned upper half of a 256-bit AVX value.
     // This lowering accepts only the 128-bit SSE/AVX form, whose remaining lanes
