@@ -66,7 +66,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.equal(manifest.mode, "d3d11-present");
     assert.equal(manifest.machine, "AMD64");
     assert.equal(manifest.subsystem, "WINDOWS_CUI");
-    for (const imp of ["CreateWindowExA", "ShowWindow", "GetModuleHandleA", "GetLastError", "Sleep"]) {
+    for (const imp of ["CreateWindowExA", "ShowWindow", "GetModuleHandleA", "GetLastError", "Sleep", "GetTickCount64"]) {
       assert.ok(manifest.imports.includes(imp), `missing import ${imp}`);
     }
 
@@ -88,18 +88,18 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "d3d11.dll",
       "D3D11CreateDeviceAndSwapChain",
       "DXVK_PRESENT_STEP0_START",
-      "DXVK_PRESENT_STEP1_HWND",
+      "DXVK_PRESENT_HWND_OK",
       "DXVK_PRESENT_STEP2_D3D11_DLL",
-      "DXVK_PRESENT_STEP3_DEVICE_OK",
+      "DXVK_D3D11_DEVICE_OK",
       "DXVK_PRESENT_STEP3_DEVICE_ERR 0x",
       "DXVK_PRESENT_STEP4_GETBUF_OK",
       "DXVK_PRESENT_STEP5_RTV_OK",
-      "DXVK_D3D11_PRESENT_OK",
-      "d3d9.dll",
-      "Direct3DCreate9",
+      "DXVK_PRESENT_FRAMES_OK",
+      "DXVK_PRESENT_FPS=",
       "DXVK_D3D9_OK",
       "GetLastError",
       "Sleep",
+      "GetTickCount64",
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker}`);
     }
@@ -115,8 +115,9 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x01, 0x00, 0x00])));
     // Present vtable call [rax+0x40]
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x50, 0x40])));
-    // Loop count 6 (cmp esi, 6)
-    assert.ok(textSection.includes(Buffer.from([0xff, 0xc6, 0x83, 0xfe, 0x06])));
+    // Sleep(25) and loop count 24 (cmp esi, 24)
+    assert.ok(textSection.includes(Buffer.from([0xb9, 0x19, 0x00, 0x00, 0x00])));
+    assert.ok(textSection.includes(Buffer.from([0xff, 0xc6, 0x83, 0xfe, 0x18])));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -234,7 +234,7 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const fastRunText = fs.readFileSync(fastRunPath, "utf8");
-    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
+    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe=/);
     assert.match(fastRunText, /LD_LIBRARY_PATH=/);
     assert.match(fastRunText, /WINELOADER=/);
     assert.match(fastRunText, /WINESERVER=/);
@@ -1409,30 +1409,44 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
         "[System\\\\CurrentControlSet\\\\Services\\\\wineusb] 1700000000",
         '"Start"=dword:00000001',
         "",
+        "[System\\\\ControlSet001\\\\Services\\\\Winedevice1] 1700000000",
+        '"Start"=dword:00000003',
+        "",
         "[System\\\\CurrentControlSet\\\\Services\\\\RpcSs] 1700000000",
+        '"Start"=dword:00000002',
+        "",
+        "[System\\\\ControlSet001\\\\Services\\\\CustomAppSvc] 1700000000",
         '"Start"=dword:00000002',
         "",
       ].join("\n"),
     );
 
     const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
     execFileSync("python3", [
       path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
       "--work-dir",
       workDir,
       "--preseed-prefix",
       preseedDir,
+      "--manifest-out",
+      manifestPath,
     ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.preseededDisabledServices, 5);
 
     const sysReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8");
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\MountMgr\] 1700000000\n"Start"=dword:00000004/);
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\WineBus\] 1700000000\n"Start"=dword:00000004/);
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\wineusb\] 1700000000\n"Start"=dword:00000004/);
-    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\RpcSs\] 1700000000\n"Start"=dword:00000002/);
+    assert.match(sysReg, /\[System\\\\ControlSet001\\\\Services\\\\Winedevice1\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\RpcSs\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\ControlSet001\\\\Services\\\\CustomAppSvc\] 1700000000\n"Start"=dword:00000002/);
 
     const fastRunText = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
-    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
-    assert.match(fastRunText, /mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys=/);
+    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe=/);
+    assert.match(fastRunText, /mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe=/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

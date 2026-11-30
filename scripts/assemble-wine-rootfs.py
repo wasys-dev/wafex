@@ -159,9 +159,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe=}"\n'
         "else\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe=}"\n'
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
@@ -378,13 +378,20 @@ HEAVY_AUTOSTART_SERVICES = {
     "spooler",
     "sharedgpuresources",
     "winebth",
+    "winedevice1",
+    "winedevice2",
+    "rpcss",
+    "schedsvc",
+    "winmgmt",
+    "termsrv",
+    "wuauserv",
 }
 
 _SERVICE_SECTION_RE = re.compile(
-    r"^\[System\\\\CurrentControlSet\\\\Services\\\\([^\\\]]+)\]",
+    r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
     re.IGNORECASE,
 )
-_START_AUTO_RE = re.compile(r'^("Start"\s*=\s*dword:)0000000[012](\s*)$', re.IGNORECASE)
+_START_AUTO_RE = re.compile(r'^("Start"\s*=\s*dword:)0000000[0123](\s*)$', re.IGNORECASE)
 
 
 def disable_heavy_autostart_services(prefix_dir: Path) -> int:
@@ -425,7 +432,7 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
 
     wineprefix_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, wineprefix_dst, symlinks=True)
-    disable_heavy_autostart_services(wineprefix_dst)
+    disabled_count = disable_heavy_autostart_services(wineprefix_dst)
     has_kernel32 = (wineprefix_dst / "drive_c/windows/system32/kernel32.dll").is_file()
     _, has_sysreg_header = inspect_preseed_system_reg(wineprefix_dst)
     update_ts = wineprefix_dst / ".update-timestamp"
@@ -436,7 +443,7 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
 
     root_wine_link.parent.mkdir(parents=True, exist_ok=True)
     root_wine_link.symlink_to("/tmp/wineprefix")
-    return ["tmp/wineprefix"]
+    return ["tmp/wineprefix"], disabled_count
 
 
 def ensure_dynamic_linker_symlink(rootfs: Path):
@@ -805,8 +812,9 @@ def main():
         created_wine_paths = ensure_wine_paths(rootfs)
 
         preseeded_targets = []
+        preseeded_disabled_services = 0
         if args.preseed_prefix is not None:
-            preseeded_targets = stage_preseed_prefix(rootfs, args.preseed_prefix)
+            preseeded_targets, preseeded_disabled_services = stage_preseed_prefix(rootfs, args.preseed_prefix)
 
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True) if args.dxvk_tarball is not None else None
         if dxvk_tarball_path is None and args.download_dxvk:
@@ -858,6 +866,7 @@ def main():
         if args.local_debs is not None and args.local_debs.is_dir():
             extracted_debs = sorted(p.name for p in args.local_debs.glob("*.deb"))
         preseeded_targets = ["tmp/wineprefix"] if args.preseed_prefix is not None else []
+        preseeded_disabled_services = 0
         staged_dxvk_dlls = []
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
@@ -887,6 +896,7 @@ def main():
         "dxvkProbe": staged_dxvk_probe,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
+        "preseededDisabledServices": preseeded_disabled_services,
         "preseededHasKernel32": bool(
             args.preseed_prefix is not None
             and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  FexGpuVulkanOpcode,
+  createVulkanWebGPUExecutor,
+  vkFormatToWebGpu,
+} from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+
+test("vkFormatToWebGpu maps DXVK swapchain formats B8G8R8A8_UNORM, R8G8B8A8_UNORM, and B8G8R8A8_SRGB", () => {
+  assert.equal(vkFormatToWebGpu(44), "bgra8unorm"); // VK_FORMAT_B8G8R8A8_UNORM
+  assert.equal(vkFormatToWebGpu(37), "rgba8unorm"); // VK_FORMAT_R8G8B8A8_UNORM
+  assert.equal(vkFormatToWebGpu(50), "bgra8unorm-srgb"); // VK_FORMAT_B8G8R8A8_SRGB
+});
+
+test("VulkanWebGPUExecutor handles repeated swapchain presents, clear values, and depth view caching without leaking", () => {
+  let getCurrentTexCalls = 0;
+  let swapchainCreateViewCalls = 0;
+  let depthCreateTextureCalls = 0;
+  let depthCreateViewCalls = 0;
+  const renderPassClearValues = [];
+  const presents = [];
+  const configuredFormats = [];
+
+  const mockDevice = {
+    queue: {
+      writeBuffer: () => {},
+      submit: () => {},
+    },
+    createTexture: () => {
+      depthCreateTextureCalls++;
+      return {
+        createView: () => {
+          depthCreateViewCalls++;
+          return { __depthView: depthCreateViewCalls };
+        },
+        destroy: () => {},
+      };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPassClearValues.push(desc.colorAttachments[0].clearValue);
+        return {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const mockCanvas = { width: 0, height: 0 };
+  const mockCanvasContext = {
+    configure: (opts) => {
+      configuredFormats.push(opts.format);
+      if (opts.format === "bgra8unorm-srgb") {
+        throw new Error("srgb configure unsupported on mock canvas");
+      }
+    },
+    getCurrentTexture: () => {
+      getCurrentTexCalls++;
+      return {
+        createView: () => {
+          swapchainCreateViewCalls++;
+          return { __scView: swapchainCreateViewCalls };
+        },
+      };
+    },
+  };
+
+  const executor = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: mockCanvas,
+    canvasContext: mockCanvasContext,
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  // Swapchain with B8G8R8A8_SRGB falls back cleanly to bgra8unorm without throwing
+  executor.executeBatch([
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
+      swapchainId: 1,
+      dispHandle: 7,
+      width: 640,
+      height: 480,
+      format: 50,
+    },
+  ]);
+  assert.deepEqual(configuredFormats, ["bgra8unorm-srgb", "bgra8unorm"]);
+  assert.equal(mockCanvas.width, 640);
+  assert.equal(mockCanvas.height, 480);
+
+  // Repeat 24 presents with alternating clear values and non-finite clear guard
+  for (let frame = 0; frame < 24; frame++) {
+    const isEven = (frame & 1) === 0;
+    executor.executeBatch([
+      {
+        type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
+        swapchainId: 1,
+        flags: 0,
+        loadOp: 1,
+        r: isEven ? 0.95 : 0.1,
+        g: isEven ? 0.25 : 0.85,
+        b: isEven ? 0.15 : 0.35,
+        a: frame === 0 ? Number.NaN : 1.0,
+      },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: frame % 3, dispHandle: 7 },
+    ]);
+  }
+
+  assert.equal(presents.length, 24);
+  assert.equal(getCurrentTexCalls, 24);
+  assert.equal(swapchainCreateViewCalls, 24);
+  assert.equal(depthCreateTextureCalls, 0);
+  assert.equal(depthCreateViewCalls, 0);
+  assert.deepEqual(renderPassClearValues[0], { r: 0.95, g: 0.25, b: 0.15, a: 1 });
+  assert.deepEqual(renderPassClearValues[1], { r: 0.1, g: 0.85, b: 0.35, a: 1 });
+});
+
+test("VulkanWebGPUExecutor degrades gracefully for empty descriptor sets, missing layouts, and null canvas textures", () => {
+  const setBindGroupCalls = [];
+  const createBindGroupCalls = [];
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({ __id: "bgl" }),
+    createPipelineLayout: () => ({ __id: "pl" }),
+    createRenderPipeline: () => ({
+      getBindGroupLayout: (setIndex) => {
+        if (setIndex === 2) throw new Error("unused set index");
+        return { __id: `set-${setIndex}` };
+      },
+    }),
+    createBindGroup: (desc) => {
+      createBindGroupCalls.push(desc);
+      return { __gpuBindGroup: true, entries: desc.entries };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (idx, bg) => setBindGroupCalls.push({ idx, bg }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const mockCanvasContext = {
+    configure: () => {},
+    getCurrentTexture: () => {
+      throw new Error("canvas texture temporarily unavailable");
+    },
+  };
+
+  const executor = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: mockCanvasContext,
+    format: "bgra8unorm",
+  });
+
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT, layoutId: 10, bindingCount: 0, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 20, setLayoutId: 10, pushConstBytes: 0, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 10, flags: 0 },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 40,
+      layoutId: 20,
+      vertexModuleId: 0,
+      fragmentModuleId: 0,
+      flags: 0,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, flags: 0, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 40 },
+    // Empty descriptor set on valid setIndex 0 -> creates empty GPUBindGroup (not raw JS object)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 30, flags: 0 },
+    // Missing/unused setIndex 2 -> getBindGroupLayout throws, gracefully skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 2, groupId: 30, flags: 0 },
+    // MRT pass with null canvas texture -> no TypeError
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [], flags: 0, r: 0.2, g: 0.4, b: 0.6, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(createBindGroupCalls.length, 1);
+  assert.deepEqual(createBindGroupCalls[0].entries, []);
+  assert.equal(setBindGroupCalls.length, 1);
+  assert.equal(setBindGroupCalls[0].idx, 0);
+  assert.equal(setBindGroupCalls[0].bg.__gpuBindGroup, true);
+});
