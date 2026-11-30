@@ -105,6 +105,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DXVK_PRESENT_FRAME0_OK",
       "DXVK_PRESENT_FRAMES_OK",
       "DXVK_PRESENT_FPS=",
+      "DXVK_D3D9_CALL",
       "DXVK_D3D9_OK",
       "GetLastError",
       "Sleep",
@@ -123,8 +124,8 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.ok(textSection.includes(Buffer.from([0xbe, 0x03, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0x89, 0xc7, 0xff, 0xce])));
     assert.ok(textSection.includes(Buffer.from([0xb9, 0xd0, 0x07, 0x00, 0x00])));
-    // Direct3DCreate9(32): mov ecx, 32; call rax
-    assert.ok(textSection.includes(Buffer.from([0xb9, 0x20, 0x00, 0x00, 0x00, 0xff, 0xd0])));
+    // Direct3DCreate9(32): mov ecx, 32; call rdi
+    assert.ok(textSection.includes(Buffer.from([0xb9, 0x20, 0x00, 0x00, 0x00, 0xff, 0xd7])));
     // ClearRenderTargetView vtable call [rax+0x190]
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x01, 0x00, 0x00])));
     // Present vtable call [rax+0x40]
@@ -235,6 +236,7 @@ test("build-dxvk-probe.py --mode d3d11-present --subsystem gui emits WINDOWS_GUI
       "DXVK_PRESENT_FRAME0_OK",
       "DXVK_PRESENT_FRAMES_OK",
       "DXVK_PRESENT_FPS=",
+      "DXVK_D3D9_CALL",
       "DXVK_D3D9_OK",
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker}`);
