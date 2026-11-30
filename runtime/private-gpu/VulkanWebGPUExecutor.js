@@ -1252,8 +1252,13 @@ export function createVulkanWebGPUExecutor({
           state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
           state.inRenderPass = true;
           const { entry } = getOrCreateSoftFramebuffer(state.activeSwapchainId);
-          if (cmd.loadOp !== 0) {
-            clearRgbaBuffer(entry.pixels, entry.width, entry.height, null, cmd.r, cmd.g, cmd.b, cmd.a);
+          if ((cmd.flags & 2) === 0 && cmd.loadOp !== 0) {
+            const r = Number.isFinite(cmd.r) ? cmd.r : 0;
+            const g = Number.isFinite(cmd.g) ? cmd.g : 0;
+            const b = Number.isFinite(cmd.b) ? cmd.b : 0;
+            const a = Number.isFinite(cmd.a) ? cmd.a : 1;
+            state.stats.lastClearColor = { r, g, b, a };
+            clearRgbaBuffer(entry.pixels, entry.width, entry.height, null, r, g, b, a);
           }
           break;
         }
@@ -1313,7 +1318,12 @@ export function createVulkanWebGPUExecutor({
             display.writeSurfaceRgba(dispHandle, entry.pixels, 0, 0, entry.width, entry.height);
             display.imports.fex_disp_v1.surface_present(dispHandle, 0, 0, entry.width, entry.height, 1);
           }
-          onPresent?.({ swapchainId: scId, imageIndex: cmd.imageIndex, dispHandle });
+          onPresent?.({
+            swapchainId: scId,
+            imageIndex: cmd.imageIndex,
+            dispHandle,
+            clearColor: state.stats.lastClearColor ? { ...state.stats.lastClearColor } : null,
+          });
           break;
         }
         default:

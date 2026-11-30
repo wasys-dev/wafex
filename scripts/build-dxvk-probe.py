@@ -410,8 +410,8 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
-    # Retry CreateWindowExA up to 60 times with Sleep(1000) (60s) if it returns NULL
-    asm.emit(b"\xbe\x3c\x00\x00\x00")  # mov esi, 60
+    # Retry CreateWindowExA up to 3 times with Sleep(2000) if it returns NULL
+    asm.emit(b"\xbe\x03\x00\x00\x00")  # mov esi, 3
     asm.label("hwnd_retry")
     # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 64, 64, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
@@ -433,7 +433,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x89\xc7")  # mov edi, eax
     asm.emit(b"\xff\xce")  # dec esi
     asm.jz_label("fail_step1")
-    asm.emit(b"\xb9\xe8\x03\x00\x00")  # mov ecx, 1000
+    asm.emit(b"\xb9\xd0\x07\x00\x00")  # mov ecx, 2000
     asm.call_iat(iat_rvas["Sleep"])
     asm.jmp_label("hwnd_retry")
     asm.label("hwnd_ok")
