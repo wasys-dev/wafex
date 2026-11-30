@@ -267,11 +267,23 @@ int main() {
   VkBool32 surf_supported = VK_FALSE;
   CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0, surface, &surf_supported) == VK_SUCCESS && surf_supported == VK_TRUE);
   VkSurfaceCapabilitiesKHR surf_caps{};
-  CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &surf_caps) == VK_SUCCESS && surf_caps.minImageCount >= 2);
+  CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &surf_caps) == VK_SUCCESS &&
+        surf_caps.minImageCount >= 2 && surf_caps.maxImageCount >= 4 &&
+        (surf_caps.supportedUsageFlags & 0x16u) == 0x16u &&
+        (surf_caps.supportedCompositeAlpha & 1u) != 0u);
   uint32_t fmt_count = 0;
-  CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, nullptr) == VK_SUCCESS && fmt_count >= 1);
+  CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, nullptr) == VK_SUCCESS && fmt_count >= 3);
   std::vector<VkSurfaceFormatKHR> fmts(fmt_count);
   CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, fmts.data()) == VK_SUCCESS);
+  auto has_surface_fmt = [&](uint32_t target_fmt) {
+    for (const auto& f : fmts) {
+      if (f.format == target_fmt) return true;
+    }
+    return false;
+  };
+  CHECK(has_surface_fmt(44u /* VK_FORMAT_B8G8R8A8_UNORM */));
+  CHECK(has_surface_fmt(37u /* VK_FORMAT_R8G8B8A8_UNORM */));
+  CHECK(has_surface_fmt(50u /* VK_FORMAT_B8G8R8A8_SRGB */));
   uint32_t pm_count = 0;
   CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, nullptr) == VK_SUCCESS && pm_count >= 1);
   std::vector<uint32_t> pms(pm_count);
@@ -497,6 +509,24 @@ int main() {
   CHECK(mock.submit_calls == 2);
   CHECK(mock.last_flags == FEX_GPU_SUBMIT_PRESENT);
   CHECK(mock.decoded.back().type == FEX_GPU_VK_CMD_QUEUE_PRESENT);
+
+  // Wave 40: verify DXVK R8G8B8A8_UNORM swapchain + AcquireNextImageKHR + QueuePresentKHR.
+  VkSwapchainCreateInfoKHR dxvk_sci{};
+  dxvk_sci.minImageCount = 2;
+  dxvk_sci.imageFormat = 37u /* VK_FORMAT_R8G8B8A8_UNORM */;
+  dxvk_sci.imageExtent = {256, 256};
+  dxvk_sci.imageArrayLayers = 1;
+  VkSwapchainKHR dxvk_sc = nullptr;
+  CHECK(fex_vkCreateSwapchainKHR(dev, &dxvk_sci, nullptr, &dxvk_sc) == VK_SUCCESS && dxvk_sc != nullptr);
+  uint32_t dxvk_img_count = 0;
+  CHECK(fex_vkGetSwapchainImagesKHR(dev, dxvk_sc, &dxvk_img_count, nullptr) == VK_SUCCESS && dxvk_img_count >= 2);
+  uint32_t dxvk_img_idx = 99u;
+  CHECK(fex_vkAcquireNextImageKHR(dev, dxvk_sc, UINT64_MAX, nullptr, nullptr, &dxvk_img_idx) == VK_SUCCESS &&
+        dxvk_img_idx == 0u);
+  VkResult dxvk_present_res = VK_ERROR_INITIALIZATION_FAILED;
+  VkPresentInfoKHR dxvk_pi{0, nullptr, 0, nullptr, 1, &dxvk_sc, &dxvk_img_idx, &dxvk_present_res};
+  CHECK(fex_vkQueuePresentKHR(queue, &dxvk_pi) == VK_SUCCESS && dxvk_present_res == VK_SUCCESS);
+  fex_vkDestroySwapchainKHR(dev, dxvk_sc, nullptr);
 
   CHECK(fex_vkWaitForFences(dev, 0, nullptr, VK_TRUE, ~0ULL) == VK_SUCCESS);
   CHECK(fex_vkResetFences(dev, 0, nullptr) == VK_SUCCESS);

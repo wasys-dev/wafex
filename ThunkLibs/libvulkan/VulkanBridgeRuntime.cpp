@@ -595,11 +595,13 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   sc->id = device->next_resource_id++;
   sc->disp_handle = 1;
   sc->image_count = std::max<uint32_t>(2u, pCreateInfo->minImageCount);
+  const uint32_t width = pCreateInfo->imageExtent.width ? pCreateInfo->imageExtent.width : 256u;
+  const uint32_t height = pCreateInfo->imageExtent.height ? pCreateInfo->imageExtent.height : 256u;
   for (uint32_t i = 0; i < sc->image_count; ++i) {
     auto* img = new VkImage_T();
     img->id = device->next_resource_id++;
-    img->width = pCreateInfo->imageExtent.width ? pCreateInfo->imageExtent.width : 256u;
-    img->height = pCreateInfo->imageExtent.height ? pCreateInfo->imageExtent.height : 256u;
+    img->width = width;
+    img->height = height;
     img->format = pCreateInfo->imageFormat;
     sc->images.push_back(img);
   }
@@ -607,8 +609,8 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   FexGpuVkCmdCreateSwapchain pkt{};
   pkt.swapchain_id = sc->id;
   pkt.disp_handle = sc->disp_handle;
-  pkt.width = pCreateInfo->imageExtent.width;
-  pkt.height = pCreateInfo->imageExtent.height;
+  pkt.width = width;
+  pkt.height = height;
   pkt.format = pCreateInfo->imageFormat;
   pkt.image_count = sc->image_count;
   device->Enqueue(FEX_GPU_VK_CMD_CREATE_SWAPCHAIN, pkt);
@@ -623,7 +625,7 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
   (void)timeout;
   (void)semaphore;
   (void)fence;
-  if (!swapchain || !pImageIndex) {
+  if (!swapchain || swapchain->image_count == 0u || !pImageIndex) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pImageIndex = swapchain->next_image;
@@ -644,7 +646,9 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   queue->device->Enqueue(FEX_GPU_VK_CMD_QUEUE_PRESENT, pkt);
   queue->device->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
   if (pPresentInfo->pResults) {
-    pPresentInfo->pResults[0] = VK_SUCCESS;
+    for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
+      pPresentInfo->pResults[i] = VK_SUCCESS;
+    }
   }
   return VK_SUCCESS;
 }
@@ -1940,11 +1944,12 @@ VkResult fex_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevic
   if (!pSurfaceFormatCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  static constexpr VkSurfaceFormatKHR kFormats[2] = {
+  static constexpr VkSurfaceFormatKHR kFormats[3] = {
       {VK_FORMAT_B8G8R8A8_UNORM, 0u},
+      {37u /* VK_FORMAT_R8G8B8A8_UNORM */, 0u},
       {VK_FORMAT_B8G8R8A8_SRGB, 0u},
   };
-  constexpr uint32_t kCount = 2u;
+  constexpr uint32_t kCount = 3u;
   if (!pSurfaceFormats) {
     *pSurfaceFormatCount = kCount;
     return VK_SUCCESS;
