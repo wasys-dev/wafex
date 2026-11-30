@@ -111,6 +111,7 @@ def build_rdata(mode: str = "probe"):
             ("msg_step2_err", b"DXVK_PRESENT_STEP2_D3D11_ERR 0x"),
             ("msg_step3_ok", b"DXVK_D3D11_DEVICE_OK\n"),
             ("msg_step3_err", b"DXVK_PRESENT_STEP3_DEVICE_ERR 0x"),
+            ("msg_swapchain_ok", b"DXVK_D3D11_SWAPCHAIN_OK\n"),
             ("msg_swapchain_err", b"DXVK_D3D11_SWAPCHAIN_ERR=0x"),
             ("msg_headless_ok", b"DXVK_D3D11_HEADLESS_OK\n"),
             ("msg_headless_err", b"DXVK_D3D11_HEADLESS_ERR=0x"),
@@ -491,6 +492,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x85\xc0")
     asm.jnz_label("swapchain_fallback")
     emit_write("msg_step3_ok", flush=True)
+    emit_write("msg_swapchain_ok", flush=True)
 
     # pSwapChain->GetBuffer(0, &IID_ID3D11Texture2D, &pBB) (vtable +0x48)
     asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2")
@@ -593,19 +595,25 @@ def build_text_present(iat_rvas, strings):
     asm.lea_rcx(strings["d3d9_dll"][0])
     asm.call_iat(iat_rvas["LoadLibraryA"])
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("present_exit_ok")
+    asm.jz_label("probe_d3d9_done")
     asm.emit(b"\x48\x89\xc1")
     asm.lea_rdx(strings["d3d9_fn"][0])
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("present_exit_ok")
+    asm.jz_label("probe_d3d9_done")
     asm.emit(b"\xb9\x20\x00\x00\x00")  # mov ecx, 32
     asm.emit(b"\xff\xd0")              # call rax
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("present_exit_ok")
+    asm.jz_label("probe_d3d9_done")
     asm.emit(b"\x48\x89\xc7")          # mov rdi, rax
     emit_write("msg_d3d9_ok", flush=True)
     asm.emit(b"\x48\x89\xf9\x48\x8b\x01\xff\x50\x10")  # d3d9->Release()
+
+    asm.label("probe_d3d9_done")
+    asm.emit(b"\x83\xbc\x24\xc4\x00\x00\x00\x00")  # cmp dword ptr [rsp+0xc4], 0
+    asm.jnz_label("present_exit_ok")
+    asm.emit(b"\xb9\xd0\x07\x00\x00")  # mov ecx, 2000
+    asm.call_iat(iat_rvas["Sleep"])
 
     asm.label("present_exit_ok")
     asm.emit(b"\x8b\x8c\x24\xc4\x00\x00\x00")  # mov ecx, [rsp+0xc4]

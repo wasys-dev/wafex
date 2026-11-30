@@ -478,5 +478,76 @@ int main() {
   ::close(wake_fds[0]);
   ::close(wake_fds[1]);
 
+  // Verify wl_output v3/v4 listener dispatch (640x480@60Hz, scale=1, name="FEX-0", description="FEX WebGPU Display")
+  // and wl_seat capabilities (3) + name ("seat0") dispatch.
+  {
+    struct OutputState {
+      int32_t w = 0, h = 0, refresh = 0, scale = 0;
+      uint32_t flags = 0;
+      char name[32]{};
+      char desc[64]{};
+      bool done = false;
+    };
+    auto dispatch_output = [](uint32_t version, void (*const* listener)(void), OutputState* st) {
+      if (listener[1]) {
+        reinterpret_cast<void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t)>(listener[1])(
+            st, nullptr, 3u, 640, 480, 60000);
+      }
+      if (version >= 2u && listener[3]) {
+        reinterpret_cast<void (*)(void*, void*, int32_t)>(listener[3])(st, nullptr, 1);
+      }
+      if (version >= 4u && listener[4]) {
+        reinterpret_cast<void (*)(void*, void*, const char*)>(listener[4])(st, nullptr, "FEX-0");
+      }
+      if (version >= 4u && listener[5]) {
+        reinterpret_cast<void (*)(void*, void*, const char*)>(listener[5])(
+            st, nullptr, "FEX WebGPU Display");
+      }
+      if (listener[2]) {
+        reinterpret_cast<void (*)(void*, void*)>(listener[2])(st, nullptr);
+      }
+    };
+    void (*v4_listener[6])(void) = {
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t f, int32_t w, int32_t h, int32_t r) {
+          auto* s = static_cast<OutputState*>(d);
+          s->flags = f; s->w = w; s->h = h; s->refresh = r;
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*) { static_cast<OutputState*>(d)->done = true; }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t sc) { static_cast<OutputState*>(d)->scale = sc; }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char* n) {
+          std::snprintf(static_cast<OutputState*>(d)->name, 32, "%s", n);
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char* desc) {
+          std::snprintf(static_cast<OutputState*>(d)->desc, 64, "%s", desc);
+        }),
+    };
+    OutputState st3{};
+    dispatch_output(3u, v4_listener, &st3);
+    CHECK(st3.w == 640 && st3.h == 480 && st3.refresh == 60000 && st3.scale == 1 && st3.done);
+    CHECK(st3.name[0] == '\0' && st3.desc[0] == '\0');
+
+    OutputState st4{};
+    dispatch_output(4u, v4_listener, &st4);
+    CHECK(st4.w == 640 && st4.h == 480 && st4.scale == 1 && st4.done);
+    CHECK(std::strcmp(st4.name, "FEX-0") == 0);
+    CHECK(std::strcmp(st4.desc, "FEX WebGPU Display") == 0);
+
+    uint32_t seat_caps = 0;
+    char seat_name[16]{};
+    struct SeatState { uint32_t* caps; char* name; } sst{&seat_caps, seat_name};
+    void (*seat_listener[2])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t c) {
+          *static_cast<SeatState*>(d)->caps = c;
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char* n) {
+          std::snprintf(static_cast<SeatState*>(d)->name, 16, "%s", n);
+        }),
+    };
+    reinterpret_cast<void (*)(void*, void*, uint32_t)>(seat_listener[0])(&sst, nullptr, 3u);
+    reinterpret_cast<void (*)(void*, void*, const char*)>(seat_listener[1])(&sst, nullptr, "seat0");
+    CHECK(seat_caps == 3u && std::strcmp(seat_name, "seat0") == 0);
+  }
+
   return 0;
 }

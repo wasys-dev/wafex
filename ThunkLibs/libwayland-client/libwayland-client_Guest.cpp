@@ -1119,7 +1119,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       }
       if (out->listener[1]) {
         using ModeFn = void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t);
-        reinterpret_cast<ModeFn>(out->listener[1])(out->user_data, out, 3u, 1280, 720, 60000);
+        reinterpret_cast<ModeFn>(out->listener[1])(out->user_data, out, 3u, 640, 480, 60000);
       }
       if (out->version >= 2u && out->listener[3]) {
         using ScaleFn = void (*)(void*, void*, int32_t);
@@ -1127,11 +1127,11 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       }
       if (out->version >= 4u && out->listener[4]) {
         using NameFn = void (*)(void*, void*, const char*);
-        reinterpret_cast<NameFn>(out->listener[4])(out->user_data, out, "FEX-OUT-1");
+        reinterpret_cast<NameFn>(out->listener[4])(out->user_data, out, "FEX-0");
       }
       if (out->version >= 4u && out->listener[5]) {
         using DescFn = void (*)(void*, void*, const char*);
-        reinterpret_cast<DescFn>(out->listener[5])(out->user_data, out, "FEX Virtual Output");
+        reinterpret_cast<DescFn>(out->listener[5])(out->user_data, out, "FEX WebGPU Display");
       }
       if (out->listener[2]) {
         using DoneFn = void (*)(void*, void*);
@@ -1514,9 +1514,15 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
   if (px->kind == PROXY_REGISTRY && px->handle) {
     const wl_registry_listener fwd{&ForwardRegistryGlobal, &ForwardRegistryRemove};
     (void)fex_wl_registry_add_listener(static_cast<wl_registry*>(px->handle), &fwd, px);
-  } else if (px->kind == PROXY_SEAT && px->listener[0]) {
-    using CapFn = void (*)(void*, void*, uint32_t);
-    reinterpret_cast<CapFn>(px->listener[0])(px->user_data, px, 3u);
+  } else if (px->kind == PROXY_SEAT) {
+    if (px->listener[0]) {
+      using CapFn = void (*)(void*, void*, uint32_t);
+      reinterpret_cast<CapFn>(px->listener[0])(px->user_data, px, 3u);
+    }
+    if (px->version >= 2u && px->listener[1]) {
+      using NameFn = void (*)(void*, void*, const char*);
+      reinterpret_cast<NameFn>(px->listener[1])(px->user_data, px, "seat0");
+    }
   } else if (px->kind == PROXY_KEYBOARD && px->handle) {
     {
       MutexGuard lock(&g_wl_guest_mutex);
