@@ -28,6 +28,7 @@ KERNEL32_IMPORTS = (
     "ExitProcess",
     "GetModuleHandleA",
     "GetLastError",
+    "Sleep",
 )
 
 USER32_IMPORTS = (
@@ -384,6 +385,9 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
+    # Retry CreateWindowExA up to 5 times with Sleep(300) if it returns NULL
+    asm.emit(b"\xbe\x05\x00\x00\x00")  # mov esi, 5
+    asm.label("hwnd_retry")
     # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
     asm.lea_rdx(strings["wnd_class"][0])
@@ -399,7 +403,13 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\xc7\x44\x24\x58\x00\x00\x00\x00")
     asm.call_iat(iat_rvas["CreateWindowExA"])
     asm.emit(b"\x48\x85\xc0")
+    asm.jnz_label("hwnd_ok")
+    asm.emit(b"\xff\xce")  # dec esi
     asm.jz_label("fail_step1")
+    asm.emit(b"\xb9\x2c\x01\x00\x00")  # mov ecx, 300
+    asm.call_iat(iat_rvas["Sleep"])
+    asm.jmp_label("hwnd_retry")
+    asm.label("hwnd_ok")
     asm.emit(b"\x48\x89\xc5")  # mov rbp, rax (HWND)
     emit_write("msg_step1_hwnd")
 

@@ -66,7 +66,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
     assert.equal(manifest.mode, "d3d11-present");
     assert.equal(manifest.machine, "AMD64");
     assert.equal(manifest.subsystem, "WINDOWS_CUI");
-    for (const imp of ["CreateWindowExA", "ShowWindow", "GetModuleHandleA", "GetLastError"]) {
+    for (const imp of ["CreateWindowExA", "ShowWindow", "GetModuleHandleA", "GetLastError", "Sleep"]) {
       assert.ok(manifest.imports.includes(imp), `missing import ${imp}`);
     }
 
@@ -95,11 +95,15 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       "DXVK_PRESENT_STEP5_RTV_OK",
       "DXVK_D3D11_PRESENT_OK",
       "GetLastError",
+      "Sleep",
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker}`);
     }
 
     const textSection = pe.subarray(0x200, 0x600);
+    // Sleep(300) retry guard: mov esi, 5 ... mov ecx, 300
+    assert.ok(textSection.includes(Buffer.from([0xbe, 0x05, 0x00, 0x00, 0x00])));
+    assert.ok(textSection.includes(Buffer.from([0xb9, 0x2c, 0x01, 0x00, 0x00])));
     // ClearRenderTargetView vtable call [rax+0x190]
     assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x01, 0x00, 0x00])));
     // Present vtable call [rax+0x40]
