@@ -742,8 +742,8 @@ try {
     if (!headResponse.ok) throw new Error(`disk HEAD failed: HTTP ${headResponse.status}`);
     const capacity = Number(headResponse.headers.get("Content-Length"));
     if (!Number.isSafeInteger(capacity) || capacity <= 0 ||
-        capacity % 512 !== 0 || capacity > 2 * 1024 * 1024 * 1024) {
-      throw new Error("OPFS disk must be sector-aligned and at most 2 GiB");
+        capacity % 512 !== 0 || capacity > 4 * 1024 * 1024 * 1024) {
+      throw new Error("OPFS disk must be sector-aligned and at most 4 GiB");
     }
     const seedChunkReader = async (offset, length) => {
       const chunkResponse = await fetch("/disk.img", {

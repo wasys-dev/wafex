@@ -8,7 +8,7 @@ import re
 
 
 NIX_STORE = Path("/nix/store")
-MAX_DISK_BYTES = 2 * 1024 * 1024 * 1024
+MAX_DISK_BYTES = 4 * 1024 * 1024 * 1024
 
 
 def valid_disk_size(length):

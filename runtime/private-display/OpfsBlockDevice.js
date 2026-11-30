@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-const MAX_OPFS_DISK_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_OPFS_DISK_BYTES = 4 * 1024 * 1024 * 1024;
 const SEED_CHUNK_BYTES = 4 * 1024 * 1024;
 
 function toUint8Array(value) {
@@ -77,7 +77,7 @@ export async function createOpfsBlockDevice(options = {}) {
     capacity % sectorSize !== 0
   ) {
     throw new RangeError(
-      `OpfsBlockDevice capacity must be a positive multiple of ${sectorSize} up to 2 GiB`,
+      `OpfsBlockDevice capacity must be a positive multiple of ${sectorSize} up to 4 GiB`,
     );
   }
   if (seedBytes !== null) {

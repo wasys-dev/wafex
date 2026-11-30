@@ -5704,6 +5704,21 @@ machine and both devices closed, page and browser closed):
   - **Phase 6 Median-of-5 (`bench-w35.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1220.83 MiB/s`** (`+66.81%`), `vulkan_bindgroup_cache_hit` **`506967.76 batches/s`**, `audio_pcm_ring_throughput` **`2725.36 MiB/s`**, `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.07%`), `wasm_js_boundary_latency` **`5.87 ns/call`** (`-57.21%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
 
+## Wave 36 — Vulkan 1.2/1.3 `pNext` Hardening, `libvulkan1` Apt Filter + `--prune-work-after-ext4`, `OpfsBlockWorker` Short-Write Guard, 4 GiB OPFS Cap & Chrome OPFS `FILE_ERROR_NO_SPACE` Root Cause
+- **Commits**: `fex-wasm-jit` octopus (`6d20fa9`, `c904a72`, `d9694ad`, `06cccf8`) + 4 GiB OPFS cap follow-up; `HighCWu/distro` `fa60129`.
+- **Worker Deliverables**:
+  - `@code-cache` (`6d20fa9`): Hardened `HardenGuestFeatures2` & `HardenGuestProperties2` with `pNext` chain walking for Vulkan 1.2/1.3, Extended Dynamic State, Robustness2, and CustomBorderColor (`ThunkLibs/libvulkan/libvulkan_Guest.cpp`, `TestVulkanThunkBridge.cpp` `1/1`).
+  - `@mntns-ioctl` (`c904a72`): Filtered `libvulkan1` in `resolve_apt_packages()` and added `--prune-work-after-ext4` in `scripts/assemble-wine-rootfs.py` (`19/19`).
+  - `@x87-fwait` (`d9694ad`): Optimized `Source/Interface/Core/JIT/VectorSaturatingOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`06cccf8`): Added short-write exception guard on `syncHandle.write()` in `OpfsBlockWorker.js` and `assertFullWrite()` in `OpfsBlockDevice.js` (`11/11`); follow-up raised `MAX_DISK_BYTES` / `MAX_OPFS_DISK_BYTES` from 2 GiB to 4 GiB (`bundle_manifest.py`, `OpfsBlockDevice.js`, `fex-browser-runner.html`).
+  - `@public-ntfs` (`fa60129` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/sparse-write-short-guard-runtime/`.
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`1.49 sec`); **Node tests**: **`116/116`** Passed (`2.61 sec`, `0` fail); **Guest thunks**: `libstdc++ check: CLEAN across 11 guest .so files`, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b (`wine9-w36.ext4` `2112 MiB` with `dxvk-2.4.1`, `wineserver-wasm64`, `PRESEED_KERNEL32_OK`)**: `@remap-alias`'s new short-write guard caught the exact root cause of Wave 35's `l_intl.nls` issue: **`OpfsBlockWorker short write at 1946157056: wrote 4294967288 of 4194304 bytes`** (`4294967288 = 0xFFFFFFF8 = -8 = FILE_ERROR_NO_SPACE` from Chrome headless's ephemeral `user_data_dir` OPFS origin quota at `~1.81 GiB`) -> fix via `--user-data-dir` / `--unlimited-storage` or sparse-zero OPFS seeding in Wave 37.
+  - **Phase 6 Median-of-5 (`bench-w36.json` vs `bench-baseline-w11.json`)**: `display_imports_blit` **`66385.32 GiB/s`** (`+664.73%`), `gpu_command_ring_throughput` **`3.67B packets/s`** (`+142.88%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.12%`), `opfs_block_device_io` **`1066.57 MiB/s`** (`+45.74%`), `vulkan_bindgroup_cache_hit` **`538804.43 batches/s`**, `wasm_js_boundary_latency` **`5.86 ns/call`** (`-57.23%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.
+
 ## Wave 32 — `PrivateCopy` `BorrowedFault` Eliminated (`0` Faults!), `Xwayland` Connected (`W32_XWAYLAND_ALIVE=1`), `VectorShiftOps` Opt & `GpuImports` MRU
 - **Commits**: `fex-wasm-jit` octopus (`9016ed5`, `a0b2abd`, `6077a27`, `72d67b1`); `HighCWu/distro` `e5ad563` (local merged).
 - **Worker Deliverables**:
@@ -5768,3 +5783,18 @@ machine and both devices closed, page and browser closed):
   - **Chrome 153 Wine 9.0 Check 2b/2a**: Pinned exact OPFS >1.85 GiB block read issue (`W35_NLS_STAT rc=-1 errno=2` inside guest even though `debugfs -R "stat usr/share/wine/nls/l_intl.nls"` confirmed `Inode: 7835`, `EXTENTS: (0-1):485671-485672` at ~1.85 GiB in `wine9-w35.ext4` -> inspect `mke2fs` image size / `OpfsBlockWorker` >1.8 GiB seeding in Wave 36).
   - **Phase 6 Median-of-5 (`bench-w35.json` vs `bench-baseline-w11.json`)**: `opfs_block_device_io` **`1220.83 MiB/s`** (`+66.81%`), `vulkan_bindgroup_cache_hit` **`506967.76 batches/s`**, `audio_pcm_ring_throughput` **`2725.36 MiB/s`**, `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.07%`), `wasm_js_boundary_latency` **`5.87 ns/call`** (`-57.21%`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, all 5 resident swarm workers alive in `waiting`.
+
+## Wave 36 — Vulkan 1.2/1.3 `pNext` Hardening, `libvulkan1` Apt Filter + `--prune-work-after-ext4`, `OpfsBlockWorker` Short-Write Guard, 4 GiB OPFS Cap & Chrome OPFS `FILE_ERROR_NO_SPACE` Root Cause
+- **Commits**: `fex-wasm-jit` octopus (`6d20fa9`, `c904a72`, `d9694ad`, `06cccf8`) + 4 GiB OPFS cap follow-up; `HighCWu/distro` `fa60129`.
+- **Worker Deliverables**:
+  - `@code-cache` (`6d20fa9`): Hardened `HardenGuestFeatures2` & `HardenGuestProperties2` with `pNext` chain walking for Vulkan 1.2/1.3, Extended Dynamic State, Robustness2, and CustomBorderColor (`ThunkLibs/libvulkan/libvulkan_Guest.cpp`, `TestVulkanThunkBridge.cpp` `1/1`).
+  - `@mntns-ioctl` (`c904a72`): Filtered `libvulkan1` in `resolve_apt_packages()` and added `--prune-work-after-ext4` in `scripts/assemble-wine-rootfs.py` (`19/19`).
+  - `@x87-fwait` (`d9694ad`): Optimized `Source/Interface/Core/JIT/VectorSaturatingOps.cpp` (`Emitter` + `ConditionalFlagBranch` `2/2`).
+  - `@remap-alias` (`06cccf8`): Added short-write exception guard on `syncHandle.write()` in `OpfsBlockWorker.js` and `assertFullWrite()` in `OpfsBlockDevice.js` (`11/11`); follow-up raised `MAX_DISK_BYTES` / `MAX_OPFS_DISK_BYTES` from 2 GiB to 4 GiB (`bundle_manifest.py`, `OpfsBlockDevice.js`, `fex-browser-runner.html`).
+  - `@public-ntfs` (`fa60129` on `HighCWu/distro`): Added pure generic Linux dual-arch `distro/sparse-write-short-guard-runtime/`.
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`1.49 sec`); **Node tests**: **`116/116`** Passed (`2.61 sec`, `0` fail); **Guest thunks**: `libstdc++ check: CLEAN across 11 guest .so files`, `Xwayland wl/xdg/libdecor missing: []`, `gl/glX missing: []`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 Check 2b (`wine9-w36.ext4` `2112 MiB` with `dxvk-2.4.1`, `wineserver-wasm64`, `PRESEED_KERNEL32_OK`)**: `@remap-alias`'s new short-write guard caught the exact root cause of Wave 35's `l_intl.nls` issue: **`OpfsBlockWorker short write at 1946157056: wrote 4294967288 of 4194304 bytes`** (`4294967288 = 0xFFFFFFF8 = -8 = FILE_ERROR_NO_SPACE` from Chrome headless's ephemeral `user_data_dir` OPFS origin quota at `~1.81 GiB`) -> fix via `--user-data-dir` / `--unlimited-storage` or sparse-zero OPFS seeding in Wave 37.
+  - **Phase 6 Median-of-5 (`bench-w36.json` vs `bench-baseline-w11.json`)**: `display_imports_blit` **`66385.32 GiB/s`** (`+664.73%`), `gpu_command_ring_throughput` **`3.67B packets/s`** (`+142.88%`), `naga_spirv_bridge_compile` **`0.63 us/op`** (`-96.12%`), `opfs_block_device_io` **`1066.57 MiB/s`** (`+45.74%`), `vulkan_bindgroup_cache_hit` **`538804.43 batches/s`**, `wasm_js_boundary_latency` **`5.86 ns/call`** (`-57.23%`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation audit `CLEAN`, `LGPL_HITS=NONE`, all 5 resident swarm workers alive in `waiting`.
