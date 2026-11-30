@@ -1526,13 +1526,38 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.wineDesktopWarm, "usr/local/bin/wine-desktop-warm");
+    assert.equal(manifest.wineX11Run, "usr/local/bin/wine-x11-run");
+
+    const x11RunPath = path.join(workDir, "rootfs/usr/local/bin/wine-x11-run");
+    assert.equal(fs.statSync(x11RunPath).mode & 0o777, 0o755);
+    execFileSync("sh", ["-n", x11RunPath]);
+    const x11Text = fs.readFileSync(x11RunPath, "utf8");
+    assert.match(x11Text, /unset WAYLAND_DISPLAY/);
+    assert.match(x11Text, /export DISPLAY="\$\{DISPLAY:-:0\}"/);
+    assert.match(x11Text, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
+    assert.doesNotMatch(x11Text, /\b(mv|cp|rm|cat|grep|sed|awk)\b/);
+    const wrappedX11 = path.join(tmpDir, "wine-x11-run-test");
+    fs.writeFileSync(
+      wrappedX11,
+      x11Text.replace("exec /usr/local/bin/wine-fast-run", "exec /usr/bin/env"),
+      { mode: 0o755 },
+    );
+    const x11EnvOut = execFileSync(wrappedX11, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WAYLAND_DISPLAY: "wayland-0",
+      },
+    });
+    assert.doesNotMatch(x11EnvOut, /^WAYLAND_DISPLAY=/m);
+    assert.match(x11EnvOut, /^DISPLAY=:0$/m);
 
     const warmPath = path.join(workDir, "rootfs/usr/local/bin/wine-desktop-warm");
     assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", warmPath]);
     const warmText = fs.readFileSync(warmPath, "utf8");
     assert.match(warmText, /\/usr\/local\/bin\/wine-wayland-run/);
-    assert.match(warmText, /\/usr\/local\/bin\/wine-fast-run/);
+    assert.match(warmText, /\/usr\/local\/bin\/wine-x11-run/);
     assert.match(warmText, /WINE_DESKTOP_WARM_SECONDS:-0/);
     assert.match(warmText, /-lt 50/);
     assert.doesNotMatch(warmText, /\bls\b/);
@@ -1546,7 +1571,7 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
       wrappedScript,
       warmText
         .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
-        .replace('runner="/usr/local/bin/wine-fast-run"', `runner="${stubX11}"`),
+        .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubX11}"`),
       { mode: 0o755 },
     );
     const waylandWrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe", "--flag"], {
@@ -1569,7 +1594,7 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
       warmBgScript,
       warmText
         .replace('runner="/usr/local/bin/wine-wayland-run"', 'runner="/bin/true"')
-        .replace('runner="/usr/local/bin/wine-fast-run"', 'runner="/bin/true"'),
+        .replace('runner="/usr/local/bin/wine-x11-run"', 'runner="/bin/true"'),
       { mode: 0o755 },
     );
     execFileSync(warmBgScript, [], {

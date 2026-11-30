@@ -127,6 +127,7 @@ def build_rdata(mode: str = "probe"):
             ("msg_fps_prefix", b"DXVK_PRESENT_FPS="),
             ("d3d9_dll", b"d3d9.dll\x00"),
             ("d3d9_fn", b"Direct3DCreate9\x00"),
+            ("msg_d3d9_call", b"DXVK_D3D9_CALL\n"),
             ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
             ("msg_fail", b"DXVK_PRESENT_FAIL\n"),
         )
@@ -605,8 +606,10 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("probe_d3d9_done")
+    asm.emit(b"\x48\x89\xc7")          # mov rdi, rax
+    emit_write("msg_d3d9_call", flush=True)
     asm.emit(b"\xb9\x20\x00\x00\x00")  # mov ecx, 32
-    asm.emit(b"\xff\xd0")              # call rax
+    asm.emit(b"\xff\xd7")              # call rdi
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("probe_d3d9_done")
     asm.emit(b"\x48\x89\xc7")          # mov rdi, rax

@@ -1525,6 +1525,53 @@ int main() {
     fex_vkDestroySurfaceKHR(inst, wl_surf, nullptr);
   }
 
+  // Wave 59: verify Xlib/Xcb surface creation, presentation support, surface support, and swapchain on Xlib surface.
+  {
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkCreateXlibSurfaceKHR") != nullptr);
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkCreateXcbSurfaceKHR") != nullptr);
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceXlibPresentationSupportKHR") != nullptr);
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceXcbPresentationSupportKHR") != nullptr);
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceSupportKHR") != nullptr);
+
+    CHECK(fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(phys, 0u, nullptr, 0ul) == VK_TRUE);
+    CHECK(fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(phys, 0u, nullptr, 0u) == VK_TRUE);
+
+    VkXlibSurfaceCreateInfoKHR xlib_sci{};
+    xlib_sci.sType = 1000004000u; // VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR
+    VkSurfaceKHR xlib_surf = nullptr;
+    CHECK(fex_vkCreateXlibSurfaceKHR(inst, &xlib_sci, nullptr, &xlib_surf) == VK_SUCCESS);
+    CHECK(xlib_surf != nullptr);
+
+    VkXcbSurfaceCreateInfoKHR xcb_sci{};
+    xcb_sci.sType = 1000005000u; // VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR
+    VkSurfaceKHR xcb_surf = nullptr;
+    CHECK(fex_vkCreateXcbSurfaceKHR(inst, &xcb_sci, nullptr, &xcb_surf) == VK_SUCCESS);
+    CHECK(xcb_surf != nullptr);
+
+    VkBool32 xlib_supported = VK_FALSE;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0u, xlib_surf, &xlib_supported) == VK_SUCCESS);
+    CHECK(xlib_supported == VK_TRUE);
+    VkBool32 xcb_supported = VK_FALSE;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0u, xcb_surf, &xcb_supported) == VK_SUCCESS);
+    CHECK(xcb_supported == VK_TRUE);
+
+    VkSwapchainCreateInfoKHR xlib_sc_ci{};
+    xlib_sc_ci.surface = xlib_surf;
+    xlib_sc_ci.minImageCount = 2u;
+    xlib_sc_ci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    xlib_sc_ci.imageExtent = {640u, 480u};
+    VkSwapchainKHR xlib_sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &xlib_sc_ci, nullptr, &xlib_sc) == VK_SUCCESS);
+    CHECK(xlib_sc != nullptr);
+    uint32_t xlib_img_count = 0;
+    CHECK(fex_vkGetSwapchainImagesKHR(dev, xlib_sc, &xlib_img_count, nullptr) == VK_SUCCESS);
+    CHECK(xlib_img_count == 2u);
+
+    fex_vkDestroySwapchainKHR(dev, xlib_sc, nullptr);
+    fex_vkDestroySurfaceKHR(inst, xcb_surf, nullptr);
+    fex_vkDestroySurfaceKHR(inst, xlib_surf, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
