@@ -2556,3 +2556,56 @@ test("VulkanWebGPUExecutor dynamic state variants and push constant cache hit co
   assert.ok(stats.bindGroupCacheHits >= 3);
   exec.destroy();
 });
+
+test("VulkanWebGPUExecutor 1-entry MRU pipeline and buffer caches hit across repeated draw calls", () => {
+  const mockDevice = {
+    createBuffer: (desc) => ({ desc, destroy() {} }),
+    createShaderModule: ({ code }) => ({ code }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: (s) => ({ __id: s }) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setVertexBuffer() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const exec = createVulkanWebGPUExecutor({ device: mockDevice });
+  const vsBytes = new TextEncoder().encode(
+    "// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n",
+  );
+  const fsBytes = new TextEncoder().encode(
+    "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+  );
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 1, stageHint: 0, code: vsBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, flags: 0, moduleId: 2, stageHint: 4, code: fsBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, flags: 0, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, vertexStride: 12, attribMask: 1, depthEnable: 0, cullMode: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, flags: 0, bufferId: 10, sizeBytes: 64, usage: 0x20 },
+  ]);
+
+  const drawBatch = [
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, swapchainId: 1, width: 32, height: 32, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, flags: 0, firstBinding: 0, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, flags: 0, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, flags: 0, firstBinding: 0, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, flags: 0, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT, flags: 0 },
+  ];
+  exec.executeBatch(drawBatch);
+  exec.executeBatch(drawBatch);
+
+  const stats = exec.getStats();
+  assert.ok(stats.mruPipelineHits >= 3);
+  assert.ok(stats.mruBufferHits >= 4);
+
+  exec.destroy();
+  assert.equal(exec.state.mruPipelineId, -1);
+  assert.equal(exec.state.mruBufferId, -1);
+});

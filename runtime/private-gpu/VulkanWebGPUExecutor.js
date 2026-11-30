@@ -1035,6 +1035,9 @@ export function createVulkanWebGPUExecutor({
     stats: {
       pipelineCacheHits: 0,
       bindGroupCacheHits: 0,
+      mruPipelineHits: 0,
+      mruBufferHits: 0,
+      mruBindGroupHits: 0,
       packetsProcessed: 0,
     },
     activeSwapchainId: 0,
@@ -1061,7 +1064,10 @@ export function createVulkanWebGPUExecutor({
   };
 
   function getBufferFast(id) {
-    if (id === state.mruBufferId && state.mruBuffer !== null) return state.mruBuffer;
+    if (id === state.mruBufferId && state.mruBuffer !== null) {
+      state.stats.mruBufferHits++;
+      return state.mruBuffer;
+    }
     const v = state.buffers.get(id);
     if (v !== undefined) {
       state.mruBufferId = id;
@@ -1070,7 +1076,10 @@ export function createVulkanWebGPUExecutor({
     return v;
   }
   function getPipelineFast(id) {
-    if (id === state.mruPipelineId && state.mruPipeline !== null) return state.mruPipeline;
+    if (id === state.mruPipelineId && state.mruPipeline !== null) {
+      state.stats.mruPipelineHits++;
+      return state.mruPipeline;
+    }
     const v = state.pipelines.get(id);
     if (v !== undefined) {
       state.mruPipelineId = id;
@@ -1079,7 +1088,10 @@ export function createVulkanWebGPUExecutor({
     return v;
   }
   function getBindGroupFast(id) {
-    if (id === state.mruBindGroupId && state.mruBindGroup !== null) return state.mruBindGroup;
+    if (id === state.mruBindGroupId && state.mruBindGroup !== null) {
+      state.stats.mruBindGroupHits++;
+      return state.mruBindGroup;
+    }
     const v = state.bindGroups.get(id);
     if (v !== undefined) {
       state.mruBindGroupId = id;
@@ -3034,6 +3046,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     return {
       pipelineCacheHits: state.stats.pipelineCacheHits,
       bindGroupCacheHits: state.stats.bindGroupCacheHits,
+      mruPipelineHits: state.stats.mruPipelineHits,
+      mruBufferHits: state.stats.mruBufferHits,
+      mruBindGroupHits: state.stats.mruBindGroupHits,
       packetsProcessed: state.stats.packetsProcessed,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,
