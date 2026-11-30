@@ -170,7 +170,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'else\n'
         '  export WINESERVER="${WINESERVER:-/usr/lib/wine/wineserver64}"\n'
         'fi\n'
-        'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
+        'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/i386-linux-gnu/wine/i386-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
         "if [ -f /etc/fonts/fonts.conf ]; then\n"
         '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
         "fi\n"
@@ -515,7 +515,7 @@ def inspect_preseed_system_reg(preseed_prefix: Path | None) -> tuple[int, bool]:
     return len(data), data.startswith(b"WINE REGISTRY Version 2")
 
 
-WOW64_MAX_FULL_BYTES = 150 * 1024 * 1024
+WOW64_MAX_FULL_BYTES = 450 * 1024 * 1024
 WOW64_CORE_PE_FILES = {
     "ntdll.dll",
     "kernel32.dll",
@@ -535,6 +535,20 @@ WOW64_CORE_PE_FILES = {
     "shlwapi.dll",
     "imm32.dll",
     "version.dll",
+    "conhost.exe",
+    "start.exe",
+    "cmd.exe",
+    "explorer.exe",
+    "wineboot.exe",
+    "secur32.dll",
+    "bcrypt.dll",
+    "crypt32.dll",
+    "shcore.dll",
+    "uxtheme.dll",
+    "oleaut32.dll",
+    "userenv.dll",
+    "winmm.dll",
+    "comctl32.dll",
 }
 
 
@@ -646,7 +660,15 @@ def main():
 
     apt_packages = list(DEFAULT_APT_PACKAGES)
     if args.include_xwayland:
-        apt_packages.extend(["xwayland", "x11-xkb-utils"])
+        apt_packages.extend([
+            "xwayland",
+            "x11-xkb-utils",
+            "libxcomposite1",
+            "libxcursor1",
+            "libxfixes3",
+            "libxi6",
+            "libxinerama1",
+        ])
     graphics_drivers = (
         args.graphics_drivers
         if args.graphics_drivers is not None

@@ -805,6 +805,9 @@ test("assemble-wine-rootfs.py --include-xwayland appends xwayland and x11-xkb-ut
     assert.equal(manifest.includeXwayland, true);
     assert.ok(manifest.aptPackages.includes("xwayland"));
     assert.ok(manifest.aptPackages.includes("x11-xkb-utils"));
+    for (const pkg of ["libxcomposite1", "libxcursor1", "libxfixes3", "libxi6", "libxinerama1"]) {
+      assert.ok(manifest.aptPackages.includes(pkg), `missing ${pkg} in aptPackages`);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -935,7 +938,7 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
     const fastRunText = fs.readFileSync(path.join(workDir1, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
     assert.match(
       fastRunText,
-      /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-windows:\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix:\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
+      /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-windows:\/usr\/lib\/i386-linux-gnu\/wine\/i386-windows:\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix:\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
     );
 
     const preseedWithK32 = path.join(tmpDir, "preseed-with-k32");
