@@ -131,6 +131,37 @@ int main() {
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdSetViewport") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCreateFence") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkGetImageSubresourceLayout") != nullptr);
+  const char* kRequiredDevProcs[] = {
+      "vkCmdBindVertexBuffers2",
+      "vkCmdBindVertexBuffers2EXT",
+      "vkCmdSetCullMode",
+      "vkCmdSetCullModeEXT",
+      "vkCmdSetFrontFace",
+      "vkCmdSetFrontFaceEXT",
+      "vkCmdSetPrimitiveTopology",
+      "vkCmdSetPrimitiveTopologyEXT",
+      "vkCmdSetDepthTestEnable",
+      "vkCmdSetDepthTestEnableEXT",
+      "vkCmdSetDepthWriteEnable",
+      "vkCmdSetDepthWriteEnableEXT",
+      "vkCmdSetDepthCompareOp",
+      "vkCmdSetDepthCompareOpEXT",
+      "vkCmdSetStencilTestEnable",
+      "vkCmdSetStencilTestEnableEXT",
+      "vkCreateRenderPass2",
+      "vkCreateRenderPass2KHR",
+      "vkCmdBeginRenderPass2",
+      "vkCmdBeginRenderPass2KHR",
+      "vkCmdNextSubpass2",
+      "vkCmdNextSubpass2KHR",
+      "vkCmdEndRenderPass2",
+      "vkCmdEndRenderPass2KHR",
+      "vkResetQueryPool",
+      "vkResetQueryPoolEXT",
+  };
+  for (const char* name : kRequiredDevProcs) {
+    CHECK(fex_vkGetDeviceProcAddr(nullptr, name) != nullptr);
+  }
 
   uint32_t inst_ver = 0;
   CHECK(fex_vkEnumerateInstanceVersion(&inst_ver) == VK_SUCCESS && inst_ver != 0);

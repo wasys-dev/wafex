@@ -363,6 +363,18 @@ void vkCmdSetDepthCompareOp(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCo
 void vkCmdSetDepthCompareOpEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCompareOp(a, b); }
 void vkCmdSetStencilTestEnable(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
 void vkCmdSetStencilTestEnableEXT(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
+void vkCmdSetViewportWithCount(VkCommandBuffer a, uint32_t b, const VkViewport* c) {
+  fex_vkCmdSetViewport(a, 0u, b, c);
+}
+void vkCmdSetViewportWithCountEXT(VkCommandBuffer a, uint32_t b, const VkViewport* c) {
+  fex_vkCmdSetViewport(a, 0u, b, c);
+}
+void vkCmdSetScissorWithCount(VkCommandBuffer a, uint32_t b, const VkRect2D* c) {
+  fex_vkCmdSetScissor(a, 0u, b, c);
+}
+void vkCmdSetScissorWithCountEXT(VkCommandBuffer a, uint32_t b, const VkRect2D* c) {
+  fex_vkCmdSetScissor(a, 0u, b, c);
+}
 struct GuestVkBaseOut {
   uint32_t sType;
   void* pNext;
@@ -397,7 +409,8 @@ static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept 
   pFeatures->features.features[38] = VK_TRUE; // shaderCullDistance
   pFeatures->features.features[50] = VK_TRUE; // shaderInt16
 
-  for (void* cur = pFeatures->pNext; cur;) {
+  int depth = 0;
+  for (void* cur = pFeatures->pNext; cur && depth < 64; ++depth) {
     auto* hdr = static_cast<GuestVkBaseOut*>(cur);
     if (hdr->sType == 51u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES */) {
       auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(cur);
@@ -448,7 +461,8 @@ static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept 
 
 static void HardenGuestProperties2(VkPhysicalDeviceProperties2* pProperties) noexcept {
   if (!pProperties) return;
-  for (void* cur = pProperties->pNext; cur;) {
+  int depth = 0;
+  for (void* cur = pProperties->pNext; cur && depth < 64; ++depth) {
     auto* hdr = static_cast<GuestVkBaseOut*>(cur);
     if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES) {
       auto* p11 = static_cast<VkPhysicalDeviceVulkan11Properties*>(cur);
@@ -925,6 +939,10 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdSetDepthCompareOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthCompareOpEXT)},
     {"vkCmdSetStencilTestEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnable)},
     {"vkCmdSetStencilTestEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilTestEnableEXT)},
+    {"vkCmdSetViewportWithCount", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetViewportWithCount)},
+    {"vkCmdSetViewportWithCountEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetViewportWithCountEXT)},
+    {"vkCmdSetScissorWithCount", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetScissorWithCount)},
+    {"vkCmdSetScissorWithCountEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetScissorWithCountEXT)},
     {"vkCreateDescriptorUpdateTemplate", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorUpdateTemplate)},
     {"vkCreateDescriptorUpdateTemplateKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorUpdateTemplateKHR)},
     {"vkDestroyDescriptorUpdateTemplate", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDescriptorUpdateTemplate)},
