@@ -164,9 +164,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe=}"\n'
         "else\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe=}"\n'
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'

@@ -193,3 +193,62 @@ test("VulkanWebGPUExecutor degrades gracefully for empty descriptor sets, missin
   assert.equal(setBindGroupCalls[0].idx, 0);
   assert.equal(setBindGroupCalls[0].bg.__gpuBindGroup, true);
 });
+
+test("VulkanWebGPUExecutor tracks multi-image swapchain presents, PRESENT_SRC_KHR layouts, and getStats().swapchainPresents", () => {
+  const copyCalls = [];
+  const presents = [];
+  const mockSwapchainTex = { createView: () => ({}) };
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => ({ __desc: desc, createView: () => ({}), destroy: () => {} }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ setPipeline: () => {}, setBindGroup: () => {}, end: () => {} }),
+      copyTextureToTexture: (src, dst, size) => copyCalls.push({ src, dst, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const executor = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => mockSwapchainTex },
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  executor.executeBatch([
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN,
+      swapchainId: 5,
+      dispHandle: 9,
+      width: 320,
+      height: 240,
+      format: 44,
+      minImageCount: 3,
+    },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_IMAGE,
+      imageId: 77,
+      width: 320,
+      height: 240,
+      vkFormat: 44,
+      usage: 0x10,
+      flags: 0,
+    },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 5, imageIndex: 0, dispHandle: 9 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 5, imageIndex: 1, dispHandle: 9, srcImageId: 77 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 5, imageIndex: 2, dispHandle: 9 },
+  ]);
+
+  assert.equal(executor.getStats().swapchainPresents, 3);
+  assert.equal(presents.length, 3);
+  assert.deepEqual(presents.map((p) => p.imageIndex), [0, 1, 2]);
+  assert.ok(presents.every((p) => p.minImageCount === 3 && p.layout === 1000001002));
+  assert.equal(copyCalls.length, 1);
+  assert.equal(copyCalls[0].dst.texture, mockSwapchainTex);
+
+  const sc = executor.state.swapchains.get(5);
+  assert.deepEqual(sc.imageLayouts, [1000001002, 1000001002, 1000001002]);
+  assert.equal(sc.lastPresentedImageIndex, 2);
+});
