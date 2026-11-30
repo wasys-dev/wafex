@@ -5896,3 +5896,22 @@ machine and both devices closed, page and browser closed):
     - **Check 1c (`pe32-wasm64`)**: Wine invoked `experimental wow64 mode` (`0074:err:environ:init_peb starting L"C:\\pe32_console.exe" in experimental wow64 mode`) and pinned missing `i386-windows` WoW64 PE DLLs (`ShellExecuteEx failed:Internal error.`) -> Wave 43.
   - **Phase 6 (`bench-w42.json`)**: `code_arena_module_cache` **`210818.58 publishes/s`**, `opfs_coalesced_write_io` **`976.11 MiB/s`**, `gpu_command_ring_throughput` **`4.12B packets/s`**, `display_imports_blit` **`69604.21 GiB/s`**, `opfs_block_device_io` **`1005.85 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 43 — `"STATIC"` Class Fix, `--include-wow64` Rootfs Support, WebGPU Swapchain/Descriptor Cache, `VectorFloatMinMaxOps` Opt & `nodrv_CreateWindow` / Pass-2 WoW64 Pinned
+- **Commits**: `fex-wasm-jit` octopus (`a9e5d29`, `62c1db3`, `0e178f6`, `c5f7ab4`) + `TestAlsaThunkBridge.cpp` `#undef NDEBUG`; `HighCWu/distro` `a085c68` (`distro/memfd-seal-truncate-runtime`).
+- **Worker Deliverables**:
+  - `@mntns-ioctl` (`a9e5d29`): Replaced fragile `RegisterClassExA` in `scripts/build-dxvk-probe.py` (`--mode d3d11-present`) with Win32 built-in `"STATIC"` class + `ShowWindow(hwnd, 5)` and 6 alternating cyan/magenta `ClearRenderTargetView` + `Present` calls (`4/4` in `dxvk-probe.test.mjs`).
+  - `@code-cache` (`62c1db3`): Added `--include-wow64` and `stage_wow64_pe()` to `scripts/assemble-wine-rootfs.py` (`23/23` in `wine-rootfs-assembler.test.mjs`).
+  - `@remap-alias` (`0e178f6`): Added per-frame swapchain texture/view cache and reused `encoderDesc`/`targetsCache`/`blitBindGroupLayouts` in `runtime/private-gpu/VulkanWebGPUExecutor.js` (`24/24` in `vulkan-executor.test.mjs`).
+  - `@x87-fwait` (`c5f7ab4`): Added `IsDeadVectorFloatMinMaxResult`, eliminated `WasmScratchLocal2` spills, and kept `v128` accumulator on stack in `Source/Interface/Core/JIT/VectorFloatMinMaxOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`a085c68` on `HighCWu/distro`): Added dual-arch `distro/memfd-seal-truncate-runtime/` (`MEMFD_SEAL_TRUNCATE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`0.63 sec`); **Node tests**: **`131/131`** Passed (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=323.3 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w43.ext4` `1600 MiB`, `preseededHasKernel32: true`)**:
+    - **Check 1 (`notepad-wasm64`)**: `W43_XWAYLAND_UP=1 W43_XWAYLAND_ALIVE=1`, desktop canvas `640x480` `nonZero=4833` (`sum=766760`), `PAGE_ERRORS: []`; `KeyA` ran before `notepad.exe` window painted (Wait for `sum != 766760` in Wave 44).
+    - **Check 2a (`dxvk-present-wasm64`, 420s)**: `W43_XWAYLAND_UP=1 W43_XWAYLAND_ALIVE=1`, pinned **`0024:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."`** -> `DXVK_PRESENT_STEP1_HWND_ERR 0x00000000` (`W43_DXVK_EXIT=1`) -> Wave 44 will diagnose `explorer.exe`/`winex11.drv` (`WINEDEBUG=+loaddll,+winediag,+x11drv` & test `FEX_USE_WASM64_WINESERVER=0` vs `1`).
+    - **Check 2b (`dxvk-probe-wasm64`)**: Loaded `DXVK v2.4.1`, pinned `need_x=0` in `w43-wine-runner.c` (no `Xwayland :0`), causing `init_vulkan Failed` -> fix in Wave 44 runner.
+    - **Check 3 (`pe32-wasm64`)**: Pinned Pass 2 (`--local-debs`) in `assemble-wine-rootfs.py` skipped `stage_wow64_pe()` (`staged_wow64_files = []`) -> fix Pass 1 to cache `libwine_*_i386.deb` in `debs/` and Pass 2 to extract `i386-windows` in Wave 44.
+  - **Phase 6 (`bench-w43.json`)**: `wasm_js_boundary_latency` `11.22 ns/call`, `opfs_block_device_io` `634.99 MiB/s`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.

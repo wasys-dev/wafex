@@ -2,6 +2,7 @@
 #include "include/FEXWasm/AudioBridgeABI.h"
 #include "ThunkLibs/libasound/AlsaBridgeRuntime.h"
 
+#undef NDEBUG
 #include <cassert>
 #include <cstdint>
 #include <cstring>
