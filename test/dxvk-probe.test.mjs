@@ -108,7 +108,7 @@ test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D
       assert.ok(text.includes(marker), `missing marker ${marker}`);
     }
 
-    const textSection = pe.subarray(0x200, 0x800);
+    const textSection = pe.subarray(0x200, 0xa00);
     // Sleep(1000) retry guard: mov esi, 40 ... mov edi, eax; dec esi ... mov ecx, 1000
     assert.ok(textSection.includes(Buffer.from([0xbe, 0x28, 0x00, 0x00, 0x00])));
     assert.ok(textSection.includes(Buffer.from([0x89, 0xc7, 0xff, 0xce])));
