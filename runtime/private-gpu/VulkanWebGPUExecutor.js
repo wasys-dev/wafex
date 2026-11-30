@@ -1052,6 +1052,7 @@ export function createVulkanWebGPUExecutor({
       mruBindGroupHits: 0,
       packetsProcessed: 0,
       swapchainPresents: 0,
+      lastClearColor: null,
     },
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
@@ -2277,12 +2278,17 @@ export function createVulkanWebGPUExecutor({
                 depthStoreOp: "store",
               }
             : undefined;
+          const clearValue = sanitizeClearColor(cmd);
+          const loadOp = (cmd.flags & 2) !== 0 || cmd.loadOp === 0 ? "load" : "clear";
+          if (loadOp === "clear") {
+            state.stats.lastClearColor = clearValue;
+          }
           const rpDesc = {
             colorAttachments: [
               {
                 view,
-                clearValue: sanitizeClearColor(cmd),
-                loadOp: (cmd.flags & 2) !== 0 || cmd.loadOp === 0 ? "load" : "clear",
+                clearValue,
+                loadOp,
                 storeOp: "store",
               },
             ],
@@ -2302,6 +2308,9 @@ export function createVulkanWebGPUExecutor({
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
           const clearValue = sanitizeClearColor(cmd);
+          if (loadOp === "clear") {
+            state.stats.lastClearColor = clearValue;
+          }
           const colorAttachments = (cmd.colorImageIds || []).map((imgId) => ({
             view: resolveImageView(imgId) ?? getFrameSwapchainView(),
             clearValue,
@@ -2650,11 +2659,13 @@ export function createVulkanWebGPUExecutor({
           const layers = tex ? Math.max(1, cmd.layerCount || 1) : 1;
           const baseMip = cmd.baseMipLevel || 0;
           const baseLayer = cmd.baseArrayLayer || 0;
+          const clearValue = sanitizeClearColor(cmd);
+          state.stats.lastClearColor = clearValue;
           const enc = ensureEncoder();
           if (levels === 1 && layers === 1) {
             const view = tex?.createView
               ? (baseMip === 0 && baseLayer === 0
-                  ? tex.createView()
+                  ? (resolveImageView(cmd.imageId) ?? tex.createView())
                   : tex.createView({
                       dimension: "2d",
                       baseMipLevel: baseMip,
@@ -2667,7 +2678,7 @@ export function createVulkanWebGPUExecutor({
               colorAttachments: [
                 {
                   view,
-                  clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                  clearValue,
                   loadOp: "clear",
                   storeOp: "store",
                 },
@@ -2691,7 +2702,7 @@ export function createVulkanWebGPUExecutor({
                   colorAttachments: [
                     {
                       view,
-                      clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                      clearValue,
                       loadOp: "clear",
                       storeOp: "store",
                     },
@@ -3030,6 +3041,7 @@ export function createVulkanWebGPUExecutor({
             imageIndex: cmd.imageIndex,
             minImageCount: imgCount,
             layout: 1000001002,
+            clearColor: state.stats.lastClearColor ? { ...state.stats.lastClearColor } : null,
             dispHandle: cmd.dispHandle || sc?.dispHandle || 0,
             width: sc?.width || canvas?.width || 0,
             height: sc?.height || canvas?.height || 0,
@@ -3282,6 +3294,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       mruBindGroupHits: state.stats.mruBindGroupHits,
       packetsProcessed: state.stats.packetsProcessed,
       swapchainPresents: state.stats.swapchainPresents,
+      lastClearColor: state.stats.lastClearColor ? { ...state.stats.lastClearColor } : null,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,
       pipelineLayoutCacheSize: state.pipelineLayoutCache.size,
