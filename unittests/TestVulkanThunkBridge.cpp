@@ -204,11 +204,21 @@ int main() {
       "VK_KHR_depth_stencil_resolve",
       "VK_KHR_timeline_semaphore",
       "VK_EXT_extended_dynamic_state",
+      "VK_EXT_extended_dynamic_state2",
       "VK_EXT_robustness2",
       "VK_EXT_custom_border_color",
+      "VK_KHR_driver_properties",
   };
   for (const char* name : kRequiredDevExts) {
     CHECK(has_required_ext(dev_exts, name));
+  }
+  for (const auto& ext : dev_exts) {
+    CHECK(ext.specVersion > 0u);
+  }
+  for (size_t i = 0; i < dev_exts.size(); ++i) {
+    for (size_t j = i + 1; j < dev_exts.size(); ++j) {
+      CHECK(std::strcmp(dev_exts[i].extensionName, dev_exts[j].extensionName) != 0);
+    }
   }
 
   VkHeadlessSurfaceCreateInfoEXT hsci{0, nullptr, 0};
