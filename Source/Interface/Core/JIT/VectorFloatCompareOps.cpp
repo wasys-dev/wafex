@@ -22,6 +22,16 @@ constexpr uint64_t InvalidFlag = UINT64_C(1) << 0;
 constexpr uint64_t DenormalFlag = UINT64_C(1) << 1;
 constexpr uint32_t MXCSRDAZBit = 6;
 
+bool IsDeadVectorFloatCompareResult(IR::Ref CodeNode, const char *Operation) {
+  const IR::PhysicalRegister Destination{CodeNode};
+  if (!Destination.IsInvalid()) {
+    return false;
+  }
+  Require(CodeNode->GetUses() == 0,
+          "Wasm64 {} has an unallocated live result", Operation);
+  return true;
+}
+
 uint32_t VectorFloatCompareDestinationLocal(IR::Ref CodeNode) {
   const IR::PhysicalRegister Destination{CodeNode};
   Require(Destination.AsRegClass() == IR::RegClass::FPR ||
@@ -255,6 +265,41 @@ void EmitScalarPredicate(CodeEmitter::FunctionEmitter &Function,
   Require(false, "Wasm64 packed float compare reached an invalid scalar predicate");
 }
 
+void EmitLaneCompareResult(LoweringContext &Context, IR::Ref CodeNode,
+                           IR::OrderedNodeWrapper Vector1,
+                           IR::OrderedNodeWrapper Vector2,
+                           IR::OpSize RegisterSize, FloatCompareKind Kind,
+                           uint32_t LaneCount, bool IsF32, bool ApplyDAZ,
+                           const char *Operation) {
+  auto &Function = Context.Function;
+  Function.V128Const({});
+  for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
+    EmitActiveLaneBits(Context, Vector1, RegisterSize, Lane, IsF32,
+                       WasmScratchLocal0, Operation);
+    EmitActiveLaneBits(Context, Vector2, RegisterSize, Lane, IsF32,
+                       WasmScratchLocal1, Operation);
+    if (ApplyDAZ) {
+      EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
+      EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+    }
+
+    if (IsF32) Function.I32Const(0);
+    else Function.I64Const(0);
+    EmitScalarPredicate(Function, Kind, IsF32);
+    if (IsF32) {
+      Function.I32Sub();
+      Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)),
+              "Wasm64 {} could not replace result lane {}", Operation, Lane);
+    } else {
+      Function.I64ExtendI32U();
+      Function.I64Sub();
+      Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)),
+              "Wasm64 {} could not replace result lane {}", Operation, Lane);
+    }
+  }
+  Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
+}
+
 void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
                                   IR::OrderedNodeWrapper Vector1,
                                   IR::OrderedNodeWrapper Vector2,
@@ -272,7 +317,6 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
           "Wasm64 {} register width {} is not an integral number of {}-byte lanes",
           Operation, RegisterBytes, ElementBytes);
   const uint32_t LaneCount = RegisterBytes / ElementBytes;
-  const uint32_t DestinationLocal = VectorFloatCompareDestinationLocal(CodeNode);
 
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load32U(MXCSROffset, 2),
@@ -301,38 +345,14 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
           "Wasm64 {} could not publish MXCSR exception flags", Operation);
   EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
 
-  // Compute each result lane from DAZ-normalized raw operands only after the
-  // exception guard. The secondary vector keeps the destination unchanged on
-  // an unmasked exception and makes source/destination aliases safe.
-  Function.V128Const({});
-  Function.LocalSet(WasmSecondaryVectorLocal);
-  for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
-    EmitActiveLaneBits(Context, Vector1, RegisterSize, Lane, IsF32,
-                       WasmScratchLocal0, Operation);
-    EmitActiveLaneBits(Context, Vector2, RegisterSize, Lane, IsF32,
-                       WasmScratchLocal1, Operation);
-    EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
-    EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
-
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    if (IsF32) Function.I32Const(0);
-    else Function.I64Const(0);
-    EmitScalarPredicate(Function, Kind, IsF32);
-    if (IsF32) {
-      Function.I32Sub();
-      Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)),
-              "Wasm64 {} could not replace result lane {}", Operation, Lane);
-    } else {
-      Function.I64ExtendI32U();
-      Function.I64Sub();
-      Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)),
-              "Wasm64 {} could not replace result lane {}", Operation, Lane);
-    }
-    Function.LocalSet(WasmSecondaryVectorLocal);
+  if (IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+    return;
   }
 
-  Function.LocalGet(WasmSecondaryVectorLocal);
-  Function.LocalSet(DestinationLocal);
+  // Compute each result lane from DAZ-normalized raw operands only after the
+  // exception guard, keeping the destination unchanged on an unmasked exception.
+  EmitLaneCompareResult(Context, CodeNode, Vector1, Vector2, RegisterSize, Kind,
+                        LaneCount, IsF32, true, Operation);
 }
 
 void EmitFloatCompareInstruction(CodeEmitter::FunctionEmitter &Function,
@@ -414,43 +434,16 @@ void EmitVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
     return;
   }
 
+  if (IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+    return;
+  }
+
   if (IROp->Size != IR::OpSize::i128Bit) {
     const bool IsF32 = ElementBytes == sizeof(float);
     const uint32_t LaneCount = RegisterBytes / ElementBytes;
-    const uint32_t DestinationLocal =
-        VectorFloatCompareDestinationLocal(CodeNode);
-    auto &Function = Context.Function;
-
     // The FPR locals are v128, but only lanes within RegisterSize are active.
-    Function.V128Const({});
-    Function.LocalSet(WasmSecondaryVectorLocal);
-    for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
-      EmitActiveLaneBits(Context, Op->Vector1, IROp->Size, Lane, IsF32,
-                         WasmScratchLocal0, Operation);
-      EmitActiveLaneBits(Context, Op->Vector2, IROp->Size, Lane, IsF32,
-                         WasmScratchLocal1, Operation);
-
-      Function.LocalGet(WasmSecondaryVectorLocal);
-      if (IsF32) Function.I32Const(0);
-      else Function.I64Const(0);
-      EmitScalarPredicate(Function, Kind, IsF32);
-      if (IsF32) {
-        Function.I32Sub();
-        Require(Function.I32x4ReplaceLane(static_cast<uint8_t>(Lane)),
-                "Wasm64 {} could not replace active f32 result lane {}",
-                Operation, Lane);
-      } else {
-        Function.I64ExtendI32U();
-        Function.I64Sub();
-        Require(Function.I64x2ReplaceLane(static_cast<uint8_t>(Lane)),
-                "Wasm64 {} could not replace active f64 result lane {}",
-                Operation, Lane);
-      }
-      Function.LocalSet(WasmSecondaryVectorLocal);
-    }
-
-    Function.LocalGet(WasmSecondaryVectorLocal);
-    Function.LocalSet(DestinationLocal);
+    EmitLaneCompareResult(Context, CodeNode, Op->Vector1, Op->Vector2,
+                          IROp->Size, Kind, LaneCount, IsF32, false, Operation);
     return;
   }
 

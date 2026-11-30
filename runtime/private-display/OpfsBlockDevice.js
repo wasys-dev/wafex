@@ -306,6 +306,11 @@ export async function createOpfsBlockDevice(options = {}) {
 
   const maxPages = Math.max(1, Math.floor(maxCachedBytes / pageSize));
   const totalPages = Math.ceil(capacity / pageSize);
+  const isPow2Page = (pageSize & (pageSize - 1)) === 0;
+  const pageMask = isPow2Page ? pageSize - 1 : 0;
+  const pageShift = isPow2Page ? Math.clz32(pageSize) ^ 31 : 0;
+  const isPow2Sector = (sectorSize & (sectorSize - 1)) === 0;
+  const sectorShift = isPow2Sector ? Math.clz32(sectorSize) ^ 31 : 0;
   const pageCache = new Map();
   const dirtySectors = new Set();
   const prefetchedPages = new Set();
@@ -317,6 +322,7 @@ export async function createOpfsBlockDevice(options = {}) {
   let mruPageHits = 0;
   let readAheadHits = 0;
   let coalescedWrites = 0;
+  let batchedReads = 0;
   let lastPageIndex = -1;
   let lastPageBuf = null;
   let lastReadPageIndex = -1;
@@ -478,25 +484,31 @@ export async function createOpfsBlockDevice(options = {}) {
     }
   }
 
+  async function readSpanFromOpfs(spanStart, spanBytes) {
+    if (worker) {
+      const res = await workerCall({ op: "read", offset: spanStart, length: spanBytes });
+      return new Uint8Array(res.buffer);
+    }
+    const data = new Uint8Array(spanBytes);
+    if (syncHandle) {
+      syncHandle.read(data, { at: spanStart });
+      return data;
+    }
+    const file = await fileHandle.getFile();
+    const slice =
+      typeof file.slice === "function"
+        ? file.slice(spanStart, spanStart + spanBytes)
+        : { arrayBuffer: () => file.arrayBuffer().then((ab) => ab.slice(spanStart, spanStart + spanBytes)) };
+    const loaded = new Uint8Array(await slice.arrayBuffer());
+    data.set(loaded, 0);
+    return data;
+  }
+
   async function loadPage(pageIndex, protectFirst = -1, protectLast = -1) {
     await evictIfNeeded(protectFirst, protectLast);
     const pageStart = pageIndex * pageSize;
     const len = pageByteLength(pageIndex);
-    const data = new Uint8Array(len);
-    if (worker) {
-      const res = await workerCall({ op: "read", offset: pageStart, length: len });
-      data.set(new Uint8Array(res.buffer), 0);
-    } else if (syncHandle) {
-      syncHandle.read(data, { at: pageStart });
-    } else {
-      const file = await fileHandle.getFile();
-      const slice =
-        typeof file.slice === "function"
-          ? file.slice(pageStart, pageStart + len)
-          : { arrayBuffer: () => file.arrayBuffer().then((ab) => ab.slice(pageStart, pageStart + len)) };
-      const loaded = new Uint8Array(await slice.arrayBuffer());
-      data.set(loaded, 0);
-    }
+    const data = await readSpanFromOpfs(pageStart, len);
     const already = pageCache.get(pageIndex);
     if (already) {
       touchPage(pageIndex, already);
@@ -507,9 +519,36 @@ export async function createOpfsBlockDevice(options = {}) {
     return entry;
   }
 
+  async function loadPageRun(runStart, runEnd, protectFirst, protectLast) {
+    if (runStart === runEnd) {
+      cacheMisses += 1;
+      await loadPage(runStart, protectFirst, protectLast);
+      return;
+    }
+    const spanStart = runStart * pageSize;
+    const spanEnd = runEnd * pageSize + pageByteLength(runEnd);
+    const spanBytes = spanEnd - spanStart;
+    batchedReads += 1;
+    cacheMisses += runEnd - runStart + 1;
+    const batchData = await readSpanFromOpfs(spanStart, spanBytes);
+    let offsetInBatch = 0;
+    for (let p = runStart; p <= runEnd; p++) {
+      const len = pageByteLength(p);
+      const already = pageCache.get(p);
+      if (already) {
+        touchPage(p, already);
+      } else {
+        await evictIfNeeded(protectFirst, protectLast);
+        const pageData = batchData.slice(offsetInBatch, offsetInBatch + len);
+        touchPage(p, { data: pageData, dirty: false });
+      }
+      offsetInBatch += len;
+    }
+  }
+
   function allPagesCached(firstPage, lastPage) {
-    if (firstPage === lastPage && firstPage === lastPageIndex && lastPageBuf !== null) {
-      return true;
+    if (firstPage === lastPage) {
+      return (firstPage === lastPageIndex && lastPageBuf !== null) || pageCache.has(firstPage);
     }
     for (let p = firstPage; p <= lastPage; p++) {
       if (p === lastPageIndex && lastPageBuf !== null) continue;
@@ -519,19 +558,30 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   async function ensurePagesLoaded(firstPage, lastPage) {
-    for (let p = firstPage; p <= lastPage; p++) {
-      const inflight = inFlightPrefetches.get(p);
-      if (inflight) {
-        await inflight;
+    if (inFlightPrefetches.size > 0) {
+      for (let p = firstPage; p <= lastPage; p++) {
+        const inflight = inFlightPrefetches.get(p);
+        if (inflight) {
+          await inflight;
+        }
       }
+    }
+    let runStart = -1;
+    for (let p = firstPage; p <= lastPage; p++) {
       const existing = pageCache.get(p);
       if (existing) {
+        if (runStart !== -1) {
+          await loadPageRun(runStart, p - 1, firstPage, lastPage);
+          runStart = -1;
+        }
         cacheHits += 1;
         touchPage(p, existing);
-      } else {
-        cacheMisses += 1;
-        await loadPage(p, firstPage, lastPage);
+      } else if (runStart === -1) {
+        runStart = p;
       }
+    }
+    if (runStart !== -1) {
+      await loadPageRun(runStart, lastPage, firstPage, lastPage);
     }
   }
 
@@ -694,13 +744,51 @@ export async function createOpfsBlockDevice(options = {}) {
       if (!(target instanceof Uint8Array)) {
         throw new TypeError("OpfsBlockDevice read target must be a Uint8Array");
       }
-      validateSpan(offset, target.byteLength, capacity, sectorSize, "read");
-      if (target.byteLength === 0) {
+      const len = target.byteLength;
+      validateSpan(offset, len, capacity, sectorSize, "read");
+      if (len === 0) {
         reads += 1;
         return 0;
       }
-      const firstPage = Math.floor(offset / pageSize);
-      const lastPage = Math.floor((offset + target.byteLength - 1) / pageSize);
+      const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
+      const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
+      if (firstPage === lastPage) {
+        let entry = null;
+        if (firstPage === lastPageIndex && lastPageBuf !== null) {
+          cacheHits += 1;
+          mruPageHits += 1;
+          entry = lastPageBuf;
+        } else {
+          entry = pageCache.get(firstPage);
+          if (entry) {
+            cacheHits += 1;
+            touchPage(firstPage, entry);
+          }
+        }
+        if (entry) {
+          if (firstPage === lastReadPageIndex + 1) {
+            consecutiveSeqReads += 1;
+          } else if (firstPage !== lastReadPageIndex) {
+            consecutiveSeqReads = 0;
+          }
+          lastReadPageIndex = firstPage;
+          if (prefetchedPages.size > 0 && prefetchedPages.delete(firstPage)) {
+            readAheadHits += 1;
+          }
+          const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
+          target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+          reads += 1;
+          bytesRead += len;
+          if (consecutiveSeqReads >= 1) {
+            scheduleReadAhead(firstPage);
+          }
+          return len;
+        }
+        return ensurePagesLoaded(firstPage, firstPage).then(() => {
+          ensureOpen();
+          return applyRead(offset, target, false);
+        });
+      }
       if (allPagesCached(firstPage, lastPage)) {
         return applyRead(offset, target, true);
       }
@@ -714,13 +802,45 @@ export async function createOpfsBlockDevice(options = {}) {
       if (!(source instanceof Uint8Array)) {
         throw new TypeError("OpfsBlockDevice write source must be a Uint8Array");
       }
-      validateSpan(offset, source.byteLength, capacity, sectorSize, "write");
-      if (source.byteLength === 0) {
+      const len = source.byteLength;
+      validateSpan(offset, len, capacity, sectorSize, "write");
+      if (len === 0) {
         writes += 1;
         return 0;
       }
-      const firstPage = Math.floor(offset / pageSize);
-      const lastPage = Math.floor((offset + source.byteLength - 1) / pageSize);
+      const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
+      const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
+      if (firstPage === lastPage) {
+        let entry = null;
+        if (firstPage === lastPageIndex && lastPageBuf !== null) {
+          cacheHits += 1;
+          mruPageHits += 1;
+          entry = lastPageBuf;
+        } else {
+          entry = pageCache.get(firstPage);
+          if (entry) {
+            cacheHits += 1;
+            touchPage(firstPage, entry);
+          }
+        }
+        if (entry) {
+          const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
+          entry.data.set(source, pageOffset);
+          entry.dirty = true;
+          const startSector = isPow2Sector ? (offset >>> sectorShift) : (offset / sectorSize);
+          const sectorCount = isPow2Sector ? (len >>> sectorShift) : (len / sectorSize);
+          for (let i = 0; i < sectorCount; i++) {
+            dirtySectors.add(startSector + i);
+          }
+          writes += 1;
+          bytesWritten += len;
+          return len;
+        }
+        return ensurePagesLoaded(firstPage, firstPage).then(() => {
+          ensureOpen();
+          return applyWrite(offset, source, false);
+        });
+      }
       if (allPagesCached(firstPage, lastPage)) {
         return applyWrite(offset, source, true);
       }
@@ -805,6 +925,7 @@ export async function createOpfsBlockDevice(options = {}) {
         mruPageHits,
         readAheadHits,
         coalescedWrites,
+        batchedReads,
         reads,
         writes,
         flushes,

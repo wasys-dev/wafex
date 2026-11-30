@@ -27,6 +27,7 @@ KERNEL32_IMPORTS = (
     "WriteFile",
     "ExitProcess",
     "GetModuleHandleA",
+    "GetLastError",
 )
 
 USER32_IMPORTS = (
@@ -99,6 +100,17 @@ def build_rdata(mode: str = "probe"):
             ("d3d11_swapchain_fn", b"D3D11CreateDeviceAndSwapChain\x00"),
             ("wnd_class", b"FexDxvkPresentWnd\x00"),
             ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
+            ("msg_step1_hwnd", b"DXVK_PRESENT_STEP1_HWND\n"),
+            ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
+            ("msg_step2_dll", b"DXVK_PRESENT_STEP2_D3D11_DLL\n"),
+            ("msg_step2_err", b"DXVK_PRESENT_STEP2_D3D11_ERR 0x"),
+            ("msg_step3_ok", b"DXVK_PRESENT_STEP3_DEVICE_OK\n"),
+            ("msg_step3_err", b"DXVK_PRESENT_STEP3_DEVICE_ERR 0x"),
+            ("msg_step4_ok", b"DXVK_PRESENT_STEP4_GETBUF_OK\n"),
+            ("msg_step4_err", b"DXVK_PRESENT_STEP4_GETBUF_ERR 0x"),
+            ("msg_step5_ok", b"DXVK_PRESENT_STEP5_RTV_OK\n"),
+            ("msg_step5_err", b"DXVK_PRESENT_STEP5_RTV_ERR 0x"),
+            ("msg_present_err", b"DXVK_PRESENT_STEP6_PRESENT_ERR 0x"),
             ("msg_present_ok", b"DXVK_D3D11_PRESENT_OK\n"),
             ("msg_fail", b"DXVK_PRESENT_FAIL\n"),
         )
@@ -409,8 +421,9 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\xc7\x44\x24\x58\x00\x00\x00\x00")
     asm.call_iat(iat_rvas["CreateWindowExA"])
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("fail")
+    asm.jz_label("fail_step1")
     asm.emit(b"\x48\x89\xc5")  # mov rbp, rax (HWND)
+    emit_write("msg_step1_hwnd")
 
     # ShowWindow(hwnd, SW_SHOW=5)
     asm.emit(b"\x48\x89\xe9\xba\x05\x00\x00\x00")
@@ -420,13 +433,14 @@ def build_text_present(iat_rvas, strings):
     asm.lea_rcx(strings["d3d11_dll"][0])
     asm.call_iat(iat_rvas["LoadLibraryA"])
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("fail")
+    asm.jz_label("fail_step2")
     asm.emit(b"\x48\x89\xc1")
     asm.lea_rdx(strings["d3d11_swapchain_fn"][0])
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
-    asm.jz_label("fail")
+    asm.jz_label("fail_step2")
     asm.emit(b"\x48\x89\xc7")  # mov rdi, rax
+    emit_write("msg_step2_dll")
 
     # Zero DXGI_SWAP_CHAIN_DESC (72 bytes at [rsp+0x60..0xa7])
     asm.emit(b"\x31\xc0")
@@ -459,7 +473,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x8d\x84\x24\xd8\x00\x00\x00\x48\x89\x44\x24\x58")
     asm.emit(b"\xff\xd7")
     asm.emit(b"\x85\xc0")
-    asm.jnz_label("fail")
+    asm.jnz_label("fail_step3")
+    emit_write("msg_step3_ok")
 
     # pSwapChain->GetBuffer(0, &IID_ID3D11Texture2D, &pBB) (vtable +0x48)
     asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2")
@@ -467,7 +482,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x4c\x8d\x8c\x24\xd0\x00\x00\x00")
     asm.emit(b"\x48\x8b\x01\xff\x50\x48")
     asm.emit(b"\x85\xc0")
-    asm.jnz_label("fail")
+    asm.jnz_label("fail_step4")
+    emit_write("msg_step4_ok")
 
     # pDevice->CreateRenderTargetView(pBB, NULL, &pRTV) (vtable +0x48)
     asm.emit(b"\x48\x8b\x8c\x24\xe0\x00\x00\x00")
@@ -476,7 +492,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x4c\x8d\x8c\x24\xc8\x00\x00\x00")
     asm.emit(b"\x48\x8b\x01\xff\x50\x48")
     asm.emit(b"\x85\xc0")
-    asm.jnz_label("fail")
+    asm.jnz_label("fail_step5")
+    emit_write("msg_step5_ok")
 
     # Present 6 frames alternating cyan and magenta
     asm.emit(b"\x31\xf6")  # xor esi, esi
@@ -494,7 +511,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x8b\x8c\x24\xe8\x00\x00\x00\x31\xd2\x45\x31\xc0")
     asm.emit(b"\x48\x8b\x01\xff\x50\x40")
     asm.emit(b"\x85\xc0")
-    asm.jnz_label("fail")
+    asm.jnz_label("fail_present")
     asm.emit(b"\xff\xc6\x83\xfe\x06")  # inc esi; cmp esi, 6
     asm.jnz_label("present_loop")
 
@@ -502,8 +519,51 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x31\xc9")
     asm.call_iat(iat_rvas["ExitProcess"])
 
-    asm.label("fail")
-    emit_write("msg_fail")
+    asm.label("fail_step1")
+    asm.call_iat(iat_rvas["GetLastError"])
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_step1_err")
+    asm.jmp_label("fail_hex_out")
+
+    asm.label("fail_step2")
+    asm.call_iat(iat_rvas["GetLastError"])
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_step2_err")
+    asm.jmp_label("fail_hex_out")
+
+    asm.label("fail_step3")
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_step3_err")
+    asm.jmp_label("fail_hex_out")
+
+    asm.label("fail_step4")
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_step4_err")
+    asm.jmp_label("fail_hex_out")
+
+    asm.label("fail_step5")
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_step5_err")
+    asm.jmp_label("fail_hex_out")
+
+    asm.label("fail_present")
+    asm.emit(b"\x89\xc7")
+    emit_write("msg_present_err")
+
+    asm.label("fail_hex_out")
+    # Format edi (HRESULT / GetLastError) as 8 uppercase hex chars + '\n' at [rsp+0xa8..0xb0]
+    asm.emit(b"\xb9\x08\x00\x00\x00")
+    asm.emit(b"\x48\x8d\x94\x24\xaf\x00\x00\x00")  # lea rdx, [rsp+0xaf]
+    asm.label("present_hex_loop")
+    asm.emit(b"\x89\xf8\x83\xe0\x0f\x3c\x0a\x72\x02\x04\x07\x04\x30\x88\x02\xc1\xef\x04\x48\xff\xca\xff\xc9")
+    asm.jnz_label("present_hex_loop")
+    asm.emit(b"\xc6\x84\x24\xb0\x00\x00\x00\x0a")  # mov byte ptr [rsp+0xb0], '\n'
+    asm.emit(b"\x48\x89\xd9")
+    asm.emit(b"\x48\x8d\x94\x24\xa8\x00\x00\x00")  # lea rdx, [rsp+0xa8]
+    asm.emit(b"\x41\xb8\x09\x00\x00\x00")
+    asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["WriteFile"])
     asm.emit(b"\xb9\x01\x00\x00\x00")
     asm.call_iat(iat_rvas["ExitProcess"])
 

@@ -952,3 +952,53 @@ test("OpfsBlockDevice worker backend captures byteLength before ArrayBuffer tran
     else globalThis.Worker = origWorker;
   }
 });
+
+test("OpfsBlockDevice batches consecutive multi-page reads and hits single-page MRU fast-path", async () => {
+  const pageSize = 4096;
+  const capacity = 8 * pageSize;
+  const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle: true });
+  const seed = new Uint8Array(capacity);
+  for (let p = 0; p < 8; p++) {
+    seed.fill(0x10 + p, p * pageSize, (p + 1) * pageSize);
+  }
+
+  const dev = await createOpfsBlockDevice({
+    name: "batch-read.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 8 * pageSize,
+    initialImage: seed,
+    storageRoot,
+  });
+
+  // Multi-page uncached read across pages 0..3 should batch into 1 read span
+  const multiBuf = new Uint8Array(4 * pageSize);
+  const readPromise = dev.read(0, multiBuf);
+  assert.ok(readPromise instanceof Promise);
+  assert.equal(await readPromise, 4 * pageSize);
+  for (let p = 0; p < 4; p++) {
+    assert.equal(multiBuf[p * pageSize], 0x10 + p);
+    assert.equal(multiBuf[(p + 1) * pageSize - 1], 0x10 + p);
+  }
+  const afterBatch = dev.getStats();
+  assert.equal(afterBatch.batchedReads, 1);
+  assert.equal(afterBatch.cacheMisses, 4);
+
+  // Aligned single-page MRU hit (page 3) should return synchronously without Promise
+  const singleBuf = new Uint8Array(512);
+  const syncRead = dev.read(3 * pageSize, singleBuf);
+  assert.equal(typeof syncRead, "number");
+  assert.equal(syncRead, 512);
+  assert.equal(singleBuf[0], 0x13);
+
+  const syncWrite = dev.write(3 * pageSize + 512, new Uint8Array(512).fill(0xee));
+  assert.equal(typeof syncWrite, "number");
+  assert.equal(syncWrite, 512);
+
+  const syncVerify = dev.read(3 * pageSize + 512, singleBuf);
+  assert.equal(typeof syncVerify, "number");
+  assert.equal(singleBuf[0], 0xee);
+  assert.equal(dev.getStats().mruPageHits, 3);
+
+  await dev.close();
+});

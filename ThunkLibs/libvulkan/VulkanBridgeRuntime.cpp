@@ -420,6 +420,29 @@ VkResult fex_vkEnumeratePhysicalDevices(VkInstance instance, uint32_t* pPhysical
   return VK_SUCCESS;
 }
 
+VkResult fex_vkEnumeratePhysicalDeviceGroups(VkInstance instance, uint32_t* pPhysicalDeviceGroupCount,
+                                             VkPhysicalDeviceGroupProperties* pPhysicalDeviceGroupProperties) {
+  if (!instance || !pPhysicalDeviceGroupCount) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (!pPhysicalDeviceGroupProperties) {
+    *pPhysicalDeviceGroupCount = 1;
+    return VK_SUCCESS;
+  }
+  if (*pPhysicalDeviceGroupCount == 0) {
+    return VK_INCOMPLETE;
+  }
+  void* saved_next = pPhysicalDeviceGroupProperties[0].pNext;
+  std::memset(&pPhysicalDeviceGroupProperties[0], 0, sizeof(VkPhysicalDeviceGroupProperties));
+  pPhysicalDeviceGroupProperties[0].sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
+  pPhysicalDeviceGroupProperties[0].pNext = saved_next;
+  pPhysicalDeviceGroupProperties[0].physicalDeviceCount = 1;
+  pPhysicalDeviceGroupProperties[0].physicalDevices[0] = instance->physical_device;
+  pPhysicalDeviceGroupProperties[0].subsetAllocation = VK_FALSE;
+  *pPhysicalDeviceGroupCount = 1;
+  return VK_SUCCESS;
+}
+
 void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
                                        VkPhysicalDeviceProperties* pProperties) {
   (void)physicalDevice;
@@ -3963,6 +3986,7 @@ PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pN
   if (name == "vkEnumerateInstanceExtensionProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumerateInstanceExtensionProperties);
   if (name == "vkEnumerateInstanceLayerProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumerateInstanceLayerProperties);
   if (name == "vkEnumeratePhysicalDevices") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumeratePhysicalDevices);
+  if (name == "vkEnumeratePhysicalDeviceGroups" || name == "vkEnumeratePhysicalDeviceGroupsKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumeratePhysicalDeviceGroups);
   if (name == "vkEnumerateDeviceExtensionProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumerateDeviceExtensionProperties);
   if (name == "vkEnumerateDeviceLayerProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkEnumerateDeviceLayerProperties);
   if (name == "vkGetPhysicalDeviceProperties") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetPhysicalDeviceProperties);
