@@ -617,7 +617,7 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   auto* sc = new VkSwapchainKHR_T();
   sc->id = device->next_resource_id++;
   sc->disp_handle = 1;
-  sc->image_count = std::max<uint32_t>(2u, pCreateInfo->minImageCount);
+  sc->image_count = std::clamp<uint32_t>(pCreateInfo->minImageCount, 2u, 4u);
   const uint32_t width = pCreateInfo->imageExtent.width ? pCreateInfo->imageExtent.width : 256u;
   const uint32_t height = pCreateInfo->imageExtent.height ? pCreateInfo->imageExtent.height : 256u;
   for (uint32_t i = 0; i < sc->image_count; ++i) {

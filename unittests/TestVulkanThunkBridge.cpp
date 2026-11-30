@@ -1451,6 +1451,80 @@ int main() {
   fex_vkDestroyShaderModule(dev, cs_mod, nullptr);
   fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
   fex_vkDestroyShaderModule(dev, fs_mod, nullptr);
+  // Wave 57: verify VK_KHR_wayland_surface discovery, presentation support, surface creation,
+  // DXVK-friendly surface capabilities/formats/present modes, and swapchain creation.
+  {
+    uint32_t ext_count = 0;
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr) == VK_SUCCESS);
+    CHECK(ext_count >= 4u);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, exts.data()) == VK_SUCCESS);
+    auto has_ext = [&](const char* name) {
+      for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, name) == 0) return true;
+      }
+      return false;
+    };
+    CHECK(has_ext("VK_KHR_surface"));
+    CHECK(has_ext("VK_KHR_wayland_surface"));
+    CHECK(has_ext("VK_KHR_xlib_surface"));
+    CHECK(has_ext("VK_KHR_xcb_surface"));
+
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceWaylandPresentationSupportKHR") != nullptr);
+    CHECK(fex_vkGetInstanceProcAddr(inst, "vkCreateWaylandSurfaceKHR") != nullptr);
+    CHECK(fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(phys, 0u, nullptr) == VK_TRUE);
+
+    VkWaylandSurfaceCreateInfoKHR wl_sci{};
+    wl_sci.sType = 1000006000u; // VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR
+    VkSurfaceKHR wl_surf = nullptr;
+    CHECK(fex_vkCreateWaylandSurfaceKHR(inst, &wl_sci, nullptr, &wl_surf) == VK_SUCCESS);
+    CHECK(wl_surf != nullptr);
+
+    VkSurfaceCapabilitiesKHR caps{};
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, wl_surf, &caps) == VK_SUCCESS);
+    CHECK(caps.minImageCount == 2u && caps.maxImageCount >= 3u);
+    CHECK(caps.maxImageExtent.width >= 640u && caps.maxImageExtent.height >= 480u);
+    CHECK((caps.supportedTransforms & 1u) != 0u);
+    CHECK((caps.supportedCompositeAlpha & 1u) != 0u);
+    CHECK((caps.supportedUsageFlags & 0x13u) == 0x13u);
+
+    uint32_t fmt_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, wl_surf, &fmt_count, nullptr) == VK_SUCCESS);
+    CHECK(fmt_count >= 3u);
+    std::vector<VkSurfaceFormatKHR> fmts(fmt_count);
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, wl_surf, &fmt_count, fmts.data()) == VK_SUCCESS);
+    auto has_fmt = [&](uint32_t f) {
+      for (const auto& sf : fmts) {
+        if (sf.format == f) return true;
+      }
+      return false;
+    };
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_UNORM));
+    CHECK(has_fmt(37u)); // VK_FORMAT_R8G8B8A8_UNORM
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_SRGB));
+
+    uint32_t pm_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, wl_surf, &pm_count, nullptr) == VK_SUCCESS);
+    CHECK(pm_count >= 1u);
+    std::vector<uint32_t> pms(pm_count);
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, wl_surf, &pm_count, pms.data()) == VK_SUCCESS);
+    CHECK(pms[0] == VK_PRESENT_MODE_FIFO_KHR);
+
+    VkSwapchainCreateInfoKHR wl_sc_ci{};
+    wl_sc_ci.surface = wl_surf;
+    wl_sc_ci.minImageCount = 2u;
+    wl_sc_ci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    wl_sc_ci.imageExtent = {640u, 480u};
+    VkSwapchainKHR wl_sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &wl_sc_ci, nullptr, &wl_sc) == VK_SUCCESS);
+    CHECK(wl_sc != nullptr);
+    uint32_t sc_img_count = 0;
+    CHECK(fex_vkGetSwapchainImagesKHR(dev, wl_sc, &sc_img_count, nullptr) == VK_SUCCESS);
+    CHECK(sc_img_count == 2u);
+    fex_vkDestroySwapchainKHR(dev, wl_sc, nullptr);
+    fex_vkDestroySurfaceKHR(inst, wl_surf, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
