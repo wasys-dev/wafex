@@ -1306,7 +1306,21 @@ int wl_display_flush(wl_display* display) {
 }
 
 int wl_display_prepare_read(wl_display* display) {
-  return display ? 0 : -1;
+  if (!display) {
+    errno = EINVAL;
+    return -1;
+  }
+  wl_display* real_disp = UnwrapDisplay(display);
+  bool has_pending = false;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    has_pending = HasPendingGuestEventsLocked(real_disp);
+  }
+  if (has_pending) {
+    errno = EAGAIN;
+    return -1;
+  }
+  return 0;
 }
 
 struct wl_event_queue {
@@ -1341,8 +1355,17 @@ int wl_display_prepare_read_queue(wl_display* display, struct wl_event_queue* qu
 }
 
 int wl_display_read_events(wl_display* display) {
-  if (!display) return -1;
-  SyncWakePipe(display, false);
+  if (!display) {
+    errno = EINVAL;
+    return -1;
+  }
+  wl_display* real_disp = UnwrapDisplay(display);
+  bool has_pending = false;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    has_pending = HasPendingGuestEventsLocked(real_disp);
+  }
+  SyncWakePipe(display, has_pending);
   return 0;
 }
 
@@ -2009,7 +2032,8 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
       if (opcode == 1u) { // get_viewport
         (void)reader.NextPtr();
         (void)reader.NextPtr();
-        ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_VIEWPORT, nullptr, px->version, px->real_display));
+        ret = reinterpret_cast<struct wl_proxy*>(
+            AllocProxy(PROXY_VIEWPORT, nullptr, px->version ? px->version : 1u, px->real_display));
       }
       break;
     }

@@ -713,7 +713,7 @@ def build_text_present(iat_rvas, strings):
     return asm.finalize()
 
 
-def build_pe64(mode: str = "probe") -> bytes:
+def build_pe64(mode: str = "probe", subsystem: int = 3) -> bytes:
     rdata_raw, iat_rvas, strings, iat_rva, iat_size, idt_size = build_rdata(mode)
     text_raw = build_text_present(iat_rvas, strings) if mode == "d3d11-present" else build_text(iat_rvas, strings)
 
@@ -765,7 +765,7 @@ def build_pe64(mode: str = "probe") -> bytes:
         size_of_image,
         headers_size,
         0,              # CheckSum
-        3,              # Subsystem: WINDOWS_CUI
+        subsystem,      # Subsystem: 3=WINDOWS_CUI, 2=WINDOWS_GUI
         0x8160,         # DllCharacteristics (NX | DYNAMIC_BASE | HIGH_ENTROPY_VA | TERMINAL_SERVER_AWARE)
         0x100000, 0x1000,
         0x100000, 0x1000,
@@ -816,7 +816,7 @@ def build_pe64(mode: str = "probe") -> bytes:
     return bytes(image)
 
 
-def build_pe32_console() -> bytes:
+def build_pe32_console(subsystem: int = 3) -> bytes:
     imports = ("GetStdHandle", "WriteFile", "ExitProcess")
     buf = bytearray()
     idt_size = 40
@@ -901,7 +901,7 @@ def build_pe32_console() -> bytes:
         size_of_image,
         headers_size,
         0,
-        3,                  # Subsystem: WINDOWS_CUI
+        subsystem,          # Subsystem: 3=WINDOWS_CUI, 2=WINDOWS_GUI
         0,                  # DllCharacteristics (fixed base)
         0x100000, 0x1000,
         0x100000, 0x1000,
@@ -935,11 +935,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Output Win64 PE32+ executable path.")
     parser.add_argument("--mode", choices=("probe", "d3d11-present", "pe32-console"), default="probe", help="Generator mode (default: probe).")
+    parser.add_argument("--subsystem", choices=("cui", "gui"), default="cui", help="PE subsystem: cui (3, default) or gui (2).")
     parser.add_argument("--manifest-out", type=Path, help="Optional JSON manifest output path.")
     parser.add_argument("--dry-run", action="store_true", help="Build in memory and emit manifest without writing output exe.")
     args = parser.parse_args()
 
-    pe_bytes = build_pe32_console() if args.mode == "pe32-console" else build_pe64(mode=args.mode)
+    subsystem_id = 2 if args.subsystem == "gui" else 3
+    subsystem_name = "WINDOWS_GUI" if args.subsystem == "gui" else "WINDOWS_CUI"
+    pe_bytes = build_pe32_console(subsystem=subsystem_id) if args.mode == "pe32-console" else build_pe64(mode=args.mode, subsystem=subsystem_id)
     if not args.dry_run:
         out_path = args.output.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -965,7 +968,7 @@ def main():
         "output": str(args.output.resolve()),
         "sizeBytes": len(pe_bytes),
         "machine": machine,
-        "subsystem": "WINDOWS_CUI",
+        "subsystem": subsystem_name,
         "imports": imports,
         "probes": probes,
         "createdAt": datetime.now(timezone.utc).isoformat(),

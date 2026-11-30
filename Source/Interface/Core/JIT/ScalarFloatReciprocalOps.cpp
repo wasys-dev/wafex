@@ -3,8 +3,19 @@
 
 #include "FloatReciprocal.h"
 
+#include <string_view>
+
 namespace FEXCore::CPU::Wasm64 {
 namespace {
+  bool IsDeadScalarFloatReciprocalResult(IR::Ref CodeNode, std::string_view Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t ScalarFloatReciprocalDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -25,13 +36,24 @@ namespace {
             static_cast<uint8_t>(IROp->ElementSize) * 8);
     (void)ZeroUpperBits; // The 128-bit SSE form retains Vector1's upper three lanes.
 
+    if (IsDeadScalarFloatReciprocalResult(CodeNode, IR::GetName(IROp->Op))) {
+      return;
+    }
+
     auto& Function = Context.Function;
 
     // Keep Vector1 on the Wasm stack while the scalar helper reads Vector2.
     // This reads both inputs before the final write, including when post-RA
     // aliases the destination with either source.
-    EmitFPRValue(Function, Context.IR, Vector1);
-    EmitFPRValue(Function, Context.IR, Vector2);
+    if (IsSameOperand(Vector1, Vector2)) {
+      EmitFPRValue(Function, Context.IR, Vector1);
+      Function.LocalSet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+    } else {
+      EmitFPRValue(Function, Context.IR, Vector1);
+      EmitFPRValue(Function, Context.IR, Vector2);
+    }
     Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract the scalar reciprocal input bits");
     Function.LocalSet(WasmScratchLocal0);
 
