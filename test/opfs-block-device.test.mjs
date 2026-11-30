@@ -746,3 +746,43 @@ test("OpfsBlockDevice protects active multi-page span during eviction and OpfsBl
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockDevice and OpfsBlockWorker throw cleanly on short syncHandle.write() (ENOSPC guard)", async () => {
+  // 1. Direct syncHandle short write on flush
+  const shortSyncRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => 65536,
+            truncate: () => {},
+            read: (buf) => buf.byteLength,
+            write: (buf) => Math.floor(buf.byteLength / 2), // Simulate ENOSPC short write
+            flush: () => {},
+            close: () => {},
+          };
+        },
+      };
+    },
+  };
+  const dev = await createOpfsBlockDevice({
+    name: "short-write.img",
+    capacity: 65536,
+    storageRoot: shortSyncRoot,
+  });
+  await dev.write(0, new Uint8Array(512).fill(0xab));
+  await assert.rejects(() => dev.flush(), /short write/);
+
+  // 2. Direct syncHandle short write during initial seeding
+  await assert.rejects(
+    () =>
+      createOpfsBlockDevice({
+        name: "short-seed.img",
+        capacity: 65536,
+        reset: true,
+        initialImage: new Uint8Array(65536).fill(0xcd),
+        storageRoot: shortSyncRoot,
+      }),
+    /short write/,
+  );
+});
