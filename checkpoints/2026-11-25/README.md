@@ -5915,3 +5915,21 @@ machine and both devices closed, page and browser closed):
     - **Check 3 (`pe32-wasm64`)**: Pinned Pass 2 (`--local-debs`) in `assemble-wine-rootfs.py` skipped `stage_wow64_pe()` (`staged_wow64_files = []`) -> fix Pass 1 to cache `libwine_*_i386.deb` in `debs/` and Pass 2 to extract `i386-windows` in Wave 44.
   - **Phase 6 (`bench-w43.json`)**: `wasm_js_boundary_latency` `11.22 ns/call`, `opfs_block_device_io` `634.99 MiB/s`.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 44 — Pass-2 `--include-wow64` Fix (`wow64PeFilesCount: 18`), `Sleep(300)` Retry, `GpuImports` `ringU32` Fast Decode, `ScalarFloatCompareOps` Opt & Wine `explorer.exe`/`winex11` Triage
+- **Commits**: `fex-wasm-jit` octopus (`9e85251`, `ff76fee`, `d52cb84`, `2e74549`); `HighCWu/distro` `875f773` (`distro/eventfd-semaphore-runtime`).
+- **Worker Deliverables**:
+  - `@code-cache` (`9e85251`): Fixed Pass 2 `--local-debs --include-wow64` in `scripts/assemble-wine-rootfs.py` by downloading `libwine:i386` directly into `debs_dir` (`24/24` in `wine-rootfs-assembler.test.mjs`).
+  - `@mntns-ioctl` (`ff76fee`): Added `Sleep(300)` 5x retry around `CreateWindowExA` in `scripts/build-dxvk-probe.py` (`4/4` in `dxvk-probe.test.mjs`).
+  - `@remap-alias` (`d52cb84`): Cached `ctx.ringU32`, `slab.dv`, and `NOP` fast-skip in `runtime/private-gpu/GpuImports.js` (`13/13` in `gpu-imports.test.mjs`).
+  - `@x87-fwait` (`2e74549`): Added `IsDeadScalarFloatCompareResult` and eliminated `WasmSystemVectorLocal` spills in `Source/Interface/Core/JIT/ScalarFloatCompareOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`875f773` on `HighCWu/distro`): Added dual-arch `distro/eventfd-semaphore-runtime/` (`EVENTFD_SEMAPHORE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: 100% pass (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=304.7 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w44.ext4` `1600 MiB`, `includeWow64: True`, `wow64PeFilesCount: 18`)**:
+    - **Check 1 (`notepad-wasm64`)**: `W44_XWAYLAND_UP=1 W44_XWAYLAND_ALIVE=1`, desktop canvas `640x480` `nonZero=4833` (`sum=766760`), `PAGE_ERRORS: []`.
+    - **Check 2a/2b (`dxvk-present-wasm64` & `dxvk-probe-wasm64`)**: `W44_XWAYLAND_UP=1 W44_XWAYLAND_ALIVE=1`, loaded `DXVK v2.4.1` (`winevulkan.dll @ 0x6ffffd944000`), pinned `0024:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."` and `0024:err:vulkan:init_vulkan Failed to load Wine graphics driver supporting Vulkan.` -> Wave 45 will isolate why `explorer.exe`/`winex11.drv` stopped starting after Wave 41/42 (`services.exe` timeout / `winex11.drv` load).
+    - **Check 3 (`pe32-wasm64`)**: `wow64PeFilesCount: 18` staged in `i386-windows`, still hit `ShellExecuteEx failed:Internal error.` -> Wave 45 will check `i386-windows` vs `syswow64` DLL coverage (`18` core vs `explorer.exe` / `kernel32` deps).
+  - **Phase 6 (`bench-w44.json`)**: `wasm_js_boundary_latency` **`5.79 ns/call`**, `opfs_block_device_io` **`1034.35 MiB/s`**, `gpu_command_ring_throughput` **`3.84B packets/s`**, `naga_spirv_bridge_compile` **`0.76 us/op`**, `display_buffer_reuse` **`2.03 x`**, `display_swizzle_throughput` **`4591.84 MiB/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
