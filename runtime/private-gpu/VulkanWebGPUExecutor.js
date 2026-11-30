@@ -294,6 +294,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         width: view.getUint32(offset + 16, true),
         height: view.getUint32(offset + 20, true),
         format: view.getUint32(offset + 24, true),
+        ...(sizeBytes >= 32 ? { minImageCount: view.getUint32(offset + 28, true) } : {}),
       };
     case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
       const stagingOffset = view.getUint32(offset + 16, true);
@@ -1050,6 +1051,7 @@ export function createVulkanWebGPUExecutor({
       mruBufferHits: 0,
       mruBindGroupHits: 0,
       packetsProcessed: 0,
+      swapchainPresents: 0,
     },
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
@@ -1296,6 +1298,15 @@ export function createVulkanWebGPUExecutor({
           break;
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
           const scId = cmd.swapchainId || state.activeSwapchainId;
+          const sc = state.swapchains.get(scId);
+          state.stats.swapchainPresents++;
+          if (sc) {
+            const imgCount = sc.minImageCount || 2;
+            const slot = (cmd.imageIndex >>> 0) % imgCount;
+            if (!sc.imageLayouts) sc.imageLayouts = new Array(imgCount).fill(0);
+            sc.imageLayouts[slot] = 1000001002; // VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            sc.lastPresentedImageIndex = cmd.imageIndex >>> 0;
+          }
           const { entry, dispHandle } = getOrCreateSoftFramebuffer(scId);
           if (display && dispHandle > 0) {
             display.writeSurfaceRgba(dispHandle, entry.pixels, 0, 0, entry.width, entry.height);
@@ -1625,12 +1636,16 @@ export function createVulkanWebGPUExecutor({
           break;
         case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN: {
           const scFormat = vkFormatToWebGpu(cmd.format, device) ?? format;
+          const minImageCount = Math.max(2, Math.min(8, (cmd.minImageCount | 0) || 2));
           state.swapchains.set(cmd.swapchainId, {
             dispHandle: cmd.dispHandle,
             width: cmd.width,
             height: cmd.height,
             format: cmd.format,
             wgpuFormat: scFormat,
+            minImageCount,
+            imageLayouts: new Array(minImageCount).fill(0),
+            lastPresentedImageIndex: -1,
           });
           if (state.mruSwapchainId === cmd.swapchainId) {
             state.mruSwapchainId = -1;
@@ -2982,12 +2997,39 @@ export function createVulkanWebGPUExecutor({
           flushEncoder();
           break;
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
-          flushEncoder();
           const scId = cmd.swapchainId || state.activeSwapchainId;
           const sc = getSwapchainFast(scId);
+          const srcImageId = cmd.srcImageId || cmd.imageId || 0;
+          if (srcImageId) {
+            const srcTex = getImageFast(srcImageId);
+            const dstTex = getFrameSwapchainTex();
+            if (srcTex && dstTex) {
+              endCompute();
+              endRender();
+              const w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, state.imageMeta.get(srcImageId)?.width || sc?.width || 256));
+              const h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, state.imageMeta.get(srcImageId)?.height || sc?.height || 256));
+              ensureEncoder().copyTextureToTexture?.(
+                { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
+                { texture: dstTex, origin: { x: 0, y: 0, z: 0 } },
+                { width: w, height: h, depthOrArrayLayers: 1 },
+              );
+              didRecordEncoderWork = true;
+            }
+          }
+          flushEncoder();
+          state.stats.swapchainPresents++;
+          const imgCount = sc?.minImageCount || 2;
+          const slot = (cmd.imageIndex >>> 0) % imgCount;
+          if (sc) {
+            if (!sc.imageLayouts) sc.imageLayouts = new Array(imgCount).fill(0);
+            sc.imageLayouts[slot] = 1000001002; // VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            sc.lastPresentedImageIndex = cmd.imageIndex >>> 0;
+          }
           onPresent?.({
             swapchainId: scId,
             imageIndex: cmd.imageIndex,
+            minImageCount: imgCount,
+            layout: 1000001002,
             dispHandle: cmd.dispHandle || sc?.dispHandle || 0,
             width: sc?.width || canvas?.width || 0,
             height: sc?.height || canvas?.height || 0,
@@ -3134,7 +3176,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               const bg = device.createBindGroup({
                 layout: blitBgl,
                 entries: [
-                  { binding: 0, resource: srcTex.createView() },
+                  { binding: 0, resource: resolveImageView(cmd.srcImageId) ?? srcTex.createView() },
                   { binding: 1, resource: smp },
                 ],
               });
@@ -3239,6 +3281,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       mruBufferHits: state.stats.mruBufferHits,
       mruBindGroupHits: state.stats.mruBindGroupHits,
       packetsProcessed: state.stats.packetsProcessed,
+      swapchainPresents: state.stats.swapchainPresents,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,
       pipelineLayoutCacheSize: state.pipelineLayoutCache.size,
