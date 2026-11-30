@@ -174,7 +174,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "if [ -f /etc/fonts/fonts.conf ]; then\n"
         '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
         "fi\n"
-        'if [ -n "${WINEPREFIX:-}" ]; then\n'
+        'if [ -n "${WINEPREFIX:-}" ] && command -v cp >/dev/null 2>&1; then\n'
         '  if [ -f /usr/x86_64-w64-mingw32/lib/zlib1.dll ] && [ -d "$WINEPREFIX/drive_c/windows/system32" ] && [ ! -f "$WINEPREFIX/drive_c/windows/system32/zlib1.dll" ]; then\n'
         '    cp -f /usr/x86_64-w64-mingw32/lib/zlib1.dll "$WINEPREFIX/drive_c/windows/system32/zlib1.dll"\n'
         "  fi\n"
@@ -337,6 +337,8 @@ def ensure_wine_zlib_dll(rootfs: Path):
             "tmp/wineprefix/drive_c/windows/syswow64",
         ),
     ]
+    wineprefix = rootfs / "tmp/wineprefix"
+    has_wineprefix = wineprefix.is_dir()
     for src_rel, wine_dir_rel, prefix_dir_rel in targets:
         src = rootfs / src_rel
         if not src.is_file():
@@ -347,6 +349,8 @@ def ensure_wine_zlib_dll(rootfs: Path):
         copied.append(f"{wine_dir_rel}/zlib1.dll")
 
         prefix_dir = rootfs / prefix_dir_rel
+        if has_wineprefix:
+            prefix_dir.mkdir(parents=True, exist_ok=True)
         if prefix_dir.is_dir():
             shutil.copy2(src, prefix_dir / "zlib1.dll")
             copied.append(f"{prefix_dir_rel}/zlib1.dll")
