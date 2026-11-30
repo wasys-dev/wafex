@@ -2652,3 +2652,67 @@ test("VulkanWebGPUExecutor maps DXVK swapchain/RT formats and caches GPUBindGrou
   exec.destroy();
   assert.equal(exec.getStats().pipelineLayoutCacheSize, 0);
 });
+
+test("VulkanWebGPUExecutor handles swapchain VK_CMD_CLEAR_COLOR_IMAGE, format-aware blit, and bgra8unorm/srgb present", () => {
+  const configured = [];
+  const cleared = [];
+  const presented = [];
+  const blitTargets = [];
+  const swapchainTex = { createView: () => ({ isSwapchainView: true }) };
+
+  const mockDevice = {
+    createTexture: (desc) => ({ desc, createView: () => ({ texDesc: desc }), destroy() {} }),
+    createShaderModule: ({ code }) => ({ code }),
+    createSampler: (desc) => ({ desc }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      blitTargets.push(desc.fragment?.targets?.[0]?.format);
+      return { desc, getBindGroupLayout: () => ({ __id: 0 }) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        if (desc.colorAttachments?.[0]?.loadOp === "clear") {
+          cleared.push(desc.colorAttachments[0]);
+        }
+        return {
+          setPipeline() {},
+          setViewport() {},
+          setScissorRect() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+      copyTextureToTexture() {},
+      finish: () => ({}),
+    }),
+    queue: { submit() {} },
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure: (cfg) => configured.push(cfg),
+      getCurrentTexture: () => swapchainTex,
+    },
+    canvas: { width: 64, height: 64 },
+    onPresent: (ev) => presented.push(ev),
+  });
+
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, flags: 0, swapchainId: 1, dispHandle: 7, width: 128, height: 96, format: 50 }, // bgra8unorm-srgb
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, flags: 0, imageId: 10, imageType: 1, vkFormat: 37, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, samples: 1, usage: 0x10 }, // rgba8unorm
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, flags: 0, imageId: 1, r: 0.1, g: 0.85, b: 0.95, a: 1.0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, flags: 1, srcImageId: 10, dstImageId: 1, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 64, dstY1: 64 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, flags: 0, swapchainId: 1, imageIndex: 0 },
+  ]);
+
+  assert.equal(configured.length, 1);
+  assert.equal(configured[0].format, "bgra8unorm-srgb");
+  assert.equal(cleared.length, 1);
+  assert.equal(cleared[0].view.isSwapchainView, true);
+  assert.deepEqual(blitTargets, ["bgra8unorm-srgb"]);
+  assert.equal(presented.length, 1);
+  assert.equal(presented[0].format, "bgra8unorm-srgb");
+  exec.destroy();
+});

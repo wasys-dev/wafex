@@ -10,7 +10,6 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr std::array<uint8_t, 16> Low32Mask {0xff, 0xff, 0xff, 0xff};
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
   enum class FloatBinaryKind {
     Add,
@@ -41,11 +40,8 @@ namespace {
                 "Wasm64 {} 32-bit f32 source must be 32/64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
       }
 
-      // Float lanes all live in an FPR local. The i32 result form consumes
-      // only the low f32 lane, so clear the other lanes before the operation.
+      // Inactive lanes are never extracted by the lane loops; output clears them once.
       EmitFPRValue(Context.Function, Context.IR, Value);
-      Context.Function.V128Const(Low32Mask);
-      Context.Function.V128And();
       return;
     }
 
@@ -55,11 +51,8 @@ namespace {
               "Wasm64 {} 64-bit vector source must be 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
     }
 
-    // The two f32 lanes or one f64 lane in the high qword are outside an MMX
-    // result. Clear them so stale FPR bytes cannot affect MXCSR or results.
+    // Inactive high-qword lanes are never extracted; ClearUnusedFloatVectorLanes clears output once.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
   }
 
   void ClearUnusedFloatVectorLanes(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
@@ -67,9 +60,18 @@ namespace {
       Function.V128Const(Low32Mask);
       Function.V128And();
     } else if (Size == IR::OpSize::i64Bit) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      Function.I64Const(0);
+      Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the upper 64 bits of a vector float result");
     }
+  }
+
+  bool IsDeadVectorFloatResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
   }
 
   uint32_t VectorFloatDestinationLocal(IR::Ref CodeNode) {
@@ -111,15 +113,15 @@ namespace {
     Require(Function.I64x2ExtractLane(static_cast<uint8_t>(Lane)), "Wasm64 {} could not extract f64 lane {}", Operation, Lane);
   }
 
-  void EmitSSEFloatRuntimeCall(LoweringContext& Context, uint32_t Import, WasmSSEOperation Operation) {
+  template <typename EmitOperandsFn>
+  void EmitSSEFloatRuntimeCall(LoweringContext& Context, uint32_t Import, WasmSSEOperation Operation, EmitOperandsFn&& EmitOperands) {
     auto& Function = Context.Function;
     EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
     EmitPublishGuestRIP(Function);
     EmitBeginForeignCall(Function);
     Function.LocalGet(WasmStateParameter);
     Function.I32Const(static_cast<int32_t>(Operation));
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
+    EmitOperands();
     Context.CallImport(Import);
     Function.LocalSet(WasmSecondaryVectorLocal);
     EmitFinishPureForeignCall(Function);
@@ -204,12 +206,10 @@ namespace {
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
       Function.LocalGet(WasmSecondaryVectorLocal);
 
-      EmitVectorLaneBits(Function, WasmSystemVectorLocal, ElementBytes, Lane, OperationName);
-      Function.LocalSet(WasmScratchLocal0);
-      EmitVectorLaneBits(Function, WasmSecondaryVectorLocal, ElementBytes, Lane, OperationName);
-      Function.LocalSet(WasmScratchLocal1);
-
-      EmitSSEFloatRuntimeCall(Context, Import, Operation);
+      EmitSSEFloatRuntimeCall(Context, Import, Operation, [&]() {
+        EmitVectorLaneBits(Function, WasmSystemVectorLocal, ElementBytes, Lane, OperationName);
+        EmitVectorLaneBits(Function, WasmSecondaryVectorLocal, ElementBytes, Lane, OperationName);
+      });
       Function.LocalSet(WasmSecondaryVectorLocal);
       EmitUpdateFloatResultLane(Function, ElementBytes, Lane, OperationName);
 
@@ -230,12 +230,10 @@ namespace {
 
     Function.I64Const(0);
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
-      EmitVectorLaneBits(Function, WasmSystemVectorLocal, ElementBytes, Lane, "VFSqrt");
-      Function.LocalSet(WasmScratchLocal0);
-      Function.I64Const(0);
-      Function.LocalSet(WasmScratchLocal1);
-
-      EmitSSEFloatRuntimeCall(Context, Import, WasmSSEOperation::SquareRoot);
+      EmitSSEFloatRuntimeCall(Context, Import, WasmSSEOperation::SquareRoot, [&]() {
+        EmitVectorLaneBits(Function, WasmSystemVectorLocal, ElementBytes, Lane, "VFSqrt");
+        Function.I64Const(0);
+      });
       EmitUpdateFloatResultLane(Function, ElementBytes, Lane, "VFSqrt");
 
       Function.LocalGet(WasmScratchLocal1);
@@ -267,9 +265,11 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, ElementBytes == sizeof(float));
     EmitVectorFloatBinaryLanes(Context, ElementBytes, LaneCount, RuntimeOperation(Kind), Import, Operation);
 
-    Context.Function.LocalGet(WasmSystemVectorLocal);
-    ClearUnusedFloatVectorLanes(Context.Function, IROp->Size);
-    Context.Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+    if (!IsDeadVectorFloatResult(CodeNode, Operation)) {
+      Context.Function.LocalGet(WasmSystemVectorLocal);
+      ClearUnusedFloatVectorLanes(Context.Function, IROp->Size);
+      Context.Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+    }
   }
 
   void EmitVectorFloatSqrt(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -289,9 +289,11 @@ namespace {
     const uint32_t Import = RequireSSEFloatImport(Context, ElementBytes == sizeof(float));
     EmitVectorFloatSqrtLanes(Context, ElementBytes, LaneCount, Import);
 
-    Context.Function.LocalGet(WasmSystemVectorLocal);
-    ClearUnusedFloatVectorLanes(Context.Function, IROp->Size);
-    Context.Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+    if (!IsDeadVectorFloatResult(CodeNode, "VFSqrt")) {
+      Context.Function.LocalGet(WasmSystemVectorLocal);
+      ClearUnusedFloatVectorLanes(Context.Function, IROp->Size);
+      Context.Function.LocalSet(VectorFloatDestinationLocal(CodeNode));
+    }
   }
 } // namespace
 

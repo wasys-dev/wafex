@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("build-dxvk-probe.py default probe mode emits valid Win64 PE32+ executable", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-probe-default-"));
+  try {
+    const exePath = path.join(tmpDir, "dxvk-probe.exe");
+    const manifestPath = path.join(tmpDir, "dxvk-probe.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.mode, "probe");
+    assert.deepEqual(manifest.probes, ["d3d11.dll:D3D11CreateDevice", "d3d9.dll:Direct3DCreate9"]);
+    const pe = fs.readFileSync(exePath);
+    assert.equal(pe.readUInt16LE(0), 0x5a4d);
+    const text = pe.toString("latin1");
+    for (const marker of ["DXVK_D3D11_LOADED", "DXVK_D3D11_DEVICE_OK", "DXVK_D3D9_OK"]) {
+      assert.ok(text.includes(marker), `missing marker ${marker}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-dxvk-probe.py --mode d3d11-present emits Win64 PE32+ with USER32 + D3D11CreateDeviceAndSwapChain + Present", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-present-"));
+  try {
+    const exePath = path.join(tmpDir, "dxvk-present.exe");
+    const manifestPath = path.join(tmpDir, "dxvk-present.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--mode",
+        "d3d11-present",
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.mode, "d3d11-present");
+    assert.equal(manifest.machine, "AMD64");
+    assert.equal(manifest.subsystem, "WINDOWS_CUI");
+    for (const imp of ["RegisterClassExA", "CreateWindowExA", "ShowWindow", "DefWindowProcA", "GetModuleHandleA"]) {
+      assert.ok(manifest.imports.includes(imp), `missing import ${imp}`);
+    }
+
+    const pe = fs.readFileSync(exePath);
+    assert.equal(pe.byteLength, manifest.sizeBytes);
+    assert.equal(pe.readUInt16LE(0), 0x5a4d);
+    const peOff = pe.readUInt32LE(0x3c);
+    assert.equal(pe.subarray(peOff, peOff + 4).toString("ascii"), "PE\0\0");
+    assert.equal(pe.readUInt16LE(peOff + 4), 0x8664);
+    assert.equal(pe.readUInt16LE(peOff + 24), 0x020b);
+
+    const text = pe.toString("latin1");
+    for (const marker of [
+      "KERNEL32.dll",
+      "USER32.dll",
+      "RegisterClassExA",
+      "CreateWindowExA",
+      "ShowWindow",
+      "DefWindowProcA",
+      "d3d11.dll",
+      "D3D11CreateDeviceAndSwapChain",
+      "DXVK_D3D11_PRESENT_OK",
+      "DXVK_PRESENT_FAIL",
+    ]) {
+      assert.ok(text.includes(marker), `missing marker ${marker}`);
+    }
+
+    const textSection = pe.subarray(0x200, 0x600);
+    // ClearRenderTargetView vtable call [rax+0x190]
+    assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x01, 0x00, 0x00])));
+    // Present vtable call [rax+0x40]
+    assert.ok(textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x50, 0x40])));
+    // Loop count 6 (cmp esi, 6)
+    assert.ok(textSection.includes(Buffer.from([0xff, 0xc6, 0x83, 0xfe, 0x06])));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
