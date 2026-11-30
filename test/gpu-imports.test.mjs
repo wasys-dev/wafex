@@ -1175,3 +1175,63 @@ test("GpuImports ringU32 fast decode skips NOPs, increments submit_seq, and reus
 
   gpu.close();
 });
+
+test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU32 across memory.grow", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const ringAddr = 4096;
+  const ringBytes = 4096;
+  const dataOffset = 32;
+  const dataBytes = ringBytes - dataOffset;
+  const stgAddr = 8192;
+  const stgBytes = 4096;
+  const dv = new DataView(memory.buffer, ringAddr, ringBytes);
+  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(8, dataOffset, true);
+  dv.setUint32(12, dataBytes, true);
+  dv.setUint32(16, 0, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, 0, true);
+
+  const batches = [];
+  const gpu = createGpuImports({
+    memory,
+    onBatch: (b) => batches.push({ count: b.commands.length, flags: b.flags }),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx > 0);
+
+  // Empty submit with NONE skips executeBatch while advancing submit_seq
+  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches.length, 0);
+  assert.equal(dv.getUint32(24, true), 1);
+
+  // Empty submit with PRESENT still dispatches
+  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0], { count: 0, flags: FexGpuSubmitFlags.PRESENT });
+  assert.equal(dv.getUint32(24, true), 2);
+
+  // NOP-only range advances read_offset/submit_seq without calling executeBatch
+  const full = new DataView(memory.buffer);
+  writeHeader(full, ringAddr + dataOffset, FexGpuOpcode.NOP, 16);
+  assert.equal(api.submit(ctx, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches.length, 1);
+  assert.equal(dv.getUint32(16, true), 16);
+  assert.equal(dv.getUint32(24, true), 3);
+
+  // Growing WebAssembly.Memory detaches old buffer; ringU32 guard refreshes cleanly
+  memory.grow(1);
+  const full2 = new DataView(memory.buffer);
+  const dv2 = new DataView(memory.buffer, ringAddr, ringBytes);
+  writeHeader(full2, ringAddr + dataOffset + 16, FexGpuOpcode.CLEAR, 16);
+  full2.setUint32(ringAddr + dataOffset + 24, 0x4000, true);
+  assert.equal(api.submit(ctx, 32, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], { count: 1, flags: FexGpuSubmitFlags.NONE });
+  assert.equal(dv2.getUint32(16, true), 32);
+  assert.equal(dv2.getUint32(24, true), 4);
+
+  gpu.close();
+});
