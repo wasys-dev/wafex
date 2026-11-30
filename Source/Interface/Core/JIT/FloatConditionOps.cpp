@@ -144,7 +144,7 @@ namespace {
     Function.End();
   }
 
-  void EmitSSECompareExceptionFlags(LoweringContext& Context, const IR::IROp_FCmp* Op, uint32_t ElementBytes) {
+  void EmitSSECompareExceptionFlags(LoweringContext& Context, const IR::IROp_FCmp* Op, uint32_t ElementBytes, bool SameOperand) {
     auto& Function = Context.Function;
     Function.I64Const(0);
     Function.LocalSet(WasmScratchLocal2);
@@ -153,28 +153,37 @@ namespace {
     // sNaN. The x87 FCmp lowering never enters this path.
     if (Op->Signaling) {
       EmitIsNaN(Function, WasmScratchLocal0, ElementBytes);
-      EmitIsNaN(Function, WasmScratchLocal1, ElementBytes);
+      if (!SameOperand) {
+        EmitIsNaN(Function, WasmScratchLocal1, ElementBytes);
+        Function.I32Or();
+      }
     } else {
       EmitIsSignalingNaN(Function, WasmScratchLocal0, ElementBytes);
-      EmitIsSignalingNaN(Function, WasmScratchLocal1, ElementBytes);
+      if (!SameOperand) {
+        EmitIsSignalingNaN(Function, WasmScratchLocal1, ElementBytes);
+        Function.I32Or();
+      }
     }
-    Function.I32Or();
     EmitSetExceptionFlagIf(Function, 1U << MXCSRIEBit);
 
     // Native COMI/UCOMI suppresses DE when either input is a NaN. DAZ also
     // suppresses DE and changes the denormal operand to its signed zero.
     EmitIsSubnormal(Function, WasmScratchLocal0, ElementBytes);
-    EmitIsSubnormal(Function, WasmScratchLocal1, ElementBytes);
-    Function.I32Or();
+    if (!SameOperand) {
+      EmitIsSubnormal(Function, WasmScratchLocal1, ElementBytes);
+      Function.I32Or();
+    }
     Function.LocalGet(WasmForeignGenerationLocal);
     Function.I64Eqz();
     Function.I32And();
     EmitIsNaN(Function, WasmScratchLocal0, ElementBytes);
     Function.I32Eqz();
     Function.I32And();
-    EmitIsNaN(Function, WasmScratchLocal1, ElementBytes);
-    Function.I32Eqz();
-    Function.I32And();
+    if (!SameOperand) {
+      EmitIsNaN(Function, WasmScratchLocal1, ElementBytes);
+      Function.I32Eqz();
+      Function.I32And();
+    }
     EmitSetExceptionFlagIf(Function, 1U << MXCSRDEBit);
 
     // Record only this compare's new status before checking masks. The helper
@@ -197,12 +206,15 @@ namespace {
   void EmitFCmp(LoweringContext& Context, IR::Ref CodeNode) {
     const auto* Op = Context.IR.GetOp<IR::IROp_FCmp>(CodeNode);
     const uint32_t ElementBytes = ValidateFCmpElementSize(Op->ElementSize);
+    const bool SameOperand = IsSameOperand(Op->Scalar1, Op->Scalar2);
     auto& Function = Context.Function;
 
-    // Capture both inputs before using scratch locals. Only COMI/UCOMI uses
+    // Capture inputs before using scratch locals. Only COMI/UCOMI uses
     // MXCSR; reduced-precision x87 comparisons keep their raw operands.
     EmitScalarBits(Context, Op->Scalar1, ElementBytes, WasmScratchLocal0);
-    EmitScalarBits(Context, Op->Scalar2, ElementBytes, WasmScratchLocal1);
+    if (!SameOperand) {
+      EmitScalarBits(Context, Op->Scalar2, ElementBytes, WasmScratchLocal1);
+    }
     if (Op->SSECompare) {
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for FCmp DAZ");
@@ -212,9 +224,11 @@ namespace {
       Function.I64And();
       Function.LocalSet(WasmForeignGenerationLocal);
 
-      EmitSSECompareExceptionFlags(Context, Op, ElementBytes);
+      EmitSSECompareExceptionFlags(Context, Op, ElementBytes, SameOperand);
       EmitApplyDAZ(Function, WasmScratchLocal0, WasmForeignGenerationLocal, ElementBytes);
-      EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
+      if (!SameOperand) {
+        EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
+      }
     }
 
     // Arm FCMP-compatible packed word: N=less, Z=equal, C=not-less, V=unordered.
@@ -222,41 +236,67 @@ namespace {
     // and 0011 (unordered), stored in bits 31..28 of the existing CPUState
     // compatibility field. SSE exception handling runs before this store so
     // an unmasked #XM leaves the prior compare flags intact.
-    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Less);
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmScratchLocal2);
-
-    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Equal);
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Unordered);
-    Function.I64ExtendI32U();
-    Function.LocalSet(WasmForeignGenerationLocal);
-
-    Function.I64Const(0);
-    Function.LocalGet(WasmScratchLocal2);
-    Function.I64Const(31);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.I64Const(30);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.LocalGet(WasmScratchLocal2);
-    Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64Const(29);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.LocalGet(WasmForeignGenerationLocal);
-    Function.I64Const(28);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.LocalSet(WasmArithmeticResultLocal);
-
     Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmArithmeticResultLocal);
+    if (SameOperand) {
+      // For x == x: Less=0, C=not-less=1; Unordered=(x != x), Equal=!Unordered.
+      EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
+      EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
+      if (ElementBytes == sizeof(float)) {
+        Function.F32Ne();
+      } else {
+        Function.F64Ne();
+      }
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal2);
+
+      // Equal = (Unordered == 0) << 30
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Eqz();
+      Function.I64ExtendI32U();
+      Function.I64Const(30);
+      Function.I64Shl();
+
+      // C = 1 << 29
+      Function.I64Const(INT64_C(1) << 29);
+      Function.I64Or();
+
+      // V = Unordered << 28
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(28);
+      Function.I64Shl();
+      Function.I64Or();
+    } else {
+      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Less);
+      Function.I64ExtendI32U();
+      Function.LocalSet(WasmScratchLocal2);
+
+      // N = Less << 31
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(31);
+      Function.I64Shl();
+
+      // Z = Equal << 30
+      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Equal);
+      Function.I64ExtendI32U();
+      Function.I64Const(30);
+      Function.I64Shl();
+      Function.I64Or();
+
+      // C = (!Less) << 29
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Eqz();
+      Function.I64ExtendI32U();
+      Function.I64Const(29);
+      Function.I64Shl();
+      Function.I64Or();
+
+      // V = Unordered << 28
+      EmitScalarFloatPredicate(Function, WasmScratchLocal0, WasmScratchLocal1, ElementBytes, FloatPredicate::Unordered);
+      Function.I64ExtendI32U();
+      Function.I64Const(28);
+      Function.I64Shl();
+      Function.I64Or();
+    }
     Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store FCmp NZCV state");
   }
 
@@ -277,13 +317,12 @@ namespace {
     // AXFlag converts the FCMP compatibility word while leaving raw x86 flag
     // locals untouched. The PF predicate is computed before this conversion.
     // N'=0, Z'=Z|V, C'=C&~V, V'=0.
-    Function.I64Const(0);
+    Function.LocalGet(WasmStateParameter);
     EmitPackedFlagBit(Function, WasmScratchLocal0, 30);
     EmitPackedFlagBit(Function, WasmScratchLocal0, 28);
     Function.I64Or();
     Function.I64Const(30);
     Function.I64Shl();
-    Function.I64Or();
 
     EmitPackedFlagBit(Function, WasmScratchLocal0, 29);
     EmitPackedFlagBit(Function, WasmScratchLocal0, 28);
@@ -293,10 +332,6 @@ namespace {
     Function.I64Const(29);
     Function.I64Shl();
     Function.I64Or();
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmArithmeticResultLocal);
     Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store AXFlag-compatible state");
   }
 } // namespace

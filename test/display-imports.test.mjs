@@ -502,3 +502,40 @@ test("DisplayImports reuses exact pixel view references on repeated full-frame a
 
   disp.close();
 });
+
+test("DisplayImports clamps overhanging/negative damage rects and early-outs on empty/zero-area dirty rects", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const events = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => events.push({ x: ev.x, y: ev.y, w: ev.width, h: ev.height, pixels: new Uint8Array(ev.pixels) }),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const shmAddr = 1024;
+  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, BigInt(shmAddr), 16);
+  const memBytes = new Uint8Array(memory.buffer);
+  for (let i = 0; i < 16; i++) {
+    memBytes.set([i, i + 1, i + 2, 0xff], shmAddr + i * 4);
+  }
+
+  // Zero-area (rw === 0 or rh === 0) and out-of-bounds dirty rects early-out cleanly without calling onPresent
+  assert.equal(api.surface_present(h, 1, 1, 0, 2, 0), 0);
+  assert.equal(api.surface_present(h, 1, 1, 2, 0, 0), 0);
+  assert.equal(api.surface_present(h, 4, 0, 2, 2, 0), 0);
+  assert.equal(api.surface_present(h, -4, 0, 4, 4, 0), 0);
+  assert.equal(events.length, 0);
+
+  // Negative origin (-1, -1, 3, 3) clamps to (0, 0, 2, 2)
+  assert.equal(api.surface_present(h, -1, -1, 3, 3, 0), 0);
+  assert.equal(events.length, 1);
+  assert.deepEqual({ x: events[0].x, y: events[0].y, w: events[0].w, h: events[0].h }, { x: 0, y: 0, w: 2, h: 2 });
+  assert.deepEqual(Array.from(events[0].pixels.subarray(0, 8)), [0, 1, 2, 0xff, 1, 2, 3, 0xff]);
+
+  // Overhanging right/bottom (2, 2, 10, 10) clamps to (2, 2, 2, 2)
+  assert.equal(api.surface_present(h, 2, 2, 10, 10, 0), 0);
+  assert.equal(events.length, 2);
+  assert.deepEqual({ x: events[1].x, y: events[1].y, w: events[1].w, h: events[1].h }, { x: 2, y: 2, w: 2, h: 2 });
+  assert.deepEqual(Array.from(events[1].pixels.subarray(0, 8)), [10, 11, 12, 0xff, 11, 12, 13, 0xff]);
+
+  disp.close();
+});
