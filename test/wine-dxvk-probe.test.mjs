@@ -53,8 +53,12 @@ test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and mani
       "D3D11CreateDevice",
       "d3d9.dll",
       "Direct3DCreate9",
-      "DXVK_D3D11_OK",
+      "DXVK_D3D11_DEVICE_OK",
+      "DXVK_D3D11_DEVICE_ERR",
+      "DXVK_D3D11_LOADED",
       "DXVK_D3D9_OK",
+      "DXVK_D3D9_NULL",
+      "DXVK_D3D9_LOADED",
     ]) {
       assert.ok(text.includes(marker), `missing marker ${marker} in PE`);
     }
@@ -64,6 +68,16 @@ test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and mani
     assert.ok(
       textSection.includes(Buffer.from([0x48, 0x8d, 0x44, 0x24, 0x58, 0x48, 0x89, 0x44, 0x24, 0x48, 0xff, 0xd7])),
       "expected D3D11CreateDevice call via rdi",
+    );
+    // D3D11CreateDevice passes &fl ([rsp+0x68]) at [rsp+0x40]
+    assert.ok(
+      textSection.includes(Buffer.from([0x48, 0x8d, 0x44, 0x24, 0x68, 0x48, 0x89, 0x44, 0x24, 0x40])),
+      "expected D3D11CreateDevice &fl argument",
+    );
+    // COM IUnknown::Release() vtable call [rax+0x10]
+    assert.ok(
+      textSection.includes(Buffer.from([0x48, 0x8b, 0x01, 0xff, 0x50, 0x10])),
+      "expected COM Release() vtable call",
     );
     // Direct3DCreate9(32): mov ecx, 32; call rdi
     assert.ok(
