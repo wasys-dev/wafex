@@ -455,3 +455,44 @@ test("DisplayImports 1-entry MRU surface lookup cache hits on repeated presents 
   assert.equal(api.surface_present(h2, 0, 0, 4, 4, FexDispPresentFlags.FULL), -9);
   assert.equal(disp.getSurface(h2), undefined);
 });
+
+test("DisplayImports reuses exact pixel view references on repeated full-frame and dirty-rect ARGB8888 presents", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const presented = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presented.push(ev.pixels),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const shmAddr = 2048;
+  // 4x4 ARGB8888 with padded stride 24 bytes (6 u32s per row)
+  const h = api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, BigInt(shmAddr), 24);
+  assert.ok(h > 0);
+
+  const memBytes = new Uint8Array(memory.buffer);
+  // Write 2x2 dirty rect at (1, 1): [B, G, R, A] -> [R, G, B, A]
+  const row1 = shmAddr + 1 * 24 + 1 * 4;
+  const row2 = shmAddr + 2 * 24 + 1 * 4;
+  memBytes.set([0x01, 0x02, 0x03, 0xff, 0x11, 0x12, 0x13, 0x80], row1);
+  memBytes.set([0x21, 0x22, 0x23, 0x40, 0x31, 0x32, 0x33, 0x00], row2);
+
+  assert.equal(api.surface_present(h, 1, 1, 2, 2, 0), 0);
+  assert.deepEqual(Array.from(presented[0]), [
+    0x03, 0x02, 0x01, 0xff, 0x13, 0x12, 0x11, 0x80,
+    0x23, 0x22, 0x21, 0x40, 0x33, 0x32, 0x31, 0x00,
+  ]);
+
+  // Second same-size dirty-rect present must reuse the exact same Uint8Array subarray instance
+  memBytes.set([0xa1, 0xa2, 0xa3, 0xee], row1);
+  assert.equal(api.surface_present(h, 1, 1, 2, 2, 0), 0);
+  assert.equal(presented[0], presented[1]);
+  assert.deepEqual(Array.from(presented[1].subarray(0, 4)), [0xa3, 0xa2, 0xa1, 0xee]);
+
+  // Repeated full-frame presents must reuse the exact same rgbaBuffer Uint8Array instance
+  assert.equal(api.surface_present(h, 0, 0, 0, 0, FexDispPresentFlags.FULL), 0);
+  assert.equal(api.surface_present(h, 0, 0, 0, 0, FexDispPresentFlags.FULL), 0);
+  assert.equal(presented[2], presented[3]);
+  assert.equal(presented[2].byteLength, 4 * 4 * 4);
+
+  disp.close();
+});
