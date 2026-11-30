@@ -110,6 +110,20 @@ int main() {
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXcbPresentationSupportKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateXlibSurfaceKHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceXlibPresentationSupportKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkCreateWaylandSurfaceKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceWaylandPresentationSupportKHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceProperties2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceProperties2KHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceFeatures2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceFeatures2KHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceMemoryProperties2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceMemoryProperties2KHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceFormatProperties2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceFormatProperties2KHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceImageFormatProperties2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceImageFormatProperties2KHR") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceQueueFamilyProperties2") != nullptr);
+  CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceQueueFamilyProperties2KHR") != nullptr);
   CHECK(fex_vkGetInstanceProcAddr(nullptr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkCmdDispatch") != nullptr);
   CHECK(fex_vkGetDeviceProcAddr(nullptr, "vkQueuePresentKHR") != nullptr);
@@ -125,6 +139,24 @@ int main() {
   CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, nullptr) == VK_SUCCESS && inst_ext_count >= 4);
   std::vector<VkExtensionProperties> inst_exts(inst_ext_count);
   CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, inst_exts.data()) == VK_SUCCESS);
+  auto has_required_ext = [](const std::vector<VkExtensionProperties>& exts, const char* name) {
+    for (const auto& e : exts) {
+      if (std::strcmp(e.extensionName, name) == 0) return true;
+    }
+    return false;
+  };
+  const char* kRequiredInstExts[] = {
+      "VK_KHR_surface",
+      "VK_KHR_xlib_surface",
+      "VK_KHR_xcb_surface",
+      "VK_KHR_wayland_surface",
+      "VK_KHR_get_physical_device_properties2",
+      "VK_KHR_external_memory_capabilities",
+      "VK_KHR_external_semaphore_capabilities",
+  };
+  for (const char* name : kRequiredInstExts) {
+    CHECK(has_required_ext(inst_exts, name));
+  }
   uint32_t layer_count = 99;
   CHECK(fex_vkEnumerateInstanceLayerProperties(&layer_count, nullptr) == VK_SUCCESS && layer_count == 0);
 
@@ -159,6 +191,25 @@ int main() {
   CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &dev_ext_count, nullptr) == VK_SUCCESS && dev_ext_count >= 1);
   std::vector<VkExtensionProperties> dev_exts(dev_ext_count);
   CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &dev_ext_count, dev_exts.data()) == VK_SUCCESS);
+  const char* kRequiredDevExts[] = {
+      "VK_KHR_swapchain",
+      "VK_KHR_maintenance1",
+      "VK_KHR_maintenance2",
+      "VK_KHR_dedicated_allocation",
+      "VK_KHR_get_memory_requirements2",
+      "VK_KHR_image_format_list",
+      "VK_KHR_sampler_mirror_clamp_to_edge",
+      "VK_KHR_shader_draw_parameters",
+      "VK_KHR_create_renderpass2",
+      "VK_KHR_depth_stencil_resolve",
+      "VK_KHR_timeline_semaphore",
+      "VK_EXT_extended_dynamic_state",
+      "VK_EXT_robustness2",
+      "VK_EXT_custom_border_color",
+  };
+  for (const char* name : kRequiredDevExts) {
+    CHECK(has_required_ext(dev_exts, name));
+  }
 
   VkHeadlessSurfaceCreateInfoEXT hsci{0, nullptr, 0};
   VkSurfaceKHR surface = nullptr;
