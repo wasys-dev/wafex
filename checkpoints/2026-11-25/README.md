@@ -6066,3 +6066,12 @@ machine and both devices closed, page and browser closed):
     - `notepad-wayland-wasm64`: `004c` (`explorer.exe`) itself hit `004c:err:winediag:nodrv_CreateWindow` after `0054:err:ole:start_rpcss` (`W56_NOTEPAD_EXIT=1` at `175.93s`).
     - `dxvk-x11-x86ws`: `Xwayland :0` up in `2.29s`, `CANVAS 640x480 nonZero=4833`, `W56_DXVK_EXIT=67` at `160.48s` (`0024` hit `nodrv_CreateWindow` before `004c` finished `ole`/`x11drv` init).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 57 (2026-12-01) — `wine-desktop-warm` Wayland Support, DXVK Trace Markers, `VK_KHR_wayland_surface` Audit, `ScalarFloatRoundOps` & `link-unlink-rename`
+- **Octopus Merge**: `fex-wasm-jit` `566571c` (`7ccb86a`, `6c8eed6`, `7c8bf60`, `58f234f`), `HighCWu/distro` `0fe0abc` (`link-unlink-rename-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `149/149` (`NAGA_SPV_WGSL_WASM`, `0` fail), 7 thunks rebuilt (`THUNKS_7_LIBSTDCXX_CLEAN`, `Xwayland` `48/48` Wayland & `310/310` GL missing: `[]`), `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w57.json` vs `bench-baseline-w11.json`: `display_imports_blit` `8680.91 -> 71426.37 GiB/s` (`+722.80%`), `gpu_command_ring_throughput` `1.51B -> 3.95B packets/s` (`+161.29%`), `naga_spirv_bridge_compile` `16.16 -> 0.74 us/op` (`-95.45%`), `opfs_block_device_io` `731.85 -> 1163.18 MiB/s` (`+58.94%`), `wasm_js_boundary_latency` `13.71 -> 5.63 ns/call` (`-58.95%`).
+  - Chrome 153 Lovelace (`wine9-w57.ext4`, `W57_OWNERS tmp_uid=0 prefix_uid=0`, `PAGE_ERRORS: []`):
+    - Launching bare `explorer.exe` (`004c`) took `>120s` (`W57_EXPLORER_READY seen=0 t=121.23–121.27`), causing `004c` to spawn `0054` (`wayland_process_init` + 8 globals + `NtGdiCreateBitmap` x15) and `0064` (`winemenubuilder.exe`/`services.exe` error `8`), exhausting guest memory and hitting `nodrv_CreateWindow` (`W57_DXVK_EXIT=67` at `246.60s` / `W57_NOTEPAD_EXIT=1` at `210.01s`). Wave 58 will run `wine-desktop-warm` single-process `explorer.exe /desktop=shell,640x480 <app>` with `winemenubuilder.exe=` disabled so `wineboot` + `explorer` don't spawn extra processes.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
