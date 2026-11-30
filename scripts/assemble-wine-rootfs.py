@@ -168,9 +168,12 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
         "fi\n"
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,winedbg.exe=}"\n'
         "else\n"
-        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe=}"\n'
+        '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,winedbg.exe=}"\n'
+        "fi\n"
+        'if [ "${WINE_DISABLE_BOOT:-0}" = "1" ]; then\n'
+        '  WINEDLLOVERRIDES="${WINEDLLOVERRIDES};wineboot.exe="\n'
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'

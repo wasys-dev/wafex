@@ -234,7 +234,7 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const fastRunText = fs.readFileSync(fastRunPath, "utf8");
-    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe=/);
+    assert.match(fastRunText, /WINEDLLOVERRIDES=.*mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe,winemenubuilder\.exe,winedbg\.exe=/);
     assert.match(fastRunText, /LD_LIBRARY_PATH=/);
     assert.match(fastRunText, /WINELOADER=/);
     assert.match(fastRunText, /WINESERVER=/);
@@ -1444,9 +1444,19 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\RpcSs\] 1700000000\n"Start"=dword:00000004/);
     assert.match(sysReg, /\[System\\\\ControlSet001\\\\Services\\\\CustomAppSvc\] 1700000000\n"Start"=dword:00000002/);
 
-    const fastRunText = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
-    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe=/);
-    assert.match(fastRunText, /mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe=/);
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const fastRunText = fs.readFileSync(fastRunPath, "utf8");
+    assert.match(fastRunText, /d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe,winemenubuilder\.exe,winedbg\.exe=/);
+    assert.match(fastRunText, /mscoree,mshtml,winebus\.sys,wineusb\.sys,mountmgr\.sys,winedevice\.exe,services\.exe,plugplay\.exe,rpcss\.exe,svchost\.exe,winemenubuilder\.exe,winedbg\.exe=/);
+    const bootDisabledOut = execFileSync(fastRunPath, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/env",
+        WINE_DISABLE_BOOT: "1",
+      },
+    });
+    assert.match(bootDisabledOut, /^WINEDLLOVERRIDES=.*winemenubuilder\.exe,winedbg\.exe=;wineboot\.exe=$/m);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
