@@ -6,14 +6,15 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr uint32_t VectorBytes = 16;
-  constexpr std::array<uint8_t, VectorBytes> ZeroVector {};
-  constexpr std::array<uint8_t, VectorBytes> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-
   enum class VectorUnaryKind {
     Negate,
     Absolute,
   };
+
+  void EmitZeroVector(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(0);
+    Function.I64x2Splat();
+  }
 
   void RequireSupportedVectorWidth(IR::OpSize Size, const char* Operation) {
     Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit vectors", Operation);
@@ -32,16 +33,15 @@ namespace {
               "Wasm64 {} 64-bit vector source must be 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
     }
 
-    // FPR locals use v128 storage even for MMX values; only the low qword is defined.
+    // All vector unary ops here are lane-wise, so upper 64 bits of an MMX input
+    // cannot affect the low 64-bit lanes; EmitClearVectorUpper64 clears them once at output.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
   }
 
   void EmitClearVectorUpper64(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
     if (Size == IR::OpSize::i64Bit) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      Function.I64Const(0);
+      Require(Function.I64x2ReplaceLane(1), "Wasm64 could not clear the upper 64 bits of a vector unary result");
     }
   }
 
@@ -82,7 +82,7 @@ namespace {
     auto& Function = Context.Function;
 
     if (Kind == VectorUnaryKind::Negate) {
-      Function.V128Const(ZeroVector);
+      EmitZeroVector(Function);
       EmitVectorOperand(Context, Op->Vector, IROp->Size, Operation);
       EmitLaneSubtract(Function, LaneBytes, Operation);
     } else {
@@ -90,8 +90,7 @@ namespace {
       // zero otherwise. This two's-complement identity computes abs(x) while
       // naturally wrapping INT_MIN back to itself:
       //   (x XOR mask) - mask
-      EmitVectorOperand(Context, Op->Vector, IROp->Size, Operation);
-      Function.V128Const(ZeroVector);
+      EmitZeroVector(Function);
       EmitVectorOperand(Context, Op->Vector, IROp->Size, Operation);
       switch (LaneBytes) {
       case 1: Function.I8x16GtS(); break;
@@ -100,17 +99,12 @@ namespace {
       case 8: Function.I64x2GtS(); break;
       default: Require(false, "Wasm64 {} has unsupported lane size {}", Operation, LaneBytes); return;
       }
-      Function.V128Xor();
+      Function.LocalSet(WasmMemoryVectorLocal);
 
-      Function.V128Const(ZeroVector);
       EmitVectorOperand(Context, Op->Vector, IROp->Size, Operation);
-      switch (LaneBytes) {
-      case 1: Function.I8x16GtS(); break;
-      case 2: Function.I16x8GtS(); break;
-      case 4: Function.I32x4GtS(); break;
-      case 8: Function.I64x2GtS(); break;
-      default: Require(false, "Wasm64 {} has unsupported lane size {}", Operation, LaneBytes); return;
-      }
+      Function.LocalGet(WasmMemoryVectorLocal);
+      Function.V128Xor();
+      Function.LocalGet(WasmMemoryVectorLocal);
       EmitLaneSubtract(Function, LaneBytes, Operation);
     }
 
