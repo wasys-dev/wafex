@@ -6035,6 +6035,15 @@ machine and both devices closed, page and browser closed):
 - **Octopus Merge**: `fex-wasm-jit` (`3e42279`, `5fbd16e`, `84e46d5`, `aeb8e14` + `Context.IR.GetNode` fix in `ReducedFloatOps.cpp`), `HighCWu/distro` `2efcb2b` (`rlimit-nofile-runtime`).
 - **Verification**:
   - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w53.json` generated.
-  - Native `bwrap` Preflight: `wine-desktop-warm cmd /c echo W53_DESKTOP_OK` -> `PASS`.
+- **Native `bwrap` Preflight**: `wine-desktop-warm cmd /c echo W53_DESKTOP_OK` -> `PASS`.
   - Chrome 153 Lovelace: `explorer.exe /desktop=shell,640x480` eliminated `nodrv_CreateWindow` completely in both `dxvk-present-wasm64` and `notepad-wasm64`; both reached `004c:err:explorer:initialize_display_settings Failed to initialize registry display settings for L"\\.\DISPLAY1".` (`nonZero=4833`, `PAGE_ERRORS: []`) and timed out at 240s before spawning child `dxvk_present.exe` / `notepad.exe`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 54 (2026-12-01) — `wine-wayland-run`, DXVK 60s Retry + Headless Fallback, `WaylandCompositor` Auto-Focus, `IntegerFloatOps` & `umask-chmod`
+- **Octopus Merge**: `fex-wasm-jit` `e55868a` (`2dd2cf2`, `9aa2710`, `85b19b9`, `fcee0b1`), `HighCWu/distro` `77d0aca` (`umask-chmod-runtime`).
+- **Verification**:
+  - Host CTest `30/30` (`0.06 sec`), Node `147/147` (`NAGA_SPV_WGSL_WASM`, `0` fail), 7 thunks rebuilt (`libstdc++ CLEAN`), `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w54.json` vs `bench-baseline-w11.json`: `display_imports_blit` `8680.91 -> 70209.15 GiB/s` (`+708.78%`), `gpu_command_ring_throughput` `1.51B -> 4.17B packets/s` (`+175.65%`), `naga_spirv_bridge_compile` `16.16 -> 0.69 us/op` (`-95.72%`), `opfs_block_device_io` `731.85 -> 977.52 MiB/s` (`+33.57%`), `wasm_js_boundary_latency` `13.71 -> 5.36 ns/call` (`-60.92%`).
+  - Native `bwrap` Preflight (`wine9-w54.ext4`, `preseededDisabledServices=13`, `preseededSystemRegBytes=1821375`, `preseededHasKernel32=True`, `preseededDisableTimestamp=True`): `W54_FAST_OK`.
+  - Chrome 153 Lovelace (`dxvk-wayland-wasm64`, `notepad-wayland-wasm64`, `dxvk-x11-x86ws`): `wineserver-wasm64` warmed in `0.85–0.86s`, `Xwayland :0` up in `2.27s`, `PAGE_ERRORS: []`. Pinned two fast-path bugs in `wine9-w54`: (1) `wine-wayland-run` invoked `grep` (missing in slimmed rootfs); (2) `wineserver: /tmp/wine-tSmIlO is not owned by you` (`mke2fs -d` packed `/tmp` under host UID `1000` instead of `0:0`, fixed by `chown("/tmp", 0, 0)` + root ownership in Wave 55).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
