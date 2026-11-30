@@ -5951,3 +5951,20 @@ machine and both devices closed, page and browser closed):
     - **Check 3 (`pe32-wasm64`)**: Still hit `ShellExecuteEx failed:Internal error.` -> re-plan Wave 46 to test `pe32_console.exe` natively in `bwrap` with `wineboot --init` + `i386-windows`.
   - **Phase 6 (`bench-w45.json`)**: `wasm_js_boundary_latency` **`6.18 ns/call`**, `opfs_block_device_io` **`894.80 MiB/s`**, `gpu_command_ring_throughput` **`2.67B packets/s`**, `naga_spirv_bridge_compile` **`0.65 us/op`**, `display_buffer_reuse` **`2.06 x`**, `display_swizzle_throughput` **`4379.04 MiB/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 46 — 32+64-Bit `zlib1.dll` Injection, 49-File WoW64 Staging, PE32 `.rdata` RW, `AudioImports` `hdrU32`, `VectorFloatIntegerOps` Opt & 3-Way Graphics Driver Triage
+- **Commits**: `fex-wasm-jit` octopus (`c3fd28f`, `81d3cc8`, `1d77804`, `a772907`); `HighCWu/distro` `ac7f0df` (`distro/epoll-oneshot-wake-runtime`).
+- **Worker Deliverables**:
+  - `@code-cache` (`c3fd28f`): Updated `ensure_wine_zlib_dll()` and `wine-fast-run` to copy both 64-bit (`system32/zlib1.dll`) and 32-bit (`syswow64/zlib1.dll`), and expanded `is_core_wow64_pe()` (`api-ms-win-*`, `rundll32.exe`, `services.exe`, `winex11.drv`, `winewayland.drv`, `winevulkan.dll`, etc.; `24/24` in `wine-rootfs-assembler.test.mjs`).
+  - `@mntns-ioctl` (`81d3cc8`): Updated `.rdata` characteristics to `0xC0000040` (`IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE`) in `scripts/build-dxvk-probe.py` (`4/4`).
+  - `@remap-alias` (`1d77804`): Cached `stream.hdrU32` and power-of-2 bitmask wraparound in `runtime/private-audio/AudioImports.js` (`6/6`).
+  - `@x87-fwait` (`a772907`): Added `IsDeadVectorFloatIntegerResult` and stack-only `EmitReplaceI32LaneOnStack` in `Source/Interface/Core/JIT/VectorFloatIntegerOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`ac7f0df` on `HighCWu/distro`): Added dual-arch `distro/epoll-oneshot-wake-runtime/` (`EPOLL_ONESHOT_WAKE_ALL_OK`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed; **Node tests**: 100% pass (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=219.6 (500x500)`, `PAGE_ERRORS: []`.
+  - **Chrome 153 Wine 9.0 (`wine9-w46.ext4` `1600 MiB`, `includeWow64: True`, `wow64PeFilesCount: 49`)**:
+    - **3-Way Graphics Comparison (`dxvk-present-wasm64` / `dxvk-present-x86ws` / `dxvk-present-wayland`)**: All 3 paths hit `0024:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."`, proving the blocker is NOT `wineserver-wasm64` and NOT `Xwayland`, but a Wine `CreateProcess`/`explorer.exe` / `user32` initialization failure inside the assembled rootfs (`system32/zlib1.dll` or `explorer.exe` / `winex11` in `wineprefix`).
+    - **`pe32-wasm64`**: Hit `ShellExecuteEx failed:Internal error.` (re-plan Wave 47 to inspect `explorer.exe` + `pe32_console.exe` directly).
+  - **Phase 6 (`bench-w46.json`)**: `naga_spirv_bridge_compile` **`0.62 us/op`**, `display_buffer_reuse` **`2.06 x`**, `display_swizzle_throughput` **`4659.96 MiB/s`**, `audio_pcm_ring_throughput` **`2643.12 MiB/s`**, `vulkan_bindgroup_cache_hit` **`519407.94 batches/s`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
