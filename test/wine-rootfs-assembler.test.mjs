@@ -1521,20 +1521,51 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", warmPath]);
     const warmText = fs.readFileSync(warmPath, "utf8");
-    assert.match(warmText, /if \[ "\$#" -gt 0 \]; then\n\s*exec \/usr\/local\/bin\/wine-fast-run explorer\.exe \/desktop=shell,640x480 "\$@"\nfi/);
-    assert.match(warmText, /wine-fast-run explorer\.exe \/desktop=shell,640x480/);
+    assert.match(warmText, /\/usr\/local\/bin\/wine-wayland-run/);
+    assert.match(warmText, /\/usr\/local\/bin\/wine-fast-run/);
+    assert.match(warmText, /WINE_DESKTOP_WARM_SECONDS:-0/);
     assert.match(warmText, /-lt 50/);
+    assert.doesNotMatch(warmText, /\bls\b/);
 
+    const stubWayland = path.join(tmpDir, "stub-wayland");
+    const stubX11 = path.join(tmpDir, "stub-x11");
+    fs.writeFileSync(stubWayland, '#!/bin/sh\necho wayland "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(stubX11, '#!/bin/sh\necho x11 "$@"\n', { mode: 0o755 });
     const wrappedScript = path.join(tmpDir, "wine-desktop-warm-test");
     fs.writeFileSync(
       wrappedScript,
-      warmText.replace("exec /usr/local/bin/wine-fast-run", "exec /bin/echo"),
+      warmText
+        .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
+        .replace('runner="/usr/local/bin/wine-fast-run"', `runner="${stubX11}"`),
       { mode: 0o755 },
     );
-    const wrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe", "--flag"], {
+    const waylandWrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe", "--flag"], {
       encoding: "utf8",
+      env: { PATH: process.env.PATH },
     });
-    assert.equal(wrappedOut.trim(), "explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe --flag");
+    assert.equal(
+      waylandWrappedOut.trim(),
+      "wayland explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe --flag",
+    );
+
+    const x11WrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0" },
+    });
+    assert.equal(x11WrappedOut.trim(), "x11 explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe");
+
+    const warmBgScript = path.join(tmpDir, "wine-desktop-warm-bg");
+    fs.writeFileSync(
+      warmBgScript,
+      warmText
+        .replace('runner="/usr/local/bin/wine-wayland-run"', 'runner="/bin/true"')
+        .replace('runner="/usr/local/bin/wine-fast-run"', 'runner="/bin/true"'),
+      { mode: 0o755 },
+    );
+    execFileSync(warmBgScript, [], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, WINE_DESKTOP_WARM_SECONDS: "1" },
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

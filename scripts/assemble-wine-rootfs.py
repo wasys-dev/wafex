@@ -202,22 +202,41 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "set -eu\n"
         'export WINEPREFIX="${WINEPREFIX:-/tmp/wineprefix}"\n'
         'export WINEARCH="${WINEARCH:-win64}"\n'
-        'if [ "$#" -gt 0 ]; then\n'
-        '  exec /usr/local/bin/wine-fast-run explorer.exe /desktop=shell,640x480 "$@"\n'
+        'if [ -z "${DISPLAY:-}" ]; then\n'
+        '  runner="/usr/local/bin/wine-wayland-run"\n'
+        '  display_sock="${XDG_RUNTIME_DIR:-/tmp}/${WAYLAND_DISPLAY:-wayland-0}"\n'
+        "else\n"
+        '  runner="/usr/local/bin/wine-fast-run"\n'
+        '  display_sock="/tmp/.X11-unix/X0"\n'
         "fi\n"
-        "/usr/local/bin/wine-fast-run explorer.exe /desktop=shell,640x480 >/dev/null 2>&1 &\n"
+        'if [ "$#" -gt 0 ]; then\n'
+        '  exec "$runner" explorer.exe /desktop=shell,640x480 "$@"\n'
+        "fi\n"
+        'has_wineserver_socket() {\n'
+        "  for _sock in /tmp/.wine-*/server-*/socket; do\n"
+        '    if [ -S "$_sock" ] || [ -e "$_sock" ]; then\n'
+        "      return 0\n"
+        "    fi\n"
+        "  done\n"
+        "  return 1\n"
+        "}\n"
+        '"$runner" explorer.exe /desktop=shell,640x480 >/dev/null 2>&1 &\n'
         "desktop_pid=$!\n"
+        'warm_secs="${WINE_DESKTOP_WARM_SECONDS:-0}"\n'
         "i=0\n"
         'while [ "$i" -lt 50 ]; do\n'
         '  if ! kill -0 "$desktop_pid" 2>/dev/null; then\n'
         "    break\n"
         "  fi\n"
-        "  if ls /tmp/.wine-*/server-*/socket >/dev/null 2>&1 && [ -S /tmp/.X11-unix/X0 ]; then\n"
-        "    exit 0\n"
+        '  if has_wineserver_socket && { [ -S "$display_sock" ] || [ -e "$display_sock" ]; }; then\n'
+        "    break\n"
         "  fi\n"
         "  sleep 1\n"
         "  i=$((i + 1))\n"
         "done\n"
+        'if [ "$warm_secs" -gt 0 ]; then\n'
+        '  sleep "$warm_secs"\n'
+        "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
