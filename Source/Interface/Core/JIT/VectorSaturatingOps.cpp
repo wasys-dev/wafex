@@ -7,14 +7,22 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr std::array<uint8_t, 16> Low64Mask {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-
   enum class SaturatingKind {
     AddUnsigned,
     SubUnsigned,
     AddSigned,
     SubSigned,
   };
+
+  void EmitZeroVector(CodeEmitter::FunctionEmitter& Function) {
+    Function.I64Const(0);
+    Function.I64x2Splat();
+  }
+
+  void EmitClearUpper64(CodeEmitter::FunctionEmitter& Function, const char* Operation) {
+    Function.I64Const(0);
+    Require(Function.I64x2ReplaceLane(1), "Wasm64 {} could not clear the upper 64 bits", Operation);
+  }
 
   void RequireSupportedVectorWidth(IR::OpSize Size, const char* Operation) {
     Require(Size == IR::OpSize::i64Bit || Size == IR::OpSize::i128Bit, "Wasm64 {} supports only 64/128-bit vectors", Operation);
@@ -26,6 +34,7 @@ namespace {
       return;
     }
 
+    Require(ConsumerSize == IR::OpSize::i64Bit, "Wasm64 {} has unsupported consumer size", Operation);
     Require(!Value.IsInvalid(), "Wasm64 {} received an invalid vector SSA operand", Operation);
     if (!Value.IsImmediate()) {
       const auto SourceSize = Context.IR.GetOp<IR::IROp_Header>(Value)->Size;
@@ -33,16 +42,14 @@ namespace {
               "Wasm64 {} 64-bit vector source must be 64/128 bits (got {})", Operation, static_cast<uint8_t>(SourceSize));
     }
 
-    // MMX occupies v128 locals but only the low qword is defined.
+    // All saturating ops here are lane-wise, so upper 64 bits of an MMX input
+    // cannot affect low 64-bit lanes; ClearSaturatingUpper64 clears output once.
     EmitFPRValue(Context.Function, Context.IR, Value);
-    Context.Function.V128Const(Low64Mask);
-    Context.Function.V128And();
   }
 
   void ClearSaturatingUpper64(CodeEmitter::FunctionEmitter& Function, IR::OpSize Size) {
     if (Size == IR::OpSize::i64Bit) {
-      Function.V128Const(Low64Mask);
-      Function.V128And();
+      EmitClearUpper64(Function, "ClearSaturatingUpper64");
     }
   }
 
@@ -142,19 +149,13 @@ namespace {
       Function.Select();
       break;
     case SaturatingKind::SubUnsigned:
-      // Save the borrow predicate before computing the wrapping i64 difference.
-      Function.LocalGet(WasmScratchLocal0);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64LtU();
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-
       Function.I64Const(0);
       Function.LocalGet(WasmScratchLocal0);
       Function.LocalGet(WasmScratchLocal1);
       Function.I64Sub();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I32WrapI64();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64LtU();
       Function.Select();
       break;
     }
@@ -169,7 +170,7 @@ namespace {
 
     // Zero all lanes first. For a 64-bit MMX result the upper qword therefore
     // remains zero, while all source lanes are consumed before the final write.
-    Context.Function.V128Const(std::array<uint8_t, 16> {});
+    EmitZeroVector(Context.Function);
     for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitSaturatingDwordLane(Context, Vector1, Vector2, IROp->Size, Lane, Kind, Operation);
     }
@@ -257,7 +258,7 @@ namespace {
 
     // Seed unused result bits with zero. The inputs remain untouched until all
     // lanes have been consumed, so destination/source aliases are safe.
-    Context.Function.V128Const(std::array<uint8_t, 16> {});
+    EmitZeroVector(Context.Function);
     for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitSaturatingQwordLane(Context, Vector1, Vector2, IROp->Size, Lane, Kind, Operation);
     }
@@ -281,8 +282,8 @@ namespace {
       EmitSaturatingOperand(Context, Op->Vector1, IROp->Size, Operation);
       EmitSaturatingOperand(Context, Op->Vector2, IROp->Size, Operation);
       EmitSaturatingInstruction(Context.Function, ElementBytes, Kind, Operation);
+      ClearSaturatingUpper64(Context.Function, IROp->Size);
     }
-    ClearSaturatingUpper64(Context.Function, IROp->Size);
     Context.Function.LocalSet(VectorDestinationLocal(CodeNode));
   }
 
