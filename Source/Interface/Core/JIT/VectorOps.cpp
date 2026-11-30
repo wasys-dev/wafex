@@ -50,7 +50,8 @@ namespace {
   }
 
   void EmitZeroVector(CodeEmitter::FunctionEmitter& Function) {
-    Function.V128Const(std::array<uint8_t, VectorWidthBytes> {});
+    Function.I64Const(0);
+    Function.I64x2Splat();
   }
 
   void EmitNamedVectorConstant(CodeEmitter::FunctionEmitter& Function, uint32_t FrameParam, IR::NamedVectorConstant Constant) {
@@ -254,7 +255,30 @@ namespace {
     Require(Function.I64x2ReplaceLane(0), "Wasm64 could not zero-extend a narrow FPR value to i128");
   }
 
-  bool IsSameVectorNode(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
+  bool IsDeadVectorResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination(CodeNode);
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
+  void EmitLaneVectorInput(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
+                           IR::OpSize ConsumerSize, const char* Operation) {
+    const uint32_t ConsumerBytes = VectorRegisterSizeBytes(ConsumerSize, Operation);
+    Require(!Value.IsInvalid(), "Wasm64 {} received an invalid vector SSA operand", Operation);
+    if (!Value.IsImmediate()) {
+      const auto SourceSize = IR.GetOp<IR::IROp_Header>(Value)->Size;
+      const uint32_t SourceBytes = VectorRegisterSizeBytes(SourceSize, Operation);
+      Require(SourceBytes >= ConsumerBytes, "Wasm64 {} vector source is narrower than its {}-byte consumer (source={})", Operation,
+              ConsumerBytes, SourceBytes);
+    }
+    // Lane-wise ops never leak upper 64 bits into the low 64 bits; output clears upper 64 bits once.
+    EmitFPRValue(Function, IR, Value);
+  }
+
+  bool IsSameOperand(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
     if (A.IsInvalid() || B.IsInvalid()) {
       return false;
     }
@@ -292,6 +316,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_VMOV: {
     VectorRegisterSizeBytes(IROp->Size, "VMov");
+    if (IsDeadVectorResult(CodeNode, "VMov")) return;
     const auto* Op = IR.GetOp<IR::IROp_VMov>(CodeNode);
     const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
     if (IROp->Size == IR::OpSize::i128Bit) {
@@ -306,6 +331,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   case IR::IROps::OP_VECTORIMM: {
+    if (IsDeadVectorResult(CodeNode, "VectorImm")) return;
     const auto* Op = IR.GetOp<IR::IROp_VectorImm>(CodeNode);
     EmitVectorImmediate(Function, IROp, Op);
     Function.LocalSet(VectorDestinationLocal(CodeNode));
@@ -313,6 +339,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_LOADNAMEDVECTORCONSTANT: {
     VectorRegisterSizeBytes(IROp->Size, "LoadNamedVectorConstant");
+    if (IsDeadVectorResult(CodeNode, "LoadNamedVectorConstant")) return;
     const auto* Op = IR.GetOp<IR::IROp_LoadNamedVectorConstant>(CodeNode);
     EmitNamedVectorConstant(Function, WasmStateParameter, Op->Constant);
     EmitClearVectorUpper64(Function, IROp->Size, "LoadNamedVectorConstant");
@@ -321,10 +348,11 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VADD: {
     VectorRegisterSizeBytes(IROp->Size, "VAdd");
+    if (IsDeadVectorResult(CodeNode, "VAdd")) return;
     const auto* Op = IR.GetOp<IR::IROp_VAdd>(CodeNode);
     const uint32_t ElementBytes = VectorIntegerElementBytes(IROp->ElementSize, "VAdd");
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAdd");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAdd");
+    EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VAdd");
+    EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VAdd");
     switch (ElementBytes) {
     case 1: Function.I8x16Add(); break;
     case 2: Function.I16x8Add(); break;
@@ -338,15 +366,16 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VSUB: {
     VectorRegisterSizeBytes(IROp->Size, "VSub");
+    if (IsDeadVectorResult(CodeNode, "VSub")) return;
     const auto* Op = IR.GetOp<IR::IROp_VSub>(CodeNode);
     const uint32_t ElementBytes = VectorIntegerElementBytes(IROp->ElementSize, "VSub");
-    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+    if (IsSameOperand(Op->Vector1, Op->Vector2)) {
       EmitZeroVector(Function);
       Function.LocalSet(VectorDestinationLocal(CodeNode));
       return;
     }
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VSub");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VSub");
+    EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VSub");
+    EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VSub");
     switch (ElementBytes) {
     case 1: Function.I8x16Sub(); break;
     case 2: Function.I16x8Sub(); break;
@@ -360,27 +389,38 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VAND: {
     VectorRegisterSizeBytes(IROp->Size, "VAnd");
+    if (IsDeadVectorResult(CodeNode, "VAnd")) return;
     const auto* Op = IR.GetOp<IR::IROp_VAnd>(CodeNode);
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAnd");
-    if (!IsSameVectorNode(Op->Vector1, Op->Vector2)) {
-      EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAnd");
+    const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
+    if (IsSameOperand(Op->Vector1, Op->Vector2)) {
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        uint32_t SourceBytes = 0;
+        if (FPRSourceLocal(IR, Op->Vector1, "VAnd", SourceBytes) == DestLocal && SourceBytes == VectorWidthBytes) {
+          return;
+        }
+      }
+      EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAnd");
+    } else {
+      EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VAnd");
+      EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VAnd");
       Function.V128And();
       EmitClearVectorUpper64(Function, IROp->Size, "VAnd");
     }
-    Function.LocalSet(VectorDestinationLocal(CodeNode));
+    Function.LocalSet(DestLocal);
     return;
   }
   case IR::IROps::OP_VANDN: {
     VectorRegisterSizeBytes(IROp->Size, "VAndn");
+    if (IsDeadVectorResult(CodeNode, "VAndn")) return;
     const auto* Op = IR.GetOp<IR::IROp_VAndn>(CodeNode);
-    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+    if (IsSameOperand(Op->Vector1, Op->Vector2)) {
       EmitZeroVector(Function);
       Function.LocalSet(VectorDestinationLocal(CodeNode));
       return;
     }
     // FEX IR defines Vector1 & ~Vector2 (matching AArch64 BIC's operand order).
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VAndn");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VAndn");
+    EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VAndn");
+    EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VAndn");
     Function.V128AndNot();
     EmitClearVectorUpper64(Function, IROp->Size, "VAndn");
     Function.LocalSet(VectorDestinationLocal(CodeNode));
@@ -388,21 +428,32 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VOR: {
     VectorRegisterSizeBytes(IROp->Size, "VOr");
+    if (IsDeadVectorResult(CodeNode, "VOr")) return;
     const auto* Op = IR.GetOp<IR::IROp_VOr>(CodeNode);
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VOr");
-    if (!IsSameVectorNode(Op->Vector1, Op->Vector2)) {
-      EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VOr");
+    const uint32_t DestLocal = VectorDestinationLocal(CodeNode);
+    if (IsSameOperand(Op->Vector1, Op->Vector2)) {
+      if (IROp->Size == IR::OpSize::i128Bit) {
+        uint32_t SourceBytes = 0;
+        if (FPRSourceLocal(IR, Op->Vector1, "VOr", SourceBytes) == DestLocal && SourceBytes == VectorWidthBytes) {
+          return;
+        }
+      }
+      EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VOr");
+    } else {
+      EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VOr");
+      EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VOr");
       Function.V128Or();
       EmitClearVectorUpper64(Function, IROp->Size, "VOr");
     }
-    Function.LocalSet(VectorDestinationLocal(CodeNode));
+    Function.LocalSet(DestLocal);
     return;
   }
   case IR::IROps::OP_VORN: {
     VectorRegisterSizeBytes(IROp->Size, "VOrn");
+    if (IsDeadVectorResult(CodeNode, "VOrn")) return;
     const auto* Op = IR.GetOp<IR::IROp_VOrn>(CodeNode);
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VOrn");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VOrn");
+    EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VOrn");
+    EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VOrn");
     Function.V128Not();
     Function.V128Or();
     EmitClearVectorUpper64(Function, IROp->Size, "VOrn");
@@ -410,6 +461,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   case IR::IROps::OP_VNOT: {
+    if (IsDeadVectorResult(CodeNode, "VNot")) return;
     const auto* Op = IR.GetOp<IR::IROp_VNot>(CodeNode);
     if (IROp->Size == IR::OpSize::i32Bit) {
       Require(!Op->Vector.IsInvalid(), "Wasm64 VNot received an invalid 32-bit FPR source");
@@ -424,7 +476,7 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.V128And();
     } else {
       VectorRegisterSizeBytes(IROp->Size, "VNot");
-      EmitVectorValue(Function, IR, Op->Vector, GuestEntry, IROp->Size, "VNot");
+      EmitLaneVectorInput(Function, IR, Op->Vector, IROp->Size, "VNot");
       Function.V128Not();
       EmitClearVectorUpper64(Function, IROp->Size, "VNot");
     }
@@ -433,16 +485,17 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VBSL: {
     VectorRegisterSizeBytes(IROp->Size, "VBSL");
+    if (IsDeadVectorResult(CodeNode, "VBSL")) return;
     const auto* Op = IR.GetOp<IR::IROp_VBSL>(CodeNode);
-    if (IsSameVectorNode(Op->VectorTrue, Op->VectorFalse)) {
+    if (IsSameOperand(Op->VectorTrue, Op->VectorFalse)) {
       EmitVectorValue(Function, IR, Op->VectorTrue, GuestEntry, IROp->Size, "VBSL");
       Function.LocalSet(VectorDestinationLocal(CodeNode));
       return;
     }
     // Wasm bitselect consumes True, False, Mask; FEX IR stores Mask, True, False.
-    EmitVectorValue(Function, IR, Op->VectorTrue, GuestEntry, IROp->Size, "VBSL");
-    EmitVectorValue(Function, IR, Op->VectorFalse, GuestEntry, IROp->Size, "VBSL");
-    EmitVectorValue(Function, IR, Op->VectorMask, GuestEntry, IROp->Size, "VBSL");
+    EmitLaneVectorInput(Function, IR, Op->VectorTrue, IROp->Size, "VBSL");
+    EmitLaneVectorInput(Function, IR, Op->VectorFalse, IROp->Size, "VBSL");
+    EmitLaneVectorInput(Function, IR, Op->VectorMask, IROp->Size, "VBSL");
     Function.V128Bitselect();
     EmitClearVectorUpper64(Function, IROp->Size, "VBSL");
     Function.LocalSet(VectorDestinationLocal(CodeNode));
@@ -450,14 +503,15 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
   case IR::IROps::OP_VXOR: {
     VectorRegisterSizeBytes(IROp->Size, "VXor");
+    if (IsDeadVectorResult(CodeNode, "VXor")) return;
     const auto* Op = IR.GetOp<IR::IROp_VXor>(CodeNode);
-    if (IsSameVectorNode(Op->Vector1, Op->Vector2)) {
+    if (IsSameOperand(Op->Vector1, Op->Vector2)) {
       EmitZeroVector(Function);
       Function.LocalSet(VectorDestinationLocal(CodeNode));
       return;
     }
-    EmitVectorValue(Function, IR, Op->Vector1, GuestEntry, IROp->Size, "VXor");
-    EmitVectorValue(Function, IR, Op->Vector2, GuestEntry, IROp->Size, "VXor");
+    EmitLaneVectorInput(Function, IR, Op->Vector1, IROp->Size, "VXor");
+    EmitLaneVectorInput(Function, IR, Op->Vector2, IROp->Size, "VXor");
     Function.V128Xor();
     EmitClearVectorUpper64(Function, IROp->Size, "VXor");
     Function.LocalSet(VectorDestinationLocal(CodeNode));
