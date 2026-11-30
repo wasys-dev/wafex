@@ -1020,3 +1020,64 @@ print(json.dumps({"pkgs": pkgs}))
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py --slim-rootfs prunes docs and hardlink-deduplicates identical system32 DLLs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-slim-rootfs-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const rootfsDir = path.join(workDir, "rootfs");
+    const preseedDir = path.join(tmpDir, "preseed");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+
+    for (const rel of ["usr/share/doc/pkg", "usr/share/man/man1", "usr/share/info", "usr/share/lintian"]) {
+      fs.mkdirSync(path.join(rootfsDir, rel), { recursive: true });
+      fs.writeFileSync(path.join(rootfsDir, rel, "readme.txt"), "doc");
+    }
+
+    const wineWin64 = path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/wine/x86_64-windows");
+    fs.mkdirSync(wineWin64, { recursive: true });
+    fs.writeFileSync(path.join(wineWin64, "kernel32.dll"), "SAME_KERNEL32_BYTES");
+    fs.writeFileSync(path.join(wineWin64, "d3d11.dll"), "WINE_BUILTIN_D3D11");
+
+    const preseedSys32 = path.join(preseedDir, "drive_c/windows/system32");
+    fs.mkdirSync(preseedSys32, { recursive: true });
+    fs.writeFileSync(path.join(preseedSys32, "kernel32.dll"), "SAME_KERNEL32_BYTES");
+    fs.writeFileSync(path.join(preseedSys32, "d3d11.dll"), "DXVK_NATIVE_D3D11!");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--preseed-prefix",
+        preseedDir,
+        "--slim-rootfs",
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.slimRootfs, true);
+    assert.equal(manifest.dedupedSystem32Dlls, 1);
+
+    for (const rel of ["usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/lintian"]) {
+      assert.ok(!fs.existsSync(path.join(rootfsDir, rel)), `${rel} should be removed`);
+    }
+
+    const stagedSys32 = path.join(rootfsDir, "tmp/wineprefix/drive_c/windows/system32");
+    const k32Sys = fs.statSync(path.join(stagedSys32, "kernel32.dll"));
+    const k32Wine = fs.statSync(path.join(wineWin64, "kernel32.dll"));
+    assert.equal(k32Sys.ino, k32Wine.ino, "identical kernel32.dll should be hardlinked");
+    assert.equal(k32Sys.nlink, 2);
+
+    const d3dSys = fs.statSync(path.join(stagedSys32, "d3d11.dll"));
+    const d3dWine = fs.statSync(path.join(wineWin64, "d3d11.dll"));
+    assert.notEqual(d3dSys.ino, d3dWine.ino, "distinct DXVK d3d11.dll must not be hardlinked");
+    assert.equal(fs.readFileSync(path.join(stagedSys32, "d3d11.dll"), "utf8"), "DXVK_NATIVE_D3D11!");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
