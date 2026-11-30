@@ -5968,3 +5968,21 @@ machine and both devices closed, page and browser closed):
     - **`pe32-wasm64`**: Hit `ShellExecuteEx failed:Internal error.` (re-plan Wave 47 to inspect `explorer.exe` + `pe32_console.exe` directly).
   - **Phase 6 (`bench-w46.json`)**: `naga_spirv_bridge_compile` **`0.62 us/op`**, `display_buffer_reuse` **`2.06 x`**, `display_swizzle_throughput` **`4659.96 MiB/s`**, `audio_pcm_ring_throughput` **`2643.12 MiB/s`**, `vulkan_bindgroup_cache_hit` **`519407.94 batches/s`**.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
+
+## Wave 47 — Native `pe32_console` PASS (`W41_PE32_WOW64_OK`), `DisplayImports` Fast Blit, `VectorFloatReciprocalOps` Opt, `prctl-name-subreaper-runtime` & `bench-w47`
+- **Commits**: `fex-wasm-jit` octopus (`b5bf932`, `b78af5d`, `a3f97e8`, `5e0d855`); `HighCWu/distro` `7b841f9` (`distro/prctl-name-subreaper-runtime`).
+- **Worker Deliverables**:
+  - `@code-cache` (`b5bf932`): Ensured `ensure_wine_zlib_dll()` creates `system32`/`syswow64` and copies both 64+32-bit `zlib1.dll`, and guarded `cp -f` in `wine-fast-run` (`24/24` in `wine-rootfs-assembler.test.mjs`).
+  - `@mntns-ioctl` (`b78af5d`): Increased `CreateWindowExA` retries to 20x500ms and appended `Direct3DCreate9(32)` (`DXVK_D3D9_OK`) in `scripts/build-dxvk-probe.py` (`4/4`).
+  - `@remap-alias` (`a3f97e8`): Tightened `copyDirtyRectPixels` full-frame & aligned 32-bit `ABGR8888`/`ARGB8888`/`XRGB8888`/`RGBA8888` blits in `runtime/private-display/DisplayImports.js` (`11/11`).
+  - `@x87-fwait` (`5e0d855`): Added `IsDeadVectorFloatReciprocalResult` and stack-only `v128` lowering in `Source/Interface/Core/JIT/VectorFloatReciprocalOps.cpp` (`0` `ID()` refs).
+  - `@public-ntfs` (`7b841f9` on `HighCWu/distro`): Added dual-arch `distro/prctl-name-subreaper-runtime/` (`prctl-name-subreaper-runtime: ok`, `WASM64_COMPILE_OK`).
+- **Verification**:
+  - **Host CTest**: **`30/30`** Passed (`1.00s`); **Node tests**: 100% pass (`0` fail); **Guest thunks**: `libstdc++ CLEAN`, `Xwayland` missing `[]`.
+  - **Chrome 153 `/usr/bin/vkcube --wsi wayland --c 20 --naga-wasm`**: **`RESULT: PASS`**, `gpu=webgpu:lovelace+WebKit WebGL shader=naga presents=40 fps=334.5 (500x500)`, `PAGE_ERRORS: []`.
+  - **Native `bwrap` Preflight (`wine9-w47` rootfs)**: **`pe32_console.exe` -> `W41_PE32_WOW64_OK` (`NATIVE_PE32_RC=0`)**!
+  - **Chrome 153 Wine 9.0 (`wine9-w47.ext4` `1600 MiB`, `includeWow64: True`, `wow64PeFilesCount: 49`)**:
+    - **`pe32-wasm64`**: Using the identical ext4 that passed natively, FEX-Wasm64 hit `experimental wow64 mode` -> `ShellExecuteEx failed:Internal error.`, isolating the remaining WoW64 gap to FEX-Wasm64's x86-32 compatibility-mode segment switch (`CS=0x23` in `wow64cpu.dll`).
+    - **`dxvk-present-wasm64` & `notepad-wasm64`**: `W47_XWAYLAND_UP=1`, `640x480` `nonZero=4833`; `services.exe` / `wineboot` was still running after the 60s `explorer.exe` prewarm (`0044:err:winediag:nodrv_CreateWindow` fired before `services.exe` finished).
+  - **Phase 6 (`bench-w47.json`)**: `wasm_js_boundary_latency` **`5.35 ns/call`**, `opfs_block_device_io` **`1052.83 MiB/s`**, `gpu_command_ring_throughput` **`3.93B packets/s`**, `vulkan_bindgroup_cache_hit` **`524345.08 batches/s`**, `display_swizzle_throughput` **`4732.45 MiB/s`**, `gpu_submit_batch_latency` **`2.69 us/batch`**.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo audit `CLEAN`, `LGPL_HITS=NONE`.
