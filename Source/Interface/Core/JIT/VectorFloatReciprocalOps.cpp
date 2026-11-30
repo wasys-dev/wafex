@@ -5,7 +5,6 @@
 
 #include <array>
 #include <bit>
-#include <bit>
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -138,6 +137,15 @@ namespace {
     Function.End();
   }
 
+  bool IsDeadVectorFloatReciprocalResult(IR::Ref CodeNode, const char* Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
+
   uint32_t VectorFloatReciprocalDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
@@ -177,18 +185,19 @@ namespace {
     }
 
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
-    const uint32_t SourceBytes = ValidateAndGetVectorWidth(Context, Op->Vector, IROp->Size, Operation);
+    ValidateAndGetVectorWidth(Context, Op->Vector, IROp->Size, Operation);
+    if (IsDeadVectorFloatReciprocalResult(CodeNode, Operation)) {
+      return;
+    }
+
     const uint32_t ResultBytes = static_cast<uint8_t>(IROp->Size);
     const uint32_t LaneCount = IsSSEApproximation ? 4 : ResultBytes / sizeof(uint32_t);
     const uint32_t DestinationLocal = VectorFloatReciprocalDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
-    // Seed the destination with the source so lane replacement remains valid
-    // for non-aliased operands. If source and destination alias, this preserves
-    // each yet-unmodified input lane while the output is built in place.
-    EmitFPRValue(Function, Context.IR, Op->Vector);
-    Function.LocalSet(DestinationLocal);
-
+    // Build the result directly on the Wasm operand stack from a zero vector
+    // so source/destination aliasing is safe and unused upper lanes are zero.
+    Function.V128Const(std::array<uint8_t, 16> {});
     for (uint32_t Lane = 0; Lane < LaneCount; ++Lane) {
       EmitFPRValue(Function, Context.IR, Op->Vector);
       Require(Function.I32x4ExtractLane(Lane), "Wasm64 {} could not extract f32 lane {}", Operation, Lane);
@@ -196,26 +205,9 @@ namespace {
       Function.LocalSet(WasmScratchLocal0);
 
       EmitF32ReciprocalLane(Function, WasmScratchLocal0, ReciprocalSquareRoot, IsSSEApproximation);
-      Function.I64ExtendI32U();
-      Function.LocalSet(WasmScratchLocal2);
-
-      Function.LocalGet(DestinationLocal);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I32WrapI64();
       Require(Function.I32x4ReplaceLane(Lane), "Wasm64 {} could not replace f32 lane {}", Operation, Lane);
-      Function.LocalSet(DestinationLocal);
     }
-
-    if (SourceBytes < 16) {
-      std::array<uint8_t, 16> LowBitsMask {};
-      for (uint32_t Byte = 0; Byte < ResultBytes; ++Byte) {
-        LowBitsMask[Byte] = 0xff;
-      }
-      Function.LocalGet(DestinationLocal);
-      Function.V128Const(LowBitsMask);
-      Function.V128And();
-      Function.LocalSet(DestinationLocal);
-    }
+    Function.LocalSet(DestinationLocal);
   }
 } // namespace
 

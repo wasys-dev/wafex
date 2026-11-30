@@ -111,6 +111,9 @@ def build_rdata(mode: str = "probe"):
             ("msg_step5_err", b"DXVK_PRESENT_STEP5_RTV_ERR 0x"),
             ("msg_present_err", b"DXVK_PRESENT_STEP6_PRESENT_ERR 0x"),
             ("msg_present_ok", b"DXVK_D3D11_PRESENT_OK\n"),
+            ("d3d9_dll", b"d3d9.dll\x00"),
+            ("d3d9_fn", b"Direct3DCreate9\x00"),
+            ("msg_d3d9_ok", b"DXVK_D3D9_OK\n"),
             ("msg_fail", b"DXVK_PRESENT_FAIL\n"),
         )
     else:
@@ -385,8 +388,8 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
-    # Retry CreateWindowExA up to 5 times with Sleep(300) if it returns NULL
-    asm.emit(b"\xbe\x05\x00\x00\x00")  # mov esi, 5
+    # Retry CreateWindowExA up to 20 times with Sleep(500) if it returns NULL
+    asm.emit(b"\xbe\x14\x00\x00\x00")  # mov esi, 20
     asm.label("hwnd_retry")
     # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
@@ -408,7 +411,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x89\xc7")  # mov edi, eax
     asm.emit(b"\xff\xce")  # dec esi
     asm.jz_label("fail_step1")
-    asm.emit(b"\xb9\x2c\x01\x00\x00")  # mov ecx, 300
+    asm.emit(b"\xb9\xf4\x01\x00\x00")  # mov ecx, 500
     asm.call_iat(iat_rvas["Sleep"])
     asm.jmp_label("hwnd_retry")
     asm.label("hwnd_ok")
@@ -506,6 +509,26 @@ def build_text_present(iat_rvas, strings):
     asm.jnz_label("present_loop")
 
     emit_write("msg_present_ok")
+
+    # Also probe d3d9.dll:Direct3DCreate9(32) -> DXVK_D3D9_OK
+    asm.lea_rcx(strings["d3d9_dll"][0])
+    asm.call_iat(iat_rvas["LoadLibraryA"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("present_exit_ok")
+    asm.emit(b"\x48\x89\xc1")
+    asm.lea_rdx(strings["d3d9_fn"][0])
+    asm.call_iat(iat_rvas["GetProcAddress"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("present_exit_ok")
+    asm.emit(b"\xb9\x20\x00\x00\x00")  # mov ecx, 32
+    asm.emit(b"\xff\xd0")              # call rax
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("present_exit_ok")
+    asm.emit(b"\x48\x89\xc7")          # mov rdi, rax
+    emit_write("msg_d3d9_ok")
+    asm.emit(b"\x48\x89\xf9\x48\x8b\x01\xff\x50\x10")  # d3d9->Release()
+
+    asm.label("present_exit_ok")
     asm.emit(b"\x31\xc9")
     asm.call_iat(iat_rvas["ExitProcess"])
 
