@@ -30,6 +30,7 @@ KERNEL32_IMPORTS = (
     "GetLastError",
     "Sleep",
     "GetTickCount64",
+    "FlushFileBuffers",
 )
 
 USER32_IMPORTS = (
@@ -393,8 +394,8 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
-    # Retry CreateWindowExA up to 20 times with Sleep(500) if it returns NULL
-    asm.emit(b"\xbe\x14\x00\x00\x00")  # mov esi, 20
+    # Retry CreateWindowExA up to 40 times with Sleep(1000) (40s) if it returns NULL
+    asm.emit(b"\xbe\x28\x00\x00\x00")  # mov esi, 40
     asm.label("hwnd_retry")
     # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 0, 0, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
@@ -416,7 +417,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x89\xc7")  # mov edi, eax
     asm.emit(b"\xff\xce")  # dec esi
     asm.jz_label("fail_step1")
-    asm.emit(b"\xb9\xf4\x01\x00\x00")  # mov ecx, 500
+    asm.emit(b"\xb9\xe8\x03\x00\x00")  # mov ecx, 1000
     asm.call_iat(iat_rvas["Sleep"])
     asm.jmp_label("hwnd_retry")
     asm.label("hwnd_ok")
@@ -614,6 +615,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")
     asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
     asm.call_iat(iat_rvas["WriteFile"])
+    asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
+    asm.call_iat(iat_rvas["FlushFileBuffers"])
     asm.emit(b"\xb9\x01\x00\x00\x00")
     asm.call_iat(iat_rvas["ExitProcess"])
 
