@@ -1539,3 +1539,91 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when DISPLAY is unset, and supports --graphics-drivers wayland", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-wine-wayland-run-test-"));
+  try {
+    const preseedDir = path.join(tmpDir, "preseed");
+    fs.mkdirSync(path.join(preseedDir, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(preseedDir, "drive_c/windows/system32/kernel32.dll"), "MZ");
+    fs.writeFileSync(path.join(preseedDir, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const dxvkSrc = path.join(tmpDir, "dxvk-2.4.1");
+    fs.mkdirSync(path.join(dxvkSrc, "x64"), { recursive: true });
+    for (const dll of ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]) {
+      fs.writeFileSync(path.join(dxvkSrc, "x64", dll), "MZ");
+    }
+    const dxvkTar = path.join(tmpDir, "dxvk-2.4.1.tar.gz");
+    execFileSync("tar", ["-czf", dxvkTar, "-C", tmpDir, "dxvk-2.4.1"]);
+
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--preseed-prefix",
+      preseedDir,
+      "--dxvk-tarball",
+      dxvkTar,
+      "--graphics-drivers",
+      "wayland",
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.wineWaylandRun, "usr/local/bin/wine-wayland-run");
+
+    const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(userReg, /"Graphics"="wayland"/);
+
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const fastOut = execFileSync(fastRunPath, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/env",
+      },
+    });
+    assert.match(fastOut, /^XDG_RUNTIME_DIR=\/tmp$/m);
+    assert.match(fastOut, /^WAYLAND_DISPLAY=wayland-0$/m);
+    assert.doesNotMatch(fastOut, /^DISPLAY=/m);
+
+    const waylandRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-wayland-run");
+    assert.equal(fs.statSync(waylandRunPath).mode & 0o777, 0o755);
+    execFileSync("sh", ["-n", waylandRunPath]);
+    const waylandText = fs.readFileSync(waylandRunPath, "utf8");
+    assert.match(waylandText, /unset DISPLAY/);
+    assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
+
+    const testPrefix = path.join(tmpDir, "test-prefix");
+    fs.mkdirSync(testPrefix, { recursive: true });
+    fs.writeFileSync(
+      path.join(testPrefix, "user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="x11"\n',
+    );
+    const wrappedWayland = path.join(tmpDir, "wine-wayland-run-test");
+    fs.writeFileSync(
+      wrappedWayland,
+      waylandText.replace("exec /usr/local/bin/wine-fast-run", "exec /usr/bin/env"),
+      { mode: 0o755 },
+    );
+    const waylandOut = execFileSync(wrappedWayland, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        DISPLAY: ":0",
+        WINEPREFIX: testPrefix,
+      },
+    });
+    assert.doesNotMatch(waylandOut, /^DISPLAY=/m);
+    assert.match(waylandOut, /^XDG_RUNTIME_DIR=\/tmp$/m);
+    assert.match(waylandOut, /^WAYLAND_DISPLAY=wayland-0$/m);
+    const updatedUserReg = fs.readFileSync(path.join(testPrefix, "user.reg"), "utf8");
+    assert.match(updatedUserReg, /^"Graphics"="wayland"$/m);
+    assert.doesNotMatch(updatedUserReg, /^"Graphics"="x11"$/m);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -163,6 +163,10 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEARCH="${WINEARCH:-win64}"\n'
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
+        'if [ -z "${DISPLAY:-}" ]; then\n'
+        '  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
+        '  export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
+        "fi\n"
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
         '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe=}"\n'
         "else\n"
@@ -218,6 +222,61 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         encoding="utf-8",
     )
     wine_desktop_warm.chmod(0o755)
+
+    wine_wayland_run = rootfs / "usr/local/bin/wine-wayland-run"
+    wine_wayland_run.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "unset DISPLAY\n"
+        'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
+        'export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
+        'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
+        '  if ! grep -q \'^"Graphics"="wayland"$\' "$WINEPREFIX/user.reg"; then\n'
+        '    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
+        '    if grep -q \'^\\[Software\\\\\\\\Wine\\\\\\\\Drivers\\]\' "$WINEPREFIX/user.reg"; then\n'
+        "      in_drv=0\n"
+        "      replaced=0\n"
+        '      : > "$tmp_reg"\n'
+        '      while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
+        '        case "$reg_line" in\n'
+        '          "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
+        "            in_drv=1\n"
+        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "            ;;\n"
+        '          "["*)\n'
+        '            if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        '              printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "              replaced=1\n"
+        "            fi\n"
+        "            in_drv=0\n"
+        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "            ;;\n"
+        '          \'"Graphics"=\'*)\n'
+        '            if [ "$in_drv" -eq 1 ]; then\n'
+        '              printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "              replaced=1\n"
+        "            else\n"
+        '              printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "            fi\n"
+        "            ;;\n"
+        "          *)\n"
+        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "            ;;\n"
+        "        esac\n"
+        '      done < "$WINEPREFIX/user.reg"\n'
+        '      if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        '        printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "      fi\n"
+        '      mv "$tmp_reg" "$WINEPREFIX/user.reg"\n'
+        "    else\n"
+        '      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="wayland"\\n\' >> "$WINEPREFIX/user.reg"\n'
+        "    fi\n"
+        "  fi\n"
+        "fi\n"
+        'exec /usr/local/bin/wine-fast-run "$@"\n',
+        encoding="utf-8",
+    )
+    wine_wayland_run.chmod(0o755)
 
     sh_link = rootfs / "bin/sh"
     if sh_link.is_symlink() or sh_link.exists():
@@ -779,7 +838,12 @@ def main():
     parser.add_argument("--dxvk-tarball", type=Path, help="Optional DXVK tarball to stage into rootfs.")
     parser.add_argument("--download-dxvk", action="store_true", help=f"Download DXVK {DXVK_VERSION} tarball into cache and stage.")
     parser.add_argument("--preseed-prefix", type=Path, help="Optional pre-initialized Wine prefix directory.")
-    parser.add_argument("--graphics-drivers", default=None, help='Wine Graphics driver order in user.reg (default: "x11,wayland" with --include-xwayland, else "wayland,x11").')
+    parser.add_argument(
+        "--graphics-drivers",
+        default=None,
+        choices=("wayland", "x11", "x11,wayland", "wayland,x11"),
+        help='Wine Graphics driver order in user.reg (default: "x11,wayland" with --include-xwayland, else "wayland,x11").',
+    )
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
@@ -957,6 +1021,7 @@ def main():
         "wineUnixDrivers": wine_unix_drivers,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "wineDesktopWarm": "usr/local/bin/wine-desktop-warm",
+        "wineWaylandRun": "usr/local/bin/wine-wayland-run",
         "shTarget": "/usr/bin/dash",
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
