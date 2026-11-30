@@ -20,6 +20,7 @@ import {
   createVulkanWebGPUExecutor,
   decodeVulkanCommand,
   inspectSpirvHeader,
+  vkFormatToWebGpu,
 } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function makeDummySpirv(executionModel) {
@@ -2608,4 +2609,46 @@ test("VulkanWebGPUExecutor 1-entry MRU pipeline and buffer caches hit across rep
   exec.destroy();
   assert.equal(exec.state.mruPipelineId, -1);
   assert.equal(exec.state.mruBufferId, -1);
+});
+
+test("VulkanWebGPUExecutor maps DXVK swapchain/RT formats and caches GPUBindGroupLayout/GPUPipelineLayout", () => {
+  assert.equal(vkFormatToWebGpu(50), "bgra8unorm-srgb");
+  assert.equal(vkFormatToWebGpu(43), "rgba8unorm-srgb");
+  assert.equal(vkFormatToWebGpu(130), "depth32float-stencil8");
+  assert.equal(vkFormatToWebGpu(129), "depth24plus-stencil8");
+  assert.equal(vkFormatToWebGpu(97), "rgba16float");
+  assert.equal(vkFormatToWebGpu(109), "rgba32float");
+  assert.equal(vkFormatToWebGpu(122), "rg11b10ufloat");
+
+  let bglCreates = 0;
+  let plCreates = 0;
+  const mockDevice = {
+    createBindGroupLayout: (desc) => {
+      bglCreates++;
+      return { desc };
+    },
+    createPipelineLayout: (desc) => {
+      plCreates++;
+      return { desc };
+    },
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { submit() {} },
+  };
+  const exec = createVulkanWebGPUExecutor({ device: mockDevice });
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT, flags: 0, layoutId: 1, bindingCount: 2, stagingOffset: 0, bytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT, flags: 0, layoutId: 2, bindingCount: 2, stagingOffset: 0, bytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, flags: 0, layoutId: 10, setLayoutId: 1, pushConstBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, flags: 0, layoutId: 11, setLayoutId: 2, pushConstBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, flags: 0, layoutId: 12, setLayoutId: 1, pushConstBytes: 32 },
+  ]);
+
+  const stats = exec.getStats();
+  assert.equal(bglCreates, 1);
+  assert.equal(plCreates, 2);
+  assert.equal(stats.pipelineLayoutCacheHits, 1);
+  assert.equal(stats.pipelineLayoutCacheMisses, 2);
+  assert.equal(stats.pipelineLayoutCacheSize, 2);
+  exec.destroy();
+  assert.equal(exec.getStats().pipelineLayoutCacheSize, 0);
 });

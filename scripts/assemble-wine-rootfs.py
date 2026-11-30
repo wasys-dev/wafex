@@ -351,7 +351,13 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
 
     wineprefix_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, wineprefix_dst, symlinks=True)
-    (wineprefix_dst / ".update-timestamp").write_text("disable\n", encoding="utf-8")
+    has_kernel32 = (wineprefix_dst / "drive_c/windows/system32/kernel32.dll").is_file()
+    _, has_sysreg_header = inspect_preseed_system_reg(wineprefix_dst)
+    update_ts = wineprefix_dst / ".update-timestamp"
+    if has_kernel32 and has_sysreg_header:
+        update_ts.write_text("disable\n", encoding="utf-8")
+    elif update_ts.is_file() or update_ts.is_symlink():
+        update_ts.unlink()
 
     root_wine_link.parent.mkdir(parents=True, exist_ok=True)
     root_wine_link.symlink_to("/tmp/wineprefix")
@@ -664,6 +670,11 @@ def main():
         ),
         "preseededSystemRegBytes": inspect_preseed_system_reg(args.preseed_prefix)[0],
         "preseededSystemRegHasHeader": inspect_preseed_system_reg(args.preseed_prefix)[1],
+        "preseededDisableTimestamp": bool(
+            args.preseed_prefix is not None
+            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
+            and inspect_preseed_system_reg(args.preseed_prefix)[1]
+        ),
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "/usr/bin/dash",

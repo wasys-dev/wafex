@@ -226,6 +226,9 @@ int main() {
       "VK_KHR_swapchain",
       "VK_KHR_maintenance1",
       "VK_KHR_maintenance2",
+      "VK_KHR_maintenance3",
+      "VK_KHR_maintenance4",
+      "VK_KHR_imageless_framebuffer",
       "VK_KHR_dedicated_allocation",
       "VK_KHR_get_memory_requirements2",
       "VK_KHR_image_format_list",
@@ -1322,6 +1325,31 @@ int main() {
   CHECK(vk12_f.fields[37] == VK_TRUE && eds_w36.extendedDynamicState == VK_TRUE &&
         r2_w36.robustBufferAccess2 == VK_TRUE && r2_w36.nullDescriptor == VK_TRUE &&
         cb_w36.customBorderColors == VK_TRUE && cb_w36.customBorderColorWithoutFormat == VK_TRUE);
+
+  // Wave 39: verify DXVK 2.x Maintenance4, DepthStencilResolve, TransformFeedback, Robustness2, CustomBorderColor.
+  VkPhysicalDeviceMaintenance4Features m4_f_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES, nullptr, VK_FALSE};
+  VkPhysicalDeviceTransformFeedbackFeaturesEXT tf_f_w39{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, &m4_f_w39, VK_TRUE, VK_TRUE};
+  VkPhysicalDeviceFeatures2 f2_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &tf_f_w39, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w39);
+  CHECK(m4_f_w39.maintenance4 == VK_TRUE && tf_f_w39.transformFeedback == VK_FALSE);
+
+  VkPhysicalDeviceMaintenance4Properties m4_p_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES, nullptr, 0};
+  VkPhysicalDeviceDepthStencilResolveProperties dsr_p_w39{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES, &m4_p_w39, 0, 0, VK_FALSE, VK_FALSE};
+  VkPhysicalDeviceTransformFeedbackPropertiesEXT tf_p_w39{};
+  tf_p_w39.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
+  tf_p_w39.pNext = &dsr_p_w39;
+  VkPhysicalDeviceRobustness2PropertiesEXT r2_p_w39{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT, &tf_p_w39, 0, 0};
+  VkPhysicalDeviceCustomBorderColorPropertiesEXT cb_p_w39{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT, &r2_p_w39, 0};
+  VkPhysicalDeviceProperties2 p2_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cb_p_w39, {}};
+  fex_vkGetPhysicalDeviceProperties2(phys, &p2_w39);
+  CHECK(m4_p_w39.maxBufferSize >= 256ull * 1024ull * 1024ull);
+  CHECK(dsr_p_w39.supportedDepthResolveModes == 1u);
+  CHECK(r2_p_w39.robustStorageBufferAccessSizeAlignment == 4ull && r2_p_w39.robustUniformBufferAccessSizeAlignment == 256ull);
+  CHECK(cb_p_w39.maxCustomBorderColorSamplers == 4096u);
 
   mock.decoded.clear();
   VkCommandBuffer w11_cmd = nullptr;

@@ -209,8 +209,9 @@ test("assemble-wine-rootfs.py stages --preseed-prefix and generates wine-fast-ru
   try {
     const workDir = path.join(tmpDir, "work");
     const preseedDir = path.join(tmpDir, "preseed");
-    fs.mkdirSync(preseedDir, { recursive: true });
+    fs.mkdirSync(path.join(preseedDir, "drive_c/windows/system32"), { recursive: true });
     fs.writeFileSync(path.join(preseedDir, "system.reg"), "WINE REGISTRY Version 2\n");
+    fs.writeFileSync(path.join(preseedDir, "drive_c/windows/system32/kernel32.dll"), "MZ");
 
     const manifestPath = path.join(tmpDir, "manifest.json");
     execFileSync(
@@ -1149,6 +1150,91 @@ test("assemble-wine-rootfs.py records preseededSystemRegBytes/HasHeader and pass
     const m2 = JSON.parse(fs.readFileSync(manifest2, "utf8"));
     assert.equal(m2.preseededSystemRegBytes, Buffer.byteLength("BAD_HEADER\n"));
     assert.equal(m2.preseededSystemRegHasHeader, false);
+    assert.equal(m2.preseededDisableTimestamp, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py gates .update-timestamp on complete preseed and supports Pass 1 staging without --output-ext4", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-pass1-preseed-gate-"));
+  try {
+    // 1. Incomplete preseed (valid system.reg but missing kernel32.dll) -> no .update-timestamp
+    const incompletePreseed = path.join(tmpDir, "preseed-incomplete");
+    fs.mkdirSync(incompletePreseed, { recursive: true });
+    fs.writeFileSync(path.join(incompletePreseed, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const workIncomplete = path.join(tmpDir, "work-incomplete");
+    const manifestIncomplete = path.join(tmpDir, "manifest-incomplete.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workIncomplete,
+        "--preseed-prefix",
+        incompletePreseed,
+        "--manifest-out",
+        manifestIncomplete,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(JSON.parse(fs.readFileSync(manifestIncomplete, "utf8")).preseededDisableTimestamp, false);
+    assert.ok(!fs.existsSync(path.join(workIncomplete, "rootfs/tmp/wineprefix/.update-timestamp")));
+
+    // 2. Complete preseed + Pass 1 staging without --output-ext4
+    const completePreseed = path.join(tmpDir, "preseed-complete");
+    fs.mkdirSync(path.join(completePreseed, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(completePreseed, "system.reg"), "WINE REGISTRY Version 2\n");
+    fs.writeFileSync(path.join(completePreseed, "drive_c/windows/system32/kernel32.dll"), "MZ");
+
+    const workPass1 = path.join(tmpDir, "work-pass1");
+    const rootfsDir = path.join(workPass1, "rootfs");
+    fs.mkdirSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu"), { recursive: true });
+    fs.writeFileSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"), "LD");
+    fs.mkdirSync(path.join(rootfsDir, "usr/lib/wine"), { recursive: true });
+    fs.writeFileSync(path.join(rootfsDir, "usr/lib/wine/wine64"), "WINE64");
+    fs.writeFileSync(path.join(rootfsDir, "usr/lib/wine/wineserver64"), "WS64");
+    fs.mkdirSync(path.join(rootfsDir, "usr/x86_64-w64-mingw32/lib"), { recursive: true });
+    fs.writeFileSync(path.join(rootfsDir, "usr/x86_64-w64-mingw32/lib/zlib1.dll"), "ZLIB");
+
+    const thunkDir = path.join(tmpDir, "thunks");
+    fs.mkdirSync(thunkDir, { recursive: true });
+    fs.writeFileSync(path.join(thunkDir, "libvulkan-guest.so"), "VK_THUNK");
+
+    const manifestPass1 = path.join(tmpDir, "manifest-pass1.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workPass1,
+        "--thunk-dir",
+        thunkDir,
+        "--preseed-prefix",
+        completePreseed,
+        "--manifest-out",
+        manifestPass1,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const mPass1 = JSON.parse(fs.readFileSync(manifestPass1, "utf8"));
+    assert.equal(mPass1.outputExt4, null);
+    assert.equal(mPass1.preseededDisableTimestamp, true);
+    assert.equal(fs.readFileSync(path.join(rootfsDir, "tmp/wineprefix/.update-timestamp"), "utf8"), "disable\n");
+    assert.ok(fs.existsSync(path.join(rootfsDir, "usr/local/bin/wine-fast-run")));
+    assert.ok(fs.existsSync(path.join(rootfsDir, "lib64/ld-linux-x86-64.so.2")));
+    assert.ok(fs.existsSync(path.join(rootfsDir, "usr/bin/wine64")));
+    assert.ok(fs.existsSync(path.join(rootfsDir, "usr/share/wine/nls")));
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "usr/lib/x86_64-linux-gnu/libvulkan.so.1"), "utf8"),
+      "VK_THUNK",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(rootfsDir, "tmp/wineprefix/drive_c/windows/system32/zlib1.dll"), "utf8"),
+      "ZLIB",
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

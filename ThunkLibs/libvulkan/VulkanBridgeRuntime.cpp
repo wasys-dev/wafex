@@ -1605,6 +1605,8 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_KHR_maintenance1", 2u},
       {"VK_KHR_maintenance2", 1u},
       {"VK_KHR_maintenance3", 1u},
+      {"VK_KHR_maintenance4", 2u},
+      {"VK_KHR_imageless_framebuffer", 1u},
       {"VK_KHR_sampler_mirror_clamp_to_edge", 3u},
       {"VK_KHR_shader_draw_parameters", 1u},
       {"VK_KHR_bind_memory2", 1u},
@@ -1752,6 +1754,9 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
       eds2->extendedDynamicState2 = VK_TRUE;
       eds2->extendedDynamicState2LogicOp = VK_TRUE;
       eds2->extendedDynamicState2PatchControlPoints = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES) {
+      auto* m4 = static_cast<VkPhysicalDeviceMaintenance4Features*>(cur);
+      m4->maintenance4 = VK_TRUE;
     }
     cur = hdr->pNext;
   }
@@ -1849,6 +1854,23 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       di->fields[6] = 1024u; // maxPerStageDescriptorUpdateAfterBindStorageBuffers
       di->fields[7] = 1024u; // maxPerStageDescriptorUpdateAfterBindSampledImages
       di->fields[8] = 1024u; // maxPerStageDescriptorUpdateAfterBindStorageImages
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT) {
+      auto* tfp = static_cast<VkPhysicalDeviceTransformFeedbackPropertiesEXT*>(cur);
+      void* saved_next = tfp->pNext;
+      std::memset(tfp, 0, sizeof(*tfp));
+      tfp->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
+      tfp->pNext = saved_next;
+    } else if (hdr->sType ==
+               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES) {
+      auto* dsr = static_cast<VkPhysicalDeviceDepthStencilResolveProperties*>(cur);
+      dsr->supportedDepthResolveModes = 1u;
+      dsr->supportedStencilResolveModes = 1u;
+      dsr->independentResolveNone = VK_FALSE;
+      dsr->independentResolve = VK_FALSE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES) {
+      auto* m4p = static_cast<VkPhysicalDeviceMaintenance4Properties*>(cur);
+      m4p->maxBufferSize = 256ull * 1024ull * 1024ull;
     }
     cur = hdr->pNext;
   }
