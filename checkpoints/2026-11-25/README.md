@@ -6009,3 +6009,10 @@ machine and both devices closed, page and browser closed):
   - Native `bwrap` Preflight (`wine9-w49.ext4`, `preseededDisabledServices=13`): `W49_FAST_OK` + `W41_PE32_WOW64_OK`.
   - Chrome 153 Wine 9.0 (skipping `wineboot --init`): `wineserver-wasm64` warm in `0.85s`, `Xwayland :0` up in `3.32s`, `wineusb`/`winebus` fail-fast (`126`), `DXVK_PRESENT_STEP0_START` reached, `0024:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`); `pe32-wasm64` trace pinned failure immediately after `load_wow64_ntdll loaded L"\??\C:\windows\syswow64\ntdll.dll" at 0x7bd10000` -> `ShellExecuteEx failed:Internal error.` (`W49_PE32_EXIT=1`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 50 (2026-11-30) — `wineUnixDrivers`, `DisplayImports` Rect Clamping, `FloatConditionOps` & `timerfd`
+- **Octopus Merge**: `fex-wasm-jit` (`f173733`, `32754ba`, `97589cf`, `5a99254`), `HighCWu/distro` `7d1c980` (`timerfd-oneshot-runtime`).
+- **Verification**:
+  - Host CTest `30/30`, Node `0` fail, 7 thunks `libstdc++ CLEAN`, `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt, `bench-w50.json` generated.
+  - Chrome 153 Lovelace (`wine9-w50.ext4`, `preseededDisabledServices=13`, `wineUnixDrivers=['winex11.so', 'winewayland.so']`): `wineserver-wasm64` `0.87s`, `Xwayland :0` `3.35s`, `DXVK_PRESENT_STEP0_START` reached, followed by `ShellExecuteEx failed: Not enough memory.` and `0034:err:winediag:nodrv_CreateWindow` (`The explorer process failed to start.`), with zero `+x11drv`/`+waylanddrv` trace lines.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
