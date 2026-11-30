@@ -165,6 +165,7 @@ export function createWaylandCompositor({
       id,
       pending: {
         bufferId: 0,
+        hasAttach: false,
         dx: 0,
         dy: 0,
         damage: [],
@@ -185,10 +186,18 @@ export function createWaylandCompositor({
     return id;
   }
 
+  function isToplevelSurface(surfaceId) {
+    for (const tl of toplevels.values()) {
+      if (tl.surfaceId === surfaceId) return true;
+    }
+    return false;
+  }
+
   function attach(surfaceId, bufferId, dx = 0, dy = 0) {
     const surf = surfaces.get(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
     surf.pending.bufferId = bufferId | 0;
+    surf.pending.hasAttach = true;
     surf.pending.dx = dx | 0;
     surf.pending.dy = dy | 0;
   }
@@ -269,10 +278,32 @@ export function createWaylandCompositor({
       c.stride = buf.stride;
       c.format = buf.format;
       c.guestPtr = buf.guestPtr;
+    } else if (p.hasAttach && p.bufferId === 0) {
+      if (display && c.dispHandle > 0) {
+        display.surface_destroy(c.dispHandle);
+      }
+      c.dispHandle = 0;
+      c.bufferId = 0;
+      c.width = 0;
+      c.height = 0;
+      c.stride = 0;
+      c.format = 0;
+      c.guestPtr = 0n;
+    }
+
+    if ((p.gpuSurface || p.bufferId !== 0) && seat.keyboardFocus === 0 && isToplevelSurface(surfaceId)) {
+      seat.keyboardFocus = surfaceId;
+      onKeyboardEvent?.({
+        kind: "enter",
+        surfaceId,
+        serial: nextSerial++,
+        keys: [...seat.pressedKeys],
+      });
     }
 
     const callbacks = p.callbacks.splice(0);
     p.damage.length = 0;
+    p.hasAttach = false;
     p.gpuSurface = null;
 
     const nowMs = Date.now() >>> 0;

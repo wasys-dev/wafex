@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   WL_SHM_FORMAT_ABGR8888,
+  WL_SHM_FORMAT_ARGB8888,
   createWaylandCompositor,
 } from "../runtime/private-wayland/WaylandCompositor.js";
 
@@ -203,4 +204,45 @@ test("WaylandCompositor handles subsurfaces, clipboard selection, and multi-wind
   c2.dismissPopup(popup);
   assert.equal(popupDones.length, 1);
   c2.destroyPositioner(pos);
+});
+
+test("WaylandCompositor auto-focuses first xdg_toplevel commit with wl_keyboard.enter, delivers KeyA, and handles null-buffer commits", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const keyEvents = [];
+  const compositor = createWaylandCompositor({
+    memory,
+    onKeyboardEvent: (ev) => keyEvents.push(ev),
+  });
+
+  const pool = compositor.createShmPool(0n, 4096);
+  const buf = compositor.createShmBuffer(pool, 0, 8, 8, 32, WL_SHM_FORMAT_ARGB8888);
+  const surf = compositor.createSurface();
+  const xdg = compositor.getXdgSurface(surf);
+  compositor.getToplevel(xdg);
+
+  assert.equal(compositor.seat.keyboardFocus, 0);
+
+  // Zero-area damage + first buffer commit auto-focuses toplevel and emits wl_keyboard.enter
+  compositor.attach(surf, buf);
+  compositor.damage(surf, 0, 0, 0, 0);
+  compositor.commit(surf);
+
+  assert.equal(compositor.seat.keyboardFocus, surf);
+  assert.equal(keyEvents.length, 1);
+  assert.equal(keyEvents[0].kind, "enter");
+  assert.equal(keyEvents[0].surfaceId, surf);
+
+  // KeyA (65) reaches the auto-focused toplevel without requiring a mouse click
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 100, keyOrButton: 65, modifiers: 0 });
+  assert.equal(keyEvents.length, 2);
+  assert.equal(keyEvents[1].kind, "key");
+  assert.equal(keyEvents[1].surfaceId, surf);
+  assert.equal(keyEvents[1].key, 65);
+  assert.equal(keyEvents[1].state, 1);
+
+  // Detached/null-buffer commit (bufferId === 0) resets committed geometry cleanly without throwing
+  compositor.attach(surf, 0);
+  const detached = compositor.commit(surf);
+  assert.deepEqual(detached, { surfaceId: surf, dispHandle: 0, width: 0, height: 0 });
+  assert.equal(compositor.surfaces.get(surf).committed.bufferId, 0);
 });

@@ -104,6 +104,8 @@ def build_rdata(mode: str = "probe"):
             ("wnd_title", b"FEX DXVK D3D11 Present\x00"),
             ("msg_step0_start", b"DXVK_PRESENT_STEP0_START\n"),
             ("msg_step1_hwnd", b"DXVK_PRESENT_HWND_OK\n"),
+            ("msg_createwin_ok", b"DXVK_CREATEWIN_OK\n"),
+            ("msg_createwin_err", b"DXVK_CREATEWIN_ERR=0x"),
             ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
             ("msg_step2_dll", b"DXVK_PRESENT_STEP2_D3D11_DLL\n"),
             ("msg_step2_err", b"DXVK_PRESENT_STEP2_D3D11_ERR 0x"),
@@ -117,6 +119,7 @@ def build_rdata(mode: str = "probe"):
             ("msg_step5_ok", b"DXVK_PRESENT_STEP5_RTV_OK\n"),
             ("msg_step5_err", b"DXVK_PRESENT_STEP5_RTV_ERR 0x"),
             ("msg_present_err", b"DXVK_PRESENT_STEP6_PRESENT_ERR 0x"),
+            ("msg_present_frame0_ok", b"DXVK_PRESENT_FRAME0_OK\n"),
             ("msg_present_ok", b"DXVK_PRESENT_FRAMES_OK\n"),
             ("msg_fps_prefix", b"DXVK_PRESENT_FPS="),
             ("d3d9_dll", b"d3d9.dll\x00"),
@@ -406,8 +409,8 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetModuleHandleA"])
     asm.emit(b"\x48\x89\x84\x24\xf0\x00\x00\x00")
 
-    # Retry CreateWindowExA up to 40 times with Sleep(1000) (40s) if it returns NULL
-    asm.emit(b"\xbe\x28\x00\x00\x00")  # mov esi, 40
+    # Retry CreateWindowExA up to 60 times with Sleep(1000) (60s) if it returns NULL
+    asm.emit(b"\xbe\x3c\x00\x00\x00")  # mov esi, 60
     asm.label("hwnd_retry")
     # CreateWindowExA(0, "STATIC", wnd_title, 0x10CF0000, 64, 64, 256, 256, NULL, NULL, hInst, NULL)
     asm.emit(b"\x31\xc9")
@@ -434,6 +437,7 @@ def build_text_present(iat_rvas, strings):
     asm.jmp_label("hwnd_retry")
     asm.label("hwnd_ok")
     asm.emit(b"\x48\x89\xc5")  # mov rbp, rax (HWND)
+    emit_write("msg_createwin_ok", flush=True)
     emit_write("msg_step1_hwnd", flush=True)
 
     # ShowWindow(hwnd, SW_SHOW=5)
@@ -527,6 +531,10 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x8b\x01\xff\x50\x40")
     asm.emit(b"\x85\xc0")
     asm.jnz_label("fail_present")
+    asm.emit(b"\x85\xf6")  # test esi, esi
+    asm.jnz_label("skip_frame0_msg")
+    emit_write("msg_present_frame0_ok", flush=True)
+    asm.label("skip_frame0_msg")
     asm.emit(b"\xb9\x19\x00\x00\x00")  # mov ecx, 25
     asm.call_iat(iat_rvas["Sleep"])
     asm.emit(b"\xff\xc6\x83\xfe\x18")  # inc esi; cmp esi, 24
@@ -608,6 +616,7 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\xc7\x84\x24\xc4\x00\x00\x00\x01\x00\x00\x00")  # exit code 1
     emit_write("msg_swapchain_err")
     emit_hex_flush("swapchain_hex_loop")
+    asm.label("headless_d3d11_probe")
     # Fallback headless D3D11CreateDevice probe using saved hD3D11 at [rsp+0xf8]
     asm.emit(b"\x48\x8b\x8c\x24\xf8\x00\x00\x00")
     asm.lea_rdx(strings["d3d11_fn"][0])
@@ -629,9 +638,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\xff\xd7")
     asm.emit(b"\x85\xc0")
     asm.jnz_label("headless_err")
-    emit_write("msg_headless_ok")
-    asm.emit(b"\x48\x89\xd9")
-    asm.call_iat(iat_rvas["FlushFileBuffers"])
+    emit_write("msg_headless_ok", flush=True)
+    emit_write("msg_step3_ok", flush=True)
     asm.emit(b"\x48\x8b\x8c\x24\xd8\x00\x00\x00\x48\x85\xc9")
     asm.jz_label("headless_skip_ctx")
     asm.emit(b"\x48\x8b\x01\xff\x50\x10")
@@ -648,8 +656,16 @@ def build_text_present(iat_rvas, strings):
     asm.jmp_label("probe_d3d9")
 
     asm.label("fail_step1")
-    emit_write("msg_step1_err")
-    asm.jmp_label("fail_hex_out")
+    asm.emit(b"\xc7\x84\x24\xc4\x00\x00\x00\x01\x00\x00\x00")  # exit code 1
+    emit_write("msg_createwin_err")
+    emit_hex_flush("createwin_hex_loop")
+    # Fall through to headless D3D11CreateDevice + Direct3DCreate9(32) probes
+    asm.lea_rcx(strings["d3d11_dll"][0])
+    asm.call_iat(iat_rvas["LoadLibraryA"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("probe_d3d9")
+    asm.emit(b"\x48\x89\x84\x24\xf8\x00\x00\x00")
+    asm.jmp_label("headless_d3d11_probe")
 
     asm.label("fail_step2")
     asm.call_iat(iat_rvas["GetLastError"])

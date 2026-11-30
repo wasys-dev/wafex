@@ -5,10 +5,20 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+
+  bool IsDeadIntegerFloatResult(IR::Ref CodeNode, std::string_view Operation) {
+    const IR::PhysicalRegister Destination {CodeNode};
+    if (!Destination.IsInvalid()) {
+      return false;
+    }
+    Require(CodeNode->GetUses() == 0, "Wasm64 {} has an unallocated live result", Operation);
+    return true;
+  }
 
   uint32_t VectorDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
@@ -34,12 +44,33 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
   Require(SourceElementBytes == sizeof(int32_t) || SourceElementBytes == sizeof(int64_t),
           "Wasm64 VSToFGPRInsert supports only i32/i64 sources (got {} bytes)", SourceElementBytes);
 
+  const bool DeadResult = IsDeadIntegerFloatResult(CodeNode, IR::GetName(IROp->Op));
+  const bool ExactI32ToF64 = SourceElementBytes == sizeof(int32_t) && DestinationElementBytes == sizeof(double);
+  if (ExactI32ToF64) {
+    if (DeadResult) {
+      return;
+    }
+    auto& Function = Context.Function;
+    const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode);
+    EmitVectorValue(Function, Context.IR, Op->Vector, Context.GuestEntry);
+    EmitValue(Function, Context.IR, Op->Src, Context.GuestEntry);
+    Function.I32WrapI64();
+    Function.F64ConvertI32S();
+    Function.I64ReinterpretF64();
+    Require(Function.I64x2ReplaceLane(0), "Wasm64 could not encode f64 lane-zero integer-to-float conversion");
+    Function.LocalSet(DestinationLocal);
+    return;
+  }
+
+  const uint32_t DestinationLocal = DeadResult ? 0 : VectorDestinationLocal(CodeNode);
+
   // Keep the original vector in a dedicated local until the exception check
-  // passes. The destination may differ from Vector1 for VEX encodings, and an
-  // unmasked precision fault must not modify either vector register.
-  EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
-  const uint32_t DestinationLocal = VectorDestinationLocal(CodeNode);
-  Context.Function.LocalSet(WasmSystemVectorLocal);
+  // passes when the result is live. The destination may differ from Vector for
+  // VEX encodings, and an unmasked precision fault must not modify either.
+  if (!DeadResult) {
+    EmitVectorValue(Context.Function, Context.IR, Op->Vector, Context.GuestEntry);
+    Context.Function.LocalSet(WasmSystemVectorLocal);
+  }
 
   EmitValue(Context.Function, Context.IR, Op->Src, Context.GuestEntry);
   if (SourceElementBytes == sizeof(int32_t)) {
@@ -65,7 +96,6 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
       EmitSignedI64ToF32Bits(Context.Function, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
     }
   } else {
-    // The shared i64 helper also covers i32 sources after the sign extension above.
     EmitSignedI64ToF64Bits(Context.Function, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
   }
 
@@ -76,15 +106,17 @@ void EmitIntegerFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const I
                                   WasmForeignGenerationLocal);
   EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
 
-  Context.Function.LocalGet(WasmSystemVectorLocal);
-  Context.Function.LocalGet(WasmArithmeticResultLocal);
-  if (DestinationElementBytes == sizeof(float)) {
-    Context.Function.I32WrapI64();
-    Require(Context.Function.I32x4ReplaceLane(0), "Wasm64 could not encode f32 lane-zero integer-to-float conversion");
-  } else {
-    Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not encode f64 lane-zero integer-to-float conversion");
+  if (!DeadResult) {
+    Context.Function.LocalGet(WasmSystemVectorLocal);
+    Context.Function.LocalGet(WasmArithmeticResultLocal);
+    if (DestinationElementBytes == sizeof(float)) {
+      Context.Function.I32WrapI64();
+      Require(Context.Function.I32x4ReplaceLane(0), "Wasm64 could not encode f32 lane-zero integer-to-float conversion");
+    } else {
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not encode f64 lane-zero integer-to-float conversion");
+    }
+    Context.Function.LocalSet(DestinationLocal);
   }
-  Context.Function.LocalSet(DestinationLocal);
 
   // The result becomes visible after the unmasked precision check succeeds.
 }
