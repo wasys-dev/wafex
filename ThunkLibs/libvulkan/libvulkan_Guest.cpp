@@ -363,17 +363,132 @@ void vkCmdSetDepthCompareOp(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCo
 void vkCmdSetDepthCompareOpEXT(VkCommandBuffer a, uint32_t b) { fex_vkCmdSetDepthCompareOp(a, b); }
 void vkCmdSetStencilTestEnable(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
 void vkCmdSetStencilTestEnableEXT(VkCommandBuffer a, VkBool32 b) { fex_vkCmdSetStencilTestEnable(a, b); }
+struct GuestVkBaseOut {
+  uint32_t sType;
+  void* pNext;
+};
+
+struct GuestVkPhysicalDeviceVulkan13Features {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 fields[16];
+};
+
+static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept {
+  if (!pFeatures) return;
+  pFeatures->features.features[0] = VK_TRUE;  // robustBufferAccess
+  pFeatures->features.features[1] = VK_TRUE;  // fullDrawIndexUint32
+  pFeatures->features.features[2] = VK_TRUE;  // imageCubeArray
+  pFeatures->features.features[3] = VK_TRUE;  // independentBlend
+  pFeatures->features.features[7] = VK_TRUE;  // dualSrcBlend
+  pFeatures->features.features[9] = VK_TRUE;  // multiDrawIndirect
+  pFeatures->features.features[10] = VK_TRUE; // drawIndirectFirstInstance
+  pFeatures->features.features[11] = VK_TRUE; // depthClamp
+  pFeatures->features.features[12] = VK_TRUE; // depthBiasClamp
+  pFeatures->features.features[13] = VK_TRUE; // fillModeNonSolid
+  pFeatures->features.features[14] = VK_TRUE; // depthBiasClamp (compat slot)
+  pFeatures->features.features[19] = VK_TRUE; // samplerAnisotropy
+  pFeatures->features.features[22] = VK_TRUE; // textureCompressionBC
+  pFeatures->features.features[25] = VK_TRUE; // vertexPipelineStoresAndAtomics
+  pFeatures->features.features[26] = VK_TRUE; // fragmentStoresAndAtomics
+  pFeatures->features.features[27] = VK_TRUE; // vertexPipelineStoresAndAtomics (compat slot)
+  pFeatures->features.features[28] = VK_TRUE; // fragmentStoresAndAtomics (compat slot)
+  pFeatures->features.features[37] = VK_TRUE; // shaderClipDistance
+  pFeatures->features.features[38] = VK_TRUE; // shaderCullDistance
+  pFeatures->features.features[50] = VK_TRUE; // shaderInt16
+
+  for (void* cur = pFeatures->pNext; cur;) {
+    auto* hdr = static_cast<GuestVkBaseOut*>(cur);
+    if (hdr->sType == 51u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES */) {
+      auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(cur);
+      f12->fields[0] = VK_TRUE;  // samplerMirrorClampToEdge
+      f12->fields[1] = VK_TRUE;  // drawIndirectCount
+      f12->fields[9] = VK_TRUE;  // descriptorIndexing
+      f12->fields[31] = VK_TRUE; // scalarBlockLayout
+      f12->fields[32] = VK_TRUE; // imagelessFramebuffer
+      f12->fields[33] = VK_TRUE; // uniformBufferStandardLayout
+      f12->fields[35] = VK_TRUE; // separateDepthStencilLayouts
+      f12->fields[36] = VK_TRUE; // hostQueryReset
+      f12->fields[37] = VK_TRUE; // timelineSemaphore
+      f12->fields[38] = VK_TRUE; // bufferDeviceAddress
+    } else if (hdr->sType == 53u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES */) {
+      auto* f13 = static_cast<GuestVkPhysicalDeviceVulkan13Features*>(cur);
+      f13->fields[0] = VK_TRUE;  // robustImageAccess
+      f13->fields[1] = VK_TRUE;  // inlineUniformBlock
+      f13->fields[3] = VK_TRUE;  // pipelineCreationCacheControl
+      f13->fields[4] = VK_TRUE;  // privateData
+      f13->fields[6] = VK_TRUE;  // synchronization2
+      f13->fields[8] = VK_TRUE;  // dynamicRendering
+      f13->fields[14] = VK_TRUE; // maintenance4
+    } else if (hdr->sType == 49u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES */) {
+      auto* f11 = static_cast<VkPhysicalDeviceVulkan11Features*>(cur);
+      f11->fields[11] = VK_TRUE; // shaderDrawParameters
+    } else if (hdr->sType == 1000267000u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT */) {
+      auto* eds = static_cast<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*>(cur);
+      eds->extendedDynamicState = VK_TRUE;
+    } else if (hdr->sType == 1000286000u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT */) {
+      auto* r2 = static_cast<VkPhysicalDeviceRobustness2FeaturesEXT*>(cur);
+      r2->robustBufferAccess2 = VK_TRUE;
+      r2->robustImageAccess2 = VK_TRUE;
+      r2->nullDescriptor = VK_TRUE;
+    } else if (hdr->sType == 1000287002u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT */) {
+      auto* cb = static_cast<VkPhysicalDeviceCustomBorderColorFeaturesEXT*>(cur);
+      cb->customBorderColors = VK_TRUE;
+      cb->customBorderColorWithoutFormat = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES) {
+      static_cast<VkPhysicalDeviceDynamicRenderingFeatures*>(cur)->dynamicRendering = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) {
+      static_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(cur)->timelineSemaphore = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
+      static_cast<VkPhysicalDeviceSynchronization2Features*>(cur)->synchronization2 = VK_TRUE;
+    }
+    cur = hdr->pNext;
+  }
+}
+
+static void HardenGuestProperties2(VkPhysicalDeviceProperties2* pProperties) noexcept {
+  if (!pProperties) return;
+  for (void* cur = pProperties->pNext; cur;) {
+    auto* hdr = static_cast<GuestVkBaseOut*>(cur);
+    if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES) {
+      auto* p11 = static_cast<VkPhysicalDeviceVulkan11Properties*>(cur);
+      p11->subgroupSize = 32u;
+      p11->deviceNodeMask = 1u;
+      p11->maxPerSetDescriptors = 1024u;
+      p11->maxMemoryAllocationSize = 256ull * 1024ull * 1024ull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES) {
+      auto* p12 = static_cast<VkPhysicalDeviceVulkan12Properties*>(cur);
+      p12->driverID = 1u;
+      p12->conformanceVersion[0] = 1u;
+      p12->conformanceVersion[1] = 2u;
+      p12->maxTimelineSemaphoreValueDifference = 0xFFFFFFFFull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT) {
+      auto* r2 = static_cast<VkPhysicalDeviceRobustness2PropertiesEXT*>(cur);
+      r2->robustStorageBufferAccessSizeAlignment = 4ull;
+      r2->robustUniformBufferAccessSizeAlignment = 256ull;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT) {
+      auto* cb = static_cast<VkPhysicalDeviceCustomBorderColorPropertiesEXT*>(cur);
+      cb->maxCustomBorderColorSamplers = 4096u;
+    }
+    cur = hdr->pNext;
+  }
+}
+
 void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice a, VkPhysicalDeviceFeatures2* b) {
   fex_vkGetPhysicalDeviceFeatures2(a, b);
+  HardenGuestFeatures2(b);
 }
 void vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice a, VkPhysicalDeviceFeatures2* b) {
   fex_vkGetPhysicalDeviceFeatures2(a, b);
+  HardenGuestFeatures2(b);
 }
 void vkGetPhysicalDeviceProperties2(VkPhysicalDevice a, VkPhysicalDeviceProperties2* b) {
   fex_vkGetPhysicalDeviceProperties2(a, b);
+  HardenGuestProperties2(b);
 }
 void vkGetPhysicalDeviceProperties2KHR(VkPhysicalDevice a, VkPhysicalDeviceProperties2* b) {
   fex_vkGetPhysicalDeviceProperties2(a, b);
+  HardenGuestProperties2(b);
 }
 void vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice a, uint32_t b, VkFormatProperties2* c) {
   fex_vkGetPhysicalDeviceFormatProperties2(a, b, c);

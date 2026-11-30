@@ -1265,6 +1265,23 @@ int main() {
   CHECK(eds2_f.extendedDynamicState2 == VK_TRUE && eds2_f.extendedDynamicState2LogicOp == VK_TRUE &&
         eds2_f.extendedDynamicState2PatchControlPoints == VK_TRUE);
 
+  // Wave 36: verify DXVK 2.4.1 pNext sType values and Vulkan 1.2 / EDS / Robustness2 / CustomBorderColor chains.
+  struct TestVk13Features {
+    uint32_t sType;
+    void* pNext;
+    VkBool32 fields[16];
+  };
+  TestVk13Features vk13_f{53u, nullptr, {}};
+  VkPhysicalDeviceVulkan12Features vk12_f{51u, &vk13_f, {}};
+  VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds_w36{1000267000u, &vk12_f, VK_FALSE};
+  VkPhysicalDeviceRobustness2FeaturesEXT r2_w36{1000286000u, &eds_w36, VK_FALSE, VK_FALSE, VK_FALSE};
+  VkPhysicalDeviceCustomBorderColorFeaturesEXT cb_w36{1000287002u, &r2_w36, VK_FALSE, VK_FALSE};
+  VkPhysicalDeviceFeatures2 f2_w36{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &cb_w36, {}};
+  fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w36);
+  CHECK(vk12_f.fields[37] == VK_TRUE && eds_w36.extendedDynamicState == VK_TRUE &&
+        r2_w36.robustBufferAccess2 == VK_TRUE && r2_w36.nullDescriptor == VK_TRUE &&
+        cb_w36.customBorderColors == VK_TRUE && cb_w36.customBorderColorWithoutFormat == VK_TRUE);
+
   mock.decoded.clear();
   VkCommandBuffer w11_cmd = nullptr;
   CHECK(fex_vkAllocateCommandBuffers(dev, &cb_alloc, &w11_cmd) == VK_SUCCESS);
