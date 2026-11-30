@@ -1023,13 +1023,19 @@ export function createVulkanWebGPUExecutor({
     bindGroupCache: new Map(),
     pipelines: new Map(),
     renderPipelineCache: new Map(),
+    targetsCache: new Map(),
+    encoderDesc: {},
+    blitBindGroupLayouts: new Map(),
     queryPools: new Map(),
     depthBias: null,
     readbackScratch: null,
     readbackScratchSize: 0,
     depthTexture: null,
+    depthTextureView: null,
     depthWidth: 0,
     depthHeight: 0,
+    frameSwapchainTex: null,
+    frameSwapchainView: null,
     pushConstantBuffer: null,
     pushConstantSize: 0,
     pushConstantSlots: [],
@@ -1327,9 +1333,33 @@ export function createVulkanWebGPUExecutor({
 
     const ensureEncoder = () => {
       if (!encoder) {
-        encoder = device.createCommandEncoder();
+        encoder = device.createCommandEncoder(state.encoderDesc);
       }
       return encoder;
+    };
+    const getFrameSwapchainTex = () => {
+      if (!state.frameSwapchainTex) {
+        state.frameSwapchainTex = canvasContext?.getCurrentTexture?.() ?? null;
+      }
+      return state.frameSwapchainTex;
+    };
+    const getFrameSwapchainView = () => {
+      if (!state.frameSwapchainView) {
+        state.frameSwapchainView = getFrameSwapchainTex()?.createView?.() ?? {};
+      }
+      return state.frameSwapchainView;
+    };
+    const invalidateFrameSwapchain = () => {
+      state.frameSwapchainTex = null;
+      state.frameSwapchainView = null;
+    };
+    const getCachedTargets = (fmt) => {
+      let t = state.targetsCache.get(fmt);
+      if (!t) {
+        t = [{ format: fmt }];
+        state.targetsCache.set(fmt, t);
+      }
+      return t;
     };
     const flushEncoder = () => {
       endCompute();
@@ -1339,6 +1369,7 @@ export function createVulkanWebGPUExecutor({
       }
       encoder = null;
       didRecordEncoderWork = false;
+      invalidateFrameSwapchain();
       pushSlotIndex = 0;
       didDrawSincePush = false;
       shadowPushLen = 0;
@@ -1568,6 +1599,7 @@ export function createVulkanWebGPUExecutor({
             state.mruSwapchainId = -1;
             state.mruSwapchain = null;
           }
+          invalidateFrameSwapchain();
           state.activeSwapchainId = cmd.swapchainId;
           if (cmd.width > 0 && cmd.height > 0 && canvas) {
             if (canvas.width !== cmd.width || canvas.height !== cmd.height) {
@@ -2169,7 +2201,7 @@ export function createVulkanWebGPUExecutor({
             ? (getImageViewFast(cmd.framebufferId) ??
               getImageFast(cmd.framebufferId)?.createView?.())
             : null;
-          const view = offscreenView ?? (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
+          const view = offscreenView ?? getFrameSwapchainView();
           const sc = getSwapchainFast(state.activeSwapchainId);
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
@@ -2544,33 +2576,63 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE: {
           endCompute();
           endRender();
-          const tex = getImageFast(cmd.imageId);
+          const isSwapchainTarget =
+            cmd.imageId === state.activeSwapchainId || state.swapchains.has(cmd.imageId);
+          const tex = isSwapchainTarget ? null : getImageFast(cmd.imageId);
           const levels = tex ? Math.max(1, cmd.levelCount || 1) : 1;
           const layers = tex ? Math.max(1, cmd.layerCount || 1) : 1;
+          const baseMip = cmd.baseMipLevel || 0;
+          const baseLayer = cmd.baseArrayLayer || 0;
           const enc = ensureEncoder();
-          for (let m = 0; m < levels; m++) {
-            for (let l = 0; l < layers; l++) {
-              const view = tex?.createView
-                ? tex.createView({
-                    dimension: "2d",
-                    baseMipLevel: (cmd.baseMipLevel || 0) + m,
-                    mipLevelCount: 1,
-                    baseArrayLayer: (cmd.baseArrayLayer || 0) + l,
-                    arrayLayerCount: 1,
-                  })
-                : (canvasContext?.getCurrentTexture?.().createView?.() ?? {});
-              const pass = enc.beginRenderPass({
-                colorAttachments: [
-                  {
-                    view,
-                    clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
-                    loadOp: "clear",
-                    storeOp: "store",
-                  },
-                ],
-              });
-              pass.end();
-              didRecordEncoderWork = true;
+          if (levels === 1 && layers === 1) {
+            const view = tex?.createView
+              ? (baseMip === 0 && baseLayer === 0
+                  ? tex.createView()
+                  : tex.createView({
+                      dimension: "2d",
+                      baseMipLevel: baseMip,
+                      mipLevelCount: 1,
+                      baseArrayLayer: baseLayer,
+                      arrayLayerCount: 1,
+                    }))
+              : getFrameSwapchainView();
+            const pass = enc.beginRenderPass({
+              colorAttachments: [
+                {
+                  view,
+                  clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                  loadOp: "clear",
+                  storeOp: "store",
+                },
+              ],
+            });
+            pass.end();
+            didRecordEncoderWork = true;
+          } else {
+            for (let m = 0; m < levels; m++) {
+              for (let l = 0; l < layers; l++) {
+                const view = tex?.createView
+                  ? tex.createView({
+                      dimension: "2d",
+                      baseMipLevel: baseMip + m,
+                      mipLevelCount: 1,
+                      baseArrayLayer: baseLayer + l,
+                      arrayLayerCount: 1,
+                    })
+                  : getFrameSwapchainView();
+                const pass = enc.beginRenderPass({
+                  colorAttachments: [
+                    {
+                      view,
+                      clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                      loadOp: "clear",
+                      storeOp: "store",
+                    },
+                  ],
+                });
+                pass.end();
+                didRecordEncoderWork = true;
+              }
             }
           }
           break;
@@ -2940,11 +3002,9 @@ export function createVulkanWebGPUExecutor({
           endCompute();
           endRender();
           const srcTex = getImageFast(cmd.srcImageId);
-          const dstTex =
-            getImageFast(cmd.dstImageId) ??
-            (cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId)
-              ? canvasContext?.getCurrentTexture?.()
-              : null);
+          const dstIsSwapchain =
+            cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
+          const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
           if (srcTex && dstTex) {
             const srcX = Math.min(cmd.srcX0, cmd.srcX1);
             const srcY = Math.min(cmd.srcY0, cmd.srcY1);
@@ -2999,7 +3059,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 blitPipeline = device.createRenderPipeline({
                   layout: "auto",
                   vertex: { module: state.blitShaderModule, entryPoint: "vs_main" },
-                  fragment: { module: state.blitShaderModule, entryPoint: "fs_main", targets: [{ format: dstFmt }] },
+                  fragment: {
+                    module: state.blitShaderModule,
+                    entryPoint: "fs_main",
+                    targets: getCachedTargets(dstFmt),
+                  },
                 });
                 state.blitPipelines.set(dstFmt, blitPipeline);
               }
@@ -3010,15 +3074,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 smp = device.createSampler({ magFilter: smpKey, minFilter: smpKey });
                 state.blitSamplers.set(smpKey, smp);
               }
+              let blitBgl = state.blitBindGroupLayouts.get(dstFmt);
+              if (!blitBgl) {
+                blitBgl = blitPipeline.getBindGroupLayout(0);
+                state.blitBindGroupLayouts.set(dstFmt, blitBgl);
+              }
               const bg = device.createBindGroup({
-                layout: blitPipeline.getBindGroupLayout(0),
+                layout: blitBgl,
                 entries: [
                   { binding: 0, resource: srcTex.createView() },
                   { binding: 1, resource: smp },
                 ],
               });
+              const dstView = dstIsSwapchain ? getFrameSwapchainView() : dstTex.createView();
               const pass = ensureEncoder().beginRenderPass({
-                colorAttachments: [{ view: dstTex.createView(), loadOp: "load", storeOp: "store" }],
+                colorAttachments: [{ view: dstView, loadOp: "load", storeOp: "store" }],
               });
               pass.setPipeline(blitPipeline);
               pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
@@ -3042,11 +3112,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           endCompute();
           endRender();
           const srcTex = getImageFast(cmd.srcImageId);
-          const dstTex =
-            getImageFast(cmd.dstImageId) ??
-            (cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId)
-              ? canvasContext?.getCurrentTexture?.()
-              : null);
+          const dstIsSwapchain =
+            cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
+          const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             ensureEncoder().copyTextureToTexture?.(
               { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
