@@ -108,6 +108,8 @@ def build_rdata(mode: str = "probe"):
             ("msg_createwin_err", b"DXVK_CREATEWIN_ERR=0x"),
             ("msg_step1_err", b"DXVK_PRESENT_STEP1_HWND_ERR 0x"),
             ("msg_step2_dll", b"DXVK_PRESENT_STEP2_D3D11_DLL\n"),
+            ("msg_d3d11_load_ok", b"DXVK_D3D11_LOAD_OK\n"),
+            ("msg_swapchain_call", b"DXVK_SWAPCHAIN_CALL\n"),
             ("msg_step2_err", b"DXVK_PRESENT_STEP2_D3D11_ERR 0x"),
             ("msg_step3_ok", b"DXVK_D3D11_DEVICE_OK\n"),
             ("msg_step3_err", b"DXVK_PRESENT_STEP3_DEVICE_ERR 0x"),
@@ -451,7 +453,8 @@ def build_text_present(iat_rvas, strings):
     asm.emit(b"\x48\x85\xc0")
     asm.jz_label("fail_step2")
     asm.emit(b"\x48\x89\x84\x24\xf8\x00\x00\x00")
-    asm.emit(b"\x48\x89\xc1")
+    emit_write("msg_d3d11_load_ok", flush=True)
+    asm.emit(b"\x48\x8b\x8c\x24\xf8\x00\x00\x00")
     asm.lea_rdx(strings["d3d11_swapchain_fn"][0])
     asm.call_iat(iat_rvas["GetProcAddress"])
     asm.emit(b"\x48\x85\xc0")
@@ -479,6 +482,7 @@ def build_text_present(iat_rvas, strings):
         asm.emit(b"\x48\x89\x84\x24" + struct.pack("<I", off))
 
     # D3D11CreateDeviceAndSwapChain(NULL, 1, NULL, 0, NULL, 0, 7, &sd, &sc, &dev, &fl, &ctx)
+    emit_write("msg_swapchain_call", flush=True)
     asm.emit(b"\x31\xc9\xba\x01\x00\x00\x00\x45\x31\xc0\x45\x31\xc9")
     asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
     asm.emit(b"\x48\xc7\x44\x24\x28\x00\x00\x00\x00")
