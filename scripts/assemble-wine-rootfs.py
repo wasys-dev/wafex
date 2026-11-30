@@ -156,6 +156,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "#!/bin/sh\n"
         'export WINEARCH="${WINEARCH:-win64}"\n'
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
+        'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         "if [ -f /usr/share/dxvk/x64/d3d11.dll ]; then\n"
         '  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml=}"\n'
         "else\n"
@@ -497,6 +498,16 @@ def dedupe_system32_dlls(rootfs: Path) -> int:
     return deduped
 
 
+def inspect_preseed_system_reg(preseed_prefix: Path | None) -> tuple[int, bool]:
+    if preseed_prefix is None:
+        return 0, False
+    sys_reg = preseed_prefix.resolve() / "system.reg"
+    if not sys_reg.is_file():
+        return 0, False
+    data = sys_reg.read_bytes()
+    return len(data), data.startswith(b"WINE REGISTRY Version 2")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True, help="Working directory under .swarm-tmp/ or outside repo.")
@@ -651,6 +662,8 @@ def main():
             args.preseed_prefix is not None
             and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
         ),
+        "preseededSystemRegBytes": inspect_preseed_system_reg(args.preseed_prefix)[0],
+        "preseededSystemRegHasHeader": inspect_preseed_system_reg(args.preseed_prefix)[1],
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineFastRun": "usr/local/bin/wine-fast-run",
         "shTarget": "/usr/bin/dash",
