@@ -45,6 +45,11 @@ async function handleMessage(msg) {
       const { offset, buffer } = msg;
       const view = new Uint8Array(buffer);
       const bytesWritten = syncHandle.write(view, { at: offset });
+      if (bytesWritten !== view.byteLength) {
+        throw new Error(
+          `OpfsBlockWorker short write at ${offset}: wrote ${bytesWritten} of ${view.byteLength} bytes`,
+        );
+      }
       self.postMessage({ id, ok: true, bytesWritten });
       return;
     }

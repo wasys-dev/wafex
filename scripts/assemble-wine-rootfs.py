@@ -221,7 +221,7 @@ def resolve_apt_packages(packages):
         *packages,
     ]
     out = subprocess.check_output(cmd, text=True)
-    return parse_apt_depends_output(out)
+    return [pkg for pkg in parse_apt_depends_output(out) if pkg != "libvulkan1"]
 
 
 def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets, graphics_drivers: str = "wayland,x11"):
@@ -468,6 +468,7 @@ def main():
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
+    parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
     parser.add_argument("--dry-run", action="store_true", help="Plan staging and write manifest without running apt/mke2fs.")
     args = parser.parse_args()
 
@@ -559,6 +560,9 @@ def main():
                 ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-d", str(rootfs), "-m", "0", "-F", str(out_ext4), f"{args.size_mib}M"],
                 check=True,
             )
+            if args.prune_work_after_ext4:
+                shutil.rmtree(debs_dir, ignore_errors=True)
+                shutil.rmtree(rootfs, ignore_errors=True)
     else:
         staged_host = [f"usr/local/lib/fex-emu/HostThunks/{p.name}" for p in host_thunks]
         staged_guest = [f"usr/lib/x86_64-linux-gnu/{guest_thunk_target_name(p.name)}" for p in guest_thunks]
@@ -576,6 +580,7 @@ def main():
         "workDir": str(work_dir),
         "rootfsDir": str(rootfs),
         "outputExt4": str(args.output_ext4.resolve()) if args.output_ext4 else None,
+        "prunedWorkAfterExt4": bool(args.prune_work_after_ext4 and args.output_ext4 is not None and not args.dry_run),
         "sizeMib": args.size_mib,
         "downloadApt": args.download_apt,
         "includeXwayland": args.include_xwayland,
