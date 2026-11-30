@@ -659,3 +659,90 @@ test("OpfsBlockDevice reset:true seeds >1 GiB via seedChunkReader with determini
 
   await dev.close();
 });
+
+test("OpfsBlockDevice protects active multi-page span during eviction and OpfsBlockWorker serializes RPCs + reset truncate", async () => {
+  // 1. Multi-page span larger than maxPages (maxCachedBytes = 2 pages, span = 3 pages)
+  const pageSize = 65536;
+  const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle: true });
+  const dev = await createOpfsBlockDevice({
+    name: "span-protect.img",
+    capacity: 4 * pageSize,
+    pageSize,
+    maxCachedBytes: 2 * pageSize,
+    storageRoot,
+  });
+
+  const bigWrite = new Uint8Array(3 * pageSize);
+  bigWrite.fill(0x21, 0, pageSize);
+  bigWrite.fill(0x22, pageSize, 2 * pageSize);
+  bigWrite.fill(0x23, 2 * pageSize, 3 * pageSize);
+  assert.equal(await dev.write(0, bigWrite), 3 * pageSize);
+
+  const bigRead = new Uint8Array(3 * pageSize);
+  assert.equal(await dev.read(0, bigRead), 3 * pageSize);
+  assert.equal(bigRead[0], 0x21);
+  assert.equal(bigRead[pageSize], 0x22);
+  assert.equal(bigRead[2 * pageSize], 0x23);
+  await dev.close();
+
+  // 2. OpfsBlockWorker RPC serialization & reset truncate(0) before truncate(totalBytes)
+  const ops = [];
+  const messages = [];
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  globalThis.self = {
+    postMessage(msg) {
+      messages.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          await new Promise((r) => setTimeout(r, 5));
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => 4096,
+                    truncate: (sz) => ops.push(["truncate", sz]),
+                    write: (buf, { at }) => {
+                      ops.push(["write", at, buf.byteLength]);
+                      return buf.byteLength;
+                    },
+                    read: (buf, { at }) => {
+                      ops.push(["read", at, buf.byteLength]);
+                      return buf.byteLength;
+                    },
+                    flush: () => ops.push(["flush"]),
+                    close: () => ops.push(["close"]),
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    await import("../runtime/private-display/OpfsBlockWorker.js");
+    globalThis.self.onmessage({ data: { id: 1, op: "open", name: "t.img", totalBytes: 4096, reset: true } });
+    globalThis.self.onmessage({ data: { id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(512) } });
+    globalThis.self.onmessage({ data: { id: 3, op: "close" } });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(messages.length, 3);
+    assert.deepEqual(messages.map((m) => [m.id, m.ok]), [[1, true], [2, true], [3, true]]);
+    assert.deepEqual(ops.slice(0, 3), [["truncate", 0], ["truncate", 4096], ["flush"]]);
+    assert.equal(ops[3][0], "write");
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

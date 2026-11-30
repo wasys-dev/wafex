@@ -2,10 +2,9 @@
 
 let fileHandle = null;
 let syncHandle = null;
+let rpcChain = Promise.resolve();
 
-self.onmessage = async (event) => {
-  const msg = event?.data;
-  if (!msg || typeof msg !== "object") return;
+async function handleMessage(msg) {
   const { id, op } = msg;
 
   try {
@@ -20,6 +19,9 @@ self.onmessage = async (event) => {
       const existingSize = syncHandle.getSize();
       const needsSeed = Boolean(reset) || existingSize !== totalBytes;
       if (needsSeed || existingSize < totalBytes) {
+        if (reset && existingSize > 0) {
+          syncHandle.truncate(0);
+        }
         syncHandle.truncate(totalBytes);
         syncHandle.flush();
       }
@@ -73,4 +75,10 @@ self.onmessage = async (event) => {
       error: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+self.onmessage = (event) => {
+  const msg = event?.data;
+  if (!msg || typeof msg !== "object") return;
+  rpcChain = rpcChain.then(() => handleMessage(msg), () => handleMessage(msg));
 };
