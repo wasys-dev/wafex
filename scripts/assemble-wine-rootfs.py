@@ -231,46 +231,57 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
         'export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
         'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
-        '  if ! grep -q \'^"Graphics"="wayland"$\' "$WINEPREFIX/user.reg"; then\n'
-        '    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
-        '    if grep -q \'^\\[Software\\\\\\\\Wine\\\\\\\\Drivers\\]\' "$WINEPREFIX/user.reg"; then\n'
-        "      in_drv=0\n"
-        "      replaced=0\n"
-        '      : > "$tmp_reg"\n'
-        '      while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
-        '        case "$reg_line" in\n'
-        '          "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
-        "            in_drv=1\n"
-        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "            ;;\n"
-        '          "["*)\n'
-        '            if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        '              printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "              replaced=1\n"
-        "            fi\n"
-        "            in_drv=0\n"
-        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "            ;;\n"
-        '          \'"Graphics"=\'*)\n'
-        '            if [ "$in_drv" -eq 1 ]; then\n'
-        '              printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "              replaced=1\n"
-        "            else\n"
-        '              printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "            fi\n"
-        "            ;;\n"
-        "          *)\n"
-        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "            ;;\n"
-        "        esac\n"
-        '      done < "$WINEPREFIX/user.reg"\n'
-        '      if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        '        printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "      fi\n"
-        '      mv "$tmp_reg" "$WINEPREFIX/user.reg"\n'
-        "    else\n"
-        '      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="wayland"\\n\' >> "$WINEPREFIX/user.reg"\n'
+        '  tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
+        "  found_drv=0\n"
+        "  in_drv=0\n"
+        "  replaced=0\n"
+        "  already_wayland=0\n"
+        '  : > "$tmp_reg"\n'
+        '  while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
+        '    case "$reg_line" in\n'
+        '      "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
+        "        found_drv=1\n"
+        "        in_drv=1\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        '      "["*)\n'
+        '        if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        '          printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "          replaced=1\n"
+        "        fi\n"
+        "        in_drv=0\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        '      \'"Graphics"="wayland"\')\n'
+        '        if [ "$in_drv" -eq 1 ]; then\n'
+        "          already_wayland=1\n"
+        "          replaced=1\n"
+        "        fi\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        '      \'"Graphics"=\'*)\n'
+        '        if [ "$in_drv" -eq 1 ]; then\n'
+        '          printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "          replaced=1\n"
+        "        else\n"
+        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        fi\n"
+        "        ;;\n"
+        "      *)\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        "    esac\n"
+        '  done < "$WINEPREFIX/user.reg"\n'
+        '  if [ "$already_wayland" -eq 1 ]; then\n'
+        '    rm -f "$tmp_reg"\n'
+        "  else\n"
+        '    if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        '      printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
         "    fi\n"
+        '    if [ "$found_drv" -eq 0 ]; then\n'
+        '      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
+        "    fi\n"
+        '    mv "$tmp_reg" "$WINEPREFIX/user.reg"\n'
         "  fi\n"
         "fi\n"
         'exec /usr/local/bin/wine-fast-run "$@"\n',
@@ -961,8 +972,31 @@ def main():
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dir = rootfs / "tmp"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            for entry in list(tmp_dir.iterdir()):
+                if entry.name == "wineprefix":
+                    continue
+                if entry.name.startswith(".wine-") or entry.name.startswith("wine-"):
+                    remove_path_if_exists(entry)
+            tmp_dir.chmod(0o1777)
             subprocess.run(
-                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-d", str(rootfs), "-m", "0", "-F", str(out_ext4), f"{args.size_mib}M"],
+                [
+                    "mke2fs",
+                    "-t",
+                    "ext4",
+                    "-O",
+                    "^metadata_csum",
+                    "-E",
+                    "root_owner=0:0",
+                    "-d",
+                    str(rootfs),
+                    "-m",
+                    "0",
+                    "-F",
+                    str(out_ext4),
+                    f"{args.size_mib}M",
+                ],
                 check=True,
             )
             if args.prune_work_after_ext4:

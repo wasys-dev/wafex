@@ -1596,6 +1596,7 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const waylandText = fs.readFileSync(waylandRunPath, "utf8");
     assert.match(waylandText, /unset DISPLAY/);
     assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
+    assert.doesNotMatch(waylandText, /\b(grep|sed|awk)\b/);
 
     const testPrefix = path.join(tmpDir, "test-prefix");
     fs.mkdirSync(testPrefix, { recursive: true });
@@ -1623,6 +1624,73 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const updatedUserReg = fs.readFileSync(path.join(testPrefix, "user.reg"), "utf8");
     assert.match(updatedUserReg, /^"Graphics"="wayland"$/m);
     assert.doesNotMatch(updatedUserReg, /^"Graphics"="x11"$/m);
+
+    const emptyPrefix = path.join(tmpDir, "empty-prefix");
+    fs.mkdirSync(emptyPrefix, { recursive: true });
+    fs.writeFileSync(path.join(emptyPrefix, "user.reg"), "WINE REGISTRY Version 2\n");
+    execFileSync("/bin/sh", [wrappedWayland], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINEPREFIX: emptyPrefix,
+      },
+    });
+    const appendedUserReg = fs.readFileSync(path.join(emptyPrefix, "user.reg"), "utf8");
+    assert.match(appendedUserReg, /\[Software\\\\Wine\\\\Drivers\]\n"Graphics"="wayland"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs scrubs stale /tmp/.wine-* and /tmp/wine-*, sets 01777 on /tmp, and passes -E root_owner=0:0 to mke2fs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-ext4-tmp-scrub-"));
+  try {
+    const binDir = path.join(tmpDir, "bin");
+    const workDir = path.join(tmpDir, "work");
+    const outExt4 = path.join(tmpDir, "out/wine.ext4");
+    const argsLog = path.join(tmpDir, "mke2fs.args");
+    const tmpModeLog = path.join(tmpDir, "tmp.mode");
+    const staleDotWine = path.join(workDir, "rootfs/tmp/.wine-1000/server-1");
+    const staleWine = path.join(workDir, "rootfs/tmp/wine-stale");
+    const keepPrefix = path.join(workDir, "rootfs/tmp/wineprefix");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(staleDotWine, { recursive: true });
+    fs.mkdirSync(staleWine, { recursive: true });
+    fs.mkdirSync(keepPrefix, { recursive: true });
+    fs.writeFileSync(path.join(staleDotWine, "socket"), "stale");
+    fs.writeFileSync(path.join(staleWine, "lock"), "stale");
+    fs.writeFileSync(path.join(keepPrefix, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const fakeMke2fs = path.join(binDir, "mke2fs");
+    fs.writeFileSync(
+      fakeMke2fs,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsLog}"\nstat -c '%a' "${path.join(workDir, "rootfs/tmp")}" > "${tmpModeLog}"\ntouch "${outExt4}"\n`,
+      { mode: 0o755 },
+    );
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--output-ext4",
+        outExt4,
+        "--size-mib",
+        "16",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+
+    const recordedArgs = fs.readFileSync(argsLog, "utf8");
+    assert.match(recordedArgs, /^-E\nroot_owner=0:0$/m);
+    assert.equal(fs.readFileSync(tmpModeLog, "utf8").trim(), "1777");
+    assert.ok(!fs.existsSync(path.join(workDir, "rootfs/tmp/.wine-1000")));
+    assert.ok(!fs.existsSync(path.join(workDir, "rootfs/tmp/wine-stale")));
+    assert.ok(fs.existsSync(path.join(keepPrefix, "system.reg")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
