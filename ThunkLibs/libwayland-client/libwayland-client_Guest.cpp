@@ -1402,7 +1402,7 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
 void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
   if (!px) return;
   if (px->wake_timer_fd >= 0) {
-    itimerspec its{{0, 50000000}, {0, 1000}};
+    itimerspec its{{0, 100000000}, {0, 1000}};
     (void)::timerfd_settime(px->wake_timer_fd, 0, &its, nullptr);
     px->pipe_armed = true;
     return;
@@ -1471,7 +1471,7 @@ int wl_display_get_fd(wl_display* display) {
 
 int wl_display_flush(wl_display* display) {
   if (!display) return -1;
-  SyncWakePipe(display, true);
+  SyncWakePipe(display, false);
   return 0;
 }
 
