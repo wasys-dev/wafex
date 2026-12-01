@@ -1005,13 +1005,19 @@ def main():
             staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64"
 
         staged_dxvk_probe = None
+        staged_dxvk_present = None
         if args.dxvk_probe is not None:
             probe_src = args.dxvk_probe.resolve(strict=True)
-            probe_dst = rootfs / "tmp/wineprefix/drive_c/dxvk_probe.exe"
-            probe_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(probe_src, probe_dst)
-            probe_dst.chmod(0o755)
+            for rel_target in (
+                "tmp/wineprefix/drive_c/dxvk_probe.exe",
+                "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe",
+            ):
+                probe_dst = rootfs / rel_target
+                probe_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(probe_src, probe_dst)
+                probe_dst.chmod(0o755)
             staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe"
+            staged_dxvk_present = "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
 
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
@@ -1057,6 +1063,11 @@ def main():
         dxvk_tarball_path = args.dxvk_tarball.resolve() if args.dxvk_tarball is not None else None
         staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64" if args.wineserver_wasm64 is not None else None
         staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe" if args.dxvk_probe is not None else None
+        staged_dxvk_present = (
+            "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+            if args.dxvk_probe is not None
+            else None
+        )
         staged_wow64_files = []
         wine_unix_drivers = []
 
@@ -1081,6 +1092,7 @@ def main():
         "dxvkTarball": str(dxvk_tarball_path) if dxvk_tarball_path else None,
         "dxvkDlls": staged_dxvk_dlls,
         "dxvkProbe": staged_dxvk_probe,
+        "dxvkPresent": staged_dxvk_present,
         "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
         "preseededTargets": preseeded_targets,
         "preseededDisabledServices": preseeded_disabled_services,
