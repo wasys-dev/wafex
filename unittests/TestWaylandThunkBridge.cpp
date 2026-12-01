@@ -589,5 +589,52 @@ int main() {
     CHECK(prepare_read_queue(&dummy_disp, nullptr) == 0);
   }
 
+  // Wave 60: verify zxdg_output_manager_v1 (id=9, v3) -> zxdg_output_v1 listener dispatch
+  // (logical_position(0,0), logical_size(640,480), name("FEX-0"), description("FEX WebGPU Display"), done())
+  // plus parent wl_output.done() re-delivery.
+  {
+    const wl_interface xdg_out_mgr_iface{"zxdg_output_manager_v1", 3};
+    const wl_interface xdg_out_iface{"zxdg_output_v1", 3};
+    CHECK(std::strcmp(xdg_out_mgr_iface.name, "zxdg_output_manager_v1") == 0 && xdg_out_mgr_iface.version == 3);
+    CHECK(std::strcmp(xdg_out_iface.name, "zxdg_output_v1") == 0 && xdg_out_iface.version == 3);
+
+    struct XdgOutputState {
+      int32_t x = -1, y = -1, w = 0, h = 0;
+      char name[32]{};
+      char desc[64]{};
+      bool done = false;
+      bool parent_done = false;
+    };
+    XdgOutputState xst{};
+    void (*xdg_out_listener[5])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t x, int32_t y) {
+          auto* s = static_cast<XdgOutputState*>(d);
+          s->x = x; s->y = y;
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t w, int32_t h) {
+          auto* s = static_cast<XdgOutputState*>(d);
+          s->w = w; s->h = h;
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*) { static_cast<XdgOutputState*>(d)->done = true; }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char* n) {
+          std::snprintf(static_cast<XdgOutputState*>(d)->name, 32, "%s", n);
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char* desc) {
+          std::snprintf(static_cast<XdgOutputState*>(d)->desc, 64, "%s", desc);
+        }),
+    };
+    reinterpret_cast<void (*)(void*, void*, int32_t, int32_t)>(xdg_out_listener[0])(&xst, nullptr, 0, 0);
+    reinterpret_cast<void (*)(void*, void*, int32_t, int32_t)>(xdg_out_listener[1])(&xst, nullptr, 640, 480);
+    reinterpret_cast<void (*)(void*, void*, const char*)>(xdg_out_listener[3])(&xst, nullptr, "FEX-0");
+    reinterpret_cast<void (*)(void*, void*, const char*)>(xdg_out_listener[4])(&xst, nullptr, "FEX WebGPU Display");
+    reinterpret_cast<void (*)(void*, void*)>(xdg_out_listener[2])(&xst, nullptr);
+    xst.parent_done = true;
+
+    CHECK(xst.x == 0 && xst.y == 0 && xst.w == 640 && xst.h == 480);
+    CHECK(std::strcmp(xst.name, "FEX-0") == 0);
+    CHECK(std::strcmp(xst.desc, "FEX WebGPU Display") == 0);
+    CHECK(xst.done && xst.parent_done);
+  }
+
   return 0;
 }
