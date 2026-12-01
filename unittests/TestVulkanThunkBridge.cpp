@@ -1937,6 +1937,30 @@ int main() {
     CHECK(pres == VK_SUCCESS);
   }
 
+  // Wave 72: X11 WSI surface creation & support audit
+  {
+    VkXlibSurfaceCreateInfoKHR xlib_ci{};
+    VkSurfaceKHR xlib_surf = nullptr;
+    CHECK(fex_vkCreateXlibSurfaceKHR(inst, &xlib_ci, nullptr, &xlib_surf) == VK_SUCCESS);
+    CHECK(xlib_surf != nullptr);
+    VkBool32 sup = VK_FALSE;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0u, xlib_surf, &sup) == VK_SUCCESS);
+    CHECK(sup == VK_TRUE);
+    fex_vkDestroySurfaceKHR(inst, xlib_surf, nullptr);
+
+    VkXcbSurfaceCreateInfoKHR xcb_ci{};
+    VkSurfaceKHR xcb_surf = nullptr;
+    CHECK(fex_vkCreateXcbSurfaceKHR(inst, &xcb_ci, nullptr, &xcb_surf) == VK_SUCCESS);
+    CHECK(xcb_surf != nullptr);
+    sup = VK_FALSE;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0u, xcb_surf, &sup) == VK_SUCCESS);
+    CHECK(sup == VK_TRUE);
+    fex_vkDestroySurfaceKHR(inst, xcb_surf, nullptr);
+
+    CHECK(fex_vkGetDeviceProcAddr(dev, "vkCreateSwapchainKHR") != nullptr);
+    CHECK(fex_vkGetDeviceProcAddr(dev, "vkQueuePresentKHR") != nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
