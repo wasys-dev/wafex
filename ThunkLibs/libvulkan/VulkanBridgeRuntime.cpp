@@ -2236,9 +2236,19 @@ VkResult fex_vkCreateXlibSurfaceKHR(VkInstance instance,
                                     const VkXlibSurfaceCreateInfoKHR* pCreateInfo,
                                     const void* pAllocator, VkSurfaceKHR* pSurface) {
   (void)instance;
-  (void)pCreateInfo;
   (void)pAllocator;
-  return CreateSurfaceCommon(pSurface);
+  const VkResult rc = CreateSurfaceCommon(pSurface);
+  if (HostVkDebugEnabled()) {
+    char buf[160];
+    const int n = std::snprintf(
+        buf, sizeof(buf),
+        "[fex-vk-host] vkCreateXlibSurfaceKHR rc=%d id=%u dpy=%p win=0x%lx\n",
+        static_cast<int>(rc), (rc == VK_SUCCESS && pSurface && *pSurface) ? (*pSurface)->id : 0u,
+        pCreateInfo ? pCreateInfo->dpy : nullptr,
+        pCreateInfo ? static_cast<unsigned long>(pCreateInfo->window) : 0ul);
+    WriteHostVkDebug(buf, n, sizeof(buf));
+  }
+  return rc;
 }
 
 VkResult fex_vkCreateWaylandSurfaceKHR(VkInstance instance,

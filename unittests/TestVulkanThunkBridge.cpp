@@ -2053,6 +2053,56 @@ int main() {
     fex_vkDestroyImage(dev, color_img, nullptr);
   }
 
+  // Wave 75: Xlib WSI + DXVK v2.4.1 swapchain end-to-end check
+  {
+    CHECK(fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(phys, 0u, nullptr, 0ul) == VK_TRUE);
+    VkXlibSurfaceCreateInfoKHR xlib_ci{};
+    xlib_ci.window = 0x1234ul;
+    VkSurfaceKHR xlib_surf = nullptr;
+    CHECK(fex_vkCreateXlibSurfaceKHR(inst, &xlib_ci, nullptr, &xlib_surf) == VK_SUCCESS);
+    CHECK(xlib_surf != nullptr);
+
+    VkSurfaceCapabilitiesKHR caps{};
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, xlib_surf, &caps) == VK_SUCCESS);
+    CHECK(caps.minImageCount <= 2u && caps.maxImageCount >= 8u);
+
+    uint32_t fmt_count = 0u;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, xlib_surf, &fmt_count, nullptr) == VK_SUCCESS);
+    std::vector<VkSurfaceFormatKHR> fmts(fmt_count);
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, xlib_surf, &fmt_count, fmts.data()) == VK_SUCCESS);
+    auto has_fmt = [&](uint32_t f) {
+      for (const auto& sf : fmts) {
+        if (sf.format == f) return true;
+      }
+      return false;
+    };
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_UNORM));
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_SRGB));
+    CHECK(has_fmt(37u)); // VK_FORMAT_R8G8B8A8_UNORM
+
+    uint32_t pm_count = 0u;
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, xlib_surf, &pm_count, nullptr) == VK_SUCCESS);
+    CHECK(pm_count >= 2u);
+
+    VkSwapchainCreateInfoKHR sci{};
+    sci.surface = xlib_surf;
+    sci.minImageCount = 2u;
+    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageExtent = caps.currentExtent;
+    VkSwapchainKHR sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &sc) == VK_SUCCESS);
+    uint32_t img_idx = 0u;
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, nullptr, nullptr, &img_idx) == VK_SUCCESS);
+    VkPresentInfoKHR pi{};
+    pi.swapchainCount = 1u;
+    pi.pSwapchains = &sc;
+    pi.pImageIndices = &img_idx;
+    CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS);
+
+    fex_vkDestroySwapchainKHR(dev, sc, nullptr);
+    fex_vkDestroySurfaceKHR(inst, xlib_surf, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

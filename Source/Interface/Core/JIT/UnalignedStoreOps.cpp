@@ -63,11 +63,10 @@ void EmitWithinWordAtomicStore(CodeEmitter::FunctionEmitter& Function, IR::OpSiz
   Function.I64Or();
 
   Require(Function.I64AtomicRmwCmpxchg(0), "Wasm64 could not encode the aligned word compare-exchange for an unaligned TSO store");
-  Function.LocalSet(WasmScratchLocal0);
+  Function.LocalTee(WasmScratchLocal0);
 
   // On contention, cmpxchg returns the actual word. Recompute the replacement
   // from that value and retry so updates to neighboring bytes are retained.
-  Function.LocalGet(WasmScratchLocal0);
   Function.LocalGet(WasmArithmeticResultLocal);
   Function.I64Ne();
   Function.If();
@@ -86,41 +85,32 @@ void EmitWithinWordAtomicStore(CodeEmitter::FunctionEmitter& Function, IR::OpSiz
 // word uses a compare-exchange loop to preserve adjacent bytes.
 void EmitTSOScalarStore(LoweringContext& Context, IR::OpSize Size) {
   Require(Size == IR::OpSize::i16Bit || Size == IR::OpSize::i32Bit, "Wasm64 unaligned TSO scalar store only supports i16/i32");
-  auto& Function = Context.Function;
 
   // Snapshot before any branch so address/value aliasing and local writes do
   // not change either incoming operand.
-  Function.LocalSet(WasmScratchLocal1);
-  Function.LocalSet(WasmScratchLocal2);
+  Context.Function.LocalSet(WasmScratchLocal1);
+  Context.Function.LocalSet(WasmScratchLocal2);
 
   const uint32_t SizeBytes = Size == IR::OpSize::i16Bit ? 2 : 4;
 
-  // The ordinary narrow atomic is the exact aligned path. Wasm atomic stores
-  // still trap on an unaligned address.
-  Function.LocalGet(WasmScratchLocal2);
-  Function.I64Const(SizeBytes - 1);
-  Function.I64And();
-  Function.I64Const(0);
-  Function.I64Ne();
-  Function.If();
-
   // An unaligned store can be updated as one aligned i64 CAS only if all its
-  // bytes are inside the same aligned word. Cross-word stores retain the
-  // original narrow atomic and its natural-alignment trap.
-  Function.LocalGet(WasmScratchLocal2);
-  Function.I64Const(7);
-  Function.I64And();
-  Function.I64Const(8 - SizeBytes);
-  Function.I64LeU();
-  Function.If();
-  EmitWithinWordAtomicStore(Function, Size);
-  Function.Else();
-  EmitNarrowAtomicStore(Function, Size);
-  Function.End();
-
-  Function.Else();
-  EmitNarrowAtomicStore(Function, Size);
-  Function.End();
+  // bytes are inside the same aligned word. Naturally aligned and cross-word
+  // stores retain the original narrow atomic path.
+  Context.Function.LocalGet(WasmScratchLocal2);
+  Context.Function.I64Const(SizeBytes - 1);
+  Context.Function.I64And();
+  Context.Function.I32WrapI64();
+  Context.Function.LocalGet(WasmScratchLocal2);
+  Context.Function.I64Const(7);
+  Context.Function.I64And();
+  Context.Function.I64Const(8 - SizeBytes);
+  Context.Function.I64LeU();
+  Context.Function.I32And();
+  Context.Function.If();
+  EmitWithinWordAtomicStore(Context.Function, Size);
+  Context.Function.Else();
+  EmitNarrowAtomicStore(Context.Function, Size);
+  Context.Function.End();
 }
 
 } // namespace FEXCore::CPU::Wasm64
