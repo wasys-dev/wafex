@@ -933,6 +933,7 @@ void ForwardRegistryRemove(void* data, wl_registry*, uint32_t name) {
 
 GuestWlProxy* FindActiveSurfaceLocked(wl_display* real_disp) noexcept;
 uint32_t NextSerial() noexcept;
+uint32_t NextInputTimestamp(uint32_t raw_time) noexcept;
 
 static void EmitKeyboardFocusTransition(GuestWlProxy* kb, GuestWlProxy* leave_surf,
                                         GuestWlProxy* enter_surf, uint32_t serial) noexcept {
@@ -978,6 +979,7 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
   SyncKeyboardFocus(px, serial);
+  const uint32_t event_time = NextInputTimestamp(time);
   uint32_t norm_key = key;
   if (norm_key == 27u || norm_key == 0xff1bu) {
     norm_key = 1u;
@@ -997,7 +999,7 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
   }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
-    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, norm_key, state);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, event_time, norm_key, state);
   }
   if (mod_bit != 0u) {
     if (state != 0u) {
@@ -1156,6 +1158,21 @@ uint32_t NextSerial() noexcept {
   return g_next_serial++;
 }
 
+uint32_t g_last_input_timestamp = 0;
+
+uint32_t NextInputTimestamp(uint32_t raw_time) noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  uint32_t ts = raw_time;
+  if (ts == 0u || ts <= g_last_input_timestamp) {
+    ts = g_last_input_timestamp + 1u;
+    if (ts == 0u) {
+      ts = 1u;
+    }
+  }
+  g_last_input_timestamp = ts;
+  return ts;
+}
+
 static void SyncPointerFocus(GuestWlProxy* px, uint32_t serial, int32_t fixed_x, int32_t fixed_y) {
   GuestWlProxy* surf = nullptr;
   GuestWlProxy* old_surf = nullptr;
@@ -1187,10 +1204,11 @@ void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int
   const int32_t fixed_y = y << 8;
   px->last_pointer_fixed_x = fixed_x;
   px->last_pointer_fixed_y = fixed_y;
+  const uint32_t event_time = NextInputTimestamp(time);
   SyncPointerFocus(px, NextSerial(), fixed_x, fixed_y);
   if (px->listener[2]) {
     using Fn = void (*)(void*, void*, uint32_t, int32_t, int32_t);
-    reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, time, fixed_x, fixed_y);
+    reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, event_time, fixed_x, fixed_y);
   }
   if (px->version >= 5u && px->listener[5]) {
     using FrameFn = void (*)(void*, void*);
@@ -1202,6 +1220,7 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
   const uint32_t use_serial = serial ? serial : NextSerial();
+  const uint32_t event_time = NextInputTimestamp(time);
   SyncPointerFocus(px, use_serial, px->last_pointer_fixed_x, px->last_pointer_fixed_y);
   if (state == 1u) {
     GuestWlProxy* kb_target = nullptr;
@@ -1239,7 +1258,7 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
   }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
-    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, button, state);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, event_time, button, state);
   }
   if (px->version >= 5u && px->listener[5]) {
     using FrameFn = void (*)(void*, void*);

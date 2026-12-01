@@ -1679,6 +1679,7 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.match(warmText, /\/usr\/local\/bin\/wine-x11-run/);
     assert.match(warmText, /WINE_DESKTOP_WARM_SECONDS:-0/);
     assert.match(warmText, /\/usr\/local\/bin\/wineserver-wasm64 -f -p >\/dev\/null 2>&1 &/);
+    assert.match(warmText, /\/usr\/lib\/wine\/wineserver64 -p >\/dev\/null 2>&1 &/);
     assert.match(warmText, /FEX_USE_WASM64_WINESERVER:-0/);
     assert.match(warmText, /-lt 10/);
     assert.match(warmText, /-lt 50/);
@@ -1715,6 +1716,31 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     });
     assert.equal(wsPrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
     assert.equal(fs.readFileSync(wsArgsLog, "utf8").trim(), "-f -p");
+
+    fs.unlinkSync(fakeSock);
+    const stubWs64 = path.join(tmpDir, "stub-wineserver64");
+    const ws64ArgsLog = path.join(tmpDir, "ws64-args.log");
+    fs.writeFileSync(
+      stubWs64,
+      `#!/bin/sh\nprintf '%s\\n' "$*" > "${ws64ArgsLog}"\n: > "${fakeSock}"\n`,
+      { mode: 0o755 },
+    );
+    const wrappedWs64Script = path.join(tmpDir, "wine-desktop-warm-ws64-test");
+    fs.writeFileSync(
+      wrappedWs64Script,
+      warmText
+        .replaceAll("/usr/lib/wine/wineserver64", stubWs64)
+        .replace("/tmp/.wine-*/server-*/socket", path.join(tmpDir, "wine-sock/server-*/socket"))
+        .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
+        .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubX11}"`),
+      { mode: 0o755 },
+    );
+    const ws64PrewarmOut = execFileSync(wrappedWs64Script, ["C:\\dxvk_probe.exe"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0" },
+    });
+    assert.equal(ws64PrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
+    assert.equal(fs.readFileSync(ws64ArgsLog, "utf8").trim(), "-p");
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const x11InheritWrapper = path.join(tmpDir, "wine-x11-inherit-test");

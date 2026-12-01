@@ -867,6 +867,14 @@ VkResult fex_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* pCreateIn
                             const void* pAllocator, VkBuffer* pBuffer) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pBuffer) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateBuffer error dev=%p info=%p out=%p\n",
+                                  static_cast<void*>(device), static_cast<const void*>(pCreateInfo),
+                                  static_cast<const void*>(pBuffer));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* buf = new VkBuffer_T();
@@ -888,6 +896,14 @@ VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllo
   (void)device;
   (void)pAllocator;
   if (!pAllocateInfo || !pMemory) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkAllocateMemory error info=%p out=%p\n",
+                                  static_cast<const void*>(pAllocateInfo),
+                                  static_cast<const void*>(pMemory));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* mem = new VkDeviceMemory_T();
@@ -2355,6 +2371,14 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
                            const void* pAllocator, VkImage* pImage) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pImage) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateImage error dev=%p info=%p out=%p\n",
+                                  static_cast<void*>(device), static_cast<const void*>(pCreateInfo),
+                                  static_cast<const void*>(pImage));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* img = new VkImage_T();
@@ -2786,6 +2810,13 @@ VkResult fex_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* p
                                 const void* pAllocator, VkRenderPass* pRenderPass) {
   (void)pAllocator;
   if (!device || !pRenderPass) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateRenderPass error dev=%p out=%p\n",
+                                  static_cast<void*>(device), static_cast<const void*>(pRenderPass));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* rp = new VkRenderPass_T();
@@ -2810,6 +2841,14 @@ VkResult fex_vkCreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo*
                                  const void* pAllocator, VkFramebuffer* pFramebuffer) {
   (void)pAllocator;
   if (!device || !pFramebuffer) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateFramebuffer error dev=%p out=%p\n",
+                                  static_cast<void*>(device),
+                                  static_cast<const void*>(pFramebuffer));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* fb = new VkFramebuffer_T();
