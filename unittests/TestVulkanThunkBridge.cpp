@@ -1818,6 +1818,29 @@ int main() {
     }
   }
 
+  // Wave 68: Xlib/Xcb WSI vkGetInstanceProcAddr lookup & presentation support
+  {
+    static constexpr const char* kX11WsiProcs[] = {
+        "vkCreateXlibSurfaceKHR",
+        "vkCreateXcbSurfaceKHR",
+        "vkGetPhysicalDeviceXlibPresentationSupportKHR",
+        "vkGetPhysicalDeviceXcbPresentationSupportKHR",
+        "vkGetPhysicalDeviceSurfaceSupportKHR",
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        "vkGetPhysicalDeviceSurfacePresentModesKHR",
+        "vkCreateSwapchainKHR",
+        "vkGetSwapchainImagesKHR",
+        "vkAcquireNextImageKHR",
+        "vkQueuePresentKHR",
+    };
+    for (const char* name : kX11WsiProcs) {
+      CHECK(fex_vkGetInstanceProcAddr(inst, name) != nullptr);
+    }
+    CHECK(fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(phys, 0, nullptr, 0) == VK_TRUE);
+    CHECK(fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(phys, 0, nullptr, 0) == VK_TRUE);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
