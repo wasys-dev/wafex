@@ -900,17 +900,17 @@ int main() {
   }
 
   // Wave 66: verify wl_display_flush() (force_arm=false) does NOT force-arm an immediate wakeup
-  // when no guest events are pending, while 100ms periodic timerfd wakes poll(fd, 1, 250) and
+  // when no guest events are pending, while 250ms periodic timerfd wakes poll(fd, 1, 400) and
   // pending wl_callback.done still arms an immediate 1us wakeup.
   {
     const int tfd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     CHECK(tfd >= 0);
-    itimerspec its{{0, 100000000}, {0, 100000000}};
+    itimerspec its{{0, 250000000}, {0, 250000000}};
     CHECK(::timerfd_settime(tfd, 0, &its, nullptr) == 0);
 
     auto sync_wake = [&](bool has_pending) {
       if (has_pending) {
-        itimerspec arm{{0, 100000000}, {0, 1000}};
+        itimerspec arm{{0, 250000000}, {0, 1000}};
         CHECK(::timerfd_settime(tfd, 0, &arm, nullptr) == 0);
       } else {
         uint64_t exp = 0;
@@ -923,9 +923,9 @@ int main() {
     pollfd pfd{tfd, POLLIN, 0};
     CHECK(::poll(&pfd, 1, 10) == 0);
 
-    // Periodic 100ms timerfd still wakes poll(fd, 1, 250)
+    // Periodic 250ms timerfd still wakes poll(fd, 1, 400)
     pfd.revents = 0;
-    CHECK(::poll(&pfd, 1, 250) == 1 && (pfd.revents & POLLIN) != 0);
+    CHECK(::poll(&pfd, 1, 400) == 1 && (pfd.revents & POLLIN) != 0);
     uint64_t exp = 0;
     while (::read(tfd, &exp, sizeof(exp)) > 0) {}
 
