@@ -239,7 +239,8 @@ function setupDisplayBridge(
   container.hidden = false;
   let ctx = null;
   let presenter = null;
-  let activeInputRing = null;
+  const activeInputRings = new Set();
+  window.__fexInputPushCount = 0;
   const compositor =
     typeof createMultiWindowCompositor === "function"
       ? createMultiWindowCompositor({
@@ -332,26 +333,30 @@ function setupDisplayBridge(
   }
 
   function pushToSharedRing(event) {
-    if (!activeInputRing) return;
-    const words = new Int32Array(activeInputRing);
-    const view = new DataView(activeInputRing);
-    const capacity = words[2] >>> 0;
-    if (!capacity) return;
-    const useAtomics = typeof SharedArrayBuffer !== "undefined" && activeInputRing instanceof SharedArrayBuffer;
-    const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
-    const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
-    if (((tail - head) >>> 0) >= capacity) return;
-    const off = 16 + ((tail % capacity) >>> 0) * 32;
-    view.setUint32(off + 0, event.type >>> 0, true);
-    view.setUint32(off + 4, (Math.round(performance.now()) >>> 0), true);
-    view.setInt32(off + 8, (event.keyOrButton ?? 0) | 0, true);
-    view.setUint32(off + 12, (event.modifiers ?? 0) >>> 0, true);
-    view.setInt32(off + 16, (event.x ?? 0) | 0, true);
-    view.setInt32(off + 20, (event.y ?? 0) | 0, true);
-    view.setInt32(off + 24, (event.dx ?? 0) | 0, true);
-    view.setInt32(off + 28, (event.dy ?? 0) | 0, true);
-    if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
-    else words[1] = ((tail + 1) >>> 0) | 0;
+    if (activeInputRings.size === 0) return;
+    for (const ring of activeInputRings) {
+      if (!ring) continue;
+      const words = new Int32Array(ring);
+      const view = new DataView(ring);
+      const capacity = words[2] >>> 0;
+      if (!capacity) continue;
+      const useAtomics = typeof SharedArrayBuffer !== "undefined" && ring instanceof SharedArrayBuffer;
+      const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
+      const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+      if (((tail - head) >>> 0) >= capacity) continue;
+      const off = 16 + ((tail % capacity) >>> 0) * 32;
+      view.setUint32(off + 0, event.type >>> 0, true);
+      view.setUint32(off + 4, (Math.round(performance.now()) >>> 0), true);
+      view.setInt32(off + 8, (event.keyOrButton ?? 0) | 0, true);
+      view.setUint32(off + 12, (event.modifiers ?? 0) >>> 0, true);
+      view.setInt32(off + 16, (event.x ?? 0) | 0, true);
+      view.setInt32(off + 20, (event.y ?? 0) | 0, true);
+      view.setInt32(off + 24, (event.dx ?? 0) | 0, true);
+      view.setInt32(off + 28, (event.dy ?? 0) | 0, true);
+      if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
+      else words[1] = ((tail + 1) >>> 0) | 0;
+      window.__fexInputPushCount++;
+    }
   }
 
   const canvasCoords = (ev) => {
@@ -479,7 +484,7 @@ function setupDisplayBridge(
         canvas.width = msg.width;
         canvas.height = msg.height;
       }
-      activeInputRing = msg.sharedInputRing;
+      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
       const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
@@ -511,10 +516,9 @@ function setupDisplayBridge(
     } else if (msg.type === "disp_surface_destroy") {
       compositor?.onSurfaceDestroy(msg);
       presenter?.onSurfaceDestroy(msg);
-      activeInputRing = null;
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
     } else if (msg.type === "gpu_backend_info") {
-      if (msg.sharedInputRing) activeInputRing = msg.sharedInputRing;
+      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
       gpuCompilerLabel = msg.shaderCompiler ? String(msg.shaderCompiler) : "";
       const cacheTag = msg.wgslCache ? ` cache=${msg.wgslCache}(${msg.wgslCacheEntries ?? 0})` : "";
