@@ -43,11 +43,13 @@ struct GuestShmPool {
   uint8_t* mapped_ptr = nullptr;
   size_t mapped_size = 0;
   bool used_shadow_ptr = false;
+  uint32_t refcount = 1;
 };
 
 struct GuestBuffer {
   wl_buffer* buffer = nullptr;
   wl_shm_pool* pool = nullptr;
+  GuestShmPool* pool_entry = nullptr;
   int32_t offset = 0;
   int32_t width = 0;
   int32_t height = 0;
@@ -120,6 +122,9 @@ bool AppendEntry(T*** arr, size_t* count, T* item) noexcept {
 }
 
 GuestShmPool* FindPoolLocked(wl_shm_pool* pool) noexcept {
+  if (!pool) {
+    return nullptr;
+  }
   for (size_t i = 0; i < g_pool_count; ++i) {
     if (g_pools[i] && g_pools[i]->pool == pool) {
       return g_pools[i];
@@ -185,6 +190,24 @@ void FreePool(GuestShmPool* p) noexcept {
   }
   std::free(p->pixels);
   std::free(p);
+}
+
+void ReleasePoolLocked(GuestShmPool* entry) noexcept {
+  if (!entry || entry->refcount == 0) {
+    return;
+  }
+  --entry->refcount;
+  if (entry->refcount != 0) {
+    return;
+  }
+  for (size_t i = 0; i < g_pool_count; ++i) {
+    if (g_pools[i] == entry) {
+      g_pools[i] = g_pools[g_pool_count - 1];
+      --g_pool_count;
+      break;
+    }
+  }
+  FreePool(entry);
 }
 
 } // namespace
@@ -478,6 +501,7 @@ wl_shm_pool* fex_wl_shm_create_pool(wl_shm* shm, int32_t fd, int32_t size) {
   entry->pool = pool;
   entry->fd = (fd >= 0) ? ::dup(fd) : -1;
   entry->size = static_cast<size_t>(size);
+  entry->refcount = 1;
   entry->pixels = static_cast<uint8_t*>(std::calloc(1, entry->size));
   if (!entry->pixels) {
     FreePool(entry);
@@ -532,6 +556,11 @@ wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int3
     fexfn_pack_fex_wl_buffer_destroy(buf);
     return nullptr;
   }
+  GuestShmPool* pool_entry = FindPoolLocked(pool);
+  if (pool_entry) {
+    pool_entry->refcount++;
+    entry->pool_entry = pool_entry;
+  }
   return buf;
 }
 
@@ -553,13 +582,10 @@ void fex_wl_shm_pool_resize(wl_shm_pool* pool, int32_t new_size) {
 void fex_wl_shm_pool_destroy(wl_shm_pool* pool) {
   if (pool) {
     MutexGuard lock(&g_wl_guest_mutex);
-    for (size_t i = 0; i < g_pool_count; ++i) {
-      if (g_pools[i] && g_pools[i]->pool == pool) {
-        FreePool(g_pools[i]);
-        g_pools[i] = g_pools[g_pool_count - 1];
-        --g_pool_count;
-        break;
-      }
+    GuestShmPool* entry = FindPoolLocked(pool);
+    if (entry) {
+      entry->pool = nullptr;
+      ReleasePoolLocked(entry);
     }
   }
   fexfn_pack_fex_wl_shm_pool_destroy(pool);
@@ -570,7 +596,11 @@ void fex_wl_buffer_destroy(wl_buffer* buffer) {
     MutexGuard lock(&g_wl_guest_mutex);
     for (size_t i = 0; i < g_buffer_count; ++i) {
       if (g_buffers[i] && g_buffers[i]->buffer == buffer) {
-        std::free(g_buffers[i]);
+        GuestBuffer* buf = g_buffers[i];
+        if (buf->pool_entry) {
+          ReleasePoolLocked(buf->pool_entry);
+        }
+        std::free(buf);
         g_buffers[i] = g_buffers[g_buffer_count - 1];
         --g_buffer_count;
         break;
@@ -611,7 +641,7 @@ void fex_wl_surface_commit(wl_surface* surface) {
       MutexGuard lock(&g_wl_guest_mutex);
       GuestSurfaceAttach* attach = FindAttachLocked(surface);
       GuestBuffer* buf = attach ? FindBufferLocked(attach->buffer) : nullptr;
-      GuestShmPool* pool = buf ? FindPoolLocked(buf->pool) : nullptr;
+      GuestShmPool* pool = buf ? buf->pool_entry : nullptr;
       if (pool && pool->pixels && buf->offset >= 0 && buf->height > 0 && buf->stride > 0) {
         if (pool->fd >= 0 && !pool->used_shadow_ptr) {
           if (pool->mapped_ptr != nullptr && pool->mapped_size >= pool->size) {

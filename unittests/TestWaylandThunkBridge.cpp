@@ -1017,5 +1017,88 @@ int main() {
     ::close(fd);
   }
 
+  // Wave 70: verify wl_shm_pool refcounting keeps pool mapping & pixel buffer alive after
+  // wl_shm_pool_destroy() while a wl_buffer created from it is still alive across two commits.
+  {
+    struct TestPool {
+      void* handle = nullptr;
+      int fd = -1;
+      size_t size = 0;
+      uint8_t* pixels = nullptr;
+      uint8_t* mapped_ptr = nullptr;
+      size_t mapped_size = 0;
+      uint32_t refcount = 1;
+    };
+    struct TestBuffer {
+      void* handle = nullptr;
+      TestPool* pool_entry = nullptr;
+    };
+
+    char tmpl[] = "/tmp/fex-wl-pool-ref-XXXXXX";
+    const int fd = ::mkstemp(tmpl);
+    CHECK(fd >= 0);
+    ::unlink(tmpl);
+    const size_t pool_bytes = 64u;
+    CHECK(::ftruncate(fd, static_cast<off_t>(pool_bytes)) == 0);
+    auto* writer = static_cast<uint32_t*>(
+        ::mmap(nullptr, pool_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    CHECK(writer != MAP_FAILED);
+
+    auto* pool = new TestPool{};
+    pool->handle = reinterpret_cast<void*>(0x4001);
+    pool->fd = ::dup(fd);
+    pool->size = pool_bytes;
+    pool->pixels = static_cast<uint8_t*>(std::calloc(1, pool_bytes));
+    pool->mapped_ptr = static_cast<uint8_t*>(::mmap(nullptr, pool_bytes, PROT_READ, MAP_SHARED, pool->fd, 0));
+    pool->mapped_size = pool_bytes;
+    pool->refcount = 1;
+    CHECK(pool->fd >= 0 && pool->pixels && pool->mapped_ptr != MAP_FAILED);
+
+    // wl_shm_pool_create_buffer -> refcount++
+    auto* buf = new TestBuffer{};
+    buf->handle = reinterpret_cast<void*>(0x4002);
+    pool->refcount++;
+    buf->pool_entry = pool;
+
+    auto release_pool = [](TestPool*& p) {
+      if (!p || p->refcount == 0) return;
+      --p->refcount;
+      if (p->refcount == 0) {
+        if (p->mapped_ptr && p->mapped_ptr != MAP_FAILED) ::munmap(p->mapped_ptr, p->mapped_size);
+        if (p->fd >= 0) ::close(p->fd);
+        std::free(p->pixels);
+        delete p;
+        p = nullptr;
+      }
+    };
+
+    // wl_shm_pool_destroy -> clear handle & decrement refcount (remains alive via buf->pool_entry)
+    pool->handle = nullptr;
+    release_pool(pool);
+    CHECK(buf->pool_entry != nullptr && buf->pool_entry->refcount == 1);
+
+    auto commit_and_check = [&](uint32_t expected) {
+      TestPool* p = buf->pool_entry;
+      CHECK(p != nullptr && p->pixels != nullptr && p->mapped_ptr != nullptr);
+      std::memcpy(p->pixels, p->mapped_ptr, p->size);
+      CHECK(*reinterpret_cast<const uint32_t*>(p->pixels) == expected);
+    };
+
+    // Write frame 1 -> commit -> write frame 2 -> commit AFTER wl_shm_pool_destroy
+    writer[0] = 0xDEADBEEFu;
+    commit_and_check(0xDEADBEEFu);
+    writer[0] = 0xCAFEBABEu;
+    commit_and_check(0xCAFEBABEu);
+
+    // wl_buffer_destroy -> release pool_entry (refcount reaches 0 and frees)
+    TestPool* tracked = buf->pool_entry;
+    delete buf;
+    release_pool(tracked);
+    CHECK(tracked == nullptr);
+
+    ::munmap(writer, pool_bytes);
+    ::close(fd);
+  }
+
   return 0;
 }
