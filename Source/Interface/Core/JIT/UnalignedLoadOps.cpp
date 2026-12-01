@@ -37,41 +37,32 @@ void EmitTSOScalarLoad(LoweringContext& Context, IR::OpSize Size) {
   constexpr const char* Operation = "TSO scalar load";
   Require(Size == IR::OpSize::i16Bit || Size == IR::OpSize::i32Bit, "Wasm64 {} supports only i16/i32 unaligned accesses", Operation);
 
-  auto& Function = Context.Function;
   // Contract: an i64 guest address is on the operand stack; leave a zero-extended i64 load result.
-  Function.LocalSet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal0);
-  Function.I64Const(7);
-  Function.I64And();
-  Function.LocalSet(WasmScratchLocal1);
-
-  // Preserve the original narrow atomic load for naturally aligned addresses.
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64Const(static_cast<uint8_t>(Size) - 1);
-  Function.I64And();
-  Function.I64Eqz();
-  Function.If();
-  Function.LocalGet(WasmScratchLocal0);
-  EmitNarrowTSOLoad(Function, Size, Operation);
-  Function.LocalSet(WasmScratchLocal2);
-  Function.Else();
+  Context.Function.LocalTee(WasmScratchLocal0);
+  Context.Function.I64Const(7);
+  Context.Function.I64And();
+  Context.Function.LocalSet(WasmScratchLocal1);
 
   // An unaligned access wholly inside one 8-byte word can observe that word with
-  // one SC operation. Crossing accesses retain the original narrow atomic path,
-  // including its natural-alignment trap, rather than becoming two observations.
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64Const(Size == IR::OpSize::i16Bit ? 6 : 4);
-  Function.I64LeU();
-  Function.If();
-  EmitWordAtomicLoad(Function, Size, Operation);
-  Function.LocalSet(WasmScratchLocal2);
-  Function.Else();
-  Function.LocalGet(WasmScratchLocal0);
-  EmitNarrowTSOLoad(Function, Size, Operation);
-  Function.LocalSet(WasmScratchLocal2);
-  Function.End();
-  Function.End();
+  // one SC operation. Naturally aligned accesses and word-crossing accesses
+  // retain the original narrow atomic path.
+  Context.Function.LocalGet(WasmScratchLocal1);
+  Context.Function.I64Const(static_cast<uint8_t>(Size) - 1);
+  Context.Function.I64And();
+  Context.Function.I32WrapI64();
+  Context.Function.LocalGet(WasmScratchLocal1);
+  Context.Function.I64Const(Size == IR::OpSize::i16Bit ? 6 : 4);
+  Context.Function.I64LeU();
+  Context.Function.I32And();
+  Context.Function.If();
+  EmitWordAtomicLoad(Context.Function, Size, Operation);
+  Context.Function.LocalSet(WasmScratchLocal2);
+  Context.Function.Else();
+  Context.Function.LocalGet(WasmScratchLocal0);
+  EmitNarrowTSOLoad(Context.Function, Size, Operation);
+  Context.Function.LocalSet(WasmScratchLocal2);
+  Context.Function.End();
 
-  Function.LocalGet(WasmScratchLocal2);
+  Context.Function.LocalGet(WasmScratchLocal2);
 }
 } // namespace FEXCore::CPU::Wasm64
