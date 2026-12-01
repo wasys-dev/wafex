@@ -2017,9 +2017,9 @@ static VkResult CreateSurfaceCommon(VkSurfaceKHR* pSurface) {
   if (!pSurface) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  static uint32_t next_surface_id = 1u;
+  static std::atomic<uint32_t> next_surface_id{1u};
   auto* surf = new VkSurfaceKHR_T();
-  surf->id = next_surface_id++;
+  surf->id = next_surface_id.fetch_add(1u, std::memory_order_relaxed);
   *pSurface = surf;
   return VK_SUCCESS;
 }
