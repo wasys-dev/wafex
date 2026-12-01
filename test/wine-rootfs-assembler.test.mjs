@@ -1667,7 +1667,7 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.match(warmText, /\/usr\/local\/bin\/wine-wayland-run/);
     assert.match(warmText, /\/usr\/local\/bin\/wine-x11-run/);
     assert.match(warmText, /WINE_DESKTOP_WARM_SECONDS:-0/);
-    assert.match(warmText, /\/usr\/local\/bin\/wineserver-wasm64 -p >\/dev\/null 2>&1 &/);
+    assert.match(warmText, /\/usr\/local\/bin\/wineserver-wasm64 -f -p >\/dev\/null 2>&1 &/);
     assert.match(warmText, /FEX_USE_WASM64_WINESERVER:-0/);
     assert.match(warmText, /-lt 10/);
     assert.match(warmText, /-lt 50/);
@@ -1703,7 +1703,7 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
       env: { PATH: process.env.PATH, DISPLAY: ":0", FEX_USE_WASM64_WINESERVER: "1" },
     });
     assert.equal(wsPrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
-    assert.equal(fs.readFileSync(wsArgsLog, "utf8").trim(), "-p");
+    assert.equal(fs.readFileSync(wsArgsLog, "utf8").trim(), "-f -p");
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const x11InheritWrapper = path.join(tmpDir, "wine-x11-inherit-test");

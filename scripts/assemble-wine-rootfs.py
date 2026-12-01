@@ -291,7 +291,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "  return 1\n"
         "}\n"
         'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ] && [ -x /usr/local/bin/wineserver-wasm64 ] && ! has_wineserver_socket; then\n'
-        "  /usr/local/bin/wineserver-wasm64 -p >/dev/null 2>&1 &\n"
+        "  /usr/local/bin/wineserver-wasm64 -f -p >/dev/null 2>&1 &\n"
         "  ws_i=0\n"
         '  while [ "$ws_i" -lt 10 ]; do\n'
         "    if has_wineserver_socket; then\n"
