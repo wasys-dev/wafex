@@ -94,9 +94,9 @@ void vkGetDeviceQueue(VkDevice a, uint32_t b, uint32_t c, VkQueue* d) { fex_vkGe
 VkResult vkCreateSwapchainKHR(VkDevice a, const VkSwapchainCreateInfoKHR* b, const void* c, VkSwapchainKHR* d) {
   const VkResult rc = fex_vkCreateSwapchainKHR(a, b, c, d);
   if (VkDebugEnabled()) {
-    fprintf(stderr, "[fex-vk] vkCreateSwapchainKHR rc=%d dev=%p swapchain=0x%llx\n",
+    fprintf(stderr, "[fex-vk] vkCreateSwapchainKHR rc=%d dev=%p swapchain=%p\n",
             static_cast<int>(rc), static_cast<void*>(a),
-            static_cast<unsigned long long>(d ? *d : 0ull));
+            static_cast<const void*>(d ? *d : nullptr));
   }
   return rc;
 }
@@ -335,16 +335,16 @@ VkResult vkCreateHeadlessSurfaceEXT(VkInstance a, const VkHeadlessSurfaceCreateI
 VkResult vkCreateXcbSurfaceKHR(VkInstance a, const VkXcbSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
   const VkResult rc = fex_vkCreateXcbSurfaceKHR(a, b, c, d);
   if (VkDebugEnabled()) {
-    fprintf(stderr, "[fex-vk] vkCreateXcbSurfaceKHR rc=%d surface=0x%llx\n", static_cast<int>(rc),
-            static_cast<unsigned long long>(d ? *d : 0ull));
+    fprintf(stderr, "[fex-vk] vkCreateXcbSurfaceKHR rc=%d surface=%p\n", static_cast<int>(rc),
+            static_cast<const void*>(d ? *d : nullptr));
   }
   return rc;
 }
 VkResult vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
   const VkResult rc = fex_vkCreateXlibSurfaceKHR(a, b, c, d);
   if (VkDebugEnabled()) {
-    fprintf(stderr, "[fex-vk] vkCreateXlibSurfaceKHR rc=%d surface=0x%llx\n", static_cast<int>(rc),
-            static_cast<unsigned long long>(d ? *d : 0ull));
+    fprintf(stderr, "[fex-vk] vkCreateXlibSurfaceKHR rc=%d surface=%p\n", static_cast<int>(rc),
+            static_cast<const void*>(d ? *d : nullptr));
   }
   return rc;
 }
