@@ -1100,5 +1100,116 @@ int main() {
     ::close(fd);
   }
 
+  // Wave 71: verify pointer motion + button + wl_pointer.frame (with preserved last fixed coords)
+  // and keyboard KeyA (evdev 30) enter + modifiers + key delivery.
+  {
+    struct InputTrace {
+      std::vector<std::string> events;
+      int32_t last_fixed_x = 0;
+      int32_t last_fixed_y = 0;
+      void* pointer_surf = nullptr;
+      void* kb_surf = nullptr;
+    } trace;
+
+    uint32_t pointer_version = 5u;
+    void (*ptr_listener[6])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, void*, int32_t fx, int32_t fy) {
+          static_cast<InputTrace*>(d)->events.push_back(
+              "ptr_enter:" + std::to_string(fx >> 8) + ":" + std::to_string(fy >> 8));
+        }),
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, int32_t fx, int32_t fy) {
+          static_cast<InputTrace*>(d)->events.push_back(
+              "ptr_motion:" + std::to_string(fx >> 8) + ":" + std::to_string(fy >> 8));
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, uint32_t, uint32_t btn, uint32_t st) {
+          static_cast<InputTrace*>(d)->events.push_back(
+              "ptr_button:" + std::to_string(btn) + ":" + std::to_string(st));
+        }),
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*) {
+          static_cast<InputTrace*>(d)->events.push_back("ptr_frame");
+        }),
+    };
+
+    void* active_surf = reinterpret_cast<void*>(0x5001);
+    auto sync_ptr = [&](int32_t fx, int32_t fy) {
+      if (trace.pointer_surf != active_surf) {
+        trace.pointer_surf = active_surf;
+        reinterpret_cast<void (*)(void*, void*, uint32_t, void*, int32_t, int32_t)>(ptr_listener[0])(
+            &trace, nullptr, 1u, active_surf, fx, fy);
+      }
+    };
+    auto forward_motion = [&](int32_t x, int32_t y) {
+      const int32_t fx = x << 8;
+      const int32_t fy = y << 8;
+      trace.last_fixed_x = fx;
+      trace.last_fixed_y = fy;
+      sync_ptr(fx, fy);
+      reinterpret_cast<void (*)(void*, void*, uint32_t, int32_t, int32_t)>(ptr_listener[2])(
+          &trace, nullptr, 10u, fx, fy);
+      if (pointer_version >= 5u && ptr_listener[5]) {
+        reinterpret_cast<void (*)(void*, void*)>(ptr_listener[5])(&trace, nullptr);
+      }
+    };
+    auto forward_button = [&](uint32_t btn, uint32_t st) {
+      sync_ptr(trace.last_fixed_x, trace.last_fixed_y);
+      reinterpret_cast<void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t)>(ptr_listener[3])(
+          &trace, nullptr, 2u, 20u, btn, st);
+      if (pointer_version >= 5u && ptr_listener[5]) {
+        reinterpret_cast<void (*)(void*, void*)>(ptr_listener[5])(&trace, nullptr);
+      }
+    };
+
+    // Motion to (120, 240), then re-enter on new surface via button -> keeps (120, 240)
+    forward_motion(120, 240);
+    active_surf = reinterpret_cast<void*>(0x5002);
+    forward_button(272u, 1u);
+    forward_button(272u, 0u);
+
+    // Keyboard KeyA (evdev 30) press + release
+    void (*kb_listener[5])(void) = {
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, void*, void*) {
+          static_cast<InputTrace*>(d)->events.push_back("kb_enter");
+        }),
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, uint32_t, uint32_t k, uint32_t st) {
+          static_cast<InputTrace*>(d)->events.push_back(
+              "kb_key:" + std::to_string(k) + ":" + std::to_string(st));
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {
+          static_cast<InputTrace*>(d)->events.push_back("kb_modifiers");
+        }),
+    };
+    auto forward_key = [&](uint32_t k, uint32_t st) {
+      if (trace.kb_surf != active_surf) {
+        trace.kb_surf = active_surf;
+        reinterpret_cast<void (*)(void*, void*, uint32_t, void*, void*)>(kb_listener[1])(
+            &trace, nullptr, 3u, active_surf, nullptr);
+        reinterpret_cast<void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(
+            kb_listener[4])(&trace, nullptr, 3u, 0u, 0u, 0u, 0u);
+      }
+      reinterpret_cast<void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t)>(kb_listener[3])(
+          &trace, nullptr, 3u, 30u, k, st);
+    };
+    forward_key(30u, 1u);
+    forward_key(30u, 0u);
+
+    CHECK(trace.events.size() == 12);
+    CHECK(trace.events[0] == "ptr_enter:120:240");
+    CHECK(trace.events[1] == "ptr_motion:120:240");
+    CHECK(trace.events[2] == "ptr_frame");
+    CHECK(trace.events[3] == "ptr_enter:120:240");
+    CHECK(trace.events[4] == "ptr_button:272:1");
+    CHECK(trace.events[5] == "ptr_frame");
+    CHECK(trace.events[6] == "ptr_button:272:0");
+    CHECK(trace.events[7] == "ptr_frame");
+    CHECK(trace.events[8] == "kb_enter");
+    CHECK(trace.events[9] == "kb_modifiers");
+    CHECK(trace.events[10] == "kb_key:30:1");
+    CHECK(trace.events[11] == "kb_key:30:0");
+  }
+
   return 0;
 }
