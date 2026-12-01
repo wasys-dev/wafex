@@ -126,6 +126,69 @@ def stage_thunks(rootfs: Path, host_thunks, guest_thunks, preserve_real_x11: boo
     return staged_host, staged_guest
 
 
+def _build_graphics_driver_reg_sh(driver: str) -> str:
+    return (
+        'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
+        '  tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
+        "  found_drv=0\n"
+        "  in_drv=0\n"
+        "  replaced=0\n"
+        "  already_set=0\n"
+        '  : > "$tmp_reg"\n'
+        '  while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
+        '    case "$reg_line" in\n'
+        '      "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
+        "        found_drv=1\n"
+        "        in_drv=1\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        '      "["*)\n'
+        '        if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        f'          printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
+        "          replaced=1\n"
+        "        fi\n"
+        "        in_drv=0\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        f'      \'"Graphics"="{driver}"\')\n'
+        '        if [ "$in_drv" -eq 1 ]; then\n'
+        "          already_set=1\n"
+        "          replaced=1\n"
+        "        fi\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        '      \'"Graphics"=\'*)\n'
+        '        if [ "$in_drv" -eq 1 ]; then\n'
+        f'          printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
+        "          replaced=1\n"
+        "        else\n"
+        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        fi\n"
+        "        ;;\n"
+        "      *)\n"
+        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
+        "        ;;\n"
+        "    esac\n"
+        '  done < "$WINEPREFIX/user.reg"\n'
+        '  if [ "$already_set" -eq 1 ]; then\n'
+        '    : > "$tmp_reg"\n'
+        "  else\n"
+        '    if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
+        f'      printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
+        "    fi\n"
+        '    if [ "$found_drv" -eq 0 ]; then\n'
+        f'      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
+        "    fi\n"
+        '    : > "$WINEPREFIX/user.reg"\n'
+        '    while IFS= read -r l || [ -n "$l" ]; do\n'
+        '      printf \'%s\\n\' "$l"\n'
+        '    done < "$tmp_reg" >> "$WINEPREFIX/user.reg"\n'
+        '    : > "$tmp_reg"\n'
+        "  fi\n"
+        "fi\n"
+    )
+
+
 def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     for rel in (
         "bin",
@@ -252,65 +315,8 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "unset DISPLAY\n"
         'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
         'export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
-        'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
-        '  tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
-        "  found_drv=0\n"
-        "  in_drv=0\n"
-        "  replaced=0\n"
-        "  already_wayland=0\n"
-        '  : > "$tmp_reg"\n'
-        '  while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
-        '    case "$reg_line" in\n'
-        '      "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
-        "        found_drv=1\n"
-        "        in_drv=1\n"
-        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "        ;;\n"
-        '      "["*)\n'
-        '        if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        '          printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "          replaced=1\n"
-        "        fi\n"
-        "        in_drv=0\n"
-        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "        ;;\n"
-        '      \'"Graphics"="wayland"\')\n'
-        '        if [ "$in_drv" -eq 1 ]; then\n'
-        "          already_wayland=1\n"
-        "          replaced=1\n"
-        "        fi\n"
-        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "        ;;\n"
-        '      \'"Graphics"=\'*)\n'
-        '        if [ "$in_drv" -eq 1 ]; then\n'
-        '          printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "          replaced=1\n"
-        "        else\n"
-        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "        fi\n"
-        "        ;;\n"
-        "      *)\n"
-        '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "        ;;\n"
-        "    esac\n"
-        '  done < "$WINEPREFIX/user.reg"\n'
-        '  if [ "$already_wayland" -eq 1 ]; then\n'
-        '    : > "$tmp_reg"\n'
-        "  else\n"
-        '    if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        '      printf \'"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "    fi\n"
-        '    if [ "$found_drv" -eq 0 ]; then\n'
-        '      printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="wayland"\\n\' >> "$tmp_reg"\n'
-        "    fi\n"
-        '    : > "$WINEPREFIX/user.reg"\n'
-        '    while IFS= read -r l || [ -n "$l" ]; do\n'
-        '      printf \'%s\\n\' "$l"\n'
-        '    done < "$tmp_reg" >> "$WINEPREFIX/user.reg"\n'
-        '    : > "$tmp_reg"\n'
-        "  fi\n"
-        "fi\n"
-        'exec /usr/local/bin/wine-fast-run "$@"\n',
+        + _build_graphics_driver_reg_sh("wayland")
+        + 'exec /usr/local/bin/wine-fast-run "$@"\n',
         encoding="utf-8",
     )
     wine_wayland_run.chmod(0o755)
@@ -321,7 +327,8 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "set -eu\n"
         "unset WAYLAND_DISPLAY\n"
         'export DISPLAY="${DISPLAY:-:0}"\n'
-        'exec /usr/local/bin/wine-fast-run "$@"\n',
+        + _build_graphics_driver_reg_sh("x11")
+        + 'exec /usr/local/bin/wine-fast-run "$@"\n',
         encoding="utf-8",
     )
     wine_x11_run.chmod(0o755)

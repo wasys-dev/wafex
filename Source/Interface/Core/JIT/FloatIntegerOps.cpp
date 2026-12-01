@@ -44,9 +44,13 @@ namespace {
 
   // The input is snapshotted before the destination is written, then MXCSR.DAZ
   // converts a subnormal source to signed zero without changing its sign bit.
-  void EmitApplyDAZ(CodeEmitter::FunctionEmitter& Function, IR::OpSize SourceSize) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not read MXCSR while applying DAZ");
+  void EmitApplyDAZFromMXCSR(CodeEmitter::FunctionEmitter& Function, IR::OpSize SourceSize, bool LoadMXCSR) {
+    if (LoadMXCSR) {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not read MXCSR while applying DAZ");
+    } else {
+      Function.LocalGet(WasmScratchLocal1);
+    }
     Function.I64Const(1 << 6);
     Function.I64And();
     Function.I64Eqz();
@@ -77,16 +81,17 @@ namespace {
     Function.End();
   }
 
-  void EmitSnapshotScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize) {
+  void EmitSnapshotScalarBits(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize, bool LoadMXCSR = true) {
     auto& Function = Context.Function;
     EmitFPRValue(Function, Context.IR, Scalar);
-    Require(Function.I64x2ExtractLane(0), "Wasm64 could not snapshot a scalar float-to-integer input");
     if (SourceSize == IR::OpSize::i32Bit) {
-      Function.I32WrapI64();
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not snapshot a scalar f32 float-to-integer input");
       Function.I64ExtendI32U();
+    } else {
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not snapshot a scalar f64 float-to-integer input");
     }
     Function.LocalSet(WasmScratchLocal0);
-    EmitApplyDAZ(Function, SourceSize);
+    EmitApplyDAZFromMXCSR(Function, SourceSize, LoadMXCSR);
   }
 
   void EmitFloatInRange(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, IR::OpSize SourceSize,
@@ -186,16 +191,6 @@ namespace {
     Function.I32Eqz();
   }
 
-  void EmitLoadMXCSRMode(CodeEmitter::FunctionEmitter& Function) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR rounding mode for float-to-integer conversion");
-    Function.I64Const(13);
-    Function.I64ShrU();
-    Function.I64Const(3);
-    Function.I64And();
-    Function.LocalSet(WasmScratchLocal1);
-  }
-
   void EmitRoundToBits(CodeEmitter::FunctionEmitter& Function, IR::OpSize SourceSize, IR::RoundMode Mode) {
     EmitScalarBitsValue(Function, WasmScratchLocal0, SourceSize);
     if (SourceSize == IR::OpSize::i32Bit) {
@@ -223,8 +218,17 @@ namespace {
 
   void EmitHostRoundedScalar(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize) {
     auto& Function = Context.Function;
-    EmitSnapshotScalarBits(Context, Scalar, SourceSize);
-    EmitLoadMXCSRMode(Function);
+    // Load MXCSR once into WasmScratchLocal1 for both DAZ and RC extraction.
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for float-to-integer conversion");
+    Function.LocalSet(WasmScratchLocal1);
+    EmitSnapshotScalarBits(Context, Scalar, SourceSize, false);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(13);
+    Function.I64ShrU();
+    Function.I64Const(3);
+    Function.I64And();
+    Function.LocalSet(WasmScratchLocal1);
 
     // Default to Nearest (mode 0); only enter non-nearest branches when RC != 0.
     Function.LocalGet(WasmScratchLocal1);
@@ -248,6 +252,14 @@ namespace {
     Function.End();
     Function.End();
     Function.End();
+  }
+
+  void EmitCommitFloatToGPR(LoweringContext& Context, bool DeadResult, uint32_t DestinationLocal) {
+    EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
+    if (!DeadResult) {
+      Context.Function.LocalGet(WasmArithmeticResultLocal);
+      Context.Function.LocalSet(DestinationLocal);
+    }
   }
 
   void EmitRoundedFloatToGPR(LoweringContext& Context, IR::OrderedNodeWrapper Scalar, IR::OpSize SourceSize, IR::OpSize DestinationSize,
@@ -276,11 +288,7 @@ namespace {
     }
     EmitSetStickyMXCSRFlag(Function, 1); // Invalid is IE only; do not add PE.
     Function.End();
-    EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
-    if (!DeadResult) {
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.LocalSet(DestinationLocal);
-    }
+    EmitCommitFloatToGPR(Context, DeadResult, DestinationLocal);
   }
 } // namespace
 
@@ -348,11 +356,7 @@ void EmitFloatIntegerConvert(LoweringContext& Context, IR::Ref CodeNode, const I
     }
     EmitSetStickyMXCSRFlag(Function, 1); // MXCSR.IE; invalid does not add PE.
     Function.End();
-    EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
-    if (!DeadResult) {
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.LocalSet(DestinationLocal);
-    }
+    EmitCommitFloatToGPR(Context, DeadResult, DestinationLocal);
     return;
   }
   case IR::IROps::OP_FLOAT_TOGPR_S: {
