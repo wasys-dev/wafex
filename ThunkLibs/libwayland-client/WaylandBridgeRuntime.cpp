@@ -314,6 +314,7 @@ struct wl_shm_pool {
   uint8_t* mapped = nullptr;
   bool is_mmap = false;
   size_t size = 0;
+  uint32_t refcount = 1;
   std::vector<uint8_t> fallback_storage;
 };
 
@@ -656,7 +657,14 @@ wl_surface* fex_wl_compositor_create_surface(wl_compositor* compositor) {
 void fex_wl_surface_attach(wl_surface* surface, wl_buffer* buffer, int32_t x, int32_t y) {
   (void)x;
   (void)y;
-  if (!surface || !buffer || !buffer->pool || !buffer->pool->mapped) {
+  if (!surface) {
+    return;
+  }
+  if (!buffer) {
+    surface->has_attached = false;
+    return;
+  }
+  if (!buffer->pool || !buffer->pool->mapped) {
     return;
   }
   const uint8_t* pixels = buffer->pool->mapped + buffer->offset;
@@ -772,6 +780,26 @@ void* fex_wl_shm_pool_get_data(wl_shm_pool* pool) {
   return fex::wl::GetShmPoolData(pool);
 }
 
+static void ReleaseHostShmPool(wl_shm_pool* pool) {
+  if (!pool) {
+    return;
+  }
+  bool should_free = false;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    if (pool->refcount > 0) {
+      --pool->refcount;
+    }
+    should_free = (pool->refcount == 0);
+  }
+  if (should_free) {
+    if (pool->is_mmap && pool->mapped) {
+      ::munmap(pool->mapped, pool->size);
+    }
+    delete pool;
+  }
+}
+
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
                                          int32_t height, int32_t stride, uint32_t format) {
   if (!pool || offset < 0 || width <= 0 || height <= 0 || stride <= 0) {
@@ -780,6 +808,10 @@ wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int3
   if (static_cast<size_t>(offset) + static_cast<size_t>(height) * static_cast<size_t>(stride) >
       pool->size) {
     return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    ++pool->refcount;
   }
   auto* buf = new wl_buffer();
   buf->pool = pool;
@@ -792,16 +824,14 @@ wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int3
 }
 
 void fex_wl_shm_pool_destroy(wl_shm_pool* pool) {
-  if (!pool) {
-    return;
-  }
-  if (pool->is_mmap && pool->mapped) {
-    ::munmap(pool->mapped, pool->size);
-  }
-  delete pool;
+  ReleaseHostShmPool(pool);
 }
 
 void fex_wl_buffer_destroy(wl_buffer* buffer) {
+  if (!buffer) {
+    return;
+  }
+  ReleaseHostShmPool(buffer->pool);
   delete buffer;
 }
 

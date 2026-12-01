@@ -213,6 +213,11 @@ class X64Builder:
         self.fixups.append((len(self.code), name))
         self.emit(b"\x00\x00\x00\x00")
 
+    def call_label(self, name: str):
+        self.emit(b"\xe8")
+        self.fixups.append((len(self.code), name))
+        self.emit(b"\x00\x00\x00\x00")
+
     def jz_label(self, name: str):
         self.emit(b"\x0f\x84")
         self.fixups.append((len(self.code), name))
@@ -389,20 +394,26 @@ def build_text_present(iat_rvas, strings):
     asm.call_iat(iat_rvas["GetStdHandle"])
     asm.emit(b"\x48\x89\xc3")
 
-    def emit_flush():
-        asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
-        asm.call_iat(iat_rvas["FlushFileBuffers"])
+    # GetStdHandle(-12) -> [rsp+0x100] (0 if NULL, INVALID_HANDLE_VALUE, or == hStdOut)
+    asm.emit(b"\xb9\xf4\xff\xff\xff")
+    asm.call_iat(iat_rvas["GetStdHandle"])
+    asm.emit(b"\x48\x85\xc0")
+    asm.jz_label("stderr_zero")
+    asm.emit(b"\x48\x83\xf8\xff")
+    asm.jz_label("stderr_zero")
+    asm.emit(b"\x48\x39\xd8")
+    asm.jnz_label("stderr_save")
+    asm.label("stderr_zero")
+    asm.emit(b"\x31\xc0")
+    asm.label("stderr_save")
+    asm.emit(b"\x48\x89\x84\x24\x00\x01\x00\x00")
 
     def emit_write(str_key: str, flush: bool = False):
         rva, length = strings[str_key]
-        asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
         asm.lea_rdx(rva)
         asm.emit(b"\x41\xb8" + struct.pack("<I", length))
-        asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
-        asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
-        asm.call_iat(iat_rvas["WriteFile"])
-        if flush:
-            emit_flush()
+        asm.emit(b"\x41\xb9\x01\x00\x00\x00" if flush else b"\x45\x31\xc9")
+        asm.call_label("write_both_fn")
 
     emit_write("msg_step0_start", flush=True)
     # Default exit code 0 at [rsp+0xc4]
@@ -571,13 +582,10 @@ def build_text_present(iat_rvas, strings):
     asm.jnz_label("fps_digit_loop")
     asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
     asm.emit(b"\x4d\x29\xc1")                      # sub r9, r8
-    asm.emit(b"\x48\x89\xd9")                      # mov rcx, rbx
     asm.emit(b"\x4c\x89\xc2")                      # mov rdx, r8
     asm.emit(b"\x45\x89\xc8")                      # mov r8d, r9d
-    asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")  # lea r9, [rsp+0xb8]
-    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
-    asm.call_iat(iat_rvas["WriteFile"])
-    emit_flush()
+    asm.emit(b"\x41\xb9\x01\x00\x00\x00")          # mov r9d, 1 (flush)
+    asm.call_label("write_both_fn")
 
     def emit_hex_flush(loop_label: str):
         asm.emit(b"\xb9\x08\x00\x00\x00")
@@ -586,14 +594,10 @@ def build_text_present(iat_rvas, strings):
         asm.emit(b"\x89\xf8\x83\xe0\x0f\x3c\x0a\x72\x02\x04\x07\x04\x30\x88\x02\xc1\xef\x04\x48\xff\xca\xff\xc9")
         asm.jnz_label(loop_label)
         asm.emit(b"\xc6\x84\x24\xb0\x00\x00\x00\x0a")  # mov byte ptr [rsp+0xb0], '\n'
-        asm.emit(b"\x48\x89\xd9")
         asm.emit(b"\x48\x8d\x94\x24\xa8\x00\x00\x00")  # lea rdx, [rsp+0xa8]
-        asm.emit(b"\x41\xb8\x09\x00\x00\x00")
-        asm.emit(b"\x4c\x8d\x8c\x24\xb8\x00\x00\x00")
-        asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
-        asm.call_iat(iat_rvas["WriteFile"])
-        asm.emit(b"\x48\x89\xd9")  # mov rcx, rbx
-        asm.call_iat(iat_rvas["FlushFileBuffers"])
+        asm.emit(b"\x41\xb8\x09\x00\x00\x00")          # mov r8d, 9
+        asm.emit(b"\x41\xb9\x01\x00\x00\x00")          # mov r9d, 1 (flush)
+        asm.call_label("write_both_fn")
 
     # Also probe d3d9.dll:Direct3DCreate9(32) -> DXVK_D3D9_OK
     asm.label("probe_d3d9")
@@ -712,6 +716,37 @@ def build_text_present(iat_rvas, strings):
     emit_hex_flush("present_hex_loop")
     asm.emit(b"\xb9\x01\x00\x00\x00")
     asm.call_iat(iat_rvas["ExitProcess"])
+
+    # write_both_fn(rdx=buf, r8d=len, r9d=flush): writes to hStdOut (rbx) and hStdErr ([rsp+0x150])
+    asm.label("write_both_fn")
+    asm.emit(b"\x48\x83\xec\x48")                  # sub rsp, 0x48
+    asm.emit(b"\x48\x89\x54\x24\x38")              # mov [rsp+0x38], rdx
+    asm.emit(b"\x44\x89\x44\x24\x40")              # mov [rsp+0x40], r8d
+    asm.emit(b"\x44\x89\x4c\x24\x44")              # mov [rsp+0x44], r9d
+    asm.emit(b"\x48\x89\xd9")                      # mov rcx, rbx
+    asm.emit(b"\x4c\x8d\x4c\x24\x30")              # lea r9, [rsp+0x30]
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["WriteFile"])
+    asm.emit(b"\x83\x7c\x24\x44\x00")              # cmp dword ptr [rsp+0x44], 0
+    asm.jz_label("write_both_skip_flush_out")
+    asm.emit(b"\x48\x89\xd9")                      # mov rcx, rbx
+    asm.call_iat(iat_rvas["FlushFileBuffers"])
+    asm.label("write_both_skip_flush_out")
+    asm.emit(b"\x48\x8b\x8c\x24\x50\x01\x00\x00")  # mov rcx, [rsp+0x150]
+    asm.emit(b"\x48\x85\xc9")                      # test rcx, rcx
+    asm.jz_label("write_both_done")
+    asm.emit(b"\x48\x8b\x54\x24\x38")              # mov rdx, [rsp+0x38]
+    asm.emit(b"\x44\x8b\x44\x24\x40")              # mov r8d, [rsp+0x40]
+    asm.emit(b"\x4c\x8d\x4c\x24\x30")              # lea r9, [rsp+0x30]
+    asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
+    asm.call_iat(iat_rvas["WriteFile"])
+    asm.emit(b"\x83\x7c\x24\x44\x00")              # cmp dword ptr [rsp+0x44], 0
+    asm.jz_label("write_both_done")
+    asm.emit(b"\x48\x8b\x8c\x24\x50\x01\x00\x00")  # mov rcx, [rsp+0x150]
+    asm.call_iat(iat_rvas["FlushFileBuffers"])
+    asm.label("write_both_done")
+    asm.emit(b"\x48\x83\xc4\x48")                  # add rsp, 0x48
+    asm.emit(b"\xc3")                              # ret
 
     return asm.finalize()
 
