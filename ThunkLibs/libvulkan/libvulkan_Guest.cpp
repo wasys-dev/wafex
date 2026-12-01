@@ -105,7 +105,7 @@ VkResult vkQueuePresentKHR(VkQueue a, const VkPresentInfoKHR* b) {
   const VkResult rc = fex_vkQueuePresentKHR(a, b);
   if (VkDebugEnabled()) {
     static uint32_t present_count = 0;
-    if (present_count < 5u) {
+    if (present_count < 5u || rc != VK_SUCCESS) {
       ++present_count;
       fprintf(stderr, "[fex-vk] vkQueuePresentKHR #%u rc=%d queue=%p\n", present_count,
               static_cast<int>(rc), static_cast<void*>(a));
@@ -267,7 +267,14 @@ VkResult vkEnumerateInstanceExtensionProperties(const char* a, uint32_t* b, VkEx
 VkResult vkEnumerateInstanceLayerProperties(uint32_t* a, VkLayerProperties* b) { return fex_vkEnumerateInstanceLayerProperties(a, b); }
 VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice a, const char* b, uint32_t* c, VkExtensionProperties* d) { return fex_vkEnumerateDeviceExtensionProperties(a, b, c, d); }
 void vkGetPhysicalDeviceFeatures(VkPhysicalDevice a, VkPhysicalDeviceFeatures* b) { fex_vkGetPhysicalDeviceFeatures(a, b); }
-VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice a, uint32_t b, VkSurfaceKHR c, VkBool32* d) { return fex_vkGetPhysicalDeviceSurfaceSupportKHR(a, b, c, d); }
+VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice a, uint32_t b, VkSurfaceKHR c, VkBool32* d) {
+  const VkResult rc = fex_vkGetPhysicalDeviceSurfaceSupportKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkGetPhysicalDeviceSurfaceSupportKHR rc=%d qf=%u supported=%u\n",
+            static_cast<int>(rc), b, d ? *d : 0u);
+  }
+  return rc;
+}
 VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice a, VkSurfaceKHR b, VkSurfaceCapabilitiesKHR* c) { return fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(a, b, c); }
 VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, VkSurfaceFormatKHR* d) { return fex_vkGetPhysicalDeviceSurfaceFormatsKHR(a, b, c, d); }
 VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, uint32_t* d) { return fex_vkGetPhysicalDeviceSurfacePresentModesKHR(a, b, c, d); }
@@ -421,8 +428,20 @@ void vkCmdUpdateBuffer(VkCommandBuffer a, VkBuffer b, uint64_t c, uint64_t d, co
 void vkGetDeviceQueue2(VkDevice a, const VkDeviceQueueInfo2* b, VkQueue* c) {
   fex_vkGetDeviceQueue2(a, b, c);
 }
-VkBool32 vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, uint32_t d) { return fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(a, b, c, d); }
-VkBool32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, unsigned long d) { return fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(a, b, c, d); }
+VkBool32 vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, uint32_t d) {
+  const VkBool32 ok = fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkGetPhysicalDeviceXcbPresentationSupportKHR qf=%u ok=%u\n", b, ok);
+  }
+  return ok;
+}
+VkBool32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c, unsigned long d) {
+  const VkBool32 ok = fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkGetPhysicalDeviceXlibPresentationSupportKHR qf=%u ok=%u\n", b, ok);
+  }
+  return ok;
+}
 VkBool32 vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice a, uint32_t b, void* c) { return fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(a, b, c); }
 VkResult vkEnumerateInstanceVersion(uint32_t* a) { return fex_vkEnumerateInstanceVersion(a); }
 VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice a, uint32_t* b, VkLayerProperties* c) { return fex_vkEnumerateDeviceLayerProperties(a, b, c); }
