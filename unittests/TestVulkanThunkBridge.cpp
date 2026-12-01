@@ -1717,6 +1717,51 @@ int main() {
     fex_vkDestroyImage(dev, img, nullptr);
   }
 
+  // Wave 66: DXVK v2.4.1 required physical device features & device extensions
+  {
+    VkPhysicalDeviceFeatures feats{};
+    fex_vkGetPhysicalDeviceFeatures(phys, &feats);
+    static constexpr uint32_t kRequiredFeatures[] = {
+        2,  3,  4,  6,  7,  8,  9,  10, 11, 12, 13, 18, 19,
+        22, 23, 25, 26, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+    };
+    for (uint32_t idx : kRequiredFeatures) {
+      CHECK(feats.features[idx] == VK_TRUE);
+    }
+
+    uint32_t ext_count = 0;
+    CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &ext_count, nullptr) == VK_SUCCESS);
+    CHECK(ext_count > 0);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &ext_count, exts.data()) == VK_SUCCESS);
+    auto has_ext = [&](const char* name) {
+      for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, name) == 0) {
+          return true;
+        }
+      }
+      return false;
+    };
+    static constexpr const char* kRequiredExts[] = {
+        "VK_EXT_robustness2",
+        "VK_EXT_transform_feedback",
+        "VK_EXT_custom_border_color",
+        "VK_EXT_depth_clip_enable",
+        "VK_EXT_vertex_attribute_divisor",
+        "VK_KHR_maintenance4",
+        "VK_KHR_driver_properties",
+        "VK_KHR_shader_float_controls",
+        "VK_KHR_spirv_1_4",
+        "VK_KHR_image_format_list",
+        "VK_KHR_swapchain_mutable_format",
+        "VK_EXT_line_rasterization",
+        "VK_EXT_extended_dynamic_state3",
+    };
+    for (const char* name : kRequiredExts) {
+      CHECK(has_ext(name));
+    }
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
