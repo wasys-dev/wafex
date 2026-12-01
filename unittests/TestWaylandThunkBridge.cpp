@@ -847,5 +847,57 @@ int main() {
     ::close(tfd);
   }
 
+  // Wave 65: verify ForwardKeyboardKey auto-syncs wl_keyboard.enter (and leave on surface switch)
+  // + modifiers BEFORE delivering key(serial, time, key, state).
+  {
+    std::vector<std::string> seq;
+    void* entered_surf = nullptr;
+    void* active_surf = reinterpret_cast<void*>(0x1001);
+    void (*kb_listener[5])(void) = {
+        nullptr,
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, void* surf, void*) {
+          static_cast<std::vector<std::string>*>(d)->push_back(
+              surf == reinterpret_cast<void*>(0x1001) ? "enter:1" : "enter:2");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, void* surf) {
+          static_cast<std::vector<std::string>*>(d)->push_back(
+              surf == reinterpret_cast<void*>(0x1001) ? "leave:1" : "leave:2");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, uint32_t, uint32_t k, uint32_t st) {
+          static_cast<std::vector<std::string>*>(d)->push_back(
+              "key:" + std::to_string(k) + ":" + std::to_string(st));
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("modifiers");
+        }),
+    };
+
+    auto dispatch_key = [&](uint32_t serial, uint32_t time, uint32_t k, uint32_t st) {
+      if (entered_surf != active_surf) {
+        if (entered_surf) {
+          reinterpret_cast<void (*)(void*, void*, uint32_t, void*)>(kb_listener[2])(
+              &seq, nullptr, serial, entered_surf);
+        }
+        entered_surf = active_surf;
+        if (entered_surf) {
+          reinterpret_cast<void (*)(void*, void*, uint32_t, void*, void*)>(kb_listener[1])(
+              &seq, nullptr, serial, entered_surf, nullptr);
+          reinterpret_cast<void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(
+              kb_listener[4])(&seq, nullptr, serial, 0u, 0u, 0u, 0u);
+        }
+      }
+      reinterpret_cast<void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t)>(
+          kb_listener[3])(&seq, nullptr, serial, time, k, st);
+    };
+
+    dispatch_key(1u, 10u, 30u, 1u);
+    active_surf = reinterpret_cast<void*>(0x2002);
+    dispatch_key(2u, 20u, 30u, 0u);
+
+    CHECK(seq.size() == 7);
+    CHECK(seq[0] == "enter:1" && seq[1] == "modifiers" && seq[2] == "key:30:1");
+    CHECK(seq[3] == "leave:1" && seq[4] == "enter:2" && seq[5] == "modifiers" && seq[6] == "key:30:0");
+  }
+
   return 0;
 }

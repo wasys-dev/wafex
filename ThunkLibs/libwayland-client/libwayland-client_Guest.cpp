@@ -839,9 +839,53 @@ void ForwardRegistryRemove(void* data, wl_registry*, uint32_t name) {
   }
 }
 
+GuestWlProxy* FindActiveSurfaceLocked(wl_display* real_disp) noexcept;
+uint32_t NextSerial() noexcept;
+
+static void EmitKeyboardFocusTransition(GuestWlProxy* kb, GuestWlProxy* leave_surf,
+                                        GuestWlProxy* enter_surf, uint32_t serial) noexcept {
+  if (!kb || !kb->listener) return;
+  if (leave_surf && kb->listener[2]) {
+    using KbLeaveFn = void (*)(void*, void*, uint32_t, void*);
+    reinterpret_cast<KbLeaveFn>(kb->listener[2])(kb->user_data, kb, serial, leave_surf);
+  }
+  if (enter_surf) {
+    if (kb->listener[1]) {
+      wl_std_array empty_keys{0, 0, nullptr};
+      using KbEnterFn = void (*)(void*, void*, uint32_t, void*, wl_std_array*);
+      reinterpret_cast<KbEnterFn>(kb->listener[1])(
+          kb->user_data, kb, serial, enter_surf, &empty_keys);
+    }
+    if (kb->listener[4]) {
+      using KbModFn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+      reinterpret_cast<KbModFn>(kb->listener[4])(
+          kb->user_data, kb, serial, kb->mods_depressed, 0u, 0u, 0u);
+    }
+  }
+}
+
+static void SyncKeyboardFocus(GuestWlProxy* kb, uint32_t serial) noexcept {
+  GuestWlProxy* leave_surf = nullptr;
+  GuestWlProxy* enter_surf = nullptr;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    GuestWlProxy* active_surf = FindActiveSurfaceLocked(kb->real_display);
+    if (kb->keyboard_entered_surface != active_surf) {
+      leave_surf = FindProxyLocked(kb->keyboard_entered_surface);
+      kb->keyboard_entered_surface = active_surf;
+      kb->keyboard_entered = (active_surf != nullptr);
+      enter_surf = active_surf;
+    }
+  }
+  if (leave_surf || enter_surf) {
+    EmitKeyboardFocusTransition(kb, leave_surf, enter_surf, serial ? serial : NextSerial());
+  }
+}
+
 void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
+  SyncKeyboardFocus(px, serial);
   uint32_t norm_key = key;
   if (norm_key == 27u || norm_key == 0xff1bu) {
     norm_key = 1u;
@@ -1242,25 +1286,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       continue;
     }
     if (kb_enter) {
-      const uint32_t serial = NextSerial();
-      if (kb_leave_surf && kb_enter->listener[2]) {
-        using KbLeaveFn = void (*)(void*, void*, uint32_t, void*);
-        reinterpret_cast<KbLeaveFn>(kb_enter->listener[2])(
-            kb_enter->user_data, kb_enter, serial, kb_leave_surf);
-      }
-      if (kb_enter_surf) {
-        if (kb_enter->listener[1]) {
-          wl_std_array empty_keys{0, 0, nullptr};
-          using KbEnterFn = void (*)(void*, void*, uint32_t, void*, wl_std_array*);
-          reinterpret_cast<KbEnterFn>(kb_enter->listener[1])(
-              kb_enter->user_data, kb_enter, serial, kb_enter_surf, &empty_keys);
-        }
-        if (kb_enter->listener[4]) {
-          using KbModFn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-          reinterpret_cast<KbModFn>(kb_enter->listener[4])(
-              kb_enter->user_data, kb_enter, serial, 0u, 0u, 0u, 0u);
-        }
-      }
+      EmitKeyboardFocusTransition(kb_enter, kb_leave_surf, kb_enter_surf, NextSerial());
       continue;
     }
     if (cb) {
