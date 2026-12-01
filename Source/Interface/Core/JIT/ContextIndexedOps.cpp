@@ -103,10 +103,9 @@ namespace {
       }
     }
 
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalTee(WasmScratchLocal0);
     constexpr uint64_t CPUStateBytes = sizeof(FEXCore::Core::CPUState);
     const uint64_t MaximumIndex = (CPUStateBytes - AccessBytes - BaseOffset) / Stride;
-    Function.LocalGet(WasmScratchLocal0);
     Function.I64Const(MaximumIndex);
     Function.I64GtU();
     Function.If();
@@ -114,36 +113,40 @@ namespace {
     Function.End();
 
     Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(Stride);
-    Function.I64Mul();
-    Function.I64Const(BaseOffset);
-    Function.I64Add();
+    if (Stride != 1) {
+      Function.I64Const(Stride);
+      Function.I64Mul();
+    }
+    if (BaseOffset != 0) {
+      Function.I64Const(BaseOffset);
+      Function.I64Add();
+    }
     Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitContextIndexedAddress(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Add();
   }
 
   void EmitContextIndexedLoad(CodeEmitter::FunctionEmitter& Function, IR::RegClass Class, IR::OpSize Size, uint32_t DestinationLocal) {
     if (Class == IR::RegClass::GPR) {
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Add();
+      EmitContextIndexedAddress(Function);
       EmitContextLoad(Function, 0, Size);
       Function.LocalSet(DestinationLocal);
       return;
     }
 
     if (Size == IR::OpSize::i128Bit) {
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Add();
+      EmitContextIndexedAddress(Function);
       Require(Function.V128Load(0, 0), "Wasm64 could not encode an FPR i128 indexed context load");
       Function.LocalSet(DestinationLocal);
       return;
     }
 
     Function.V128Const(std::array<uint8_t, 16> {});
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Add();
+    EmitContextIndexedAddress(Function);
     switch (Size) {
     case IR::OpSize::i8Bit: Require(Function.I64Load8U(0), "Wasm64 could not encode an FPR i8 indexed context load"); break;
     case IR::OpSize::i16Bit: Require(Function.I64Load16U(0), "Wasm64 could not encode an FPR i16 indexed context load"); break;
@@ -183,15 +186,9 @@ namespace {
     return ValueBytes;
   }
 
-  void EmitContextIndexedStoreAddress(CodeEmitter::FunctionEmitter& Function) {
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Add();
-  }
-
   void EmitContextIndexedGPRStore(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
                                   IR::OpSize Size, uint32_t AccessBytes, uint32_t SourceBytes, uint64_t GuestEntry) {
-    EmitContextIndexedStoreAddress(Function);
+    EmitContextIndexedAddress(Function);
     EmitValue(Function, IR, Value, GuestEntry);
     if (SourceBytes < AccessBytes && SourceBytes < sizeof(uint64_t)) {
       Function.I64Const(static_cast<int64_t>(LowBitsMask(SourceBytes * 8)));
@@ -202,7 +199,7 @@ namespace {
 
   void EmitContextIndexedFPRStore(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Value,
                                   IR::OpSize Size, uint32_t AccessBytes, uint32_t SourceBytes) {
-    EmitContextIndexedStoreAddress(Function);
+    EmitContextIndexedAddress(Function);
     if (Size == IR::OpSize::i128Bit) {
       if (SourceBytes == 16) {
         EmitFPRValue(Function, IR, Value);
