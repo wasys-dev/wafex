@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   RECOMMENDED_LINUX_CHROME_FLAGS,
@@ -192,4 +195,12 @@ test("worker degrading to software emits worker_gpu_software and CLI non-GPU mod
   assert.equal(headlessCli.severity, "ok");
   assert.deepEqual(headlessCli.warnings, []);
   assert.deepEqual(headlessCli.errors, []);
+});
+
+test("fex-browser-runner.html configures 4000-line console log ring and WebGPU #gpu-status summary", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const html = fs.readFileSync(path.join(repoRoot, "test/fex-browser-runner.html"), "utf8");
+  assert.ok(html.includes("globalThis.__fexConsoleLog.length > 4000"));
+  assert.ok(html.includes("globalThis.__fexGpuStatus = () => document.querySelector(\"#gpu-status\")?.textContent || \"\""));
+  assert.ok(html.includes("gpu=webgpu:${adapterDetail} (idle)"));
 });
