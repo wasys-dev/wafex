@@ -1667,8 +1667,22 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.match(warmText, /\/usr\/local\/bin\/wine-wayland-run/);
     assert.match(warmText, /\/usr\/local\/bin\/wine-x11-run/);
     assert.match(warmText, /WINE_DESKTOP_WARM_SECONDS:-0/);
+    assert.match(warmText, /\/usr\/local\/bin\/wineserver-wasm64 -p >\/dev\/null 2>&1 &/);
+    assert.match(warmText, /FEX_USE_WASM64_WINESERVER:-0/);
+    assert.match(warmText, /-lt 10/);
     assert.match(warmText, /-lt 50/);
     assert.doesNotMatch(warmText, /\bls\b/);
+
+    const stubWs = path.join(tmpDir, "stub-wineserver-wasm64");
+    const wsArgsLog = path.join(tmpDir, "ws-args.log");
+    const fakeSockDir = path.join(tmpDir, "wine-sock/server-1");
+    fs.mkdirSync(fakeSockDir, { recursive: true });
+    const fakeSock = path.join(fakeSockDir, "socket");
+    fs.writeFileSync(
+      stubWs,
+      `#!/bin/sh\nprintf '%s\\n' "$*" > "${wsArgsLog}"\n: > "${fakeSock}"\n`,
+      { mode: 0o755 },
+    );
 
     const stubWayland = path.join(tmpDir, "stub-wayland");
     const stubX11 = path.join(tmpDir, "stub-x11");
@@ -1678,10 +1692,38 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     fs.writeFileSync(
       wrappedScript,
       warmText
+        .replaceAll("/usr/local/bin/wineserver-wasm64", stubWs)
+        .replace("/tmp/.wine-*/server-*/socket", path.join(tmpDir, "wine-sock/server-*/socket"))
         .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
         .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubX11}"`),
       { mode: 0o755 },
     );
+    const wsPrewarmOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0", FEX_USE_WASM64_WINESERVER: "1" },
+    });
+    assert.equal(wsPrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
+    assert.equal(fs.readFileSync(wsArgsLog, "utf8").trim(), "-p");
+
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const x11InheritWrapper = path.join(tmpDir, "wine-x11-inherit-test");
+    fs.writeFileSync(
+      x11InheritWrapper,
+      x11Text.replace("exec /usr/local/bin/wine-fast-run", `exec "${fastRunPath}"`),
+      { mode: 0o755 },
+    );
+    const inheritOut = execFileSync(x11InheritWrapper, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/env",
+        WINEPREFIX: x11Prefix,
+        FEX_USE_WASM64_WINESERVER: "1",
+      },
+    });
+    assert.match(inheritOut, new RegExp(`^WINEPREFIX=${x11Prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+    assert.match(inheritOut, /^FEX_USE_WASM64_WINESERVER=1$/m);
+    assert.match(inheritOut, /^WINESERVER=\/usr\/local\/bin\/wineserver-wasm64$/m);
     const waylandWrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe", "--flag"], {
       encoding: "utf8",
       env: { PATH: process.env.PATH },

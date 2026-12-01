@@ -280,9 +280,6 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  runner="/usr/local/bin/wine-x11-run"\n'
         '  display_sock="/tmp/.X11-unix/X0"\n'
         "fi\n"
-        'if [ "$#" -gt 0 ]; then\n'
-        '  exec "$runner" explorer.exe /desktop=Default,640x480 "$@"\n'
-        "fi\n"
         'has_wineserver_socket() {\n'
         "  for _sock in /tmp/.wine-*/server-*/socket; do\n"
         '    if [ -S "$_sock" ] || [ -e "$_sock" ]; then\n'
@@ -291,6 +288,20 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "  done\n"
         "  return 1\n"
         "}\n"
+        'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ] && [ -x /usr/local/bin/wineserver-wasm64 ] && ! has_wineserver_socket; then\n'
+        "  /usr/local/bin/wineserver-wasm64 -p >/dev/null 2>&1 &\n"
+        "  ws_i=0\n"
+        '  while [ "$ws_i" -lt 10 ]; do\n'
+        "    if has_wineserver_socket; then\n"
+        "      break\n"
+        "    fi\n"
+        "    sleep 1\n"
+        "    ws_i=$((ws_i + 1))\n"
+        "  done\n"
+        "fi\n"
+        'if [ "$#" -gt 0 ]; then\n'
+        '  exec "$runner" explorer.exe /desktop=Default,640x480 "$@"\n'
+        "fi\n"
         '"$runner" explorer.exe /desktop=Default,640x480 >/dev/null 2>&1 &\n'
         "desktop_pid=$!\n"
         'warm_secs="${WINE_DESKTOP_WARM_SECONDS:-0}"\n'
