@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #define CHECK(cond)                                                          \
@@ -1570,6 +1571,53 @@ int main() {
     fex_vkDestroySwapchainKHR(dev, xlib_sc, nullptr);
     fex_vkDestroySurfaceKHR(inst, xcb_surf, nullptr);
     fex_vkDestroySurfaceKHR(inst, xlib_surf, nullptr);
+  }
+
+  // Wave 62: verify DXVK v2.4.1 WSI instance extensions, non-null & null handle resilience.
+  {
+    uint32_t ext_count = 0;
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr) == VK_SUCCESS && ext_count >= 5u);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, exts.data()) == VK_SUCCESS);
+    auto has_ext = [&](const char* target) {
+      for (const auto& e : exts) {
+        if (std::string(e.extensionName) == target) return true;
+      }
+      return false;
+    };
+    CHECK(has_ext("VK_KHR_surface"));
+    CHECK(has_ext("VK_KHR_wayland_surface"));
+    CHECK(has_ext("VK_KHR_xcb_surface"));
+    CHECK(has_ext("VK_KHR_xlib_surface"));
+    CHECK(has_ext("VK_KHR_get_physical_device_properties2"));
+
+    int dummy_display = 1;
+    CHECK(fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(phys, 0u, &dummy_display) == VK_TRUE);
+    CHECK(fex_vkGetPhysicalDeviceXlibPresentationSupportKHR(phys, 0u, &dummy_display, 1ul) == VK_TRUE);
+    CHECK(fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(phys, 0u, &dummy_display, 1u) == VK_TRUE);
+    CHECK(fex_vkGetPhysicalDeviceWaylandPresentationSupportKHR(nullptr, 0u, nullptr) == VK_TRUE);
+
+    CHECK(fex_vkCreateWaylandSurfaceKHR(inst, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateXlibSurfaceKHR(inst, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateXcbSurfaceKHR(inst, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkSurfaceKHR null_info_surf = nullptr;
+    CHECK(fex_vkCreateWaylandSurfaceKHR(nullptr, nullptr, nullptr, &null_info_surf) == VK_SUCCESS && null_info_surf != nullptr);
+    fex_vkDestroySurfaceKHR(inst, null_info_surf, nullptr);
+    fex_vkDestroySurfaceKHR(inst, nullptr, nullptr);
+
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetPhysicalDeviceSurfaceSupportKHR(phys, 0u, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkSurfaceCapabilitiesKHR null_caps{};
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(nullptr, nullptr, &null_caps) == VK_SUCCESS);
+    CHECK(null_caps.minImageCount >= 2u && null_caps.maxImageCount >= 3u);
+    uint32_t null_fmt_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(nullptr, nullptr, &null_fmt_count, nullptr) == VK_SUCCESS && null_fmt_count >= 3u);
+    uint32_t null_pm_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(nullptr, nullptr, &null_pm_count, nullptr) == VK_SUCCESS && null_pm_count >= 1u);
   }
 
   fex_vkDestroyDevice(dev, nullptr);
