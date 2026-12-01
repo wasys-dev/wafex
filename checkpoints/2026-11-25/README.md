@@ -6093,3 +6093,13 @@ machine and both devices closed, page and browser closed):
   - Chrome 153 Lovelace (`wine9-w59.ext4`, `preseededDisabledServices=13`, `wineUnixDrivers=['winex11.so', 'winewayland.so']`, `PAGE_ERRORS: []`):
     - `dxvk-x11-desktop`, `notepad-x11-desktop`, and `dxvk-x11-desktop-x86ws`: `004c` (`explorer.exe /desktop=shell,640x480`) successfully loaded `L"winex11.drv"`, initialized `XRandR 1.4` (`Wine Adapter` 640x480), mapped desktop window `0x10020/400006` (`640x480`, `MAX_CANVAS` `nonZero=4833`, `sample=[0,28,124,255]`), and created `0x30034/400008` + `0x1003a/400009`, then stalled at `sync_window_position win 0x30034/400008 pos 0,0,0x0 after 12 changes=4f serial=134` through the 240s timeout without spawning child `dxvk_present.exe` / `notepad.exe`.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+### Wave 60 (2026-12-01) — `zxdg_output_manager_v1`, `libxkbcommon0`, 4000-Line Log, Timestamped Runner & `VectorFloatConvertOps`
+- **Octopus Merge**: `fex-wasm-jit` `85ecd9a` (`1eb0a14`, `69a4151`, `ea0262c`, `45b75fe`), `HighCWu/distro` `288dbdf` (`distro/fchmodat-fchownat-runtime`).
+- **Verification**:
+  - Host CTest `30/30` (`0.07 sec`), Node full suite (`NAGA_SPV_WGSL_WASM`, `0` fail), 7 thunks rebuilt (`THUNKS_7_LIBSTDCXX_CLEAN`, `Xwayland` `48/48` Wayland & `310/310` GL missing: `[]`), `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w60.json` vs `bench-baseline-w11.json`: `display_imports_blit` `8680.91 -> 67984.70 GiB/s` (`+683.15%`), `gpu_command_ring_throughput` `1.51B -> 3.44B packets/s` (`+127.82%`), `naga_spirv_bridge_compile` `16.16 -> 0.70 us/op` (`-95.67%`), `opfs_block_device_io` `731.85 -> 1120.45 MiB/s` (`+53.10%`), `wasm_js_boundary_latency` `13.71 -> 5.39 ns/call` (`-60.65%`).
+  - Chrome 153 Lovelace (`wine9-w60.ext4`, `preseededDisabledServices=13`, `PAGE_ERRORS: []`):
+    - `dxvk-wayland-direct` & `notepad-wayland-direct`: `explorer.exe` bound `zxdg_output_manager_v1` (id=`9`) and **loaded `L"winewayland.drv"` for the first time** (`[121.64]`, `[149.06]`), no longer falling back to `winex11.drv`; `0024` (`dxvk_present.exe`) still hit `nodrv_CreateWindow` because `0024` created its window `1.6s` after `004c` loaded `winewayland.drv`.
+    - `dxvk-x11-desktop` & `notepad-x11-desktop`: `004c` (`explorer.exe /desktop=shell,640x480`) spawned `dxvk_present.exe` (`[156.81]`) and `notepad.exe`, entered `desktop message loop starting on hwnd 00000000C0000005` (`[162.86]` / `[198.70]`), yet child processes (`0058`, `0064`) still hit `nodrv_CreateWindow` (`L"The explorer process failed to start."`) and `init_vulkan` failed.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
