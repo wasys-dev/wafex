@@ -2003,6 +2003,56 @@ int main() {
     fex_vkDestroySwapchainKHR(dev, sc, nullptr);
   }
 
+  // Wave 74: DXVK D3D11 + D3D9 startup path (Device, Queue, ImageView, RenderPass, Framebuffer)
+  {
+    VkQueue q0 = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q0);
+    CHECK(q0 == queue);
+
+    VkImageCreateInfo ici{};
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = {320u, 240u, 1u};
+    ici.mipLevels = 1u;
+    ici.arrayLayers = 1u;
+    VkImage color_img = 0;
+    CHECK(fex_vkCreateImage(dev, &ici, nullptr, &color_img) == VK_SUCCESS);
+
+    VkImageViewCreateInfo ivci{};
+    ivci.image = color_img;
+    ivci.viewType = 1u; // VK_IMAGE_VIEW_TYPE_2D
+    ivci.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ivci.subresourceRange = {0x1u, 0u, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu}; // VK_REMAINING_*
+    VkImageView color_view = nullptr;
+    CHECK(fex_vkCreateImageView(dev, &ivci, nullptr, &color_view) == VK_SUCCESS);
+    CHECK(color_view != nullptr);
+
+    VkAttachmentDescription att{};
+    att.format = VK_FORMAT_B8G8R8A8_UNORM;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    VkRenderPassCreateInfo rpci{};
+    rpci.attachmentCount = 1u;
+    rpci.pAttachments = &att;
+    VkRenderPass rp = nullptr;
+    CHECK(fex_vkCreateRenderPass(dev, &rpci, nullptr, &rp) == VK_SUCCESS);
+    CHECK(rp != nullptr);
+
+    VkFramebufferCreateInfo fbci{};
+    fbci.renderPass = rp;
+    fbci.attachmentCount = 1u;
+    fbci.pAttachments = &color_view;
+    fbci.width = 320u;
+    fbci.height = 240u;
+    fbci.layers = 1u;
+    VkFramebuffer fb = nullptr;
+    CHECK(fex_vkCreateFramebuffer(dev, &fbci, nullptr, &fb) == VK_SUCCESS);
+    CHECK(fb != nullptr);
+
+    fex_vkDestroyFramebuffer(dev, fb, nullptr);
+    fex_vkDestroyRenderPass(dev, rp, nullptr);
+    fex_vkDestroyImageView(dev, color_view, nullptr);
+    fex_vkDestroyImage(dev, color_img, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

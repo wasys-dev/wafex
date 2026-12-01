@@ -296,6 +296,19 @@ int main() {
   CHECK(mock.dmg_x == 2 && mock.dmg_y == 1 && mock.dmg_w == 4 && mock.dmg_h == 3);
   CHECK(mock.committed_checksum == expected_hash);
 
+  // Wave 74: second consecutive commit using the exact same wl_buffer after in-place SHM pixel update
+  // must re-copy pixels and advance commit/present count to >= 2.
+  for (uint32_t i = 0; i < 48u; ++i) {
+    pixels[i] = 0xFF000000u | ((i + 7u) * 0x030709u);
+  }
+  const uint64_t expected_hash_2 = ComputeBufferChecksum(pixels, 8, 6);
+  CHECK(expected_hash_2 != expected_hash);
+  fex_wl_surface_attach(surf, buf, 0, 0);
+  fex_wl_surface_damage(surf, 0, 0, 8, 6);
+  fex_wl_surface_commit(surf);
+  CHECK(mock.commits == 2);
+  CHECK(mock.committed_checksum == expected_hash_2);
+
   // Also verify host upload helper updates surface attached pixels cleanly
   std::vector<uint32_t> uploaded(8 * 6, 0xFF112233u);
   CHECK(fex::wl::SetSurfaceAttachedPixels(surf, uploaded.data(), 8, 6, 32,
