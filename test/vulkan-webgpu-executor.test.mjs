@@ -89,7 +89,7 @@ test("VulkanWebGPUExecutor handles repeated swapchain presents, clear values, an
       format: 50,
     },
   ]);
-  assert.deepEqual(configuredFormats, ["bgra8unorm-srgb", "bgra8unorm"]);
+  assert.deepEqual(configuredFormats, ["bgra8unorm-srgb", "bgra8unorm-srgb", "bgra8unorm"]);
   assert.equal(mockCanvas.width, 640);
   assert.equal(mockCanvas.height, 480);
 
@@ -360,4 +360,89 @@ test("VulkanWebGPUExecutor submits zero-draw clear-only DXVK swapchain presents 
 
   assert.equal(endedPasses, 3);
   assert.equal(queueSubmits, 3);
+});
+
+test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back cleanly on -srgb/COPY_DST rejection, and records shaderModuleErrors", () => {
+  const copyCalls = [];
+  const createExecutor = (configureFn, createShaderModuleFn = () => ({})) => {
+    const mockDevice = {
+      queue: { writeBuffer: () => {}, submit: () => {} },
+      createTexture: () => ({ createView: () => ({}) }),
+      createShaderModule: createShaderModuleFn,
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src, dst, size) => copyCalls.push({ src, dst, size }),
+        finish: () => ({}),
+      }),
+    };
+    return createVulkanWebGPUExecutor({
+      device: mockDevice,
+      canvas: { width: 0, height: 0 },
+      canvasContext: { configure: configureFn, getCurrentTexture: () => ({}) },
+      format: "bgra8unorm",
+    });
+  };
+
+  // 1. Primary path requests usage: 0x18 (RENDER_ATTACHMENT | COPY_DST)
+  const calls1 = [];
+  const ex1 = createExecutor((desc) => calls1.push(desc));
+  ex1.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 50 },
+  ]);
+  assert.equal(calls1.length, 1);
+  assert.deepEqual(calls1[0], {
+    device: calls1[0].device,
+    format: "bgra8unorm-srgb",
+    usage: 0x18,
+    alphaMode: "opaque",
+  });
+  assert.equal(ex1.state.swapchains.get(1).wgpuFormat, "bgra8unorm-srgb");
+  assert.equal(ex1.state.swapchains.get(1).supportsCopyDst, true);
+
+  // 2. COPY_DST rejected on scFormat -> falls back to { format: scFormat, alphaMode: "opaque" }, supportsCopyDst=false, skips copyTextureToTexture
+  const calls2 = [];
+  const ex2 = createExecutor((desc) => {
+    calls2.push(desc);
+    if (desc.usage) throw new Error("COPY_DST unsupported");
+  });
+  ex2.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 2, dispHandle: 2, width: 256, height: 256, format: 50 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 256, height: 256, vkFormat: 50, usage: 0x10, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 2, imageIndex: 0, dispHandle: 2, srcImageId: 10 },
+  ]);
+  assert.equal(calls2.length, 2);
+  assert.equal(calls2[0].usage, 0x18);
+  assert.equal(calls2[1].usage, undefined);
+  assert.equal(ex2.state.swapchains.get(2).wgpuFormat, "bgra8unorm-srgb");
+  assert.equal(ex2.state.swapchains.get(2).supportsCopyDst, false);
+  assert.equal(copyCalls.length, 0);
+
+  // 3. -srgb rejected -> falls back to { format: "bgra8unorm", usage: 0x18 }, wgpuFormat="bgra8unorm", supportsCopyDst=true
+  const calls3 = [];
+  const ex3 = createExecutor((desc) => {
+    calls3.push(desc);
+    if (desc.format === "bgra8unorm-srgb") throw new Error("srgb unsupported");
+  });
+  ex3.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 3, dispHandle: 3, width: 256, height: 256, format: 50 },
+  ]);
+  assert.equal(calls3.length, 3);
+  assert.equal(calls3[2].format, "bgra8unorm");
+  assert.equal(calls3[2].usage, 0x18);
+  assert.equal(ex3.state.swapchains.get(3).wgpuFormat, "bgra8unorm");
+  assert.equal(ex3.state.swapchains.get(3).supportsCopyDst, true);
+
+  // 4. Shader module creation error increments shaderModuleErrors without corrupting batch state
+  const ex4 = createExecutor(
+    () => {},
+    () => {
+      throw new Error("invalid wgsl");
+    },
+  );
+  ex4.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 99, code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 4, dispHandle: 4, width: 128, height: 128, format: 44 },
+  ]);
+  assert.equal(ex4.getStats().shaderModuleErrors, 1);
+  assert.equal(ex4.state.shaders.has(99), false);
+  assert.equal(ex4.state.swapchains.get(4).wgpuFormat, "bgra8unorm");
 });
