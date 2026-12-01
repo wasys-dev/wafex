@@ -1687,14 +1687,14 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     });
     assert.equal(
       waylandWrappedOut.trim(),
-      "wayland explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe --flag",
+      "wayland explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe --flag",
     );
 
     const x11WrappedOut = execFileSync(wrappedScript, ["C:\\dxvk_probe.exe"], {
       encoding: "utf8",
       env: { PATH: process.env.PATH, DISPLAY: ":0" },
     });
-    assert.equal(x11WrappedOut.trim(), "x11 explorer.exe /desktop=shell,640x480 C:\\dxvk_probe.exe");
+    assert.equal(x11WrappedOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
 
     const warmBgScript = path.join(tmpDir, "wine-desktop-warm-bg");
     fs.writeFileSync(
@@ -1945,6 +1945,45 @@ test("assemble-wine-rootfs pre-creates /tmp/.X11-unix with 01777 and exports DXV
       },
     });
     assert.match(customEnvOut, /^DXVK_LOG_PATH=\/tmp\/dxvk-logs$/m);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.reg even without --dxvk-tarball", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-explorer-desktop-"));
+  try {
+    const preseedDir = path.join(tmpDir, "preseed");
+    fs.mkdirSync(preseedDir, { recursive: true });
+    fs.writeFileSync(path.join(preseedDir, "system.reg"), "WINE REGISTRY Version 2\n");
+
+    const workX11 = path.join(tmpDir, "work-x11");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workX11,
+      "--preseed-prefix",
+      preseedDir,
+      "--include-xwayland",
+    ]);
+    const regX11 = fs.readFileSync(path.join(workX11, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(regX11, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="x11,wayland"/);
+    assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\][^\n]*\n"Desktop"="Default"/);
+    assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\\\\Desktops\][^\n]*\n"Default"="640x480"/);
+
+    const workWayland = path.join(tmpDir, "work-wayland");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workWayland,
+      "--preseed-prefix",
+      preseedDir,
+      "--graphics-drivers",
+      "wayland",
+    ]);
+    const regWayland = fs.readFileSync(path.join(workWayland, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(regWayland, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="wayland"/);
+    assert.doesNotMatch(regWayland, /\[Software\\\\Wine\\\\Explorer\]/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

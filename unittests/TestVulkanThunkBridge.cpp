@@ -1762,6 +1762,62 @@ int main() {
     }
   }
 
+  // Wave 67: Exact VkPhysicalDeviceLimits offsets/values & DXVK v2.4.1 format properties
+  {
+    VkPhysicalDeviceProperties props{};
+    fex_vkGetPhysicalDeviceProperties(phys, &props);
+    auto read_u32 = [&](size_t off) {
+      uint32_t v = 0;
+      std::memcpy(&v, props.limits.raw + off, sizeof(v));
+      return v;
+    };
+    auto read_u64 = [&](size_t off) {
+      uint64_t v = 0;
+      std::memcpy(&v, props.limits.raw + off, sizeof(v));
+      return v;
+    };
+    auto read_f32 = [&](size_t off) {
+      float v = 0.0f;
+      std::memcpy(&v, props.limits.raw + off, sizeof(v));
+      return v;
+    };
+    CHECK(read_u64(48) == 256ull);     // bufferImageGranularity
+    CHECK(read_u32(84) == 8u);         // maxPerStageDescriptorStorageImages
+    CHECK(read_u32(88) == 4u);         // maxPerStageDescriptorInputAttachments
+    CHECK(read_u32(96) == 64u);        // maxDescriptorSetSamplers
+    CHECK(read_u32(136) == 2047u);     // maxVertexInputAttributeOffset
+    CHECK(read_u32(140) == 2048u);     // maxVertexInputBindingStride
+    CHECK(read_u32(144) == 64u);       // maxVertexOutputComponents
+    CHECK(read_u32(200) == 64u);       // maxFragmentInputComponents
+    CHECK(read_u32(204) == 8u);        // maxFragmentOutputAttachments
+    CHECK(read_u32(216) == 16384u);    // maxComputeSharedMemorySize
+    CHECK(read_u32(232) == 256u);      // maxComputeWorkGroupInvocations
+    CHECK(read_u32(260) == 0xFFFFFFFFu); // maxDrawIndexedIndexValue
+    CHECK(read_u32(264) == 65535u);    // maxDrawIndirectCount
+    CHECK(read_f32(268) == 16.0f);     // maxSamplerLodBias
+    CHECK(read_u32(392) == 8u);        // maxColorAttachments
+    CHECK(read_u32(416) == 1u);        // maxSampleMaskWords
+    CHECK(read_u32(428) == 8u);        // maxClipDistances
+    CHECK(read_u32(432) == 8u);        // maxCullDistances
+    CHECK(read_u32(436) == 8u);        // maxCombinedClipAndCullDistances
+    CHECK(read_f32(448) == 64.0f);     // pointSizeRange[1]
+    CHECK(read_f32(460) == 1.0f);      // pointSizeGranularity
+    CHECK(read_f32(464) == 1.0f);      // lineWidthGranularity
+
+    for (uint32_t fmt : {44u, 50u, 37u, 43u, 97u, 109u, 100u, 9u, 64u, 122u}) {
+      VkFormatProperties fp{};
+      fex_vkGetPhysicalDeviceFormatProperties(phys, fmt, &fp);
+      CHECK((fp.optimalTilingFeatures & 0xDD83u) == 0xDD83u);
+      CHECK((fp.linearTilingFeatures & 0xDD83u) == 0xDD83u);
+      CHECK((fp.bufferFeatures & 0x40u) == 0x40u); // VERTEX_BUFFER_BIT
+    }
+    for (uint32_t dfmt : {124u, 126u, 129u, 130u}) {
+      VkFormatProperties fp{};
+      fex_vkGetPhysicalDeviceFormatProperties(phys, dfmt, &fp);
+      CHECK((fp.optimalTilingFeatures & 0xC601u) == 0xC601u);
+    }
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

@@ -476,14 +476,46 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(32, 128u);       // maxPushConstantsSize
   put_u32(36, 4096u);      // maxMemoryAllocationCount
   put_u32(40, 4096u);      // maxSamplerAllocationCount
+  put_u64(48, 256ull);     // bufferImageGranularity
   put_u32(64, 8u);         // maxBoundDescriptorSets
   put_u32(68, 16u);        // maxPerStageDescriptorSamplers
   put_u32(72, 12u);        // maxPerStageDescriptorUniformBuffers
   put_u32(76, 8u);         // maxPerStageDescriptorStorageBuffers
   put_u32(80, 16u);        // maxPerStageDescriptorSampledImages
+  put_u32(84, 8u);         // maxPerStageDescriptorStorageImages
+  put_u32(88, 4u);         // maxPerStageDescriptorInputAttachments
   put_u32(92, 64u);        // maxPerStageResources
+  put_u32(96, 64u);        // maxDescriptorSetSamplers
+  put_u32(100, 48u);       // maxDescriptorSetUniformBuffers
+  put_u32(104, 8u);        // maxDescriptorSetUniformBuffersDynamic
+  put_u32(108, 32u);       // maxDescriptorSetStorageBuffers
+  put_u32(112, 4u);        // maxDescriptorSetStorageBuffersDynamic
+  put_u32(116, 64u);       // maxDescriptorSetSampledImages
+  put_u32(120, 32u);       // maxDescriptorSetStorageImages
+  put_u32(124, 4u);        // maxDescriptorSetInputAttachments
   put_u32(128, 16u);       // maxVertexInputAttributes
   put_u32(132, 8u);        // maxVertexInputBindings
+  put_u32(136, 2047u);     // maxVertexInputAttributeOffset
+  put_u32(140, 2048u);     // maxVertexInputBindingStride
+  put_u32(144, 64u);       // maxVertexOutputComponents
+  put_u32(200, 64u);       // maxFragmentInputComponents
+  put_u32(204, 8u);        // maxFragmentOutputAttachments
+  put_u32(208, 1u);        // maxFragmentDualSrcAttachments
+  put_u32(212, 16u);       // maxFragmentCombinedOutputResources
+  put_u32(216, 16384u);    // maxComputeSharedMemorySize
+  put_u32(220, 65535u);    // maxComputeWorkGroupCount[0]
+  put_u32(224, 65535u);    // maxComputeWorkGroupCount[1]
+  put_u32(228, 65535u);    // maxComputeWorkGroupCount[2]
+  put_u32(232, 256u);      // maxComputeWorkGroupInvocations
+  put_u32(236, 256u);      // maxComputeWorkGroupSize[0]
+  put_u32(240, 256u);      // maxComputeWorkGroupSize[1]
+  put_u32(244, 64u);       // maxComputeWorkGroupSize[2]
+  put_u32(248, 8u);        // subPixelPrecisionBits
+  put_u32(252, 8u);        // subTexelPrecisionBits
+  put_u32(256, 8u);        // mipmapPrecisionBits
+  put_u32(260, 0xFFFFFFFFu); // maxDrawIndexedIndexValue
+  put_u32(264, 65535u);    // maxDrawIndirectCount
+  put_f32(268, 16.0f);     // maxSamplerLodBias
   put_f32(272, 16.0f);     // maxSamplerAnisotropy
   put_u32(276, 16u);       // maxViewports
   put_u32(280, 8192u);     // maxViewportDimensions[0]
@@ -499,7 +531,25 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(372, 256u);      // maxFramebufferLayers
   put_u32(376, 1u);        // framebufferColorSampleCounts
   put_u32(380, 1u);        // framebufferDepthSampleCounts
+  put_u32(384, 1u);        // framebufferStencilSampleCounts
+  put_u32(388, 1u);        // framebufferNoAttachmentsSampleCounts
+  put_u32(392, 8u);        // maxColorAttachments
+  put_u32(396, 1u);        // sampledImageColorSampleCounts
+  put_u32(400, 1u);        // sampledImageIntegerSampleCounts
+  put_u32(404, 1u);        // sampledImageDepthSampleCounts
+  put_u32(408, 1u);        // sampledImageStencilSampleCounts
+  put_u32(412, 1u);        // storageImageSampleCounts
+  put_u32(416, 1u);        // maxSampleMaskWords
   put_f32(424, 1.0f);      // timestampPeriod
+  put_u32(428, 8u);        // maxClipDistances
+  put_u32(432, 8u);        // maxCullDistances
+  put_u32(436, 8u);        // maxCombinedClipAndCullDistances
+  put_f32(444, 1.0f);      // pointSizeRange[0]
+  put_f32(448, 64.0f);     // pointSizeRange[1]
+  put_f32(452, 1.0f);      // lineWidthRange[0]
+  put_f32(456, 1.0f);      // lineWidthRange[1]
+  put_f32(460, 1.0f);      // pointSizeGranularity
+  put_f32(464, 1.0f);      // lineWidthGranularity
   put_u64(496, 256ull);    // nonCoherentAtomSize
 }
 
@@ -2778,25 +2828,36 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     case 9u:   // R8_UNORM
     case 16u:  // R8G8_UNORM
     case 37u:  // R8G8B8A8_UNORM
+    case 38u:  // R8G8B8A8_SNORM
+    case 41u:  // R8G8B8A8_UINT
+    case 42u:  // R8G8B8A8_SINT
     case 43u:  // R8G8B8A8_SRGB
     case 44u:  // B8G8R8A8_UNORM
     case 50u:  // B8G8R8A8_SRGB
+    case 64u:  // A2B10G10R10_UNORM_PACK32
+    case 70u:  // R16_UNORM
     case 76u:  // R16_SFLOAT
+    case 77u:  // R16G16_UNORM
     case 83u:  // R16G16_SFLOAT
+    case 91u:  // R16G16B16A16_UNORM
     case 97u:  // R16G16B16A16_SFLOAT
+    case 98u:  // R32_UINT
+    case 99u:  // R32_SINT
     case 100u: // R32_SFLOAT
+    case 102u: // R32G32_UINT
     case 103u: // R32G32_SFLOAT
     case 109u: // R32G32B32A32_SFLOAT
+    case 122u: // B10G11R11_UFLOAT_PACK32
       pFormatProperties->linearTilingFeatures = 0xDD83u;
       pFormatProperties->optimalTilingFeatures = 0xDD83u;
-      pFormatProperties->bufferFeatures = 0x1Fu;
+      pFormatProperties->bufferFeatures = 0x7Fu;
       break;
     case 124u: // D16_UNORM
     case 126u: // D32_SFLOAT
     case 129u: // D24_UNORM_S8_UINT
     case 130u: // D32_SFLOAT_S8_UINT
       pFormatProperties->linearTilingFeatures = 0u;
-      pFormatProperties->optimalTilingFeatures = 0xC601u;
+      pFormatProperties->optimalTilingFeatures = 0xCE01u;
       pFormatProperties->bufferFeatures = 0u;
       break;
     case 131u: // BC1_RGB_UNORM
@@ -2816,7 +2877,7 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     default:
       pFormatProperties->linearTilingFeatures = 0x1Fu;
       pFormatProperties->optimalTilingFeatures = 0x1Fu;
-      pFormatProperties->bufferFeatures = 0x1Fu;
+      pFormatProperties->bufferFeatures = 0x7Fu;
       break;
   }
 }

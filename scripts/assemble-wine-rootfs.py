@@ -277,7 +277,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  display_sock="/tmp/.X11-unix/X0"\n'
         "fi\n"
         'if [ "$#" -gt 0 ]; then\n'
-        '  exec "$runner" explorer.exe /desktop=shell,640x480 "$@"\n'
+        '  exec "$runner" explorer.exe /desktop=Default,640x480 "$@"\n'
         "fi\n"
         'has_wineserver_socket() {\n'
         "  for _sock in /tmp/.wine-*/server-*/socket; do\n"
@@ -287,7 +287,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "  done\n"
         "  return 1\n"
         "}\n"
-        '"$runner" explorer.exe /desktop=shell,640x480 >/dev/null 2>&1 &\n'
+        '"$runner" explorer.exe /desktop=Default,640x480 >/dev/null 2>&1 &\n'
         "desktop_pid=$!\n"
         'warm_secs="${WINE_DESKTOP_WARM_SECONDS:-0}"\n'
         "i=0\n"
@@ -449,6 +449,37 @@ def _ensure_reg_section_entries(lines: list[str], section_header: str, entries: 
             insert_offset += 1
 
 
+def _apply_wine_user_reg_defaults(lines: list[str], graphics_drivers: str = "wayland,x11"):
+    _ensure_reg_section_entries(
+        lines,
+        "[Software\\\\Wine\\\\Drivers]",
+        (("Graphics", graphics_drivers),),
+    )
+    if "x11" in graphics_drivers.split(","):
+        _ensure_reg_section_entries(
+            lines,
+            "[Software\\\\Wine\\\\Explorer]",
+            (("Desktop", "Default"),),
+        )
+        _ensure_reg_section_entries(
+            lines,
+            "[Software\\\\Wine\\\\Explorer\\\\Desktops]",
+            (("Default", "640x480"),),
+        )
+
+
+def ensure_wine_user_reg_defaults(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):
+    prefix_dir.mkdir(parents=True, exist_ok=True)
+    user_reg = prefix_dir / "user.reg"
+    if user_reg.is_file():
+        lines = user_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+    else:
+        lines = ["WINE REGISTRY Version 2", "", "#arch=win64", ""]
+
+    _apply_wine_user_reg_defaults(lines, graphics_drivers=graphics_drivers)
+    user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):
     prefix_dir.mkdir(parents=True, exist_ok=True)
     user_reg = prefix_dir / "user.reg"
@@ -462,11 +493,7 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wa
         "[Software\\\\Wine\\\\DllOverrides]",
         (("d3d9", "native,builtin"), ("d3d10core", "native,builtin"), ("d3d11", "native,builtin"), ("dxgi", "native,builtin")),
     )
-    _ensure_reg_section_entries(
-        lines,
-        "[Software\\\\Wine\\\\Drivers]",
-        (("Graphics", graphics_drivers),),
-    )
+    _apply_wine_user_reg_defaults(lines, graphics_drivers=graphics_drivers)
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1002,6 +1029,8 @@ def main():
         preseeded_disabled_services = 0
         if args.preseed_prefix is not None:
             preseeded_targets, preseeded_disabled_services = stage_preseed_prefix(rootfs, args.preseed_prefix)
+            for prefix_rel in preseeded_targets:
+                ensure_wine_user_reg_defaults(rootfs / prefix_rel, graphics_drivers=graphics_drivers)
 
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True) if args.dxvk_tarball is not None else None
         if dxvk_tarball_path is None and args.download_dxvk:
