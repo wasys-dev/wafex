@@ -6149,3 +6149,10 @@ machine and both devices closed, page and browser closed):
   - `winemenubuilder.exe` error `126` eliminated cleanly.
   - **Pinned exact timing race**: `explorer.exe /desktop=shell,640x480` took `~243–303s` to reach `manage_desktop` and `~261–321s` to load `winex11.drv`, whereas `w65-wine-runner`'s 240s warm timeout fired at `244s` (`EXPLORER_READY`), launching `dxvk_present.exe` and `notepad.exe` *before* `winex11.drv` initialized -> `nodrv_CreateWindow` + `init_vulkan: Failed to load Wine graphics driver supporting Vulkan`.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
+
+## Wave 66 (`Xwayland` 100ms Timerfd + Vulkan Core Features/Extensions + `win32u` Desktop-Name Pin)
+- **Merged**: `fex-wasm-jit` `07e5939` + `b39dd2f` (`@code-cache` `f98a77c`, `@x87-fwait` `a10db6d`, `@public-ntfs` `0935503`, `@remap-alias` `c54cd2d` reverted cleanly in `b39dd2f` after `SIGSEGV`), `HighCWu/distro` `334c1bb` (`@mntns-ioctl` `334c1bb`, `getrusage-times-runtime` dual-arch test).
+- **Gates**: Host CTest `30/30` passed (`1.27s` + `1.52s`), Node full suite `156/156` passed (`0` fail), 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN`, incremental wasm64 `FEX` + `FEXServer` rebuilt & synced, 5-round idle benchmark (`bench-w66.json` vs `bench-baseline-w11.json`): `display_imports_blit` `+295.23%`, `gpu_command_ring_throughput` `+23.71%`, `naga_spirv_bridge_compile` `-92.07%`, `wasm_js_boundary_latency` `-17.44%`.
+- **Chrome 153 NVIDIA Lovelace (`runtimeSeconds=600`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
+  - **Root-Cause Pin**: `explorer.exe /desktop=shell,640x480` (`0044`) creates virtual desktop `"shell"`, so launching `dxvk_present.exe` (`0050`) separately via `wine-x11-run` targets `"Default"` desktop -> `0050:err:win:get_desktop_window failed to start explorer c00000e5` -> `nodrv_CreateWindow`. Running `explorer.exe /desktop=shell,640x480 <app>` (or `WINE_DESKTOP=shell`) puts the app directly on the `"shell"` desktop where `winex11.drv` is loaded.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
