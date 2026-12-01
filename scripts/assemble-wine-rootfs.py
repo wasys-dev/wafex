@@ -489,6 +489,12 @@ def _apply_wine_user_reg_defaults(lines: list[str], graphics_drivers: str = "way
             "[Software\\\\Wine\\\\Explorer\\\\Desktops]",
             (("Default", "640x480"),),
         )
+        if not any(line.strip().lower().startswith("[software\\\\wine\\\\x11 driver]") for line in lines):
+            _ensure_reg_section_entries(
+                lines,
+                "[Software\\\\Wine\\\\X11 Driver]",
+                (("Managed", "N"), ("Decorated", "Y"), ("GrabFullscreen", "N")),
+            )
 
 
 def ensure_wine_user_reg_defaults(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):

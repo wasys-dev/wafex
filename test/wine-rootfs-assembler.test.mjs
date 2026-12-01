@@ -2024,6 +2024,10 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
     assert.match(regX11, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="x11"/);
     assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\][^\n]*\n"Desktop"="Default"/);
     assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\\\\Desktops\][^\n]*\n"Default"="640x480"/);
+    assert.match(
+      regX11,
+      /\[Software\\\\Wine\\\\X11 Driver\][^\n]*\n"Managed"="N"\n"Decorated"="Y"\n"GrabFullscreen"="N"/,
+    );
 
     const workWayland = path.join(tmpDir, "work-wayland");
     execFileSync("python3", [
@@ -2038,6 +2042,27 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
     const regWayland = fs.readFileSync(path.join(workWayland, "rootfs/tmp/wineprefix/user.reg"), "utf8");
     assert.match(regWayland, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="wayland"/);
     assert.doesNotMatch(regWayland, /\[Software\\\\Wine\\\\Explorer\]/);
+    assert.doesNotMatch(regWayland, /\[Software\\\\Wine\\\\X11 Driver\]/);
+
+    const customPreseed = path.join(tmpDir, "preseed-custom-x11");
+    fs.mkdirSync(customPreseed, { recursive: true });
+    fs.writeFileSync(path.join(customPreseed, "system.reg"), "WINE REGISTRY Version 2\n");
+    fs.writeFileSync(
+      path.join(customPreseed, "user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\X11 Driver] 1700000000\n"Managed"="Y"\n',
+    );
+    const workCustom = path.join(tmpDir, "work-custom-x11");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workCustom,
+      "--preseed-prefix",
+      customPreseed,
+      "--include-xwayland",
+    ]);
+    const regCustom = fs.readFileSync(path.join(workCustom, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(regCustom, /\[Software\\\\Wine\\\\X11 Driver\][^\n]*\n"Managed"="Y"/);
+    assert.doesNotMatch(regCustom, /"Managed"="N"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
