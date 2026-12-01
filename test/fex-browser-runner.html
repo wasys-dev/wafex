@@ -724,8 +724,8 @@ try {
     throw new Error("disk mode must be snapshot, data-ext4, or opfs");
   }
   if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
-      runtimeSeconds < 1 || runtimeSeconds > 600) {
-    throw new Error("runtimeSeconds must be a decimal integer from 1 through 600");
+      runtimeSeconds < 1 || runtimeSeconds > 1200) {
+    throw new Error("runtimeSeconds must be a decimal integer from 1 through 1200");
   }
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
   const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });
