@@ -306,18 +306,27 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "  done\n"
         "  return 1\n"
         "}\n"
-        'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ] && [ -x /usr/local/bin/wineserver-wasm64 ] && ! has_wineserver_socket; then\n'
-        "  /usr/local/bin/wineserver-wasm64 -f -p >/dev/null 2>&1 &\n"
-        "  ws_i=0\n"
-        '  while [ "$ws_i" -lt 10 ]; do\n'
-        "    if has_wineserver_socket; then\n"
-        "      break\n"
-        "    fi\n"
-        "    if command -v sleep >/dev/null 2>&1; then\n"
-        "      sleep 1\n"
-        "    fi\n"
-        "    ws_i=$((ws_i + 1))\n"
-        "  done\n"
+        "if ! has_wineserver_socket; then\n"
+        "  ws_started=0\n"
+        '  if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ] && [ -x /usr/local/bin/wineserver-wasm64 ]; then\n'
+        "    /usr/local/bin/wineserver-wasm64 -f -p >/dev/null 2>&1 &\n"
+        "    ws_started=1\n"
+        '  elif [ "${FEX_USE_WASM64_WINESERVER:-0}" = "0" ] && [ -x /usr/lib/wine/wineserver64 ]; then\n'
+        "    /usr/lib/wine/wineserver64 -p >/dev/null 2>&1 &\n"
+        "    ws_started=1\n"
+        "  fi\n"
+        '  if [ "$ws_started" -eq 1 ]; then\n'
+        "    ws_i=0\n"
+        '    while [ "$ws_i" -lt 10 ]; do\n'
+        "      if has_wineserver_socket; then\n"
+        "        break\n"
+        "      fi\n"
+        "      if command -v sleep >/dev/null 2>&1; then\n"
+        "        sleep 1\n"
+        "      fi\n"
+        "      ws_i=$((ws_i + 1))\n"
+        "    done\n"
+        "  fi\n"
         "fi\n"
         'if [ "$#" -gt 0 ]; then\n'
         '  exec "$runner" explorer.exe /desktop=Default,640x480 "$@"\n'
