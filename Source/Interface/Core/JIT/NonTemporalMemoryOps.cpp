@@ -42,16 +42,16 @@ void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const 
   // MOVNTDQA checks the complete instruction's effective address alignment.
   // AVX2's 256-bit form is represented by two 128-bit loads: the first
   // requests 32-byte alignment and the second requests its natural 16 bytes.
-  auto& Function = Context.Function;
-  EmitValue(Function, Context.IR, Op->Addr, Context.GuestEntry);
-  Function.I64Const(static_cast<int64_t>(Op->Offset));
-  Function.I64Add();
-  Function.LocalTee(WasmScratchLocal0);
-  Function.I64Const(Op->RequiredAlignment - 1);
-  Function.I64And();
-  Function.I64Eqz();
-  Function.I32Eqz();
-  Function.If();
+  EmitValue(Context.Function, Context.IR, Op->Addr, Context.GuestEntry);
+  if (Op->Offset != 0) {
+    Context.Function.I64Const(static_cast<int64_t>(Op->Offset));
+    Context.Function.I64Add();
+  }
+  Context.Function.LocalTee(WasmScratchLocal0);
+  Context.Function.I64Const(Op->RequiredAlignment - 1);
+  Context.Function.I64And();
+  Context.Function.I32WrapI64();
+  Context.Function.If();
   EmitGuestFaultExit(Context,
                      IR::BreakDefinition {
                        .ErrorRegister = 0,
@@ -60,11 +60,11 @@ void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const 
                        .si_code = SI_KERNEL,
                      },
                      true);
-  Function.End();
+  Context.Function.End();
 
-  Function.LocalGet(WasmScratchLocal0);
+  Context.Function.LocalGet(WasmScratchLocal0);
   EmitGuestMemoryVectorLoad(Context, IR::OpSize::i128Bit);
-  Function.LocalSet(NonTemporalDestinationLocal(CodeNode));
+  Context.Function.LocalSet(NonTemporalDestinationLocal(CodeNode));
 }
 
 } // namespace FEXCore::CPU::Wasm64
