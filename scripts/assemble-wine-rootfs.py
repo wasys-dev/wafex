@@ -251,10 +251,14 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
         "fi\n"
         'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ]; then\n'
-        '  export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
-        'else\n'
+        "  if [ -x /usr/local/bin/wineserver-wasm64-fg ]; then\n"
+        '    export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64-fg}"\n'
+        "  else\n"
+        '    export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
+        "  fi\n"
+        "else\n"
         '  export WINESERVER="${WINESERVER:-/usr/lib/wine/wineserver64}"\n'
-        'fi\n'
+        "fi\n"
         'export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/i386-linux-gnu/wine/i386-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"\n'
         "if [ -f /etc/fonts/fonts.conf ]; then\n"
         '  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"\n'
@@ -271,6 +275,14 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         encoding="utf-8",
     )
     wine_fast_run.chmod(0o755)
+
+    wineserver_wasm64_fg = rootfs / "usr/local/bin/wineserver-wasm64-fg"
+    wineserver_wasm64_fg.write_text(
+        "#!/bin/sh\n"
+        'exec /usr/local/bin/wineserver-wasm64 -f "$@"\n',
+        encoding="utf-8",
+    )
+    wineserver_wasm64_fg.chmod(0o755)
 
     wine_desktop_warm = rootfs / "usr/local/bin/wine-desktop-warm"
     wine_desktop_warm.write_text(
@@ -310,7 +322,11 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'if [ "$#" -gt 0 ]; then\n'
         '  exec "$runner" explorer.exe /desktop=Default,640x480 "$@"\n'
         "fi\n"
-        '"$runner" explorer.exe /desktop=Default,640x480 >/dev/null 2>&1 &\n'
+        'if [ "${WINE_WARM_EXPLORER_ROOT:-0}" = "1" ]; then\n'
+        '  "$runner" explorer.exe /desktop >/dev/null 2>&1 &\n'
+        "else\n"
+        '  "$runner" explorer.exe /desktop=Default,640x480 >/dev/null 2>&1 &\n'
+        "fi\n"
         "desktop_pid=$!\n"
         'warm_secs="${WINE_DESKTOP_WARM_SECONDS:-0}"\n'
         "i=0\n"

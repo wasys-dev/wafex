@@ -802,11 +802,27 @@ VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInf
                                   const void* pAllocator, VkShaderModule* pShaderModule) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pShaderModule || !pCreateInfo->pCode || pCreateInfo->codeSize == 0) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkCreateShaderModule error dev=%p info=%p size=%zu\n",
+          static_cast<void*>(device), static_cast<const void*>(pCreateInfo),
+          pCreateInfo ? pCreateInfo->codeSize : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   const uint32_t off =
       device->AllocStaging(pCreateInfo->pCode, static_cast<uint32_t>(pCreateInfo->codeSize));
   if (off == UINT32_MAX) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateShaderModule OOM size=%zu\n",
+                                  pCreateInfo->codeSize);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
   auto* mod = new VkShaderModule_T();
@@ -818,6 +834,17 @@ VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInf
   pkt.code_size_bytes = static_cast<uint32_t>(pCreateInfo->codeSize);
   device->Enqueue(FEX_GPU_VK_CMD_CREATE_SHADER_MODULE, pkt);
   *pShaderModule = mod;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> shader_count{0};
+    const uint32_t idx = shader_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 5u) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateShaderModule #%u id=%u bytes=%zu\n",
+                                  idx + 1u, mod->id, pCreateInfo->codeSize);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   return VK_SUCCESS;
 }
 
@@ -1317,6 +1344,18 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE, pkt, pipe_flags);
     pPipelines[i] = pipe;
   }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> gfx_pipe_count{0};
+    const uint32_t idx = gfx_pipe_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 5u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkCreateGraphicsPipelines #%u count=%u first_id=%u\n",
+          idx + 1u, createInfoCount, createInfoCount > 0u ? pPipelines[0]->id : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   return VK_SUCCESS;
 }
 
@@ -1560,6 +1599,14 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
                            VkFence fence) {
   (void)fence;
   if (!queue || !queue->device) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkQueueSubmit error queue=%p dev=%p\n",
+                                  static_cast<void*>(queue),
+                                  queue ? static_cast<void*>(queue->device) : nullptr);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* dev = queue->device;
@@ -1635,6 +1682,13 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
   const int32_t rc = dev->SubmitLocked(FEX_GPU_SUBMIT_NONE);
   dev->staging_offset = 0u;
   if (rc < 0) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkQueueSubmit failed rc=%d cmdbufs=%u\n",
+                                  rc, total_cmdbufs);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   for (uint32_t s = 0; s < submitCount; ++s) {
@@ -1657,6 +1711,17 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
           }
         }
       }
+    }
+  }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> submit_count{0};
+    const uint32_t idx = submit_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 5u) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkQueueSubmit #%u submits=%u cmdbufs=%u\n",
+                                  idx + 1u, submitCount, total_cmdbufs);
+      WriteHostVkDebug(buf, n, sizeof(buf));
     }
   }
   return VK_SUCCESS;

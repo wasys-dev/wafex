@@ -16,24 +16,35 @@ void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR
   }
 
   const uint64_t Mask = static_cast<uint64_t>(Op->Alignment) - 1;
+  const IR::BreakDefinition FaultDef {
+    .ErrorRegister = 0,
+    .Signal = SIGSEGV,
+    .TrapNumber = FEXCore::X86State::X86_TRAPNO_GP,
+    .si_code = SI_KERNEL,
+  };
+
+  if (!Op->Addr.IsImmediate() && Context.IR.GetOp<IR::IROp_Header>(Op->Addr)->Op == IR::IROps::OP_INLINECONSTANT) {
+    const uint64_t Constant = Context.IR.GetOp<IR::IROp_InlineConstant>(Op->Addr)->Constant;
+    if ((Constant & Mask) == 0) {
+      return;
+    }
+    EmitGuestFaultExit(Context, FaultDef, true);
+    return;
+  }
+
   EmitValue(Context.Function, Context.IR, Op->Addr, Context.GuestEntry);
-  Context.Function.I64Const(static_cast<int64_t>(Mask));
-  Context.Function.I64And();
   if (Mask <= UINT32_MAX) {
     Context.Function.I32WrapI64();
+    Context.Function.I32Const(static_cast<int32_t>(Mask));
+    Context.Function.I32And();
   } else {
+    Context.Function.I64Const(static_cast<int64_t>(Mask));
+    Context.Function.I64And();
     Context.Function.I64Eqz();
     Context.Function.I32Eqz();
   }
   Context.Function.If();
-  EmitGuestFaultExit(Context,
-                     IR::BreakDefinition {
-                       .ErrorRegister = 0,
-                       .Signal = SIGSEGV,
-                       .TrapNumber = FEXCore::X86State::X86_TRAPNO_GP,
-                       .si_code = SI_KERNEL,
-                     },
-                     true);
+  EmitGuestFaultExit(Context, FaultDef, true);
   Context.Function.End();
 }
 
