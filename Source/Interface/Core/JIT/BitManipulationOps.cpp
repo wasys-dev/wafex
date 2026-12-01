@@ -30,95 +30,73 @@ namespace {
     Function.LocalSet(MaskLocal);
   }
 
-  void EmitPDep(LoweringContext& Context, const IR::IROp_Header* IROp, const IR::IROp_PDep* Op, uint32_t DestinationLocal) {
+  void EmitLoadNormalizedOperands(LoweringContext& Context, IR::OpSize Size, IR::OrderedNodeWrapper First,
+                                  IR::OrderedNodeWrapper Second) {
+    auto& Function = Context.Function;
+    // Save both operands before touching the destination: the IR result may
+    // share its physical GPR with either input.
+    EmitValue(Function, Context.IR, First, Context.GuestEntry);
+    NormalizeIntegerTop(Function, Size);
+    Function.LocalSet(WasmScratchLocal0);
+    EmitValue(Function, Context.IR, Second, Context.GuestEntry);
+    NormalizeIntegerTop(Function, Size);
+    Function.LocalSet(WasmScratchLocal1);
+  }
+
+  void EmitParallelBitOp(LoweringContext& Context, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Input,
+                         IR::OrderedNodeWrapper Mask, uint32_t DestinationLocal, bool IsDeposit) {
     auto& Function = Context.Function;
     const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
 
-    // Save both operands before touching the destination: the IR result may
-    // share its physical GPR with either input.
-    EmitValue(Function, Context.IR, Op->Input, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, Context.IR, Op->Mask, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal1);
+    EmitLoadNormalizedOperands(Context, IROp->Size, Input, Mask);
     Function.I64Const(0);
     Function.LocalSet(DestinationLocal);
+    if (!IsDeposit) {
+      Function.I64Const(1);
+      Function.LocalSet(WasmScratchLocal2);
+    }
 
     // A fixed-width pass over the operand avoids needing a backend loop exit
     // instruction. Empty mask bits yield a zero low-set-bit and do no work.
     for (uint32_t Bit = 0; Bit < Width; ++Bit) {
       EmitLowestSetMaskBit(Function, WasmScratchLocal1, WasmArithmeticResultLocal);
 
-      // The low input bit selects whether the mask's low set bit is deposited.
       Function.I64Const(0);
       Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Sub();
-      Function.LocalGet(WasmArithmeticResultLocal);
+      if (IsDeposit) {
+        // The low input bit selects whether the mask's low set bit is deposited.
+        Function.I64Const(1);
+        Function.I64And();
+        Function.I64Sub();
+        Function.LocalGet(WasmArithmeticResultLocal);
+      } else {
+        // Pack each selected input bit into successively higher output positions.
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64And();
+        Function.I64Eqz();
+        Function.I32Eqz();
+        Function.I64ExtendI32U();
+        Function.I64Sub();
+        Function.LocalGet(WasmScratchLocal2);
+      }
       Function.I64And();
       Function.LocalGet(DestinationLocal);
       Function.I64Or();
       Function.LocalSet(DestinationLocal);
 
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(1);
-      Function.I64ShrU();
-      Function.LocalSet(WasmScratchLocal0);
+      if (IsDeposit) {
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I64Const(1);
+        Function.I64ShrU();
+        Function.LocalSet(WasmScratchLocal0);
+      } else {
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Const(1);
+        Function.I64Shl();
+        Function.LocalSet(WasmScratchLocal2);
+      }
       EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
     }
-
-    Function.LocalGet(DestinationLocal);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(DestinationLocal);
-  }
-
-  void EmitPExt(LoweringContext& Context, const IR::IROp_Header* IROp, const IR::IROp_PExt* Op, uint32_t DestinationLocal) {
-    auto& Function = Context.Function;
-    const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
-
-    // Both inputs are captured before writing the result so output/input
-    // register aliases are safe.
-    EmitValue(Function, Context.IR, Op->Input, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, Context.IR, Op->Mask, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal1);
-    Function.I64Const(0);
-    Function.LocalSet(DestinationLocal);
-    Function.I64Const(1);
-    Function.LocalSet(WasmScratchLocal2);
-
-    for (uint32_t Bit = 0; Bit < Width; ++Bit) {
-      EmitLowestSetMaskBit(Function, WasmScratchLocal1, WasmArithmeticResultLocal);
-
-      // Pack each selected input bit into successively higher output positions.
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64And();
-      Function.I64Eqz();
-      Function.I32Eqz();
-      Function.I64ExtendI32U();
-      Function.I64Sub();
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64And();
-      Function.LocalGet(DestinationLocal);
-      Function.I64Or();
-      Function.LocalSet(DestinationLocal);
-
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Const(1);
-      Function.I64Shl();
-      Function.LocalSet(WasmScratchLocal2);
-      EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
-    }
-
-    Function.LocalGet(DestinationLocal);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(DestinationLocal);
   }
 } // namespace
 
@@ -132,38 +110,35 @@ void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::I
     const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
     Require(Op->LSB < Width, "Wasm64 Extr LSB {} is outside the i{} result", Op->LSB, Width);
 
+    if (Op->LSB == 0) {
+      EmitValue(Function, Context.IR, Op->Lower, Context.GuestEntry);
+      NormalizeIntegerTop(Function, IROp->Size);
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
     // Load both halves before writing the result so either operand may alias
     // the destination physical register.
-    EmitValue(Function, Context.IR, Op->Upper, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, Context.IR, Op->Lower, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal1);
-
-    if (Op->LSB == 0) {
-      Function.LocalGet(WasmScratchLocal1);
-    } else {
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Const(Op->LSB);
-      Function.I64ShrU();
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(Width - Op->LSB);
-      Function.I64Shl();
-      Function.I64Or();
-    }
+    EmitLoadNormalizedOperands(Context, IROp->Size, Op->Upper, Op->Lower);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(Op->LSB);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(Width - Op->LSB);
+    Function.I64Shl();
+    Function.I64Or();
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(DestinationLocal);
     return;
   }
   case IR::IROps::OP_PDEP: {
     const auto* Op = Context.IR.GetOp<IR::IROp_PDep>(CodeNode);
-    EmitPDep(Context, IROp, Op, DestinationLocal);
+    EmitParallelBitOp(Context, IROp, Op->Input, Op->Mask, DestinationLocal, true);
     return;
   }
   case IR::IROps::OP_PEXT: {
     const auto* Op = Context.IR.GetOp<IR::IROp_PExt>(CodeNode);
-    EmitPExt(Context, IROp, Op, DestinationLocal);
+    EmitParallelBitOp(Context, IROp, Op->Input, Op->Mask, DestinationLocal, false);
     return;
   }
   case IR::IROps::OP_MASKGENERATEFROMBITWIDTH: {
@@ -176,14 +151,11 @@ void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::I
     EmitValue(Function, Context.IR, Op->BitWidth, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal0);
     Function.I64Const(-1);
+    Function.I64Const(-1);
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Shl();
     Function.I64Const(-1);
     Function.I64Xor();
-    Function.LocalSet(WasmArithmeticResultLocal);
-
-    Function.I64Const(-1);
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Eqz();
     Function.Select();
