@@ -6156,3 +6156,11 @@ machine and both devices closed, page and browser closed):
 - **Chrome 153 NVIDIA Lovelace (`runtimeSeconds=600`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
   - **Root-Cause Pin**: `explorer.exe /desktop=shell,640x480` (`0044`) creates virtual desktop `"shell"`, so launching `dxvk_present.exe` (`0050`) separately via `wine-x11-run` targets `"Default"` desktop -> `0050:err:win:get_desktop_window failed to start explorer c00000e5` -> `nodrv_CreateWindow`. Running `explorer.exe /desktop=shell,640x480 <app>` (or `WINE_DESKTOP=shell`) puts the app directly on the `"shell"` desktop where `winex11.drv` is loaded.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
+
+## Wave 67 (`wl_shm_pool.resize` + `CLOCK_MONOTONIC` Callback + `Default` Desktop + Vulkan Limits/Formats)
+- **Merged**: `fex-wasm-jit` `75f2709` (`@code-cache` `140c597`, `@public-ntfs` `351483c`, `@x87-fwait` `211e775`, `@remap-alias` `27513d7`), `HighCWu/distro` `3c49013` (`@mntns-ioctl` `3c49013`, `umask-stat-perm-runtime` dual-arch test).
+- **Gates**: Host CTest `30/30` passed (`1.36s`), Node full suite `0` fail, 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN`, incremental wasm64 `FEX` + `FEXServer` rebuilt & synced, 5-round idle benchmark (`bench-w67.json` vs `bench-baseline-w11.json`): `display_imports_blit` `42255.108 GiB/s` (`+386.76%`), `gpu_command_ring_throughput` `2258.93M packets/s` (`+49.48%`), `naga_spirv_bridge_compile` `1.086 us/op` (`-93.28%`), `wasm_js_boundary_latency` `10.807 ns/call` (`-21.15%`).
+- **Chrome 153 NVIDIA Lovelace (`runtimeSeconds=600`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
+  - `dxvk-x11-desktop` and `notepad-x11-desktop` both mounted `ext4` cleanly (`preseededSystemRegBytes=1815502`, `preseededHasNotepad=true`), reached `surface #1: 640x480 (presents=1, fps=0.0, windows=1) scanout=canvas2d` (`nonZero=4833`, `sum=767573`, `hash=dc35d128`) at `+75s`, with `PAGE_ERRORS: []`.
+  - **Diagnostic pin**: `w67_runner` stdout was not captured in `globalThis.__fexConsoleLog` after `EXT4-fs (vda)` (`presents=1` stayed static through `+585s`), so Wave 68 must route runner/app stdout explicitly to `/dev/hvc0` and diagnose why `Xwayland` / `wine-desktop-warm` stalled at `presents=1`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
