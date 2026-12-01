@@ -67,19 +67,19 @@ void EmitPairFPRValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListVi
 
 void EmitPairEffectiveAddress(CodeEmitter::FunctionEmitter& Function, int64_t Offset) {
   Function.LocalGet(WasmScratchLocal0);
-  Function.I64Const(Offset);
-  Function.I64Add();
+  if (Offset != 0) {
+    Function.I64Const(Offset);
+    Function.I64Add();
+  }
 }
 
 void EmitPairLoad(LoweringContext& Context, IR::RegClass Class, IR::OpSize Size, int64_t ElementOffset) {
-  auto& Function = Context.Function;
+  EmitPairEffectiveAddress(Context.Function, ElementOffset);
   if (Class == IR::RegClass::GPR) {
-    EmitPairEffectiveAddress(Function, ElementOffset);
     EmitGuestMemoryLoad(Context, Size);
     return;
   }
 
-  EmitPairEffectiveAddress(Function, ElementOffset);
   EmitGuestMemoryVectorLoad(Context, Size);
 }
 
