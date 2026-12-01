@@ -129,6 +129,13 @@ namespace {
     Function.LocalSet(*Destination);
   }
 
+  void EmitNegateLocal(CodeEmitter::FunctionEmitter& Function, uint32_t Local) {
+    Function.I64Const(0);
+    Function.LocalGet(Local);
+    Function.I64Sub();
+    Function.LocalSet(Local);
+  }
+
   void EmitUnsignedLongDivide64(LoweringContext& Context, IR::OrderedNodeWrapper Lower, IR::OrderedNodeWrapper Upper,
                                 IR::OrderedNodeWrapper Divisor, std::optional<uint32_t> QuotientDestination,
                                 std::optional<uint32_t> RemainderDestination,
@@ -149,19 +156,12 @@ namespace {
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(63);
       Function.I64ShrU();
-      Function.I64Const(1);
-      Function.I64And();
       Function.LocalGet(WasmScratchLocal1);
       Function.I64Const(63);
       Function.I64ShrU();
       Function.I64Const(1);
-      Function.I64And();
-      Function.I64Const(1);
       Function.I64Shl();
       Function.I64Or();
-      Function.LocalSet(WasmArithmeticResultLocal);
-    } else {
-      Function.I64Const(0);
       Function.LocalSet(WasmArithmeticResultLocal);
     }
 
@@ -176,15 +176,11 @@ namespace {
       // two-word two's-complement value, lowAbs = 0 - low and
       // highAbs = ~high + (lowAbs == 0).
       Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Eqz();
-      Function.I32Eqz();
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32And();
       Function.If();
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Sub();
-      Function.LocalSet(WasmScratchLocal2);
+      EmitNegateLocal(Function, WasmScratchLocal2);
 
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(-1);
@@ -198,15 +194,11 @@ namespace {
 
       // abs(INT64_MIN) is the unsigned value 2^63 and remains representable.
       Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(2);
-      Function.I64And();
-      Function.I64Eqz();
-      Function.I32Eqz();
+      Function.I32WrapI64();
+      Function.I32Const(2);
+      Function.I32And();
       Function.If();
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Sub();
-      Function.LocalSet(WasmScratchLocal1);
+      EmitNegateLocal(Function, WasmScratchLocal1);
       Function.End();
     }
 
@@ -258,24 +250,25 @@ namespace {
     }
 
     if (Signed) {
-      // Reject a magnitude that cannot be represented with the quotient's
-      // sign. The negative endpoint may have magnitude exactly 2^63.
+      // Quotient sign is dividend XOR divisor; reject a magnitude that cannot
+      // be represented with that sign (negative endpoint may be 2^63).
       Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64And();
+      Function.I32WrapI64();
       Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64ShrU();
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Xor();
-      Function.I64Eqz();
-      Function.I32Eqz();
+      Function.I32WrapI64();
+      Function.I32Const(1);
+      Function.I32ShrU();
+      Function.I32Xor();
+      Function.I32Const(1);
+      Function.I32And();
       Function.If();
       Function.LocalGet(WasmScratchLocal2);
       Function.I64Const(INT64_MIN);
       Function.I64GtU();
       EmitGuestFaultIf(Context);
+      if (QuotientDestination) {
+        EmitNegateLocal(Function, WasmScratchLocal2);
+      }
       Function.Else();
       Function.LocalGet(WasmScratchLocal2);
       Function.I64Const(INT64_MAX);
@@ -283,37 +276,16 @@ namespace {
       EmitGuestFaultIf(Context);
       Function.End();
 
-      // Quotient sign is dividend XOR divisor; remainder sign follows the
-      // dividend, matching signed x86 division.
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64And();
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64ShrU();
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Xor();
-      Function.I64Eqz();
-      Function.I32Eqz();
-      Function.If();
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I64Sub();
-      Function.LocalSet(WasmScratchLocal2);
-      Function.End();
-
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Eqz();
-      Function.I32Eqz();
-      Function.If();
-      Function.I64Const(0);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Sub();
-      Function.LocalSet(WasmScratchLocal0);
-      Function.End();
+      // Remainder sign follows the dividend, matching signed x86 division.
+      if (RemainderDestination) {
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I32WrapI64();
+        Function.I32Const(1);
+        Function.I32And();
+        Function.If();
+        EmitNegateLocal(Function, WasmScratchLocal0);
+        Function.End();
+      }
     }
 
     // Both signed-adjusted results are ready before committing either output.
@@ -350,7 +322,7 @@ namespace {
     Function.LocalGet(WasmScratchLocal1);
     Function.I64Eqz();
     EmitGuestFaultIf(Context);
-    if (Signed) {
+    if (Signed && (Width == 64 || (Width == 32 && HasUpper))) {
       Function.LocalGet(WasmScratchLocal0);
       Function.I64Const(INT64_MIN);
       Function.I64Eq();
@@ -361,27 +333,31 @@ namespace {
       EmitGuestFaultIf(Context);
     }
 
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    if (Signed) {
-      Function.I64DivS();
-    } else {
-      Function.I64DivU();
-    }
-    Function.LocalSet(WasmScratchLocal2);
+    if (QuotientDestination || Width < 64) {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64DivS();
+      } else {
+        Function.I64DivU();
+      }
+      Function.LocalSet(WasmScratchLocal2);
 
-    if (Width < 64) {
-      EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, Width, Signed);
+      if (Width < 64) {
+        EmitRequireNarrowQuotientFits(Context, WasmScratchLocal2, Width, Signed);
+      }
     }
 
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    if (Signed) {
-      Function.I64RemS();
-    } else {
-      Function.I64RemU();
+    if (RemainderDestination) {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      if (Signed) {
+        Function.I64RemS();
+      } else {
+        Function.I64RemU();
+      }
+      Function.LocalSet(WasmArithmeticResultLocal);
     }
-    Function.LocalSet(WasmArithmeticResultLocal);
 
     // Commit only after both results exist in scratch locals. The output
     // registers may alias Lower, Upper, or Divisor.
