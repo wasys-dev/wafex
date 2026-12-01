@@ -6188,3 +6188,13 @@ machine and both devices closed, page and browser closed):
   - **Refcounting Verified**: `[XWAYLAND] [fex-wl] wl_surface_commit w=640 h=480 has_buf=1` (`+45s` / `+60s`, `surface #1: 640x480 (presents=1)`).
   - **Boot Bottleneck Pinned**: `W70_WINESERVER_WARM=0` (`wineserver-wasm64 -p 1200` still not ready in 20s) and `0024:err:environ:run_wineboot boot event wait timed out` burned **`480s` (`+0s..+480s`)** before `explorer.exe` (`0044`) loaded `winex11.drv` (`+750s`) and `uxtheme.dll` (`+840s`). Wave 71 must bypass the 480s `wineboot` wait (e.g. compare `FEX_USE_WASM64_WINESERVER=0` / check why `wineserver-wasm64 -p 1200` didn't create socket in 20s, and why `002c` `wineboot.exe` hung at `ole32.dll`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
+
+## Wave 71 (`--cpus 4` Boot, Pointer Frame + DXVK Props2 Audit & Xwayland/Wineserver Runner Pins)
+- **Merged**: `fex-wasm-jit` `e4ac5c0` (`c17f203` octopus + `write(STDERR_FILENO)` host-thunk fix; `@public-ntfs` `fdfec85`, `@code-cache` `83ad418`, `@x87-fwait` `4a4c88e`, `@remap-alias` `2d89011`), `HighCWu/distro` `34fd48d` (`@mntns-ioctl` `34fd48d`, `getpriority-setpriority-runtime` dual-arch test).
+- **Gates**: Host CTest `30/30` passed (`0.55s`), Node full suite `155/155` passed (`0` fail), 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN`, incremental wasm64 `FEX` + `FEXServer` rebuilt & synced, 5-round idle benchmark (`bench-w71.json` vs `bench-baseline-w11.json`): `display_imports_blit` `77821.554 GiB/s` (`+796.47%`), `gpu_command_ring_throughput` `3737.01M packets/s` (`+147.30%`), `naga_spirv_bridge_compile` `0.732 us/op` (`-95.47%`), `wasm_js_boundary_latency` `11.141 ns/call` (`-18.71%`).
+- **Chrome 153 NVIDIA Lovelace (`--cpus 4`, `runtimeSeconds=900`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
+  - **4-CPU Boot & Runner Pin**: `--cpus 4` booted all 4 CPUs (`Hello from cpu 1..3`) and entered `chroot("/mnt/data")` in ~20s, surfacing 3 exact runner/env pins in 23s (`dxvk` & `notepad`):
+    1. `[XWAYLAND] could not connect to wayland server` (`w71_runner` unset `WAYLAND_DISPLAY` before spawning `Xwayland`; `Xwayland` needs `WAYLAND_DISPLAY=wayland-0` + `XDG_RUNTIME_DIR=/tmp`, whereas `wine-x11-run` unsets `WAYLAND_DISPLAY` for Wine).
+    2. `[WINESERVER] execv: Exec format error` (`wineserver-wasm64` is a raw `.wasm` binary; inside FEX `chroot("/mnt/data")`, `execv` needs native wasm64 launch or `FEX_USE_WASM64_WINESERVER=0` / `/usr/lib/wine/wineserver64`).
+    3. `[APP] /usr/local/bin/wine-desktop-warm: 27: sleep: not found` (`PATH` was not exported in `w71_runner`, so `wine-desktop-warm` could not resolve `/bin/sleep`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
