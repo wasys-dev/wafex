@@ -6103,3 +6103,15 @@ machine and both devices closed, page and browser closed):
     - `dxvk-wayland-direct` & `notepad-wayland-direct`: `explorer.exe` bound `zxdg_output_manager_v1` (id=`9`) and **loaded `L"winewayland.drv"` for the first time** (`[121.64]`, `[149.06]`), no longer falling back to `winex11.drv`; `0024` (`dxvk_present.exe`) still hit `nodrv_CreateWindow` because `0024` created its window `1.6s` after `004c` loaded `winewayland.drv`.
     - `dxvk-x11-desktop` & `notepad-x11-desktop`: `004c` (`explorer.exe /desktop=shell,640x480`) spawned `dxvk_present.exe` (`[156.81]`) and `notepad.exe`, entered `desktop message loop starting on hwnd 00000000C0000005` (`[162.86]` / `[198.70]`), yet child processes (`0058`, `0064`) still hit `nodrv_CreateWindow` (`L"The explorer process failed to start."`) and `init_vulkan` failed.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
+
+
+### Wave 61 (2026-12-01) — `wl_display_connect` Env Check, `wine-x11-run` `user.reg` Rewrite, WebGPU `high-performance` Probe & `FloatIntegerOps`
+- **Octopus Merge**: `fex-wasm-jit` `5f9a0cf` (`08fc19a`, `8b04435`, `9bd744e`, `334c422`), `HighCWu/distro` `124d493` (`distro/truncate-ftruncate-runtime`).
+- **Verification**:
+  - Host CTest `30/30` (`1.16 sec`), Node full suite `152/152` (`NAGA_SPV_WGSL_WASM`, `0` fail), 7 thunks rebuilt (`THUNKS_7_LIBSTDCXX_CLEAN`, `Xwayland` `48/48` Wayland & `310/310` GL missing: `[]`), `FEX`+`FEXServer` wasm64 & `gui-smoke-runtime` rebuilt.
+  - `bench-w61.json` vs `bench-baseline-w11.json` (0 regressions): `display_imports_blit` `8680.91 -> 86280.06 GiB/s` (`+893.91%`), `gpu_command_ring_throughput` `1.51B -> 4.22B packets/s` (`+178.79%`), `naga_spirv_bridge_compile` `16.16 -> 0.76 us/op` (`-95.31%`), `opfs_block_device_io` `731.85 -> 1019.80 MiB/s` (`+39.35%`), `wasm_js_boundary_latency` `13.71 -> 10.06 ns/call` (`-26.65%`).
+  - Chrome 153 Lovelace (`wine9-w61.ext4`, `preseededSystemRegBytes=91712`, `PAGE_ERRORS: []`):
+    - **Hardware GPU Probe**: `GPU_STATUS` reported **`gpu=webgpu:lovelace (idle)`** across all 3 runs (`powerPreference: "high-performance"`).
+    - **Pure X11 (`dxvk-x11-desktop`, `notepad-x11-desktop`)**: **ZERO** `0xfffffeb584b0` / `info[0]=8` faults (eliminated `winewayland.drv` hijacking), filled 640x480 canvas (`nonZero=307200`, `coloredCount=4833`), reached `load_graphics_driver driver L"winex11.drv"` -> `shellwindows_init` -> `start_rpcss`, then hit 280s watchdog (`W61_WINESERVER_WARM rc=127` fell back to x86 `wineserver64`).
+    - **Wayland Root Cause (`dxvk-wayland-direct`)**: `+loaddll,+seh,+waylanddrv` pinned `0xffffff78255a` (`rdi=0`) immediately after `zxdg_output_manager_v1` `id=9` because `FlushPendingGuestEvents()` fired `wl_output.done()` before `zxdg_output` (`logical_position`/`logical_size`/`name`/`description`), causing `free_modref Unloaded module winewayland.drv` and dangling `0xfffffeb584b0`/`0xfffffeb63f60` (`info[0]=8`) pointers.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo isolation `CLEAN`, `LGPL_HITS=NONE`.
