@@ -1001,7 +1001,9 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
       ],
       { encoding: "utf8" },
     );
-    assert.equal(JSON.parse(fs.readFileSync(manifest1, "utf8")).preseededHasKernel32, false);
+    const m1 = JSON.parse(fs.readFileSync(manifest1, "utf8"));
+    assert.equal(m1.preseededHasKernel32, false);
+    assert.equal(m1.preseededHasNotepad, false);
 
     const fastRunText = fs.readFileSync(path.join(workDir1, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
     assert.match(
@@ -1031,7 +1033,29 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
       ],
       { encoding: "utf8" },
     );
-    assert.equal(JSON.parse(fs.readFileSync(manifest2, "utf8")).preseededHasKernel32, true);
+    const m2 = JSON.parse(fs.readFileSync(manifest2, "utf8"));
+    assert.equal(m2.preseededHasKernel32, true);
+    assert.equal(m2.preseededHasNotepad, false);
+
+    fs.writeFileSync(path.join(preseedWithK32, "drive_c/windows/system32/notepad.exe"), "MZ");
+    const workDir3 = path.join(tmpDir, "work3");
+    const manifest3 = path.join(tmpDir, "manifest3.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir3,
+        "--preseed-prefix",
+        preseedWithK32,
+        "--manifest-out",
+        manifest3,
+      ],
+      { encoding: "utf8" },
+    );
+    const m3 = JSON.parse(fs.readFileSync(manifest3, "utf8"));
+    assert.equal(m3.preseededHasKernel32, true);
+    assert.equal(m3.preseededHasNotepad, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

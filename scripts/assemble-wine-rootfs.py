@@ -1132,6 +1132,10 @@ def main():
             args.preseed_prefix is not None
             and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
         ),
+        "preseededHasNotepad": bool(
+            args.preseed_prefix is not None
+            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/notepad.exe").is_file()
+        ),
         "preseededSystemRegBytes": inspect_preseed_system_reg(args.preseed_prefix)[0],
         "preseededSystemRegHasHeader": inspect_preseed_system_reg(args.preseed_prefix)[1],
         "preseededDisableTimestamp": bool(
