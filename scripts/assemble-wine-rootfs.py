@@ -226,6 +226,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEARCH="${WINEARCH:-win64}"\n'
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
+        'export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"\n'
         'if [ -z "${DISPLAY:-}" ]; then\n'
         '  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
         '  export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
@@ -942,6 +943,13 @@ def main():
         work_dir.mkdir(parents=True, exist_ok=True)
         debs_dir.mkdir(parents=True, exist_ok=True)
         stage_rootfs(rootfs, [], [])
+        if args.include_xwayland or "x11" in graphics_drivers.split(","):
+            tmp_dir = rootfs / "tmp"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_dir.chmod(0o1777)
+            x11_unix_dir = tmp_dir / ".X11-unix"
+            x11_unix_dir.mkdir(parents=True, exist_ok=True)
+            x11_unix_dir.chmod(0o1777)
 
         if args.download_apt:
             pkgs = resolve_apt_packages(apt_packages)

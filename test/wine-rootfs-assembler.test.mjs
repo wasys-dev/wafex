@@ -1844,3 +1844,40 @@ test("assemble-wine-rootfs scrubs stale /tmp/.wine-* and /tmp/wine-*, sets 01777
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs pre-creates /tmp/.X11-unix with 01777 and exports DXVK_LOG_PATH=none in wine-fast-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-x11-unix-dxvk-log-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--include-xwayland",
+    ]);
+
+    const tmpStat = fs.statSync(path.join(workDir, "rootfs/tmp"));
+    const x11Stat = fs.statSync(path.join(workDir, "rootfs/tmp/.X11-unix"));
+    assert.equal(tmpStat.mode & 0o7777, 0o1777);
+    assert.equal(x11Stat.mode & 0o7777, 0o1777);
+
+    const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const defaultEnvOut = execFileSync(fastRunPath, [], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/env" },
+    });
+    assert.match(defaultEnvOut, /^DXVK_LOG_PATH=none$/m);
+
+    const customEnvOut = execFileSync(fastRunPath, [], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/env",
+        DXVK_LOG_PATH: "/tmp/dxvk-logs",
+      },
+    });
+    assert.match(customEnvOut, /^DXVK_LOG_PATH=\/tmp\/dxvk-logs$/m);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

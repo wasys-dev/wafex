@@ -1052,6 +1052,7 @@ export function createVulkanWebGPUExecutor({
       mruBindGroupHits: 0,
       packetsProcessed: 0,
       swapchainPresents: 0,
+      shaderModuleErrors: 0,
       lastClearColor: null,
     },
     activeSwapchainId: 0,
@@ -1648,16 +1649,20 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN: {
           const scFormat = vkFormatToWebGpu(cmd.format, device) ?? format;
           const minImageCount = Math.max(2, Math.min(8, (cmd.minImageCount | 0) || 2));
-          state.swapchains.set(cmd.swapchainId, {
+          let configuredFormat = scFormat;
+          let supportsCopyDst = true;
+          const scEntry = {
             dispHandle: cmd.dispHandle,
             width: cmd.width,
             height: cmd.height,
             format: cmd.format,
-            wgpuFormat: scFormat,
+            wgpuFormat: configuredFormat,
+            supportsCopyDst,
             minImageCount,
             imageLayouts: new Array(minImageCount).fill(0),
             lastPresentedImageIndex: -1,
-          });
+          };
+          state.swapchains.set(cmd.swapchainId, scEntry);
           if (state.mruSwapchainId === cmd.swapchainId) {
             state.mruSwapchainId = -1;
             state.mruSwapchain = null;
@@ -1671,41 +1676,52 @@ export function createVulkanWebGPUExecutor({
             }
           }
           if (typeof canvasContext?.configure === "function") {
-            try {
-              canvasContext.configure({
-                device,
-                format: scFormat,
-                alphaMode: "opaque",
-              });
-            } catch {
-              if (scFormat !== format) {
-                try {
-                  canvasContext.configure({
-                    device,
-                    format,
-                    alphaMode: "opaque",
-                  });
-                } catch {}
-              }
+            const attempts = [
+              { fmt: scFormat, usage: 0x10 | 0x08, copyDst: true },
+              { fmt: scFormat, usage: null, copyDst: false },
+            ];
+            if (scFormat !== format) {
+              attempts.push(
+                { fmt: format, usage: 0x10 | 0x08, copyDst: true },
+                { fmt: format, usage: null, copyDst: false },
+              );
             }
+            for (const attempt of attempts) {
+              try {
+                const desc =
+                  attempt.usage !== null
+                    ? { device, format: attempt.fmt, usage: attempt.usage, alphaMode: "opaque" }
+                    : { device, format: attempt.fmt, alphaMode: "opaque" };
+                canvasContext.configure(desc);
+                configuredFormat = attempt.fmt;
+                supportsCopyDst = attempt.copyDst;
+                break;
+              } catch {}
+            }
+            scEntry.wgpuFormat = configuredFormat;
+            scEntry.supportsCopyDst = supportsCopyDst;
           }
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
-          const compiled = compileSpirvToWgsl(cmd.code, {
-            stageHint: cmd.stageHint,
-            cache: wgslCache,
-            precompiledWgsl,
-            persistentCache,
-            nagaCompile,
-          });
-          const module = device.createShaderModule({ code: compiled.wgsl });
-          state.shaders.set(cmd.moduleId, {
-            module,
-            wgsl: compiled.wgsl,
-            hash: compiled.hash,
-            pushConstantGroup: compiled.pushConstantGroup ?? null,
-          });
+          try {
+            const compiled = compileSpirvToWgsl(cmd.code, {
+              stageHint: cmd.stageHint,
+              cache: wgslCache,
+              precompiledWgsl,
+              persistentCache,
+              nagaCompile,
+            });
+            const module = device.createShaderModule({ code: compiled.wgsl });
+            state.shaders.set(cmd.moduleId, {
+              module,
+              wgsl: compiled.wgsl,
+              hash: compiled.hash,
+              pushConstantGroup: compiled.pushConstantGroup ?? null,
+            });
+          } catch {
+            state.stats.shaderModuleErrors++;
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_BUFFER: {
@@ -3021,7 +3037,7 @@ export function createVulkanWebGPUExecutor({
           const scId = cmd.swapchainId || state.activeSwapchainId;
           const sc = getSwapchainFast(scId);
           const srcImageId = cmd.srcImageId || cmd.imageId || 0;
-          if (srcImageId) {
+          if (srcImageId && sc?.supportsCopyDst !== false) {
             const srcTex = getImageFast(srcImageId);
             const dstTex = getFrameSwapchainTex();
             if (srcTex && dstTex) {
@@ -3029,12 +3045,14 @@ export function createVulkanWebGPUExecutor({
               endRender();
               const w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, state.imageMeta.get(srcImageId)?.width || sc?.width || 256));
               const h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, state.imageMeta.get(srcImageId)?.height || sc?.height || 256));
-              ensureEncoder().copyTextureToTexture?.(
-                { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
-                { texture: dstTex, origin: { x: 0, y: 0, z: 0 } },
-                { width: w, height: h, depthOrArrayLayers: 1 },
-              );
-              didRecordEncoderWork = true;
+              try {
+                ensureEncoder().copyTextureToTexture?.(
+                  { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
+                  { texture: dstTex, origin: { x: 0, y: 0, z: 0 } },
+                  { width: w, height: h, depthOrArrayLayers: 1 },
+                );
+                didRecordEncoderWork = true;
+              } catch {}
             }
           }
           flushEncoder();
@@ -3304,6 +3322,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       mruBindGroupHits: state.stats.mruBindGroupHits,
       packetsProcessed: state.stats.packetsProcessed,
       swapchainPresents: state.stats.swapchainPresents,
+      shaderModuleErrors: state.stats.shaderModuleErrors,
       lastClearColor: state.stats.lastClearColor ? { ...state.stats.lastClearColor } : null,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,
