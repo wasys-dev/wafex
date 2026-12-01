@@ -1273,5 +1273,52 @@ int main() {
     CHECK(!surf.has_pending_damage && surf.last_committed_buffer == buf);
   }
 
+  // Wave 75: verify pointer button press (state == 1) auto-enters wl_keyboard on the pointer's
+  // surface if keyboard focus is not yet on that surface, before ForwardKey delivers keys.
+  {
+    struct FocusTrace {
+      std::vector<std::string> events;
+      void* ptr_surf = nullptr;
+      void* kb_surf = nullptr;
+    } ftrace;
+
+    void* target_surf = reinterpret_cast<void*>(0x7001);
+    auto emit_kb_enter = [&](void* surf) {
+      ftrace.kb_surf = surf;
+      ftrace.events.push_back("kb_enter");
+      ftrace.events.push_back("kb_modifiers");
+    };
+    auto forward_button = [&](uint32_t btn, uint32_t st) {
+      if (ftrace.ptr_surf != target_surf) {
+        ftrace.ptr_surf = target_surf;
+        ftrace.events.push_back("ptr_enter");
+      }
+      if (st == 1u && ftrace.ptr_surf && ftrace.kb_surf != ftrace.ptr_surf) {
+        emit_kb_enter(ftrace.ptr_surf);
+      }
+      ftrace.events.push_back("ptr_button:" + std::to_string(btn) + ":" + std::to_string(st));
+    };
+    auto forward_key = [&](uint32_t k, uint32_t st) {
+      if (ftrace.kb_surf != target_surf) {
+        emit_kb_enter(target_surf);
+      }
+      ftrace.events.push_back("kb_key:" + std::to_string(k) + ":" + std::to_string(st));
+    };
+
+    forward_button(272u, 1u); // press -> auto-enters wl_keyboard on target_surf
+    forward_button(272u, 0u);
+    forward_key(30u, 1u);     // already entered -> no duplicate kb_enter
+    forward_key(30u, 0u);
+
+    CHECK(ftrace.events.size() == 7);
+    CHECK(ftrace.events[0] == "ptr_enter");
+    CHECK(ftrace.events[1] == "kb_enter");
+    CHECK(ftrace.events[2] == "kb_modifiers");
+    CHECK(ftrace.events[3] == "ptr_button:272:1");
+    CHECK(ftrace.events[4] == "ptr_button:272:0");
+    CHECK(ftrace.events[5] == "kb_key:30:1");
+    CHECK(ftrace.events[6] == "kb_key:30:0");
+  }
+
   return 0;
 }

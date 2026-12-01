@@ -990,7 +990,9 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
   } else if (norm_key == 56u || norm_key == 100u) {
     mod_bit = 8u; // Mod1 (Alt)
   }
-  if (WlDebugEnabled()) {
+  static uint32_t kbd_dbg_count = 0;
+  if (WlDebugEnabled() && kbd_dbg_count < 20u) {
+    ++kbd_dbg_count;
     std::fprintf(stderr, "[fex-wl] ForwardKeyboardKey key=%u state=%u\n", norm_key, state);
   }
   if (px->listener[3]) {
@@ -1199,8 +1201,40 @@ void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int
 void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
-  SyncPointerFocus(px, serial ? serial : NextSerial(), px->last_pointer_fixed_x, px->last_pointer_fixed_y);
-  if (WlDebugEnabled()) {
+  const uint32_t use_serial = serial ? serial : NextSerial();
+  SyncPointerFocus(px, use_serial, px->last_pointer_fixed_x, px->last_pointer_fixed_y);
+  if (state == 1u) {
+    GuestWlProxy* kb_target = nullptr;
+    GuestWlProxy* kb_leave = nullptr;
+    GuestWlProxy* kb_enter = nullptr;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      GuestWlProxy* ptr_surf = FindProxyLocked(px->pointer_entered_surface);
+      if (!ptr_surf) {
+        ptr_surf = FindActiveSurfaceLocked(px->real_display);
+      }
+      if (ptr_surf) {
+        for (size_t i = 0; i < g_proxy_count; ++i) {
+          GuestWlProxy* k = g_proxies[i];
+          if (k && k->real_display == px->real_display && k->kind == PROXY_KEYBOARD && k->listener &&
+              k->keyboard_entered_surface != ptr_surf) {
+            kb_target = k;
+            kb_leave = FindProxyLocked(k->keyboard_entered_surface);
+            k->keyboard_entered_surface = ptr_surf;
+            k->keyboard_entered = true;
+            kb_enter = ptr_surf;
+            break;
+          }
+        }
+      }
+    }
+    if (kb_target && (kb_leave || kb_enter)) {
+      EmitKeyboardFocusTransition(kb_target, kb_leave, kb_enter, use_serial);
+    }
+  }
+  static uint32_t btn_dbg_count = 0;
+  if (WlDebugEnabled() && btn_dbg_count < 20u) {
+    ++btn_dbg_count;
     std::fprintf(stderr, "[fex-wl] ForwardPointerButton button=%u state=%u\n", button, state);
   }
   if (px->listener[3]) {
