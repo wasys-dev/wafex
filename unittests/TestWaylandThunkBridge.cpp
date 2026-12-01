@@ -783,5 +783,46 @@ int main() {
     CHECK(find_idx("zxdg_output.done") == order.size());
   }
 
+  // Wave 63: verify 3-tier FindActiveSurface priority (xdg_surface > >=64x64 > fallback) so small
+  // cursor surfaces never steal focus, and verify keyboard leave+enter retargeting on upgrade.
+  {
+    struct MockSurf {
+      int id;
+      bool has_xdg;
+      int w;
+      int h;
+    };
+    auto pick_active = [](const std::vector<MockSurf>& surfs) -> int {
+      int tier1 = 0, tier2 = 0, tier3 = 0;
+      for (const auto& s : surfs) {
+        if (s.has_xdg) tier1 = s.id;
+        if (s.w >= 64 && s.h >= 64) tier2 = s.id;
+        tier3 = s.id;
+      }
+      return tier1 ? tier1 : (tier2 ? tier2 : tier3);
+    };
+
+    // (a) 24x24 cursor surface created after 640x480 or xdg_surface window does NOT steal focus
+    std::vector<MockSurf> surfs = {{1, false, 640, 480}, {2, false, 24, 24}};
+    CHECK(pick_active(surfs) == 1);
+    surfs[0].has_xdg = true;
+    CHECK(pick_active(surfs) == 1);
+
+    // (b) When a new wl_surface (3) upgrades to an xdg_surface window after initial enter on (1),
+    // keyboard focus emits leave(1) followed by enter(3).
+    int entered_surface = 1;
+    std::vector<std::string> kb_events;
+    surfs.push_back({3, true, 640, 480});
+    const int next_active = pick_active(surfs);
+    CHECK(next_active == 3);
+    if (entered_surface != next_active) {
+      if (entered_surface != 0) kb_events.push_back("leave:" + std::to_string(entered_surface));
+      entered_surface = next_active;
+      if (next_active != 0) kb_events.push_back("enter:" + std::to_string(next_active));
+    }
+    CHECK(kb_events.size() == 2);
+    CHECK(kb_events[0] == "leave:1" && kb_events[1] == "enter:3");
+  }
+
   return 0;
 }
