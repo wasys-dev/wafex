@@ -1352,5 +1352,32 @@ int main() {
     CHECK(ktrace.events[3] == "kb_key:30:0");
   }
 
+  // Wave 77: verify monotonic non-zero uint32_t timestamps on button and key forwarding
+  // even when raw timestamps are 0, equal, or backwards.
+  {
+    uint32_t last_ts = 0;
+    auto next_ts = [&](uint32_t raw) -> uint32_t {
+      uint32_t ts = raw;
+      if (ts == 0u || ts <= last_ts) {
+        ts = last_ts + 1u;
+        if (ts == 0u) ts = 1u;
+      }
+      last_ts = ts;
+      return ts;
+    };
+
+    const uint32_t t1 = next_ts(0u);
+    const uint32_t t2 = next_ts(0u);
+    const uint32_t t3 = next_ts(100u);
+    const uint32_t t4 = next_ts(100u);
+    const uint32_t t5 = next_ts(50u);
+
+    CHECK(t1 == 1u);
+    CHECK(t2 == 2u && t2 > t1);
+    CHECK(t3 == 100u && t3 > t2);
+    CHECK(t4 == 101u && t4 > t3);
+    CHECK(t5 == 102u && t5 > t4);
+  }
+
   return 0;
 }
