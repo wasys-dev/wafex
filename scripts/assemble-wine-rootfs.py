@@ -245,7 +245,11 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  WINEDLLOVERRIDES="${WINEDLLOVERRIDES};wineboot.exe="\n'
         "fi\n"
         'export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-        'export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
+        "if [ -x /usr/lib/wine/wine64 ]; then\n"
+        '  export WINELOADER="${WINELOADER:-/usr/lib/wine/wine64}"\n'
+        "else\n"
+        '  export WINELOADER="${WINELOADER:-/usr/bin/wine64}"\n'
+        "fi\n"
         'if [ "${FEX_USE_WASM64_WINESERVER:-0}" = "1" ]; then\n'
         '  export WINESERVER="${WINESERVER:-/usr/local/bin/wineserver-wasm64}"\n'
         'else\n'
@@ -405,7 +409,13 @@ def resolve_apt_packages(packages):
     return [pkg for pkg in parse_apt_depends_output(out) if pkg != "libvulkan1"]
 
 
-def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets, graphics_drivers: str = "wayland,x11"):
+def stage_dxvk(
+    rootfs: Path,
+    tarball: Path,
+    preseeded_targets,
+    graphics_drivers: str = "wayland,x11",
+    virtual_desktop: bool = True,
+):
     dxvk_extract = rootfs / "usr/local/share/dxvk"
     dxvk_extract.mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-xf", str(tarball), "-C", str(dxvk_extract)], check=True)
@@ -430,7 +440,11 @@ def stage_dxvk(rootfs: Path, tarball: Path, preseeded_targets, graphics_drivers:
     if staged_dlls:
         override_prefixes = preseeded_targets if preseeded_targets else ("root/.wine", "tmp/wineprefix")
         for prefix_rel in override_prefixes:
-            ensure_dxvk_user_reg_overrides(rootfs / prefix_rel, graphics_drivers=graphics_drivers)
+            ensure_dxvk_user_reg_overrides(
+                rootfs / prefix_rel,
+                graphics_drivers=graphics_drivers,
+                virtual_desktop=virtual_desktop,
+            )
     return staged_dlls
 
 
@@ -472,32 +486,47 @@ def _ensure_reg_section_entries(lines: list[str], section_header: str, entries: 
             insert_offset += 1
 
 
-def _apply_wine_user_reg_defaults(lines: list[str], graphics_drivers: str = "wayland,x11"):
+def _apply_wine_user_reg_defaults(
+    lines: list[str],
+    graphics_drivers: str = "wayland,x11",
+    virtual_desktop: bool = True,
+):
     _ensure_reg_section_entries(
         lines,
         "[Software\\\\Wine\\\\Drivers]",
         (("Graphics", graphics_drivers),),
     )
     if "x11" in graphics_drivers.split(","):
-        _ensure_reg_section_entries(
-            lines,
-            "[Software\\\\Wine\\\\Explorer]",
-            (("Desktop", "Default"),),
-        )
-        _ensure_reg_section_entries(
-            lines,
-            "[Software\\\\Wine\\\\Explorer\\\\Desktops]",
-            (("Default", "640x480"),),
-        )
-        if not any(line.strip().lower().startswith("[software\\\\wine\\\\x11 driver]") for line in lines):
+        if virtual_desktop:
             _ensure_reg_section_entries(
                 lines,
-                "[Software\\\\Wine\\\\X11 Driver]",
-                (("Managed", "N"), ("Decorated", "Y"), ("GrabFullscreen", "N")),
+                "[Software\\\\Wine\\\\Explorer]",
+                (("Desktop", "Default"),),
             )
+            _ensure_reg_section_entries(
+                lines,
+                "[Software\\\\Wine\\\\Explorer\\\\Desktops]",
+                (("Default", "640x480"),),
+            )
+        _ensure_reg_section_entries(
+            lines,
+            "[Software\\\\Wine\\\\X11 Driver]",
+            (
+                ("Managed", "N"),
+                ("Decorated", "Y"),
+                ("GrabFullscreen", "N"),
+                ("UseXRandR", "N"),
+                ("UseXVidMode", "N"),
+                ("UseTakeFocus", "N"),
+            ),
+        )
 
 
-def ensure_wine_user_reg_defaults(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):
+def ensure_wine_user_reg_defaults(
+    prefix_dir: Path,
+    graphics_drivers: str = "wayland,x11",
+    virtual_desktop: bool = True,
+):
     prefix_dir.mkdir(parents=True, exist_ok=True)
     user_reg = prefix_dir / "user.reg"
     if user_reg.is_file():
@@ -505,11 +534,19 @@ def ensure_wine_user_reg_defaults(prefix_dir: Path, graphics_drivers: str = "way
     else:
         lines = ["WINE REGISTRY Version 2", "", "#arch=win64", ""]
 
-    _apply_wine_user_reg_defaults(lines, graphics_drivers=graphics_drivers)
+    _apply_wine_user_reg_defaults(
+        lines,
+        graphics_drivers=graphics_drivers,
+        virtual_desktop=virtual_desktop,
+    )
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wayland,x11"):
+def ensure_dxvk_user_reg_overrides(
+    prefix_dir: Path,
+    graphics_drivers: str = "wayland,x11",
+    virtual_desktop: bool = True,
+):
     prefix_dir.mkdir(parents=True, exist_ok=True)
     user_reg = prefix_dir / "user.reg"
     if user_reg.is_file():
@@ -522,7 +559,11 @@ def ensure_dxvk_user_reg_overrides(prefix_dir: Path, graphics_drivers: str = "wa
         "[Software\\\\Wine\\\\DllOverrides]",
         (("d3d9", "native,builtin"), ("d3d10core", "native,builtin"), ("d3d11", "native,builtin"), ("dxgi", "native,builtin")),
     )
-    _apply_wine_user_reg_defaults(lines, graphics_drivers=graphics_drivers)
+    _apply_wine_user_reg_defaults(
+        lines,
+        graphics_drivers=graphics_drivers,
+        virtual_desktop=virtual_desktop,
+    )
     user_reg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -974,6 +1015,7 @@ def main():
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--dxvk-present", type=Path, help="Optional Win64 PE64 d3d11-present executable.")
+    parser.add_argument("--no-desktop", action="store_true", help="Omit Explorer Virtual Desktop keys from user.reg.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
     parser.add_argument("--slim-rootfs", action="store_true", help="Prune non-runtime docs and hardlink-deduplicate identical system32 DLLs.")
@@ -1059,7 +1101,11 @@ def main():
         if args.preseed_prefix is not None:
             preseeded_targets, preseeded_disabled_services = stage_preseed_prefix(rootfs, args.preseed_prefix)
             for prefix_rel in preseeded_targets:
-                ensure_wine_user_reg_defaults(rootfs / prefix_rel, graphics_drivers=graphics_drivers)
+                ensure_wine_user_reg_defaults(
+                    rootfs / prefix_rel,
+                    graphics_drivers=graphics_drivers,
+                    virtual_desktop=not args.no_desktop,
+                )
 
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True) if args.dxvk_tarball is not None else None
         if dxvk_tarball_path is None and args.download_dxvk:
@@ -1071,7 +1117,13 @@ def main():
 
         staged_dxvk_dlls = []
         if dxvk_tarball_path is not None:
-            staged_dxvk_dlls = stage_dxvk(rootfs, dxvk_tarball_path, preseeded_targets, graphics_drivers=graphics_drivers)
+            staged_dxvk_dlls = stage_dxvk(
+                rootfs,
+                dxvk_tarball_path,
+                preseeded_targets,
+                graphics_drivers=graphics_drivers,
+                virtual_desktop=not args.no_desktop,
+            )
 
         ensure_wine_zlib_dll(rootfs)
         if args.slim_rootfs and args.preseed_prefix is not None:

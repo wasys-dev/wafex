@@ -2026,8 +2026,10 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
     assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\\\\Desktops\][^\n]*\n"Default"="640x480"/);
     assert.match(
       regX11,
-      /\[Software\\\\Wine\\\\X11 Driver\][^\n]*\n"Managed"="N"\n"Decorated"="Y"\n"GrabFullscreen"="N"/,
+      /\[Software\\\\Wine\\\\X11 Driver\][^\n]*\n"Managed"="N"\n"Decorated"="Y"\n"GrabFullscreen"="N"\n"UseXRandR"="N"\n"UseXVidMode"="N"\n"UseTakeFocus"="N"/,
     );
+    const fastRunText = fs.readFileSync(path.join(workX11, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunText, /if \[ -x \/usr\/lib\/wine\/wine64 \]; then\n\s*export WINELOADER="\$\{WINELOADER:-\/usr\/lib\/wine\/wine64\}"/);
 
     const workWayland = path.join(tmpDir, "work-wayland");
     execFileSync("python3", [
@@ -2049,7 +2051,7 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
     fs.writeFileSync(path.join(customPreseed, "system.reg"), "WINE REGISTRY Version 2\n");
     fs.writeFileSync(
       path.join(customPreseed, "user.reg"),
-      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\X11 Driver] 1700000000\n"Managed"="Y"\n',
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\X11 Driver] 1700000000\n"ClientSideGraphics"="N"\n"Managed"="Y"\n',
     );
     const workCustom = path.join(tmpDir, "work-custom-x11");
     execFileSync("python3", [
@@ -2059,10 +2061,15 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
       "--preseed-prefix",
       customPreseed,
       "--include-xwayland",
+      "--no-desktop",
     ]);
     const regCustom = fs.readFileSync(path.join(workCustom, "rootfs/tmp/wineprefix/user.reg"), "utf8");
-    assert.match(regCustom, /\[Software\\\\Wine\\\\X11 Driver\][^\n]*\n"Managed"="Y"/);
-    assert.doesNotMatch(regCustom, /"Managed"="N"/);
+    assert.match(regCustom, /^"ClientSideGraphics"="N"$/m);
+    assert.match(regCustom, /^"Managed"="N"$/m);
+    assert.match(regCustom, /^"UseXRandR"="N"$/m);
+    assert.match(regCustom, /^"UseXVidMode"="N"$/m);
+    assert.match(regCustom, /^"UseTakeFocus"="N"$/m);
+    assert.doesNotMatch(regCustom, /\[Software\\\\Wine\\\\Explorer\]/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
