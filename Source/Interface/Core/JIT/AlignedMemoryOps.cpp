@@ -11,13 +11,21 @@ void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR
   Require(Op->Alignment != 0 && (Op->Alignment & (Op->Alignment - 1)) == 0,
           "WasmCheckAlignment requires a nonzero power-of-two alignment");
 
-  auto& Function = Context.Function;
-  EmitValue(Function, Context.IR, Op->Addr, Context.GuestEntry);
-  Function.I64Const(static_cast<int64_t>(Op->Alignment - 1));
-  Function.I64And();
-  Function.I64Eqz();
-  Function.I32Eqz();
-  Function.If();
+  if (Op->Alignment == 1) {
+    return;
+  }
+
+  const uint64_t Mask = static_cast<uint64_t>(Op->Alignment) - 1;
+  EmitValue(Context.Function, Context.IR, Op->Addr, Context.GuestEntry);
+  Context.Function.I64Const(static_cast<int64_t>(Mask));
+  Context.Function.I64And();
+  if (Mask <= UINT32_MAX) {
+    Context.Function.I32WrapI64();
+  } else {
+    Context.Function.I64Eqz();
+    Context.Function.I32Eqz();
+  }
+  Context.Function.If();
   EmitGuestFaultExit(Context,
                      IR::BreakDefinition {
                        .ErrorRegister = 0,
@@ -26,7 +34,7 @@ void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR
                        .si_code = SI_KERNEL,
                      },
                      true);
-  Function.End();
+  Context.Function.End();
 }
 
 } // namespace FEXCore::CPU::Wasm64

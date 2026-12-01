@@ -3,6 +3,7 @@
 #include "common/Guest.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string_view>
@@ -51,6 +52,15 @@ void FlushAllGuestMaps() {
   pthread_mutex_unlock(&g_guest_map_mutex);
 }
 
+bool VkDebugEnabled() {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char* v = getenv("FEX_VK_DEBUG");
+    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+  }
+  return enabled != 0;
+}
+
 } // namespace
 
 extern "C" {
@@ -58,18 +68,51 @@ extern "C" {
 #define VK_FWD(name) \
   decltype(&fex_##name) name __attribute__((alias("fex_" #name)))
 
-VkResult vkCreateInstance(const VkInstanceCreateInfo* a, const void* b, VkInstance* c) { return fex_vkCreateInstance(a, b, c); }
+VkResult vkCreateInstance(const VkInstanceCreateInfo* a, const void* b, VkInstance* c) {
+  const VkResult rc = fex_vkCreateInstance(a, b, c);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkCreateInstance rc=%d instance=%p\n", static_cast<int>(rc),
+            c ? static_cast<void*>(*c) : nullptr);
+  }
+  return rc;
+}
 void vkDestroyInstance(VkInstance a, const void* b) { fex_vkDestroyInstance(a, b); }
 VkResult vkEnumeratePhysicalDevices(VkInstance a, uint32_t* b, VkPhysicalDevice* c) { return fex_vkEnumeratePhysicalDevices(a, b, c); }
 void vkGetPhysicalDeviceProperties(VkPhysicalDevice a, VkPhysicalDeviceProperties* b) { fex_vkGetPhysicalDeviceProperties(a, b); }
 void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice a, uint32_t* b, VkQueueFamilyProperties* c) { fex_vkGetPhysicalDeviceQueueFamilyProperties(a, b, c); }
 void vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice a, VkPhysicalDeviceMemoryProperties* b) { fex_vkGetPhysicalDeviceMemoryProperties(a, b); }
-VkResult vkCreateDevice(VkPhysicalDevice a, const VkDeviceCreateInfo* b, const void* c, VkDevice* d) { return fex_vkCreateDevice(a, b, c, d); }
+VkResult vkCreateDevice(VkPhysicalDevice a, const VkDeviceCreateInfo* b, const void* c, VkDevice* d) {
+  const VkResult rc = fex_vkCreateDevice(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkCreateDevice rc=%d phys=%p dev=%p\n", static_cast<int>(rc),
+            static_cast<void*>(a), d ? static_cast<void*>(*d) : nullptr);
+  }
+  return rc;
+}
 void vkDestroyDevice(VkDevice a, const void* b) { fex_vkDestroyDevice(a, b); }
 void vkGetDeviceQueue(VkDevice a, uint32_t b, uint32_t c, VkQueue* d) { fex_vkGetDeviceQueue(a, b, c, d); }
-VkResult vkCreateSwapchainKHR(VkDevice a, const VkSwapchainCreateInfoKHR* b, const void* c, VkSwapchainKHR* d) { return fex_vkCreateSwapchainKHR(a, b, c, d); }
+VkResult vkCreateSwapchainKHR(VkDevice a, const VkSwapchainCreateInfoKHR* b, const void* c, VkSwapchainKHR* d) {
+  const VkResult rc = fex_vkCreateSwapchainKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkCreateSwapchainKHR rc=%d dev=%p swapchain=0x%llx\n",
+            static_cast<int>(rc), static_cast<void*>(a),
+            static_cast<unsigned long long>(d ? *d : 0ull));
+  }
+  return rc;
+}
 VkResult vkAcquireNextImageKHR(VkDevice a, VkSwapchainKHR b, uint64_t c, VkSemaphore d, VkFence e, uint32_t* f) { return fex_vkAcquireNextImageKHR(a, b, c, d, e, f); }
-VkResult vkQueuePresentKHR(VkQueue a, const VkPresentInfoKHR* b) { return fex_vkQueuePresentKHR(a, b); }
+VkResult vkQueuePresentKHR(VkQueue a, const VkPresentInfoKHR* b) {
+  const VkResult rc = fex_vkQueuePresentKHR(a, b);
+  if (VkDebugEnabled()) {
+    static uint32_t present_count = 0;
+    if (present_count < 5u) {
+      ++present_count;
+      fprintf(stderr, "[fex-vk] vkQueuePresentKHR #%u rc=%d queue=%p\n", present_count,
+              static_cast<int>(rc), static_cast<void*>(a));
+    }
+  }
+  return rc;
+}
 VkResult vkCreateShaderModule(VkDevice a, const VkShaderModuleCreateInfo* b, const void* c, VkShaderModule* d) { return fex_vkCreateShaderModule(a, b, c, d); }
 void vkDestroyShaderModule(VkDevice a, VkShaderModule b, const void* c) { fex_vkDestroyShaderModule(a, b, c); }
 VkResult vkCreateBuffer(VkDevice a, const VkBufferCreateInfo* b, const void* c, VkBuffer* d) { return fex_vkCreateBuffer(a, b, c, d); }
@@ -289,8 +332,22 @@ void vkDestroyDebugUtilsMessengerEXT(VkInstance, void*, const void*) {}
 
 void vkSubmitDebugUtilsMessageEXT(VkInstance, uint32_t, uint32_t, const void*) {}
 VkResult vkCreateHeadlessSurfaceEXT(VkInstance a, const VkHeadlessSurfaceCreateInfoEXT* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateHeadlessSurfaceEXT(a, b, c, d); }
-VkResult vkCreateXcbSurfaceKHR(VkInstance a, const VkXcbSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateXcbSurfaceKHR(a, b, c, d); }
-VkResult vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateXlibSurfaceKHR(a, b, c, d); }
+VkResult vkCreateXcbSurfaceKHR(VkInstance a, const VkXcbSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
+  const VkResult rc = fex_vkCreateXcbSurfaceKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkCreateXcbSurfaceKHR rc=%d surface=0x%llx\n", static_cast<int>(rc),
+            static_cast<unsigned long long>(d ? *d : 0ull));
+  }
+  return rc;
+}
+VkResult vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) {
+  const VkResult rc = fex_vkCreateXlibSurfaceKHR(a, b, c, d);
+  if (VkDebugEnabled()) {
+    fprintf(stderr, "[fex-vk] vkCreateXlibSurfaceKHR rc=%d surface=0x%llx\n", static_cast<int>(rc),
+            static_cast<unsigned long long>(d ? *d : 0ull));
+  }
+  return rc;
+}
 VkResult vkCreateWaylandSurfaceKHR(VkInstance a, const VkWaylandSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateWaylandSurfaceKHR(a, b, c, d); }
 void vkDestroySurfaceKHR(VkInstance a, VkSurfaceKHR b, const void* c) { fex_vkDestroySurfaceKHR(a, b, c); }
 VkResult vkGetSwapchainImagesKHR(VkDevice a, VkSwapchainKHR b, uint32_t* c, VkImage* d) { return fex_vkGetSwapchainImagesKHR(a, b, c, d); }
