@@ -45,24 +45,45 @@ void EmitExtendSignedLocal(CodeEmitter::FunctionEmitter& Function, uint32_t Loca
   }
 }
 
+void EmitExtractBitToPackedFlag(CodeEmitter::FunctionEmitter& Function, uint32_t BitPosition, uint32_t PackedBit,
+                                bool Invert = false) {
+  if (BitPosition != 0) {
+    Function.I64Const(BitPosition);
+    Function.I64ShrU();
+  }
+  Function.I64Const(1);
+  Function.I64And();
+  if (Invert) {
+    Function.I64Const(1);
+    Function.I64Xor();
+  }
+  Function.I64Const(PackedBit);
+  Function.I64Shl();
+}
+
+void EmitMaskShiftCount(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal, IR::OpSize Size) {
+  Function.LocalGet(CountLocal);
+  Function.I64Const(Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
+  Function.I64And();
+  Function.LocalSet(CountLocal);
+}
+
 void EmitShiftFlagsCarry(CodeEmitter::FunctionEmitter& Function, uint32_t Width, IR::ShiftType Shift, bool InvertCF) {
   if (Shift == IR::ShiftType::LSL && Width < 32) {
     // Native lowering consumes bit Width of the untruncated i32 shift result.
     // At count == Width this is the original bit zero; above Width it is zero.
     Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(Width);
-    Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
-  } else if (Shift == IR::ShiftType::LSL) {
+    EmitExtractBitToPackedFlag(Function, Width, PackedCBit, InvertCF);
+    return;
+  }
+
+  if (Shift == IR::ShiftType::LSL) {
     // For i32/i64, CF is Src1[Width - count]. Count is nonzero in this block.
     EmitMaskedLocal(Function, WasmScratchLocal1, Width);
     Function.I64Const(Width);
     Function.LocalGet(WasmScratchLocal2);
     Function.I64Sub();
     Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
   } else {
     // LSR and ASR take Src1[count - 1]. ASR's source is first sign extended
     // from the IR operation width so counts beyond i8/i16 keep its sign bit.
@@ -75,40 +96,22 @@ void EmitShiftFlagsCarry(CodeEmitter::FunctionEmitter& Function, uint32_t Width,
     Function.I64Const(1);
     Function.I64Sub();
     Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
   }
-
-  if (InvertCF) {
-    Function.I64Const(1);
-    Function.I64Xor();
-  }
-  Function.I64Const(PackedCBit);
-  Function.I64Shl();
+  EmitExtractBitToPackedFlag(Function, 0, PackedCBit, InvertCF);
 }
 
 void EmitShiftFlagsOverflow(CodeEmitter::FunctionEmitter& Function, uint32_t Width) {
   // The native implementation deterministically chooses bit Width-1 of
   // Src1 XOR Result for LSL/LSR; x86 only defines OF for count one.
-  EmitMaskedLocal(Function, WasmScratchLocal1, Width);
-  EmitMaskedLocal(Function, WasmScratchLocal0, Width);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.LocalGet(WasmScratchLocal0);
   Function.I64Xor();
-  Function.I64Const(Width - 1);
-  Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
-  Function.I64Const(PackedVBit);
-  Function.I64Shl();
+  EmitExtractBitToPackedFlag(Function, Width - 1, PackedVBit);
 }
 
 void EmitShiftFlagsNZ(CodeEmitter::FunctionEmitter& Function, uint32_t Width) {
-  EmitMaskedLocal(Function, WasmScratchLocal0, Width);
-  Function.I64Const(Width - 1);
-  Function.I64ShrU();
-  Function.I64Const(1);
-  Function.I64And();
-  Function.I64Const(31);
-  Function.I64Shl();
+  Function.LocalGet(WasmScratchLocal0);
+  EmitExtractBitToPackedFlag(Function, Width - 1, 31);
 
   EmitMaskedLocal(Function, WasmScratchLocal0, Width);
   Function.I64Eqz();
@@ -138,24 +141,19 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
 
   // Variable x86 shifts mask by 0x1f, or 0x3f for 64-bit operands. This is
   // deliberately not reduced modulo i8/i16 width.
-  Context.Function.LocalGet(WasmScratchLocal2);
-  Context.Function.I64Const(Op->Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
-  Context.Function.I64And();
-  Context.Function.LocalSet(WasmScratchLocal2);
+  EmitMaskShiftCount(Context.Function, WasmScratchLocal2, Op->Size);
 
   // Return the old PF input exactly for a zero masked count. For nonzero
   // counts the raw parity value is the Result truncated to the operand width.
-  EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
   Context.Function.LocalGet(WasmArithmeticResultLocal);
+  EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
   Context.Function.LocalGet(WasmScratchLocal2);
   Context.Function.I64Eqz();
-  Context.Function.I32Eqz();
   Context.Function.Select();
   Context.Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
 
   Context.Function.LocalGet(WasmScratchLocal2);
-  Context.Function.I64Eqz();
-  Context.Function.I32Eqz();
+  Context.Function.I32WrapI64();
   Context.Function.If();
   Context.Function.LocalGet(WasmStateParameter);
   EmitShiftFlagsNZ(Context.Function, Width);
@@ -189,14 +187,10 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
   // Frontend already masks this value; repeat the x86 mask here to make the
   // lowering's zero-count condition explicit. For i8/i16 it remains 5 bits,
   // so nonzero multiples of the operand width still update CF/OF.
-  Context.Function.LocalGet(WasmScratchLocal1);
-  Context.Function.I64Const(Op->Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
-  Context.Function.I64And();
-  Context.Function.LocalSet(WasmScratchLocal1);
+  EmitMaskShiftCount(Context.Function, WasmScratchLocal1, Op->Size);
 
   Context.Function.LocalGet(WasmScratchLocal1);
-  Context.Function.I64Eqz();
-  Context.Function.I32Eqz();
+  Context.Function.I32WrapI64();
   Context.Function.If();
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmStateParameter);
@@ -206,41 +200,26 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
 
   // FEX stores carry inverted in NZCV for rotate lowering, matching the
   // frontend's RectifyCarryInvert(true).
-  EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
-  if (Op->Left) {
-    Context.Function.I64Const(1);
-    Context.Function.I64And();
-  } else {
-    Context.Function.I64Const(Width - 1);
-    Context.Function.I64ShrU();
-    Context.Function.I64Const(1);
-    Context.Function.I64And();
-  }
-  Context.Function.I64Const(1);
-  Context.Function.I64Xor();
-  Context.Function.I64Const(PackedCBit);
-  Context.Function.I64Shl();
+  Context.Function.LocalGet(WasmScratchLocal0);
+  EmitExtractBitToPackedFlag(Function, Op->Left ? 0 : (Width - 1), PackedCBit, true);
   Context.Function.I64Or();
 
   // Native chooses these OF values for every nonzero masked count; x86 only
   // defines them when the effective count is one.
-  EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
+  Context.Function.LocalGet(WasmScratchLocal0);
   if (Op->Left) {
-    EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
+    Context.Function.LocalGet(WasmScratchLocal0);
     Context.Function.I64Const(Width - 1);
     Context.Function.I64ShrU();
   } else {
     Context.Function.I64Const(Width - 1);
     Context.Function.I64ShrU();
-    EmitMaskedLocal(Context.Function, WasmScratchLocal0, Width);
+    Context.Function.LocalGet(WasmScratchLocal0);
     Context.Function.I64Const(Width - 2);
     Context.Function.I64ShrU();
   }
   Context.Function.I64Xor();
-  Context.Function.I64Const(1);
-  Context.Function.I64And();
-  Context.Function.I64Const(PackedVBit);
-  Context.Function.I64Shl();
+  EmitExtractBitToPackedFlag(Context.Function, 0, PackedVBit);
   Context.Function.I64Or();
   Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for RotateFlags");
   Context.Function.End();

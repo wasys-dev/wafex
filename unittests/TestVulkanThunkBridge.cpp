@@ -1686,6 +1686,37 @@ int main() {
     CHECK(p13.maxBufferSize == 256ull * 1024ull * 1024ull);
   }
 
+  // Wave 65: Vulkan 1.3 buffer/image memory requirements compatibility checks
+  {
+    VkBufferCreateInfo bci{};
+    bci.size = 1000;
+    VkBuffer buf = 0;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf) == VK_SUCCESS);
+    VkBufferMemoryRequirementsInfo2 binfo{};
+    binfo.buffer = buf;
+    VkMemoryRequirements2 breq2{};
+    fex_vkGetBufferMemoryRequirements2(dev, &binfo, &breq2);
+    CHECK(breq2.memoryRequirements.size >= 1000);
+    CHECK(breq2.memoryRequirements.alignment == 256);
+    CHECK(breq2.memoryRequirements.memoryTypeBits != 0);
+    fex_vkDestroyBuffer(dev, buf, nullptr);
+
+    VkImageCreateInfo ici{};
+    ici.extent = {64, 32, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    VkImage img = 0;
+    CHECK(fex_vkCreateImage(dev, &ici, nullptr, &img) == VK_SUCCESS);
+    VkImageMemoryRequirementsInfo2 iinfo{};
+    iinfo.image = img;
+    VkMemoryRequirements2 ireq2{};
+    fex_vkGetImageMemoryRequirements2(dev, &iinfo, &ireq2);
+    CHECK(ireq2.memoryRequirements.size >= 64ull * 32ull * 4ull);
+    CHECK(ireq2.memoryRequirements.alignment == 256);
+    CHECK(ireq2.memoryRequirements.memoryTypeBits != 0);
+    fex_vkDestroyImage(dev, img, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

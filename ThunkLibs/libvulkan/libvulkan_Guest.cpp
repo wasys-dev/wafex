@@ -879,6 +879,160 @@ void vkCmdSetPrimitiveRestartEnableEXT(VkCommandBuffer a, VkBool32 b) {
   fex_vkCmdSetPrimitiveRestartEnable(a, b);
 }
 
+typedef uint64_t VkPrivateDataSlot;
+
+typedef struct VkDeviceBufferMemoryRequirements {
+  uint32_t sType;
+  const void* pNext;
+  const VkBufferCreateInfo* pCreateInfo;
+} VkDeviceBufferMemoryRequirements;
+
+typedef struct VkDeviceImageMemoryRequirements {
+  uint32_t sType;
+  const void* pNext;
+  const VkImageCreateInfo* pCreateInfo;
+  uint32_t planeAspect;
+} VkDeviceImageMemoryRequirements;
+
+namespace {
+struct PrivateDataEntry {
+  VkPrivateDataSlot slot;
+  uint64_t object_handle;
+  uint64_t data;
+  bool in_use;
+};
+
+constexpr size_t kMaxPrivateDataEntries = 1024;
+PrivateDataEntry g_private_data_entries[kMaxPrivateDataEntries] = {};
+uint64_t g_next_private_data_slot = 1;
+pthread_mutex_t g_private_data_mutex = PTHREAD_MUTEX_INITIALIZER;
+} // namespace
+
+VkResult vkGetPhysicalDeviceToolProperties(VkPhysicalDevice, uint32_t* pToolCount, void*) {
+  if (pToolCount) {
+    *pToolCount = 0;
+  }
+  return VK_SUCCESS;
+}
+VkResult vkGetPhysicalDeviceToolPropertiesEXT(VkPhysicalDevice physicalDevice, uint32_t* pToolCount, void* pToolProperties) {
+  return vkGetPhysicalDeviceToolProperties(physicalDevice, pToolCount, pToolProperties);
+}
+
+VkResult vkCreatePrivateDataSlot(VkDevice, const void*, const void*, VkPrivateDataSlot* pPrivateDataSlot) {
+  if (!pPrivateDataSlot) {
+    return VK_SUCCESS;
+  }
+  pthread_mutex_lock(&g_private_data_mutex);
+  *pPrivateDataSlot = g_next_private_data_slot++;
+  pthread_mutex_unlock(&g_private_data_mutex);
+  return VK_SUCCESS;
+}
+VkResult vkCreatePrivateDataSlotEXT(VkDevice device, const void* pCreateInfo, const void* pAllocator, VkPrivateDataSlot* pPrivateDataSlot) {
+  return vkCreatePrivateDataSlot(device, pCreateInfo, pAllocator, pPrivateDataSlot);
+}
+
+void vkDestroyPrivateDataSlot(VkDevice, VkPrivateDataSlot privateDataSlot, const void*) {
+  if (privateDataSlot == 0) {
+    return;
+  }
+  pthread_mutex_lock(&g_private_data_mutex);
+  for (size_t i = 0; i < kMaxPrivateDataEntries; ++i) {
+    if (g_private_data_entries[i].in_use && g_private_data_entries[i].slot == privateDataSlot) {
+      g_private_data_entries[i].in_use = false;
+    }
+  }
+  pthread_mutex_unlock(&g_private_data_mutex);
+}
+void vkDestroyPrivateDataSlotEXT(VkDevice device, VkPrivateDataSlot privateDataSlot, const void* pAllocator) {
+  vkDestroyPrivateDataSlot(device, privateDataSlot, pAllocator);
+}
+
+VkResult vkSetPrivateData(VkDevice, uint32_t, uint64_t objectHandle, VkPrivateDataSlot privateDataSlot, uint64_t data) {
+  pthread_mutex_lock(&g_private_data_mutex);
+  size_t free_idx = kMaxPrivateDataEntries;
+  for (size_t i = 0; i < kMaxPrivateDataEntries; ++i) {
+    if (g_private_data_entries[i].in_use) {
+      if (g_private_data_entries[i].slot == privateDataSlot && g_private_data_entries[i].object_handle == objectHandle) {
+        g_private_data_entries[i].data = data;
+        pthread_mutex_unlock(&g_private_data_mutex);
+        return VK_SUCCESS;
+      }
+    } else if (free_idx == kMaxPrivateDataEntries) {
+      free_idx = i;
+    }
+  }
+  if (free_idx < kMaxPrivateDataEntries) {
+    g_private_data_entries[free_idx] = {privateDataSlot, objectHandle, data, true};
+    pthread_mutex_unlock(&g_private_data_mutex);
+    return VK_SUCCESS;
+  }
+  pthread_mutex_unlock(&g_private_data_mutex);
+  return -1; // VK_ERROR_OUT_OF_HOST_MEMORY
+}
+VkResult vkSetPrivateDataEXT(VkDevice device, uint32_t objectType, uint64_t objectHandle, VkPrivateDataSlot privateDataSlot, uint64_t data) {
+  return vkSetPrivateData(device, objectType, objectHandle, privateDataSlot, data);
+}
+
+void vkGetPrivateData(VkDevice, uint32_t, uint64_t objectHandle, VkPrivateDataSlot privateDataSlot, uint64_t* pData) {
+  if (!pData) {
+    return;
+  }
+  *pData = 0;
+  pthread_mutex_lock(&g_private_data_mutex);
+  for (size_t i = 0; i < kMaxPrivateDataEntries; ++i) {
+    if (g_private_data_entries[i].in_use && g_private_data_entries[i].slot == privateDataSlot &&
+        g_private_data_entries[i].object_handle == objectHandle) {
+      *pData = g_private_data_entries[i].data;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_private_data_mutex);
+}
+void vkGetPrivateDataEXT(VkDevice device, uint32_t objectType, uint64_t objectHandle, VkPrivateDataSlot privateDataSlot, uint64_t* pData) {
+  vkGetPrivateData(device, objectType, objectHandle, privateDataSlot, pData);
+}
+
+void vkGetDeviceBufferMemoryRequirements(VkDevice, const VkDeviceBufferMemoryRequirements* pInfo, VkMemoryRequirements2* pMemoryRequirements) {
+  if (!pMemoryRequirements) {
+    return;
+  }
+  VkDeviceSize size = 256;
+  if (pInfo && pInfo->pCreateInfo && pInfo->pCreateInfo->size > 0) {
+    size = (pInfo->pCreateInfo->size + 255ull) & ~255ull;
+  }
+  pMemoryRequirements->memoryRequirements.size = size;
+  pMemoryRequirements->memoryRequirements.alignment = 256;
+  pMemoryRequirements->memoryRequirements.memoryTypeBits = 0x3u;
+}
+void vkGetDeviceBufferMemoryRequirementsKHR(VkDevice device, const VkDeviceBufferMemoryRequirements* pInfo, VkMemoryRequirements2* pMemoryRequirements) {
+  vkGetDeviceBufferMemoryRequirements(device, pInfo, pMemoryRequirements);
+}
+
+void vkGetDeviceImageMemoryRequirements(VkDevice, const VkDeviceImageMemoryRequirements* pInfo, VkMemoryRequirements2* pMemoryRequirements) {
+  if (!pMemoryRequirements) {
+    return;
+  }
+  VkDeviceSize size = 4096;
+  if (pInfo && pInfo->pCreateInfo) {
+    const VkExtent3D& ext = pInfo->pCreateInfo->extent;
+    const uint64_t w = ext.width ? ext.width : 1u;
+    const uint64_t h = ext.height ? ext.height : 1u;
+    const uint64_t d = ext.depth ? ext.depth : 1u;
+    const uint64_t layers = pInfo->pCreateInfo->arrayLayers ? pInfo->pCreateInfo->arrayLayers : 1u;
+    const uint64_t raw = w * h * d * layers * 4ull;
+    size = (raw + 255ull) & ~255ull;
+    if (size == 0) {
+      size = 256;
+    }
+  }
+  pMemoryRequirements->memoryRequirements.size = size;
+  pMemoryRequirements->memoryRequirements.alignment = 256;
+  pMemoryRequirements->memoryRequirements.memoryTypeBits = 0x3u;
+}
+void vkGetDeviceImageMemoryRequirementsKHR(VkDevice device, const VkDeviceImageMemoryRequirements* pInfo, VkMemoryRequirements2* pMemoryRequirements) {
+  vkGetDeviceImageMemoryRequirements(device, pInfo, pMemoryRequirements);
+}
+
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
 
@@ -1078,6 +1232,20 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkCmdSetLogicOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetLogicOpEXT)},
     {"vkCmdSetPrimitiveRestartEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveRestartEnable)},
     {"vkCmdSetPrimitiveRestartEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPrimitiveRestartEnableEXT)},
+    {"vkGetPhysicalDeviceToolProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceToolProperties)},
+    {"vkGetPhysicalDeviceToolPropertiesEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceToolPropertiesEXT)},
+    {"vkCreatePrivateDataSlot", reinterpret_cast<PFN_vkVoidFunction>(&vkCreatePrivateDataSlot)},
+    {"vkCreatePrivateDataSlotEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCreatePrivateDataSlotEXT)},
+    {"vkDestroyPrivateDataSlot", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyPrivateDataSlot)},
+    {"vkDestroyPrivateDataSlotEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyPrivateDataSlotEXT)},
+    {"vkSetPrivateData", reinterpret_cast<PFN_vkVoidFunction>(&vkSetPrivateData)},
+    {"vkSetPrivateDataEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkSetPrivateDataEXT)},
+    {"vkGetPrivateData", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPrivateData)},
+    {"vkGetPrivateDataEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPrivateDataEXT)},
+    {"vkGetDeviceBufferMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceBufferMemoryRequirements)},
+    {"vkGetDeviceBufferMemoryRequirementsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceBufferMemoryRequirementsKHR)},
+    {"vkGetDeviceImageMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceImageMemoryRequirements)},
+    {"vkGetDeviceImageMemoryRequirementsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceImageMemoryRequirementsKHR)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
@@ -1112,6 +1280,8 @@ static const VkProcEntry kInstanceProcs[] = {
     {"vkGetPhysicalDeviceExternalBufferPropertiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalBufferPropertiesKHR)},
     {"vkGetPhysicalDeviceExternalFenceProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalFenceProperties)},
     {"vkGetPhysicalDeviceExternalFencePropertiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceExternalFencePropertiesKHR)},
+    {"vkGetPhysicalDeviceToolProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceToolProperties)},
+    {"vkGetPhysicalDeviceToolPropertiesEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceToolPropertiesEXT)},
     {"vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceQueueFamilyProperties)},
     {"vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceMemoryProperties)},
     {"vkGetPhysicalDeviceSurfaceSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceSupportKHR)},

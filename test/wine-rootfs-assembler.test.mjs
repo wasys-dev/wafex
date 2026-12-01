@@ -1460,6 +1460,13 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
         "[System\\\\ControlSet001\\\\Services\\\\CustomAppSvc] 1700000000",
         '"Start"=dword:00000002',
         "",
+        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\RunServices] 1700000000",
+        '"winemenubuilder"="C:\\\\windows\\\\system32\\\\winemenubuilder.exe -a -r"',
+        '"KeepTool"="C:\\\\windows\\\\system32\\\\keeptool.exe"',
+        "",
+        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run] 1700000000",
+        '"WineMenubuilder"="winemenubuilder.exe -r"',
+        "",
       ].join("\n"),
     );
 
@@ -1476,7 +1483,7 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
     ]);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    assert.equal(manifest.preseededDisabledServices, 5);
+    assert.equal(manifest.preseededDisabledServices, 7);
 
     const sysReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8");
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\MountMgr\] 1700000000\n"Start"=dword:00000004/);
@@ -1485,6 +1492,8 @@ test("disable_heavy_autostart_services rewrites MountMgr/WineBus Start to Disabl
     assert.match(sysReg, /\[System\\\\ControlSet001\\\\Services\\\\Winedevice1\] 1700000000\n"Start"=dword:00000004/);
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\RpcSs\] 1700000000\n"Start"=dword:00000004/);
     assert.match(sysReg, /\[System\\\\ControlSet001\\\\Services\\\\CustomAppSvc\] 1700000000\n"Start"=dword:00000002/);
+    assert.doesNotMatch(sysReg, /winemenubuilder/i);
+    assert.match(sysReg, /"KeepTool"="C:\\\\windows\\\\system32\\\\keeptool\.exe"/);
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const fastRunText = fs.readFileSync(fastRunPath, "utf8");
