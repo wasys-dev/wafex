@@ -55,7 +55,7 @@ WINE_LAUNCHER_SYMLINKS = (
     ("usr/lib/wine/wineserver", "wineserver64"),
     ("usr/bin/wineboot", "../lib/wine/wineapploader"),
 )
-DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash", "libxkbcommon0")
+DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash", "coreutils", "libxkbcommon0")
 
 
 def is_safe_work_dir(work_dir: Path) -> bool:
@@ -227,6 +227,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     wine_fast_run = rootfs / "usr/local/bin/wine-fast-run"
     wine_fast_run.write_text(
         "#!/bin/sh\n"
+        'export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"\n'
         'export WINEARCH="${WINEARCH:-win64}"\n'
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
@@ -271,6 +272,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     wine_desktop_warm.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
+        'export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"\n'
         'export WINEPREFIX="${WINEPREFIX:-/tmp/wineprefix}"\n'
         'export WINEARCH="${WINEARCH:-win64}"\n'
         'if [ -z "${DISPLAY:-}" ]; then\n'
@@ -295,7 +297,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "    if has_wineserver_socket; then\n"
         "      break\n"
         "    fi\n"
-        "    sleep 1\n"
+        "    if command -v sleep >/dev/null 2>&1; then\n"
+        "      sleep 1\n"
+        "    fi\n"
         "    ws_i=$((ws_i + 1))\n"
         "  done\n"
         "fi\n"
@@ -313,10 +317,12 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  if has_wineserver_socket && { [ -S "$display_sock" ] || [ -e "$display_sock" ]; }; then\n'
         "    break\n"
         "  fi\n"
-        "  sleep 1\n"
+        "  if command -v sleep >/dev/null 2>&1; then\n"
+        "    sleep 1\n"
+        "  fi\n"
         "  i=$((i + 1))\n"
         "done\n"
-        'if [ "$warm_secs" -gt 0 ]; then\n'
+        'if [ "$warm_secs" -gt 0 ] && command -v sleep >/dev/null 2>&1; then\n'
         '  sleep "$warm_secs"\n'
         "fi\n"
         "exit 0\n",
@@ -328,6 +334,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     wine_wayland_run.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
+        'export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"\n'
         "unset DISPLAY\n"
         'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
         'export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
@@ -341,6 +348,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
     wine_x11_run.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
+        'export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"\n'
         "unset WAYLAND_DISPLAY\n"
         'export DISPLAY="${DISPLAY:-:0}"\n'
         + _build_graphics_driver_reg_sh("x11")

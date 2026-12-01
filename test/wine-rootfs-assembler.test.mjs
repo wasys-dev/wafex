@@ -1803,6 +1803,15 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     ]);
     const dryManifest = JSON.parse(fs.readFileSync(dryManifestPath, "utf8"));
     assert.ok(dryManifest.aptPackages.includes("libxkbcommon0"));
+    assert.ok(dryManifest.aptPackages.includes("coreutils"));
+
+    const fastRunTextCheck = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunTextCheck, /^export PATH="\$\{PATH:-\/usr\/local\/bin:\/usr\/bin:\/bin\}"$/m);
+    const warmTextCheck = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-desktop-warm"), "utf8");
+    assert.match(warmTextCheck, /^export PATH="\$\{PATH:-\/usr\/local\/bin:\/usr\/bin:\/bin\}"$/m);
+    assert.match(warmTextCheck, /command -v sleep >\/dev\/null 2>&1/);
+    const x11TextCheck = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-x11-run"), "utf8");
+    assert.match(x11TextCheck, /^export PATH="\$\{PATH:-\/usr\/local\/bin:\/usr\/bin:\/bin\}"$/m);
 
     const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
     assert.match(userReg, /"Graphics"="wayland"/);
@@ -1823,6 +1832,7 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     assert.equal(fs.statSync(waylandRunPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", waylandRunPath]);
     const waylandText = fs.readFileSync(waylandRunPath, "utf8");
+    assert.match(waylandText, /^export PATH="\$\{PATH:-\/usr\/local\/bin:\/usr\/bin:\/bin\}"$/m);
     assert.match(waylandText, /unset DISPLAY/);
     assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
     assert.match(waylandText, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
