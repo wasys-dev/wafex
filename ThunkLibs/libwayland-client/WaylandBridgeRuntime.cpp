@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -22,6 +23,36 @@ std::string g_wl_clipboard_text;
 std::vector<wl_data_device*> g_data_devices;
 uint32_t g_idle_polls_since_clip_sync = 0;
 std::vector<char> g_clipboard_scratch;
+
+bool HostWlDebugEnabled() noexcept {
+  const char* env = std::getenv("FEX_WL_DEBUG");
+  return env && env[0] == '1' && env[1] == '\0';
+}
+
+void LogDeliveredDisplayEvents(const FexWlEventRing* ring, int count) noexcept {
+  if (!ring || count <= 0 || !HostWlDebugEnabled()) {
+    return;
+  }
+  static uint32_t logged_events = 0;
+  const uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(count), FEX_WL_EVENT_RING_CAPACITY);
+  for (uint32_t i = 0; i < n && logged_events < 64u; ++i) {
+    const FexWlEvent& ev = ring->events[i];
+    if (ev.type != FEX_WL_EVENT_KEY && ev.type != FEX_WL_EVENT_POINTER_MOTION &&
+        ev.type != FEX_WL_EVENT_POINTER_BUTTON && ev.type != FEX_WL_EVENT_CONFIGURE) {
+      continue;
+    }
+    ++logged_events;
+    char buf[160];
+    const int len = std::snprintf(
+        buf, sizeof(buf),
+        "[fex-wl] PollDisplayEvents #%u type=%u sid=%d key_btn=%u state=%u x=%d y=%d\n",
+        logged_events, ev.type, ev.surface_id, ev.key_or_button, ev.state, ev.x, ev.y);
+    if (len > 0) {
+      const size_t nbytes = std::min<size_t>(static_cast<size_t>(len), sizeof(buf) - 1);
+      (void)::write(STDERR_FILENO, buf, nbytes);
+    }
+  }
+}
 
 #if !defined(__wasm__)
 FexWlHostDispatch g_wl_host_dispatch{};
@@ -460,11 +491,14 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
     }
   }
   out_ring->tail = written;
+  LogDeliveredDisplayEvents(out_ring, static_cast<int>(written));
   return static_cast<int>(written);
 #else
   out_ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
-  return fex_wl_poll_events(display->handle, reinterpret_cast<uint64_t>(out_ring),
-                            std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY));
+  const int count = fex_wl_poll_events(display->handle, reinterpret_cast<uint64_t>(out_ring),
+                                       std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY));
+  LogDeliveredDisplayEvents(out_ring, count);
+  return count;
 #endif
 }
 

@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -1377,6 +1378,69 @@ int main() {
     CHECK(t3 == 100u && t3 > t2);
     CHECK(t4 == 101u && t4 > t3);
     CHECK(t5 == 102u && t5 > t4);
+  }
+
+  // Wave 78: verify PollDisplayEvents logs keyboard/pointer/focus events under FEX_WL_DEBUG=1
+  // via write(STDERR_FILENO, ...) and caps output at 64 entries.
+  {
+    int pipe_fds[2]{-1, -1};
+    CHECK(::pipe(pipe_fds) == 0);
+    const pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+      ::close(pipe_fds[0]);
+      ::dup2(pipe_fds[1], STDERR_FILENO);
+      ::close(pipe_fds[1]);
+      ::setenv("FEX_WL_DEBUG", "1", 1);
+
+      MockWlHostState dbg_mock{};
+      const FexWlHostDispatch dbg_dispatch{
+          .connect = &MockConnect,
+          .disconnect = &MockDisconnect,
+          .flush = &MockFlush,
+          .roundtrip = &MockRoundtrip,
+          .create_shm_pool = &MockCreatePool,
+          .create_surface = &MockCreateSurface,
+          .attach_buffer = &MockAttachBuffer,
+          .damage_surface = &MockDamageSurface,
+          .commit_surface = &MockCommitSurface,
+          .set_toplevel_title = &MockSetTitle,
+          .poll_events = &MockPollEvents,
+          .userdata = &dbg_mock,
+      };
+      fex_wl_set_host_dispatch(&dbg_dispatch);
+
+      wl_display* dbg_dpy = fex_wl_display_connect("wayland-0");
+      CHECK(dbg_dpy != nullptr);
+      for (uint32_t i = 0; i < 70u; ++i) {
+        dbg_mock.pending_events.push_back(
+            {FEX_WL_EVENT_KEY, 100u + i, 1, 30u, (i & 1u), i + 1u, 0, 0});
+      }
+      CHECK(fex_wl_display_dispatch(dbg_dpy) == 64);
+      CHECK(fex_wl_display_dispatch(dbg_dpy) == 6);
+
+      fex_wl_display_disconnect(dbg_dpy);
+      ::_exit(0);
+    }
+
+    ::close(pipe_fds[1]);
+    std::string captured;
+    char buf[512];
+    ssize_t n = 0;
+    while ((n = ::read(pipe_fds[0], buf, sizeof(buf))) > 0) {
+      captured.append(buf, static_cast<size_t>(n));
+    }
+    ::close(pipe_fds[0]);
+    int status = 0;
+    CHECK(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    size_t line_count = 0;
+    size_t pos = 0;
+    while ((pos = captured.find("[fex-wl] PollDisplayEvents #", pos)) != std::string::npos) {
+      ++line_count;
+      pos += 28;
+    }
+    CHECK(line_count == 64u);
   }
 
   return 0;
