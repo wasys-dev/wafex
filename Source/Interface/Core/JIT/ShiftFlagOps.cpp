@@ -201,7 +201,7 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
   // FEX stores carry inverted in NZCV for rotate lowering, matching the
   // frontend's RectifyCarryInvert(true).
   Context.Function.LocalGet(WasmScratchLocal0);
-  EmitExtractBitToPackedFlag(Function, Op->Left ? 0 : (Width - 1), PackedCBit, true);
+  EmitExtractBitToPackedFlag(Context.Function, Op->Left ? 0 : (Width - 1), PackedCBit, true);
   Context.Function.I64Or();
 
   // Native chooses these OF values for every nonzero masked count; x86 only
