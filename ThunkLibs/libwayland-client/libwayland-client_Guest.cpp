@@ -10,6 +10,7 @@ $end_info$
 #include "common/Guest.h"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -39,6 +40,8 @@ struct GuestShmPool {
   int32_t fd = -1;
   size_t size = 0;
   uint8_t* pixels = nullptr;
+  uint8_t* mapped_ptr = nullptr;
+  size_t mapped_size = 0;
   bool used_shadow_ptr = false;
 };
 
@@ -143,10 +146,40 @@ GuestSurfaceAttach* FindAttachLocked(wl_surface* surface) noexcept {
   return nullptr;
 }
 
+static bool WlDebugEnabled() noexcept {
+  static int cached = -1;
+  if (cached < 0) {
+    const char* env = std::getenv("FEX_WL_DEBUG");
+    cached = (env && env[0] == '1' && env[1] == '\0') ? 1 : 0;
+  }
+  return cached != 0;
+}
+
+static void UnmapPool(GuestShmPool* p) noexcept {
+  if (p && p->mapped_ptr && p->mapped_ptr != MAP_FAILED && p->mapped_size > 0) {
+    ::munmap(p->mapped_ptr, p->mapped_size);
+  }
+  if (p) {
+    p->mapped_ptr = nullptr;
+    p->mapped_size = 0;
+  }
+}
+
+static void MapPool(GuestShmPool* p) noexcept {
+  if (!p || p->fd < 0 || p->size == 0) return;
+  UnmapPool(p);
+  void* m = ::mmap(nullptr, p->size, PROT_READ, MAP_SHARED, p->fd, 0);
+  if (m != MAP_FAILED) {
+    p->mapped_ptr = static_cast<uint8_t*>(m);
+    p->mapped_size = p->size;
+  }
+}
+
 void FreePool(GuestShmPool* p) noexcept {
   if (!p) {
     return;
   }
+  UnmapPool(p);
   if (p->fd >= 0) {
     ::close(p->fd);
   }
@@ -451,6 +484,7 @@ wl_shm_pool* fex_wl_shm_create_pool(wl_shm* shm, int32_t fd, int32_t size) {
     fexfn_pack_fex_wl_shm_pool_destroy(pool);
     return nullptr;
   }
+  MapPool(entry);
   MutexGuard lock(&g_wl_guest_mutex);
   if (!AppendEntry(&g_pools, &g_pool_count, entry)) {
     FreePool(entry);
@@ -513,6 +547,7 @@ void fex_wl_shm_pool_resize(wl_shm_pool* pool, int32_t new_size) {
   std::memset(grown + entry->size, 0, next_size - entry->size);
   entry->pixels = grown;
   entry->size = next_size;
+  MapPool(entry);
 }
 
 void fex_wl_shm_pool_destroy(wl_shm_pool* pool) {
@@ -579,14 +614,18 @@ void fex_wl_surface_commit(wl_surface* surface) {
       GuestShmPool* pool = buf ? FindPoolLocked(buf->pool) : nullptr;
       if (pool && pool->pixels && buf->offset >= 0 && buf->height > 0 && buf->stride > 0) {
         if (pool->fd >= 0 && !pool->used_shadow_ptr) {
-          size_t done = 0;
-          while (done < pool->size) {
-            const ssize_t n =
-                ::pread(pool->fd, pool->pixels + done, pool->size - done, static_cast<off_t>(done));
-            if (n <= 0) {
-              break;
+          if (pool->mapped_ptr != nullptr && pool->mapped_size >= pool->size) {
+            std::memcpy(pool->pixels, pool->mapped_ptr, pool->size);
+          } else {
+            size_t done = 0;
+            while (done < pool->size) {
+              const ssize_t n =
+                  ::pread(pool->fd, pool->pixels + done, pool->size - done, static_cast<off_t>(done));
+              if (n <= 0) {
+                break;
+              }
+              done += static_cast<size_t>(n);
             }
-            done += static_cast<size_t>(n);
           }
         }
         const size_t needed = static_cast<size_t>(buf->offset) +
@@ -609,6 +648,9 @@ void fex_wl_surface_commit(wl_surface* surface) {
           format = buf->format;
         }
       }
+    }
+    if (WlDebugEnabled()) {
+      std::fprintf(stderr, "[fex-wl] wl_surface_commit w=%d h=%d has_buf=%d\n", w, h, src_addr != 0 ? 1 : 0);
     }
     if (src_addr != 0) {
       (void)fexfn_pack_FEXWasmWaylandUploadSurfacePixels(surface, src_addr, w, h, stride, format);
@@ -914,6 +956,9 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
     mod_bit = 4u; // Control
   } else if (norm_key == 56u || norm_key == 100u) {
     mod_bit = 8u; // Mod1 (Alt)
+  }
+  if (WlDebugEnabled()) {
+    std::fprintf(stderr, "[fex-wl] ForwardKeyboardKey key=%u state=%u\n", norm_key, state);
   }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
@@ -1248,6 +1293,9 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       }
     }
     if (rel) {
+      if (WlDebugEnabled()) {
+        std::fprintf(stderr, "[fex-wl] wl_buffer.release id=%u\n", rel->id);
+      }
       using RelFn = void (*)(void*, void*);
       reinterpret_cast<RelFn>(rel->listener[0])(rel->user_data, rel);
       continue;
@@ -1315,11 +1363,17 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         cb_ms = static_cast<uint32_t>(ms & 0xffffffffu);
         if (cb_ms == 0u) cb_ms = 1u;
       }
+      if (WlDebugEnabled()) {
+        std::fprintf(stderr, "[fex-wl] wl_callback.done id=%u ts=%u\n", cb->id, cb_ms);
+      }
       using DoneFn = void (*)(void*, void*, uint32_t);
       reinterpret_cast<DoneFn>(cb->listener[0])(cb->user_data, cb, cb_ms);
       continue;
     }
     if (xs) {
+      if (WlDebugEnabled()) {
+        std::fprintf(stderr, "[fex-wl] xdg_surface.configure id=%u\n", xs->id);
+      }
       if (xs->child_toplevel && xs->child_toplevel->listener && xs->child_toplevel->listener[0]) {
         const int32_t def_w = xs->preferred_width > 0 ? xs->preferred_width : 640;
         const int32_t def_h = xs->preferred_height > 0 ? xs->preferred_height : 480;
@@ -2176,6 +2230,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         xdg_surface* xs = fex_xdg_wm_base_get_xdg_surface(static_cast<xdg_wm_base*>(px->handle), real_surf);
         GuestWlProxy* xs_px = AllocProxy(PROXY_XDG_SURFACE, xs, px->version, px->real_display);
         if (xs_px) xs_px->parent_surface = surf_px;
+        SyncWakePipeByRealDisplay(px->real_display);
         ret = reinterpret_cast<struct wl_proxy*>(xs_px);
       }
       break;
@@ -2186,6 +2241,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         xdg_toplevel* tl = fex_xdg_surface_get_toplevel(static_cast<xdg_surface*>(px->handle));
         GuestWlProxy* tl_px = AllocProxy(PROXY_XDG_TOPLEVEL, tl, px->version, px->real_display);
         if (tl_px) px->child_toplevel = tl_px;
+        SyncWakePipeByRealDisplay(px->real_display);
         ret = reinterpret_cast<struct wl_proxy*>(tl_px);
       } else if (opcode == 2u) { // get_popup
         (void)reader.NextPtr();

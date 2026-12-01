@@ -984,5 +984,38 @@ int main() {
     CHECK(release_count == 2 && last_committed == reinterpret_cast<void*>(0x3003));
   }
 
+  // Wave 68: verify MAP_SHARED mmap pixel update visibility across two commits on the same
+  // wl_shm_pool fd without re-creating the pool.
+  {
+    char tmpl[] = "/tmp/fex-wl-mmap-XXXXXX";
+    const int fd = ::mkstemp(tmpl);
+    CHECK(fd >= 0);
+    ::unlink(tmpl);
+    const size_t pool_bytes = 64u;
+    CHECK(::ftruncate(fd, static_cast<off_t>(pool_bytes)) == 0);
+
+    auto* writer = static_cast<uint32_t*>(
+        ::mmap(nullptr, pool_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* reader_map =
+        static_cast<const uint8_t*>(::mmap(nullptr, pool_bytes, PROT_READ, MAP_SHARED, fd, 0));
+    auto* shadow = static_cast<uint8_t*>(std::calloc(1, pool_bytes));
+    CHECK(writer != MAP_FAILED && reader_map != MAP_FAILED && shadow != nullptr);
+
+    // Commit 1
+    writer[0] = 0x11223344u;
+    std::memcpy(shadow, reader_map, pool_bytes);
+    CHECK(*reinterpret_cast<const uint32_t*>(shadow) == 0x11223344u);
+
+    // Commit 2 on the same fd without re-creating pool
+    writer[0] = 0xAABBCCDDu;
+    std::memcpy(shadow, reader_map, pool_bytes);
+    CHECK(*reinterpret_cast<const uint32_t*>(shadow) == 0xAABBCCDDu);
+
+    std::free(shadow);
+    ::munmap(const_cast<uint8_t*>(reader_map), pool_bytes);
+    ::munmap(writer, pool_bytes);
+    ::close(fd);
+  }
+
   return 0;
 }
