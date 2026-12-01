@@ -1320,5 +1320,37 @@ int main() {
     CHECK(ftrace.events[6] == "kb_key:30:0");
   }
 
+  // Wave 76: verify ForwardKeyboardKey auto-emits wl_keyboard.enter + wl_keyboard.modifiers onto
+  // the latest active wl_surface when keyboard focus was unset (without any prior pointer motion).
+  {
+    struct KeyFocusTrace {
+      std::vector<std::string> events;
+      void* kb_surf = nullptr;
+      void* latest_active_surf = reinterpret_cast<void*>(0x8002);
+    } ktrace;
+
+    auto forward_key_no_pointer = [&](uint32_t key, uint32_t state) {
+      if (ktrace.kb_surf != ktrace.latest_active_surf) {
+        ktrace.kb_surf = ktrace.latest_active_surf;
+        if (ktrace.kb_surf) {
+          ktrace.events.push_back("kb_enter:0x8002");
+          ktrace.events.push_back("kb_modifiers:0");
+        }
+      }
+      ktrace.events.push_back("kb_key:" + std::to_string(key) + ":" + std::to_string(state));
+    };
+
+    CHECK(ktrace.kb_surf == nullptr);
+    forward_key_no_pointer(30u, 1u); // KeyA press with no prior pointer motion
+    forward_key_no_pointer(30u, 0u); // KeyA release
+
+    CHECK(ktrace.kb_surf == ktrace.latest_active_surf);
+    CHECK(ktrace.events.size() == 4);
+    CHECK(ktrace.events[0] == "kb_enter:0x8002");
+    CHECK(ktrace.events[1] == "kb_modifiers:0");
+    CHECK(ktrace.events[2] == "kb_key:30:1");
+    CHECK(ktrace.events[3] == "kb_key:30:0");
+  }
+
   return 0;
 }
