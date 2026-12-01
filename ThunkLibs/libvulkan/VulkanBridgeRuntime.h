@@ -69,6 +69,8 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES 49u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES 50u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES 52u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES 53u
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES 54u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES 1000261000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES 1000221000u
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES 1000253000u
@@ -654,6 +656,26 @@ typedef struct VkPhysicalDeviceVulkan12Features {
   VkBool32 fields[47];
 } VkPhysicalDeviceVulkan12Features;
 
+typedef struct VkPhysicalDeviceVulkan13Features {
+  uint32_t sType;
+  void* pNext;
+  VkBool32 robustImageAccess;
+  VkBool32 inlineUniformBlock;
+  VkBool32 descriptorBindingInlineUniformBlockUpdateAfterBind;
+  VkBool32 pipelineCreationCacheControl;
+  VkBool32 privateData;
+  VkBool32 shaderDemoteToHelperInvocation;
+  VkBool32 shaderTerminateInvocation;
+  VkBool32 subgroupSizeControl;
+  VkBool32 computeFullSubgroups;
+  VkBool32 synchronization2;
+  VkBool32 textureCompressionASTC_HDR;
+  VkBool32 shaderZeroInitializeWorkgroupMemory;
+  VkBool32 dynamicRendering;
+  VkBool32 shaderIntegerDotProduct;
+  VkBool32 maintenance4;
+} VkPhysicalDeviceVulkan13Features;
+
 typedef struct VkPhysicalDeviceDynamicRenderingFeatures {
   uint32_t sType;
   void* pNext;
@@ -892,6 +914,56 @@ typedef struct VkPhysicalDeviceVulkan12Properties {
   uint64_t maxTimelineSemaphoreValueDifference;
   VkFlags framebufferIntegerColorSampleCounts;
 } VkPhysicalDeviceVulkan12Properties;
+
+typedef struct VkPhysicalDeviceVulkan13Properties {
+  uint32_t sType;
+  void* pNext;
+  uint32_t minSubgroupSize;
+  uint32_t maxSubgroupSize;
+  uint32_t maxComputeWorkgroupSubgroups;
+  uint32_t requiredSubgroupSizeStages;
+  uint32_t maxInlineUniformBlockSize;
+  uint32_t maxPerStageDescriptorInlineUniformBlocks;
+  uint32_t maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks;
+  uint32_t maxDescriptorSetInlineUniformBlocks;
+  uint32_t maxDescriptorSetUpdateAfterBindInlineUniformBlocks;
+  uint32_t maxInlineUniformTotalSize;
+  VkBool32 integerDotProduct8BitUnsignedAccelerated;
+  VkBool32 integerDotProduct8BitSignedAccelerated;
+  VkBool32 integerDotProduct8BitMixedSignednessAccelerated;
+  VkBool32 integerDotProduct4x8BitPackedUnsignedAccelerated;
+  VkBool32 integerDotProduct4x8BitPackedSignedAccelerated;
+  VkBool32 integerDotProduct4x8BitPackedMixedSignednessAccelerated;
+  VkBool32 integerDotProduct16BitUnsignedAccelerated;
+  VkBool32 integerDotProduct16BitSignedAccelerated;
+  VkBool32 integerDotProduct16BitMixedSignednessAccelerated;
+  VkBool32 integerDotProduct32BitUnsignedAccelerated;
+  VkBool32 integerDotProduct32BitSignedAccelerated;
+  VkBool32 integerDotProduct32BitMixedSignednessAccelerated;
+  VkBool32 integerDotProduct64BitUnsignedAccelerated;
+  VkBool32 integerDotProduct64BitSignedAccelerated;
+  VkBool32 integerDotProduct64BitMixedSignednessAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating8BitUnsignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating8BitSignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating8BitMixedSignednessAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating4x8BitPackedUnsignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating4x8BitPackedMixedSignednessAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating16BitUnsignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating16BitSignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating16BitMixedSignednessAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating32BitUnsignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating32BitSignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating32BitMixedSignednessAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating64BitUnsignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating64BitSignedAccelerated;
+  VkBool32 integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated;
+  VkDeviceSize storageTexelBufferOffsetAlignmentBytes;
+  VkBool32 storageTexelBufferOffsetSingleTexelAlignment;
+  VkDeviceSize uniformTexelBufferOffsetAlignmentBytes;
+  VkBool32 uniformTexelBufferOffsetSingleTexelAlignment;
+  VkDeviceSize maxBufferSize;
+} VkPhysicalDeviceVulkan13Properties;
 
 typedef struct VkPhysicalDeviceDriverProperties {
   uint32_t sType;

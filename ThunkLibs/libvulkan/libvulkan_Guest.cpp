@@ -228,6 +228,66 @@ VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice a, uint32_t b, Vk
 VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice a, VkSurfaceKHR b, VkSurfaceCapabilitiesKHR* c) { return fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(a, b, c); }
 VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, VkSurfaceFormatKHR* d) { return fex_vkGetPhysicalDeviceSurfaceFormatsKHR(a, b, c, d); }
 VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice a, VkSurfaceKHR b, uint32_t* c, uint32_t* d) { return fex_vkGetPhysicalDeviceSurfacePresentModesKHR(a, b, c, d); }
+
+struct VkPhysicalDeviceSurfaceInfo2KHR {
+  uint32_t sType;
+  const void* pNext;
+  VkSurfaceKHR surface;
+};
+
+struct VkSurfaceCapabilities2KHR {
+  uint32_t sType;
+  void* pNext;
+  VkSurfaceCapabilitiesKHR surfaceCapabilities;
+};
+
+struct VkSurfaceFormat2KHR {
+  uint32_t sType;
+  void* pNext;
+  VkSurfaceFormatKHR surfaceFormat;
+};
+
+VkResult vkGetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice physicalDevice,
+                                                   const VkPhysicalDeviceSurfaceInfo2KHR* pSurfaceInfo,
+                                                   VkSurfaceCapabilities2KHR* pSurfaceCapabilities) {
+  if (!pSurfaceInfo || !pSurfaceCapabilities) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, pSurfaceInfo->surface,
+                                                       &pSurfaceCapabilities->surfaceCapabilities);
+}
+
+VkResult vkGetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice physicalDevice,
+                                              const VkPhysicalDeviceSurfaceInfo2KHR* pSurfaceInfo,
+                                              uint32_t* pSurfaceFormatCount,
+                                              VkSurfaceFormat2KHR* pSurfaceFormats) {
+  if (!pSurfaceInfo || !pSurfaceFormatCount) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (!pSurfaceFormats) {
+    return fex_vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, pSurfaceInfo->surface, pSurfaceFormatCount, nullptr);
+  }
+  VkSurfaceFormatKHR tmp[16];
+  uint32_t count = *pSurfaceFormatCount < 16u ? *pSurfaceFormatCount : 16u;
+  const VkResult res = fex_vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, pSurfaceInfo->surface, &count, tmp);
+  for (uint32_t i = 0; i < count; ++i) {
+    pSurfaceFormats[i].sType = 1000119002u; // VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR
+    pSurfaceFormats[i].surfaceFormat = tmp[i];
+  }
+  *pSurfaceFormatCount = count;
+  return res;
+}
+
+VkResult vkCreateDebugUtilsMessengerEXT(VkInstance, const void*, const void*, void** pMessenger) {
+  if (pMessenger) {
+    *pMessenger = reinterpret_cast<void*>(1);
+  }
+  return VK_SUCCESS;
+}
+
+void vkDestroyDebugUtilsMessengerEXT(VkInstance, void*, const void*) {}
+
+void vkSubmitDebugUtilsMessageEXT(VkInstance, uint32_t, uint32_t, const void*) {}
 VkResult vkCreateHeadlessSurfaceEXT(VkInstance a, const VkHeadlessSurfaceCreateInfoEXT* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateHeadlessSurfaceEXT(a, b, c, d); }
 VkResult vkCreateXcbSurfaceKHR(VkInstance a, const VkXcbSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateXcbSurfaceKHR(a, b, c, d); }
 VkResult vkCreateXlibSurfaceKHR(VkInstance a, const VkXlibSurfaceCreateInfoKHR* b, const void* c, VkSurfaceKHR* d) { return fex_vkCreateXlibSurfaceKHR(a, b, c, d); }
@@ -1059,8 +1119,13 @@ static const VkProcEntry kInstanceProcs[] = {
     {"vkGetPhysicalDeviceXlibPresentationSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceXlibPresentationSupportKHR)},
     {"vkGetPhysicalDeviceWaylandPresentationSupportKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceWaylandPresentationSupportKHR)},
     {"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceCapabilitiesKHR)},
+    {"vkGetPhysicalDeviceSurfaceCapabilities2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceCapabilities2KHR)},
     {"vkGetPhysicalDeviceSurfaceFormatsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceFormatsKHR)},
+    {"vkGetPhysicalDeviceSurfaceFormats2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfaceFormats2KHR)},
     {"vkGetPhysicalDeviceSurfacePresentModesKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetPhysicalDeviceSurfacePresentModesKHR)},
+    {"vkCreateDebugUtilsMessengerEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDebugUtilsMessengerEXT)},
+    {"vkDestroyDebugUtilsMessengerEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyDebugUtilsMessengerEXT)},
+    {"vkSubmitDebugUtilsMessageEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkSubmitDebugUtilsMessageEXT)},
     {"vkCreateHeadlessSurfaceEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateHeadlessSurfaceEXT)},
     {"vkCreateXcbSurfaceKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateXcbSurfaceKHR)},
     {"vkCreateXlibSurfaceKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateXlibSurfaceKHR)},

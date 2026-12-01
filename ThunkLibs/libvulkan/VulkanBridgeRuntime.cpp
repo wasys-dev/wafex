@@ -389,7 +389,7 @@ VkResult fex_vkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, const voi
   }
   inst->api_version = (pCreateInfo && pCreateInfo->pApplicationInfo)
                           ? pCreateInfo->pApplicationInfo->apiVersion
-                          : VK_MAKE_API_VERSION(0, 1, 2, 0);
+                          : VK_MAKE_API_VERSION(0, 1, 3, 0);
   inst->physical_device = new VkPhysicalDevice_T{inst};
   *pInstance = inst;
   return VK_SUCCESS;
@@ -450,7 +450,7 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
     return;
   }
   std::memset(pProperties, 0, sizeof(*pProperties));
-  pProperties->apiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+  pProperties->apiVersion = VK_MAKE_API_VERSION(0, 1, 3, 0);
   pProperties->driverVersion = 1;
   pProperties->vendorID = 0x10DEu;
   pProperties->deviceID = 0xFE86u;
@@ -1575,6 +1575,10 @@ VkResult fex_vkEnumerateInstanceExtensionProperties(const char* pLayerName,
       {"VK_KHR_wayland_surface", 6u},
       {"VK_EXT_headless_surface", 1u},
       {"VK_KHR_get_physical_device_properties2", 2u},
+      {"VK_KHR_get_surface_capabilities2", 1u},
+      {"VK_EXT_swapchain_colorspace", 4u},
+      {"VK_EXT_debug_utils", 2u},
+      {"VK_EXT_surface_maintenance1", 1u},
       {"VK_KHR_external_memory_capabilities", 1u},
       {"VK_KHR_external_semaphore_capabilities", 1u},
       {"VK_KHR_external_fence_capabilities", 1u},
@@ -1784,6 +1788,23 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES) {
       auto* m4 = static_cast<VkPhysicalDeviceMaintenance4Features*>(cur);
       m4->maintenance4 = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+      auto* f13 = static_cast<VkPhysicalDeviceVulkan13Features*>(cur);
+      f13->robustImageAccess = VK_TRUE;
+      f13->inlineUniformBlock = VK_TRUE;
+      f13->descriptorBindingInlineUniformBlockUpdateAfterBind = VK_TRUE;
+      f13->pipelineCreationCacheControl = VK_TRUE;
+      f13->privateData = VK_TRUE;
+      f13->shaderDemoteToHelperInvocation = VK_TRUE;
+      f13->shaderTerminateInvocation = VK_TRUE;
+      f13->subgroupSizeControl = VK_TRUE;
+      f13->computeFullSubgroups = VK_TRUE;
+      f13->synchronization2 = VK_TRUE;
+      f13->textureCompressionASTC_HDR = VK_FALSE;
+      f13->shaderZeroInitializeWorkgroupMemory = VK_TRUE;
+      f13->dynamicRendering = VK_TRUE;
+      f13->shaderIntegerDotProduct = VK_TRUE;
+      f13->maintenance4 = VK_TRUE;
     }
     cur = hdr->pNext;
   }
@@ -1844,6 +1865,25 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       p12->maxPerStageUpdateAfterBindResources = 4096u;
       p12->maxTimelineSemaphoreValueDifference = 0xFFFFFFFFull;
       p12->framebufferIntegerColorSampleCounts = 1u;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES) {
+      auto* p13 = static_cast<VkPhysicalDeviceVulkan13Properties*>(cur);
+      void* saved_next = p13->pNext;
+      std::memset(p13, 0, sizeof(*p13));
+      p13->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
+      p13->pNext = saved_next;
+      p13->minSubgroupSize = 32u;
+      p13->maxSubgroupSize = 32u;
+      p13->maxComputeWorkgroupSubgroups = 32u;
+      p13->requiredSubgroupSizeStages = 0x3Fu;
+      p13->maxInlineUniformBlockSize = 256u;
+      p13->maxPerStageDescriptorInlineUniformBlocks = 4u;
+      p13->maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4u;
+      p13->maxDescriptorSetInlineUniformBlocks = 4u;
+      p13->maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4u;
+      p13->maxInlineUniformTotalSize = 1024u;
+      p13->storageTexelBufferOffsetAlignmentBytes = 16ull;
+      p13->uniformTexelBufferOffsetAlignmentBytes = 16ull;
+      p13->maxBufferSize = 256ull * 1024ull * 1024ull;
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES) {
       auto* dp = static_cast<VkPhysicalDeviceDriverProperties*>(cur);
       dp->driverID = 1u;
@@ -2796,7 +2836,7 @@ VkResult fex_vkEnumerateInstanceVersion(uint32_t* pApiVersion) {
   if (!pApiVersion) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  *pApiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+  *pApiVersion = VK_MAKE_API_VERSION(0, 1, 3, 0);
   return VK_SUCCESS;
 }
 
