@@ -2063,8 +2063,8 @@ VkResult fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physical
   }
   std::memset(pSurfaceCapabilities, 0, sizeof(*pSurfaceCapabilities));
   pSurfaceCapabilities->minImageCount = 2u;
-  pSurfaceCapabilities->maxImageCount = 4u;
-  pSurfaceCapabilities->currentExtent = {0xFFFFFFFFu, 0xFFFFFFFFu};
+  pSurfaceCapabilities->maxImageCount = 8u;
+  pSurfaceCapabilities->currentExtent = {640u, 480u};
   pSurfaceCapabilities->minImageExtent = {1u, 1u};
   pSurfaceCapabilities->maxImageExtent = {4096u, 4096u};
   pSurfaceCapabilities->maxImageArrayLayers = 1u;
@@ -2112,11 +2112,12 @@ VkResult fex_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physical
   if (!pPresentModeCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  static constexpr uint32_t kModes[2] = {
+  static constexpr uint32_t kModes[3] = {
       VK_PRESENT_MODE_FIFO_KHR,
       VK_PRESENT_MODE_IMMEDIATE_KHR,
+      1u, // VK_PRESENT_MODE_MAILBOX_KHR
   };
-  constexpr uint32_t kCount = 2u;
+  constexpr uint32_t kCount = 3u;
   if (!pPresentModes) {
     *pPresentModeCount = kCount;
     return VK_SUCCESS;

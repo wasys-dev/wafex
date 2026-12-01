@@ -1841,6 +1841,45 @@ int main() {
     CHECK(fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(phys, 0, nullptr, 0) == VK_TRUE);
   }
 
+  // Wave 69: Surface capabilities, formats, and present modes for DXVK v2.4.1 swapchain
+  {
+    VkSurfaceCapabilitiesKHR caps{};
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps) == VK_SUCCESS);
+    CHECK(caps.minImageCount <= 2u);
+    CHECK(caps.maxImageCount >= 8u);
+    CHECK(caps.currentExtent.width == 640u && caps.currentExtent.height == 480u);
+    CHECK((caps.supportedCompositeAlpha & 0x1u) != 0u); // VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    CHECK((caps.supportedUsageFlags & 0x13u) == 0x13u); // COLOR_ATTACHMENT | TRANSFER_SRC | TRANSFER_DST
+
+    uint32_t fmt_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, nullptr) == VK_SUCCESS);
+    std::vector<VkSurfaceFormatKHR> fmts(fmt_count);
+    CHECK(fex_vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, fmts.data()) == VK_SUCCESS);
+    auto has_fmt = [&](uint32_t f) {
+      for (const auto& sf : fmts) {
+        if (sf.format == f) return true;
+      }
+      return false;
+    };
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_UNORM));
+    CHECK(has_fmt(VK_FORMAT_B8G8R8A8_SRGB));
+    CHECK(has_fmt(37u)); // VK_FORMAT_R8G8B8A8_UNORM
+
+    uint32_t pm_count = 0;
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, nullptr) == VK_SUCCESS);
+    std::vector<uint32_t> pms(pm_count);
+    CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, pms.data()) == VK_SUCCESS);
+    auto has_pm = [&](uint32_t m) {
+      for (uint32_t pm : pms) {
+        if (pm == m) return true;
+      }
+      return false;
+    };
+    CHECK(has_pm(VK_PRESENT_MODE_FIFO_KHR));
+    CHECK(has_pm(VK_PRESENT_MODE_IMMEDIATE_KHR));
+    CHECK(has_pm(1u)); // VK_PRESENT_MODE_MAILBOX_KHR
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
