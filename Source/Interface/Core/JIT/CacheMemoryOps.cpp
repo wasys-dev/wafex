@@ -22,22 +22,33 @@ void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   Require(IROp->Op == IR::IROps::OP_CACHELINEZERO, "Wasm64 cache-line zero emitter received unexpected IR opcode {}", IR::GetName(IROp->Op));
   const auto* Op = Context.IR.GetOp<IR::IROp_CacheLineZero>(CodeNode);
 
-  // Snapshot the address before using a scratch local, then align it down to
-  // the architectural 64-byte cache-line boundary.
-  EmitMemoryAddress(Context.Function, Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
-  Context.Function.I64Const(-64);
-  Context.Function.I64And();
-  Context.Function.LocalSet(WasmScratchLocal0);
-
   // CLZERO clears exactly one 64-byte line. Route four 16-byte stores through
   // the guest-memory vector helper so address validation and fault delivery
   // remain consistent with other accesses.
   const std::array<uint8_t, 16> Zero {};
   Context.Function.V128Const(Zero);
   Context.Function.LocalSet(WasmMemoryVectorLocal);
+
+  if (!Op->Addr.IsImmediate() && Context.IR.GetOp<IR::IROp_Header>(Op->Addr)->Op == IR::IROps::OP_INLINECONSTANT) {
+    const uint64_t AlignedBase = Context.IR.GetOp<IR::IROp_InlineConstant>(Op->Addr)->Constant & ~uint64_t {63};
+    for (uint32_t Offset = 0; Offset < 64; Offset += 16) {
+      Context.Function.I64Const(static_cast<int64_t>(AlignedBase + Offset));
+      Context.Function.LocalGet(WasmMemoryVectorLocal);
+      EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
+    }
+    return;
+  }
+
+  // Snapshot the address before using a scratch local, then align it down to
+  // the architectural 64-byte cache-line boundary.
+  EmitMemoryAddress(Context.Function, Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
+  Context.Function.I64Const(-64);
+  Context.Function.I64And();
+  Context.Function.LocalTee(WasmScratchLocal0);
+
   for (uint32_t Offset = 0; Offset < 64; Offset += 16) {
-    Context.Function.LocalGet(WasmScratchLocal0);
     if (Offset != 0) {
+      Context.Function.LocalGet(WasmScratchLocal0);
       Context.Function.I64Const(Offset);
       Context.Function.I64Add();
     }

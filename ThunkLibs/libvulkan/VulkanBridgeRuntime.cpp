@@ -485,11 +485,11 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   auto put_f32 = [&](size_t off, float v) {
     std::memcpy(pProperties->limits.raw + off, &v, sizeof(v));
   };
-  put_u32(0, 8192u);       // maxImageDimension1D
-  put_u32(4, 8192u);       // maxImageDimension2D
+  put_u32(0, 16384u);      // maxImageDimension1D
+  put_u32(4, 16384u);      // maxImageDimension2D
   put_u32(8, 2048u);       // maxImageDimension3D
-  put_u32(12, 8192u);      // maxImageDimensionCube
-  put_u32(16, 256u);       // maxImageArrayLayers
+  put_u32(12, 16384u);     // maxImageDimensionCube
+  put_u32(16, 2048u);      // maxImageArrayLayers
   put_u32(20, 65536u);     // maxTexelBufferElements
   put_u32(24, 65536u);     // maxUniformBufferRange
   put_u32(28, 134217728u); // maxStorageBufferRange
@@ -499,22 +499,22 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u64(48, 256ull);     // bufferImageGranularity
   put_u32(64, 8u);         // maxBoundDescriptorSets
   put_u32(68, 16u);        // maxPerStageDescriptorSamplers
-  put_u32(72, 12u);        // maxPerStageDescriptorUniformBuffers
-  put_u32(76, 8u);         // maxPerStageDescriptorStorageBuffers
-  put_u32(80, 16u);        // maxPerStageDescriptorSampledImages
+  put_u32(72, 15u);        // maxPerStageDescriptorUniformBuffers
+  put_u32(76, 16u);        // maxPerStageDescriptorStorageBuffers
+  put_u32(80, 128u);       // maxPerStageDescriptorSampledImages
   put_u32(84, 8u);         // maxPerStageDescriptorStorageImages
   put_u32(88, 4u);         // maxPerStageDescriptorInputAttachments
-  put_u32(92, 64u);        // maxPerStageResources
+  put_u32(92, 256u);       // maxPerStageResources
   put_u32(96, 64u);        // maxDescriptorSetSamplers
-  put_u32(100, 48u);       // maxDescriptorSetUniformBuffers
+  put_u32(100, 64u);       // maxDescriptorSetUniformBuffers
   put_u32(104, 8u);        // maxDescriptorSetUniformBuffersDynamic
-  put_u32(108, 32u);       // maxDescriptorSetStorageBuffers
+  put_u32(108, 64u);       // maxDescriptorSetStorageBuffers
   put_u32(112, 4u);        // maxDescriptorSetStorageBuffersDynamic
-  put_u32(116, 64u);       // maxDescriptorSetSampledImages
+  put_u32(116, 512u);      // maxDescriptorSetSampledImages
   put_u32(120, 32u);       // maxDescriptorSetStorageImages
   put_u32(124, 4u);        // maxDescriptorSetInputAttachments
-  put_u32(128, 16u);       // maxVertexInputAttributes
-  put_u32(132, 8u);        // maxVertexInputBindings
+  put_u32(128, 32u);       // maxVertexInputAttributes
+  put_u32(132, 32u);       // maxVertexInputBindings
   put_u32(136, 2047u);     // maxVertexInputAttributeOffset
   put_u32(140, 2048u);     // maxVertexInputBindingStride
   put_u32(144, 64u);       // maxVertexOutputComponents
@@ -538,28 +538,29 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_f32(268, 16.0f);     // maxSamplerLodBias
   put_f32(272, 16.0f);     // maxSamplerAnisotropy
   put_u32(276, 16u);       // maxViewports
-  put_u32(280, 8192u);     // maxViewportDimensions[0]
-  put_u32(284, 8192u);     // maxViewportDimensions[1]
-  put_f32(288, -16384.0f); // viewportBoundsRange[0]
-  put_f32(292, 16384.0f);  // viewportBoundsRange[1]
+  put_u32(280, 16384u);    // maxViewportDimensions[0]
+  put_u32(284, 16384u);    // maxViewportDimensions[1]
+  put_f32(288, -32768.0f); // viewportBoundsRange[0]
+  put_f32(292, 32767.0f);  // viewportBoundsRange[1]
   put_u64(304, 64ull);     // minMemoryMapAlignment
   put_u64(312, 256ull);    // minTexelBufferOffsetAlignment
   put_u64(320, 256ull);    // minUniformBufferOffsetAlignment
   put_u64(328, 256ull);    // minStorageBufferOffsetAlignment
-  put_u32(364, 8192u);     // maxFramebufferWidth
-  put_u32(368, 8192u);     // maxFramebufferHeight
-  put_u32(372, 256u);      // maxFramebufferLayers
-  put_u32(376, 1u);        // framebufferColorSampleCounts
-  put_u32(380, 1u);        // framebufferDepthSampleCounts
-  put_u32(384, 1u);        // framebufferStencilSampleCounts
-  put_u32(388, 1u);        // framebufferNoAttachmentsSampleCounts
+  put_u32(364, 16384u);    // maxFramebufferWidth
+  put_u32(368, 16384u);    // maxFramebufferHeight
+  put_u32(372, 2048u);     // maxFramebufferLayers
+  put_u32(376, 0x7u);      // framebufferColorSampleCounts
+  put_u32(380, 0x7u);      // framebufferDepthSampleCounts
+  put_u32(384, 0x7u);      // framebufferStencilSampleCounts
+  put_u32(388, 0x7u);      // framebufferNoAttachmentsSampleCounts
   put_u32(392, 8u);        // maxColorAttachments
-  put_u32(396, 1u);        // sampledImageColorSampleCounts
-  put_u32(400, 1u);        // sampledImageIntegerSampleCounts
-  put_u32(404, 1u);        // sampledImageDepthSampleCounts
-  put_u32(408, 1u);        // sampledImageStencilSampleCounts
-  put_u32(412, 1u);        // storageImageSampleCounts
+  put_u32(396, 0x7u);      // sampledImageColorSampleCounts
+  put_u32(400, 0x7u);      // sampledImageIntegerSampleCounts
+  put_u32(404, 0x7u);      // sampledImageDepthSampleCounts
+  put_u32(408, 0x7u);      // sampledImageStencilSampleCounts
+  put_u32(412, 0x7u);      // storageImageSampleCounts
   put_u32(416, 1u);        // maxSampleMaskWords
+  put_u32(420, VK_TRUE);   // timestampComputeAndGraphics
   put_f32(424, 1.0f);      // timestampPeriod
   put_u32(428, 8u);        // maxClipDistances
   put_u32(432, 8u);        // maxCullDistances
@@ -570,6 +571,7 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_f32(456, 1.0f);      // lineWidthRange[1]
   put_f32(460, 1.0f);      // pointSizeGranularity
   put_f32(464, 1.0f);      // lineWidthGranularity
+  put_u32(472, VK_TRUE);   // standardSampleLocations
   put_u64(496, 256ull);    // nonCoherentAtomSize
 }
 
@@ -1885,10 +1887,12 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
     std::memset(pFeatures, 0, sizeof(*pFeatures));
     // Core DXVK/Vulkan 1.0 features supported by the bridge.
     static constexpr uint32_t kEnabledFeatures[] = {
+        0,  // robustBufferAccess
         1,  // fullDrawIndexUint32
         2,  // imageCubeArray
         3,  // independentBlend
         4,  // geometryShader
+        5,  // tessellationShader
         6,  // sampleRateShading
         7,  // dualSrcBlend
         8,  // logicOp
@@ -1897,12 +1901,16 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
         11, // depthClamp
         12, // depthBiasClamp
         13, // fillModeNonSolid
+        14, // depthBounds
         18, // multiViewport
         19, // samplerAnisotropy
         22, // textureCompressionBC
         23, // occlusionQueryPrecise
+        24, // pipelineStatisticsQuery
         25, // vertexPipelineStoresAndAtomics
         26, // fragmentStoresAndAtomics
+        28, // shaderImageGatherExtended
+        29, // shaderStorageImageExtendedFormats
         33, // shaderUniformBufferArrayDynamicIndexing
         34, // shaderSampledImageArrayDynamicIndexing
         35, // shaderStorageBufferArrayDynamicIndexing
@@ -1931,14 +1939,25 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
       auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(cur);
       std::memset(f12->fields, 0, sizeof(f12->fields));
+      f12->fields[0] = VK_TRUE;  // samplerMirrorClampToEdge
+      f12->fields[1] = VK_TRUE;  // drawIndirectCount
       f12->fields[9] = VK_TRUE;  // descriptorIndexing
+      f12->fields[14] = VK_TRUE; // shaderSampledImageArrayNonUniformIndexing
+      f12->fields[21] = VK_TRUE; // descriptorBindingSampledImageUpdateAfterBind
+      f12->fields[27] = VK_TRUE; // descriptorBindingPartiallyBound
+      f12->fields[29] = VK_TRUE; // runtimeDescriptorArray
+      f12->fields[30] = VK_TRUE; // samplerFilterMinmax
       f12->fields[31] = VK_TRUE; // scalarBlockLayout
       f12->fields[32] = VK_TRUE; // imagelessFramebuffer
       f12->fields[33] = VK_TRUE; // uniformBufferStandardLayout
+      f12->fields[34] = VK_TRUE; // shaderSubgroupExtendedTypes
       f12->fields[35] = VK_TRUE; // separateDepthStencilLayouts
       f12->fields[36] = VK_TRUE; // hostQueryReset
       f12->fields[37] = VK_TRUE; // timelineSemaphore
       f12->fields[38] = VK_TRUE; // bufferDeviceAddress
+      f12->fields[41] = VK_TRUE; // vulkanMemoryModel
+      f12->fields[44] = VK_TRUE; // shaderOutputViewportIndex
+      f12->fields[45] = VK_TRUE; // shaderOutputLayer
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES) {
       auto* dr = static_cast<VkPhysicalDeviceDynamicRenderingFeatures*>(cur);
       dr->dynamicRendering = VK_TRUE;
@@ -3069,8 +3088,8 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
       pFormatProperties->bufferFeatures = 0u;
       break;
     default:
-      pFormatProperties->linearTilingFeatures = 0x1Fu;
-      pFormatProperties->optimalTilingFeatures = 0x1Fu;
+      pFormatProperties->linearTilingFeatures = 0xDD83u;
+      pFormatProperties->optimalTilingFeatures = 0xDD83u;
       pFormatProperties->bufferFeatures = 0x7Fu;
       break;
   }
