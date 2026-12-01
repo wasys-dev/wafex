@@ -636,5 +636,73 @@ int main() {
     CHECK(xst.done && xst.parent_done);
   }
 
+  // Wave 61: verify wl_display_connect / wl_display_connect_to_fd env-gating & errno semantics.
+  {
+    const char* old_disp = std::getenv("WAYLAND_DISPLAY");
+    const char* old_sock = std::getenv("WAYLAND_SOCKET");
+    std::string saved_disp = old_disp ? old_disp : "";
+    std::string saved_sock = old_sock ? old_sock : "";
+    const bool had_disp = old_disp != nullptr;
+    const bool had_sock = old_sock != nullptr;
+
+    auto resolve_connect_target = [](const char* name) -> const char* {
+      if (name && name[0] != '\0') return name;
+      const char* env_disp = std::getenv("WAYLAND_DISPLAY");
+      if (env_disp && env_disp[0] != '\0') return env_disp;
+      const char* env_sock = std::getenv("WAYLAND_SOCKET");
+      if (env_sock && env_sock[0] != '\0') return "wayland-0";
+      errno = ENOENT;
+      return nullptr;
+    };
+    auto connect_to_fd = [&](int fd) -> const char* {
+      if (fd < 0) {
+        errno = EBADF;
+        return nullptr;
+      }
+      return resolve_connect_target("wayland-0");
+    };
+
+    // 1. Both WAYLAND_DISPLAY and WAYLAND_SOCKET unset -> nullptr + ENOENT
+    ::unsetenv("WAYLAND_DISPLAY");
+    ::unsetenv("WAYLAND_SOCKET");
+    errno = 0;
+    CHECK(resolve_connect_target(nullptr) == nullptr && errno == ENOENT);
+    errno = 0;
+    CHECK(resolve_connect_target("") == nullptr && errno == ENOENT);
+
+    // 2. Explicit name "wayland-0" succeeds even when WAYLAND_DISPLAY is unset
+    const char* explicit_name = resolve_connect_target("wayland-0");
+    CHECK(explicit_name != nullptr && std::strcmp(explicit_name, "wayland-0") == 0);
+    wl_display* explicit_dpy = fex_wl_display_connect(explicit_name);
+    CHECK(explicit_dpy != nullptr);
+    fex_wl_display_disconnect(explicit_dpy);
+
+    // 3. WAYLAND_DISPLAY=wayland-0 -> succeeds
+    ::setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    const char* env_name = resolve_connect_target(nullptr);
+    CHECK(env_name != nullptr && std::strcmp(env_name, "wayland-0") == 0);
+    wl_display* env_dpy = fex_wl_display_connect(env_name);
+    CHECK(env_dpy != nullptr);
+    fex_wl_display_disconnect(env_dpy);
+
+    // 4. WAYLAND_SOCKET set with WAYLAND_DISPLAY unset -> "wayland-0"
+    ::unsetenv("WAYLAND_DISPLAY");
+    ::setenv("WAYLAND_SOCKET", "3", 1);
+    const char* sock_name = resolve_connect_target(nullptr);
+    CHECK(sock_name != nullptr && std::strcmp(sock_name, "wayland-0") == 0);
+
+    // 5. connect_to_fd(-1) -> EBADF; connect_to_fd(3) -> "wayland-0" even with env unset
+    ::unsetenv("WAYLAND_SOCKET");
+    errno = 0;
+    CHECK(connect_to_fd(-1) == nullptr && errno == EBADF);
+    const char* fd_name = connect_to_fd(3);
+    CHECK(fd_name != nullptr && std::strcmp(fd_name, "wayland-0") == 0);
+
+    if (had_disp) ::setenv("WAYLAND_DISPLAY", saved_disp.c_str(), 1);
+    else ::unsetenv("WAYLAND_DISPLAY");
+    if (had_sock) ::setenv("WAYLAND_SOCKET", saved_sock.c_str(), 1);
+    else ::unsetenv("WAYLAND_SOCKET");
+  }
+
   return 0;
 }

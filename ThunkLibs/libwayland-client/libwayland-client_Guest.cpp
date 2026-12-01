@@ -1225,7 +1225,22 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
 extern "C" {
 
 wl_display* wl_display_connect(const char* name) {
-  wl_display* real_disp = fex_wl_display_connect(name);
+  const char* target = name;
+  if (!target || target[0] == '\0') {
+    const char* env_disp = std::getenv("WAYLAND_DISPLAY");
+    if (env_disp && env_disp[0] != '\0') {
+      target = env_disp;
+    } else {
+      const char* env_sock = std::getenv("WAYLAND_SOCKET");
+      if (env_sock && env_sock[0] != '\0') {
+        target = "wayland-0";
+      } else {
+        errno = ENOENT;
+        return nullptr;
+      }
+    }
+  }
+  wl_display* real_disp = fex_wl_display_connect(target);
   if (!real_disp) return nullptr;
   GuestWlProxy* px = AllocProxy(PROXY_DISPLAY, real_disp, 1, real_disp);
   if (!px) {
@@ -1236,8 +1251,11 @@ wl_display* wl_display_connect(const char* name) {
 }
 
 wl_display* wl_display_connect_to_fd(int fd) {
-  (void)fd;
-  return wl_display_connect(nullptr);
+  if (fd < 0) {
+    errno = EBADF;
+    return nullptr;
+  }
+  return wl_display_connect("wayland-0");
 }
 
 int wl_display_get_error(wl_display* display) {
