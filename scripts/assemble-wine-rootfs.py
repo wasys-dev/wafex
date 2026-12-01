@@ -55,7 +55,7 @@ WINE_LAUNCHER_SYMLINKS = (
     ("usr/lib/wine/wineserver", "wineserver64"),
     ("usr/bin/wineboot", "../lib/wine/wineapploader"),
 )
-DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash")
+DEFAULT_APT_PACKAGES = ("wine64", "libwine", "wine", "dash", "libxkbcommon0")
 
 
 def is_safe_work_dir(work_dir: Path) -> bool:
@@ -274,7 +274,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "        in_drv=0\n"
         '        printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
         "        ;;\n"
-        '      \'"Graphics"="wayland"\'|\'"Graphics"="wayland,x11"\')\n'
+        '      \'"Graphics"="wayland"\')\n'
         '        if [ "$in_drv" -eq 1 ]; then\n'
         "          already_wayland=1\n"
         "          replaced=1\n"

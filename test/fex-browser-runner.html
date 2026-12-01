@@ -141,7 +141,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
         globalThis.__fexConsoleLog = [];
       }
       globalThis.__fexConsoleLog.push(line);
-      if (globalThis.__fexConsoleLog.length > 500) {
+      if (globalThis.__fexConsoleLog.length > 4000) {
         globalThis.__fexConsoleLog.shift();
       }
     }
@@ -588,12 +588,23 @@ try {
 }
 
 let envSnapshot = null;
+globalThis.__fexGpuStatus = () => document.querySelector("#gpu-status")?.textContent || "";
 if (envCheckModule?.probeBrowserEnvironment) {
   try {
     const probed = await envCheckModule.probeBrowserEnvironment(envOptions);
     envSnapshot = probed.snapshot;
     globalThis.__fexEnvReport = probed.report;
     envCheckModule.renderEnvDiagnosticsBanner?.(envDiagnosticsEl, probed.report);
+    const gpuStatusEl = document.querySelector("#gpu-status");
+    if (gpuStatusEl && !gpuStatusEl.textContent && (envSnapshot?.webgpu?.hasAdapter || envSnapshot?.webgpuAdapter)) {
+      const adapterDetail =
+        envSnapshot.webgpuAdapter ||
+        envSnapshot.webgpu?.description ||
+        envSnapshot.webgpu?.architecture ||
+        envSnapshot.webgpu?.vendor ||
+        "ready";
+      gpuStatusEl.textContent = `gpu=webgpu:${adapterDetail} (idle)`;
+    }
   } catch {}
 }
 

@@ -256,6 +256,7 @@ int fex_wl_display_roundtrip(wl_display* display) {
     listener.global(data, reg, 6, "wl_subcompositor", 1);
     listener.global(data, reg, 7, "wl_data_device_manager", 3);
     listener.global(data, reg, 8, "wp_viewporter", 1);
+    listener.global(data, reg, 9, "zxdg_output_manager_v1", 3);
   }
   return fexfn_pack_fex_wl_display_roundtrip(display);
 }
@@ -705,6 +706,8 @@ enum GuestProxyKind {
   PROXY_XDG_POPUP,
   PROXY_VIEWPORTER,
   PROXY_VIEWPORT,
+  PROXY_XDG_OUTPUT_MANAGER,
+  PROXY_XDG_OUTPUT,
 };
 
 struct GuestWlProxy {
@@ -721,6 +724,7 @@ struct GuestWlProxy {
   ::wl_event_queue* queue;
   wl_display* real_display;
   GuestWlProxy* parent_surface;
+  GuestWlProxy* parent_output;
   GuestWlProxy* child_toplevel;
   GuestWlProxy* attached_buffer;
   bool is_wrapper;
@@ -729,6 +733,7 @@ struct GuestWlProxy {
   bool globals_sent;
   bool keymap_pending;
   bool output_info_pending;
+  bool xdg_output_info_pending;
   bool shm_formats_pending;
   bool release_pending;
   bool pointer_entered;
@@ -1052,6 +1057,8 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     GuestWlProxy* kb_enter = nullptr;
     GuestWlProxy* kb_enter_surf = nullptr;
     GuestWlProxy* out = nullptr;
+    GuestWlProxy* xdg_out = nullptr;
+    GuestWlProxy* xdg_parent_out = nullptr;
     GuestWlProxy* shm = nullptr;
     GuestWlProxy* rel = nullptr;
     {
@@ -1073,6 +1080,12 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) {
           p->output_info_pending = false;
           out = p;
+          break;
+        }
+        if (p->kind == PROXY_XDG_OUTPUT && p->xdg_output_info_pending && p->listener) {
+          p->xdg_output_info_pending = false;
+          xdg_out = p;
+          xdg_parent_out = FindProxyLocked(p->parent_output);
           break;
         }
         if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) {
@@ -1136,6 +1149,33 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       if (out->listener[2]) {
         using DoneFn = void (*)(void*, void*);
         reinterpret_cast<DoneFn>(out->listener[2])(out->user_data, out);
+      }
+      continue;
+    }
+    if (xdg_out) {
+      if (xdg_out->listener[0]) {
+        using PosFn = void (*)(void*, void*, int32_t, int32_t);
+        reinterpret_cast<PosFn>(xdg_out->listener[0])(xdg_out->user_data, xdg_out, 0, 0);
+      }
+      if (xdg_out->listener[1]) {
+        using SizeFn = void (*)(void*, void*, int32_t, int32_t);
+        reinterpret_cast<SizeFn>(xdg_out->listener[1])(xdg_out->user_data, xdg_out, 640, 480);
+      }
+      if (xdg_out->version >= 2u && xdg_out->listener[3]) {
+        using NameFn = void (*)(void*, void*, const char*);
+        reinterpret_cast<NameFn>(xdg_out->listener[3])(xdg_out->user_data, xdg_out, "FEX-0");
+      }
+      if (xdg_out->version >= 2u && xdg_out->listener[4]) {
+        using DescFn = void (*)(void*, void*, const char*);
+        reinterpret_cast<DescFn>(xdg_out->listener[4])(xdg_out->user_data, xdg_out, "FEX WebGPU Display");
+      }
+      if (xdg_out->listener[2]) {
+        using DoneFn = void (*)(void*, void*);
+        reinterpret_cast<DoneFn>(xdg_out->listener[2])(xdg_out->user_data, xdg_out);
+      }
+      if (xdg_parent_out && xdg_parent_out->listener && xdg_parent_out->listener[2]) {
+        using OutDoneFn = void (*)(void*, void*);
+        reinterpret_cast<OutDoneFn>(xdg_parent_out->listener[2])(xdg_parent_out->user_data, xdg_parent_out);
       }
       continue;
     }
@@ -1241,6 +1281,7 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
     if (p->kind == PROXY_BUFFER && p->release_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) return true;
+    if (p->kind == PROXY_XDG_OUTPUT && p->xdg_output_info_pending && p->listener) return true;
     if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_KEYBOARD && !p->keymap_pending && !p->keyboard_entered && active_surf && p->listener) return true;
     if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) return true;
@@ -1444,6 +1485,8 @@ static GuestProxyKind KindFromInterfaceName(const char* name) noexcept {
   if (std::strcmp(name, "wl_keyboard") == 0) return PROXY_KEYBOARD;
   if (std::strcmp(name, "wl_touch") == 0) return PROXY_TOUCH;
   if (std::strcmp(name, "wl_output") == 0) return PROXY_OUTPUT;
+  if (std::strcmp(name, "zxdg_output_manager_v1") == 0) return PROXY_XDG_OUTPUT_MANAGER;
+  if (std::strcmp(name, "zxdg_output_v1") == 0) return PROXY_XDG_OUTPUT;
   if (std::strcmp(name, "wl_subcompositor") == 0) return PROXY_SUBCOMPOSITOR;
   if (std::strcmp(name, "wl_subsurface") == 0) return PROXY_SUBSURFACE;
   if (std::strcmp(name, "wl_data_device_manager") == 0) return PROXY_DATA_DEVICE_MANAGER;
@@ -1559,6 +1602,9 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
   } else if (px->kind == PROXY_OUTPUT) {
     MutexGuard lock(&g_wl_guest_mutex);
     px->output_info_pending = true;
+  } else if (px->kind == PROXY_XDG_OUTPUT) {
+    MutexGuard lock(&g_wl_guest_mutex);
+    px->xdg_output_info_pending = true;
   } else if (px->kind == PROXY_SHM) {
     MutexGuard lock(&g_wl_guest_mutex);
     px->shm_formats_pending = true;
@@ -1654,6 +1700,8 @@ const char* wl_proxy_get_class(struct wl_proxy* proxy) {
     case PROXY_XDG_POPUP: return "xdg_popup";
     case PROXY_VIEWPORTER: return "wp_viewporter";
     case PROXY_VIEWPORT: return "wp_viewport";
+    case PROXY_XDG_OUTPUT_MANAGER: return "zxdg_output_manager_v1";
+    case PROXY_XDG_OUTPUT: return "zxdg_output_v1";
     default: return nullptr;
   }
 }
@@ -1874,6 +1922,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         else if (std::strcmp(target_name, "wl_subcompositor") == 0) kind = PROXY_SUBCOMPOSITOR;
         else if (std::strcmp(target_name, "wl_data_device_manager") == 0) kind = PROXY_DATA_DEVICE_MANAGER;
         else if (std::strcmp(target_name, "wp_viewporter") == 0) kind = PROXY_VIEWPORTER;
+        else if (std::strcmp(target_name, "zxdg_output_manager_v1") == 0) kind = PROXY_XDG_OUTPUT_MANAGER;
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(kind, bound, ver ? ver : version, px->real_display));
       }
       break;
@@ -2047,6 +2096,28 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         (void)reader.NextI32();
         (void)reader.NextI32();
       }
+      break;
+    }
+    case PROXY_XDG_OUTPUT_MANAGER: {
+      if (opcode == 1u) { // get_xdg_output(id, wl_output*)
+        (void)reader.NextPtr();
+        void* out_arg = reader.NextPtr();
+        GuestWlProxy* out_px = nullptr;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          out_px = FindProxyLocked(out_arg);
+        }
+        GuestWlProxy* xdg_out =
+            AllocProxy(PROXY_XDG_OUTPUT, nullptr, px->version ? px->version : 1u, px->real_display);
+        if (xdg_out) {
+          MutexGuard lock(&g_wl_guest_mutex);
+          xdg_out->parent_output = out_px;
+        }
+        ret = reinterpret_cast<struct wl_proxy*>(xdg_out);
+      }
+      break;
+    }
+    case PROXY_XDG_OUTPUT: {
       break;
     }
     case PROXY_XDG_TOPLEVEL: {

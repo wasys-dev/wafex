@@ -318,7 +318,7 @@ test("build-l2-wineserver-wasm64.py --dry-run probes SDK compiler + IPC headers 
 
     const runnerHtml = fs.readFileSync(path.join(REPO_ROOT, "test/fex-browser-runner.html"), "utf8");
     assert.match(runnerHtml, /globalThis\.__fexConsoleLog\s*=\s*\[\]/);
-    assert.match(runnerHtml, /globalThis\.__fexConsoleLog\.length\s*>\s*500/);
+    assert.match(runnerHtml, /globalThis\.__fexConsoleLog\.length\s*>\s*4000/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1641,6 +1641,19 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.wineWaylandRun, "usr/local/bin/wine-wayland-run");
 
+    const dryManifestPath = path.join(tmpDir, "dry-manifest.json");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      path.join(tmpDir, "dry-work"),
+      "--download-apt",
+      "--dry-run",
+      "--manifest-out",
+      dryManifestPath,
+    ]);
+    const dryManifest = JSON.parse(fs.readFileSync(dryManifestPath, "utf8"));
+    assert.ok(dryManifest.aptPackages.includes("libxkbcommon0"));
+
     const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
     assert.match(userReg, /"Graphics"="wayland"/);
 
@@ -1722,7 +1735,18 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
         WINEPREFIX: waylandX11Prefix,
       },
     });
-    assert.equal(fs.readFileSync(path.join(waylandX11Prefix, "user.reg"), "utf8"), waylandX11Reg);
+    const rewrittenWaylandX11 = fs.readFileSync(path.join(waylandX11Prefix, "user.reg"), "utf8");
+    assert.match(rewrittenWaylandX11, /^"Graphics"="wayland"$/m);
+    assert.doesNotMatch(rewrittenWaylandX11, /wayland,x11/);
+
+    execFileSync("/bin/sh", [pureBuiltinWrapper], {
+      encoding: "utf8",
+      env: {
+        PATH: "",
+        WINEPREFIX: waylandX11Prefix,
+      },
+    });
+    assert.equal(fs.readFileSync(path.join(waylandX11Prefix, "user.reg"), "utf8"), rewrittenWaylandX11);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
