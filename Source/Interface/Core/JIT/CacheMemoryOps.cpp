@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
+#include <array>
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   void EmitCacheLineAddressCheck(LoweringContext& Context, IR::OrderedNodeWrapper Addr) {
-    auto& Function = Context.Function;
-    EmitMemoryAddress(Function, Context.IR, Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
+    EmitMemoryAddress(Context.Function, Context.IR, Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
     EmitGuestMemoryLoad(Context, IR::OpSize::i8Bit);
-    Function.Drop();
+    Context.Function.Drop();
 
     // Wasm exposes no cache-line writeback/invalidation instruction. The guest
     // byte load retains the address fault behavior; a full fence is a safe,
     // conservative substitute for the ordering portion of cache maintenance.
-    Function.AtomicFence();
+    Context.Function.AtomicFence();
   }
 } // namespace
 
@@ -22,25 +22,27 @@ void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
   Require(IROp->Op == IR::IROps::OP_CACHELINEZERO, "Wasm64 cache-line zero emitter received unexpected IR opcode {}", IR::GetName(IROp->Op));
   const auto* Op = Context.IR.GetOp<IR::IROp_CacheLineZero>(CodeNode);
 
-  auto& Function = Context.Function;
   // Snapshot the address before using a scratch local, then align it down to
   // the architectural 64-byte cache-line boundary.
-  EmitMemoryAddress(Function, Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
-  Function.I64Const(-64);
-  Function.I64And();
-  Function.LocalSet(WasmScratchLocal0);
+  EmitMemoryAddress(Context.Function, Context.IR, Op->Addr, IR::OrderedNodeWrapper {}, IR::MemOffsetType::SXTX, 1, Context.GuestEntry);
+  Context.Function.I64Const(-64);
+  Context.Function.I64And();
+  Context.Function.LocalSet(WasmScratchLocal0);
 
-  // CLZERO clears exactly one 64-byte line. Route every scalar store through
-  // the guest-memory helper so address validation and guest-fault delivery
+  // CLZERO clears exactly one 64-byte line. Route four 16-byte stores through
+  // the guest-memory vector helper so address validation and fault delivery
   // remain consistent with other accesses.
-  for (uint32_t Offset = 0; Offset < 64; Offset += sizeof(uint64_t)) {
-    Function.LocalGet(WasmScratchLocal0);
+  const std::array<uint8_t, 16> Zero {};
+  Context.Function.V128Const(Zero);
+  Context.Function.LocalSet(WasmMemoryVectorLocal);
+  for (uint32_t Offset = 0; Offset < 64; Offset += 16) {
+    Context.Function.LocalGet(WasmScratchLocal0);
     if (Offset != 0) {
-      Function.I64Const(Offset);
-      Function.I64Add();
+      Context.Function.I64Const(Offset);
+      Context.Function.I64Add();
     }
-    Function.I64Const(0);
-    EmitGuestMemoryStore(Context, IR::OpSize::i64Bit);
+    Context.Function.LocalGet(WasmMemoryVectorLocal);
+    EmitGuestMemoryVectorStore(Context, IR::OpSize::i128Bit);
   }
 }
 
