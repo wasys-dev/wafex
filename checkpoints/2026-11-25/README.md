@@ -6205,3 +6205,10 @@ machine and both devices closed, page and browser closed):
 - **Chrome 153 NVIDIA Lovelace (`--cpus 4`, `runtimeSeconds=900`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
   - `GuestExec.cpp` native `.wasm` `execve` delegation + `WAYLAND_DISPLAY=wayland-0` + `PATH` cut `Xwayland` ready to **`4.35–4.55s`**, `wineboot` to **`120s`**, `explorer.exe` (`NtUserChangeDisplaySettings -2`) to **`370–430s`**, and executed `wineserver-wasm64` natively — pinning `[WINESERVER] wineserver: fork: Function not implemented` because `-f` foreground flag was omitted (`wineserver -f -p` required!).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
+
+## Wave 73 (`wineserver -f -p`, `has_pending_damage` Re-Commit & 90s Pure X11 Root-Cause Pin)
+- **Merged**: `fex-wasm-jit` `2901e1a` (`@public-ntfs` `a0eeef4`, `@code-cache` `9402509`, `@x87-fwait` `306e9a0`, `@remap-alias` `e1c0143`), `HighCWu/distro` `34fd48d` (`@mntns-ioctl` re-verified `getrusage-times-runtime`).
+- **Gates**: Host CTest `30/30` passed (`1.31s`), Node full suite `0` fail, 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN`, incremental wasm64 `FEX` + `FEXServer` rebuilt & synced, 5-round idle benchmark (`bench-w73.json` vs `bench-baseline-w11.json`): `display_imports_blit` `52150.292 GiB/s` (`+500.75%`), `gpu_command_ring_throughput` `2439.72M packets/s` (`+61.45%`), `naga_spirv_bridge_compile` `1.651 us/op` (`-89.78%`), `wasm_js_boundary_latency` `10.452 ns/call` (`-23.74%`).
+- **Chrome 153 NVIDIA Lovelace Stage 1 (`--cpus 4`, 90s Pure X11 `XFillRectangle` Probe, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
+  - **90s Isolation Probe**: Raw static X11 client connected to `Xwayland :0`, mapped `wid=0x200001` (`root=0x24a`), and drew 3 full-screen colored rectangles (`0xff2222`, `0x22ff22`, `0x2222ff`), staying at `presents=1` (`nonZero=0`, `hash=a8005dc5`); Wave 74 fixes the 9-vs-10-word `CreateWindow` length in the probe, drains `[XWAYLAND]` pipes live, and audits `WaylandBridgeRuntime` SHM re-commits + `Managed=N`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
