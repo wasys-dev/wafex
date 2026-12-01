@@ -252,11 +252,11 @@ int fex_wl_display_roundtrip(wl_display* display) {
     listener.global(data, reg, 2, "wl_shm", 1);
     listener.global(data, reg, 3, "wl_seat", 5);
     listener.global(data, reg, 4, "xdg_wm_base", 3);
+    listener.global(data, reg, 9, "zxdg_output_manager_v1", 3);
     listener.global(data, reg, 5, "wl_output", 4);
     listener.global(data, reg, 6, "wl_subcompositor", 1);
     listener.global(data, reg, 7, "wl_data_device_manager", 3);
     listener.global(data, reg, 8, "wp_viewporter", 1);
-    listener.global(data, reg, 9, "zxdg_output_manager_v1", 3);
   }
   return fexfn_pack_fex_wl_display_roundtrip(display);
 }
@@ -1049,6 +1049,30 @@ void EnsureRegistryGlobalsSent(wl_display* real_disp) noexcept {
   }
 }
 
+static void EmitXdgOutputEvents(GuestWlProxy* xdg_out) noexcept {
+  if (!xdg_out || !xdg_out->listener) return;
+  if (xdg_out->listener[0]) {
+    using PosFn = void (*)(void*, void*, int32_t, int32_t);
+    reinterpret_cast<PosFn>(xdg_out->listener[0])(xdg_out->user_data, xdg_out, 0, 0);
+  }
+  if (xdg_out->listener[1]) {
+    using SizeFn = void (*)(void*, void*, int32_t, int32_t);
+    reinterpret_cast<SizeFn>(xdg_out->listener[1])(xdg_out->user_data, xdg_out, 640, 480);
+  }
+  if (xdg_out->version >= 2u && xdg_out->listener[3]) {
+    using NameFn = void (*)(void*, void*, const char*);
+    reinterpret_cast<NameFn>(xdg_out->listener[3])(xdg_out->user_data, xdg_out, "FEX-0");
+  }
+  if (xdg_out->version >= 2u && xdg_out->listener[4]) {
+    using DescFn = void (*)(void*, void*, const char*);
+    reinterpret_cast<DescFn>(xdg_out->listener[4])(xdg_out->user_data, xdg_out, "FEX WebGPU Display");
+  }
+  if (xdg_out->version < 3u && xdg_out->listener[2]) {
+    using DoneFn = void (*)(void*, void*);
+    reinterpret_cast<DoneFn>(xdg_out->listener[2])(xdg_out->user_data, xdg_out);
+  }
+}
+
 void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
   for (;;) {
     GuestWlProxy* cb = nullptr;
@@ -1057,6 +1081,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
     GuestWlProxy* kb_enter = nullptr;
     GuestWlProxy* kb_enter_surf = nullptr;
     GuestWlProxy* out = nullptr;
+    GuestWlProxy* xdg_child = nullptr;
     GuestWlProxy* xdg_out = nullptr;
     GuestWlProxy* xdg_parent_out = nullptr;
     GuestWlProxy* shm = nullptr;
@@ -1080,6 +1105,15 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) {
           p->output_info_pending = false;
           out = p;
+          for (size_t j = 0; j < g_proxy_count; ++j) {
+            GuestWlProxy* c = g_proxies[j];
+            if (c && c->real_display == real_disp && c->kind == PROXY_XDG_OUTPUT &&
+                c->parent_output == p && c->xdg_output_info_pending && c->listener) {
+              c->xdg_output_info_pending = false;
+              xdg_child = c;
+              break;
+            }
+          }
           break;
         }
         if (p->kind == PROXY_XDG_OUTPUT && p->xdg_output_info_pending && p->listener) {
@@ -1146,6 +1180,9 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
         using DescFn = void (*)(void*, void*, const char*);
         reinterpret_cast<DescFn>(out->listener[5])(out->user_data, out, "FEX WebGPU Display");
       }
+      if (xdg_child) {
+        EmitXdgOutputEvents(xdg_child);
+      }
       if (out->listener[2]) {
         using DoneFn = void (*)(void*, void*);
         reinterpret_cast<DoneFn>(out->listener[2])(out->user_data, out);
@@ -1153,26 +1190,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       continue;
     }
     if (xdg_out) {
-      if (xdg_out->listener[0]) {
-        using PosFn = void (*)(void*, void*, int32_t, int32_t);
-        reinterpret_cast<PosFn>(xdg_out->listener[0])(xdg_out->user_data, xdg_out, 0, 0);
-      }
-      if (xdg_out->listener[1]) {
-        using SizeFn = void (*)(void*, void*, int32_t, int32_t);
-        reinterpret_cast<SizeFn>(xdg_out->listener[1])(xdg_out->user_data, xdg_out, 640, 480);
-      }
-      if (xdg_out->version >= 2u && xdg_out->listener[3]) {
-        using NameFn = void (*)(void*, void*, const char*);
-        reinterpret_cast<NameFn>(xdg_out->listener[3])(xdg_out->user_data, xdg_out, "FEX-0");
-      }
-      if (xdg_out->version >= 2u && xdg_out->listener[4]) {
-        using DescFn = void (*)(void*, void*, const char*);
-        reinterpret_cast<DescFn>(xdg_out->listener[4])(xdg_out->user_data, xdg_out, "FEX WebGPU Display");
-      }
-      if (xdg_out->listener[2]) {
-        using DoneFn = void (*)(void*, void*);
-        reinterpret_cast<DoneFn>(xdg_out->listener[2])(xdg_out->user_data, xdg_out);
-      }
+      EmitXdgOutputEvents(xdg_out);
       if (xdg_parent_out && xdg_parent_out->listener && xdg_parent_out->listener[2]) {
         using OutDoneFn = void (*)(void*, void*);
         reinterpret_cast<OutDoneFn>(xdg_parent_out->listener[2])(xdg_parent_out->user_data, xdg_parent_out);
@@ -2117,6 +2135,9 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
       break;
     }
     case PROXY_XDG_OUTPUT_MANAGER: {
+      if (opcode == 0u) { // destroy
+        break;
+      }
       if (opcode == 1u) { // get_xdg_output(id, wl_output*)
         (void)reader.NextPtr();
         void* out_arg = reader.NextPtr();
@@ -2136,12 +2157,20 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
       break;
     }
     case PROXY_XDG_OUTPUT: {
+      if (opcode == 0u) { // destroy
+        break;
+      }
       break;
     }
     case PROXY_XDG_TOPLEVEL: {
       if (opcode == 2u) { // set_title
         const char* title = reader.NextStr();
         fex_xdg_toplevel_set_title(static_cast<xdg_toplevel*>(px->handle), title);
+      } else if (opcode == 3u) { // set_app_id
+        (void)reader.NextStr();
+      } else if (opcode == 7u || opcode == 8u) { // set_max_size / set_min_size
+        (void)reader.NextI32();
+        (void)reader.NextI32();
       }
       break;
     }

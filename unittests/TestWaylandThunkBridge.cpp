@@ -704,5 +704,84 @@ int main() {
     else ::unsetenv("WAYLAND_SOCKET");
   }
 
+  // Wave 62: verify zxdg_output_v1 events (logical_position, logical_size, name, description)
+  // are all delivered strictly BEFORE wl_output.done (and v3 skips zxdg_output.done).
+  {
+    std::vector<std::string> order;
+    void (*out_listener[6])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t, int32_t, int32_t, int32_t,
+                                             int32_t, const char*, const char*, int32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.geometry");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, uint32_t, int32_t, int32_t, int32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.mode");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.done");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.scale");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.name");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("wl_output.description");
+        }),
+    };
+    void (*xdg_listener[5])(void) = {
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t, int32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("zxdg_output.logical_position");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, int32_t, int32_t) {
+          static_cast<std::vector<std::string>*>(d)->push_back("zxdg_output.logical_size");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("zxdg_output.done");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("zxdg_output.name");
+        }),
+        reinterpret_cast<void (*)(void)>(+[](void* d, void*, const char*) {
+          static_cast<std::vector<std::string>*>(d)->push_back("zxdg_output.description");
+        }),
+    };
+    const uint32_t xdg_ver = 3u;
+    reinterpret_cast<void (*)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t,
+                              const char*, const char*, int32_t)>(out_listener[0])(
+        &order, nullptr, 0, 0, 338, 190, 0, "FEX", "FEX-Wasm", 0);
+    reinterpret_cast<void (*)(void*, void*, uint32_t, int32_t, int32_t, int32_t)>(out_listener[1])(
+        &order, nullptr, 3u, 640, 480, 60000);
+    reinterpret_cast<void (*)(void*, void*, int32_t)>(out_listener[3])(&order, nullptr, 1);
+    reinterpret_cast<void (*)(void*, void*, const char*)>(out_listener[4])(&order, nullptr, "FEX-0");
+    reinterpret_cast<void (*)(void*, void*, const char*)>(out_listener[5])(
+        &order, nullptr, "FEX WebGPU Display");
+    reinterpret_cast<void (*)(void*, void*, int32_t, int32_t)>(xdg_listener[0])(&order, nullptr, 0, 0);
+    reinterpret_cast<void (*)(void*, void*, int32_t, int32_t)>(xdg_listener[1])(&order, nullptr, 640, 480);
+    if (xdg_ver >= 2u) {
+      reinterpret_cast<void (*)(void*, void*, const char*)>(xdg_listener[3])(&order, nullptr, "FEX-0");
+      reinterpret_cast<void (*)(void*, void*, const char*)>(xdg_listener[4])(
+          &order, nullptr, "FEX WebGPU Display");
+    }
+    if (xdg_ver < 3u) {
+      reinterpret_cast<void (*)(void*, void*)>(xdg_listener[2])(&order, nullptr);
+    }
+    reinterpret_cast<void (*)(void*, void*)>(out_listener[2])(&order, nullptr);
+
+    auto find_idx = [&](const char* name) -> size_t {
+      for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] == name) return i;
+      }
+      return order.size();
+    };
+    const size_t done_idx = find_idx("wl_output.done");
+    CHECK(done_idx == order.size() - 1);
+    CHECK(find_idx("zxdg_output.logical_position") < done_idx);
+    CHECK(find_idx("zxdg_output.logical_size") < done_idx);
+    CHECK(find_idx("zxdg_output.name") < done_idx);
+    CHECK(find_idx("zxdg_output.description") < done_idx);
+    CHECK(find_idx("zxdg_output.done") == order.size());
+  }
+
   return 0;
 }
