@@ -6198,3 +6198,10 @@ machine and both devices closed, page and browser closed):
     2. `[WINESERVER] execv: Exec format error` (`wineserver-wasm64` is a raw `.wasm` binary; inside FEX `chroot("/mnt/data")`, `execv` needs native wasm64 launch or `FEX_USE_WASM64_WINESERVER=0` / `/usr/lib/wine/wineserver64`).
     3. `[APP] /usr/local/bin/wine-desktop-warm: 27: sleep: not found` (`PATH` was not exported in `w71_runner`, so `wine-desktop-warm` could not resolve `/bin/sleep`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
+
+## Wave 72 (Native `.wasm` `execve` Delegation, `PATH`/`WAYLAND_DISPLAY` Fixes & `wineserver -f` Pin)
+- **Merged**: `fex-wasm-jit` `65b6977` (`@code-cache` `a2a6b5f`, `@public-ntfs` `f2dc125`, `@x87-fwait` `4d437fb`, `@remap-alias` `29ee94f`), `HighCWu/distro` `34fd48d` (`@mntns-ioctl` re-verified `getrlimit-setrlimit-runtime`).
+- **Gates**: Host CTest `30/30` passed (`1.47s`), Node full suite `0` fail, 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN`, incremental wasm64 `FEX` + `FEXServer` rebuilt & synced, 5-round idle benchmark (`bench-w72.json` vs `bench-baseline-w11.json`): `display_imports_blit` `76777.358 GiB/s` (`+784.44%`), `gpu_command_ring_throughput` `2774.05M packets/s` (`+83.57%`), `naga_spirv_bridge_compile` `1.376 us/op` (`-91.48%`), `wasm_js_boundary_latency` `10.557 ns/call` (`-22.98%`).
+- **Chrome 153 NVIDIA Lovelace (`--cpus 4`, `runtimeSeconds=900`, `PAGE_ERRORS: []`, `GPU_STATUS=gpu=webgpu:lovelace (idle)`)**:
+  - `GuestExec.cpp` native `.wasm` `execve` delegation + `WAYLAND_DISPLAY=wayland-0` + `PATH` cut `Xwayland` ready to **`4.35–4.55s`**, `wineboot` to **`120s`**, `explorer.exe` (`NtUserChangeDisplaySettings -2`) to **`370–430s`**, and executed `wineserver-wasm64` natively — pinning `[WINESERVER] wineserver: fork: Function not implemented` because `-f` foreground flag was omitted (`wineserver -f -p` required!).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, 4-repo clean, `LGPL_HITS=NONE`.
