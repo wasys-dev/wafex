@@ -17,6 +17,7 @@ $end_info$
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "thunkgen_guest_libwayland-client.inl"
@@ -500,6 +501,20 @@ wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int3
   return buf;
 }
 
+void fex_wl_shm_pool_resize(wl_shm_pool* pool, int32_t new_size) {
+  if (!pool || new_size <= 0) return;
+  MutexGuard lock(&g_wl_guest_mutex);
+  GuestShmPool* entry = FindPoolLocked(pool);
+  if (!entry) return;
+  const size_t next_size = static_cast<size_t>(new_size);
+  if (next_size <= entry->size) return;
+  auto* grown = static_cast<uint8_t*>(std::realloc(entry->pixels, next_size));
+  if (!grown) return;
+  std::memset(grown + entry->size, 0, next_size - entry->size);
+  entry->pixels = grown;
+  entry->size = next_size;
+}
+
 void fex_wl_shm_pool_destroy(wl_shm_pool* pool) {
   if (pool) {
     MutexGuard lock(&g_wl_guest_mutex);
@@ -728,6 +743,7 @@ struct GuestWlProxy {
   GuestWlProxy* parent_output;
   GuestWlProxy* child_toplevel;
   GuestWlProxy* attached_buffer;
+  GuestWlProxy* last_committed_buffer;
   GuestWlProxy* keyboard_entered_surface;
   GuestWlProxy* pointer_entered_surface;
   bool is_wrapper;
@@ -798,6 +814,7 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
       GuestWlProxy* other = g_proxies[i];
       if (!other) continue;
       if (other->attached_buffer == px) other->attached_buffer = nullptr;
+      if (other->last_committed_buffer == px) other->last_committed_buffer = nullptr;
       if (other->parent_surface == px) other->parent_surface = nullptr;
       if (other->parent_output == px) other->parent_output = nullptr;
       if (other->child_toplevel == px) other->child_toplevel = nullptr;
@@ -1290,18 +1307,27 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       continue;
     }
     if (cb) {
+      struct timespec ts{};
+      uint32_t cb_ms = 1u;
+      if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        const uint64_t ms = static_cast<uint64_t>(ts.tv_sec) * 1000ull +
+                            static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
+        cb_ms = static_cast<uint32_t>(ms & 0xffffffffu);
+        if (cb_ms == 0u) cb_ms = 1u;
+      }
       using DoneFn = void (*)(void*, void*, uint32_t);
-      reinterpret_cast<DoneFn>(cb->listener[0])(cb->user_data, cb, 0u);
+      reinterpret_cast<DoneFn>(cb->listener[0])(cb->user_data, cb, cb_ms);
       continue;
     }
     if (xs) {
       if (xs->child_toplevel && xs->child_toplevel->listener && xs->child_toplevel->listener[0]) {
         const int32_t def_w = xs->preferred_width > 0 ? xs->preferred_width : 640;
         const int32_t def_h = xs->preferred_height > 0 ? xs->preferred_height : 480;
-        wl_std_array empty_states{0, 0, nullptr};
+        uint32_t active_state = 4u; // XDG_TOPLEVEL_STATE_ACTIVATED
+        wl_std_array states{sizeof(uint32_t), sizeof(uint32_t), &active_state};
         using TlCfgFn = void (*)(void*, void*, int32_t, int32_t, wl_std_array*);
         reinterpret_cast<TlCfgFn>(xs->child_toplevel->listener[0])(
-            xs->child_toplevel->user_data, xs->child_toplevel, def_w, def_h, &empty_states);
+            xs->child_toplevel->user_data, xs->child_toplevel, def_w, def_h, &states);
       }
       using XsCfgFn = void (*)(void*, void*, uint32_t);
       reinterpret_cast<XsCfgFn>(xs->listener[0])(xs->user_data, xs, 1u);
@@ -2082,6 +2108,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         }
         wl_buffer* real_buf = buf_px ? static_cast<wl_buffer*>(buf_px->handle) : static_cast<wl_buffer*>(buf_arg);
         px->attached_buffer = buf_px;
+        if (!buf_arg) px->last_committed_buffer = nullptr;
         fex_wl_surface_attach(static_cast<wl_surface*>(px->handle), real_buf, x, y);
       } else if (opcode == 2u || opcode == 9u) { // damage / damage_buffer
         const int32_t x = reader.NextI32();
@@ -2101,8 +2128,15 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
         {
           MutexGuard lock(&g_wl_guest_mutex);
+          GuestWlProxy* rel_buf = nullptr;
           if (px->attached_buffer && FindProxyLocked(px->attached_buffer) != nullptr) {
-            px->attached_buffer->release_pending = true;
+            rel_buf = px->attached_buffer;
+            px->last_committed_buffer = rel_buf;
+          } else if (px->last_committed_buffer && FindProxyLocked(px->last_committed_buffer) != nullptr) {
+            rel_buf = px->last_committed_buffer;
+          }
+          if (rel_buf) {
+            rel_buf->release_pending = true;
           }
           px->attached_buffer = nullptr;
         }
@@ -2346,6 +2380,9 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         ret = reinterpret_cast<struct wl_proxy*>(AllocProxy(PROXY_BUFFER, buf, px->version, px->real_display));
       } else if (opcode == 1u) { // destroy
         if (px->handle && !px->is_wrapper) fex_wl_shm_pool_destroy(static_cast<wl_shm_pool*>(px->handle));
+      } else if (opcode == 2u) { // resize
+        const int32_t new_size = reader.NextI32();
+        fex_wl_shm_pool_resize(static_cast<wl_shm_pool*>(px->handle), new_size);
       }
       break;
     }

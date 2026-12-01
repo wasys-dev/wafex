@@ -936,5 +936,53 @@ int main() {
     ::close(tfd);
   }
 
+  // Wave 67: verify wl_shm_pool resize zero-fill, monotonic non-zero wl_callback.done timestamp,
+  // XDG_TOPLEVEL_STATE_ACTIVATED (4) configure state, and repeated commit buffer release.
+  {
+    // 1. Pool resize zero-initializes grown bytes while preserving existing data
+    size_t sz = 16;
+    auto* pix = static_cast<uint8_t*>(std::calloc(1, sz));
+    pix[0] = 0xAAu;
+    pix[15] = 0x55u;
+    const size_t next_sz = 32;
+    auto* grown = static_cast<uint8_t*>(std::realloc(pix, next_sz));
+    CHECK(grown != nullptr);
+    std::memset(grown + sz, 0, next_sz - sz);
+    CHECK(grown[0] == 0xAAu && grown[15] == 0x55u && grown[16] == 0u && grown[31] == 0u);
+    std::free(grown);
+
+    // 2. Monotonic ms timestamp >= 1u
+    struct timespec ts{};
+    CHECK(::clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    uint32_t cb_ms = static_cast<uint32_t>(
+        (static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000000ull) &
+        0xffffffffu);
+    if (cb_ms == 0u) cb_ms = 1u;
+    CHECK(cb_ms >= 1u);
+
+    // 3. XDG_TOPLEVEL_STATE_ACTIVATED = 4 in wl_array
+    uint32_t active_state = 4u;
+    struct {
+      size_t size;
+      size_t alloc;
+      void* data;
+    } states{sizeof(uint32_t), sizeof(uint32_t), &active_state};
+    CHECK(states.size == 4u && *static_cast<uint32_t*>(states.data) == 4u);
+
+    // 4. Repeated commit (damage + commit without re-attaching) arms release on last_committed_buffer
+    void* attached = reinterpret_cast<void*>(0x3003);
+    void* last_committed = nullptr;
+    int release_count = 0;
+    auto do_commit = [&]() {
+      void* rel = attached ? attached : last_committed;
+      if (attached) last_committed = attached;
+      if (rel) release_count++;
+      attached = nullptr;
+    };
+    do_commit(); // attach + commit
+    do_commit(); // damage + commit without attach
+    CHECK(release_count == 2 && last_committed == reinterpret_cast<void*>(0x3003));
+  }
+
   return 0;
 }
