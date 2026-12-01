@@ -539,6 +539,14 @@ _SERVICE_SECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _START_AUTO_RE = re.compile(r'^("Start"\s*=\s*dword:)0000000[0123](\s*)$', re.IGNORECASE)
+_AUTORUN_SECTION_RE = re.compile(
+    r"^\[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run(?:Services)?(?:Once)?\]",
+    re.IGNORECASE,
+)
+_WINEMENUBUILDER_VAL_RE = re.compile(
+    r'^"winemenubuilder(?:\.exe)?"\s*=',
+    re.IGNORECASE,
+)
 
 
 def disable_heavy_autostart_services(prefix_dir: Path) -> int:
@@ -548,11 +556,13 @@ def disable_heavy_autostart_services(prefix_dir: Path) -> int:
     lines = sys_reg.read_text(encoding="utf-8", errors="replace").splitlines()
     out_lines = []
     in_target_service = False
+    in_autorun_section = False
     rewritten = 0
     for line in lines:
         if line.startswith("["):
             match = _SERVICE_SECTION_RE.match(line)
             in_target_service = bool(match and match.group(1).lower() in HEAVY_AUTOSTART_SERVICES)
+            in_autorun_section = bool(_AUTORUN_SECTION_RE.match(line))
             out_lines.append(line)
             continue
         if in_target_service:
@@ -561,6 +571,11 @@ def disable_heavy_autostart_services(prefix_dir: Path) -> int:
                 out_lines.append(f"{start_match.group(1)}00000004{start_match.group(2)}")
                 rewritten += 1
                 continue
+        if in_autorun_section and (
+            _WINEMENUBUILDER_VAL_RE.match(line) or "winemenubuilder.exe" in line.lower()
+        ):
+            rewritten += 1
+            continue
         out_lines.append(line)
     if rewritten > 0:
         sys_reg.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
