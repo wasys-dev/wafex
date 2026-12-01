@@ -2103,6 +2103,37 @@ int main() {
     fex_vkDestroySurfaceKHR(inst, xlib_surf, nullptr);
   }
 
+  // Wave 76: ShaderModule, GraphicsPipelines, and QueueSubmit progress/error paths
+  {
+    const uint32_t spirv_words[4] = {0x07230203u, 0x00010000u, 0u, 0u};
+    VkShaderModuleCreateInfo smci{};
+    smci.codeSize = 0;
+    smci.pCode = spirv_words;
+    VkShaderModule bad_mod = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &bad_mod) == VK_ERROR_INITIALIZATION_FAILED);
+
+    smci.codeSize = sizeof(spirv_words);
+    VkShaderModule vs_mod = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &vs_mod) == VK_SUCCESS);
+    CHECK(vs_mod != nullptr);
+
+    VkPipelineShaderStageCreateInfo st{};
+    st.stage = VK_SHADER_STAGE_VERTEX_BIT;
+    st.module = vs_mod;
+    VkGraphicsPipelineCreateInfo gpci{};
+    gpci.stageCount = 1u;
+    gpci.pStages = &st;
+    VkPipeline gp = nullptr;
+    CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1u, &gpci, nullptr, &gp) == VK_SUCCESS);
+    CHECK(gp != nullptr);
+
+    CHECK(fex_vkQueueSubmit(nullptr, 0u, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+
+    fex_vkDestroyPipeline(dev, gp, nullptr);
+    fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
