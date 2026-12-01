@@ -2134,6 +2134,20 @@ int main() {
     fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
   }
 
+  // Wave 77: Non-VK_SUCCESS error paths for CreateImage/CreateBuffer/AllocateMemory/RP/FB
+  {
+    VkImage bad_img = nullptr;
+    VkBuffer bad_buf = nullptr;
+    VkDeviceMemory bad_mem = nullptr;
+    VkRenderPass bad_rp = nullptr;
+    VkFramebuffer bad_fb = nullptr;
+    CHECK(fex_vkCreateImage(dev, nullptr, nullptr, &bad_img) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateBuffer(dev, nullptr, nullptr, &bad_buf) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkAllocateMemory(dev, nullptr, nullptr, &bad_mem) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateRenderPass(nullptr, nullptr, nullptr, &bad_rp) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateFramebuffer(nullptr, nullptr, nullptr, &bad_fb) == VK_ERROR_INITIALIZATION_FAILED);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
