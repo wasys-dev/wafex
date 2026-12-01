@@ -11,6 +11,7 @@ import {
   evaluateBrowserEnvironment,
   isAngleVulkanRenderer,
   isSoftwareRenderer,
+  probeWebGpu,
 } from "../runtime/private-display/BrowserEnvCheck.js";
 
 const LINUX_UA =
@@ -203,4 +204,63 @@ test("fex-browser-runner.html configures 4000-line console log ring and WebGPU #
   assert.ok(html.includes("globalThis.__fexConsoleLog.length > 4000"));
   assert.ok(html.includes("globalThis.__fexGpuStatus = () => document.querySelector(\"#gpu-status\")?.textContent || \"\""));
   assert.ok(html.includes("gpu=webgpu:${adapterDetail} (idle)"));
+});
+
+test("probeWebGpu prefers high-performance hardware adapter and falls back gracefully when null", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const setNavigator = (nav) =>
+    Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+
+  try {
+    const calls1 = [];
+    setNavigator({
+      gpu: {
+        async requestAdapter(opts) {
+          calls1.push(opts ?? null);
+          if (opts?.powerPreference === "high-performance") {
+            return {
+              isFallbackAdapter: false,
+              info: { vendor: "nvidia", architecture: "lovelace", device: "0x2704", description: "RTX 4080" },
+            };
+          }
+          return {
+            isFallbackAdapter: true,
+            info: { vendor: "google", architecture: "swiftshader", device: "", description: "SwiftShader" },
+          };
+        },
+      },
+    });
+    const hw = await probeWebGpu(100);
+    assert.equal(hw.hasAdapter, true);
+    assert.equal(hw.architecture, "lovelace");
+    assert.equal(hw.isFallbackAdapter, false);
+    assert.deepEqual(calls1, [{ powerPreference: "high-performance" }]);
+
+    const calls2 = [];
+    setNavigator({
+      gpu: {
+        async requestAdapter(opts) {
+          calls2.push(opts ?? null);
+          if (opts?.forceFallbackAdapter) {
+            return {
+              isFallbackAdapter: true,
+              info: { vendor: "google", architecture: "swiftshader", device: "", description: "SwiftShader" },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    const fb = await probeWebGpu(100);
+    assert.equal(fb.hasAdapter, true);
+    assert.equal(fb.architecture, "swiftshader");
+    assert.equal(fb.isFallbackAdapter, true);
+    assert.deepEqual(calls2, [{ powerPreference: "high-performance" }, null, { forceFallbackAdapter: true }]);
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
 });

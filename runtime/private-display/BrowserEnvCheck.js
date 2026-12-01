@@ -254,7 +254,7 @@ function probeWasm64Shared() {
   }
 }
 
-async function probeWebGpu(timeoutMs = 2500) {
+export async function probeWebGpu(timeoutMs = 2500) {
   const gpu = globalThis.navigator?.gpu;
   if (!gpu || typeof gpu.requestAdapter !== "function") {
     return {
@@ -275,7 +275,10 @@ async function probeWebGpu(timeoutMs = 2500) {
     ]);
 
   try {
-    let adapter = await raceTimeout(gpu.requestAdapter());
+    let adapter = await raceTimeout(gpu.requestAdapter({ powerPreference: "high-performance" })).catch(() => null);
+    if (!adapter) {
+      adapter = await raceTimeout(gpu.requestAdapter()).catch(() => null);
+    }
     if (!adapter) {
       adapter = await raceTimeout(gpu.requestAdapter({ forceFallbackAdapter: true })).catch(() => null);
     }
