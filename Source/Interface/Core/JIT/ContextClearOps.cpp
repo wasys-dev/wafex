@@ -27,10 +27,12 @@ void EmitContextClear(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   static_assert(offsetof(FEXCore::Core::CpuStateFrame, State) == 0);
   constexpr uint64_t StoreBytes = 16;
   const std::array<uint8_t, StoreBytes> Zero {};
+  Context.Function.V128Const(Zero);
+  Context.Function.LocalSet(WasmMemoryVectorLocal);
   for (uint64_t RelativeOffset = 0; RelativeOffset < Op->Size; RelativeOffset += StoreBytes) {
     const uint64_t Offset = static_cast<uint64_t>(Op->Offset) + RelativeOffset;
     Context.Function.LocalGet(WasmStateParameter);
-    Context.Function.V128Const(Zero);
+    Context.Function.LocalGet(WasmMemoryVectorLocal);
     Require(Context.Function.V128Store(Offset, 4), "Wasm64 could not encode context clear at offset {}", Offset);
   }
 
