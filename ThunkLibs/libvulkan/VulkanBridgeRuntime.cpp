@@ -1653,6 +1653,11 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_EXT_custom_border_color", 12u},
       {"VK_EXT_robustness2", 1u},
       {"VK_KHR_driver_properties", 1u},
+      {"VK_EXT_transform_feedback", 1u},
+      {"VK_KHR_shader_float_controls", 4u},
+      {"VK_KHR_spirv_1_4", 1u},
+      {"VK_EXT_line_rasterization", 1u},
+      {"VK_EXT_extended_dynamic_state3", 2u},
   };
   constexpr uint32_t kCount = sizeof(kExts) / sizeof(kExts[0]);
   if (!pProperties) {
@@ -1676,16 +1681,38 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
   if (pFeatures) {
     std::memset(pFeatures, 0, sizeof(*pFeatures));
     // Core DXVK/Vulkan 1.0 features supported by the bridge.
-    pFeatures->features[1] = VK_TRUE;  // fullDrawIndexUint32
-    pFeatures->features[3] = VK_TRUE;  // independentBlend
-    pFeatures->features[9] = VK_TRUE;  // multiDrawIndirect
-    pFeatures->features[13] = VK_TRUE; // depthClamp
-    pFeatures->features[14] = VK_TRUE; // depthBiasClamp
-    pFeatures->features[19] = VK_TRUE; // samplerAnisotropy
-    pFeatures->features[22] = VK_TRUE; // textureCompressionBC
-    pFeatures->features[27] = VK_TRUE; // vertexPipelineStoresAndAtomics
-    pFeatures->features[28] = VK_TRUE; // fragmentStoresAndAtomics
-    pFeatures->features[50] = VK_TRUE; // shaderInt16
+    static constexpr uint32_t kEnabledFeatures[] = {
+        1,  // fullDrawIndexUint32
+        2,  // imageCubeArray
+        3,  // independentBlend
+        4,  // geometryShader
+        6,  // sampleRateShading
+        7,  // dualSrcBlend
+        8,  // logicOp
+        9,  // multiDrawIndirect
+        10, // drawIndirectFirstInstance
+        11, // depthClamp
+        12, // depthBiasClamp
+        13, // fillModeNonSolid
+        18, // multiViewport
+        19, // samplerAnisotropy
+        22, // textureCompressionBC
+        23, // occlusionQueryPrecise
+        25, // vertexPipelineStoresAndAtomics
+        26, // fragmentStoresAndAtomics
+        33, // shaderUniformBufferArrayDynamicIndexing
+        34, // shaderSampledImageArrayDynamicIndexing
+        35, // shaderStorageBufferArrayDynamicIndexing
+        36, // shaderStorageImageArrayDynamicIndexing
+        37, // shaderClipDistance
+        38, // shaderCullDistance
+        39, // shaderFloat64
+        40, // shaderInt64
+        41, // shaderInt16
+    };
+    for (uint32_t idx : kEnabledFeatures) {
+      pFeatures->features[idx] = VK_TRUE;
+    }
   }
 }
 
