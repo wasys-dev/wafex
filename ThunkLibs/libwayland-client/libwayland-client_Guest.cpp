@@ -827,6 +827,7 @@ struct GuestWlProxy {
   bool xdg_output_info_pending;
   bool shm_formats_pending;
   bool release_pending;
+  bool has_pending_damage;
   bool pointer_entered;
   bool keyboard_entered;
   int32_t preferred_width;
@@ -2206,6 +2207,14 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
         const int32_t y = reader.NextI32();
         const int32_t w = reader.NextI32();
         const int32_t h = reader.NextI32();
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          px->has_pending_damage = true;
+        }
+        if (WlDebugEnabled()) {
+          std::fprintf(stderr, "[fex-wl] wl_surface_%s x=%d y=%d w=%d h=%d\n",
+                       opcode == 2u ? "damage" : "damage_buffer", x, y, w, h);
+        }
         fex_wl_surface_damage(static_cast<wl_surface*>(px->handle), x, y, w, h);
       } else if (opcode == 3u) { // frame
         (void)reader.NextPtr();
@@ -2216,6 +2225,25 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
       } else if (opcode == 4u || opcode == 5u) { // set_opaque_region / set_input_region
         (void)reader.NextPtr();
       } else if (opcode == 6u) { // commit
+        wl_buffer* reused_real_buf = nullptr;
+        bool reused_last_buf = false;
+        bool had_pending_damage = false;
+        {
+          MutexGuard lock(&g_wl_guest_mutex);
+          had_pending_damage = px->has_pending_damage;
+          if (!px->attached_buffer && px->has_pending_damage && px->last_committed_buffer &&
+              FindProxyLocked(px->last_committed_buffer) != nullptr) {
+            reused_real_buf = static_cast<wl_buffer*>(px->last_committed_buffer->handle);
+            reused_last_buf = (reused_real_buf != nullptr);
+          }
+        }
+        if (WlDebugEnabled()) {
+          std::fprintf(stderr, "[fex-wl] wl_surface_commit reused_last_buf=%d has_pending_damage=%d\n",
+                       reused_last_buf ? 1 : 0, had_pending_damage ? 1 : 0);
+        }
+        if (reused_last_buf) {
+          fex_wl_surface_attach(static_cast<wl_surface*>(px->handle), reused_real_buf, 0, 0);
+        }
         fex_wl_surface_commit(static_cast<wl_surface*>(px->handle));
         {
           MutexGuard lock(&g_wl_guest_mutex);
@@ -2230,6 +2258,7 @@ static struct wl_proxy* ProxyMarshalImpl(struct wl_proxy* proxy, uint32_t opcode
             rel_buf->release_pending = true;
           }
           px->attached_buffer = nullptr;
+          px->has_pending_damage = false;
         }
         SyncWakePipeByRealDisplay(px->real_display);
       } else if (opcode == 7u || opcode == 8u) { // set_buffer_transform / set_buffer_scale

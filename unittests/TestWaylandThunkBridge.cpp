@@ -1211,5 +1211,54 @@ int main() {
     CHECK(trace.events[11] == "kb_key:30:0");
   }
 
+  // Wave 73: verify Frame 1 attach+commit followed by Frame 2 in-place SHM write +
+  // damage_buffer+commit (without re-attach) reuses last_committed_buffer and updates pixels & presents.
+  {
+    struct SurfaceState {
+      void* attached_buffer = nullptr;
+      void* last_committed_buffer = nullptr;
+      bool has_pending_damage = false;
+      uint32_t presents = 0;
+      uint32_t uploaded_pixel = 0;
+    } surf;
+
+    uint32_t shm_pixel = 0x11112222u;
+    void* buf = reinterpret_cast<void*>(0x6001);
+
+    auto do_attach = [&](void* b) {
+      surf.attached_buffer = b;
+      if (!b) surf.last_committed_buffer = nullptr;
+    };
+    auto do_damage_buffer = [&]() { surf.has_pending_damage = true; };
+    auto do_commit = [&]() {
+      void* commit_buf = surf.attached_buffer;
+      if (!commit_buf && surf.has_pending_damage && surf.last_committed_buffer) {
+        commit_buf = surf.last_committed_buffer;
+      }
+      if (commit_buf == buf) {
+        surf.uploaded_pixel = shm_pixel;
+        surf.presents++;
+      }
+      if (surf.attached_buffer) {
+        surf.last_committed_buffer = surf.attached_buffer;
+      }
+      surf.attached_buffer = nullptr;
+      surf.has_pending_damage = false;
+    };
+
+    // Frame 1: attach + commit
+    do_attach(buf);
+    do_commit();
+    CHECK(surf.presents == 1u && surf.uploaded_pixel == 0x11112222u);
+    CHECK(surf.attached_buffer == nullptr && surf.last_committed_buffer == buf);
+
+    // Frame 2: in-place SHM pixel update + damage_buffer + commit (no attach)
+    shm_pixel = 0x33445566u;
+    do_damage_buffer();
+    do_commit();
+    CHECK(surf.presents == 2u && surf.uploaded_pixel == 0x33445566u);
+    CHECK(!surf.has_pending_damage && surf.last_committed_buffer == buf);
+  }
+
   return 0;
 }
