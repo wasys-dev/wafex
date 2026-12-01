@@ -831,6 +831,8 @@ struct GuestWlProxy {
   bool keyboard_entered;
   int32_t preferred_width;
   int32_t preferred_height;
+  int32_t last_pointer_fixed_x;
+  int32_t last_pointer_fixed_y;
   uint32_t mods_depressed;
   bool pipe_armed;
   int pipe_fds[2];
@@ -1180,6 +1182,8 @@ void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int
   if (!px || !px->listener) return;
   const int32_t fixed_x = x << 8;
   const int32_t fixed_y = y << 8;
+  px->last_pointer_fixed_x = fixed_x;
+  px->last_pointer_fixed_y = fixed_y;
   SyncPointerFocus(px, NextSerial(), fixed_x, fixed_y);
   if (px->listener[2]) {
     using Fn = void (*)(void*, void*, uint32_t, int32_t, int32_t);
@@ -1194,7 +1198,10 @@ void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int
 void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
-  SyncPointerFocus(px, serial ? serial : NextSerial(), 0, 0);
+  SyncPointerFocus(px, serial ? serial : NextSerial(), px->last_pointer_fixed_x, px->last_pointer_fixed_y);
+  if (WlDebugEnabled()) {
+    std::fprintf(stderr, "[fex-wl] ForwardPointerButton button=%u state=%u\n", button, state);
+  }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
     reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, time, button, state);
