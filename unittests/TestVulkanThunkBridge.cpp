@@ -1880,6 +1880,63 @@ int main() {
     CHECK(has_pm(1u)); // VK_PRESENT_MODE_MAILBOX_KHR
   }
 
+  // Wave 71: DXVK v2.4.1 properties2/features2/memoryProperties2 + graphics pipeline & present
+  {
+    VkPhysicalDeviceDriverProperties dp{};
+    dp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    VkPhysicalDeviceVulkan12Properties p12{};
+    p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+    p12.pNext = &dp;
+    VkPhysicalDeviceVulkan13Properties p13{};
+    p13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
+    p13.pNext = &p12;
+    VkPhysicalDeviceProperties2 props2{};
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &p13;
+    fex_vkGetPhysicalDeviceProperties2(phys, &props2);
+    CHECK(props2.properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0));
+    CHECK(p12.driverID == 1u);
+    CHECK(std::strcmp(p12.driverName, "FEX WebGPU") == 0);
+    CHECK(p13.minSubgroupSize == 32u && p13.maxSubgroupSize == 32u);
+    CHECK(dp.driverID == 1u);
+
+    VkPhysicalDeviceVulkan13Features f13{};
+    f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 feats2{};
+    feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    feats2.pNext = &f13;
+    fex_vkGetPhysicalDeviceFeatures2(phys, &feats2);
+    CHECK(f13.dynamicRendering == VK_TRUE);
+    CHECK(f13.synchronization2 == VK_TRUE);
+    CHECK(f13.maintenance4 == VK_TRUE);
+
+    VkPhysicalDeviceMemoryProperties2 mp2{};
+    mp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    fex_vkGetPhysicalDeviceMemoryProperties2(phys, &mp2);
+    CHECK(mp2.memoryProperties.memoryTypeCount >= 2u);
+    CHECK(mp2.memoryProperties.memoryHeapCount >= 1u);
+
+    uint32_t dummy_vp_state[8] = {0, 0, 0, 1, 0, 0, 1, 0}; // dynamic viewport/scissor (null ptrs)
+    VkGraphicsPipelineCreateInfo gpci{};
+    gpci.pViewportState = dummy_vp_state;
+    gpci.pDynamicState = dummy_vp_state;
+    VkPipeline gp = nullptr;
+    CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1u, &gpci, nullptr, &gp) == VK_SUCCESS);
+    CHECK(gp != nullptr);
+    fex_vkDestroyPipeline(dev, gp, nullptr);
+
+    CHECK(fex_vkQueuePresentKHR(nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkPresentInfoKHR pi{};
+    pi.swapchainCount = 1u;
+    pi.pSwapchains = &swapchain;
+    uint32_t img_idx = 0u;
+    pi.pImageIndices = &img_idx;
+    VkResult pres = VK_ERROR_INITIALIZATION_FAILED;
+    pi.pResults = &pres;
+    CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS);
+    CHECK(pres == VK_SUCCESS);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

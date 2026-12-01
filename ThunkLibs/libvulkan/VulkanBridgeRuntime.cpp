@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string_view>
@@ -21,6 +23,15 @@ FexGpuHostDispatch g_vk_gpu_dispatch{};
 
 constexpr uint32_t AlignUp8(uint32_t v) noexcept {
   return (v + 7u) & ~7u;
+}
+
+bool HostVkDebugEnabled() {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char* v = std::getenv("FEX_VK_DEBUG");
+    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+  }
+  return enabled != 0;
 }
 
 } // namespace
@@ -709,6 +720,14 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
 VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) {
   if (!queue || !queue->device || !pPresentInfo || pPresentInfo->swapchainCount == 0u ||
       !pPresentInfo->pSwapchains) {
+    if (HostVkDebugEnabled()) {
+      std::fprintf(stderr,
+                   "[fex-vk-host] vkQueuePresentKHR error: queue=%p dev=%p info=%p count=%u\n",
+                   static_cast<void*>(queue),
+                   queue ? static_cast<void*>(queue->device) : nullptr,
+                   static_cast<const void*>(pPresentInfo),
+                   pPresentInfo ? pPresentInfo->swapchainCount : 0u);
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkSwapchainKHR sc = pPresentInfo->pSwapchains[0];
