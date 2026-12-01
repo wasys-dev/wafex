@@ -1610,7 +1610,8 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.match(x11Text, /unset WAYLAND_DISPLAY/);
     assert.match(x11Text, /export DISPLAY="\$\{DISPLAY:-:0\}"/);
     assert.match(x11Text, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
-    assert.doesNotMatch(x11Text, /\b(mv|cp|rm|cat|grep|sed|awk)\b/);
+    assert.match(x11Text, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
+    assert.doesNotMatch(x11Text, /\b(mv|cp|rm|cat|sed|awk)\b/);
     const wrappedX11 = path.join(tmpDir, "wine-x11-run-test");
     fs.writeFileSync(
       wrappedX11,
@@ -1782,7 +1783,8 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     const waylandText = fs.readFileSync(waylandRunPath, "utf8");
     assert.match(waylandText, /unset DISPLAY/);
     assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
-    assert.doesNotMatch(waylandText, /\b(mv|cp|rm|cat|grep|sed|awk)\b/);
+    assert.match(waylandText, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
+    assert.doesNotMatch(waylandText, /\b(mv|cp|rm|cat|sed|awk)\b/);
 
     const testPrefix = path.join(tmpDir, "test-prefix");
     fs.mkdirSync(testPrefix, { recursive: true });
@@ -1967,7 +1969,7 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
       "--include-xwayland",
     ]);
     const regX11 = fs.readFileSync(path.join(workX11, "rootfs/tmp/wineprefix/user.reg"), "utf8");
-    assert.match(regX11, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="x11,wayland"/);
+    assert.match(regX11, /\[Software\\\\Wine\\\\Drivers\][^\n]*\n"Graphics"="x11"/);
     assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\][^\n]*\n"Desktop"="Default"/);
     assert.match(regX11, /\[Software\\\\Wine\\\\Explorer\\\\Desktops\][^\n]*\n"Default"="640x480"/);
 
