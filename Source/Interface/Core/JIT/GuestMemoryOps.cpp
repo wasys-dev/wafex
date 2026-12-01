@@ -27,34 +27,31 @@ namespace {
   }
 
 void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
-  auto& Function = Context.Function;
   constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
                                        offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
 
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load8U(FaultFlagOffset), "Wasm64 could not read the guest-memory synchronous-fault flag");
-  Function.I64Eqz();
-  Function.I32Eqz();
-  Function.If();
+  Context.Function.LocalGet(WasmStateParameter);
+  Require(Context.Function.I32Load8U(FaultFlagOffset), "Wasm64 could not read the guest-memory synchronous-fault flag");
+  Context.Function.If();
 
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.
   // A thunk call enters here with its frame already materialized at the call RIP.
   if (MaterializeGuestState && !EmitFaultState && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
-    Function.End();
+    Context.Function.End();
     return;
   }
   if (MaterializeGuestState) {
-    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Function);
+    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
+    EmitPublishGuestRIP(Context.Function);
   }
   if (EmitFaultState) {
     EmitFaultState(Context);
   }
-  Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
-  Function.Return();
+  Context.Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
+  Context.Function.Return();
 
-  Function.End();
+  Context.Function.End();
 }
 
 } // namespace
