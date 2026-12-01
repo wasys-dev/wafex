@@ -1660,6 +1660,17 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     });
     assert.equal(fs.readFileSync(path.join(x11Prefix, "user.reg"), "utf8"), rewrittenX11Reg);
 
+    const fgPath = path.join(workDir, "rootfs/usr/local/bin/wineserver-wasm64-fg");
+    assert.equal(fs.statSync(fgPath).mode & 0o777, 0o755);
+    execFileSync("sh", ["-n", fgPath]);
+    assert.equal(
+      fs.readFileSync(fgPath, "utf8"),
+      '#!/bin/sh\nexec /usr/local/bin/wineserver-wasm64 -f "$@"\n',
+    );
+    const fastRunCheck = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunCheck, /if \[ -x \/usr\/local\/bin\/wineserver-wasm64-fg \]; then/);
+    assert.match(fastRunCheck, /WINESERVER="\$\{WINESERVER:-\/usr\/local\/bin\/wineserver-wasm64-fg\}"/);
+
     const warmPath = path.join(workDir, "rootfs/usr/local/bin/wine-desktop-warm");
     assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", warmPath]);
@@ -1751,6 +1762,27 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
       encoding: "utf8",
       env: { PATH: process.env.PATH, WINE_DESKTOP_WARM_SECONDS: "1" },
     });
+
+    const explorerRootArgsLog = path.join(tmpDir, "explorer-root-args.log");
+    const stubExplorerRoot = path.join(tmpDir, "stub-explorer-root");
+    fs.writeFileSync(
+      stubExplorerRoot,
+      `#!/bin/sh\nprintf '%s\\n' "$*" > "${explorerRootArgsLog}"\n`,
+      { mode: 0o755 },
+    );
+    const warmRootScript = path.join(tmpDir, "wine-desktop-warm-root");
+    fs.writeFileSync(
+      warmRootScript,
+      warmText
+        .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubExplorerRoot}"`)
+        .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubExplorerRoot}"`),
+      { mode: 0o755 },
+    );
+    execFileSync(warmRootScript, [], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0", WINE_WARM_EXPLORER_ROOT: "1" },
+    });
+    assert.equal(fs.readFileSync(explorerRootArgsLog, "utf8").trim(), "explorer.exe /desktop");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
