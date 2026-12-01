@@ -1552,6 +1552,38 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.doesNotMatch(x11EnvOut, /^WAYLAND_DISPLAY=/m);
     assert.match(x11EnvOut, /^DISPLAY=:0$/m);
 
+    const x11Prefix = path.join(tmpDir, "x11-prefix");
+    fs.mkdirSync(x11Prefix, { recursive: true });
+    fs.writeFileSync(
+      path.join(x11Prefix, "user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n',
+    );
+    const x11BuiltinWrapper = path.join(tmpDir, "wine-x11-run-empty-path");
+    fs.writeFileSync(
+      x11BuiltinWrapper,
+      x11Text.replace('exec /usr/local/bin/wine-fast-run "$@"', "exit 0"),
+      { mode: 0o755 },
+    );
+    execFileSync("/bin/sh", [x11BuiltinWrapper], {
+      encoding: "utf8",
+      env: {
+        PATH: "",
+        WINEPREFIX: x11Prefix,
+      },
+    });
+    const rewrittenX11Reg = fs.readFileSync(path.join(x11Prefix, "user.reg"), "utf8");
+    assert.match(rewrittenX11Reg, /^"Graphics"="x11"$/m);
+    assert.doesNotMatch(rewrittenX11Reg, /wayland,x11/);
+
+    execFileSync("/bin/sh", [x11BuiltinWrapper], {
+      encoding: "utf8",
+      env: {
+        PATH: "",
+        WINEPREFIX: x11Prefix,
+      },
+    });
+    assert.equal(fs.readFileSync(path.join(x11Prefix, "user.reg"), "utf8"), rewrittenX11Reg);
+
     const warmPath = path.join(workDir, "rootfs/usr/local/bin/wine-desktop-warm");
     assert.equal(fs.statSync(warmPath).mode & 0o777, 0o755);
     execFileSync("sh", ["-n", warmPath]);
