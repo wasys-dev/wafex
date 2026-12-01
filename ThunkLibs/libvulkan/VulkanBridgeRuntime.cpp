@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -721,12 +722,18 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   if (!queue || !queue->device || !pPresentInfo || pPresentInfo->swapchainCount == 0u ||
       !pPresentInfo->pSwapchains) {
     if (HostVkDebugEnabled()) {
-      std::fprintf(stderr,
-                   "[fex-vk-host] vkQueuePresentKHR error: queue=%p dev=%p info=%p count=%u\n",
-                   static_cast<void*>(queue),
-                   queue ? static_cast<void*>(queue->device) : nullptr,
-                   static_cast<const void*>(pPresentInfo),
-                   pPresentInfo ? pPresentInfo->swapchainCount : 0u);
+      char buf[160];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkQueuePresentKHR error: queue=%p dev=%p info=%p count=%u\n",
+          static_cast<void*>(queue),
+          queue ? static_cast<void*>(queue->device) : nullptr,
+          static_cast<const void*>(pPresentInfo),
+          pPresentInfo ? pPresentInfo->swapchainCount : 0u);
+      if (n > 0) {
+        const size_t len = static_cast<size_t>(n) < sizeof(buf) ? static_cast<size_t>(n) : sizeof(buf) - 1;
+        [[maybe_unused]] const auto written = ::write(STDERR_FILENO, buf, len);
+      }
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
