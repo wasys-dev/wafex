@@ -421,6 +421,47 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
                                             reinterpret_cast<long>(Arguments.data()), reinterpret_cast<long>(Environment.data()), 0);
   return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
 }
+
+std::optional<std::uint64_t> TryExecNativeWasmBinary(FEXCore::Core::CpuStateFrame* Frame, int DirFD,
+                                                     const char* HostPath, int Flags, char* const* Argv,
+                                                     char* const* Envp) {
+  using namespace FEX::HLE;
+  if (!HostPath || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) != 0) {
+    return std::nullopt;
+  }
+  ScopedExecFD File {-1};
+  if (HostPath[0] != '\0') {
+    const int OpenFlags = O_RDONLY | O_CLOEXEC | ((Flags & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
+    File.FD = openat(DirFD, HostPath, OpenFlags);
+  } else if ((Flags & AT_EMPTY_PATH) != 0) {
+    File.FD = ReopenWasmExecutablePathFD(DirFD);
+  }
+  if (File.FD < 0) {
+    return std::nullopt;
+  }
+  struct stat Stat {};
+  if (fstat(File.FD, &Stat) != 0 || !S_ISREG(Stat.st_mode)) {
+    return std::nullopt;
+  }
+  std::array<std::uint8_t, 8> Magic {};
+  const ssize_t ReadBytes = pread(File.FD, Magic.data(), Magic.size(), 0);
+  File.Close();
+  static constexpr std::array<std::uint8_t, 8> WasmMagic {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00};
+  if (ReadBytes != static_cast<ssize_t>(Magic.size()) || Magic != WasmMagic) {
+    return std::nullopt;
+  }
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (IsWasmBorrowedForkFrame(Frame)) {
+    if (DirFD == AT_FDCWD && Flags == 0 && HostPath[0] != '\0') {
+      return TryQueueWasmBorrowedExec(Frame, AT_FDCWD, HostPath, Argv, Envp, 0, -1).value_or(ErrorResult(EIO));
+    }
+    return ErrorResult(EOPNOTSUPP);
+  }
+#endif
+  const long Result = FEXWasm::HostSyscall(SYS_execveat, DirFD, reinterpret_cast<long>(HostPath),
+                                            reinterpret_cast<long>(Argv), reinterpret_cast<long>(Envp), Flags);
+  return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+}
 #endif
 } // namespace
 
@@ -557,6 +598,11 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
       HostArgvPointer = HostArgv.data();
     }
 
+#if defined(ARCHITECTURE_wasm64)
+    if (const auto Result = TryExecNativeWasmBinary(Frame, DirFD, HostPath, Flags, HostArgvPointer, HostEnvpPointer)) {
+      return *Result;
+    }
+#endif
     const FEX::HLE::ExecveAtArgs AtArgs {.dirfd = DirFD, .flags = Flags};
     return FEX::HLE::ExecveHandler(Frame, HostPath, HostArgvPointer, HostEnvpPointer, AtArgs);
   } catch (const std::bad_alloc&) {
