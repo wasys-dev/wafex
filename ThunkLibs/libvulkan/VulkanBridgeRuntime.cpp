@@ -645,6 +645,13 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dev->staging_storage.data())),
       static_cast<uint32_t>(dev->staging_storage.size()));
   if (dev->ctx_handle <= 0) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateDevice failed ctx_handle=%lld\n",
+                                  static_cast<long long>(dev->ctx_handle));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
     delete dev;
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -655,6 +662,13 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
   dev->Enqueue(FEX_GPU_VK_CMD_CREATE_DEVICE, pkt);
 
   *pDevice = dev;
+  if (HostVkDebugEnabled()) {
+    char buf[128];
+    const int n = std::snprintf(buf, sizeof(buf),
+                                "[fex-vk-host] vkCreateDevice id=%u ctx=%lld\n",
+                                dev->id, static_cast<long long>(dev->ctx_handle));
+    WriteHostVkDebug(buf, n, sizeof(buf));
+  }
   return VK_SUCCESS;
 }
 
@@ -2351,8 +2365,10 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
   view->format = pCreateInfo->format;
   view->aspect_mask = pCreateInfo->subresourceRange.aspectMask;
   const auto& sr = pCreateInfo->subresourceRange;
-  if (pCreateInfo->viewType != 1u || sr.baseMipLevel > 0u || sr.levelCount > 1u ||
-      sr.baseArrayLayer > 0u || sr.layerCount > 1u) {
+  const uint32_t level_count = (sr.levelCount == 0u || sr.levelCount == 0xFFFFFFFFu) ? 1u : sr.levelCount;
+  const uint32_t layer_count = (sr.layerCount == 0u || sr.layerCount == 0xFFFFFFFFu) ? 1u : sr.layerCount;
+  if (pCreateInfo->viewType != 1u || sr.baseMipLevel > 0u || level_count > 1u ||
+      sr.baseArrayLayer > 0u || layer_count > 1u) {
     FexGpuVkCmdCreateImageViewExt pkt{};
     pkt.view_id = view->id;
     pkt.image_id = pCreateInfo->image ? pCreateInfo->image->id : 0u;
@@ -2360,9 +2376,9 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
     pkt.aspect_mask = sr.aspectMask;
     pkt.view_type = pCreateInfo->viewType;
     pkt.base_mip_level = sr.baseMipLevel;
-    pkt.level_count = sr.levelCount ? sr.levelCount : 1u;
+    pkt.level_count = level_count;
     pkt.base_array_layer = sr.baseArrayLayer;
-    pkt.layer_count = sr.layerCount ? sr.layerCount : 1u;
+    pkt.layer_count = layer_count;
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT, pkt);
   } else {
     FexGpuVkCmdCreateImageView pkt{};
