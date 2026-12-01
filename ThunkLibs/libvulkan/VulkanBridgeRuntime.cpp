@@ -35,6 +35,13 @@ bool HostVkDebugEnabled() {
   return enabled != 0;
 }
 
+void WriteHostVkDebug(const char* buf, int n, size_t cap) {
+  if (n > 0) {
+    const size_t len = static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : cap - 1;
+    [[maybe_unused]] const auto written = ::write(STDERR_FILENO, buf, len);
+  }
+}
+
 } // namespace
 
 #if !defined(__wasm__)
@@ -292,6 +299,7 @@ struct VkFramebuffer_T {
 
 struct VkFence_T {
   uint32_t id = 0;
+  std::atomic<bool> signaled{false};
 };
 
 struct VkSemaphore_T {
@@ -701,6 +709,14 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   device->Enqueue(FEX_GPU_VK_CMD_CREATE_SWAPCHAIN, pkt);
 
   *pSwapchain = sc;
+  if (HostVkDebugEnabled()) {
+    char buf[160];
+    const int n = std::snprintf(
+        buf, sizeof(buf),
+        "[fex-vk-host] vkCreateSwapchainKHR id=%u %ux%u fmt=%u images=%u\n",
+        sc->id, width, height, pCreateInfo->imageFormat, sc->image_count);
+    WriteHostVkDebug(buf, n, sizeof(buf));
+  }
   return VK_SUCCESS;
 }
 
@@ -708,13 +724,19 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
                                    VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex) {
   (void)device;
   (void)timeout;
-  (void)semaphore;
-  (void)fence;
   if (!swapchain || swapchain->image_count == 0u || !pImageIndex) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pImageIndex = swapchain->next_image;
   swapchain->next_image = (swapchain->next_image + 1u) % swapchain->image_count;
+  if (semaphore) {
+    semaphore->value.store(1ull, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(semaphore->mu);
+    semaphore->cv.notify_all();
+  }
+  if (fence) {
+    fence->signaled.store(true, std::memory_order_release);
+  }
   return VK_SUCCESS;
 }
 
@@ -730,17 +752,27 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
           queue ? static_cast<void*>(queue->device) : nullptr,
           static_cast<const void*>(pPresentInfo),
           pPresentInfo ? pPresentInfo->swapchainCount : 0u);
-      if (n > 0) {
-        const size_t len = static_cast<size_t>(n) < sizeof(buf) ? static_cast<size_t>(n) : sizeof(buf) - 1;
-        [[maybe_unused]] const auto written = ::write(STDERR_FILENO, buf, len);
-      }
+      WriteHostVkDebug(buf, n, sizeof(buf));
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkSwapchainKHR sc = pPresentInfo->pSwapchains[0];
+  const uint32_t img_idx = pPresentInfo->pImageIndices ? pPresentInfo->pImageIndices[0] : 0u;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> present_count{0};
+    const uint32_t idx = present_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 5u) {
+      char buf[160];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkQueuePresentKHR #%u sc=%u img=%u count=%u\n",
+          idx + 1u, sc ? sc->id : 0u, img_idx, pPresentInfo->swapchainCount);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   FexGpuVkCmdQueuePresent pkt{};
   pkt.swapchain_id = sc ? sc->id : 0u;
-  pkt.image_index = pPresentInfo->pImageIndices ? pPresentInfo->pImageIndices[0] : 0u;
+  pkt.image_index = img_idx;
   pkt.disp_handle = sc ? sc->disp_handle : 1;
   queue->device->Enqueue(FEX_GPU_VK_CMD_QUEUE_PRESENT, pkt);
   queue->device->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
@@ -2537,8 +2569,13 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
 
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences) {
   (void)device;
-  (void)fenceCount;
-  (void)pFences;
+  if (pFences) {
+    for (uint32_t i = 0; i < fenceCount; ++i) {
+      if (pFences[i]) {
+        pFences[i]->signaled.store(false, std::memory_order_release);
+      }
+    }
+  }
   return VK_SUCCESS;
 }
 

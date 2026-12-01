@@ -1961,6 +1961,48 @@ int main() {
     CHECK(fex_vkGetDeviceProcAddr(dev, "vkQueuePresentKHR") != nullptr);
   }
 
+  // Wave 73: Swapchain + AcquireNextImageKHR (fence/semaphore signaling + wrap) + Present
+  {
+    VkSwapchainCreateInfoKHR sci{};
+    sci.surface = surface;
+    sci.minImageCount = 3u;
+    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageExtent = {640u, 480u};
+    VkSwapchainKHR sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &sc) == VK_SUCCESS);
+    CHECK(sc != nullptr);
+
+    VkFenceCreateInfo fci{};
+    VkFence acq_fence = nullptr;
+    CHECK(fex_vkCreateFence(dev, &fci, nullptr, &acq_fence) == VK_SUCCESS);
+    VkSemaphoreCreateInfo smci{};
+    VkSemaphore acq_sem = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev, &smci, nullptr, &acq_sem) == VK_SUCCESS);
+
+    uint32_t idx0 = 99u;
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, acq_sem, acq_fence, &idx0) == VK_SUCCESS);
+    CHECK(idx0 == 0u);
+    CHECK(fex_vkGetFenceStatus(dev, acq_fence) == VK_SUCCESS);
+    CHECK(fex_vkWaitForFences(dev, 1u, &acq_fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(fex_vkResetFences(dev, 1u, &acq_fence) == VK_SUCCESS);
+
+    uint32_t idx1 = 99u, idx2 = 99u, idx3 = 99u;
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, nullptr, nullptr, &idx1) == VK_SUCCESS);
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, nullptr, nullptr, &idx2) == VK_SUCCESS);
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, nullptr, nullptr, &idx3) == VK_SUCCESS);
+    CHECK(idx1 == 1u && idx2 == 2u && idx3 == 0u);
+
+    VkPresentInfoKHR pi{};
+    pi.swapchainCount = 1u;
+    pi.pSwapchains = &sc;
+    pi.pImageIndices = &idx0;
+    CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS);
+
+    fex_vkDestroySemaphore(dev, acq_sem, nullptr);
+    fex_vkDestroyFence(dev, acq_fence, nullptr);
+    fex_vkDestroySwapchainKHR(dev, sc, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
