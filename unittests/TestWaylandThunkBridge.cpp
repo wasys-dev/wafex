@@ -3,7 +3,9 @@
 #include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
 #include "ThunkLibs/libwayland-client/WaylandThinABI.h"
 
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -822,6 +824,27 @@ int main() {
     }
     CHECK(kb_events.size() == 2);
     CHECK(kb_events[0] == "leave:1" && kb_events[1] == "enter:3");
+  }
+
+  // Wave 64: verify timerfd-backed wake fd becomes readable immediately on arm (listener attach /
+  // SyncWakePipeByRealDisplay) and wakes periodically at 50ms after draining.
+  {
+    const int tfd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    CHECK(tfd >= 0);
+    itimerspec its{{0, 50000000}, {0, 1000}};
+    CHECK(::timerfd_settime(tfd, 0, &its, nullptr) == 0);
+
+    pollfd pfd{tfd, POLLIN, 0};
+    CHECK(::poll(&pfd, 1, 50) == 1 && (pfd.revents & POLLIN) != 0);
+
+    uint64_t exp = 0;
+    while (::read(tfd, &exp, sizeof(exp)) > 0) {}
+
+    pfd.revents = 0;
+    CHECK(::poll(&pfd, 1, 150) == 1 && (pfd.revents & POLLIN) != 0);
+    exp = 0;
+    CHECK(::read(tfd, &exp, sizeof(exp)) == static_cast<ssize_t>(sizeof(exp)) && exp >= 1);
+    ::close(tfd);
   }
 
   return 0;

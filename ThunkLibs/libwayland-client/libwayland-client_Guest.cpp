@@ -16,6 +16,7 @@ $end_info$
 #include <pthread.h>
 #include <stdarg.h>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include "thunkgen_guest_libwayland-client.inl"
@@ -745,6 +746,7 @@ struct GuestWlProxy {
   uint32_t mods_depressed;
   bool pipe_armed;
   int pipe_fds[2];
+  int wake_timer_fd;
 };
 
 constexpr uint32_t kGuestProxyMagic = 0x574C5058u;
@@ -771,6 +773,7 @@ GuestWlProxy* AllocProxy(GuestProxyKind kind, void* handle, uint32_t version, wl
   px->real_display = real_disp;
   px->pipe_fds[0] = -1;
   px->pipe_fds[1] = -1;
+  px->wake_timer_fd = -1;
   MutexGuard lock(&g_wl_guest_mutex);
   px->id = g_next_proxy_id++;
   if (!AppendEntry(&g_proxies, &g_proxy_count, px)) {
@@ -810,6 +813,7 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
   }
   if (px->pipe_fds[0] >= 0) ::close(px->pipe_fds[0]);
   if (px->pipe_fds[1] >= 0) ::close(px->pipe_fds[1]);
+  if (px->wake_timer_fd >= 0) ::close(px->wake_timer_fd);
   std::free(px);
 }
 
@@ -1370,7 +1374,14 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
 }
 
 void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
-  if (!px || px->pipe_fds[1] < 0 || px->pipe_armed) return;
+  if (!px) return;
+  if (px->wake_timer_fd >= 0) {
+    itimerspec its{{0, 50000000}, {0, 1000}};
+    (void)::timerfd_settime(px->wake_timer_fd, 0, &its, nullptr);
+    px->pipe_armed = true;
+    return;
+  }
+  if (px->pipe_fds[1] < 0 || px->pipe_armed) return;
   const char wake = 'w';
   if (::write(px->pipe_fds[1], &wake, 1) == 1) {
     px->pipe_armed = true;
@@ -1378,7 +1389,14 @@ void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
 }
 
 void DrainWakePipeLocked(GuestWlProxy* px) noexcept {
-  if (!px || px->pipe_fds[0] < 0) return;
+  if (!px) return;
+  if (px->wake_timer_fd >= 0) {
+    uint64_t exp = 0;
+    while (::read(px->wake_timer_fd, &exp, sizeof(exp)) > 0) {}
+    px->pipe_armed = false;
+    return;
+  }
+  if (px->pipe_fds[0] < 0) return;
   char buf[64];
   while (::read(px->pipe_fds[0], buf, sizeof(buf)) > 0) {}
   px->pipe_armed = false;
@@ -1387,7 +1405,7 @@ void DrainWakePipeLocked(GuestWlProxy* px) noexcept {
 void SyncWakePipe(wl_display* display, bool force_arm) noexcept {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
-  if (!px || px->pipe_fds[0] < 0) return;
+  if (!px || (px->wake_timer_fd < 0 && px->pipe_fds[0] < 0)) return;
   if (force_arm || HasPendingGuestEventsLocked(px->real_display)) {
     ArmWakePipeLocked(px);
   } else {
@@ -1400,7 +1418,8 @@ void SyncWakePipeByRealDisplay(wl_display* real_disp) noexcept {
   if (!HasPendingGuestEventsLocked(real_disp)) return;
   for (size_t i = 0; i < g_proxy_count; ++i) {
     GuestWlProxy* p = g_proxies[i];
-    if (p && p->real_display == real_disp && p->kind == PROXY_DISPLAY && p->pipe_fds[0] >= 0) {
+    if (p && p->real_display == real_disp && p->kind == PROXY_DISPLAY &&
+        (p->wake_timer_fd >= 0 || p->pipe_fds[0] >= 0)) {
       ArmWakePipeLocked(p);
     }
   }
@@ -1410,13 +1429,18 @@ int wl_display_get_fd(wl_display* display) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
   if (!px) return -1;
-  if (px->pipe_fds[0] < 0) {
-    if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
-      return -1;
+  if (px->wake_timer_fd < 0 && px->pipe_fds[0] < 0) {
+    px->wake_timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (px->wake_timer_fd >= 0) {
+      ArmWakePipeLocked(px);
+    } else {
+      if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        return -1;
+      }
+      ArmWakePipeLocked(px);
     }
-    ArmWakePipeLocked(px);
   }
-  return px->pipe_fds[0];
+  return px->wake_timer_fd >= 0 ? px->wake_timer_fd : px->pipe_fds[0];
 }
 
 int wl_display_flush(wl_display* display) {
@@ -1713,6 +1737,7 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
       }
     }
   }
+  SyncWakePipeByRealDisplay(px->real_display);
   return 0;
 }
 
