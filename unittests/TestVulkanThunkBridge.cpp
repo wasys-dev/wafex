@@ -1620,6 +1620,72 @@ int main() {
     CHECK(fex_vkGetPhysicalDeviceSurfacePresentModesKHR(nullptr, nullptr, &null_pm_count, nullptr) == VK_SUCCESS && null_pm_count >= 1u);
   }
 
+  // Wave 64: verify Vulkan 1.3.0, new instance extensions, and VkPhysicalDeviceVulkan13Features/Properties.
+  {
+    uint32_t api_ver = 0;
+    CHECK(fex_vkEnumerateInstanceVersion(&api_ver) == VK_SUCCESS);
+    CHECK(api_ver == VK_MAKE_API_VERSION(0, 1, 3, 0));
+
+    VkPhysicalDeviceProperties pdp{};
+    fex_vkGetPhysicalDeviceProperties(phys, &pdp);
+    CHECK(pdp.apiVersion == VK_MAKE_API_VERSION(0, 1, 3, 0));
+
+    uint32_t ext_count = 0;
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr) == VK_SUCCESS);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    CHECK(fex_vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, exts.data()) == VK_SUCCESS);
+    auto has_ext = [&](const char* target) {
+      for (const auto& e : exts) {
+        if (std::string(e.extensionName) == target) return true;
+      }
+      return false;
+    };
+    CHECK(has_ext("VK_KHR_get_surface_capabilities2"));
+    CHECK(has_ext("VK_EXT_swapchain_colorspace"));
+    CHECK(has_ext("VK_EXT_debug_utils"));
+    CHECK(has_ext("VK_EXT_surface_maintenance1"));
+
+    VkPhysicalDeviceVulkan13Features f13{};
+    f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 f2{};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &f13;
+    fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
+    CHECK(f13.robustImageAccess == VK_TRUE);
+    CHECK(f13.inlineUniformBlock == VK_TRUE);
+    CHECK(f13.descriptorBindingInlineUniformBlockUpdateAfterBind == VK_TRUE);
+    CHECK(f13.pipelineCreationCacheControl == VK_TRUE);
+    CHECK(f13.privateData == VK_TRUE);
+    CHECK(f13.shaderDemoteToHelperInvocation == VK_TRUE);
+    CHECK(f13.shaderTerminateInvocation == VK_TRUE);
+    CHECK(f13.subgroupSizeControl == VK_TRUE);
+    CHECK(f13.computeFullSubgroups == VK_TRUE);
+    CHECK(f13.synchronization2 == VK_TRUE);
+    CHECK(f13.textureCompressionASTC_HDR == VK_FALSE);
+    CHECK(f13.shaderZeroInitializeWorkgroupMemory == VK_TRUE);
+    CHECK(f13.dynamicRendering == VK_TRUE);
+    CHECK(f13.shaderIntegerDotProduct == VK_TRUE);
+    CHECK(f13.maintenance4 == VK_TRUE);
+
+    VkPhysicalDeviceVulkan13Properties p13{};
+    p13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
+    VkPhysicalDeviceProperties2 p2{};
+    p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    p2.pNext = &p13;
+    fex_vkGetPhysicalDeviceProperties2(phys, &p2);
+    CHECK(p13.minSubgroupSize == 32u);
+    CHECK(p13.maxSubgroupSize == 32u);
+    CHECK(p13.maxComputeWorkgroupSubgroups == 32u);
+    CHECK(p13.requiredSubgroupSizeStages == 0x3Fu);
+    CHECK(p13.maxInlineUniformBlockSize == 256u);
+    CHECK(p13.maxPerStageDescriptorInlineUniformBlocks == 4u);
+    CHECK(p13.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks == 4u);
+    CHECK(p13.maxDescriptorSetInlineUniformBlocks == 4u);
+    CHECK(p13.maxDescriptorSetUpdateAfterBindInlineUniformBlocks == 4u);
+    CHECK(p13.maxInlineUniformTotalSize == 1024u);
+    CHECK(p13.maxBufferSize == 256ull * 1024ull * 1024ull);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

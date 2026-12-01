@@ -628,6 +628,41 @@ test("assemble-wine-rootfs.py stages --dxvk-probe into tmp/wineprefix/drive_c/dx
     assert.equal(fs.readFileSync(stagedPresent, "utf8"), "MZ\x90\x00");
     assert.ok((fs.statSync(stagedPresent).mode & 0o111) !== 0);
     assert.equal(fs.readlinkSync(path.join(workDir, "rootfs/root/.wine")), "/tmp/wineprefix");
+
+    const presentBin = path.join(tmpDir, "dxvk_present.exe");
+    fs.writeFileSync(presentBin, "MZ\x90\x00PRESENT");
+    const workDir2 = path.join(tmpDir, "work2");
+    const manifestPath2 = path.join(tmpDir, "manifest2.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir2,
+        "--preseed-prefix",
+        preseedDir,
+        "--dxvk-probe",
+        probeBin,
+        "--dxvk-present",
+        presentBin,
+        "--manifest-out",
+        manifestPath2,
+      ],
+      { encoding: "utf8" },
+    );
+    const manifest2 = JSON.parse(fs.readFileSync(manifestPath2, "utf8"));
+    assert.equal(manifest2.dxvkProbe, "tmp/wineprefix/drive_c/dxvk_probe.exe");
+    assert.equal(manifest2.dxvkPresent, "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe");
+    assert.equal(
+      fs.readFileSync(path.join(workDir2, "rootfs/tmp/wineprefix/drive_c/dxvk_probe.exe"), "utf8"),
+      "MZ\x90\x00",
+    );
+    const stagedPresent2 = path.join(
+      workDir2,
+      "rootfs/tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe",
+    );
+    assert.equal(fs.readFileSync(stagedPresent2, "utf8"), "MZ\x90\x00PRESENT");
+    assert.ok((fs.statSync(stagedPresent2).mode & 0o111) !== 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

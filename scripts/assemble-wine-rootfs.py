@@ -902,6 +902,7 @@ def main():
     )
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
+    parser.add_argument("--dxvk-present", type=Path, help="Optional Win64 PE64 d3d11-present executable.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
     parser.add_argument("--slim-rootfs", action="store_true", help="Prune non-runtime docs and hardlink-deduplicate identical system32 DLLs.")
@@ -1016,15 +1017,23 @@ def main():
         staged_dxvk_present = None
         if args.dxvk_probe is not None:
             probe_src = args.dxvk_probe.resolve(strict=True)
-            for rel_target in (
-                "tmp/wineprefix/drive_c/dxvk_probe.exe",
-                "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe",
-            ):
-                probe_dst = rootfs / rel_target
-                probe_dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(probe_src, probe_dst)
-                probe_dst.chmod(0o755)
+            probe_dst = rootfs / "tmp/wineprefix/drive_c/dxvk_probe.exe"
+            probe_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(probe_src, probe_dst)
+            probe_dst.chmod(0o755)
             staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe"
+            if args.dxvk_present is None:
+                present_dst = rootfs / "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+                present_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(probe_src, present_dst)
+                present_dst.chmod(0o755)
+                staged_dxvk_present = "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+        if args.dxvk_present is not None:
+            present_src = args.dxvk_present.resolve(strict=True)
+            present_dst = rootfs / "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+            present_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(present_src, present_dst)
+            present_dst.chmod(0o755)
             staged_dxvk_present = "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
 
         if args.output_ext4 is not None:
@@ -1073,7 +1082,7 @@ def main():
         staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe" if args.dxvk_probe is not None else None
         staged_dxvk_present = (
             "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
-            if args.dxvk_probe is not None
+            if (args.dxvk_present is not None or args.dxvk_probe is not None)
             else None
         )
         staged_wow64_files = []
