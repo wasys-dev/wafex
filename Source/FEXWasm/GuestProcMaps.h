@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace FEXCore::Core {
@@ -19,4 +20,9 @@ bool FEXWasmTryOpenGuestProcMaps(FEXCore::Core::CpuStateFrame* Frame, const char
 // descriptor for the current process or thread's proc directory.
 bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, const char* OwnedHostPath,
                                    std::uint64_t Flags, std::uint64_t& Result) noexcept;
+
+// Read-only non-blocking lookup of the guest RIP's mapping name and offset.
+bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
+                               char* OutName, std::size_t OutNameSize,
+                               std::uint64_t* OutOffset) noexcept;
 } // namespace FEX::HLE
