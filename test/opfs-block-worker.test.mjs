@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+function setupMockWorkerEnv({
+  totalBytes = 131072,
+  initialSize = totalBytes,
+  writeOverride = null,
+  readOverride = null,
+  asyncDelayMs = 0,
+} = {}) {
+  const backing = new Uint8Array(totalBytes);
+  let currentSize = initialSize;
+  const replies = [];
+  const events = [];
+  const readBuffers = [];
+
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+
+  globalThis.self = {
+    postMessage(msg, transfer) {
+      replies.push({ msg, transferCount: Array.isArray(transfer) ? transfer.length : 0 });
+    },
+  };
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          if (asyncDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, asyncDelayMs));
+          }
+          return {
+            async getFileHandle(name) {
+              events.push(["getFileHandle", name]);
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize() {
+                      return currentSize;
+                    },
+                    truncate(sz) {
+                      events.push(["truncate", sz]);
+                      currentSize = sz;
+                    },
+                    read(buf, { at }) {
+                      readBuffers.push(buf.buffer);
+                      if (readOverride) return readOverride(buf, at, backing);
+                      if (at < 0 || at + buf.byteLength > currentSize) {
+                        throw new RangeError(`read out of bounds: at=${at}, len=${buf.byteLength}`);
+                      }
+                      const slice = backing.subarray(at, at + buf.byteLength);
+                      buf.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(buf, { at }) {
+                      if (writeOverride) return writeOverride(buf, at, backing);
+                      if (at < 0 || at + buf.byteLength > currentSize) {
+                        throw new RangeError(`write out of bounds: at=${at}, len=${buf.byteLength}`);
+                      }
+                      backing.set(buf, at);
+                      return buf.byteLength;
+                    },
+                    flush() {
+                      events.push(["flush"]);
+                    },
+                    close() {
+                      events.push(["close"]);
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  const restore = () => {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  };
+
+  return { backing, replies, events, readBuffers, restore };
+}
+
+test("OpfsBlockWorker open validation, reset truncation, not-open guards, and unsupported op", async () => {
+  const env = setupMockWorkerEnv({ totalBytes: 8192, initialSize: 4096 });
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?t1=1");
+
+    // Operations before open must fail cleanly
+    await handleOpfsWorkerMessage({ id: 1, op: "read", offset: 0, length: 64 });
+    await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(8) });
+    await handleOpfsWorkerMessage({ id: 3, op: "flush" });
+    await handleOpfsWorkerMessage({ id: 4, op: "close" });
+    for (let i = 0; i < 4; i++) {
+      assert.equal(env.replies[i].msg.ok, false);
+      assert.match(env.replies[i].msg.error, /not open/);
+    }
+
+    // Invalid totalBytes rejected
+    await handleOpfsWorkerMessage({ id: 5, op: "open", totalBytes: 0 });
+    await handleOpfsWorkerMessage({ id: 6, op: "open", totalBytes: -1024 });
+    await handleOpfsWorkerMessage({ id: 7, op: "open", totalBytes: 1.5 });
+    for (let i = 4; i < 7; i++) {
+      assert.equal(env.replies[i].msg.ok, false);
+      assert.match(env.replies[i].msg.error, /positive totalBytes/);
+    }
+
+    // Open with size mismatch triggers needsSeed=true and truncate(8192)
+    await handleOpfsWorkerMessage({ id: 8, op: "open", name: "disk.img", totalBytes: 8192, reset: false });
+    assert.equal(env.replies[7].msg.ok, true);
+    assert.equal(env.replies[7].msg.existingSize, 4096);
+    assert.equal(env.replies[7].msg.needsSeed, true);
+    assert.deepEqual(
+      env.events.filter((e) => e[0] === "truncate"),
+      [["truncate", 8192]],
+    );
+
+    // Unsupported op after open
+    await handleOpfsWorkerMessage({ id: 9, op: "bogus" });
+    assert.equal(env.replies[8].msg.ok, false);
+    assert.match(env.replies[8].msg.error, /Unsupported OpfsBlockWorker op: bogus/);
+
+    await handleOpfsWorkerMessage({ id: 10, op: "close" });
+    assert.equal(env.replies[9].msg.ok, true);
+
+    // Reset=true when existingSize > 0 truncates to 0 then totalBytes
+    env.events.length = 0;
+    await handleOpfsWorkerMessage({ id: 11, op: "open", name: "disk.img", totalBytes: 8192, reset: true });
+    assert.equal(env.replies[10].msg.ok, true);
+    assert.equal(env.replies[10].msg.needsSeed, true);
+    assert.deepEqual(
+      env.events.filter((e) => e[0] === "truncate"),
+      [
+        ["truncate", 0],
+        ["truncate", 8192],
+      ],
+    );
+
+    await handleOpfsWorkerMessage({ id: 12, op: "close" });
+  } finally {
+    env.restore();
+  }
+});
+
+test("OpfsBlockWorker partial-sector read/write, scratch reuse/growth, and out-of-bounds rejection", async () => {
+  const env = setupMockWorkerEnv({ totalBytes: 131072, initialSize: 131072 });
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?t2=1");
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "partial.img", totalBytes: 131072, reset: false });
+
+    // 0-byte read uses EMPTY_U8 without growing scratch
+    await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 0 });
+    assert.equal(env.replies[1].msg.ok, true);
+    assert.equal(env.replies[1].msg.bytesRead, 0);
+    assert.equal(new Uint8Array(env.replies[1].msg.buffer).byteLength, 0);
+
+    // Partial-sector unaligned writes (Uint8Array and ArrayBuffer)
+    const p1 = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+    const p2 = new Uint8Array(500);
+    for (let i = 0; i < p2.byteLength; i++) p2[i] = (i * 7 + 3) & 0xff;
+    await handleOpfsWorkerMessage({ id: 3, op: "write", offset: 13, buffer: p1 });
+    await handleOpfsWorkerMessage({ id: 4, op: "write", offset: 517, buffer: p2.buffer });
+    await handleOpfsWorkerMessage({ id: 5, op: "flush" });
+
+    // Read back partial-sector spans (reuses initial 64 KiB scratch buffer)
+    await handleOpfsWorkerMessage({ id: 6, op: "read", offset: 13, length: 7 });
+    await handleOpfsWorkerMessage({ id: 7, op: "read", offset: 517, length: 500 });
+    // Read > 64 KiB grows scratch buffer
+    await handleOpfsWorkerMessage({ id: 8, op: "read", offset: 0, length: 131072 });
+
+    assert.deepEqual(Array.from(new Uint8Array(env.replies[5].msg.buffer)), Array.from(p1));
+    assert.deepEqual(Array.from(new Uint8Array(env.replies[6].msg.buffer)), Array.from(p2));
+    assert.equal(new Uint8Array(env.replies[7].msg.buffer).byteLength, 131072);
+    assert.equal(env.readBuffers[1], env.readBuffers[2]);
+    assert.notEqual(env.readBuffers[3], env.readBuffers[1]);
+
+    // Out-of-bounds read and write rejected cleanly without corrupting handle
+    await handleOpfsWorkerMessage({ id: 9, op: "read", offset: 131000, length: 256 });
+    await handleOpfsWorkerMessage({ id: 10, op: "write", offset: 131000, buffer: new Uint8Array(256) });
+    assert.equal(env.replies[8].msg.ok, false);
+    assert.match(env.replies[8].msg.error, /out of bounds/);
+    assert.equal(env.replies[9].msg.ok, false);
+    assert.match(env.replies[9].msg.error, /out of bounds/);
+
+    // Subsequent read still succeeds
+    await handleOpfsWorkerMessage({ id: 11, op: "read", offset: 13, length: 7 });
+    assert.equal(env.replies[10].msg.ok, true);
+    assert.deepEqual(Array.from(new Uint8Array(env.replies[10].msg.buffer)), Array.from(p1));
+
+    await handleOpfsWorkerMessage({ id: 12, op: "close" });
+    assert.equal(env.events[env.events.length - 1][0], "close");
+  } finally {
+    env.restore();
+  }
+});
+
+test("OpfsBlockWorker decodes short writes and negative/unsigned FILE_ERROR codes", async () => {
+  let nextWriteRet = null;
+  const env = setupMockWorkerEnv({
+    totalBytes: 4096,
+    writeOverride: () => nextWriteRet,
+  });
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?t3=1");
+    await handleOpfsWorkerMessage({ id: 1, op: "open", totalBytes: 4096, reset: false });
+
+    nextWriteRet = 4;
+    await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new Uint8Array(16) });
+    assert.equal(env.replies[1].msg.ok, false);
+    assert.match(env.replies[1].msg.error, /short write at 0: wrote 4 of 16 bytes/);
+
+    nextWriteRet = 0xfffffff8; // FILE_ERROR_NO_SPACE (-8)
+    await handleOpfsWorkerMessage({ id: 3, op: "write", offset: 64, buffer: new Uint8Array(16) });
+    assert.equal(env.replies[2].msg.ok, false);
+    assert.match(env.replies[2].msg.error, /FILE_ERROR_NO_SPACE/);
+
+    nextWriteRet = -16; // FILE_ERROR_IO
+    await handleOpfsWorkerMessage({ id: 4, op: "write", offset: 128, buffer: new Uint8Array(16) });
+    assert.equal(env.replies[3].msg.ok, false);
+    assert.match(env.replies[3].msg.error, /FILE_ERROR_IO/);
+
+    await handleOpfsWorkerMessage({ id: 5, op: "close" });
+  } finally {
+    env.restore();
+  }
+});
+
+test("OpfsBlockWorker onmessage serializes >36 pipelined RPCs in FIFO order and ignores invalid events", async () => {
+  const env = setupMockWorkerEnv({ totalBytes: 8192, asyncDelayMs: 5 });
+  try {
+    await import("../runtime/private-display/OpfsBlockWorker.js?t4=1");
+    const scope = globalThis.self;
+
+    // Invalid events ignored cleanly
+    scope.onmessage(null);
+    scope.onmessage({ data: null });
+    scope.onmessage({ data: "not-an-object" });
+
+    // Queue open + 36 writes + 1 read + flush + close concurrently while open is pending
+    scope.onmessage({ data: { id: 0, op: "open", name: "fifo.img", totalBytes: 8192, reset: false } });
+    for (let i = 1; i <= 36; i++) {
+      scope.onmessage({
+        data: { id: i, op: "write", offset: i * 16, buffer: new Uint8Array([i & 0xff, (i + 1) & 0xff]) },
+      });
+    }
+    scope.onmessage({ data: { id: 37, op: "read", offset: 36 * 16, length: 2 } });
+    scope.onmessage({ data: { id: 38, op: "flush" } });
+    scope.onmessage({ data: { id: 39, op: "close" } });
+
+    for (let t = 0; t < 40 && env.replies.length < 40; t++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    assert.equal(env.replies.length, 40);
+    for (let i = 0; i < 40; i++) {
+      assert.equal(env.replies[i].msg.id, i);
+      assert.equal(env.replies[i].msg.ok, true);
+    }
+    assert.deepEqual(Array.from(new Uint8Array(env.replies[37].msg.buffer)), [36, 37]);
+  } finally {
+    env.restore();
+  }
+});
