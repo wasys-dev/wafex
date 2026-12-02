@@ -298,3 +298,36 @@ test("createNagaSpirvCompiler aligned Uint32Array/ArrayBuffer/Uint8Array cache h
   assert.equal(compiler(unalignedBuf.subarray(3)), expectedWgsl);
   assert.deepEqual(compiler.getCacheStats(), { hits: 4, misses: 1, size: 1 });
 });
+
+test("createNagaSpirvCompiler maxCacheEntries=1 eviction, stress cycling, and invalid input isolation", () => {
+  const compiler = createNagaSpirvCompiler(wasmBytes, { maxCacheEntries: 3 });
+  const baseSpv = compileGlslToSpirv(
+    "#version 450\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(0.25, 0.5, 0.75, 1.0); }\n",
+    "frag",
+  );
+  const baseWords = new Uint32Array(baseSpv.buffer, baseSpv.byteOffset, baseSpv.byteLength >>> 2);
+  const patchIdx = baseWords.indexOf(0x3e800000);
+  assert.ok(patchIdx > 5);
+
+  const variants = [];
+  for (let i = 0; i < 8; i++) {
+    const copy = new Uint8Array(baseSpv);
+    const w = new Uint32Array(copy.buffer, copy.byteOffset, copy.byteLength >>> 2);
+    w[patchIdx] = (0x3f000000 + i * 0x10000) >>> 0;
+    variants.push(copy);
+  }
+
+  // Compile all 8 variants -> bounded at size 3
+  const outputs = variants.map((v) => compiler(v));
+  assert.deepEqual(compiler.getCacheStats(), { hits: 0, misses: 8, size: 3 });
+
+  // Last 3 variants (5, 6, 7) are still cached; earlier ones were evicted
+  assert.equal(compiler(variants[5]), outputs[5]);
+  assert.equal(compiler(variants[6]), outputs[6]);
+  assert.equal(compiler(variants[7]), outputs[7]);
+  assert.deepEqual(compiler.getCacheStats(), { hits: 3, misses: 8, size: 3 });
+
+  // Invalid input throws without changing cache size or hit count
+  assert.throws(() => compiler(new Uint8Array(12)));
+  assert.deepEqual(compiler.getCacheStats(), { hits: 3, misses: 9, size: 3 });
+});

@@ -182,3 +182,50 @@ void main() {
   assert.match(wgsl, /min\(/);
   assert.match(wgsl, /clamp\(/);
 });
+
+test("SpirvToWgsl rejects invalid header/schema/bound/truncation and enforces 256-entry LRU bound", async () => {
+  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+
+  assert.throws(() => translateSpirvToWgsl("not-uint8"), /expected Uint8Array/);
+  assert.throws(() => translateSpirvToWgsl(new Uint8Array(16)), /invalid SPIR-V byte length/);
+  assert.throws(() => translateSpirvToWgsl(new Uint8Array(21)), /invalid SPIR-V byte length/);
+
+  // Valid magic, bound == 0 -> error
+  const zeroBound = new Uint32Array([0x07230203, 0x00010000, 0, 0, 0]);
+  assert.throws(() => translateSpirvToWgsl(new Uint8Array(zeroBound.buffer)), /invalid SPIR-V header bound or schema/);
+
+  // Valid magic, schema != 0 -> error
+  const badSchema = new Uint32Array([0x07230203, 0x00010000, 0, 4, 1]);
+  assert.throws(() => translateSpirvToWgsl(new Uint8Array(badSchema.buffer)), /invalid SPIR-V header bound or schema/);
+
+  // Truncated instruction (wc == 0)
+  const trunc = new Uint32Array([0x07230203, 0x00010000, 0, 4, 0, 0]);
+  assert.throws(() => translateSpirvToWgsl(new Uint8Array(trunc.buffer)), /truncated instruction/);
+
+  // Stress LRU eviction beyond MAX_WGSL_LRU_ENTRIES (256)
+  const baseSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) out vec4 frag_color;
+void main() { frag_color = vec4(1.0, 0.25, 0.5, 1.0); }`,
+    "frag",
+  );
+  // Locate the OpConstant word for 0.25f (0x3e800000) and mutate it for 270 unique shaders
+  const baseWords = new Uint32Array(baseSpv.buffer, baseSpv.byteOffset, baseSpv.byteLength >>> 2);
+  const patchIdx = baseWords.indexOf(0x3e800000);
+  assert.ok(patchIdx > 5);
+
+  const before = getCacheStats();
+  const variant = new Uint8Array(baseSpv);
+  const vWords = new Uint32Array(variant.buffer, variant.byteOffset, variant.byteLength >>> 2);
+  let lastWgsl = "";
+  for (let i = 0; i < 270; i++) {
+    vWords[patchIdx] = (0x3f000000 + i * 0x1000) >>> 0;
+    lastWgsl = translateSpirvToWgsl(variant);
+  }
+  const afterMisses = getCacheStats();
+  assert.equal(afterMisses.size, 256);
+  assert.equal(afterMisses.misses, before.misses + 270);
+  // Re-translating the most recent variant hits MRU
+  assert.equal(translateSpirvToWgsl(variant), lastWgsl);
+  assert.equal(getCacheStats().hits, afterMisses.hits + 1);
+});

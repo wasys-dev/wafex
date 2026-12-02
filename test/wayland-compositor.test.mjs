@@ -280,3 +280,93 @@ test("WaylandCompositor merges incremental damage rects without intermediate all
   compositor.destroySurface(surf);
   assert.throws(() => compositor.attach(surf, buf), /unknown wl_surface/);
 });
+
+test("WaylandCompositor stress-tests subsurface ordering, seat focus handoff, and high-frequency damage/commit", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const presents = [];
+  const keyEvents = [];
+  const ptrEvents = [];
+  const compositor = createWaylandCompositor({
+    memory,
+    display: {
+      surface_create: () => 1,
+      surface_destroy: () => 0,
+      surface_present: (h, x, y, w, h2) => {
+        presents.push([x, y, w, h2]);
+        return 0;
+      },
+    },
+    onKeyboardEvent: (ev) => keyEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  // 1. Subsurface ordering against parent and siblings
+  const parent = compositor.createSurface();
+  const c1 = compositor.createSurface();
+  const c2 = compositor.createSurface();
+  const c3 = compositor.createSurface();
+  const sub1 = compositor.getSubsurface(c1, parent);
+  const sub2 = compositor.getSubsurface(c2, parent);
+  const sub3 = compositor.getSubsurface(c3, parent);
+  compositor.subsurfaceSetPosition(sub1, 5, 10);
+  compositor.subsurfaceSetDesync(sub2);
+  compositor.subsurfaceSetSync(sub2);
+  assert.equal(compositor.subsurfaces.get(sub2).sync, true);
+  compositor.subsurfacePlaceBelow(sub3, parent);
+  compositor.subsurfacePlaceAbove(sub1, parent);
+  assert.deepEqual(compositor.surfaces.get(parent).subsurfaces, [sub3, sub2, sub1]);
+  compositor.destroySubsurface(sub2);
+  assert.deepEqual(compositor.surfaces.get(parent).subsurfaces, [sub3, sub1]);
+
+  // 2. Seat focus handoff with active pressed keys and pointer events
+  const t1 = compositor.createSurface();
+  const t2 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(t1));
+  compositor.getToplevel(compositor.getXdgSurface(t2));
+  compositor.setKeyboardFocus(t1);
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 65, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 2, keyOrButton: 66, modifiers: 0 });
+  assert.equal(keyEvents.at(-1).surfaceId, t1);
+  compositor.setKeyboardFocus(t2);
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 3, keyOrButton: 67, modifiers: 0 });
+  assert.equal(keyEvents.at(-1).surfaceId, t2);
+  assert.deepEqual(Array.from(compositor.seat.pressedKeys), [65, 66, 67]);
+
+  compositor.setPointerFocus(t2);
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 4, x: 12, y: 34 });
+  compositor.dispatchInputEvent({ type: 7, timestampMs: 5, dx: 0, dy: -120 });
+  assert.equal(ptrEvents.at(-1).kind, "axis");
+  assert.equal(ptrEvents.at(-1).dy, -120);
+
+  // Auto-focus on commit carries active pressedKeys into wl_keyboard.enter
+  const pool = compositor.createShmPool(0n, 64 * 64 * 4);
+  const buf = compositor.createShmBuffer(pool, 0, 64, 64, 64 * 4, WL_SHM_FORMAT_ARGB8888);
+  compositor.setKeyboardFocus(0);
+  compositor.attach(t2, buf);
+  compositor.commit(t2);
+  const enterT2 = keyEvents.find((e) => e.kind === "enter" && e.surfaceId === t2);
+  assert.ok(enterT2);
+  assert.deepEqual(enterT2.keys, [65, 66, 67]);
+
+  compositor.destroySurface(t2);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // 3. High-frequency damage/commit stress (200 commits with frame callbacks)
+  compositor.attach(t1, buf);
+  compositor.commit(t1);
+  let frameCount = 0;
+  for (let i = 0; i < 200; i++) {
+    compositor.attach(t1, buf);
+    compositor.damage(t1, (i % 8) * 2, (i % 4) * 3, 10, 8);
+    compositor.damage(t1, (i % 8) * 2 + 4, (i % 4) * 3 + 2, 12, 10);
+    compositor.frame(t1, () => {
+      frameCount++;
+    });
+    compositor.commit(t1);
+  }
+  assert.equal(presents.length, 202);
+  assert.equal(frameCount, 200);
+  assert.deepEqual(presents[2], [0, 0, 16, 12]);
+  assert.deepEqual(presents[3], [2, 3, 16, 12]);
+});

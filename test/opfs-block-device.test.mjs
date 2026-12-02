@@ -1290,3 +1290,59 @@ test("OpfsBlockWorker onmessage serializes pipelined RPCs in FIFO order and hand
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockDevice: multi-page unaligned reads/writes across non-pow2 pageSize and partial tail page with LRU eviction", async () => {
+  const storageRoot = createMockOpfsRoot({ supportSyncAccessHandle: true });
+  const pageSize = 6144; // non-power-of-2 (12 * 512B sectors)
+  const capacity = 28672; // 4 full 6144B pages + 1 partial 4096B tail page
+  const maxCachedBytes = 18432; // 3 pages max -> forces LRU eviction
+
+  const dev = await createOpfsBlockDevice({
+    fileName: "nonpow2-multipage.img",
+    capacity,
+    pageSize,
+    maxCachedBytes,
+    storageRoot,
+  });
+
+  // Span 1: offset=512 (not page-aligned), len=15360 -> spans pages 0, 1, 2
+  const span1 = new Uint8Array(15360);
+  for (let i = 0; i < span1.byteLength; i++) {
+    span1[i] = (i * 13 + 7) & 0xff;
+  }
+  await dev.write(512, span1);
+
+  // Span 2: offset=18432, len=10240 -> spans page 3 and partial tail page 4, forcing eviction
+  const span2 = new Uint8Array(10240);
+  for (let i = 0; i < span2.byteLength; i++) {
+    span2[i] = (i * 29 + 0x41) & 0xff;
+  }
+  await dev.write(18432, span2);
+  assert.ok(dev.getStats().evictions >= 2);
+
+  // Cross-page unaligned read across boundary of page 0 and page 1 (offset=5632, len=2048)
+  const crossOut = new Uint8Array(2048);
+  await dev.read(5632, crossOut);
+  assert.deepEqual(crossOut, span1.subarray(5632 - 512, 5632 - 512 + 2048));
+
+  // Full multi-page read across all 5 pages including partial tail page
+  const fullOut = new Uint8Array(capacity);
+  await dev.read(0, fullOut);
+  assert.deepEqual(fullOut.subarray(512, 512 + span1.byteLength), span1);
+  assert.deepEqual(fullOut.subarray(18432, 18432 + span2.byteLength), span2);
+  await dev.close();
+
+  // Reopen and verify all multi-page writes persisted across eviction + close
+  const dev2 = await createOpfsBlockDevice({
+    fileName: "nonpow2-multipage.img",
+    capacity,
+    pageSize,
+    maxCachedBytes,
+    storageRoot,
+  });
+  const persisted = new Uint8Array(capacity);
+  await dev2.read(0, persisted);
+  assert.deepEqual(persisted.subarray(512, 512 + span1.byteLength), span1);
+  assert.deepEqual(persisted.subarray(18432, 18432 + span2.byteLength), span2);
+  await dev2.close();
+});
