@@ -1645,6 +1645,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
  */
 export function createGpuImports({
   memory,
+  allowPerContextMemory = false,
   display,
   backend,
   gpuDevice,
@@ -1662,7 +1663,7 @@ export function createGpuImports({
   onSwapBuffers,
   maxContexts = 8,
 } = {}) {
-  if (!memory || !(memory instanceof WebAssembly.Memory)) {
+  if (!allowPerContextMemory && (!memory || !(memory instanceof WebAssembly.Memory))) {
     throw new TypeError("createGpuImports requires a WebAssembly.Memory");
   }
 
@@ -1710,8 +1711,12 @@ export function createGpuImports({
   let nextHandle = 1;
   let retired = false;
 
-  function context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes) {
+  function context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes, overrideMemory) {
     if (retired) return -EINVAL;
+    const ctxMemory = overrideMemory ?? memory;
+    if (!ctxMemory || !(ctxMemory instanceof WebAssembly.Memory)) {
+      return -EINVAL;
+    }
     const ringBytes = cmdRingBytes >>> 0;
     const stgBytes = stagingBytes >>> 0;
     if (
@@ -1732,7 +1737,7 @@ export function createGpuImports({
       return -EINVAL;
     }
     const maxEnd = Math.max(ringAddr + ringBytes, stgAddr + stgBytes);
-    const buffer = refreshSharedMemory(memory, maxEnd);
+    const buffer = refreshSharedMemory(ctxMemory, maxEnd);
     if (
       ringAddr > buffer.byteLength ||
       ringBytes > buffer.byteLength - ringAddr ||
@@ -1760,6 +1765,7 @@ export function createGpuImports({
     const handle = nextHandle++;
     const ctx = {
       handle,
+      memory: ctxMemory,
       dispHandle: dispHandle | 0,
       ringAddr,
       ringBytes,
@@ -1816,10 +1822,12 @@ export function createGpuImports({
     const uFlags = flags >>> 0;
     if (wOff > ctx.dataBytes) return -EINVAL;
 
-    let buffer = memory.buffer;
+    const ctxMemory = ctx.memory ?? memory;
+    if (!ctxMemory) return -EINVAL;
+    let buffer = ctxMemory.buffer;
     if (ctx.cachedBuffer !== buffer) {
       const maxEnd = ctx.maxEnd ?? Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
-      buffer = refreshSharedMemory(memory, maxEnd);
+      buffer = refreshSharedMemory(ctxMemory, maxEnd);
       if (maxEnd > buffer.byteLength) {
         return -EINVAL;
       }

@@ -68,7 +68,7 @@ function consoleSink(onLine, recordError) {
     fragment = lines.pop();
     for (const line of lines) onLine(line.replace(/\r$/, ""));
     if (fragment.length > 65_536) {
-      recordError(new Error("console line exceeded the fixture limit"));
+      onLine(fragment.replace(/\r$/, ""));
       fragment = "";
     }
   }

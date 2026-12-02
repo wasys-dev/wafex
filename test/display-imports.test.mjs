@@ -559,12 +559,12 @@ test("display_init carries sharedInputRing and fex-browser-runner registers it i
   );
 });
 
-test("build-private-code-arena-runtime.py prewarms high-performance WebGPU with 5000ms timeout and logs fallback reason", async () => {
+test("GpuServiceWorker prewarms high-performance WebGPU with 5000ms timeout and logs fallback reason", async () => {
   const fs = await import("node:fs");
-  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
-  assert.match(builderPy, /requestAdapter\(\{\s*powerPreference:\s*"high-performance"\s*\}\)/);
-  assert.match(builderPy, /prewarmGpuReady\s*=\s*Promise\.race\(\[[\s\S]{0,200}?setTimeout\(resolve,\s*5000\)/);
-  assert.match(builderPy, /console\.warn\("\[fex-gpu-worker\] webgpu unavailable, falling back:"/);
+  const gpuSvc = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+  assert.match(gpuSvc, /requestAdapter\(\{\s*powerPreference:\s*"high-performance"\s*\}\)/);
+  assert.match(gpuSvc, /Promise\.race\(\[[\s\S]{0,200}?setTimeout\(resolve,\s*5000\)/);
+  assert.match(gpuSvc, /console\.warn\(\s*"\[fex-gpu-service\] webgpu unavailable, falling back:"/);
 });
 
 test("DisplayImports poll_events handles aligned Int32Array fast-path, unaligned DataView fallback, and batch splice", () => {

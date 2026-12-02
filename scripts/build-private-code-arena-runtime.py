@@ -29,7 +29,7 @@ AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_c
 AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
 GPU_NAMESPACE = "fex_gpu_v1"
 GPU_IMPORTS = ("context_create", "context_destroy", "submit")
-GPU_SOURCES = ("GpuImports", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
+GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
 
 def replace_once(source, needle, replacement):
@@ -784,99 +784,14 @@ def patch_gpu_kernel(source):
         anchor,
         anchor
         + '''
-import { createGpuImports } from "./private-gpu/GpuImports.js";
-import { createIndexedDbWgslCache, createNagaSpirvCompiler } from "./private-gpu/NagaSpirvBridge.js";
-
-interface GpuOffscreenLike {
-  width: number;
-  height: number;
-  getContext(id: string, opts?: Record<string, unknown>): any;
-  transferToImageBitmap(): ImageBitmap;
-}
-
-let prewarmedGpuDevice: any = null;
-let prewarmedGpuFormat = "bgra8unorm";
-let prewarmedAdapterDetail = "";
-let prewarmedNagaCompile: ((bytes: Uint8Array, info?: unknown) => string) | undefined = undefined;
-const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
-let prewarmedWgslHydrated = 0;
-let prewarmGpuDone = false;
-let prewarmGpuReady: Promise<void> | null = null;
-let prewarmGpuReason = "not-started";
-const ensureGpuPrewarm = (): Promise<void> | null => {
-  if (prewarmGpuDone || prewarmGpuReady) {
-    return prewarmGpuReady;
-  }
-  const gNav = (globalThis as {
-    navigator?: { gpu?: { requestAdapter?: (opts?: { powerPreference?: string; forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
-  }).navigator;
-  if (gNav?.gpu?.requestAdapter) {
-    prewarmGpuReason = "pending";
-    const gpuTask = gNav.gpu
-      .requestAdapter({ powerPreference: "high-performance" })
-      .catch(() => null)
-      .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.()))
-      .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
-      .then(async (adapter) => {
-        if (!adapter) {
-          prewarmGpuReason = "no-adapter";
-          return;
-        }
-        const dev = await adapter.requestDevice?.();
-        if (!dev) {
-          prewarmGpuReason = "no-device";
-          return;
-        }
-        prewarmedGpuDevice = dev;
-        prewarmGpuReason = "ready";
-        prewarmedGpuFormat = gNav.gpu?.getPreferredCanvasFormat?.() || "bgra8unorm";
-        prewarmedAdapterDetail = String(
-          adapter.info?.description || adapter.info?.architecture || adapter.info?.vendor || "webgpu-adapter",
-        );
-      })
-      .catch((err) => {
-        prewarmGpuReason = "error:" + String(err);
-      });
-    const fetchFn = (globalThis as { fetch?: (input: string) => Promise<{ ok: boolean; arrayBuffer(): Promise<ArrayBuffer> }> }).fetch;
-    const nagaTask = typeof fetchFn === "function"
-      ? fetchFn("/naga_spv_wgsl.wasm")
-          .then(async (res) => {
-            if (!res?.ok) return;
-            const bytes = await res.arrayBuffer();
-            if (bytes && bytes.byteLength > 0) {
-              prewarmedNagaCompile = createNagaSpirvCompiler(bytes);
-            }
-          })
-          .catch(() => {})
-      : Promise.resolve();
-    const idbTask = prewarmedWgslCache
-      .loadAll()
-      .then((count: number) => {
-        prewarmedWgslHydrated = count;
-      })
-      .catch(() => {});
-    prewarmGpuReady = Promise.race([
-      Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 5000)).then(() => {
-        if (!prewarmedGpuDevice && (prewarmGpuReason === "not-started" || prewarmGpuReason === "pending")) {
-          prewarmGpuReason = "timeout-5000ms";
-        }
-      }),
-    ]).finally(() => {
-      prewarmGpuDone = true;
-    });
-  } else {
-    prewarmGpuReason = "no-navigator-gpu";
-    prewarmGpuDone = true;
-  }
-  return prewarmGpuReady;
-};''',
+import { createGpuImports } from "./private-gpu/GpuImports.js";''',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
         worker,
         anchor,
-        '''  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string; wgslCache?: string; wgslCacheEntries?: number; sharedInputRing?: SharedArrayBuffer | ArrayBuffer }
+        '''  | { type: "gpu_rpc_attach"; port: MessagePort }
+  | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string; wgslCache?: string; wgslCacheEntries?: number; sharedInputRing?: SharedArrayBuffer | ArrayBuffer }
   | { type: "wgsl_cache_put"; hash: string; wgsl: string }
   | {
       type: "gpu_frame_bitmap";
@@ -909,10 +824,6 @@ const retire_active_gpus = () => {
     } catch {}
   }
   active_gpu_retires.clear();
-  try {
-    prewarmedGpuDevice?.destroy?.();
-  } catch {}
-  prewarmedGpuDevice = null;
 };
 """
         + anchor,
@@ -925,125 +836,75 @@ const retire_active_gpus = () => {
     replace_once(
         worker,
         anchor,
-        f'''    let gpuBridge: ReturnType<typeof createGpuImports> | undefined;
-    const ensureGpuBridge = () => {{
-      if (!gpuBridge) {{
-        const OffscreenCtor = (globalThis as unknown as {{ OffscreenCanvas?: new (w: number, h: number) => GpuOffscreenLike }}).OffscreenCanvas;
-        let wgpuCanvas: GpuOffscreenLike | undefined;
-        let glCanvas: GpuOffscreenLike | undefined;
-        let webgpuCtx: any = null;
-        let webgl2Ctx: any = null;
-        let glDetail = "";
-        let webgpuFailReason = "";
-        if (prewarmedGpuDevice && OffscreenCtor) {{
-          try {{
-            wgpuCanvas = new OffscreenCtor(256, 256);
-            webgpuCtx = wgpuCanvas.getContext("webgpu");
-            if (webgpuCtx?.configure) {{
-              webgpuCtx.configure({{
-                device: prewarmedGpuDevice,
-                format: prewarmedGpuFormat,
-                alphaMode: "opaque",
-              }});
-            }} else {{
-              webgpuFailReason = "webgpuCtx.configure unavailable";
-              webgpuCtx = null;
+        f'''    let gpuRpcImports: ReturnType<typeof createGpuImports>["imports"]["{GPU_NAMESPACE}"] | undefined;
+    const gpuImports = () => {{
+      if (!gpuRpcImports) {{
+        const canUseRpc =
+          typeof MessageChannel === "function" &&
+          typeof SharedArrayBuffer === "function" &&
+          typeof Atomics?.wait === "function" &&
+          typeof (globalThis as {{ process?: {{ getBuiltinModule?: unknown }} }}).process?.getBuiltinModule !== "function";
+        if (canUseRpc) {{
+          const ch = new MessageChannel();
+          const ctrlSab = new SharedArrayBuffer(16);
+          const ctrlI32 = new Int32Array(ctrlSab);
+          postMessage({{ type: "gpu_rpc_attach", port: ch.port2 }}, [ch.port2]);
+          const callGpuRpc = (req: Record<string, unknown>): number => {{
+            Atomics.store(ctrlI32, 0, 0);
+            ch.port1.postMessage({{ ...req, ctrl: ctrlSab }});
+            for (let attempt = 0; attempt < 2; attempt++) {{
+              if (Atomics.load(ctrlI32, 0) !== 0) break;
+              Atomics.wait(ctrlI32, 0, 0, 30000);
             }}
-          }} catch (err) {{
-            webgpuFailReason = "configure threw: " + String(err);
-            webgpuCtx = null;
-          }}
-        }} else {{
-          webgpuFailReason = !prewarmedGpuDevice ? "prewarmedGpuDevice is null (" + prewarmGpuReason + ")" : "OffscreenCanvas unavailable";
-        }}
-        if (OffscreenCtor) {{
-          try {{
-            glCanvas = new OffscreenCtor(256, 256);
-            webgl2Ctx = glCanvas.getContext("webgl2", {{ preserveDrawingBuffer: true, antialias: false }});
-            if (webgl2Ctx) {{
-              glDetail = String(webgl2Ctx.getParameter?.(0x1f01) || "webgl2-offscreen");
-            }}
-          }} catch {{
-            webgl2Ctx = null;
-          }}
-        }}
-        if (!webgpuCtx) {{
-          console.warn("[fex-gpu-worker] webgpu unavailable, falling back:", webgpuFailReason || prewarmGpuReason || "unknown");
-        }}
-        const workerWgslCache = {{
-          backend: prewarmedWgslCache.backend,
-          get: (hash: string) => prewarmedWgslCache.get(hash),
-          set: (hash: string, wgsl: string) => {{
-            postMessage({{ type: "wgsl_cache_put", hash, wgsl }});
-            return prewarmedWgslCache.set(hash, wgsl);
-          }},
-        }};
-        if ((webgpuCtx && wgpuCanvas) || (webgl2Ctx && glCanvas)) {{
-          gpuBridge = createGpuImports({{
-            memory: context.memory,
-            gpuDevice: webgpuCtx ? prewarmedGpuDevice : undefined,
-            canvasContext: webgpuCtx,
-            canvas: wgpuCanvas,
-            gl: webgl2Ctx,
-            glCanvas,
-            glDetail,
-            format: prewarmedGpuFormat,
-            detail: webgpuCtx ? (prewarmedAdapterDetail || "webgpu") : glDetail,
-            nagaCompile: prewarmedNagaCompile,
-            persistentCache: workerWgslCache,
-            onSwapBuffers(ev) {{
-              if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {{
-                webgl2Ctx.flush?.();
-                const bitmap = glCanvas.transferToImageBitmap();
-                postMessage(
-                  {{
-                    type: "gpu_frame_bitmap",
-                    bitmap,
-                    backend: "webgl2",
-                    detail: ev.detail || glDetail,
-                    width: glCanvas.width,
-                    height: glCanvas.height,
-                  }},
-                  [bitmap],
-                );
-              }} else if (wgpuCanvas) {{
-                const bitmap = wgpuCanvas.transferToImageBitmap();
-                postMessage(
-                  {{
-                    type: "gpu_frame_bitmap",
-                    bitmap,
-                    backend: "webgpu",
-                    detail: ev.detail || prewarmedAdapterDetail || "webgpu",
-                    width: wgpuCanvas.width,
-                    height: wgpuCanvas.height,
-                  }},
-                  [bitmap],
-                );
-              }}
-            }},
+            if (Atomics.load(ctrlI32, 0) === 0) return -110;
+            return Atomics.load(ctrlI32, 1);
+          }};
+          active_gpu_retires.add(() => {{
+            try {{
+              ch.port1.close();
+            }} catch {{}}
           }});
+          gpuRpcImports = {{
+            context_create: (
+              dispHandle: number,
+              cmdRingPtr: bigint,
+              cmdRingBytes: number,
+              stagingPtr: bigint,
+              stagingBytes: number,
+            ) =>
+              callGpuRpc({{
+                op: "context_create",
+                memory: context.memory,
+                dispHandle,
+                cmdRingPtr,
+                cmdRingBytes,
+                stagingPtr,
+                stagingBytes,
+              }}),
+            context_destroy: (ctxHandle: number) => callGpuRpc({{ op: "context_destroy", ctxHandle }}),
+            submit: (ctxHandle: number, writeOffset: number, flags: number) =>
+              callGpuRpc({{ op: "submit", ctxHandle, writeOffset, flags }}),
+          }};
         }} else {{
-          gpuBridge = createGpuImports({{
+          const gpuBridge = createGpuImports({{
             memory: context.memory,
             display: getDisplayForGpu?.(),
             detail: "headless-software-rasterizer",
           }});
+          const dispForInput = getDisplayForGpu?.() as {{ sharedInputRing?: SharedArrayBuffer | ArrayBuffer }} | undefined;
+          postMessage({{
+            type: "gpu_backend_info",
+            backend: gpuBridge.backendInfo.kind,
+            detail: gpuBridge.backendInfo.detail,
+            shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
+            sharedInputRing: dispForInput?.sharedInputRing,
+          }});
+          active_gpu_retires.add(() => gpuBridge?.retire());
+          gpuRpcImports = gpuBridge.imports.{GPU_NAMESPACE};
         }}
-        const dispForInput = getDisplayForGpu?.() as {{ sharedInputRing?: SharedArrayBuffer | ArrayBuffer }} | undefined;
-        postMessage({{
-          type: "gpu_backend_info",
-          backend: gpuBridge.backendInfo.kind,
-          detail: gpuBridge.backendInfo.detail,
-          shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
-          wgslCache: prewarmedWgslCache.backend,
-          wgslCacheEntries: prewarmedWgslHydrated,
-          sharedInputRing: dispForInput?.sharedInputRing,
-        }});
-        active_gpu_retires.add(() => gpuBridge?.retire());
       }}
-      return gpuBridge;
+      return gpuRpcImports;
     }};
-    const gpuImports = () => ensureGpuBridge().imports.{GPU_NAMESPACE};
     extraHostFunctions.set(
       "{GPU_NAMESPACE}",
       new Map<string, CallableFunction>([
@@ -1092,43 +953,6 @@ const retire_active_gpus = () => {
       }} : {{}}),
 ''',
     )
-    anchor = "listen_endpoint(endpoint, {\n"
-    replace_once(
-        worker,
-        anchor,
-        """const start_after_gpu_prewarm = (init: InitMessage) => {
-  const userModule = (init.user as { module?: WebAssembly.Module } | null)?.module;
-  const isDynamicNonGpu = Boolean(
-    (init as { dynamic_thread_worker?: boolean }).dynamic_thread_worker ||
-    (init as { shared_user_prepare?: boolean }).shared_user_prepare
-  );
-  const needsGpuPrewarm =
-    !userModule ||
-    !isDynamicNonGpu ||
-    WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1");
-  if (needsGpuPrewarm) {
-    const ready = ensureGpuPrewarm();
-    if (!prewarmGpuDone && ready) {
-      void Promise.race([
-        ready,
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]).finally(() => start_with_shared_ack(init));
-      return;
-    }
-  } else {
-    void ensureGpuPrewarm();
-  }
-  start_with_shared_ack(init);
-};
-
-"""
-        + anchor,
-    )
-    anchor = "        start_with_shared_ack({\n"
-    replace_once(worker, anchor, "        start_after_gpu_prewarm({\n")
-    anchor = "\n    start_with_shared_ack(message);\n  },"
-    replace_once(worker, anchor, "\n    start_after_gpu_prewarm(message);\n  },")
-
     index = source / "index.ts"
     idx_import_anchor = 'import { type DeviceTreeNode, generate_devicetree, section_properties } from "./devicetree.ts";'
     replace_once(
@@ -1140,11 +964,63 @@ import { createIndexedDbWgslCache } from "./private-gpu/NagaSpirvBridge.js";
 
 const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
     )
+    replace_once(
+        index,
+        "  const workers = new Set<WorkerHandle>();",
+        '''  const workers = new Set<WorkerHandle>();
+  let gpuServiceWorker: Worker | null = null;
+  if (
+    typeof Worker === "function" &&
+    typeof MessageChannel === "function" &&
+    typeof SharedArrayBuffer === "function" &&
+    typeof (globalThis as { process?: { getBuiltinModule?: unknown } }).process?.getBuiltinModule !== "function"
+  ) {
+    gpuServiceWorker = new Worker(new URL("./private-gpu/GpuServiceWorker.js", import.meta.url), {
+      type: "module",
+      name: "fex-gpu-service",
+    });
+    gpuServiceWorker.onmessage = ({ data: message }) => {
+      if (!message || typeof message !== "object") return;
+      if (message.type === "wgsl_cache_put") {
+        void mainWgslCache.set(message.hash, message.wgsl);
+      } else if (message.type === "gpu_backend_info" || message.type === "gpu_frame_bitmap") {
+        const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
+        sink?.(message);
+      }
+    };
+  }''',
+    )
+    replace_once(
+        index,
+        "      try {\n        await terminate_workers(workers);\n        remote_memory?.close();",
+        '''      try {
+        await terminate_workers(workers);
+        if (gpuServiceWorker) {
+          try {
+            gpuServiceWorker.postMessage({ type: "shutdown" });
+          } catch {}
+          try {
+            gpuServiceWorker.terminate();
+          } catch {}
+          gpuServiceWorker = null;
+        }
+        remote_memory?.close();''',
+    )
     anchor = '            case "worker_exit": {'
     replace_once(
         index,
         anchor,
-        '''            case "wgsl_cache_put": {
+        '''            case "gpu_rpc_attach": {
+              if (!closed && gpuServiceWorker && message.port) {
+                gpuServiceWorker.postMessage({ type: "attach_client", port: message.port }, [message.port]);
+              } else {
+                try {
+                  message.port?.close?.();
+                } catch {}
+              }
+              break;
+            }
+            case "wgsl_cache_put": {
               void mainWgslCache.set(message.hash, message.wgsl);
               break;
             }

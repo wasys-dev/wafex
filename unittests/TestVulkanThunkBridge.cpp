@@ -1854,7 +1854,7 @@ int main() {
     CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps) == VK_SUCCESS);
     CHECK(caps.minImageCount <= 2u);
     CHECK(caps.maxImageCount >= 8u);
-    CHECK(caps.currentExtent.width == 640u && caps.currentExtent.height == 480u);
+    CHECK(caps.currentExtent.width == 0xFFFFFFFFu && caps.currentExtent.height == 0xFFFFFFFFu);
     CHECK((caps.supportedCompositeAlpha & 0x1u) != 0u); // VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
     CHECK((caps.supportedUsageFlags & 0x13u) == 0x13u); // COLOR_ATTACHMENT | TRANSFER_SRC | TRANSFER_DST
 

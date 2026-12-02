@@ -1713,6 +1713,88 @@ export function createVulkanWebGPUExecutor({
       return false;
     };
 
+    const markImageWritten = (imgId) => {
+      if (!imgId) return;
+      const meta = state.imageMeta.get(imgId);
+      if (meta?.isSwapchainImage) {
+        meta.dirty = true;
+      }
+    };
+
+    const blitTextureToTarget = (srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear) => {
+      if (
+        !dstView ||
+        typeof device.createShaderModule !== "function" ||
+        typeof device.createSampler !== "function" ||
+        typeof device.createBindGroup !== "function" ||
+        typeof srcTex.createView !== "function"
+      ) {
+        return false;
+      }
+      if (!state.blitPipelines) state.blitPipelines = new Map();
+      let blitPipeline = state.blitPipelines.get(dstFmt);
+      if (!blitPipeline) {
+        if (!state.blitShaderModule) {
+          const blitWgsl = `
+@group(0) @binding(0) var blitTex: texture_2d<f32>;
+@group(0) @binding(1) var blitSmp: sampler;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var u = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0));
+  var out: VsOut;
+  out.pos = vec4<f32>(p[vid], 0.0, 1.0);
+  out.uv = u[vid];
+  return out;
+}
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  return textureSample(blitTex, blitSmp, in.uv);
+}`;
+          state.blitShaderModule = device.createShaderModule({ code: blitWgsl });
+        }
+        blitPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: state.blitShaderModule, entryPoint: "vs_main" },
+          fragment: {
+            module: state.blitShaderModule,
+            entryPoint: "fs_main",
+            targets: getCachedTargets(dstFmt),
+          },
+        });
+        state.blitPipelines.set(dstFmt, blitPipeline);
+      }
+      const smpKey = linear ? "linear" : "nearest";
+      if (!state.blitSamplers) state.blitSamplers = new Map();
+      let smp = state.blitSamplers.get(smpKey);
+      if (!smp) {
+        smp = device.createSampler({ magFilter: smpKey, minFilter: smpKey });
+        state.blitSamplers.set(smpKey, smp);
+      }
+      let blitBgl = state.blitBindGroupLayouts.get(dstFmt);
+      if (!blitBgl) {
+        blitBgl = blitPipeline.getBindGroupLayout(0);
+        state.blitBindGroupLayouts.set(dstFmt, blitBgl);
+      }
+      const bg = device.createBindGroup({
+        layout: blitBgl,
+        entries: [
+          { binding: 0, resource: resolveImageView(srcImageId) ?? srcTex.createView() },
+          { binding: 1, resource: smp },
+        ],
+      });
+      const pass = ensureEncoder().beginRenderPass({
+        colorAttachments: [{ view: dstView, loadOp: "load", storeOp: "store" }],
+      });
+      pass.setPipeline(blitPipeline);
+      pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
+      pass.setScissorRect?.(dstX, dstY, dstW, dstH);
+      pass.setBindGroup(0, bg);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+      didRecordEncoderWork = true;
+      return true;
+    };
+
     for (let cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
       const cmd = commands[cmdIndex];
       state.stats.packetsProcessed++;
@@ -1724,6 +1806,19 @@ export function createVulkanWebGPUExecutor({
           state.devices.add(cmd.deviceId);
           break;
         case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN: {
+          const prevSc = state.swapchains.get(cmd.swapchainId);
+          if (prevSc?.imageIds) {
+            for (const oldId of prevSc.imageIds) {
+              state.images.get(oldId)?.destroy?.();
+              state.images.delete(oldId);
+              state.imageMeta.delete(oldId);
+              state.imageViews.delete(oldId);
+              if (state.mruImageId === oldId) {
+                state.mruImageId = -1;
+                state.mruImage = null;
+              }
+            }
+          }
           const scFormat = vkFormatToWebGpu(cmd.format, device) ?? format;
           const minImageCount = Math.max(2, Math.min(8, (cmd.minImageCount | 0) || 2));
           let configuredFormat = scFormat;
@@ -1737,6 +1832,7 @@ export function createVulkanWebGPUExecutor({
             supportsCopyDst,
             minImageCount,
             imageLayouts: new Array(minImageCount).fill(0),
+            imageIds: [],
             lastPresentedImageIndex: -1,
           };
           state.swapchains.set(cmd.swapchainId, scEntry);
@@ -1777,6 +1873,40 @@ export function createVulkanWebGPUExecutor({
             }
             scEntry.wgpuFormat = configuredFormat;
             scEntry.supportsCopyDst = supportsCopyDst;
+          }
+          if (typeof device?.createTexture === "function") {
+            const texW = Math.max(1, cmd.width || 256);
+            const texH = Math.max(1, cmd.height || 256);
+            for (let i = 0; i < minImageCount; i++) {
+              const imgId = cmd.swapchainId + 1 + i;
+              state.images.get(imgId)?.destroy?.();
+              state.imageViews.delete(imgId);
+              let scTex = null;
+              for (const usage of [0x10 | 0x01 | 0x02 | 0x04, 0x10 | 0x01 | 0x02]) {
+                try {
+                  scTex = device.createTexture({
+                    size: [texW, texH, 1],
+                    format: configuredFormat,
+                    usage,
+                  });
+                  if (scTex) break;
+                } catch {}
+              }
+              if (scTex) {
+                state.images.set(imgId, scTex);
+                state.imageMeta.set(imgId, {
+                  width: texW,
+                  height: texH,
+                  format: configuredFormat,
+                  vkFormat: cmd.format,
+                  mipLevels: 1,
+                  arrayLayers: 1,
+                  isSwapchainImage: true,
+                  dirty: false,
+                });
+                scEntry.imageIds.push(imgId);
+              }
+            }
           }
           break;
         }
@@ -1951,7 +2081,19 @@ export function createVulkanWebGPUExecutor({
               ? { arrayLayerCount: cmd.layerCount }
               : {}),
           };
-          state.imageViews.set(cmd.viewId, tex?.createView ? tex.createView(viewDesc) : {});
+          let view = {};
+          if (tex?.createView) {
+            try {
+              view = tex.createView(viewDesc);
+            } catch {
+              try {
+                view = tex.createView();
+              } catch {
+                view = {};
+              }
+            }
+          }
+          state.imageViews.set(cmd.viewId, view);
           if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
         }
@@ -1994,6 +2136,7 @@ export function createVulkanWebGPUExecutor({
               { bytesPerRow: cmd.bytesPerRow || cmd.width * 4, rowsPerImage },
               copySize,
             );
+            markImageWritten(cmd.imageId);
           }
           break;
         }
@@ -2038,6 +2181,7 @@ export function createVulkanWebGPUExecutor({
                 { bytesPerRow: rawBpr, rowsPerImage },
                 copySize,
               );
+              markImageWritten(cmd.imageId);
             } else {
               endCompute();
               endRender();
@@ -2054,6 +2198,7 @@ export function createVulkanWebGPUExecutor({
                   copySize,
                 );
                 didRecordEncoderWork = true;
+                markImageWritten(cmd.imageId);
               }
             }
           }
@@ -2402,6 +2547,9 @@ export function createVulkanWebGPUExecutor({
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
           beginRenderPassSafe(rpDesc);
+          if (isOffscreen && offscreenView) {
+            markImageWritten(cmd.framebufferId);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
@@ -2419,12 +2567,16 @@ export function createVulkanWebGPUExecutor({
           if (loadOp === "clear") {
             state.stats.lastClearColor = clearValue;
           }
-          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => ({
-            view: resolveImageView(imgId) ?? getFrameSwapchainView(),
-            clearValue,
-            loadOp,
-            storeOp: "store",
-          }));
+          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => {
+            const resolved = resolveImageView(imgId);
+            if (resolved) markImageWritten(imgId);
+            return {
+              view: resolved ?? getFrameSwapchainView(),
+              clearValue,
+              loadOp,
+              storeOp: "store",
+            };
+          });
           if (colorAttachments.length === 0) {
             colorAttachments.push({
               view: getFrameSwapchainView(),
@@ -2836,6 +2988,7 @@ export function createVulkanWebGPUExecutor({
               }
             }
           }
+          if (tex) markImageWritten(cmd.imageId);
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE: {
@@ -3006,6 +3159,7 @@ export function createVulkanWebGPUExecutor({
               );
               didRecordEncoderWork = true;
             }
+            markImageWritten(cmd.dstImageId);
           }
           break;
         }
@@ -3137,8 +3291,12 @@ export function createVulkanWebGPUExecutor({
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
           const scId = cmd.swapchainId || state.activeSwapchainId;
           const sc = getSwapchainFast(scId);
-          const srcImageId = cmd.srcImageId || cmd.imageId || 0;
-          if (srcImageId && sc?.supportsCopyDst !== false) {
+          const imgCount = sc?.minImageCount || 2;
+          const slot = (cmd.imageIndex >>> 0) % imgCount;
+          const scImageId = sc?.imageIds?.[slot] || 0;
+          const explicitSrcId = cmd.srcImageId || cmd.imageId || 0;
+          const srcImageId = explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : 0);
+          if (srcImageId) {
             const srcTex = getImageFast(srcImageId);
             const dstTex = getFrameSwapchainTex();
             if (srcTex && dstTex) {
@@ -3146,20 +3304,24 @@ export function createVulkanWebGPUExecutor({
               endRender();
               const w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, state.imageMeta.get(srcImageId)?.width || sc?.width || 256));
               const h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, state.imageMeta.get(srcImageId)?.height || sc?.height || 256));
-              try {
-                ensureEncoder().copyTextureToTexture?.(
-                  { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
-                  { texture: dstTex, origin: { x: 0, y: 0, z: 0 } },
-                  { width: w, height: h, depthOrArrayLayers: 1 },
-                );
-                didRecordEncoderWork = true;
-              } catch {}
+              const srcMeta = state.imageMeta.get(srcImageId);
+              const scFmt = sc?.wgpuFormat ?? format;
+              if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === scFmt)) {
+                try {
+                  ensureEncoder().copyTextureToTexture?.(
+                    { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
+                    { texture: dstTex, origin: { x: 0, y: 0, z: 0 } },
+                    { width: w, height: h, depthOrArrayLayers: 1 },
+                  );
+                  didRecordEncoderWork = true;
+                } catch {}
+              } else {
+                blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+              }
             }
           }
           flushEncoder();
           state.stats.swapchainPresents++;
-          const imgCount = sc?.minImageCount || 2;
-          const slot = (cmd.imageIndex >>> 0) % imgCount;
           if (sc) {
             if (!sc.imageLayouts) sc.imageLayouts = new Array(imgCount).fill(0);
             sc.imageLayouts[slot] = 1000001002; // VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
@@ -3263,78 +3425,11 @@ export function createVulkanWebGPUExecutor({
               cmd.dstX0 <= cmd.dstX1 &&
               cmd.dstY0 <= cmd.dstY1;
             const linear = (cmd.flags & 1) !== 0;
-            if (
-              !sameSize &&
-              typeof device.createShaderModule === "function" &&
-              typeof device.createSampler === "function" &&
-              typeof device.createBindGroup === "function" &&
-              typeof dstTex.createView === "function" &&
-              typeof srcTex.createView === "function"
-            ) {
-              if (!state.blitPipelines) state.blitPipelines = new Map();
-              let blitPipeline = state.blitPipelines.get(dstFmt);
-              if (!blitPipeline) {
-                if (!state.blitShaderModule) {
-                  const blitWgsl = `
-@group(0) @binding(0) var blitTex: texture_2d<f32>;
-@group(0) @binding(1) var blitSmp: sampler;
-struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
-@vertex fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  var u = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0));
-  var out: VsOut;
-  out.pos = vec4<f32>(p[vid], 0.0, 1.0);
-  out.uv = u[vid];
-  return out;
-}
-@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  return textureSample(blitTex, blitSmp, in.uv);
-}`;
-                  state.blitShaderModule = device.createShaderModule({ code: blitWgsl });
-                }
-                blitPipeline = device.createRenderPipeline({
-                  layout: "auto",
-                  vertex: { module: state.blitShaderModule, entryPoint: "vs_main" },
-                  fragment: {
-                    module: state.blitShaderModule,
-                    entryPoint: "fs_main",
-                    targets: getCachedTargets(dstFmt),
-                  },
-                });
-                state.blitPipelines.set(dstFmt, blitPipeline);
-              }
-              const smpKey = linear ? "linear" : "nearest";
-              if (!state.blitSamplers) state.blitSamplers = new Map();
-              let smp = state.blitSamplers.get(smpKey);
-              if (!smp) {
-                smp = device.createSampler({ magFilter: smpKey, minFilter: smpKey });
-                state.blitSamplers.set(smpKey, smp);
-              }
-              let blitBgl = state.blitBindGroupLayouts.get(dstFmt);
-              if (!blitBgl) {
-                blitBgl = blitPipeline.getBindGroupLayout(0);
-                state.blitBindGroupLayouts.set(dstFmt, blitBgl);
-              }
-              const bg = device.createBindGroup({
-                layout: blitBgl,
-                entries: [
-                  { binding: 0, resource: resolveImageView(cmd.srcImageId) ?? srcTex.createView() },
-                  { binding: 1, resource: smp },
-                ],
-              });
-              const dstView = dstIsSwapchain
-                ? getFrameSwapchainView()
-                : (resolveImageView(cmd.dstImageId) ?? dstTex.createView());
-              const pass = ensureEncoder().beginRenderPass({
-                colorAttachments: [{ view: dstView, loadOp: "load", storeOp: "store" }],
-              });
-              pass.setPipeline(blitPipeline);
-              pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
-              pass.setScissorRect?.(dstX, dstY, dstW, dstH);
-              pass.setBindGroup(0, bg);
-              pass.draw(3, 1, 0, 0);
-              pass.end();
-              didRecordEncoderWork = true;
+            const dstView = dstIsSwapchain
+              ? getFrameSwapchainView()
+              : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+            if (!sameSize && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear)) {
+              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             } else {
               ensureEncoder().copyTextureToTexture?.(
                 { texture: srcTex, origin: { x: srcX, y: srcY, z: 0 } },
@@ -3342,6 +3437,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 { width: Math.min(srcW, dstW), height: Math.min(srcH, dstH), depthOrArrayLayers: 1 },
               );
               didRecordEncoderWork = true;
+              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             }
           }
           break;
@@ -3360,6 +3456,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               { width: cmd.width, height: cmd.height, depthOrArrayLayers: 1 },
             );
             didRecordEncoderWork = true;
+            if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
           }
           break;
         }

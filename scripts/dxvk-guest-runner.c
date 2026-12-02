@@ -555,10 +555,10 @@ int main(void) {
     unsetenv("WAYLAND_DISPLAY");
     setenv("FEX_WASM_TRACE_SPIN", "1", 1);
     setenv("FEX_VK_DEBUG", "1", 1);
-    setenv("DXVK_LOG_LEVEL", "debug", 1);
+    setenv("DXVK_LOG_LEVEL", "info", 1);
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 1);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 1);
-    setenv("WINEDEBUG", "err+all,warn+vulkan,trace+loaddll", 1);
+    setenv("WINEDEBUG", "err+all,warn+vulkan", 1);
     execl("/usr/local/bin/wine-x11-run", "wine-x11-run", target_pe, (char*)NULL);
     _exit(127);
   }

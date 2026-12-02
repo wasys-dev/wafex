@@ -1325,22 +1325,59 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
   gpu2.close();
 });
 
-test("build-private-code-arena-runtime.py gates GPU prewarm with ensureGpuPrewarm, tracks prewarmGpuReason, and destroys device on retire", async () => {
+test("build-private-code-arena-runtime.py wires single GpuServiceWorker RPC and shutdown lifecycle", async () => {
   const fs = await import("node:fs");
   const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
-  assert.match(builderPy, /let prewarmGpuReason = "not-started";/);
-  assert.match(builderPy, /const ensureGpuPrewarm = \(\): Promise<void> \| null =>/);
-  assert.match(builderPy, /prewarmGpuReason = "no-navigator-gpu";/);
-  assert.match(builderPy, /prewarmGpuReason = "no-adapter";/);
-  assert.match(builderPy, /prewarmGpuReason = "no-device";/);
-  assert.match(builderPy, /prewarmGpuReason = "error:" \+ String\(err\);/);
-  assert.match(builderPy, /prewarmGpuReason = "timeout-5000ms";/);
-  assert.match(builderPy, /const isDynamicNonGpu = Boolean\(/);
-  assert.match(builderPy, /const needsGpuPrewarm =/);
-  assert.match(builderPy, /WebAssembly\.Module\.imports\(userModule\)\.some\(\(e\) => e\.module === "fex_gpu_v1"\)/);
-  assert.match(builderPy, /prewarmedGpuDevice\?\.destroy\?\.\(\);\s*\} catch \{\}\s*prewarmedGpuDevice = null;/);
-  assert.match(builderPy, /if\s*\(needsGpuPrewarm\)\s*\{\s*const ready = ensureGpuPrewarm\(\);/);
-  assert.match(builderPy, /setTimeout\(resolve,\s*1500\)/);
+  assert.match(builderPy, /"GpuServiceWorker"/);
+  assert.match(builderPy, /new Worker\(new URL\("\.\/private-gpu\/GpuServiceWorker\.js", import\.meta\.url\)/);
+  assert.match(builderPy, /name: "fex-gpu-service"/);
+  assert.match(builderPy, /case "gpu_rpc_attach":/);
+  assert.match(builderPy, /gpuServiceWorker\.postMessage\(\{ type: "shutdown" \}\)/);
+  assert.match(builderPy, /const canUseRpc =/);
+  assert.match(builderPy, /gpu_rpc_attach/);
+  assert.match(builderPy, /Atomics\.wait\(ctrlI32, 0, 0, 30000\)/);
+  assert.doesNotMatch(builderPy, /ensureGpuPrewarm/);
+});
+
+test("createGpuImports with allowPerContextMemory serves multiple WebAssembly.Memory instances", () => {
+  const mem1 = new WebAssembly.Memory({ initial: 1 });
+  const mem2 = new WebAssembly.Memory({ initial: 1 });
+  const batches = [];
+  const gpu = createGpuImports({
+    allowPerContextMemory: true,
+    maxContexts: 4,
+    onBatch: ({ ctxHandle, commands }) => batches.push({ handle: ctxHandle, count: commands.length }),
+  });
+
+  const initRing = (mem, ringAddr, stgAddr) => {
+    const dv = new DataView(mem.buffer, ringAddr, 4096);
+    dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    dv.setUint32(8, 32, true);
+    dv.setUint32(12, 4096 - 32, true);
+    dv.setUint32(16, 0, true);
+    dv.setUint32(20, 0, true);
+    dv.setUint32(24, 0, true);
+    dv.setUint32(28, 0, true);
+    writeHeader(dv, 32, FexGpuOpcode.CLEAR, 16);
+    dv.setUint32(40, 0x4000, true);
+    return { ringAddr: BigInt(ringAddr), stgAddr: BigInt(stgAddr) };
+  };
+
+  const r1 = initRing(mem1, 4096, 8192);
+  const r2 = initRing(mem2, 16384, 20480);
+  const c1 = gpu.imports.fex_gpu_v1.context_create(1, r1.ringAddr, 4096, r1.stgAddr, 4096, mem1);
+  const c2 = gpu.imports.fex_gpu_v1.context_create(2, r2.ringAddr, 4096, r2.stgAddr, 4096, mem2);
+  assert.ok(c1 > 0 && c2 > 0 && c1 !== c2);
+  assert.equal(gpu.imports.fex_gpu_v1.submit(c1, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(gpu.imports.fex_gpu_v1.submit(c2, 16, FexGpuSubmitFlags.NONE), 0);
+  assert.deepEqual(batches, [
+    { handle: c1, count: 1 },
+    { handle: c2, count: 1 },
+  ]);
+  assert.equal(gpu.imports.fex_gpu_v1.context_destroy(c1), 0);
+  assert.equal(gpu.imports.fex_gpu_v1.context_destroy(c2), 0);
+  gpu.retire();
 });
 
 test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and updates ring header cleanly", () => {

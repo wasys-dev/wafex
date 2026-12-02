@@ -28,11 +28,15 @@ test("VulkanWebGPUExecutor handles repeated swapchain presents, clear values, an
       writeBuffer: () => {},
       submit: () => {},
     },
-    createTexture: () => {
-      depthCreateTextureCalls++;
+    createTexture: (desc) => {
+      if (desc?.format === "depth24plus") {
+        depthCreateTextureCalls++;
+      }
       return {
         createView: () => {
-          depthCreateViewCalls++;
+          if (desc?.format === "depth24plus") {
+            depthCreateViewCalls++;
+          }
           return { __depthView: depthCreateViewCalls };
         },
         destroy: () => {},
@@ -654,4 +658,58 @@ test("VulkanWebGPUExecutor handles multi-submit + multi-image swapchain present 
   assert.deepEqual(presents.map((p) => p.imageIndex), [0, 1, 2]);
   assert.equal(ex.getStats().swapchainPresents, 3);
   assert.ok(Math.abs(ex.getStats().lastClearColor.r - 0.75) < 1e-6);
+});
+
+test("VulkanWebGPUExecutor allocates persistent swapchain images and copies dirty image on VK_QUEUE_PRESENT", () => {
+  const createdTextures = [];
+  const copies = [];
+  const canvasTex = { __canvasTex: true, createView: () => ({ __canvasView: true }) };
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => {
+      const tex = { __texId: createdTextures.length + 1, desc, createView: () => ({}), destroy: () => {} };
+      createdTextures.push(tex);
+      return tex;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copies.push({ src: src.texture, dst: dst.texture, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  // Create swapchain id=10 with minImageCount=3 -> persistent images 11, 12, 13
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 10, dispHandle: 1, width: 256, height: 256, format: 37, minImageCount: 3 },
+  ]);
+  assert.equal(createdTextures.length, 3);
+
+  // Untouched swapchain image 0 -> VK_QUEUE_PRESENT should NOT copy over canvas
+  ex.executeBatch([{ type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 10, imageIndex: 0, dispHandle: 1 }]);
+  assert.equal(copies.length, 0);
+
+  // Create offscreen source image id=50 and blit it into swapchain image 12 (slot 1)
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 50, width: 256, height: 256, format: 37 },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: 50,
+      dstImageId: 12,
+      srcX0: 0, srcY0: 0, srcX1: 256, srcY1: 256,
+      dstX0: 0, dstY0: 0, dstX1: 256, dstY1: 256,
+      flags: 0,
+    },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 10, imageIndex: 1, dispHandle: 1 },
+  ]);
+  assert.equal(copies.length, 2);
+  assert.equal(copies[1].src, createdTextures[1]); // swapchain slot 1 (id=12)
+  assert.equal(copies[1].dst, canvasTex);
+  assert.deepEqual(copies[1].size, { width: 256, height: 256, depthOrArrayLayers: 1 });
 });

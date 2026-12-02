@@ -869,8 +869,10 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   sc->id = device->next_resource_id++;
   sc->disp_handle = 1;
   sc->image_count = std::clamp<uint32_t>(pCreateInfo->minImageCount, 2u, 4u);
-  const uint32_t width = pCreateInfo->imageExtent.width ? pCreateInfo->imageExtent.width : 256u;
-  const uint32_t height = pCreateInfo->imageExtent.height ? pCreateInfo->imageExtent.height : 256u;
+  const uint32_t raw_w = pCreateInfo->imageExtent.width;
+  const uint32_t raw_h = pCreateInfo->imageExtent.height;
+  const uint32_t width = (raw_w && raw_w != 0xFFFFFFFFu) ? raw_w : 256u;
+  const uint32_t height = (raw_h && raw_h != 0xFFFFFFFFu) ? raw_h : 256u;
   for (uint32_t i = 0; i < sc->image_count; ++i) {
     auto* img = new VkImage_T();
     img->id = device->next_resource_id++;
@@ -2612,7 +2614,7 @@ VkResult fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physical
   std::memset(pSurfaceCapabilities, 0, sizeof(*pSurfaceCapabilities));
   pSurfaceCapabilities->minImageCount = 2u;
   pSurfaceCapabilities->maxImageCount = 8u;
-  pSurfaceCapabilities->currentExtent = {640u, 480u};
+  pSurfaceCapabilities->currentExtent = {0xFFFFFFFFu, 0xFFFFFFFFu};
   pSurfaceCapabilities->minImageExtent = {1u, 1u};
   pSurfaceCapabilities->maxImageExtent = {4096u, 4096u};
   pSurfaceCapabilities->maxImageArrayLayers = 1u;
