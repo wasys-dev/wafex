@@ -401,11 +401,11 @@ test("sanitizeSpirvForWebGpu rewrites PointSize and DemoteToHelperInvocation for
   assert.match(vsWgsl, /@vertex/);
   assert.doesNotMatch(vsWgsl, /PointSize/);
 
-  // Fragment shader using DemoteToHelperInvocation + trailing OpBranch
+  // Fragment shader using DemoteToHelperInvocation (5379/5380) + OpIsHelperInvocationEXT (5381) + trailing OpBranch
   const fsWords = [
     0x07230203, 0x00010500, 0, 20, 0,
     enc(17, 2), 1,                          // OpCapability Shader
-    enc(17, 2), 5342,                       // OpCapability DemoteToHelperInvocation
+    enc(17, 2), 5379,                       // OpCapability DemoteToHelperInvocation
     // "SPV_EXT_demote_to_helper_invocation\0" = 36 bytes = 9 words
     enc(10, 10), 0x5f565053, 0x5f545845, 0x6f6d6564, 0x745f6574, 0x65685f6f, 0x7265706c, 0x766e695f, 0x7461636f, 0x006e6f69,
     enc(14, 3), 0, 1,                       // OpMemoryModel Logical GLSL450
@@ -422,10 +422,11 @@ test("sanitizeSpirvForWebGpu rewrites PointSize and DemoteToHelperInvocation for
     enc(59, 4), 6, 10, 3,                   // OpVariable %6 %10 Output
     enc(54, 5), 2, 1, 0, 3,                 // OpFunction %2 %1 None %3
     enc(248, 2), 12,                        // OpLabel %12
+    enc(5381, 3), 7, 16,                    // OpIsHelperInvocationEXT %7 %16
     enc(247, 3), 15, 13,                    // OpSelectionMerge %15 None
-    enc(250, 4), 8, 14, 15,                 // OpBranchConditional %8 %14 %15
+    enc(250, 4), 16, 14, 15,                // OpBranchConditional %16 %14 %15
     enc(248, 2), 14,                        // OpLabel %14
-    enc(5340, 1),                           // OpDemoteToHelperInvocation
+    enc(5380, 1),                           // OpDemoteToHelperInvocation
     enc(249, 2), 15,                        // OpBranch %15 (must be skipped!)
     enc(248, 2), 15,                        // OpLabel %15
     enc(253, 1),                            // OpReturn

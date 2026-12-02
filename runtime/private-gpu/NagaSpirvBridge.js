@@ -5,20 +5,24 @@ const OP_NAME = 5;
 const OP_EXTENSION = 10;
 const OP_ENTRY_POINT = 15;
 const OP_CAPABILITY = 17;
+const OP_TYPE_BOOL = 20;
 const OP_TYPE_IMAGE = 25;
 const OP_TYPE_SAMPLER = 26;
 const OP_TYPE_SAMPLED_IMAGE = 27;
 const OP_TYPE_POINTER = 32;
+const OP_CONSTANT_FALSE = 42;
 const OP_FUNCTION = 54;
 const OP_FUNCTION_END = 56;
 const OP_VARIABLE = 59;
 const OP_LOAD = 61;
 const OP_DECORATE = 71;
+const OP_COPY_OBJECT = 83;
 const OP_SAMPLED_IMAGE = 86;
 const OP_LABEL = 248;
 const OP_KILL = 252;
-const OP_DEMOTE_TO_HELPER_INVOCATION = 5340;
-const CAP_DEMOTE_TO_HELPER_INVOCATION = 5342;
+const CAP_DEMOTE_TO_HELPER_INVOCATION = 5379;
+const OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
+const OP_IS_HELPER_INVOCATION_EXT = 5381;
 const DEC_BUILTIN = 11;
 const BUILTIN_POINT_SIZE = 1;
 const SC_OUTPUT = 3;
@@ -350,6 +354,9 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   }
 
   let hasDemote = false;
+  let hasIsHelperInvocation = false;
+  let boolTypeId = 0;
+  let constFalseId = 0;
   const ptrTypes = new Map();
   const privatePtrByPointee = new Map();
   const pointSizeDecorated = new Set();
@@ -368,6 +375,13 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       }
     } else if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
       hasDemote = true;
+    } else if (op === OP_IS_HELPER_INVOCATION_EXT) {
+      hasDemote = true;
+      hasIsHelperInvocation = true;
+    } else if (op === OP_TYPE_BOOL && wc >= 2) {
+      boolTypeId = words[idx + 1];
+    } else if (op === OP_CONSTANT_FALSE && wc >= 3 && boolTypeId && words[idx + 1] === boolTypeId) {
+      constFalseId = words[idx + 2];
     } else if (op === OP_TYPE_POINTER && wc >= 4) {
       const id = words[idx + 1];
       const sc = words[idx + 2];
@@ -404,6 +418,11 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   }
 
   let nextId = words[3];
+  let needsEmitConstFalse = false;
+  if (hasIsHelperInvocation && !constFalseId && boolTypeId) {
+    constFalseId = nextId++;
+    needsEmitConstFalse = true;
+  }
   for (const info of pointSizeVars.values()) {
     let privPtr = privatePtrByPointee.get(info.pointee);
     if (!privPtr) {
@@ -447,6 +466,18 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
       out.push(encodeWord(OP_KILL, 1));
       skipUntilLabel = true;
+      idx += wc;
+      continue;
+    }
+    if (op === OP_IS_HELPER_INVOCATION_EXT && wc >= 3 && constFalseId) {
+      out.push(encodeWord(OP_COPY_OBJECT, 4), words[idx + 1], words[idx + 2], constFalseId);
+      idx += wc;
+      continue;
+    }
+    if (op === OP_TYPE_BOOL && wc >= 2 && needsEmitConstFalse) {
+      for (let k = 0; k < wc; k++) out.push(words[idx + k]);
+      out.push(encodeWord(OP_CONSTANT_FALSE, 3), boolTypeId, constFalseId);
+      needsEmitConstFalse = false;
       idx += wc;
       continue;
     }

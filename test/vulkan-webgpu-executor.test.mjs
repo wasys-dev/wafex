@@ -842,3 +842,90 @@ test("VulkanWebGPUExecutor pads missing WGSL bindgroup entries with typed dummy 
   assert.ok(createdTextures.some((t) => t.desc.dimension === "1d"));
   assert.ok(createdBindGroups.some((d) => d.layout === variantLayout));
 });
+
+test("re-binds descriptor sets with variant BindGroupLayout on dynamic state switch and pre-pipeline bind", () => {
+  const baseLayout = { name: "base-layout" }; // intentionally NO __id, matching real Chrome GPUBindGroupLayout
+  const variantLayout = { name: "variant-layout" };
+  const createdBindGroups = [];
+  const passEvents = [];
+
+  const canvasTex = { createView: () => ({ __view: "canvas" }) };
+  const mockDevice = {
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ __view: "tex" }) }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      const isVariant = desc.primitive?.cullMode === "front";
+      return {
+        __pipe: isVariant ? "variant" : "base",
+        getBindGroupLayout: () => (isVariant ? variantLayout : baseLayout),
+      };
+    },
+    createBindGroup: (desc) => {
+      const bg = { __bg: createdBindGroups.length + 1, desc };
+      createdBindGroups.push(bg);
+      return bg;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => passEvents.push(["setPipeline", p.__pipe]),
+        setBindGroup: (idx, bg) => passEvents.push(["setBindGroup", idx, bg.desc.layout.name]),
+        draw: () => passEvents.push(["draw"]),
+        end: () => passEvents.push(["end"]),
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl = "// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
+  const fsWgsl =
+    "// WGSL\n@group(0) @binding(0) var s_img: texture_2d<f32>;\n" +
+    "@group(0) @binding(16) var smp0: sampler;\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 20, imageId: 10, format: 44, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 30, magFilter: 1, minFilter: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 5, layoutId: 1, binding: 0, bufferId: 20, bufferOffset: 30, flags: 1 },
+    // Pass 1: Bind pipeline -> bind set 0 -> flip dynamic cullMode -> draw (must re-bind set 0 with variant-layout before draw!)
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 1, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 0, value0: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // Pass 2: Bind set 0 BEFORE pipeline -> bind pipeline -> draw
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 1, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdBindGroups.length, 2, "expected separate BindGroups for base-layout and variant-layout");
+  assert.deepEqual(passEvents, [
+    ["setPipeline", "base"],
+    ["setBindGroup", 0, "base-layout"],
+    ["setPipeline", "variant"],
+    ["setBindGroup", 0, "variant-layout"],
+    ["draw"],
+    ["end"],
+    ["setPipeline", "variant"],
+    ["setBindGroup", 0, "variant-layout"],
+    ["draw"],
+    ["end"],
+  ]);
+});

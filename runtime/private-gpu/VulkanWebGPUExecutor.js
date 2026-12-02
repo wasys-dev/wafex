@@ -1022,6 +1022,8 @@ export function createVulkanWebGPUExecutor({
     pipelineLayoutCache: new Map(),
     bindGroups: new Map(),
     bindGroupCache: new Map(),
+    pipelineObjIds: new WeakMap(),
+    nextPipelineObjId: 1,
     pipelines: new Map(),
     renderPipelineCache: new Map(),
     targetsCache: new Map(),
@@ -1352,6 +1354,7 @@ export function createVulkanWebGPUExecutor({
     let activeGraphicsPipelineEntry = null;
     let passLastPipeline = null;
     const passLastBindGroups = new Map();
+    const passBoundDescriptorSets = new Map();
     const passLastVertexBuffers = new Map();
     const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
     const dynOffsetScratch = [0];
@@ -1446,8 +1449,18 @@ export function createVulkanWebGPUExecutor({
     const resetRenderPassCache = () => {
       passLastPipeline = null;
       passLastBindGroups.clear();
+      passBoundDescriptorSets.clear();
       passLastVertexBuffers.clear();
       passLastIndexBuffer.buf = null;
+    };
+    const getPipelineObjId = (obj) => {
+      if (!obj || typeof obj !== "object") return 0;
+      let id = state.pipelineObjIds.get(obj);
+      if (!id) {
+        id = state.nextPipelineObjId++;
+        state.pipelineObjIds.set(obj, id);
+      }
+      return id;
     };
     const beginRenderPassSafe = (rpDesc) => {
       resetRenderPassCache();
@@ -1675,6 +1688,189 @@ export function createVulkanWebGPUExecutor({
       }
       pass.setBindGroup(pushGroup, bg);
     };
+    const applyDescriptorSetToPass = (
+      targetPass,
+      targetPipeline,
+      activeEntry,
+      isCompute,
+      setIndex,
+      bg,
+      flags,
+      dynamicOffset,
+    ) => {
+      if (!targetPass || !bg) return;
+      let boundObj = bg;
+      if (typeof device.createBindGroup === "function") {
+        if (typeof targetPipeline?.getBindGroupLayout !== "function") {
+          return;
+        }
+        if (
+          bg.lastPipeline === targetPipeline &&
+          bg.lastSetIndex === setIndex &&
+          bg.lastGpuBindGroup
+        ) {
+          boundObj = bg.lastGpuBindGroup;
+          state.stats.bindGroupCacheHits++;
+        } else {
+          let perSet = bg.gpuBindGroups.get(targetPipeline);
+          if (!perSet) {
+            perSet = new Map();
+            bg.gpuBindGroups.set(targetPipeline, perSet);
+          }
+          boundObj = perSet.get(setIndex);
+          if (boundObj) {
+            state.stats.bindGroupCacheHits++;
+          } else {
+            let layout = null;
+            try {
+              layout = targetPipeline.getBindGroupLayout(setIndex);
+            } catch {
+              layout = null;
+            }
+            if (!layout) {
+              return;
+            }
+            const entries = [];
+            const sigParts = [`${setIndex}:${isCompute ? "c" : "g"}`];
+            const expectedSet = activeEntry?.expectedBindGroups?.get(setIndex);
+            if (expectedSet && expectedSet.size > 0) {
+              const sortedBindings = [...expectedSet.keys()].sort((a, b) => a - b);
+              sigParts.push("exp:" + sortedBindings.join(","));
+              for (const binding of sortedBindings) {
+                const spec = expectedSet.get(binding);
+                const e = bg.entriesByBinding?.get(binding);
+                if (spec.kind === "sampler") {
+                  const smp = (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ?? getDummySampler();
+                  if (smp) {
+                    entries.push({ binding, resource: smp });
+                    sigParts.push(`${binding}:s:${e?.samplerId ?? "dummy"}`);
+                  }
+                } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
+                  const isStorage = spec.kind === "storageTexture";
+                  const realView =
+                    e && (e.kind === "textureView" || e.kind === "storageTextureView")
+                      ? resolveImageView(e.viewId)
+                      : null;
+                  const view = realView ?? getDummyTextureView(spec.dim, isStorage);
+                  if (view) {
+                    entries.push({ binding, resource: view });
+                    sigParts.push(`${binding}:v:${realView ? e.viewId : `dummy-${spec.dim}`}`);
+                  }
+                } else {
+                  const gpuBuf = e && e.kind === "buffer" ? state.buffers.get(e.bufferId) : null;
+                  if (gpuBuf) {
+                    const resource = {
+                      buffer: gpuBuf,
+                      offset: e.offset || 0,
+                      ...(e.range > 0 && Number.isSafeInteger(e.range) ? { size: e.range } : {}),
+                    };
+                    entries.push({ binding, resource });
+                    sigParts.push(`${binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                  } else {
+                    const dummyBuf = getDummyBuffer();
+                    if (dummyBuf) {
+                      entries.push({ binding, resource: { buffer: dummyBuf, offset: 0, size: 256 } });
+                      sigParts.push(`${binding}:b:dummy`);
+                    }
+                  }
+                }
+              }
+            } else if (bg.entriesByBinding?.size > 0) {
+              for (const e of bg.entriesByBinding.values()) {
+                if (e.kind === "textureView" || e.kind === "storageTextureView") {
+                  const view = resolveImageView(e.viewId);
+                  if (view) {
+                    entries.push({ binding: e.binding, resource: view });
+                    sigParts.push(`${e.binding}:v:${e.viewId}`);
+                  }
+                } else if (e.kind === "sampler") {
+                  const smp = state.samplers.get(e.samplerId);
+                  if (smp) {
+                    entries.push({ binding: e.binding, resource: smp });
+                    sigParts.push(`${e.binding}:s:${e.samplerId}`);
+                  }
+                } else {
+                  const gpuBuf = state.buffers.get(e.bufferId);
+                  if (gpuBuf) {
+                    const resource = {
+                      buffer: gpuBuf,
+                      offset: e.offset || 0,
+                      ...(e.range > 0 && Number.isSafeInteger(e.range)
+                        ? { size: e.range }
+                        : {}),
+                    };
+                    entries.push({ binding: e.binding, resource });
+                    sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                  }
+                }
+              }
+            }
+            const bgSig = `${sigParts.join("|")}@p${getPipelineObjId(targetPipeline)}:${layout?.__id ?? ""}`;
+            boundObj = state.bindGroupCache.get(bgSig);
+            if (boundObj) {
+              state.stats.bindGroupCacheHits++;
+            } else {
+              try {
+                boundObj = device.createBindGroup({ layout, entries });
+                state.bindGroupCache.set(bgSig, boundObj);
+              } catch (err) {
+                console.warn("[fex-webgpu] createBindGroup failed:", err?.message || String(err));
+                return;
+              }
+            }
+            perSet.set(setIndex, boundObj);
+          }
+          bg.lastPipeline = targetPipeline;
+          bg.lastSetIndex = setIndex;
+          bg.lastGpuBindGroup = boundObj;
+        }
+      } else if ((bg.entriesByBinding?.size ?? 0) === 0 && typeof device.createBindGroup === "function") {
+        return;
+      }
+      const hasDyn = (flags & 2) !== 0;
+      const dynOff = hasDyn ? (dynamicOffset | 0) : null;
+      if (targetPass === renderPass) {
+        const cached = passLastBindGroups.get(setIndex);
+        if (cached) {
+          if (cached.obj === boundObj && cached.dynOff === dynOff) {
+            return;
+          }
+          cached.obj = boundObj;
+          cached.dynOff = dynOff;
+        } else {
+          passLastBindGroups.set(setIndex, { obj: boundObj, dynOff });
+        }
+      }
+      if (hasDyn) {
+        dynOffsetScratch[0] = dynOff;
+        targetPass.setBindGroup(setIndex, boundObj, dynOffsetScratch);
+      } else {
+        targetPass.setBindGroup(setIndex, boundObj);
+      }
+    };
+    const onGraphicsPipelineChanged = (pass, entry, nextPipe) => {
+      pass.setPipeline(nextPipe);
+      activeGraphicsPipeline = nextPipe;
+      if (pass === renderPass) {
+        passLastPipeline = nextPipe;
+        passLastBindGroups.clear();
+      }
+      bindPushConstantsIfNeeded(pass, entry);
+      if (pass === renderPass && passBoundDescriptorSets.size > 0) {
+        for (const [setIndex, rec] of passBoundDescriptorSets.entries()) {
+          applyDescriptorSetToPass(
+            pass,
+            nextPipe,
+            entry,
+            false,
+            setIndex,
+            rec.bg,
+            rec.flags,
+            rec.dynamicOffset,
+          );
+        }
+      }
+    };
     const resolveDynamicGraphicsPipeline = (pass, entry) => {
       if (!pass || !entry || !entry.pipelineDesc) return entry?.pipeline;
       const needsFormatOverride = Boolean(
@@ -1691,10 +1887,7 @@ export function createVulkanWebGPUExecutor({
         dynamicState.stencilTestEnable !== null;
       if (!hasOverride) {
         if (activeGraphicsPipeline !== entry.pipeline || (pass === renderPass && passLastPipeline !== entry.pipeline)) {
-          pass.setPipeline(entry.pipeline);
-          activeGraphicsPipeline = entry.pipeline;
-          if (pass === renderPass) passLastPipeline = entry.pipeline;
-          bindPushConstantsIfNeeded(pass, entry);
+          onGraphicsPipelineChanged(pass, entry, entry.pipeline);
         }
         return entry.pipeline;
       }
@@ -1746,11 +1939,8 @@ export function createVulkanWebGPUExecutor({
         variant = device.createRenderPipeline(variantDesc);
         entry.variants.set(key, variant);
       }
-      if (activeGraphicsPipeline !== variant) {
-        pass.setPipeline(variant);
-        activeGraphicsPipeline = variant;
-        if (pass === renderPass) passLastPipeline = variant;
-        bindPushConstantsIfNeeded(pass, entry);
+      if (activeGraphicsPipeline !== variant || (pass === renderPass && passLastPipeline !== variant)) {
+        onGraphicsPipelineChanged(pass, entry, variant);
       }
       return variant;
     };
@@ -2761,161 +2951,28 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP: {
           const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
-          const targetPass =
-            cmd.bindPoint === 1 ? computePass : renderPass;
-          const targetPipeline =
-            cmd.bindPoint === 1 ? activeComputePipeline : activeGraphicsPipeline;
-          if (!targetPass) break;
-          let boundObj = bg;
-          if (typeof device.createBindGroup === "function") {
-            if (typeof targetPipeline?.getBindGroupLayout !== "function") {
-              break;
-            }
-            if (
-              bg.lastPipeline === targetPipeline &&
-              bg.lastSetIndex === cmd.setIndex &&
-              bg.lastGpuBindGroup
-            ) {
-              boundObj = bg.lastGpuBindGroup;
-              state.stats.bindGroupCacheHits++;
-            } else {
-              let perSet = bg.gpuBindGroups.get(targetPipeline);
-              if (!perSet) {
-                perSet = new Map();
-                bg.gpuBindGroups.set(targetPipeline, perSet);
-              }
-              boundObj = perSet.get(cmd.setIndex);
-              if (boundObj) {
-                state.stats.bindGroupCacheHits++;
-              } else {
-                let layout = null;
-                try {
-                  layout = targetPipeline.getBindGroupLayout(cmd.setIndex);
-                } catch {
-                  layout = null;
-                }
-                if (!layout) {
-                  break;
-                }
-                const entries = [];
-                const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
-                const activeEntry =
-                  cmd.bindPoint === 1 ? activeComputePipelineEntry : activeGraphicsPipelineEntry;
-                const expectedSet = activeEntry?.expectedBindGroups?.get(cmd.setIndex);
-                if (expectedSet && expectedSet.size > 0) {
-                  const sortedBindings = [...expectedSet.keys()].sort((a, b) => a - b);
-                  sigParts.push("exp:" + sortedBindings.join(","));
-                  for (const binding of sortedBindings) {
-                    const spec = expectedSet.get(binding);
-                    const e = bg.entriesByBinding?.get(binding);
-                    if (spec.kind === "sampler") {
-                      const smp = (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ?? getDummySampler();
-                      if (smp) {
-                        entries.push({ binding, resource: smp });
-                        sigParts.push(`${binding}:s:${e?.samplerId ?? "dummy"}`);
-                      }
-                    } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
-                      const isStorage = spec.kind === "storageTexture";
-                      const realView =
-                        e && (e.kind === "textureView" || e.kind === "storageTextureView")
-                          ? resolveImageView(e.viewId)
-                          : null;
-                      const view = realView ?? getDummyTextureView(spec.dim, isStorage);
-                      if (view) {
-                        entries.push({ binding, resource: view });
-                        sigParts.push(`${binding}:v:${realView ? e.viewId : `dummy-${spec.dim}`}`);
-                      }
-                    } else {
-                      const gpuBuf = e && e.kind === "buffer" ? state.buffers.get(e.bufferId) : null;
-                      if (gpuBuf) {
-                        const resource = {
-                          buffer: gpuBuf,
-                          offset: e.offset || 0,
-                          ...(e.range > 0 && Number.isSafeInteger(e.range) ? { size: e.range } : {}),
-                        };
-                        entries.push({ binding, resource });
-                        sigParts.push(`${binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
-                      } else {
-                        const dummyBuf = getDummyBuffer();
-                        if (dummyBuf) {
-                          entries.push({ binding, resource: { buffer: dummyBuf, offset: 0, size: 256 } });
-                          sigParts.push(`${binding}:b:dummy`);
-                        }
-                      }
-                    }
-                  }
-                } else if (bg.entriesByBinding?.size > 0) {
-                  for (const e of bg.entriesByBinding.values()) {
-                    if (e.kind === "textureView" || e.kind === "storageTextureView") {
-                      const view = resolveImageView(e.viewId);
-                      if (view) {
-                        entries.push({ binding: e.binding, resource: view });
-                        sigParts.push(`${e.binding}:v:${e.viewId}`);
-                      }
-                    } else if (e.kind === "sampler") {
-                      const smp = state.samplers.get(e.samplerId);
-                      if (smp) {
-                        entries.push({ binding: e.binding, resource: smp });
-                        sigParts.push(`${e.binding}:s:${e.samplerId}`);
-                      }
-                    } else {
-                      const gpuBuf = state.buffers.get(e.bufferId);
-                      if (gpuBuf) {
-                        const resource = {
-                          buffer: gpuBuf,
-                          offset: e.offset || 0,
-                          ...(e.range > 0 && Number.isSafeInteger(e.range)
-                            ? { size: e.range }
-                            : {}),
-                        };
-                        entries.push({ binding: e.binding, resource });
-                        sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
-                      }
-                    }
-                  }
-                }
-                const bgSig = `${sigParts.join("|")}@${layout?.__id ?? ""}`;
-                boundObj = state.bindGroupCache.get(bgSig);
-                if (boundObj) {
-                  state.stats.bindGroupCacheHits++;
-                } else {
-                  try {
-                    boundObj = device.createBindGroup({ layout, entries });
-                    state.bindGroupCache.set(bgSig, boundObj);
-                  } catch (err) {
-                    console.warn("[fex-webgpu] createBindGroup failed:", err?.message || String(err));
-                    break;
-                  }
-                }
-                perSet.set(cmd.setIndex, boundObj);
-              }
-              bg.lastPipeline = targetPipeline;
-              bg.lastSetIndex = cmd.setIndex;
-              bg.lastGpuBindGroup = boundObj;
-            }
-          } else if ((bg.entriesByBinding?.size ?? 0) === 0 && typeof device.createBindGroup === "function") {
-            break;
+          const isCompute = cmd.bindPoint === 1;
+          if (!isCompute && renderPass) {
+            passBoundDescriptorSets.set(cmd.setIndex, {
+              bg,
+              flags: cmd.flags,
+              dynamicOffset: cmd.dynamicOffset,
+            });
           }
-          const hasDyn = (cmd.flags & 2) !== 0;
-          const dynOff = hasDyn ? (cmd.dynamicOffset | 0) : null;
-          if (targetPass === renderPass) {
-            const cached = passLastBindGroups.get(cmd.setIndex);
-            if (cached) {
-              if (cached.obj === boundObj && cached.dynOff === dynOff) {
-                break;
-              }
-              cached.obj = boundObj;
-              cached.dynOff = dynOff;
-            } else {
-              passLastBindGroups.set(cmd.setIndex, { obj: boundObj, dynOff });
-            }
-          }
-          if (hasDyn) {
-            dynOffsetScratch[0] = dynOff;
-            targetPass.setBindGroup(cmd.setIndex, boundObj, dynOffsetScratch);
-          } else {
-            targetPass.setBindGroup(cmd.setIndex, boundObj);
-          }
+          const targetPass = isCompute ? computePass : renderPass;
+          const targetPipeline = isCompute ? activeComputePipeline : activeGraphicsPipeline;
+          const activeEntry = isCompute ? activeComputePipelineEntry : activeGraphicsPipelineEntry;
+          if (!targetPass || !targetPipeline) break;
+          applyDescriptorSetToPass(
+            targetPass,
+            targetPipeline,
+            activeEntry,
+            isCompute,
+            cmd.setIndex,
+            bg,
+            cmd.flags,
+            cmd.dynamicOffset,
+          );
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
