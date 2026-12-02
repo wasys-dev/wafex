@@ -665,11 +665,15 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
 
   *pDevice = dev;
   if (HostVkDebugEnabled()) {
-    char buf[128];
-    const int n = std::snprintf(buf, sizeof(buf),
-                                "[fex-vk-host] vkCreateDevice id=%u ctx=%lld\n",
-                                dev->id, static_cast<long long>(dev->ctx_handle));
-    WriteHostVkDebug(buf, n, sizeof(buf));
+    static std::atomic<uint32_t> dev_count{0};
+    const uint32_t idx = dev_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 32u) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkCreateDevice #%u id=%u ctx=%lld\n",
+                                  idx + 1u, dev->id, static_cast<long long>(dev->ctx_handle));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
   }
   return VK_SUCCESS;
 }
@@ -726,12 +730,16 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
 
   *pSwapchain = sc;
   if (HostVkDebugEnabled()) {
-    char buf[160];
-    const int n = std::snprintf(
-        buf, sizeof(buf),
-        "[fex-vk-host] vkCreateSwapchainKHR id=%u %ux%u fmt=%u images=%u\n",
-        sc->id, width, height, pCreateInfo->imageFormat, sc->image_count);
-    WriteHostVkDebug(buf, n, sizeof(buf));
+    static std::atomic<uint32_t> sc_count{0};
+    const uint32_t idx = sc_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 32u) {
+      char buf[160];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkCreateSwapchainKHR #%u id=%u %ux%u fmt=%u images=%u\n",
+          idx + 1u, sc->id, width, height, pCreateInfo->imageFormat, sc->image_count);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
   }
   return VK_SUCCESS;
 }
@@ -777,7 +785,7 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> present_count{0};
     const uint32_t idx = present_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 5u) {
+    if (idx < 32u) {
       char buf[160];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -1734,7 +1742,7 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> submit_count{0};
     const uint32_t idx = submit_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 5u) {
+    if (idx < 32u) {
       char buf[128];
       const int n = std::snprintf(buf, sizeof(buf),
                                   "[fex-vk-host] vkQueueSubmit #%u submits=%u cmdbufs=%u\n",
@@ -1902,6 +1910,9 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
         12, // depthBiasClamp
         13, // fillModeNonSolid
         14, // depthBounds
+        15, // wideLines
+        16, // largePoints
+        17, // alphaToOne
         18, // multiViewport
         19, // samplerAnisotropy
         22, // textureCompressionBC
@@ -1909,8 +1920,12 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
         24, // pipelineStatisticsQuery
         25, // vertexPipelineStoresAndAtomics
         26, // fragmentStoresAndAtomics
+        27, // shaderTessellationAndGeometryPointSize
         28, // shaderImageGatherExtended
         29, // shaderStorageImageExtendedFormats
+        30, // shaderStorageImageMultisample
+        31, // shaderStorageImageReadWithoutFormat
+        32, // shaderStorageImageWriteWithoutFormat
         33, // shaderUniformBufferArrayDynamicIndexing
         34, // shaderSampledImageArrayDynamicIndexing
         35, // shaderStorageBufferArrayDynamicIndexing
@@ -1920,6 +1935,7 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
         39, // shaderFloat64
         40, // shaderInt64
         41, // shaderInt16
+        54, // inheritedQueries
     };
     for (uint32_t idx : kEnabledFeatures) {
       pFeatures->features[idx] = VK_TRUE;
@@ -2011,8 +2027,8 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
       auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
-      tf->transformFeedback = VK_FALSE;
-      tf->geometryStreams = VK_FALSE;
+      tf->transformFeedback = VK_TRUE;
+      tf->geometryStreams = VK_TRUE;
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
       auto* yc = static_cast<VkPhysicalDeviceSamplerYcbcrConversionFeatures*>(cur);
@@ -2177,6 +2193,16 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       std::memset(tfp, 0, sizeof(*tfp));
       tfp->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
       tfp->pNext = saved_next;
+      tfp->maxTransformFeedbackStreams = 4u;
+      tfp->maxTransformFeedbackBuffers = 4u;
+      tfp->maxTransformFeedbackBufferSize = 0x10000000ULL;
+      tfp->maxTransformFeedbackStreamDataSize = 2048u;
+      tfp->maxTransformFeedbackBufferDataSize = 512u;
+      tfp->maxTransformFeedbackBufferDataStride = 2048u;
+      tfp->transformFeedbackQueries = VK_TRUE;
+      tfp->transformFeedbackStreamsLinesTriangles = VK_TRUE;
+      tfp->transformFeedbackRasterizationStreamSelect = VK_TRUE;
+      tfp->transformFeedbackDraw = VK_TRUE;
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES) {
       auto* dsr = static_cast<VkPhysicalDeviceDepthStencilResolveProperties*>(cur);
@@ -3070,7 +3096,7 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     case 129u: // D24_UNORM_S8_UINT
     case 130u: // D32_SFLOAT_S8_UINT
       pFormatProperties->linearTilingFeatures = 0u;
-      pFormatProperties->optimalTilingFeatures = 0xCE01u;
+      pFormatProperties->optimalTilingFeatures = 0xDE01u;
       pFormatProperties->bufferFeatures = 0u;
       break;
     case 131u: // BC1_RGB_UNORM
