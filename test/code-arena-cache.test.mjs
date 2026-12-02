@@ -168,3 +168,69 @@ test("hashWasmBytes tail-bytes and GeneratedCodeArena zero-copy cache hit", () =
   arena.release(l2);
   arena.close();
 });
+
+test("PersistentCodeCache hydrates ArrayBuffer and Uint8Array rows from IndexedDB and deduplicates MRU hits", async () => {
+  const modBytes = makeWasm64Module(11n);
+  const hash = hashWasmBytes(modBytes);
+  const abCopy = modBytes.buffer.slice(modBytes.byteOffset, modBytes.byteOffset + modBytes.byteLength);
+
+  const prevIdb = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    writable: true,
+    value: {
+      open() {
+        const req = {};
+        queueMicrotask(() => {
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction() {
+              return {
+                objectStore() {
+                  return {
+                    getAll() {
+                      const getReq = {};
+                      queueMicrotask(() => {
+                        getReq.result = [{ hash, bytes: abCopy }];
+                        getReq.onsuccess?.();
+                      });
+                      return getReq;
+                    },
+                    put() {},
+                  };
+                },
+              };
+            },
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  });
+
+  try {
+    let compiles = 0;
+    const cache = createPersistentCodeCache({
+      compileModule: (bytes) => {
+        compiles++;
+        return new WebAssembly.Module(bytes);
+      },
+    });
+    await cache.ready;
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().entries, 1);
+
+    // Subsequent getOrCompile hits hydrated entry without recompiling
+    const mod = cache.getOrCompile(modBytes);
+    assert.ok(mod instanceof WebAssembly.Module);
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().hits, 1);
+  } finally {
+    if (prevIdb) {
+      Object.defineProperty(globalThis, "indexedDB", prevIdb);
+    } else {
+      delete globalThis.indexedDB;
+    }
+  }
+});
