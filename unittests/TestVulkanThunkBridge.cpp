@@ -2452,6 +2452,31 @@ int main() {
     fex_vkFreeMemory(dev, sliced_mem, nullptr);
   }
 
+  {
+    VkFenceCreateInfo ci{};
+    ci.sType = 8; // VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+    ci.flags = 0;
+    VkFence fence_unsignaled = nullptr;
+    CHECK(fex_vkCreateFence(dev, &ci, nullptr, &fence_unsignaled) == 0);
+    CHECK(fence_unsignaled != nullptr);
+    CHECK(fex_vkGetFenceStatus(dev, fence_unsignaled) == 1); // VK_NOT_READY
+    CHECK(fex_vkWaitForFences(dev, 1, &fence_unsignaled, 1, 0) == 2); // VK_TIMEOUT
+
+    ci.flags = 1; // VK_FENCE_CREATE_SIGNALED_BIT
+    VkFence fence_signaled = nullptr;
+    CHECK(fex_vkCreateFence(dev, &ci, nullptr, &fence_signaled) == 0);
+    CHECK(fence_signaled != nullptr);
+    CHECK(fex_vkGetFenceStatus(dev, fence_signaled) == 0); // VK_SUCCESS
+    CHECK(fex_vkWaitForFences(dev, 1, &fence_signaled, 1, 0) == 0); // VK_SUCCESS
+
+    CHECK(fex_vkResetFences(dev, 1, &fence_signaled) == 0);
+    CHECK(fex_vkGetFenceStatus(dev, fence_signaled) == 1); // VK_NOT_READY
+    CHECK(fex_vkWaitForFences(dev, 1, &fence_signaled, 1, 0) == 2); // VK_TIMEOUT
+
+    fex_vkDestroyFence(dev, fence_unsignaled, nullptr);
+    fex_vkDestroyFence(dev, fence_signaled, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
