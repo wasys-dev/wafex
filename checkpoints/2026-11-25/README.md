@@ -6352,3 +6352,10 @@ machine and both devices closed, page and browser closed):
   - `dxvk_present.exe` passed `vkCreateBuffer #1..4`, `vkCreateImage #1`, `vkAllocateMemory #1..2`, `vkQueueSubmit2 #1`, `vkQueueSubmit #1` (`replay=16`, `submits=1`, `cmdbufs=2`), `vkMapMemory #1` (`4 MiB`), and `vkBindBufferMemory #2` (`DXVK_CANVAS nonZero=10480 presents=6 hash=5d7576c5`).
   - After `vkBindBufferMemory #2`, thread `0034` spun `st=R` (`t=480s..600s`) and hit `0034:err:virtual:virtual_setup_exception stack overflow 128 bytes addr 0x6fffffca63ac stack 0x7ffffe100f80 (0x7ffffe100000-0x7ffffe101000-0x7ffffe500000)` (infinite recursion overflowing the 4 MiB stack).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
+
+## Wave 91 (`libvulkan` Vulkan 1.3 & Enabled EXT Procs, `fex-browser-runner` 2400s Cap, Script Hardening & `prlimit64-rlimit-runtime`)
+- **Merged**: `fex-wasm-jit` `c4e4853` (`w91/*` Octopus `89bc221` + `w91/vk-core` `c4e4853`), `HighCWu/distro` `dcfbaee` (`prlimit64-rlimit-runtime`).
+- **Gates**: Host CTest `30/30` passed (`0.50s`), Node full suite `185/185` passed (`0` failed), 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN` + `WAYLAND_THUNK_LINKAGE_CLEAN` + `HOST_THUNKS_STDERR_CLEAN hits=0`, `fex-browser-runner.html` synced, `bench-w91.json` saved (`software_rasterizer_throughput` `1268.95 MiB/s`).
+- **Chrome 153 NVIDIA Lovelace (`dxvk`-only, `runtimeSeconds=1320`, `PAGE_ERRORS: []`, `GPU_STATUS: gpu=webgpu:lovelace+WebKit WebGL shader=naga`)**:
+  - Eliminated the Wave 90 `0034` 4 MiB stack overflow (`0` SEH crashes!). Reached `vkCreateDevice #1`, `vkCreateBuffer #1..4`, `DXGI: VK_FORMAT_D24_UNORM_S8_UINT -> VK_FORMAT_D32_SFLOAT_S8_UINT` (`DXVK_CANVAS nonZero=10480 presents=6 hash=5d7576c5`), then `pid=77` (`dxvk_present.exe`) remained `st=R` (`t=540s..810s`).
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
