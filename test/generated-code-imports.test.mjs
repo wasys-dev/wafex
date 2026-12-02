@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
+import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+
+const memoryMaximum = 2;
+const i64 = 0x7e;
+
+function uleb(value) {
+  const bytes = [];
+  do {
+    const next = value % 128;
+    value = Math.floor(value / 128);
+    bytes.push(next | (value ? 0x80 : 0));
+  } while (value);
+  return bytes;
+}
+
+const vector = (entries) => [...uleb(entries.length), ...entries.flat()];
+const name = (text) => vector(Array.from(new TextEncoder().encode(text)));
+const section = (id, payload) => [id, ...vector(payload)];
+
+function makeModule(bodies, { maximum = memoryMaximum, helpers = [] } = {}) {
+  const envImport = (field, kind, type) => [...name("env"), ...name(field), kind, ...type];
+  const body = (instructions) => vector([0, ...instructions, 0x0b]);
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...section(1, vector([[0x60, 1, i64, 1, i64]])),
+    ...section(
+      2,
+      vector([
+        envImport("memory", 2, [7, 0, ...uleb(maximum)]),
+        envImport("__indirect_function_table", 1, [0x70, 4, 0]),
+        ...helpers.map((helper) => envImport(helper, 0, [0])),
+      ]),
+    ),
+    ...section(3, vector(bodies.map(() => 0))),
+    ...section(7, vector(bodies.map((_, i) => [...name(`b${i}`), 0, ...uleb(helpers.length + i)]))),
+    ...section(10, vector(bodies.map(body))),
+  ]);
+}
+
+const addConst = (k) => [0x20, 0, 0x42, ...uleb(k), 0x7c];
+
+function testMemory() {
+  return new WebAssembly.Memory({
+    address: "i64",
+    initial: 1n,
+    maximum: BigInt(memoryMaximum),
+    shared: true,
+  });
+}
+
+test("createGeneratedCodeImports validates maxArenas and arena capacity lifecycle", () => {
+  const memory = testMemory();
+  for (const badMax of [0, -1, 1.5, 0x80000000]) {
+    assert.throws(
+      () =>
+        createGeneratedCodeImports({
+          memory,
+          helpers: {},
+          maxSlots: 4,
+          maxBytes: 4096,
+          maxArenas: badMax,
+        }),
+      RangeError,
+    );
+  }
+
+  // Invalid maxSlots causes create() to catch and return 0 cleanly
+  const badArenaFactory = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 0,
+    maxBytes: 4096,
+    maxArenas: 1,
+  });
+  assert.equal(badArenaFactory.imports.fex_jit_v1.create(), 0);
+  badArenaFactory.close();
+
+  const owner = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 4,
+    maxBytes: 4096,
+    maxArenas: 2,
+  });
+  const host = owner.imports.fex_jit_v1;
+  const a1 = host.create();
+  const a2 = host.create();
+  assert.ok(a1 > 0 && a2 > 0 && a1 !== a2);
+  assert.equal(host.create(), 0);
+  assert.equal(host.destroy(a1), 1);
+  assert.equal(host.destroy(a1), 0);
+  const a3 = host.create();
+  assert.ok(a3 > 0 && a3 !== a2);
+  owner.close();
+  assert.equal(host.create(), 0);
+  assert.equal(host.destroy(a2), 0);
+});
+
+test("publish validates bounds, generation monotonicity, and rolls back on invalid Wasm", () => {
+  const memory = testMemory();
+  const owner = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 4,
+    maxBytes: 1024,
+    maxArenas: 1,
+  });
+  const host = owner.imports.fex_jit_v1;
+  const id = host.create();
+  const mod = makeModule([addConst(7)]);
+  const addr = 256n;
+  new Uint8Array(memory.buffer).set(mod, Number(addr));
+  const len = BigInt(mod.byteLength);
+
+  // Unknown arena and out-of-range generation/count/bytes/size
+  assert.equal(host.publish(999, 0, addr, len, 1), 0n);
+  assert.equal(host.publish(id, 1.5, addr, len, 1), 0n);
+  assert.equal(host.publish(id, 0x100000000, addr, len, 1), 0n);
+  assert.equal(host.publish(id, -0x80000001, addr, len, 1), 0n);
+  assert.equal(host.publish(id, 0, addr, len, 0), 0n);
+  assert.equal(host.publish(id, 0, addr, len, 0x80000000), 0n);
+  assert.equal(host.publish(id, 0, 256, len, 1), 0n);
+  assert.equal(host.publish(id, 0, -1n, len, 1), 0n);
+  assert.equal(host.publish(id, 0, addr, 0n, 1), 0n);
+  assert.equal(host.publish(id, 0, addr, 1025n, 1), 0n);
+  const cap = BigInt(memory.buffer.byteLength);
+  assert.equal(host.publish(id, 0, cap + 1n, 8n, 1), 0n);
+  assert.equal(host.publish(id, 0, cap - 4n, 8n, 1), 0n);
+
+  // Invalid Wasm module fails publish and does NOT consume generation 0
+  new Uint8Array(memory.buffer).set([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0xff], 1024);
+  assert.equal(host.publish(id, 0, 1024n, 9n, 1), 0n);
+  assert.throws(() => host.invoke(id, 0, 0, 1n), TypeError);
+
+  // Retrying generation 0 with valid module succeeds
+  assert.ok(host.publish(id, 0, addr, len, 1) > 0n);
+  assert.equal(host.invoke(id, 0, 0, 3n), 10n);
+
+  // Non-increasing generation rejected; signed -1 maps to 0xffffffff (> 0) and succeeds
+  assert.equal(host.publish(id, 0, addr, len, 1), 0n);
+  assert.ok(host.publish(id, -1, addr, len, 1) > 0n);
+  assert.equal(host.invoke(id, -1, 0, 5n), 12n);
+  assert.equal(host.publish(id, 1, addr, len, 1), 0n);
+
+  owner.close();
+  assert.equal(host.publish(id, 2, addr, len, 1), 0n);
+});
+
+test("release, invoke, close, and retire enforce active-invocation guards and MRU invalidation", () => {
+  const memory = testMemory();
+  let duringCallChecks = false;
+  let id = 0;
+  const owner = createGeneratedCodeImports({
+    memory,
+    maxSlots: 4,
+    maxBytes: 4096,
+    maxArenas: 1,
+    helpers: {
+      probe(frame) {
+        assert.equal(host.destroy(id), 0);
+        assert.throws(() => owner.close(), Error);
+        owner.retire();
+        owner.retire(); // idempotent
+        duringCallChecks = true;
+        return frame + 1n;
+      },
+    },
+  });
+  const host = owner.imports.fex_jit_v1;
+  id = host.create();
+  const mod = makeModule([[0x20, 0, 0x10, 0]], { helpers: ["probe"] });
+  new Uint8Array(memory.buffer).set(mod, 256);
+  assert.ok(host.publish(id, 1, 256n, BigInt(mod.byteLength), 1) > 0n);
+
+  assert.equal(host.release(999, 1), 0);
+  assert.equal(host.release(id, 0x100000000), 0);
+  assert.equal(host.release(id, 2), 0);
+  assert.throws(() => host.invoke(id, 1, 1, 0n), RangeError);
+
+  assert.equal(host.invoke(id, 1, 0, 9n), 10n);
+  assert.equal(duringCallChecks, true);
+
+  // After retire() + unwind, all arenas are closed
+  assert.throws(() => host.invoke(id, 1, 0, 9n), TypeError);
+  assert.equal(host.release(id, 1), 0);
+  owner.close(); // no-op once already retired
+});
+
+test("GeneratedCodeImports shares PersistentCodeCache across arenas and handles MRU arena switches", () => {
+  let compiles = 0;
+  const codeCache = createPersistentCodeCache({
+    compileModule: (bytes) => {
+      compiles++;
+      return new WebAssembly.Module(bytes);
+    },
+  });
+  const memory = testMemory();
+  const owner = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 4,
+    maxBytes: 4096,
+    maxArenas: 2,
+    codeCache,
+  });
+  const host = owner.imports.fex_jit_v1;
+  const a1 = host.create();
+  const a2 = host.create();
+
+  const mod = makeModule([addConst(11)]);
+  new Uint8Array(memory.buffer).set(mod, 256);
+  assert.ok(host.publish(a1, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+  assert.ok(host.publish(a2, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+
+  assert.equal(compiles, 1);
+  assert.equal(codeCache.getStats().hits, 1);
+  assert.equal(codeCache.getStats().bytesSaved, mod.byteLength);
+
+  assert.equal(host.invoke(a1, 0, 0, 4n), 15n);
+  assert.equal(host.invoke(a2, 0, 0, 5n), 16n);
+  assert.equal(host.invoke(a1, 0, 0, 6n), 17n);
+
+  assert.equal(host.release(a1, 0), 1);
+  assert.equal(host.release(a1, 0), 0);
+  assert.throws(() => host.invoke(a1, 0, 0, 6n), TypeError);
+  assert.equal(host.invoke(a2, 0, 0, 7n), 18n);
+  owner.close();
+});
