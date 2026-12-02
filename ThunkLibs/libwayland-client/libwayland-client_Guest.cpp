@@ -836,6 +836,10 @@ struct GuestWlProxy {
   int32_t last_pointer_fixed_y;
   uint32_t mods_depressed;
   bool pipe_armed;
+  bool get_fd_logged;
+  bool wake_thread_started;
+  volatile uint32_t wake_stop;
+  pthread_t wake_thread;
   int pipe_fds[2];
   int wake_timer_fd;
 };
@@ -876,6 +880,8 @@ GuestWlProxy* AllocProxy(GuestProxyKind kind, void* handle, uint32_t version, wl
 
 void RemoveProxy(GuestWlProxy* px) noexcept {
   if (!px) return;
+  bool join_wake = false;
+  pthread_t wake_tid{};
   {
     MutexGuard lock(&g_wl_guest_mutex);
     for (size_t i = 0; i < g_proxy_count; ++i) {
@@ -902,6 +908,15 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
         other->pointer_entered = false;
       }
     }
+    if (px->wake_thread_started) {
+      __atomic_store_n(&px->wake_stop, 1u, __ATOMIC_RELEASE);
+      join_wake = true;
+      wake_tid = px->wake_thread;
+      px->wake_thread_started = false;
+    }
+  }
+  if (join_wake) {
+    (void)::pthread_join(wake_tid, nullptr);
   }
   if (px->pipe_fds[0] >= 0) ::close(px->pipe_fds[0]);
   if (px->pipe_fds[1] >= 0) ::close(px->pipe_fds[1]);
@@ -1594,11 +1609,42 @@ void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
   }
 }
 
+void* PipeWakeThreadEntry(void* arg) noexcept {
+  auto* px = static_cast<GuestWlProxy*>(arg);
+  while (__atomic_load_n(&px->wake_stop, __ATOMIC_ACQUIRE) == 0u) {
+    timespec ts{0, 50000000};
+    (void)::nanosleep(&ts, nullptr);
+    if (__atomic_load_n(&px->wake_stop, __ATOMIC_ACQUIRE) != 0u) {
+      break;
+    }
+    MutexGuard lock(&g_wl_guest_mutex);
+    if (px->pipe_fds[1] >= 0 && !px->pipe_armed) {
+      const char wake = 'w';
+      if (::write(px->pipe_fds[1], &wake, 1) == 1) {
+        px->pipe_armed = true;
+      }
+    }
+  }
+  return nullptr;
+}
+
+void EnsurePipeWakeThreadLocked(GuestWlProxy* px) noexcept {
+  if (!px || px->wake_timer_fd >= 0 || px->pipe_fds[1] < 0 || px->wake_thread_started) {
+    return;
+  }
+  __atomic_store_n(&px->wake_stop, 0u, __ATOMIC_RELEASE);
+  if (::pthread_create(&px->wake_thread, nullptr, &PipeWakeThreadEntry, px) == 0) {
+    px->wake_thread_started = true;
+  }
+}
+
 void DrainWakePipeLocked(GuestWlProxy* px) noexcept {
   if (!px) return;
   if (px->wake_timer_fd >= 0) {
     uint64_t exp = 0;
     while (::read(px->wake_timer_fd, &exp, sizeof(exp)) > 0) {}
+    itimerspec its{{0, 50000000}, {0, 50000000}};
+    (void)::timerfd_settime(px->wake_timer_fd, 0, &its, nullptr);
     px->pipe_armed = false;
     return;
   }
@@ -1606,6 +1652,7 @@ void DrainWakePipeLocked(GuestWlProxy* px) noexcept {
   char buf[64];
   while (::read(px->pipe_fds[0], buf, sizeof(buf)) > 0) {}
   px->pipe_armed = false;
+  EnsurePipeWakeThreadLocked(px);
 }
 
 void SyncWakePipe(wl_display* display, bool force_arm) noexcept {
@@ -1635,16 +1682,29 @@ int wl_display_get_fd(wl_display* display) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
   if (!px) return -1;
+  int tfd_errno = 0;
   if (px->wake_timer_fd < 0 && px->pipe_fds[0] < 0) {
     px->wake_timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (px->wake_timer_fd >= 0) {
       ArmWakePipeLocked(px);
     } else {
+      tfd_errno = errno;
       if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        if (WlDebugEnabled() && !px->get_fd_logged) {
+          px->get_fd_logged = true;
+          std::fprintf(stderr, "[fex-wl-guest] wl_display_get_fd timerfd=%d errno=%d pipe=%d\n",
+                       px->wake_timer_fd, tfd_errno, px->pipe_fds[0]);
+        }
         return -1;
       }
+      EnsurePipeWakeThreadLocked(px);
       ArmWakePipeLocked(px);
     }
+  }
+  if (WlDebugEnabled() && !px->get_fd_logged) {
+    px->get_fd_logged = true;
+    std::fprintf(stderr, "[fex-wl-guest] wl_display_get_fd timerfd=%d errno=%d pipe=%d\n",
+                 px->wake_timer_fd, tfd_errno, px->pipe_fds[0]);
   }
   return px->wake_timer_fd >= 0 ? px->wake_timer_fd : px->pipe_fds[0];
 }
@@ -1716,6 +1776,12 @@ int wl_display_read_events(wl_display* display) {
     has_pending = HasPendingGuestEventsLocked(real_disp);
   }
   SyncWakePipe(display, has_pending);
+  static uint32_t read_dbg_count = 0;
+  if (WlDebugEnabled() && read_dbg_count < 5u) {
+    ++read_dbg_count;
+    std::fprintf(stderr, "[fex-wl-guest] wl_display_read_events #%u has_pending=%d\n",
+                 read_dbg_count, has_pending ? 1 : 0);
+  }
   return 0;
 }
 
@@ -1731,6 +1797,12 @@ int wl_display_dispatch_pending(wl_display* display) {
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
   SyncWakePipe(display, n > 0);
+  static uint32_t disp_dbg_count = 0;
+  if (WlDebugEnabled() && (disp_dbg_count < 5u || n > 0)) {
+    ++disp_dbg_count;
+    std::fprintf(stderr, "[fex-wl-guest] wl_display_dispatch_pending #%u n=%d\n",
+                 disp_dbg_count, n);
+  }
   return n < 0 ? -1 : n;
 }
 

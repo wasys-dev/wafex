@@ -29,6 +29,25 @@ bool HostWlDebugEnabled() noexcept {
   return env && env[0] == '1' && env[1] == '\0';
 }
 
+void LogPollDisplayCall(int rc, int32_t sid) noexcept {
+  if (!HostWlDebugEnabled()) {
+    return;
+  }
+  static uint32_t poll_call_count = 0;
+  if (poll_call_count >= 5u) {
+    return;
+  }
+  ++poll_call_count;
+  char buf[128];
+  const int len = std::snprintf(
+      buf, sizeof(buf), "[fex-wl] PollDisplayEvents call #%u rc=%d sid=%d\n",
+      poll_call_count, rc, sid);
+  if (len > 0) {
+    const size_t nbytes = std::min<size_t>(static_cast<size_t>(len), sizeof(buf) - 1);
+    (void)::write(STDERR_FILENO, buf, nbytes);
+  }
+}
+
 void LogDeliveredDisplayEvents(const FexWlEventRing* ring, int count) noexcept {
   if (!ring || count <= 0 || !HostWlDebugEnabled()) {
     return;
@@ -487,6 +506,7 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
   const uint32_t clamped_max = std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY);
   const int32_t count =
       fex_disp_poll_events(0, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
+  LogPollDisplayCall(count, active_sid);
   if (count <= 0) {
     return 0;
   }
@@ -507,6 +527,7 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
   out_ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
   const int count = fex_wl_poll_events(display->handle, reinterpret_cast<uint64_t>(out_ring),
                                        std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY));
+  LogPollDisplayCall(count, 0);
   LogDeliveredDisplayEvents(out_ring, count);
   return count;
 #endif

@@ -118,14 +118,23 @@ struct VkQueue_T {
 };
 
 struct VkDevice_T {
+  struct ReplayRecord {
+    std::vector<uint8_t> packet;
+    std::vector<uint8_t> staging_data;
+  };
+
   uint32_t id = 0;
   int32_t ctx_handle = 0;
   VkInstance instance = nullptr;
   VkQueue_T default_queue{};
+  std::recursive_mutex mu;
   std::vector<uint8_t> ring_storage;
   std::vector<uint8_t> staging_storage;
   uint32_t staging_offset = 0;
   uint32_t next_resource_id = 1;
+  bool submitted_once = false;
+  bool replaying = false;
+  std::vector<ReplayRecord> replay_records;
 
   FexGpuCmdRingHeader* Header() noexcept {
     return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
@@ -135,20 +144,126 @@ struct VkDevice_T {
     return ring_storage.data() + sizeof(FexGpuCmdRingHeader);
   }
 
+  static bool IsReplayCommandType(uint16_t type) noexcept {
+    switch (type) {
+      case FEX_GPU_VK_CMD_CREATE_DEVICE:
+      case FEX_GPU_VK_CMD_CREATE_SWAPCHAIN:
+      case FEX_GPU_VK_CMD_CREATE_BUFFER:
+      case FEX_GPU_VK_CMD_CREATE_IMAGE:
+      case FEX_GPU_VK_CMD_CREATE_IMAGE_EXT:
+      case FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW:
+      case FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT:
+      case FEX_GPU_VK_CMD_CREATE_SAMPLER:
+      case FEX_GPU_VK_CMD_CREATE_SHADER_MODULE:
+      case FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT:
+      case FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE:
+      case FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE:
+      case FEX_GPU_VK_CMD_CREATE_BIND_GROUP:
+      case FEX_GPU_VK_CMD_CREATE_PIPELINE_LAYOUT:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   int32_t SubmitLocked(uint32_t flags) {
+    std::lock_guard<std::recursive_mutex> lk(mu);
     auto* hdr = Header();
     if (!hdr || ctx_handle <= 0) {
       return -1;
     }
     ++hdr->submit_seq;
-    const int32_t rc = fex_gpu_submit(ctx_handle, hdr->write_offset, flags);
+    int32_t rc = fex_gpu_submit(ctx_handle, hdr->write_offset, flags);
+    if (rc == -9) {
+      const int32_t old_ctx = ctx_handle;
+      const int32_t new_ctx = fex_gpu_context_create(
+          1, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ring_storage.data())),
+          static_cast<uint32_t>(ring_storage.size()),
+          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(staging_storage.data())),
+          static_cast<uint32_t>(staging_storage.size()));
+      if (new_ctx > 0) {
+        ctx_handle = new_ctx;
+        if (HostVkDebugEnabled()) {
+          static std::atomic<uint32_t> rebind_count{0};
+          const uint32_t idx = rebind_count.fetch_add(1u, std::memory_order_relaxed);
+          if (idx < 16u) {
+            char buf[160];
+            const int n = std::snprintf(
+                buf, sizeof(buf),
+                "[fex-vk-host] vkSubmit rebind #%u dev=%u old_ctx=%d new_ctx=%d replay=%zu\n",
+                idx + 1u, id, old_ctx, new_ctx, replay_records.size());
+            WriteHostVkDebug(buf, n, sizeof(buf));
+          }
+        }
+        if (submitted_once && !replay_records.empty()) {
+          const uint32_t cap = hdr->data_bytes;
+          std::vector<uint8_t> saved_ring;
+          if (hdr->write_offset >= hdr->read_offset) {
+            const uint32_t len = hdr->write_offset - hdr->read_offset;
+            saved_ring.assign(RingData() + hdr->read_offset, RingData() + hdr->read_offset + len);
+          } else {
+            const uint32_t tail = cap - hdr->read_offset;
+            saved_ring.reserve(tail + hdr->write_offset);
+            saved_ring.insert(saved_ring.end(), RingData() + hdr->read_offset, RingData() + cap);
+            saved_ring.insert(saved_ring.end(), RingData(), RingData() + hdr->write_offset);
+          }
+          std::vector<uint8_t> saved_staging(staging_storage.begin(),
+                                             staging_storage.begin() + staging_offset);
+
+          hdr->read_offset = 0u;
+          hdr->write_offset = 0u;
+          staging_offset = 0u;
+          replaying = true;
+          for (const auto& rec : replay_records) {
+            std::vector<uint8_t> pkt = rec.packet;
+            if (!rec.staging_data.empty()) {
+              const uint32_t new_off =
+                  AllocStaging(rec.staging_data.data(), static_cast<uint32_t>(rec.staging_data.size()));
+              if (new_off != UINT32_MAX) {
+                const auto* rhdr = reinterpret_cast<const FexGpuCmdHeader*>(pkt.data());
+                if (rhdr->type == FEX_GPU_VK_CMD_CREATE_SHADER_MODULE &&
+                    pkt.size() >= sizeof(FexGpuVkCmdCreateShaderModule)) {
+                  auto* sp = reinterpret_cast<FexGpuVkCmdCreateShaderModule*>(pkt.data());
+                  sp->staging_offset = new_off;
+                } else if (rhdr->type == FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT &&
+                           pkt.size() >= sizeof(FexGpuVkCmdSetVertexLayout)) {
+                  auto* vp = reinterpret_cast<FexGpuVkCmdSetVertexLayout*>(pkt.data());
+                  vp->staging_offset = new_off;
+                }
+              }
+            }
+            (void)EnqueueRaw(pkt.data(), static_cast<uint32_t>(pkt.size()));
+          }
+          replaying = false;
+          if (hdr->write_offset != 0u) {
+            ++hdr->submit_seq;
+            (void)fex_gpu_submit(ctx_handle, hdr->write_offset, FEX_GPU_SUBMIT_SYNC);
+          }
+          hdr->read_offset = 0u;
+          hdr->write_offset = 0u;
+          staging_offset = 0u;
+          if (!saved_staging.empty()) {
+            std::memcpy(staging_storage.data(), saved_staging.data(), saved_staging.size());
+            staging_offset = static_cast<uint32_t>(saved_staging.size());
+          }
+          if (!saved_ring.empty() && saved_ring.size() < cap) {
+            std::memcpy(RingData(), saved_ring.data(), saved_ring.size());
+            hdr->write_offset = static_cast<uint32_t>(saved_ring.size());
+          }
+        }
+        ++hdr->submit_seq;
+        rc = fex_gpu_submit(ctx_handle, hdr->write_offset, flags);
+      }
+    }
     if (rc >= 0) {
       hdr->read_offset = hdr->write_offset;
+      submitted_once = true;
     }
     return rc;
   }
 
   bool EnqueueRaw(const void* packet, uint32_t size_bytes) {
+    std::lock_guard<std::recursive_mutex> lk(mu);
     auto* hdr = Header();
     if (!hdr || size_bytes < sizeof(FexGpuCmdHeader) || (size_bytes % FEX_GPU_CMD_ALIGN) != 0u) {
       return false;
@@ -189,6 +304,33 @@ struct VkDevice_T {
     const uint32_t dst_off = hdr->write_offset;
     std::memcpy(RingData() + dst_off, packet, size_bytes);
     hdr->write_offset = (dst_off + size_bytes) % cap;
+
+    if (!replaying) {
+      const auto* chdr = static_cast<const FexGpuCmdHeader*>(packet);
+      if (IsReplayCommandType(chdr->type)) {
+        ReplayRecord rec;
+        const auto* bytes = static_cast<const uint8_t*>(packet);
+        rec.packet.assign(bytes, bytes + size_bytes);
+        if (chdr->type == FEX_GPU_VK_CMD_CREATE_SHADER_MODULE &&
+            size_bytes >= sizeof(FexGpuVkCmdCreateShaderModule)) {
+          const auto* sp = static_cast<const FexGpuVkCmdCreateShaderModule*>(packet);
+          if (sp->code_size_bytes > 0u &&
+              static_cast<size_t>(sp->staging_offset) + sp->code_size_bytes <= staging_storage.size()) {
+            rec.staging_data.assign(staging_storage.data() + sp->staging_offset,
+                                    staging_storage.data() + sp->staging_offset + sp->code_size_bytes);
+          }
+        } else if (chdr->type == FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT &&
+                   size_bytes >= sizeof(FexGpuVkCmdSetVertexLayout)) {
+          const auto* vp = static_cast<const FexGpuVkCmdSetVertexLayout*>(packet);
+          if (vp->data_bytes > 0u &&
+              static_cast<size_t>(vp->staging_offset) + vp->data_bytes <= staging_storage.size()) {
+            rec.staging_data.assign(staging_storage.data() + vp->staging_offset,
+                                    staging_storage.data() + vp->staging_offset + vp->data_bytes);
+          }
+        }
+        replay_records.push_back(std::move(rec));
+      }
+    }
     return true;
   }
 
@@ -202,6 +344,7 @@ struct VkDevice_T {
   }
 
   uint32_t AllocStaging(const void* data, uint32_t bytes) {
+    std::lock_guard<std::recursive_mutex> lk(mu);
     const uint32_t aligned = AlignUp8(bytes == 0u ? 8u : bytes);
     if (aligned > staging_storage.size()) {
       return UINT32_MAX;
@@ -269,6 +412,7 @@ struct VkDeviceMemory_T {
   struct BoundBuffer {
     VkBuffer buffer = nullptr;
     VkDeviceSize offset = 0;
+    bool uploaded_nonzero = false;
   };
   std::vector<uint8_t> data;
   bool mapped = false;
@@ -629,8 +773,8 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
   dev->default_queue.id = 1;
   dev->default_queue.device = dev;
 
-  constexpr uint32_t kRingDataBytes = 64u * 1024u;
-  constexpr uint32_t kStagingBytes = 2u * 1024u * 1024u;
+  constexpr uint32_t kRingDataBytes = 512u * 1024u;
+  constexpr uint32_t kStagingBytes = 8u * 1024u * 1024u;
   dev->ring_storage.assign(sizeof(FexGpuCmdRingHeader) + kRingDataBytes, 0u);
   dev->staging_storage.assign(kStagingBytes, 0u);
 
@@ -704,6 +848,7 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   if (!device || !pCreateInfo || !pSwapchain) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   auto* sc = new VkSwapchainKHR_T();
   sc->id = device->next_resource_id++;
   sc->disp_handle = 1;
@@ -781,6 +926,7 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkSwapchainKHR sc = pPresentInfo->pSwapchains[0];
+  std::lock_guard<std::recursive_mutex> lk(queue->device->mu);
   const uint32_t img_idx = pPresentInfo->pImageIndices ? pPresentInfo->pImageIndices[0] : 0u;
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> present_count{0};
@@ -823,6 +969,7 @@ VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInf
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   const uint32_t off =
       device->AllocStaging(pCreateInfo->pCode, static_cast<uint32_t>(pCreateInfo->codeSize));
   if (off == UINT32_MAX) {
@@ -887,6 +1034,7 @@ VkResult fex_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* pCreateIn
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   auto* buf = new VkBuffer_T();
   buf->id = device->next_resource_id++;
   buf->size = pCreateInfo->size;
@@ -946,6 +1094,28 @@ void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
 namespace {
 
 // Upload any portion of `[mem_offset, mem_offset + mem_size)` overlapping bound buffers.
+VkResult EnqueueBufferSliceChunked(VkDevice device, VkBuffer buf, VkDeviceMemory memory,
+                                   VkDeviceSize start, VkDeviceSize end, VkDeviceSize buf_mem_off) {
+  const size_t chunk_max = std::max<size_t>(64u * 1024u, device->staging_storage.size() / 2u);
+  VkDeviceSize pos = start;
+  while (pos < end) {
+    const VkDeviceSize chunk_sz = std::min<VkDeviceSize>(end - pos, chunk_max);
+    const uint32_t off =
+        device->AllocStaging(memory->data.data() + pos, static_cast<uint32_t>(chunk_sz));
+    if (off == UINT32_MAX) {
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    FexGpuVkCmdUploadStaging pkt{};
+    pkt.buffer_id = buf->id;
+    pkt.staging_offset = off;
+    pkt.dst_offset = pos - buf_mem_off;
+    pkt.size_bytes = chunk_sz;
+    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
+    pos += chunk_sz;
+  }
+  return VK_SUCCESS;
+}
+
 VkResult EnqueueMappedBufferUploads(VkDevice device, VkDeviceMemory memory,
                                     VkDeviceSize mem_offset, VkDeviceSize mem_size) {
   if (!device || !memory || mem_size == 0 || mem_offset >= memory->data.size()) {
@@ -953,38 +1123,62 @@ VkResult EnqueueMappedBufferUploads(VkDevice device, VkDeviceMemory memory,
   }
   const VkDeviceSize mem_end =
       std::min<VkDeviceSize>(memory->data.size(), mem_offset + mem_size);
-  auto enqueue_one = [&](VkBuffer buf, VkDeviceSize buf_mem_off) -> VkResult {
+  for (auto& binding : memory->bound_buffers) {
+    VkBuffer buf = binding.buffer;
     if (!buf || buf->size == 0) {
-      return VK_SUCCESS;
+      continue;
     }
     const VkDeviceSize buf_end =
-        std::min<VkDeviceSize>(memory->data.size(), buf_mem_off + buf->size);
-    const VkDeviceSize start = std::max(mem_offset, buf_mem_off);
+        std::min<VkDeviceSize>(memory->data.size(), binding.offset + buf->size);
+    const VkDeviceSize start = std::max(mem_offset, binding.offset);
     const VkDeviceSize end = std::min(mem_end, buf_end);
     if (end <= start) {
-      return VK_SUCCESS;
+      continue;
     }
-    const VkDeviceSize sz = end - start;
-    const uint32_t off = device->AllocStaging(memory->data.data() + start,
-                                              static_cast<uint32_t>(sz));
-    if (off == UINT32_MAX) {
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
-    FexGpuVkCmdUploadStaging pkt{};
-    pkt.buffer_id = buf->id;
-    pkt.staging_offset = off;
-    pkt.dst_offset = start - buf_mem_off;
-    pkt.size_bytes = sz;
-    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
-    return VK_SUCCESS;
-  };
-  for (const auto& binding : memory->bound_buffers) {
-    const VkResult rc = enqueue_one(binding.buffer, binding.offset);
+    const VkResult rc =
+        EnqueueBufferSliceChunked(device, buf, memory, start, end, binding.offset);
     if (rc != VK_SUCCESS) {
       return rc;
     }
+    binding.uploaded_nonzero = true;
   }
   return VK_SUCCESS;
+}
+
+VkResult EnqueueImageUploadChunked(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+                                   VkDeviceSize sz) {
+  if (!memory->bound_image || sz == 0) {
+    return VK_SUCCESS;
+  }
+  const size_t chunk_max = std::max<size_t>(64u * 1024u, device->staging_storage.size() / 2u);
+  VkDeviceSize pos = 0;
+  while (pos < sz) {
+    const VkDeviceSize chunk_sz = std::min<VkDeviceSize>(sz - pos, chunk_max);
+    const uint32_t off = device->AllocStaging(memory->data.data() + offset + pos,
+                                              static_cast<uint32_t>(chunk_sz));
+    if (off == UINT32_MAX) {
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    FexGpuVkCmdUploadImageStaging ipkt{};
+    ipkt.image_id = memory->bound_image->id;
+    ipkt.staging_offset = off;
+    ipkt.data_bytes = static_cast<uint32_t>(chunk_sz);
+    ipkt.width = memory->bound_image->width;
+    ipkt.height = memory->bound_image->height;
+    ipkt.bytes_per_row = memory->bound_image->width * 4u;
+    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING, ipkt);
+    pos += chunk_sz;
+  }
+  return VK_SUCCESS;
+}
+
+bool HasNonZeroBytes(const uint8_t* ptr, VkDeviceSize sz) noexcept {
+  for (VkDeviceSize i = 0; i < sz; ++i) {
+    if (ptr[i] != 0u) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace
@@ -994,6 +1188,7 @@ VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCoun
   if (!device || (!pMemoryRanges && memoryRangeCount > 0)) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   for (uint32_t i = 0; i < memoryRangeCount; ++i) {
     const auto& r = pMemoryRanges[i];
     if (!r.memory || r.offset > r.memory->data.size()) {
@@ -1006,20 +1201,9 @@ VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCoun
     if (buf_rc != VK_SUCCESS) {
       return buf_rc;
     }
-    if (r.memory->bound_image && sz > 0) {
-      const uint32_t off = device->AllocStaging(r.memory->data.data() + r.offset,
-                                                static_cast<uint32_t>(sz));
-      if (off == UINT32_MAX) {
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-      }
-      FexGpuVkCmdUploadImageStaging ipkt{};
-      ipkt.image_id = r.memory->bound_image->id;
-      ipkt.staging_offset = off;
-      ipkt.data_bytes = static_cast<uint32_t>(sz);
-      ipkt.width = r.memory->bound_image->width;
-      ipkt.height = r.memory->bound_image->height;
-      ipkt.bytes_per_row = r.memory->bound_image->width * 4u;
-      device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING, ipkt);
+    const VkResult img_rc = EnqueueImageUploadChunked(device, r.memory, r.offset, sz);
+    if (img_rc != VK_SUCCESS) {
+      return img_rc;
     }
   }
   return VK_SUCCESS;
@@ -1030,6 +1214,7 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   if (!device || !memory || offset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   const VkDeviceSize avail = memory->data.size() - offset;
   const VkDeviceSize sz = (size == VK_WHOLE_SIZE) ? avail : std::min(avail, size);
   if (sz == 0) {
@@ -1038,34 +1223,56 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   if (!srcData) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  const auto* src_bytes = static_cast<const uint8_t*>(srcData);
+  const VkDeviceSize mem_end = offset + sz;
+  std::vector<uint8_t> dirty_flags(memory->bound_buffers.size(), 0u);
+  for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
+    const auto& binding = memory->bound_buffers[i];
+    if (!binding.buffer || binding.buffer->size == 0) {
+      continue;
+    }
+    const VkDeviceSize buf_end =
+        std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
+    const VkDeviceSize start = std::max(offset, binding.offset);
+    const VkDeviceSize end = std::min(mem_end, buf_end);
+    if (end <= start) {
+      continue;
+    }
+    const size_t overlap_sz = static_cast<size_t>(end - start);
+    if (!binding.uploaded_nonzero ||
+        std::memcmp(memory->data.data() + start, src_bytes + (start - offset), overlap_sz) != 0) {
+      dirty_flags[i] = 1u;
+    }
+  }
   std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
   memory->has_written_data = true;
-  const VkResult buf_rc = EnqueueMappedBufferUploads(device, memory, offset, sz);
-  if (buf_rc != VK_SUCCESS) {
-    return buf_rc;
-  }
-  if (memory->bound_image) {
-    const uint32_t off = device->AllocStaging(memory->data.data() + offset,
-                                              static_cast<uint32_t>(sz));
-    if (off == UINT32_MAX) {
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
+  for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
+    if (!dirty_flags[i]) {
+      continue;
     }
-    FexGpuVkCmdUploadImageStaging ipkt{};
-    ipkt.image_id = memory->bound_image->id;
-    ipkt.staging_offset = off;
-    ipkt.data_bytes = static_cast<uint32_t>(sz);
-    ipkt.width = memory->bound_image->width;
-    ipkt.height = memory->bound_image->height;
-    ipkt.bytes_per_row = memory->bound_image->width * 4u;
-    device->Enqueue(FEX_GPU_VK_CMD_UPLOAD_IMAGE_STAGING, ipkt);
+    auto& binding = memory->bound_buffers[i];
+    const VkDeviceSize buf_end =
+        std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
+    const VkDeviceSize start = std::max(offset, binding.offset);
+    const VkDeviceSize end = std::min(mem_end, buf_end);
+    const VkResult rc =
+        EnqueueBufferSliceChunked(device, binding.buffer, memory, start, end, binding.offset);
+    if (rc != VK_SUCCESS) {
+      return rc;
+    }
+    binding.uploaded_nonzero = true;
   }
-  return VK_SUCCESS;
+  return EnqueueImageUploadChunked(device, memory, offset, sz);
 }
 
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
                                 VkDeviceSize memoryOffset) {
   if (!buffer || !memory || memoryOffset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  std::unique_lock<std::recursive_mutex> lk;
+  if (device) {
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
   }
   if (buffer->bound_memory && buffer->bound_memory != memory) {
     auto& prev = buffer->bound_memory->bound_buffers;
@@ -1077,23 +1284,31 @@ VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory
   }
   buffer->bound_memory = memory;
   buffer->bound_offset = memoryOffset;
-  bool updated = false;
-  for (auto& binding : memory->bound_buffers) {
-    if (binding.buffer == buffer) {
-      binding.offset = memoryOffset;
-      updated = true;
+  size_t bind_idx = memory->bound_buffers.size();
+  for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
+    if (memory->bound_buffers[i].buffer == buffer) {
+      memory->bound_buffers[i].offset = memoryOffset;
+      memory->bound_buffers[i].uploaded_nonzero = false;
+      bind_idx = i;
       break;
     }
   }
-  if (!updated) {
-    memory->bound_buffers.push_back({buffer, memoryOffset});
+  if (bind_idx == memory->bound_buffers.size()) {
+    memory->bound_buffers.push_back({buffer, memoryOffset, false});
   }
   memory->bound_buffer = buffer;
   memory->bound_offset = memoryOffset;
   if (device && memory->has_written_data && buffer->size > 0) {
     const VkDeviceSize avail = memory->data.size() - memoryOffset;
     const VkDeviceSize upload_sz = std::min(avail, buffer->size);
-    return EnqueueMappedBufferUploads(device, memory, memoryOffset, upload_sz);
+    if (upload_sz > 0 && HasNonZeroBytes(memory->data.data() + memoryOffset, upload_sz)) {
+      const VkResult rc = EnqueueBufferSliceChunked(device, buffer, memory, memoryOffset,
+                                                    memoryOffset + upload_sz, memoryOffset);
+      if (rc == VK_SUCCESS) {
+        memory->bound_buffers[bind_idx].uploaded_nonzero = true;
+      }
+      return rc;
+    }
   }
   return VK_SUCCESS;
 }
@@ -1636,6 +1851,7 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* dev = queue->device;
+  std::lock_guard<std::recursive_mutex> lk(dev->mu);
   uint32_t total_cmdbufs = 0;
   auto find_timeline_info = [](const void* pNext) -> const VkTimelineSemaphoreSubmitInfo* {
     struct BaseHdr {
@@ -2426,6 +2642,7 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
   auto* img = new VkImage_T();
   img->id = device->next_resource_id++;
   img->width = pCreateInfo->extent.width ? pCreateInfo->extent.width : 1u;

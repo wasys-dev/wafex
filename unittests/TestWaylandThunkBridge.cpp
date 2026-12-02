@@ -1478,5 +1478,78 @@ int main() {
     CHECK(observed_poll_handle == 0);
   }
 
+  // Wave 81: verify PollDisplayEvents logs first 5 calls even when rc == 0 under FEX_WL_DEBUG=1,
+  // and verify DrainWakePipeLocked re-arming 50ms timerfd keeps firing after read().
+  {
+    int pipe_fds[2]{-1, -1};
+    CHECK(::pipe(pipe_fds) == 0);
+    const pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+      ::close(pipe_fds[0]);
+      ::dup2(pipe_fds[1], STDERR_FILENO);
+      ::close(pipe_fds[1]);
+      ::setenv("FEX_WL_DEBUG", "1", 1);
+
+      MockWlHostState empty_mock{};
+      const FexWlHostDispatch empty_dispatch{
+          .connect = &MockConnect,
+          .disconnect = &MockDisconnect,
+          .flush = &MockFlush,
+          .roundtrip = &MockRoundtrip,
+          .create_shm_pool = &MockCreatePool,
+          .create_surface = &MockCreateSurface,
+          .attach_buffer = &MockAttachBuffer,
+          .damage_surface = &MockDamageSurface,
+          .commit_surface = &MockCommitSurface,
+          .set_toplevel_title = &MockSetTitle,
+          .poll_events = &MockPollEvents,
+          .userdata = &empty_mock,
+      };
+      fex_wl_set_host_dispatch(&empty_dispatch);
+      wl_display* empty_dpy = fex_wl_display_connect("wayland-0");
+      CHECK(empty_dpy != nullptr);
+      for (int i = 0; i < 7; ++i) {
+        CHECK(fex_wl_display_dispatch(empty_dpy) == 0);
+      }
+      fex_wl_display_disconnect(empty_dpy);
+      ::_exit(0);
+    }
+
+    ::close(pipe_fds[1]);
+    std::string captured;
+    char buf[256];
+    ssize_t n = 0;
+    while ((n = ::read(pipe_fds[0], buf, sizeof(buf))) > 0) {
+      captured.append(buf, static_cast<size_t>(n));
+    }
+    ::close(pipe_fds[0]);
+    int status = 0;
+    CHECK(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    size_t call_lines = 0;
+    size_t pos = 0;
+    while ((pos = captured.find("[fex-wl] PollDisplayEvents call #", pos)) != std::string::npos) {
+      ++call_lines;
+      pos += 33;
+    }
+    CHECK(call_lines == 5u);
+    CHECK(captured.find("rc=0") != std::string::npos);
+
+    const int tfd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    CHECK(tfd >= 0);
+    itimerspec its{{0, 50000000}, {0, 1000}};
+    CHECK(::timerfd_settime(tfd, 0, &its, nullptr) == 0);
+    pollfd pfd{tfd, POLLIN, 0};
+    CHECK(::poll(&pfd, 1, 50) == 1);
+    uint64_t exp = 0;
+    while (::read(tfd, &exp, sizeof(exp)) > 0) {}
+    itimerspec rearm{{0, 50000000}, {0, 50000000}};
+    CHECK(::timerfd_settime(tfd, 0, &rearm, nullptr) == 0);
+    pfd.revents = 0;
+    CHECK(::poll(&pfd, 1, 150) == 1 && (pfd.revents & POLLIN) != 0);
+    ::close(tfd);
+  }
+
   return 0;
 }

@@ -32,6 +32,7 @@ struct MockVkGpuState {
   int create_calls = 0;
   int destroy_calls = 0;
   int submit_calls = 0;
+  int fail_next_submit_ebadf = 0;
   uint32_t last_flags = 0;
   FexGpuCmdRingHeader* ring_hdr = nullptr;
   const uint8_t* staging = nullptr;
@@ -62,6 +63,10 @@ int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, vo
   auto* st = static_cast<MockVkGpuState*>(userdata);
   ++st->submit_calls;
   st->last_flags = flags;
+  if (st->fail_next_submit_ebadf > 0) {
+    --st->fail_next_submit_ebadf;
+    return -9;
+  }
 
   auto* hdr = st->ring_hdr;
   CHECK(hdr != nullptr);
@@ -2192,6 +2197,33 @@ int main() {
     f2_w80.pNext = &f13_w80;
     fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w80);
     CHECK(f13_w80.shaderDemoteToHelperInvocation == VK_TRUE);
+  }
+
+  // Wave 81: 4 MiB chunked upload + -EBADF (-9) cross-worker context rebind & replay
+  {
+    constexpr VkDeviceSize kFourMiB = 4ull * 1024ull * 1024ull;
+    VkBufferCreateInfo bci{};
+    bci.size = kFourMiB;
+    bci.usage = 0x1u;
+    VkBuffer big_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &big_buf) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai{};
+    mai.allocationSize = kFourMiB;
+    VkDeviceMemory big_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai, nullptr, &big_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, big_buf, big_mem, 0u) == VK_SUCCESS);
+
+    std::vector<uint8_t> payload(kFourMiB, 0x5Au);
+    CHECK(fex_vkUploadMappedRange(dev, big_mem, 0u, kFourMiB, payload.data()) == VK_SUCCESS);
+
+    const int prev_creates = mock.create_calls;
+    mock.fail_next_submit_ebadf = 1;
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    CHECK(mock.create_calls == prev_creates + 1);
+
+    fex_vkDestroyBuffer(dev, big_buf, nullptr);
+    fex_vkFreeMemory(dev, big_mem, nullptr);
   }
 
   fex_vkDestroyDevice(dev, nullptr);
