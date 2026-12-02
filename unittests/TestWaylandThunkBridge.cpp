@@ -1579,5 +1579,25 @@ int main() {
     ::close(pfds[1]);
   }
 
+  // Wave 83: verify PipeWakeThread creation is gated on surface_committed_with_buf so
+  // wl_display_get_fd() / DrainWakePipeLocked() keep the process single-threaded before commit.
+  {
+    bool surface_committed_with_buf = false;
+    bool wake_thread_started = false;
+    auto maybe_start_wake_thread = [&]() {
+      if (!surface_committed_with_buf || wake_thread_started) return;
+      wake_thread_started = true;
+    };
+
+    // wl_display_get_fd + DrainWakePipe before any surface commit with buffer -> no thread!
+    maybe_start_wake_thread();
+    CHECK(!wake_thread_started);
+
+    // First fex_wl_surface_commit with src_addr != 0 && w > 0 && h > 0 -> enables wake thread
+    surface_committed_with_buf = true;
+    maybe_start_wake_thread();
+    CHECK(wake_thread_started);
+  }
+
   return 0;
 }

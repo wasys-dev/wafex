@@ -2241,6 +2241,43 @@ int main() {
     fex_vkDestroyFence(dev, submit_fence, nullptr);
   }
 
+  // Wave 83: Surface caps/formats/present modes + SwapchainImages -> Acquire -> Present
+  {
+    VkSurfaceCapabilitiesKHR caps{};
+    CHECK(fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps) == VK_SUCCESS);
+    CHECK(caps.minImageCount >= 2u && caps.maxImageCount >= 8u);
+    CHECK((caps.supportedUsageFlags & 0x17u) == 0x17u); // COLOR_ATTACHMENT|TRANSFER_SRC|DST|SAMPLED
+
+    VkSwapchainCreateInfoKHR sci{};
+    sci.surface = surface;
+    sci.minImageCount = 2u;
+    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageExtent = {640u, 480u};
+    VkSwapchainKHR sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &sc) == VK_SUCCESS);
+
+    uint32_t img_count = 0u;
+    CHECK(fex_vkGetSwapchainImagesKHR(dev, sc, &img_count, nullptr) == VK_SUCCESS);
+    CHECK(img_count >= 2u);
+    std::vector<VkImage> sc_imgs(img_count);
+    CHECK(fex_vkGetSwapchainImagesKHR(dev, sc, &img_count, sc_imgs.data()) == VK_SUCCESS);
+    for (VkImage img : sc_imgs) {
+      CHECK(img != nullptr);
+    }
+
+    uint32_t img_idx = 99u;
+    CHECK(fex_vkAcquireNextImageKHR(dev, sc, UINT64_MAX, nullptr, nullptr, &img_idx) == VK_SUCCESS);
+    CHECK(img_idx < img_count);
+
+    VkPresentInfoKHR pi{};
+    pi.swapchainCount = 1u;
+    pi.pSwapchains = &sc;
+    pi.pImageIndices = &img_idx;
+    CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS);
+
+    fex_vkDestroySwapchainKHR(dev, sc, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

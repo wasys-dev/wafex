@@ -1235,3 +1235,92 @@ test("GpuImports submit coalesces empty/NOP-only batches and guards cached ringU
 
   gpu.close();
 });
+
+test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker context_create/submit rebind", () => {
+  const ringBytes = 512 * 1024;
+  const dataOffset = 32;
+  const dataBytes = ringBytes - dataOffset;
+  const stgBytes = 8 * 1024 * 1024;
+  // 256 pages = 16 MiB shared WebAssembly.Memory
+  const memory = new WebAssembly.Memory({ initial: 256, maximum: 256, shared: true });
+  const ringAddr = 4096;
+  const stgAddr = 1024 * 1024;
+
+  const hdr = new DataView(memory.buffer, ringAddr, ringBytes);
+  hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  hdr.setUint32(8, dataOffset, true);
+  hdr.setUint32(12, dataBytes, true);
+  hdr.setUint32(16, 0, true);
+  hdr.setUint32(20, 0, true);
+  hdr.setUint32(24, 0, true);
+
+  const stg = new Uint8Array(memory.buffer, stgAddr, stgBytes);
+  stg[0] = 0x5a;
+  stg[stgBytes - 1] = 0xa5;
+
+  // 1. Direct copyStagingRange with 8 MiB SharedArrayBuffer slice grows slab cleanly without truncation
+  const slab = createStagingSlab();
+  const fullCopy = copyStagingRange(slab, stg, 0, stgBytes, true);
+  assert.equal(fullCopy.byteLength, stgBytes);
+  assert.equal(fullCopy[0], 0x5a);
+  assert.equal(fullCopy[stgBytes - 1], 0xa5);
+  assert.equal(fullCopy.buffer instanceof ArrayBuffer, true);
+
+  // 2. Worker 1 binds 512 KiB ring + 8 MiB staging and submits an 8 MiB BUFFER_DATA_STAGING packet
+  const batches1 = [];
+  const gpu1 = createGpuImports({
+    memory,
+    onBatch: (b) => batches1.push(b.commands),
+  });
+  const api1 = gpu1.imports.fex_gpu_v1;
+  const ctx1 = api1.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx1 > 0);
+
+  const full = new DataView(memory.buffer);
+  let cursor = 0;
+  writeHeader(full, ringAddr + dataOffset + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  full.setUint32(ringAddr + dataOffset + cursor + 8, 0x8892, true); // GL_ARRAY_BUFFER
+  full.setUint32(ringAddr + dataOffset + cursor + 12, 0x88e4, true); // GL_STATIC_DRAW
+  full.setUint32(ringAddr + dataOffset + cursor + 16, 0, true); // stagingOffset = 0
+  full.setUint32(ringAddr + dataOffset + cursor + 20, stgBytes, true); // 8 MiB
+  cursor += 32;
+
+  assert.equal(api1.submit(ctx1, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches1.length, 1);
+  assert.equal(batches1[0].length, 1);
+  assert.equal(batches1[0][0].data.byteLength, stgBytes);
+  assert.equal(batches1[0][0].data[0], 0x5a);
+  assert.equal(batches1[0][0].data[stgBytes - 1], 0xa5);
+  assert.equal(hdr.getUint32(16, true), cursor);
+  assert.equal(hdr.getUint32(24, true), 1);
+
+  // 3. Worker 2 rebinds the same shared ring + staging and decodes from readOffset -> writeOffset
+  const batches2 = [];
+  const gpu2 = createGpuImports({
+    memory,
+    onBatch: (b) => batches2.push(b.commands),
+  });
+  const api2 = gpu2.imports.fex_gpu_v1;
+  const ctx2 = api2.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx2 > 0);
+
+  stg[128] = 0x33;
+  stg[129] = 0x44;
+  writeHeader(full, ringAddr + dataOffset + cursor, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+  full.setUint32(ringAddr + dataOffset + cursor + 8, 0x8892, true);
+  full.setUint32(ringAddr + dataOffset + cursor + 12, 0x88e4, true);
+  full.setUint32(ringAddr + dataOffset + cursor + 16, 128, true);
+  full.setUint32(ringAddr + dataOffset + cursor + 20, 2, true);
+  cursor += 32;
+
+  assert.equal(api2.submit(ctx2, cursor, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches2.length, 1);
+  assert.equal(batches2[0].length, 1);
+  assert.deepEqual(Array.from(batches2[0][0].data), [0x33, 0x44]);
+  assert.equal(hdr.getUint32(16, true), cursor);
+  assert.equal(hdr.getUint32(24, true), 2);
+
+  gpu1.close();
+  gpu2.close();
+});
