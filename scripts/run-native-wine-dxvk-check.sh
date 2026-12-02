@@ -97,7 +97,7 @@ fi
 
 if [ -n "$ROOTFS_DIR" ]; then
   set +e
-  xvfb-run -a bash -c '
+  xvfb-run -a -s "-screen 0 1280x1024x24" bash -c '
     set +e
     ROOTFS_DIR="$1"
     PREFIX_DIR="$2"
@@ -147,27 +147,74 @@ if [ -n "$ROOTFS_DIR" ]; then
       VK_ARGS+=(--setenv LD_LIBRARY_PATH /tmp/host-vulkan/lib --setenv VK_ICD_FILENAMES "$VK_ICD_LIST")
     fi
     CAPTURE_OUT="$5"
-    bwrap \
-      --ro-bind "$ROOTFS_DIR" / \
-      --dev-bind /dev /dev \
-      --proc /proc \
-      --tmpfs /tmp \
-      "${X11_ARGS[@]}" \
-      "${VK_ARGS[@]}" \
-      --bind "$PREFIX_DIR" /tmp/wineprefix \
-      --setenv HOME /root \
-      --setenv DISPLAY "${DISPLAY:-:99}" \
-      --setenv WINEPREFIX /tmp/wineprefix \
-      --setenv WINEARCH win64 \
-      --setenv WINESERVER /usr/lib/wine/wineserver64 \
-      --setenv WINELOADER /usr/lib/wine/wine64 \
-      --setenv WINEDLLOVERRIDES "d3d9,d3d10core,d3d11,dxgi=n,b" \
-      --setenv DXVK_LOG_LEVEL "info" \
-      /bin/sh -c "/usr/lib/wine/wine64 \"C:\\\\windows\\\\system32\\\\$PE_NAME\"; rc=\$?; exit \$rc"
-    rc=$?
     if [ -n "$CAPTURE_OUT" ]; then
       mkdir -p "$(dirname "$CAPTURE_OUT")"
-      xwd -root -silent | convert xwd:- "$CAPTURE_OUT" >/dev/null 2>&1 || true
+      WINE_OUT_LOG="$PREFIX_DIR/../wine-capture.log"
+      bwrap \
+        --ro-bind "$ROOTFS_DIR" / \
+        --dev-bind /dev /dev \
+        --proc /proc \
+        --tmpfs /tmp \
+        "${X11_ARGS[@]}" \
+        "${VK_ARGS[@]}" \
+        --bind "$PREFIX_DIR" /tmp/wineprefix \
+        --setenv HOME /root \
+        --setenv DISPLAY "${DISPLAY:-:99}" \
+        --setenv WINEPREFIX /tmp/wineprefix \
+        --setenv WINEARCH win64 \
+        --setenv WINESERVER /usr/lib/wine/wineserver64 \
+        --setenv WINELOADER /usr/lib/wine/wine64 \
+        --setenv WINEDLLOVERRIDES "d3d9,d3d10core,d3d11,dxgi=n,b" \
+        --setenv DXVK_LOG_LEVEL "info" \
+        /bin/sh -c "/usr/lib/wine/wine64 \"C:\\\\windows\\\\system32\\\\$PE_NAME\"" >"$WINE_OUT_LOG" 2>&1 &
+      WINE_PID=$!
+      captured=0
+      for _i in $(seq 1 80); do
+        if grep -qE "DX9_FRAME0_OK|DX11_FRAME0_OK|DXVK_PRESENT_FRAME0_OK|DX9_FRAMES_OK|DX11_FRAMES_OK" "$WINE_OUT_LOG" 2>/dev/null; then
+          sleep 0.4
+          WIN_CAP_OK=0
+          for wtitle in "FEX D3D9 Triangle" "FEX D3D11 Triangle"; do
+            if xwd -name "$wtitle" -silent 2>/dev/null | convert xwd:- -depth 8 -type TrueColor "PNG24:$CAPTURE_OUT" >/dev/null 2>&1; then
+              WIN_CAP_OK=1
+              break
+            fi
+          done
+          if [ "$WIN_CAP_OK" -eq 0 ]; then
+            xwd -root -silent | convert xwd:- -crop 256x256+0+0 +repage -depth 8 -type TrueColor "PNG24:$CAPTURE_OUT" >/dev/null 2>&1 || true
+          fi
+          captured=1
+          break
+        fi
+        if ! kill -0 "$WINE_PID" 2>/dev/null; then
+          break
+        fi
+        sleep 0.1
+      done
+      if [ "$captured" -eq 0 ]; then
+        xwd -root -silent | convert xwd:- -crop 256x256+0+0 +repage -depth 8 -type TrueColor "PNG24:$CAPTURE_OUT" >/dev/null 2>&1 || true
+      fi
+      wait "$WINE_PID"
+      rc=$?
+      cat "$WINE_OUT_LOG"
+    else
+      bwrap \
+        --ro-bind "$ROOTFS_DIR" / \
+        --dev-bind /dev /dev \
+        --proc /proc \
+        --tmpfs /tmp \
+        "${X11_ARGS[@]}" \
+        "${VK_ARGS[@]}" \
+        --bind "$PREFIX_DIR" /tmp/wineprefix \
+        --setenv HOME /root \
+        --setenv DISPLAY "${DISPLAY:-:99}" \
+        --setenv WINEPREFIX /tmp/wineprefix \
+        --setenv WINEARCH win64 \
+        --setenv WINESERVER /usr/lib/wine/wineserver64 \
+        --setenv WINELOADER /usr/lib/wine/wine64 \
+        --setenv WINEDLLOVERRIDES "d3d9,d3d10core,d3d11,dxgi=n,b" \
+        --setenv DXVK_LOG_LEVEL "info" \
+        /bin/sh -c "/usr/lib/wine/wine64 \"C:\\\\windows\\\\system32\\\\$PE_NAME\"; rc=\$?; exit \$rc"
+      rc=$?
     fi
     bwrap --ro-bind "$ROOTFS_DIR" / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$PREFIX_DIR" /tmp/wineprefix --setenv HOME /root --setenv WINEPREFIX /tmp/wineprefix --setenv WINEARCH win64 /usr/lib/wine/wineserver64 -k >/dev/null 2>&1 || true
     exit $rc
