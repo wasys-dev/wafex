@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
+
+function makeMockWebGL2Context({ failCompile = false } = {}) {
+  const calls = [];
+  let nextTexId = 1;
+  return {
+    calls,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_ALIGNMENT: 0x0cf5,
+    TEXTURE0: 0x84c0,
+    TRIANGLE_STRIP: 0x0005,
+    createShader: (type) => ({ type }),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => !failCompile,
+    getShaderInfoLog: () => (failCompile ? "mock compile error" : ""),
+    deleteShader: () => {},
+    createProgram: () => ({ __prog: true }),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => "",
+    deleteProgram: (p) => calls.push(["deleteProgram", Boolean(p)]),
+    getUniformLocation: () => ({ __loc: 0 }),
+    createTexture: () => ({ id: nextTexId++ }),
+    bindTexture: (_t, tex) => calls.push(["bindTexture", tex ? tex.id : null]),
+    texParameteri: () => {},
+    texImage2D: (_t, _lvl, _ifmt, w, h) => calls.push(["texImage2D", w, h]),
+    pixelStorei: (pname, val) => calls.push(["pixelStorei", pname, val]),
+    texSubImage2D: (_t, _lvl, x, y, w, h, fmt, type, pixels) =>
+      calls.push(["texSubImage2D", x, y, w, h, fmt, type, pixels.byteLength]),
+    viewport: (x, y, w, h) => calls.push(["viewport", x, y, w, h]),
+    useProgram: () => calls.push(["useProgram"]),
+    activeTexture: (unit) => calls.push(["activeTexture", unit]),
+    uniform1i: (_loc, unit) => calls.push(["uniform1i", unit]),
+    drawArrays: (mode, first, count) => calls.push(["drawArrays", mode, first, count]),
+    deleteTexture: (tex) => calls.push(["deleteTexture", tex.id]),
+  };
+}
+
+function makeMockCanvas2dContext() {
+  const puts = [];
+  let imageDataAllocs = 0;
+  return {
+    puts,
+    getImageDataAllocs: () => imageDataAllocs,
+    createImageData: (width, height) => {
+      imageDataAllocs++;
+      return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    },
+    putImageData: (img, x, y) => {
+      puts.push({ x, y, width: img.width, height: img.height, first4: Array.from(img.data.subarray(0, 4)) });
+    },
+  };
+}
+
+test("createGpuDisplayPresenter validates canvas argument", () => {
+  assert.throws(() => createGpuDisplayPresenter(), TypeError);
+  assert.throws(() => createGpuDisplayPresenter({ canvas: {} }), TypeError);
+});
+
+test("GpuDisplayPresenter WebGL2 upload, resize, state caching, and destroy", () => {
+  const gl = makeMockWebGL2Context();
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (kind) => (kind === "webgl2" ? gl : null),
+  };
+  const presenter = createGpuDisplayPresenter({ canvas });
+  assert.equal(presenter.backend, "webgl2");
+  assert.equal(presenter.getStats().lastRect, null);
+
+  // Invalid create / present inputs
+  assert.equal(presenter.disp_surface_create(0, 64, 64), false);
+  assert.equal(presenter.disp_surface_create(1, 0, 64), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, new Uint8Array(64)), false);
+
+  // Create 8x6 surface and present twice
+  assert.equal(presenter.onSurfaceCreate({ handle: 1, width: 8, height: 6 }), true);
+  assert.equal(canvas.width, 8);
+  assert.equal(canvas.height, 6);
+
+  const px1 = new Uint8Array(4 * 3 * 4).fill(0xaa);
+  const px2 = new Uint8Array(4 * 3 * 4).fill(0x55);
+  assert.equal(presenter.onPresent({ handle: 1, x: 2, y: 1, width: 4, height: 3, pixels: px1 }), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 3, px2), true);
+
+  // Verify UNPACK_ALIGNMENT, viewport, useProgram, activeTexture, and bindTexture cached across presents
+  assert.equal(gl.calls.filter((c) => c[0] === "pixelStorei").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "viewport").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "useProgram").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "activeTexture").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "bindTexture").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "drawArrays").length, 2);
+
+  // Re-creating handle 1 with new dimensions resizes canvas and deletes previous texture
+  assert.equal(presenter.disp_surface_create(1, 16, 12), true);
+  assert.equal(canvas.width, 16);
+  assert.equal(canvas.height, 12);
+  assert.equal(gl.calls.filter((c) => c[0] === "deleteTexture").length, 1);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 16, 12, new Uint8Array(16 * 12 * 4)), true);
+  assert.equal(gl.calls.filter((c) => c[0] === "viewport").length, 2);
+
+  const stats = presenter.getStats();
+  assert.equal(stats.presentCount, 3);
+  assert.equal(stats.surfaceCount, 1);
+  assert.deepEqual(stats.lastRect, { x: 0, y: 0, width: 16, height: 12 });
+  stats.lastRect.width = 999;
+  assert.equal(presenter.getStats().lastRect.width, 16);
+
+  assert.equal(presenter.onSurfaceDestroy({ handle: 999 }), false);
+  presenter.destroy();
+  assert.equal(presenter.getStats().surfaceCount, 0);
+  assert.equal(gl.calls.filter((c) => c[0] === "deleteProgram").length, 1);
+});
+
+test("GpuDisplayPresenter falls back from WebGL2 error to Canvas2D and caches ImageData", () => {
+  const failingGl = makeMockWebGL2Context({ failCompile: true });
+  const ctx2d = makeMockCanvas2dContext();
+  const errors = [];
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (kind) => (kind === "webgl2" ? failingGl : kind === "2d" ? ctx2d : null),
+  };
+
+  const presenter = createGpuDisplayPresenter({
+    canvas,
+    onError: (err) => errors.push(err),
+  });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /compile failed/);
+  assert.equal(presenter.backend, "canvas2d");
+
+  assert.equal(presenter.disp_surface_create(2, 10, 10), true);
+  const r1 = new Uint8Array(2 * 2 * 4).fill(0x11);
+  const r2 = new Uint8Array(2 * 2 * 4).fill(0x22);
+  const r3 = new Uint8Array(3 * 2 * 4).fill(0x33);
+
+  assert.equal(presenter.disp_surface_present(2, 1, 1, 2, 2, r1), true);
+  assert.equal(presenter.disp_surface_present(2, 2, 2, 2, 2, r2), true);
+  // Same rect size reuses cached ImageData (if ImageData global is absent, createImageData called once)
+  if (typeof ImageData === "undefined") {
+    assert.equal(ctx2d.getImageDataAllocs(), 1);
+  }
+  // Changing rect size reallocates ImageData
+  assert.equal(presenter.disp_surface_present(2, 0, 0, 3, 2, r3), true);
+  if (typeof ImageData === "undefined") {
+    assert.equal(ctx2d.getImageDataAllocs(), 2);
+  }
+  assert.equal(ctx2d.puts.length, 3);
+  assert.deepEqual(ctx2d.puts[0].first4, [0x11, 0x11, 0x11, 0x11]);
+  assert.deepEqual(ctx2d.puts[1].first4, [0x22, 0x22, 0x22, 0x22]);
+
+  // Invalid present returns false without counting
+  assert.equal(presenter.disp_surface_present(2, 0, 0, 0, 2, r1), false);
+  assert.equal(presenter.disp_surface_present(2, 0, 0, 2, 2, null), false);
+  assert.equal(presenter.getStats().presentCount, 3);
+
+  assert.equal(presenter.disp_surface_destroy(2), true);
+  assert.equal(presenter.disp_surface_destroy(2), false);
+  presenter.destroy();
+});
+
+test("GpuDisplayPresenter degrades safely to backend='none' when no context is available", () => {
+  const presenter = createGpuDisplayPresenter({
+    canvas: { width: 0, height: 0, getContext: () => null },
+    preferWebGL2: false,
+  });
+  assert.equal(presenter.backend, "none");
+  assert.equal(presenter.disp_surface_create(1, 32, 32), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 32, 32, new Uint8Array(32 * 32 * 4)), false);
+  assert.equal(presenter.getStats().presentCount, 0);
+  presenter.destroy();
+});
