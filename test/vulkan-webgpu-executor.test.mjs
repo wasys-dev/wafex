@@ -382,7 +382,7 @@ test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back 
     });
   };
 
-  // 1. Primary path requests usage: 0x18 (RENDER_ATTACHMENT | COPY_DST)
+  // 1. Primary path requests usage: 0x12 (RENDER_ATTACHMENT | COPY_DST)
   const calls1 = [];
   const ex1 = createExecutor((desc) => calls1.push(desc));
   ex1.executeBatch([
@@ -392,7 +392,7 @@ test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back 
   assert.deepEqual(calls1[0], {
     device: calls1[0].device,
     format: "bgra8unorm-srgb",
-    usage: 0x18,
+    usage: 0x12,
     alphaMode: "opaque",
   });
   assert.equal(ex1.state.swapchains.get(1).wgpuFormat, "bgra8unorm-srgb");
@@ -410,13 +410,13 @@ test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back 
     { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 2, imageIndex: 0, dispHandle: 2, srcImageId: 10 },
   ]);
   assert.equal(calls2.length, 2);
-  assert.equal(calls2[0].usage, 0x18);
+  assert.equal(calls2[0].usage, 0x12);
   assert.equal(calls2[1].usage, undefined);
   assert.equal(ex2.state.swapchains.get(2).wgpuFormat, "bgra8unorm-srgb");
   assert.equal(ex2.state.swapchains.get(2).supportsCopyDst, false);
   assert.equal(copyCalls.length, 0);
 
-  // 3. -srgb rejected -> falls back to { format: "bgra8unorm", usage: 0x18 }, wgpuFormat="bgra8unorm", supportsCopyDst=true
+  // 3. -srgb rejected -> falls back to { format: "bgra8unorm", usage: 0x12 }, wgpuFormat="bgra8unorm", supportsCopyDst=true
   const calls3 = [];
   const ex3 = createExecutor((desc) => {
     calls3.push(desc);
@@ -427,7 +427,7 @@ test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back 
   ]);
   assert.equal(calls3.length, 3);
   assert.equal(calls3[2].format, "bgra8unorm");
-  assert.equal(calls3[2].usage, 0x18);
+  assert.equal(calls3[2].usage, 0x12);
   assert.equal(ex3.state.swapchains.get(3).wgpuFormat, "bgra8unorm");
   assert.equal(ex3.state.swapchains.get(3).supportsCopyDst, true);
 

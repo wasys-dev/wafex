@@ -1335,9 +1335,11 @@ test("build-private-code-arena-runtime.py gates GPU prewarm with ensureGpuPrewar
   assert.match(builderPy, /prewarmGpuReason = "no-device";/);
   assert.match(builderPy, /prewarmGpuReason = "error:" \+ String\(err\);/);
   assert.match(builderPy, /prewarmGpuReason = "timeout-5000ms";/);
+  assert.match(builderPy, /const isDynamicNonGpu = Boolean\(/);
+  assert.match(builderPy, /const needsGpuPrewarm =/);
   assert.match(builderPy, /WebAssembly\.Module\.imports\(userModule\)\.some\(\(e\) => e\.module === "fex_gpu_v1"\)/);
   assert.match(builderPy, /prewarmedGpuDevice\?\.destroy\?\.\(\);\s*\} catch \{\}\s*prewarmedGpuDevice = null;/);
-  assert.match(builderPy, /if\s*\(!userModule\)\s*\{\s*void ensureGpuPrewarm\(\);\s*start_with_shared_ack\(init\);\s*return;\s*\}/);
+  assert.match(builderPy, /if\s*\(needsGpuPrewarm\)\s*\{\s*const ready = ensureGpuPrewarm\(\);/);
   assert.match(builderPy, /setTimeout\(resolve,\s*1500\)/);
 });
 

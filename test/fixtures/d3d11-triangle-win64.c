@@ -387,7 +387,7 @@ void mainCRTStartup(void) {
   }
 
   HWND hwnd = CreateWindowExA(
-      0, cls_name, "d3d11-triangle",
+      0, cls_name, "FEX D3D11 Triangle",
       0x10CF0000u, /* WS_OVERLAPPEDWINDOW | WS_VISIBLE */
       100, 100, 256, 256,
       NULL, NULL, hinst, NULL);

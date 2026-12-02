@@ -967,7 +967,7 @@ const retire_active_gpus = () => {
             webgl2Ctx = null;
           }}
         }}
-        if (!webgpuCtx && webgl2Ctx && glCanvas) {{
+        if (!webgpuCtx) {{
           console.warn("[fex-gpu-worker] webgpu unavailable, falling back:", webgpuFailReason || prewarmGpuReason || "unknown");
         }}
         const workerWgslCache = {{
@@ -1098,12 +1098,15 @@ const retire_active_gpus = () => {
         anchor,
         """const start_after_gpu_prewarm = (init: InitMessage) => {
   const userModule = (init.user as { module?: WebAssembly.Module } | null)?.module;
-  if (!userModule) {
-    void ensureGpuPrewarm();
-    start_with_shared_ack(init);
-    return;
-  }
-  if (WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1")) {
+  const isDynamicNonGpu = Boolean(
+    (init as { dynamic_thread_worker?: boolean }).dynamic_thread_worker ||
+    (init as { shared_user_prepare?: boolean }).shared_user_prepare
+  );
+  const needsGpuPrewarm =
+    !userModule ||
+    !isDynamicNonGpu ||
+    WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1");
+  if (needsGpuPrewarm) {
     const ready = ensureGpuPrewarm();
     if (!prewarmGpuDone && ready) {
       void Promise.race([
@@ -1112,6 +1115,8 @@ const retire_active_gpus = () => {
       ]).finally(() => start_with_shared_ack(init));
       return;
     }
+  } else {
+    void ensureGpuPrewarm();
   }
   start_with_shared_ack(init);
 };

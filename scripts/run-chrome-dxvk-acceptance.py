@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import http.server
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -204,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--initramfs", type=Path, help="Path to initramfs.cpio")
     parser.add_argument("--disk-img", type=Path, help="Path to rootfs/disk image")
     parser.add_argument("--log-path", type=Path, help="Optional path to write acceptance JSON/log summary")
+    parser.add_argument("--capture-png", type=Path, help="Optional path to save #fex-display screenshot PNG")
     parser.add_argument("--rounds", type=int, choices=[1, 2], default=1, help="Runner rounds (default: 1)")
     parser.add_argument("--runtime-seconds", type=int, default=1500, help="Guest runtimeSeconds budget (default: 1500)")
     parser.add_argument(
@@ -260,6 +265,52 @@ _CANVAS_STATS_JS = """() => {
     hash: h.toString(16).padStart(8, '0'), presents, ds, gs, res
   };
 }"""
+
+
+def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
+    xvfb_bin = shutil.which("Xvfb")
+    if not xvfb_bin:
+        return None, None
+    r_fd, w_fd = os.pipe()
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        os.set_inheritable(w_fd, True)
+        proc = subprocess.Popen(
+            [xvfb_bin, "-displayfd", str(w_fd), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+            pass_fds=(w_fd,),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(w_fd)
+        w_fd = -1
+        buf = b""
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Xvfb exited early with code {proc.returncode}")
+            chunk = os.read(r_fd, 64)
+            if chunk:
+                buf += chunk
+                if b"\n" in buf:
+                    disp_num = buf.split(b"\n", 1)[0].decode("ascii", errors="replace").strip()
+                    if disp_num.isdigit():
+                        return proc, f":{disp_num}"
+                    raise RuntimeError(f"Unexpected Xvfb displayfd output: {disp_num!r}")
+            time.sleep(0.05)
+        raise RuntimeError("Timed out waiting for Xvfb -displayfd")
+    except Exception:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        raise
+    finally:
+        if w_fd >= 0:
+            os.close(w_fd)
+        os.close(r_fd)
 
 
 def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> int:
@@ -396,60 +447,92 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         args.log_path.parent.mkdir(parents=True, exist_ok=True)
         log_f = args.log_path.open("w", encoding="utf-8", buffering=1)
 
+    chrome_args = [
+        "--enable-features=Vulkan",
+        "--enable-unsafe-webgpu",
+        "--ignore-gpu-blocklist",
+        "--unlimited-storage",
+        "--no-sandbox",
+    ]
+    xvfb_proc, xvfb_display = _start_isolated_xvfb()
+    use_xvfb = xvfb_display is not None
+    if use_xvfb:
+        launch_env = {**os.environ, "DISPLAY": xvfb_display}
+        print("CHROME_DISPLAY:", xvfb_display, flush=True)
+    else:
+        launch_env = dict(os.environ)
+        chrome_args.insert(0, "--headless=new")
+        print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
+
     timed_out = False
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            executable_path="/usr/bin/google-chrome",
-            headless=True,
-            args=[
-                "--headless=new",
-                "--use-gl=angle",
-                "--use-angle=vulkan",
-                "--enable-features=Vulkan",
-                "--enable-unsafe-webgpu",
-                "--ignore-gpu-blocklist",
-                "--unlimited-storage",
-                "--no-sandbox",
-            ],
-        )
-        print("CHROME_VERSION:", browser.version, flush=True)
-        page = browser.new_page(viewport={"width": 1280, "height": 800})
-        page.on("pageerror", lambda err: page_errors.append(str(err)))
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path="/usr/bin/google-chrome",
+                headless=not use_xvfb,
+                args=chrome_args,
+                env=launch_env,
+            )
+            print("CHROME_VERSION:", browser.version, flush=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        def on_console(msg):
-            line = msg.text
-            console_lines.append(line)
-            if log_f is not None:
-                log_f.write(line + "\n")
+            def on_console(msg):
+                line = msg.text
+                console_lines.append(line)
+                if log_f is not None:
+                    log_f.write(line + "\n")
 
-        page.on("console", on_console)
-        page.goto(url, wait_until="domcontentloaded")
-        start = time.time()
-        max_wait = args.runtime_seconds * args.rounds + 60
-        while True:
-            res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
-            if res.startswith(("PASS", "FAIL")):
-                break
-            if time.time() - start >= max_wait:
-                timed_out = True
-                break
-            time.sleep(2.0)
+            page.on("console", on_console)
+            page.goto(url, wait_until="domcontentloaded")
+            start = time.time()
+            max_wait = args.runtime_seconds * args.rounds + 60
+            while True:
+                res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
+                if res.startswith(("PASS", "FAIL")):
+                    break
+                if time.time() - start >= max_wait:
+                    timed_out = True
+                    break
+                time.sleep(2.0)
 
-        st = page.evaluate(_CANVAS_STATS_JS)
-        rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")
-        tail_text = page.evaluate(
-            "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
-        )
-        browser.close()
-    if log_f is not None:
-        log_f.close()
-    server.shutdown()
+            st = page.evaluate(_CANVAS_STATS_JS)
+            rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")
+            tail_text = page.evaluate(
+                "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
+            )
+            if args.capture_png is not None:
+                try:
+                    args.capture_png.parent.mkdir(parents=True, exist_ok=True)
+                    data_url = page.evaluate(
+                        "() => { const c = document.querySelector('#fex-display'); return (c && c.width > 0 && c.height > 0) ? c.toDataURL('image/png') : ''; }"
+                    )
+                    if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
+                        args.capture_png.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+                    else:
+                        canvas_loc = page.locator("#fex-display")
+                        if canvas_loc.is_visible():
+                            canvas_loc.screenshot(path=str(args.capture_png))
+                except Exception as cap_err:
+                    print(f"CAPTURE_PNG_WARN: {cap_err}", file=sys.stderr, flush=True)
+            browser.close()
+    finally:
+        if xvfb_proc is not None:
+            xvfb_proc.terminate()
+            try:
+                xvfb_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                xvfb_proc.kill()
+                xvfb_proc.wait()
+        if log_f is not None:
+            log_f.close()
+        server.shutdown()
 
     all_text = "\n".join(console_lines) + "\n" + tail_text
     seen: set[str] = set()
     diag_keys = (
         "DXVK_", "[fex-vk", "[fex-thr]", "[fex-sample]", "[fex-slow-sys]", "[fex-mmap",
-        "[TID", "loaddll", "DXVK_RUNNER_", "err:", "warn:", "info:", "debug:", "::vm-test::",
+        "[vulkan-webgpu]", "[fex-webgpu]", "[fex-gpu-worker]", "[TID", "loaddll", "DXVK_RUNNER_", "err:", "warn:", "info:", "debug:", "::vm-test::",
     )
     for line in all_text.splitlines():
         if any(k in line for k in diag_keys) and line not in seen:

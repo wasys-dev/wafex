@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef uint32_t VkBool32;
 typedef uint32_t VkFlags;
@@ -430,37 +431,50 @@ int main(void) {
   VkFence fence = NULL;
   if ((rc = pCreateFence(dev, &fci, NULL, &fence)) != VK_SUCCESS) die_rc("vkCreateFence", rc);
 
-  uint32_t img_idx = 0;
-  if ((rc = pAcquire(dev, sc, UINT64_MAX, NULL, NULL, &img_idx)) != VK_SUCCESS) die_rc("vkAcquireNextImageKHR", rc);
+  typedef VkResult (*PFN_vkResetFences)(VkDevice, uint32_t, const VkFence *);
+  typedef VkResult (*PFN_vkResetCommandBuffer)(VkCommandBuffer, uint32_t);
+  PFN_vkResetFences pResetFences = (PFN_vkResetFences)need_proc(gipa, inst, "vkResetFences");
+  PFN_vkResetCommandBuffer pResetCB = (PFN_vkResetCommandBuffer)need_proc(gipa, inst, "vkResetCommandBuffer");
 
-  VkCommandBufferBeginInfo cbbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
-  if ((rc = pBeginCB(cmd_buf, &cbbi)) != VK_SUCCESS) die_rc("vkBeginCommandBuffer", rc);
+  for (int frame = 0; frame < 12; ++frame) {
+    uint32_t img_idx = 0;
+    if ((rc = pAcquire(dev, sc, UINT64_MAX, NULL, NULL, &img_idx)) != VK_SUCCESS) die_rc("vkAcquireNextImageKHR", rc);
 
-  VkClearValue clear_val;
-  memset(&clear_val, 0, sizeof(clear_val));
-  clear_val.color.float32[0] = 16.0f / 255.0f;
-  clear_val.color.float32[1] = 32.0f / 255.0f;
-  clear_val.color.float32[2] = 64.0f / 255.0f;
-  clear_val.color.float32[3] = 1.0f;
-  VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, rp, fbs[img_idx % img_cnt], {{0, 0}, {256, 256}}, 1, &clear_val};
-  pBeginRP(cmd_buf, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-  pBindPipe(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  pSetVP(cmd_buf, 0, 1, &vp);
-  pSetSc(cmd_buf, 0, 1, &scissor);
-  pDraw(cmd_buf, 3, 1, 0, 0);
-  pEndRP(cmd_buf);
-  if ((rc = pEndCB(cmd_buf)) != VK_SUCCESS) die_rc("vkEndCommandBuffer", rc);
+    if ((rc = pResetCB(cmd_buf, 0)) != VK_SUCCESS) die_rc("vkResetCommandBuffer", rc);
+    VkCommandBufferBeginInfo cbbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
+    if ((rc = pBeginCB(cmd_buf, &cbbi)) != VK_SUCCESS) die_rc("vkBeginCommandBuffer", rc);
 
-  VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cmd_buf, 0, NULL};
-  if ((rc = pSubmit(queue, 1, &si, fence)) != VK_SUCCESS) die_rc("vkQueueSubmit", rc);
-  if ((rc = pWaitFences(dev, 1, &fence, VK_TRUE, UINT64_MAX)) != VK_SUCCESS) die_rc("vkWaitForFences", rc);
+    VkClearValue clear_val;
+    memset(&clear_val, 0, sizeof(clear_val));
+    clear_val.color.float32[0] = 16.0f / 255.0f;
+    clear_val.color.float32[1] = 32.0f / 255.0f;
+    clear_val.color.float32[2] = 64.0f / 255.0f;
+    clear_val.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, rp, fbs[img_idx % img_cnt], {{0, 0}, {256, 256}}, 1, &clear_val};
+    pBeginRP(cmd_buf, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    pBindPipe(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    pSetVP(cmd_buf, 0, 1, &vp);
+    pSetSc(cmd_buf, 0, 1, &scissor);
+    pDraw(cmd_buf, 3, 1, 0, 0);
+    pEndRP(cmd_buf);
+    if ((rc = pEndCB(cmd_buf)) != VK_SUCCESS) die_rc("vkEndCommandBuffer", rc);
 
-  VkResult pres_rc = VK_SUCCESS;
-  VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 0, NULL, 1, &sc, &img_idx, &pres_rc};
-  if ((rc = pPresent(queue, &pi)) != VK_SUCCESS) die_rc("vkQueuePresentKHR", rc);
+    if ((rc = pResetFences(dev, 1, &fence)) != VK_SUCCESS) die_rc("vkResetFences", rc);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cmd_buf, 0, NULL};
+    if ((rc = pSubmit(queue, 1, &si, fence)) != VK_SUCCESS) die_rc("vkQueueSubmit", rc);
+    if ((rc = pWaitFences(dev, 1, &fence, VK_TRUE, UINT64_MAX)) != VK_SUCCESS) die_rc("vkWaitForFences", rc);
 
-  printf("VK_TRIANGLE_PRESENT_OK\n");
-  fflush(stdout);
+    VkResult pres_rc = VK_SUCCESS;
+    VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 0, NULL, 1, &sc, &img_idx, &pres_rc};
+    if ((rc = pPresent(queue, &pi)) != VK_SUCCESS) die_rc("vkQueuePresentKHR", rc);
+
+    if (frame == 0) {
+      printf("VK_TRIANGLE_PRESENT_OK\n");
+      fflush(stdout);
+    }
+    usleep(50000);
+  }
+  usleep(500000);
   dlclose(lib);
   return 0;
 }

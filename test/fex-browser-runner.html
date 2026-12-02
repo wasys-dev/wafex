@@ -146,11 +146,26 @@ function sampleCanvasGeometry() {
   if (!c || c.width === 0 || c.height === 0) {
     return { ok: false, width: 0, height: 0, nonZero: 0, nonBg: 0, uniq: 0, reason: "empty-canvas" };
   }
+  let d = null;
   const ctx = c.getContext("2d");
-  if (!ctx) {
-    return { ok: false, width: c.width, height: c.height, nonZero: -1, nonBg: 0, uniq: 0, reason: "no-2d-ctx" };
+  if (ctx) {
+    d = ctx.getImageData(0, 0, c.width, c.height).data;
+  } else {
+    const gl = c.getContext("webgl2") || c.getContext("webgl");
+    if (gl && typeof gl.readPixels === "function") {
+      const raw = new Uint8Array(c.width * c.height * 4);
+      gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+      d = new Uint8Array(raw.length);
+      const rowBytes = c.width * 4;
+      for (let y = 0; y < c.height; y++) {
+        const srcOff = (c.height - 1 - y) * rowBytes;
+        d.set(raw.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+      }
+    }
   }
-  const d = ctx.getImageData(0, 0, c.width, c.height).data;
+  if (!d) {
+    return { ok: false, width: c.width, height: c.height, nonZero: -1, nonBg: 0, uniq: 0, reason: "no-2d-or-gl-ctx" };
+  }
   const bgR = d[0], bgG = d[1], bgB = d[2], bgA = d[3];
   let nonZero = 0;
   let nonBg = 0;

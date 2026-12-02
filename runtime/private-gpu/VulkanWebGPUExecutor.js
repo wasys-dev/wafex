@@ -1346,6 +1346,7 @@ export function createVulkanWebGPUExecutor({
     let encoder = null;
     let renderPass = null;
     let activeRenderPassDesc = null;
+    let activeRenderPassFormat = format;
     let computePass = null;
     let activeGraphicsPipeline = null;
     let activeGraphicsPipelineEntry = null;
@@ -1433,6 +1434,7 @@ export function createVulkanWebGPUExecutor({
       } catch {} finally {
         encoder = null;
         didRecordEncoderWork = false;
+        activeRenderPassFormat = format;
         invalidateFrameSwapchain();
         pushSlotIndex = 0;
         didDrawSincePush = false;
@@ -1527,6 +1529,7 @@ export function createVulkanWebGPUExecutor({
       }
       resetRenderPassCache();
       activeRenderPassDesc = null;
+      activeRenderPassFormat = format;
       activeGraphicsPipeline = null;
       activeGraphicsPipelineEntry = null;
       resolvePendingQueries();
@@ -1582,7 +1585,11 @@ export function createVulkanWebGPUExecutor({
     };
     const resolveDynamicGraphicsPipeline = (pass, entry) => {
       if (!pass || !entry || !entry.pipelineDesc) return entry?.pipeline;
+      const needsFormatOverride = Boolean(
+        activeRenderPassFormat && entry.colorFormat && activeRenderPassFormat !== entry.colorFormat,
+      );
       const hasOverride =
+        needsFormatOverride ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
         dynamicState.topology !== null ||
@@ -1591,7 +1598,7 @@ export function createVulkanWebGPUExecutor({
         dynamicState.depthCompare !== null ||
         dynamicState.stencilTestEnable !== null;
       if (!hasOverride) {
-        if (activeGraphicsPipeline !== entry.pipeline) {
+        if (activeGraphicsPipeline !== entry.pipeline || (pass === renderPass && passLastPipeline !== entry.pipeline)) {
           pass.setPipeline(entry.pipeline);
           activeGraphicsPipeline = entry.pipeline;
           if (pass === renderPass) passLastPipeline = entry.pipeline;
@@ -1599,7 +1606,7 @@ export function createVulkanWebGPUExecutor({
         }
         return entry.pipeline;
       }
-      const key = `${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -1630,8 +1637,16 @@ export function createVulkanWebGPUExecutor({
             depthStencil.depthCompare = dynamicState.depthCompare;
           }
         }
+        const fragment =
+          needsFormatOverride && base.fragment?.targets
+            ? {
+                ...base.fragment,
+                targets: base.fragment.targets.map((t) => ({ ...t, format: activeRenderPassFormat })),
+              }
+            : base.fragment;
         const variantDesc = {
           ...base,
+          fragment,
           primitive: prim,
           ...(depthStencil ? { depthStencil } : {}),
         };
@@ -1739,12 +1754,12 @@ export function createVulkanWebGPUExecutor({
           }
           if (typeof canvasContext?.configure === "function") {
             const attempts = [
-              { fmt: scFormat, usage: 0x10 | 0x08, copyDst: true },
+              { fmt: scFormat, usage: 0x10 | 0x02, copyDst: true },
               { fmt: scFormat, usage: null, copyDst: false },
             ];
             if (scFormat !== format) {
               attempts.push(
-                { fmt: format, usage: 0x10 | 0x08, copyDst: true },
+                { fmt: format, usage: 0x10 | 0x02, copyDst: true },
                 { fmt: format, usage: null, copyDst: false },
               );
             }
@@ -2237,9 +2252,10 @@ export function createVulkanWebGPUExecutor({
           const topology =
             topoBits === 1 ? "triangle-strip" : topoBits === 2 ? "line-list" : "triangle-list";
           const frontFaceCw = (pFlags & 8) !== 0;
+          const targetFormat = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat ?? format;
           const colorTarget = alphaBlend
             ? {
-                format,
+                format: targetFormat,
                 blend: {
                   color: {
                     srcFactor: "src-alpha",
@@ -2253,7 +2269,7 @@ export function createVulkanWebGPUExecutor({
                   },
                 },
               }
-            : { format };
+            : { format: targetFormat };
           const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
           let targetCount = 1;
           if (typeof fs?.wgsl === "string") {
@@ -2326,6 +2342,7 @@ export function createVulkanWebGPUExecutor({
             kind: "graphics",
             pipeline,
             pipelineDesc,
+            colorFormat: targetFormat,
             variants: new Map(),
             depthEnable,
             pushConstantGroup,
@@ -2355,6 +2372,8 @@ export function createVulkanWebGPUExecutor({
           const offscreenView = isOffscreen ? resolveImageView(cmd.framebufferId) : null;
           const view = offscreenView ?? getFrameSwapchainView();
           const sc = getSwapchainFast(state.activeSwapchainId);
+          const offscreenMeta = offscreenView ? state.imageMeta.get(cmd.framebufferId) : null;
+          activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
           const useDepth = renderPassUsesDepth(cmdIndex);
@@ -2391,6 +2410,9 @@ export function createVulkanWebGPUExecutor({
           const loadOp = (cmd.flags & 1) !== 0 ? "load" : "clear";
           const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
           const sc = state.swapchains.get(state.activeSwapchainId);
+          const firstColorId = cmd.colorImageIds?.[0];
+          const firstMeta = firstColorId ? state.imageMeta.get(firstColorId) : null;
+          activeRenderPassFormat = firstMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
           const clearValue = sanitizeClearColor(cmd);
@@ -2440,13 +2462,8 @@ export function createVulkanWebGPUExecutor({
             pass.setPipeline(entry.pipeline);
             bindPushConstantsIfNeeded(pass, entry);
           } else if (renderPass) {
-            activeGraphicsPipeline = entry.pipeline;
             activeGraphicsPipelineEntry = entry;
-            if (passLastPipeline !== entry.pipeline) {
-              passLastPipeline = entry.pipeline;
-              renderPass.setPipeline(entry.pipeline);
-              bindPushConstantsIfNeeded(renderPass, entry);
-            }
+            resolveDynamicGraphicsPipeline(renderPass, entry);
           }
           break;
         }

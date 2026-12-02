@@ -92,6 +92,7 @@ def main() -> None:
             "/subsystem:console",
             "/entry:mainCRTStartup",
             "/nodefaultlib",
+            "/stack:0x400000",
             f"/out:{out_path}",
             str(obj_path),
             str(k32_lib),
