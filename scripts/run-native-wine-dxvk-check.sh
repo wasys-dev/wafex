@@ -8,6 +8,8 @@ DXVK_TARBALL=""
 PE_PATH=""
 PE_NAME="d3d9-triangle.exe"
 ROOTFS_DIR=""
+ICD_MODE="llvmpipe"
+CAPTURE_PNG=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -17,12 +19,22 @@ while [ "$#" -gt 0 ]; do
     --pe) PE_PATH="$2"; shift 2 ;;
     --pe-name) PE_NAME="$2"; shift 2 ;;
     --rootfs) ROOTFS_DIR="$2"; shift 2 ;;
+    --icd) ICD_MODE="$2"; shift 2 ;;
+    --capture-png) CAPTURE_PNG="$2"; shift 2 ;;
     *)
       echo "Unknown option: $1" >&2
       exit 2
       ;;
   esac
 done
+
+case "$ICD_MODE" in
+  llvmpipe|nvidia|auto) ;;
+  *)
+    echo "Invalid --icd mode: $ICD_MODE (expected llvmpipe, nvidia, or auto)" >&2
+    exit 2
+    ;;
+esac
 
 if [ -z "$WORK_DIR" ] || [ -z "$PRESEED_PREFIX" ] || [ -z "$DXVK_TARBALL" ] || [ -z "$PE_PATH" ]; then
   echo "Usage: $0 --work-dir DIR --preseed-prefix DIR --dxvk-tarball TAR --pe EXE [--pe-name NAME] [--rootfs DIR]" >&2
@@ -110,7 +122,8 @@ if [ -n "$ROOTFS_DIR" ]; then
     for nv_lib in /usr/lib/x86_64-linux-gnu/libnvidia-glsi.so.* \
                   /usr/lib/x86_64-linux-gnu/libnvidia-tls.so.* \
                   /usr/lib/x86_64-linux-gnu/libnvidia-glcore.so.* \
-                  /usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.*; do
+                  /usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.* \
+                  /usr/lib/x86_64-linux-gnu/libnvidia-glvkspirv.so.*; do
       if [ -e "$nv_lib" ]; then
         VK_ARGS+=(--ro-bind "$(realpath "$nv_lib")" "/tmp/host-vulkan/lib/$(basename "$nv_lib")")
       fi
@@ -118,8 +131,14 @@ if [ -n "$ROOTFS_DIR" ]; then
     if [ -e /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so ]; then
       VK_ARGS+=(--ro-bind "$(realpath /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so)" /tmp/host-vulkan/lib/libvulkan_lvp.so)
     fi
+    ICD_CANDIDATES=()
+    case "$4" in
+      llvmpipe) ICD_CANDIDATES=(lvp_icd.json) ;;
+      nvidia) ICD_CANDIDATES=(nvidia_icd.json) ;;
+      auto) ICD_CANDIDATES=(nvidia_icd.json lvp_icd.json) ;;
+    esac
     VK_ICD_LIST=""
-    for icd_name in nvidia_icd.json lvp_icd.json; do
+    for icd_name in "${ICD_CANDIDATES[@]}"; do
       if [ -f "/usr/share/vulkan/icd.d/$icd_name" ]; then
         VK_ICD_LIST="${VK_ICD_LIST:+$VK_ICD_LIST:}/tmp/host-vulkan/icd.d/$icd_name"
       fi
@@ -127,6 +146,7 @@ if [ -n "$ROOTFS_DIR" ]; then
     if [ -n "$VK_ICD_LIST" ]; then
       VK_ARGS+=(--setenv LD_LIBRARY_PATH /tmp/host-vulkan/lib --setenv VK_ICD_FILENAMES "$VK_ICD_LIST")
     fi
+    CAPTURE_OUT="$5"
     bwrap \
       --ro-bind "$ROOTFS_DIR" / \
       --dev-bind /dev /dev \
@@ -143,8 +163,15 @@ if [ -n "$ROOTFS_DIR" ]; then
       --setenv WINELOADER /usr/lib/wine/wine64 \
       --setenv WINEDLLOVERRIDES "d3d9,d3d10core,d3d11,dxgi=n,b" \
       --setenv DXVK_LOG_LEVEL "info" \
-      /bin/sh -c "/usr/lib/wine/wine64 \"C:\\\\windows\\\\system32\\\\$PE_NAME\"; rc=\$?; /usr/lib/wine/wineserver64 -k >/dev/null 2>&1 || true; exit \$rc"
-  ' _ "$ROOTFS_DIR" "$WORK_DIR/prefix" "$PE_NAME"
+      /bin/sh -c "/usr/lib/wine/wine64 \"C:\\\\windows\\\\system32\\\\$PE_NAME\"; rc=\$?; exit \$rc"
+    rc=$?
+    if [ -n "$CAPTURE_OUT" ]; then
+      mkdir -p "$(dirname "$CAPTURE_OUT")"
+      xwd -root -silent | convert xwd:- "$CAPTURE_OUT" >/dev/null 2>&1 || true
+    fi
+    bwrap --ro-bind "$ROOTFS_DIR" / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$PREFIX_DIR" /tmp/wineprefix --setenv HOME /root --setenv WINEPREFIX /tmp/wineprefix --setenv WINEARCH win64 /usr/lib/wine/wineserver64 -k >/dev/null 2>&1 || true
+    exit $rc
+  ' _ "$ROOTFS_DIR" "$WORK_DIR/prefix" "$PE_NAME" "$ICD_MODE" "$CAPTURE_PNG"
   WINE_RC=$?
   set -e
 else
