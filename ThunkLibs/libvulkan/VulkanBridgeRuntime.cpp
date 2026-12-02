@@ -914,6 +914,18 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
   if (fence) {
     fence->Signal();
   }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> acq_count{0};
+    const uint32_t call_idx = acq_count.fetch_add(1u, std::memory_order_relaxed);
+    if (call_idx < 8u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkAcquireNextImageKHR #%u sc=%u img=%u\n",
+          call_idx + 1u, swapchain->id, *pImageIndex);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   return VK_SUCCESS;
 }
 
