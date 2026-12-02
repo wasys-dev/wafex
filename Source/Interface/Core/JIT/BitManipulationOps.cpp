@@ -38,8 +38,12 @@ namespace {
     EmitValue(Function, Context.IR, First, Context.GuestEntry);
     NormalizeIntegerTop(Function, Size);
     Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, Context.IR, Second, Context.GuestEntry);
-    NormalizeIntegerTop(Function, Size);
+    if (IsSameOperand(First, Second)) {
+      Function.LocalGet(WasmScratchLocal0);
+    } else {
+      EmitValue(Function, Context.IR, Second, Context.GuestEntry);
+      NormalizeIntegerTop(Function, Size);
+    }
     Function.LocalSet(WasmScratchLocal1);
   }
 
@@ -84,18 +88,20 @@ namespace {
       Function.I64Or();
       Function.LocalSet(DestinationLocal);
 
-      if (IsDeposit) {
-        Function.LocalGet(WasmScratchLocal0);
-        Function.I64Const(1);
-        Function.I64ShrU();
-        Function.LocalSet(WasmScratchLocal0);
-      } else {
-        Function.LocalGet(WasmScratchLocal2);
-        Function.I64Const(1);
-        Function.I64Shl();
-        Function.LocalSet(WasmScratchLocal2);
+      if (Bit + 1 < Width) {
+        if (IsDeposit) {
+          Function.LocalGet(WasmScratchLocal0);
+          Function.I64Const(1);
+          Function.I64ShrU();
+          Function.LocalSet(WasmScratchLocal0);
+        } else {
+          Function.LocalGet(WasmScratchLocal2);
+          Function.I64Const(1);
+          Function.I64Shl();
+          Function.LocalSet(WasmScratchLocal2);
+        }
+        EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
       }
-      EmitRemoveLowestSetMaskBit(Function, WasmScratchLocal1);
     }
   }
 } // namespace
@@ -148,6 +154,25 @@ void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::I
     // FEX IR defines a width in [0, 63], with zero meaning all ones. Wasm's
     // i64 shift has the same modulo-64 shift-count behavior as AArch64 LSLV,
     // which also keeps the native result stable outside the IR input range.
+    if (!Op->BitWidth.IsInvalid() && !Op->BitWidth.IsImmediate()) {
+      const auto* WidthHeader = Context.IR.GetOp<IR::IROp_Header>(Op->BitWidth);
+      uint64_t BitWidth = 0;
+      bool IsConst = false;
+      if (WidthHeader->Op == IR::IROps::OP_INLINECONSTANT) {
+        BitWidth = Context.IR.GetOp<IR::IROp_InlineConstant>(Op->BitWidth)->Constant;
+        IsConst = true;
+      } else if (WidthHeader->Op == IR::IROps::OP_CONSTANT) {
+        BitWidth = Context.IR.GetOp<IR::IROp_Constant>(Op->BitWidth)->Constant;
+        IsConst = true;
+      }
+      if (IsConst) {
+        const uint64_t Mask = BitWidth == 0 ? ~uint64_t {0} : ((~uint64_t {0} << (BitWidth & 63)) ^ ~uint64_t {0});
+        Function.I64Const(static_cast<int64_t>(Mask));
+        Function.LocalSet(DestinationLocal);
+        return;
+      }
+    }
+
     EmitValue(Function, Context.IR, Op->BitWidth, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal0);
     Function.I64Const(-1);

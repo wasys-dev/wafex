@@ -919,6 +919,16 @@ VkResult vkGetFenceStatus(VkDevice a, VkFence b) { return fex_vkGetFenceStatus(a
 VkResult vkResetDescriptorPool(VkDevice a, VkDescriptorPool b, VkFlags c) {
   return fex_vkResetDescriptorPool(a, b, c);
 }
+VkResult vkFreeDescriptorSets(VkDevice, VkDescriptorPool, uint32_t, const void*) {
+  return VK_SUCCESS;
+}
+void vkCmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {}
+void vkGetRenderAreaGranularity(VkDevice, VkRenderPass, VkExtent2D* pGranularity) {
+  if (pGranularity) {
+    pGranularity->width = 1u;
+    pGranularity->height = 1u;
+  }
+}
 void vkGetPhysicalDeviceExternalSemaphoreProperties(
     VkPhysicalDevice a, const VkPhysicalDeviceExternalSemaphoreInfo* b,
     VkExternalSemaphoreProperties* c) {
@@ -1335,6 +1345,9 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkMergePipelineCaches", reinterpret_cast<PFN_vkVoidFunction>(&vkMergePipelineCaches)},
     {"vkGetFenceStatus", reinterpret_cast<PFN_vkVoidFunction>(&vkGetFenceStatus)},
     {"vkResetDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&vkResetDescriptorPool)},
+    {"vkFreeDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&vkFreeDescriptorSets)},
+    {"vkCmdFillBuffer", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdFillBuffer)},
+    {"vkGetRenderAreaGranularity", reinterpret_cast<PFN_vkVoidFunction>(&vkGetRenderAreaGranularity)},
     {"vkCreateSamplerYcbcrConversion", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSamplerYcbcrConversion)},
     {"vkCreateSamplerYcbcrConversionKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateSamplerYcbcrConversionKHR)},
     {"vkDestroySamplerYcbcrConversion", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroySamplerYcbcrConversion)},
