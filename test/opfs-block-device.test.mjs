@@ -1076,3 +1076,140 @@ test("OpfsBlockWorker reuses and grows scratch Uint8Array buffer across reads an
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockDevice: touchPage skips redundant Map reinsertion on MRU hits while preserving LRU order", async () => {
+  const root = createMockOpfsRoot();
+  const dev = await createOpfsBlockDevice({
+    fileName: "mru-skip.img",
+    capacity: 16384,
+    pageSize: 4096,
+    maxCachedBytes: 8192,
+    storageRoot: root,
+  });
+
+  const origDelete = Map.prototype.delete;
+  const origSet = Map.prototype.set;
+  let numericDeletes = 0;
+  let numericSets = 0;
+  const isPageEntry = (val) => val && typeof val === "object" && "dirty" in val && val.data instanceof Uint8Array;
+  Map.prototype.delete = function (key) {
+    if (typeof key === "number" && isPageEntry(this.get(key))) numericDeletes += 1;
+    return origDelete.call(this, key);
+  };
+  Map.prototype.set = function (key, value) {
+    if (typeof key === "number" && isPageEntry(value)) numericSets += 1;
+    return origSet.call(this, key, value);
+  };
+
+  try {
+    const buf = new Uint8Array(512);
+    // Miss page 0, miss page 1 -> cache order: [0, 1] (1 is MRU tail)
+    await dev.read(0, buf);
+    await dev.read(4096, buf);
+    const afterMissesDeletes = numericDeletes;
+    const afterMissesSets = numericSets;
+
+    // Repeated hits on MRU page 1 must not delete/reinsert in Map.
+    await dev.read(4096 + 512, buf);
+    await dev.read(4096 + 1024, buf);
+    assert.equal(numericDeletes, afterMissesDeletes);
+    assert.equal(numericSets, afterMissesSets);
+    assert.equal(dev.getStats().mruPageHits, 2);
+
+    // Hit on non-MRU page 0 promotes page 0 to MRU tail: [1, 0].
+    await dev.read(512, buf);
+    assert.equal(numericDeletes, afterMissesDeletes + 1);
+    assert.equal(numericSets, afterMissesSets + 1);
+
+    // Subsequent hit on page 0 skips Map reinsertion again.
+    await dev.read(1024, buf);
+    assert.equal(numericDeletes, afterMissesDeletes + 1);
+    assert.equal(numericSets, afterMissesSets + 1);
+
+    // Miss on page 2 must evict LRU page 1, keeping page 0 cached.
+    await dev.read(8192, buf);
+    const statsBeforeCheck = dev.getStats();
+    assert.equal(statsBeforeCheck.evictions, 1);
+    assert.equal(statsBeforeCheck.cacheMisses, 3);
+
+    // Page 0 is still a cache hit; page 1 is a cache miss.
+    await dev.read(0, buf);
+    assert.equal(dev.getStats().cacheMisses, 3);
+    await dev.read(4096, buf);
+    assert.equal(dev.getStats().cacheMisses, 4);
+  } finally {
+    Map.prototype.delete = origDelete;
+    Map.prototype.set = origSet;
+    await dev.close();
+  }
+});
+
+test("OpfsBlockDevice: single-page full-page aligned write miss skips OPFS read and aligned read hit returns exact data", async () => {
+  const backing = new Uint8Array(16384);
+  let opfsReadCalls = 0;
+  let opfsWriteCalls = 0;
+
+  const mockFileHandle = {
+    async createSyncAccessHandle() {
+      return {
+        getSize() {
+          return backing.byteLength;
+        },
+        truncate() {},
+        read(buf, opts = {}) {
+          opfsReadCalls += 1;
+          const at = opts.at ?? 0;
+          buf.set(backing.subarray(at, at + buf.byteLength));
+          return buf.byteLength;
+        },
+        write(buf, opts = {}) {
+          opfsWriteCalls += 1;
+          const at = opts.at ?? 0;
+          backing.set(buf, at);
+          return buf.byteLength;
+        },
+        flush() {},
+        close() {},
+      };
+    },
+  };
+  const mockRoot = {
+    async getFileHandle() {
+      return mockFileHandle;
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    fileName: "aligned-fastpath.img",
+    capacity: 16384,
+    pageSize: 4096,
+    maxCachedBytes: 16384,
+    storageRoot: mockRoot,
+  });
+
+  const payload = new Uint8Array(4096);
+  for (let i = 0; i < payload.byteLength; i++) {
+    payload[i] = (i * 17 + 3) & 0xff;
+  }
+
+  // Full-page aligned write on cache miss should not read old page from OPFS.
+  const written = await dev.write(4096, payload);
+  assert.equal(written, 4096);
+  assert.equal(opfsReadCalls, 0);
+  assert.equal(dev.getStats().cacheMisses, 1);
+  assert.equal(dev.getStats().dirtyPageCount, 1);
+
+  // Full-page aligned read on cache hit should return exact bytes without OPFS I/O.
+  const out = new Uint8Array(4096);
+  const readBytes = dev.read(4096, out);
+  assert.equal(readBytes, 4096);
+  assert.equal(opfsReadCalls, 0);
+  assert.deepEqual(out, payload);
+  assert.equal(dev.getStats().mruPageHits, 1);
+
+  // Flush and verify backing store received the full page.
+  await dev.flush();
+  assert.equal(opfsWriteCalls, 1);
+  assert.deepEqual(backing.subarray(4096, 8192), payload);
+  await dev.close();
+});
