@@ -302,3 +302,30 @@ test("AudioImports hdrU32 and power-of-2 ring wraparound handle S32LE and F32LE 
   assert.deepEqual(Array.from(chunks[1]), [-0.25, 0.125, -0.125]);
   audio.retire();
 });
+
+test("AudioImports unaligned DataView fallback handles S16LE/F32LE/S32LE cleanly", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c.samples.slice()),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const ringOffset = 4097; // intentionally unaligned -> lazy DataView fallback
+  const capBytes = 12;
+  const h = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  assert.ok(h > 0);
+
+  const f1 = new Float32Array([0.5, -0.25]);
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(f1.buffer));
+  assert.equal(api.stream_write_notify(h, 8), 8);
+
+  const f2 = new Float32Array([0.75, -0.5]); // wraps around 12-byte ring
+  writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(f2.buffer));
+  assert.equal(api.stream_write_notify(h, 8), 8);
+
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(Array.from(chunks[0]), [0.5, -0.25]);
+  assert.deepEqual(Array.from(chunks[1]), [0.75, -0.5]);
+  audio.retire();
+});
