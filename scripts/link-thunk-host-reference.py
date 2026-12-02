@@ -19,9 +19,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 
 
@@ -72,7 +74,25 @@ def fail(message: str) -> "NoReturn":
     raise SystemExit(f"link-thunk-host-reference: {message}")
 
 
+def validate_data_import_name(name: str) -> None:
+    if not name or name.startswith("#"):
+        fail("data import names must be nonempty and cannot start with '#'")
+    if name[0].isspace() or name[-1].isspace():
+        fail(f"data import has leading or trailing whitespace: {name!r}")
+    if any(character in name for character in ("\n", "\r", "\x00")):
+        fail("data import name contains a line break or NUL")
+
+
+def resolve_existing_path(path: Path, label: str) -> Path:
+    try:
+        return path.resolve(strict=True)
+    except OSError as error:
+        fail(f"{label} does not exist or cannot be resolved ({path}): {error}")
+
+
 def final_target_command(build_dir: Path, target: str, object_rel: Path) -> list[str]:
+    if shutil.which("ninja") is None:
+        fail("ninja executable is required in PATH")
     result = subprocess.run(
         ["ninja", "-C", str(build_dir), "-t", "commands", target],
         check=False,
@@ -425,16 +445,27 @@ def main() -> int:
     parser.add_argument("--run-private-command", type=Path, default=DEFAULT_RUNNER)
     args = parser.parse_args()
 
-    build_dir = args.build_dir.resolve(strict=True)
-    runner = args.run_private_command.resolve(strict=True)
+    build_dir = resolve_existing_path(args.build_dir, "--build-dir")
+    if not build_dir.is_dir():
+        fail(f"--build-dir is not a directory: {build_dir}")
+    runner = resolve_existing_path(args.run_private_command, "--run-private-command")
+    if not runner.is_file() or not os.access(runner, os.X_OK):
+        fail(f"--run-private-command is not an executable file: {runner}")
+    if args.output_dir.is_symlink() or (args.output_dir.exists() and not args.output_dir.is_dir()):
+        fail(f"--output-dir must be a directory (not a symlink or file): {args.output_dir}")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    if args.output_module is not None and (
+        args.output_module.is_symlink() or (args.output_module.exists() and args.output_module.is_dir())
+    ):
+        fail(f"--output-module must not be a symlink or directory: {args.output_module}")
     if args.implementation_library_reference_link:
         if args.provider is not None or args.data_import or args.test_library is not None:
             fail(
                 "implementation-library reference mode does not take a provider, data-import, "
                 "or --test-library validation input"
             )
+        resolve_existing_path(build_dir / TEST_LIBRARY_OBJECT_REL, "test-library object")
         output_module = (
             args.output_module.resolve()
             if args.output_module is not None
@@ -448,9 +479,9 @@ def main() -> int:
         )
     if args.provider is None:
         fail("host-thunk reference mode requires --provider")
-    provider = args.provider.resolve(strict=True)
-    object_path = (build_dir / OBJECT_REL).resolve(strict=True)
-    test_library = args.test_library.resolve(strict=True) if args.test_library else None
+    provider = resolve_existing_path(args.provider, "--provider")
+    object_path = resolve_existing_path(build_dir / OBJECT_REL, "Host.cpp.o")
+    test_library = resolve_existing_path(args.test_library, "--test-library") if args.test_library else None
     if not stub_generator.is_file():
         fail(f"published provider stub generator is missing: {stub_generator}")
     if not provider.is_file() or not object_path.is_file():
@@ -459,6 +490,8 @@ def main() -> int:
         fail("test library is not a regular file")
     if len(set(args.data_import)) != len(args.data_import):
         fail("--data-import symbols must not be repeated")
+    for symbol in args.data_import:
+        validate_data_import_name(symbol)
     provider_export_kinds = wasm_export_kinds(provider)
     if test_library is not None:
         test_library_exports = wasm_export_kinds(test_library)

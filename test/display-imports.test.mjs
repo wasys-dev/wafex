@@ -643,3 +643,60 @@ test("GpuDisplayPresenter reuses Canvas2D ImageData with Uint8Array input and Mu
   assert.deepEqual(Array.from(read.subarray(0, 8)), [9, 10, 11, 12, 13, 14, 15, 16]);
   comp.destroy();
 });
+
+test("DisplayImports stress-tests input-ring wraparound (including uint32 head/tail wrap) and dirty-rect edge boundaries", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const events = [];
+  const sharedRing = createSharedInputRing(4);
+  const disp = createDisplayImports({
+    memory,
+    sharedInputRing: sharedRing,
+    onPresent: (ev) => events.push({ x: ev.x, y: ev.y, w: ev.width, h: ev.height }),
+  });
+  const api = disp.imports.fex_disp_v1;
+
+  // 1. Corrupt/undersized shared ring guards
+  assert.equal(pushEventToSharedRing(new ArrayBuffer(8), { type: 1 }), false);
+  const badCap = new ArrayBuffer(16 + 32);
+  new Int32Array(badCap)[2] = 999; // capacity exceeds byteLength
+  assert.equal(pushEventToSharedRing(badCap, { type: 1 }), false);
+
+  // 2. Wraparound stress on capacity=4 ring across uint32 boundary (0xfffffffe -> 2)
+  const ringWords = new Int32Array(sharedRing);
+  ringWords[0] = -2; // 0xfffffffe
+  ringWords[1] = -2; // 0xfffffffe
+  const guestRingPtr = 4096n;
+  const guestDv = new DataView(memory.buffer, Number(guestRingPtr), 16 + 8 * 32);
+  guestDv.setUint32(8, 8, true);
+
+  for (let round = 0; round < 10; round++) {
+    for (let k = 0; k < 4; k++) {
+      assert.equal(
+        pushEventToSharedRing(sharedRing, { type: 2, timestampMs: round * 10 + k, keyOrButton: k + 1 }),
+        true,
+      );
+    }
+    // 5th push must fail when ring is full
+    assert.equal(pushEventToSharedRing(sharedRing, { type: 2 }), false);
+    assert.equal(api.poll_events(0, guestRingPtr, 8), 4);
+    for (let k = 0; k < 4; k++) {
+      assert.equal(guestDv.getUint32(16 + k * 32 + 4, true), round * 10 + k);
+      assert.equal(guestDv.getInt32(16 + k * 32 + 8, true), k + 1);
+    }
+  }
+
+  // 3. Dirty-rect boundary checks: off-top, off-right, 0x0 full-frame, and 1x1 bottom-right corner
+  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 8192n, 16);
+  assert.equal(api.surface_present(h, 0, -4, 4, 4, 0), 0); // completely above
+  assert.equal(api.surface_present(h, 4, 0, 2, 4, 0), 0); // completely right
+  assert.equal(events.length, 0);
+
+  assert.equal(api.surface_present(h, 0, 0, 0, 0, 0), 0); // 0x0 -> full surface
+  assert.equal(api.surface_present(h, 3, 3, 10, 10, 0), 0); // bottom-right 1x1 clamp
+  assert.deepEqual(events, [
+    { x: 0, y: 0, w: 4, h: 4 },
+    { x: 3, y: 3, w: 1, h: 1 },
+  ]);
+
+  disp.close();
+});
