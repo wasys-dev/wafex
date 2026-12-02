@@ -60,10 +60,14 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
   if (IROp->Op == IR::IROps::OP_NZCVSELECT) {
     (void)RequireIntegerBitWidth(IROp->Size);
     const auto* Select = IR.GetOp<IR::IROp_NZCVSelect>(CodeNode);
-    EmitValue(Function, IR, Select->TrueVal, GuestEntry);
-    EmitValue(Function, IR, Select->FalseVal, GuestEntry);
-    EmitNZCVCondition(Function, Select->Cond);
-    Function.Select();
+    if (IsSameOperand(Select->TrueVal, Select->FalseVal)) {
+      EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+    } else {
+      EmitValue(Function, IR, Select->TrueVal, GuestEntry);
+      EmitValue(Function, IR, Select->FalseVal, GuestEntry);
+      EmitNZCVCondition(Function, Select->Cond);
+      Function.Select();
+    }
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
@@ -545,13 +549,17 @@ void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IR
     Function.I64And();
   }
   Function.LocalSet(WasmScratchLocal0);
-  EmitValue(Function, IR, Src2, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
-    Function.I64And();
+  uint32_t Src2Local = WasmScratchLocal0;
+  if (!IsSameOperand(Src1, Src2)) {
+    EmitValue(Function, IR, Src2, GuestEntry);
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+      Function.I64And();
+    }
+    Function.LocalSet(WasmScratchLocal1);
+    Src2Local = WasmScratchLocal1;
   }
-  Function.LocalSet(WasmScratchLocal1);
-  Wasm64::EmitAddSubNZCV(Function, Width, !IsAdd, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
+  Wasm64::EmitAddSubNZCV(Function, Width, !IsAdd, WasmScratchLocal0, Src2Local, WasmArithmeticResultLocal);
 
   // The helper leaves packed flags on the stack and preserves both input
   // locals. Src2 is dead after this op, so use its local to stage flags.
@@ -661,6 +669,16 @@ void LoweringContext::Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   if (IdentityOperand.has_value()) {
     EmitValue(Function, IR, *IdentityOperand, GuestEntry);
     NormalizeResult();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+  if (IsSameOperand(Src1, Src2)) {
+    if (IROp->Op == IR::IROps::OP_XOR) {
+      Function.I64Const(0);
+    } else {
+      EmitValue(Function, IR, Src1, GuestEntry);
+      NormalizeResult();
+    }
     Function.LocalSet(DestLocal);
     return;
   }
@@ -920,10 +938,6 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
     Function.I64Const(LSB);
     Function.I64ShrU();
   }
-  if (Width != BitWidth) {
-    Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
-    Function.I64And();
-  }
   if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
     // Values live in i64 locals even for i32 IR. Move the extracted sign
     // bit to bit 63 before the arithmetic shift, then normalize the result.
@@ -932,8 +946,13 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
     Function.I64Shl();
     Function.I64Const(Shift);
     Function.I64ShrS();
+    NormalizeIntegerTop(Function, IROp->Size);
+  } else if (Width != BitWidth) {
+    Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
+    Function.I64And();
+  } else {
+    NormalizeIntegerTop(Function, IROp->Size);
   }
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -960,15 +979,20 @@ void LoweringContext::Op_Parity(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Function.I64Const(1);
   Function.I64ShrU();
   Function.I64Xor();
-  if (Parity->Invert) {
-    Function.I64Const(0xffff'ffff);
-    Function.I64Xor();
-  }
   if (Parity->Mask) {
     Function.I64Const(1);
     Function.I64And();
+    if (Parity->Invert) {
+      Function.I64Const(1);
+      Function.I64Xor();
+    }
+  } else {
+    if (Parity->Invert) {
+      Function.I64Const(0xffff'ffff);
+      Function.I64Xor();
+    }
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   }
-  NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
