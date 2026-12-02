@@ -10,6 +10,7 @@ same provider before writing LLD's --allow-undefined-file input.
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -108,10 +109,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         provider = args.provider.resolve(strict=True)
         tool = args.import_stub_tool.resolve(strict=True)
-        if not provider.is_file():
-            raise ProviderFormatError("provider path is not a regular file")
-        if not tool.is_file() or not tool.stat().st_mode & 0o111:
+        if not provider.is_file() or provider.stat().st_size < len(WASM_V1_HEADER):
+            raise ProviderFormatError("provider path is not a valid WebAssembly file")
+        if not tool.is_file() or not os.access(tool, os.X_OK):
             raise ProviderFormatError("SDK wasm-linux-write-import-stub tool is not executable")
+        for out_label, out_path in (("--stub-output", args.stub_output), ("--allow-output", args.allow_output)):
+            if out_path.is_symlink() or (out_path.exists() and out_path.is_dir()):
+                raise ProviderFormatError(f"{out_label} must not be a symlink or directory: {out_path}")
+        stub_output = args.stub_output.resolve()
+        allow_output = args.allow_output.resolve()
+        if stub_output == allow_output:
+            raise ProviderFormatError("--stub-output and --allow-output must be distinct paths")
+        if stub_output in (provider, tool) or allow_output in (provider, tool):
+            raise ProviderFormatError("output paths must not overwrite --provider or --import-stub-tool")
         if len(set(args.data_import)) != len(args.data_import):
             raise ProviderFormatError("data import symbols must not be repeated")
 
