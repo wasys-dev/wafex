@@ -885,7 +885,7 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> sc_count{0};
     const uint32_t idx = sc_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 32u) {
+    if (idx < 8u) {
       char buf[160];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -951,7 +951,7 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> present_count{0};
     const uint32_t idx = present_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 32u) {
+    if (idx < 8u) {
       char buf[160];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -2970,6 +2970,24 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
                              VkBool32 waitAll, uint64_t timeout) {
   (void)device;
   if (fenceCount == 0u || !pFences) {
+    return VK_SUCCESS;
+  }
+  // Lock-free fast-path when requested fences are already signaled.
+  bool all_signaled = true;
+  for (uint32_t i = 0; i < fenceCount; ++i) {
+    VkFence f = pFences[i];
+    if (!f) {
+      continue;
+    }
+    if (f->signaled.load(std::memory_order_acquire)) {
+      if (!waitAll) {
+        return VK_SUCCESS;
+      }
+    } else {
+      all_signaled = false;
+    }
+  }
+  if (waitAll && all_signaled) {
     return VK_SUCCESS;
   }
   bool any_signaled = false;
