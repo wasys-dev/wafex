@@ -1384,21 +1384,40 @@ static void fexfn_impl_libvulkan_fex_vkCmdCopyBufferToImage(VkCommandBuffer a, V
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) {
-  (void)c;
-  return ::fex_vkWaitForFences(a, b, nullptr, d, e);
+  if (b == 0) {
+    return ::fex_vkWaitForFences(a, 0, nullptr, d, e);
+  }
+  if (!c) return VK_ERROR_INITIALIZATION_FAILED;
+  auto local_fences = AllocHostBuf<VkFence>(b);
+  if (!local_fences ||
+      !FEXWasmReadThunkArguments(local_fences.get(), reinterpret_cast<uint64_t>(c), static_cast<size_t>(b) * sizeof(VkFence))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return ::fex_vkWaitForFences(a, b, local_fences.get(), d, e);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkResetFences(VkDevice a, uint32_t b, const VkFence* c) {
-  (void)c;
-  return ::fex_vkResetFences(a, b, nullptr);
+  if (b == 0) {
+    return ::fex_vkResetFences(a, 0, nullptr);
+  }
+  if (!c) return VK_ERROR_INITIALIZATION_FAILED;
+  auto local_fences = AllocHostBuf<VkFence>(b);
+  if (!local_fences ||
+      !FEXWasmReadThunkArguments(local_fences.get(), reinterpret_cast<uint64_t>(c), static_cast<size_t>(b) * sizeof(VkFence))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return ::fex_vkResetFences(a, b, local_fences.get());
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateFence(VkDevice a, const VkFenceCreateInfo* b, const void* c, VkFence* d) {
-  (void)b;
   (void)c;
   if (!d) return VK_ERROR_INITIALIZATION_FAILED;
+  VkFenceCreateInfo local_ci{};
+  if (b && !FEXWasmReadThunkArguments(&local_ci, reinterpret_cast<uint64_t>(b), sizeof(local_ci))) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   VkFence local_f = nullptr;
-  const VkResult rc = ::fex_vkCreateFence(a, nullptr, nullptr, &local_f);
+  const VkResult rc = ::fex_vkCreateFence(a, b ? &local_ci : nullptr, nullptr, &local_f);
   if (rc == VK_SUCCESS && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(d), &local_f, sizeof(local_f))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }

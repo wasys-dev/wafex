@@ -6,6 +6,7 @@
 #endif
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestProcMaps.h"
 #include "FEXWasm/TailCache.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
@@ -29,6 +30,7 @@
 #include <limits>
 #include <shared_mutex>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace FEX::HLE {
@@ -97,13 +99,22 @@ namespace {
     if (Len <= 0) {
       return;
     }
-    const size_t Clamped = static_cast<size_t>(Len > 255 ? 255 : Len);
+    const size_t Clamped = static_cast<size_t>(Len > 319 ? 319 : Len);
     const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
     (void)Ignored;
   }
 
   long GetSpinTraceTid() {
     return static_cast<long>(::syscall(SYS_gettid));
+  }
+
+  uint64_t GetSpinTraceMonotonicMs() noexcept {
+    struct timespec Ts {};
+    if (::clock_gettime(CLOCK_MONOTONIC, &Ts) != 0) {
+      return 0;
+    }
+    return static_cast<uint64_t>(Ts.tv_sec) * 1000ull +
+           static_cast<uint64_t>(Ts.tv_nsec) / 1000000ull;
   }
 
   uint64_t RunDispatchLoop(Context::ContextImpl* CTX, Core::CpuStateFrame* Frame, DispatchMode Mode) {
@@ -133,9 +144,14 @@ namespace {
     const bool TraceSpin = IsWasmSpinTraceEnabled();
     uint64_t BlocksSinceSyscall = 0;
     uint64_t SyscallCount = 0;
+    uint64_t StepCount = 0;
+    uint64_t ContinueCount = 0;
+    uint64_t SampleLastMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
     uint64_t PrevRIP = 0;
     uint32_t SpinReports = 0;
     uint32_t SysSpinReports = 0;
+    uint32_t SampleReports = 0;
+    uint32_t SlowSysReports = 0;
     if (TraceSpin && WasmSpinThreadEntryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
       char Buf[256];
       const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-thr] tid=%ld mode=%u start_rip=0x%llx rsp=0x%llx\n",
@@ -204,13 +220,51 @@ namespace {
         continue;
       }
 
+      if (TraceSpin) {
+        ++StepCount;
+        if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
+          ++ContinueCount;
+        } else if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
+          ++SyscallCount;
+        }
+        if ((StepCount & 255ull) == 0 && SampleReports < 30u) {
+          const uint64_t NowMs = GetSpinTraceMonotonicMs();
+          const uint64_t DtMs = NowMs >= SampleLastMs ? (NowMs - SampleLastMs) : 0ull;
+          if (DtMs >= 2000ull) {
+            SampleLastMs = NowMs;
+            ++SampleReports;
+            char ModName[64] {"[unknown]"};
+            uint64_t ModOff = 0;
+            (void)FEX::HLE::TryResolveGuestRIPMapping(
+              Frame, Frame->State.rip, ModName, sizeof(ModName), &ModOff);
+            const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+            const uint64_t SysNum =
+              CTX->Config.Is64BitMode ? RawSys : static_cast<uint32_t>(RawSys);
+            char Buf[320];
+            const int Len = std::snprintf(
+              Buf, sizeof(Buf),
+              "[fex-sample] tid=%ld dt_ms=%llu steps=%llu cont=%llu sys_cnt=%llu reason=%llu sys=%llu rip=0x%llx prev=0x%llx rsp=0x%llx mod=%s+0x%llx\n",
+              GetSpinTraceTid(), static_cast<unsigned long long>(DtMs),
+              static_cast<unsigned long long>(StepCount),
+              static_cast<unsigned long long>(ContinueCount),
+              static_cast<unsigned long long>(SyscallCount),
+              static_cast<unsigned long long>(Reason),
+              static_cast<unsigned long long>(SysNum),
+              static_cast<unsigned long long>(Frame->State.rip),
+              static_cast<unsigned long long>(PrevRIP),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSP]),
+              ModName, static_cast<unsigned long long>(ModOff));
+            WriteSpinTraceLine(Buf, Len);
+          }
+        }
+      }
+
       if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
         BlocksSinceSyscall = 0;
         const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
         const uint64_t SyscallNumber =
           CTX->Config.Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
         if (TraceSpin) {
-          ++SyscallCount;
           if ((SyscallCount == 50000 || SyscallCount == 250000 || SyscallCount == 1000000) && SysSpinReports < 4) {
             ++SysSpinReports;
             char Buf[256];
@@ -261,10 +315,52 @@ namespace {
             RIP = static_cast<uint32_t>(RIP + 2);
           }
         } else {
+          const uint64_t SysStartMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
           CTX->SyscallHandler->HandleSyscall(Frame);
+          if (TraceSpin && SlowSysReports < 10u) {
+            const uint64_t SysElapsedMs = GetSpinTraceMonotonicMs() - SysStartMs;
+            if (SysElapsedMs > 5000ull) {
+              ++SlowSysReports;
+              char ModName[64] {"[unknown]"};
+              uint64_t ModOff = 0;
+              (void)FEX::HLE::TryResolveGuestRIPMapping(
+                Frame, CurrentRIP, ModName, sizeof(ModName), &ModOff);
+              char Buf[320];
+              const int Len = std::snprintf(
+                Buf, sizeof(Buf),
+                "[fex-slow-sys] tid=%ld ms=%llu sys=%llu rip=0x%llx mod=%s+0x%llx\n",
+                GetSpinTraceTid(), static_cast<unsigned long long>(SysElapsedMs),
+                static_cast<unsigned long long>(SyscallNumber),
+                static_cast<unsigned long long>(CurrentRIP), ModName,
+                static_cast<unsigned long long>(ModOff));
+              WriteSpinTraceLine(Buf, Len);
+            }
+          }
         }
 #else
-        CTX->SyscallHandler->HandleSyscall(Frame);
+        {
+          const uint64_t SysStartMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
+          CTX->SyscallHandler->HandleSyscall(Frame);
+          if (TraceSpin && SlowSysReports < 10u) {
+            const uint64_t SysElapsedMs = GetSpinTraceMonotonicMs() - SysStartMs;
+            if (SysElapsedMs > 5000ull) {
+              ++SlowSysReports;
+              char ModName[64] {"[unknown]"};
+              uint64_t ModOff = 0;
+              (void)FEX::HLE::TryResolveGuestRIPMapping(
+                Frame, CurrentRIP, ModName, sizeof(ModName), &ModOff);
+              char Buf[320];
+              const int Len = std::snprintf(
+                Buf, sizeof(Buf),
+                "[fex-slow-sys] tid=%ld ms=%llu sys=%llu rip=0x%llx mod=%s+0x%llx\n",
+                GetSpinTraceTid(), static_cast<unsigned long long>(SysElapsedMs),
+                static_cast<unsigned long long>(SyscallNumber),
+                static_cast<unsigned long long>(CurrentRIP), ModName,
+                static_cast<unsigned long long>(ModOff));
+              WriteSpinTraceLine(Buf, Len);
+            }
+          }
+        }
 #endif
 
         if (Mode == DispatchMode::Normal && DeferredWasmSignalExit.Active &&

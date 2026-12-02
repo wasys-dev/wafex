@@ -446,4 +446,91 @@ bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int
   // dirfd text.
   return FEXWasmTryOpenGuestProcMaps(Frame, "/proc/self/maps", Flags, Result);
 }
+
+bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
+                               char* OutName, std::size_t OutNameSize,
+                               std::uint64_t* OutOffset) noexcept {
+  if (OutName == nullptr || OutNameSize == 0) {
+    return false;
+  }
+  OutName[0] = '\0';
+  if (OutOffset != nullptr) {
+    *OutOffset = 0;
+  }
+
+  auto WriteName = [&](const char* Text) noexcept {
+    std::snprintf(OutName, OutNameSize, "%s", Text ? Text : "[unknown]");
+  };
+
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr ||
+      FEX::HLE::_SyscallHandler == nullptr) {
+    WriteName("[unknown]");
+    return false;
+  }
+
+  auto& VMATracking = FEX::HLE::_SyscallHandler->VMATracking;
+  if (!VMATracking.Mutex.try_lock()) {
+    WriteName("[busy]");
+    return false;
+  }
+
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  int CaptureResult = -1;
+  try {
+    CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings);
+  } catch (...) {
+    VMATracking.Mutex.unlock();
+    WriteName("[error]");
+    return false;
+  }
+  VMATracking.Mutex.unlock();
+
+  if (CaptureResult != 0) {
+    WriteName("[unknown]");
+    return false;
+  }
+
+  for (const auto& Mapping : Mappings) {
+    if (GuestRIP >= Mapping.Base && GuestRIP - Mapping.Base < Mapping.Length) {
+      if (OutOffset != nullptr) {
+        *OutOffset = GuestRIP - Mapping.Base;
+      }
+      if (!Mapping.FileSource) {
+        std::snprintf(OutName, OutNameSize, "[anon:0x%" PRIx64 "]", Mapping.Base);
+        return true;
+      }
+      try {
+        std::string HostPath;
+        if (ReadMappingPath(*Mapping.FileSource, HostPath) != 0) {
+          WriteName("[file]");
+          return true;
+        }
+        fextl::string EmulatedPath {HostPath.data(), HostPath.size()};
+        fextl::string GuestPath = FEX::HLE::_SyscallHandler->FM.GetHostPath(EmulatedPath, false);
+        std::string_view Visible = GuestPath.empty()
+                                     ? std::string_view {EmulatedPath.data(), EmulatedPath.size()}
+                                     : std::string_view {GuestPath.data(), GuestPath.size()};
+        if (Visible.size() >= OutNameSize) {
+          const auto Slash = Visible.rfind('/');
+          if (Slash != std::string_view::npos && Slash + 1 < Visible.size()) {
+            Visible = Visible.substr(Slash + 1);
+          }
+        }
+        std::snprintf(OutName, OutNameSize, "%.*s",
+                      static_cast<int>(std::min<std::size_t>(Visible.size(), OutNameSize - 1)),
+                      Visible.data());
+        return true;
+      } catch (...) {
+        WriteName("[file]");
+        return true;
+      }
+    }
+  }
+
+  if (OutOffset != nullptr) {
+    *OutOffset = GuestRIP;
+  }
+  WriteName("[unmapped]");
+  return false;
+}
 } // namespace FEX::HLE
