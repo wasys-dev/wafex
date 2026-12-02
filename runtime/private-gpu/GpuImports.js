@@ -1866,7 +1866,8 @@ export function createGpuImports({
         decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
         decodeRingRange(ringView, ringU32, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
       }
-    } catch {
+    } catch (err) {
+      console.warn("[fex-gpu-imports] decodeRingRange failed:", err?.message || String(err));
       return -EINVAL;
     }
 

@@ -1713,6 +1713,27 @@ export function createVulkanWebGPUExecutor({
       return false;
     };
 
+    let activeRenderPassWidth = canvas?.width || 256;
+    let activeRenderPassHeight = canvas?.height || 256;
+
+    const compatibleViewFormats = (texFormat) => {
+      if (texFormat === "bgra8unorm") return ["bgra8unorm-srgb"];
+      if (texFormat === "bgra8unorm-srgb") return ["bgra8unorm"];
+      if (texFormat === "rgba8unorm") return ["rgba8unorm-srgb"];
+      if (texFormat === "rgba8unorm-srgb") return ["rgba8unorm"];
+      return undefined;
+    };
+
+    const createTextureWithViewFormats = (desc) => {
+      const vf = compatibleViewFormats(desc.format);
+      if (vf) {
+        try {
+          return device.createTexture({ ...desc, viewFormats: vf });
+        } catch {}
+      }
+      return device.createTexture(desc);
+    };
+
     const markImageWritten = (imgId) => {
       if (!imgId) return;
       const meta = state.imageMeta.get(imgId);
@@ -1884,7 +1905,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               let scTex = null;
               for (const usage of [0x10 | 0x01 | 0x02 | 0x04, 0x10 | 0x01 | 0x02]) {
                 try {
-                  scTex = device.createTexture({
+                  scTex = createTextureWithViewFormats({
                     size: [texW, texH, 1],
                     format: configuredFormat,
                     usage,
@@ -1926,8 +1947,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               hash: compiled.hash,
               pushConstantGroup: compiled.pushConstantGroup ?? null,
             });
-          } catch {
+          } catch (err) {
             state.stats.shaderModuleErrors++;
+            console.warn(
+              "[fex-webgpu] shader module compile failed:",
+              cmd.moduleId,
+              cmd.code?.byteLength ?? 0,
+              err?.message || String(err),
+            );
           }
           break;
         }
@@ -1988,7 +2015,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (texFormat === "rgba8unorm" || hasStorageUsage) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
-          const tex = device.createTexture({
+          const tex = createTextureWithViewFormats({
             size: [Math.max(1, cmd.width), Math.max(1, cmd.height), 1],
             format: texFormat,
             usage: texUsage,
@@ -2028,7 +2055,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           const isCube = (cmd.flags & 1) !== 0;
           const sampleCount = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
-          const tex = device.createTexture({
+          const tex = createTextureWithViewFormats({
             size: [
               Math.max(1, cmd.width),
               Math.max(1, cmd.height),
@@ -2068,10 +2095,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const aspect =
             cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
+          const texFmt = state.imageMeta.get(cmd.imageId)?.format;
+          const formatAllowed =
+            Boolean(mappedFmt) &&
+            (!texFmt ||
+              mappedFmt === texFmt ||
+              Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
           const viewDesc = {
             dimension,
             aspect,
-            ...(mappedFmt ? { format: mappedFmt } : {}),
+            ...(formatAllowed ? { format: mappedFmt } : {}),
             baseMipLevel: cmd.baseMipLevel || 0,
             ...(cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
               ? { mipLevelCount: cmd.levelCount }
@@ -2315,8 +2348,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE: {
-          const vs = state.shaders.get(cmd.vsModuleId);
-          const fs = state.shaders.get(cmd.fsModuleId);
+          const vsId = cmd.vsModuleId ?? cmd.vertModuleId;
+          const fsId = cmd.fsModuleId ?? cmd.fragModuleId;
+          const vs = state.shaders.get(vsId);
+          const fs = state.shaders.get(fsId);
           const mask = cmd.attribMask | 0;
           const pFlags = cmd.flags | 0;
           const separateLoc1 = (pFlags & 0x10) !== 0;
@@ -2439,7 +2474,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               entryPoint: "main",
               ...(vertexBuffers ? { buffers: vertexBuffers } : {}),
             },
-            fragment: { module: fs?.module, entryPoint: "main", targets },
+            ...(fs?.module || !fsId ? { fragment: { module: fs?.module, entryPoint: "main", targets } } : {}),
             ...(hasPrimitiveOverrides
               ? {
                   primitive: {
@@ -2479,8 +2514,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (pipeline) {
             state.stats.pipelineCacheHits++;
           } else {
-            pipeline = device.createRenderPipeline(pipelineDesc);
-            state.renderPipelineCache.set(pipeCacheKey, pipeline);
+            try {
+              pipeline = device.createRenderPipeline(pipelineDesc);
+              state.renderPipelineCache.set(pipeCacheKey, pipeline);
+            } catch (err) {
+              console.warn("[fex-webgpu] createRenderPipeline failed:", cmd.pipelineId, err?.message || String(err));
+              break;
+            }
           }
           const pushConstantGroup = vs?.pushConstantGroup ?? fs?.pushConstantGroup ?? null;
           state.pipelines.set(cmd.pipelineId, {
@@ -2521,6 +2561,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
+          activeRenderPassWidth = Math.max(1, offscreenMeta?.width || rpWidth);
+          activeRenderPassHeight = Math.max(1, offscreenMeta?.height || rpHeight);
           const useDepth = renderPassUsesDepth(cmdIndex);
           const depthStencilAttachment = useDepth
             ? {
@@ -2563,6 +2605,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassFormat = firstMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
+          activeRenderPassWidth = Math.max(1, firstMeta?.width || rpWidth);
+          activeRenderPassHeight = Math.max(1, firstMeta?.height || rpHeight);
           const clearValue = sanitizeClearColor(cmd);
           if (loadOp === "clear") {
             state.stats.lastClearColor = clearValue;
@@ -2628,10 +2672,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmd.bindPoint === 1 ? activeComputePipeline : activeGraphicsPipeline;
           if (!targetPass) break;
           let boundObj = bg;
-          if (
-            typeof device.createBindGroup === "function" &&
-            typeof targetPipeline?.getBindGroupLayout === "function"
-          ) {
+          if (typeof device.createBindGroup === "function") {
+            if (typeof targetPipeline?.getBindGroupLayout !== "function") {
+              break;
+            }
             if (
               bg.lastPipeline === targetPipeline &&
               bg.lastSetIndex === cmd.setIndex &&
@@ -2695,8 +2739,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 if (boundObj) {
                   state.stats.bindGroupCacheHits++;
                 } else {
-                  boundObj = device.createBindGroup({ layout, entries });
-                  state.bindGroupCache.set(bgSig, boundObj);
+                  try {
+                    boundObj = device.createBindGroup({ layout, entries });
+                    state.bindGroupCache.set(bgSig, boundObj);
+                  } catch (err) {
+                    console.warn("[fex-webgpu] createBindGroup failed:", err?.message || String(err));
+                    break;
+                  }
                 }
                 perSet.set(cmd.setIndex, boundObj);
               }
@@ -2795,12 +2844,38 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
           if (renderPass && typeof renderPass.setViewport === "function") {
-            renderPass.setViewport(cmd.x, cmd.y, cmd.width, cmd.height, cmd.minDepth, cmd.maxDepth);
+            const maxW = Math.max(1, activeRenderPassWidth);
+            const maxH = Math.max(1, activeRenderPassHeight);
+            let vx = Number.isFinite(cmd.x) ? cmd.x : 0;
+            let vy = Number.isFinite(cmd.y) ? cmd.y : 0;
+            let vw = Number.isFinite(cmd.width) ? cmd.width : maxW;
+            let vh = Number.isFinite(cmd.height) ? cmd.height : maxH;
+            if (vw < 0) {
+              vx += vw;
+              vw = -vw;
+            }
+            if (vh < 0) {
+              vy += vh;
+              vh = -vh;
+            }
+            vx = Math.max(0, Math.min(vx, maxW - 1));
+            vy = Math.max(0, Math.min(vy, maxH - 1));
+            vw = Math.max(1, Math.min(vw, maxW - vx));
+            vh = Math.max(1, Math.min(vh, maxH - vy));
+            const minD = Math.max(0, Math.min(1, Number.isFinite(cmd.minDepth) ? cmd.minDepth : 0));
+            const maxD = Math.max(minD, Math.min(1, Number.isFinite(cmd.maxDepth) ? cmd.maxDepth : 1));
+            renderPass.setViewport(vx, vy, vw, vh, minD, maxD);
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR:
           if (renderPass && typeof renderPass.setScissorRect === "function") {
-            renderPass.setScissorRect(cmd.x, cmd.y, cmd.width, cmd.height);
+            const maxW = Math.max(1, activeRenderPassWidth);
+            const maxH = Math.max(1, activeRenderPassHeight);
+            const sx = Math.max(0, Math.min(cmd.x | 0, maxW - 1));
+            const sy = Math.max(0, Math.min(cmd.y | 0, maxH - 1));
+            const sw = Math.max(1, Math.min(cmd.width >>> 0, maxW - sx));
+            const sh = Math.max(1, Math.min(cmd.height >>> 0, maxH - sy));
+            renderPass.setScissorRect(sx, sy, sw, sh);
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:

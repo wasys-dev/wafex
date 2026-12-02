@@ -713,3 +713,51 @@ test("VulkanWebGPUExecutor allocates persistent swapchain images and copies dirt
   assert.equal(copies[1].dst, canvasTex);
   assert.deepEqual(copies[1].size, { width: 256, height: 256, depthOrArrayLayers: 1 });
 });
+
+test("VulkanWebGPUExecutor adds viewFormats, normalizes negative viewports, and guards null-pipeline bind groups", () => {
+  const texDescs = [];
+  const viewports = [];
+  const setBindGroupCalls = [];
+  const canvasTex = { createView: () => ({}) };
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => {
+      texDescs.push(desc);
+      return { createView: () => ({}), destroy: () => {} };
+    },
+    createBindGroup: () => ({ __gpuBg: true }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setViewport: (x, y, w, h, minD, maxD) => viewports.push({ x, y, w, h, minD, maxD }),
+        setBindGroup: (idx, bg) => setBindGroupCalls.push({ idx, bg }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 100, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, layoutId: 1, binding: 0, bufferId: 100, flags: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, width: 256, height: 256, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0.492188, y: 256.492188, width: 256, height: -256, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(texDescs[0].viewFormats, ["bgra8unorm-srgb"]);
+  assert.equal(viewports.length, 1);
+  assert.ok(viewports[0].x >= 0 && viewports[0].y >= 0);
+  assert.ok(viewports[0].w > 0 && viewports[0].h > 0);
+  assert.ok(viewports[0].x + viewports[0].w <= 256);
+  assert.ok(viewports[0].y + viewports[0].h <= 256);
+  assert.equal(setBindGroupCalls.length, 0);
+});

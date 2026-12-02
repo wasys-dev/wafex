@@ -331,3 +331,40 @@ test("createNagaSpirvCompiler maxCacheEntries=1 eviction, stress cycling, and in
   assert.throws(() => compiler(new Uint8Array(12)));
   assert.deepEqual(compiler.getCacheStats(), { hits: 3, misses: 9, size: 3 });
 });
+
+test("splitCombinedImageSamplers rewrites SPIR-V 1.6 OpEntryPoint interface vars and OpName targets", async () => {
+  const { splitCombinedImageSamplers } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
+  // Minimal SPIR-V 1.6 module with OpEntryPoint listing combined var %8 and OpName %8 "tex"
+  const enc = (op, wc) => ((wc & 0xffff) << 16) | (op & 0xffff);
+  const words = [
+    0x07230203, 0x00010600, 0, 10, 0,
+    enc(15, 6), 4, 1, 0x6e69616d, 0, 8,     // OpEntryPoint Fragment %1 "main" %8
+    enc(5, 3), 8, 0x00786574,               // OpName %8 "tex"
+    enc(71, 4), 8, 34, 0,                   // OpDecorate %8 DescriptorSet 0
+    enc(71, 4), 8, 33, 2,                   // OpDecorate %8 Binding 2
+    enc(25, 9), 5, 2, 1, 0, 0, 0, 1, 0,     // OpTypeImage %5 ...
+    enc(27, 3), 6, 5,                       // OpTypeSampledImage %6 %5
+    enc(32, 4), 7, 0, 6,                    // OpTypePointer %7 UniformConstant %6
+    enc(59, 4), 7, 8, 0,                    // OpVariable %7 %8 UniformConstant
+    enc(54, 5), 3, 1, 0, 4,                 // OpFunction %1
+    enc(61, 4), 6, 9, 8,                    // OpLoad %6 %9 %8
+    enc(56, 1),                             // OpFunctionEnd
+  ];
+  const spv = new Uint8Array(new Uint32Array(words).buffer);
+  const out = splitCombinedImageSamplers(spv);
+  const outWords = new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2);
+
+  let idx = 5;
+  let epIface = null;
+  let nameTarget = null;
+  while (idx < outWords.length) {
+    const wc = outWords[idx] >>> 16;
+    const op = outWords[idx] & 0xffff;
+    if (op === 15) epIface = Array.from(outWords.subarray(idx + 5, idx + wc));
+    if (op === 5) nameTarget = outWords[idx + 1];
+    idx += wc;
+  }
+  assert.ok(epIface && epIface.length === 2, `expected 2 split interface ids, got ${JSON.stringify(epIface)}`);
+  assert.ok(!epIface.includes(8), "dangling combined var %8 remained in OpEntryPoint");
+  assert.equal(nameTarget, epIface[0]);
+});

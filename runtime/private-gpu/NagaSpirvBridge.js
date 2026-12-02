@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 const SPIRV_MAGIC = 0x07230203;
+const OP_NAME = 5;
+const OP_ENTRY_POINT = 15;
 const OP_TYPE_IMAGE = 25;
 const OP_TYPE_SAMPLER = 26;
 const OP_TYPE_SAMPLED_IMAGE = 27;
@@ -179,6 +181,49 @@ export function splitCombinedImageSamplers(spvBytes) {
   while (idx < wordCountTotal) {
     const wc = words[idx] >>> 16;
     const op = words[idx] & 0xffff;
+
+    if (op === OP_ENTRY_POINT && wc >= 4) {
+      let nameEnd = idx + 3;
+      while (nameEnd < idx + wc) {
+        const w = words[nameEnd];
+        nameEnd++;
+        if (
+          (w & 0xff) === 0 ||
+          ((w >>> 8) & 0xff) === 0 ||
+          ((w >>> 16) & 0xff) === 0 ||
+          ((w >>> 24) & 0xff) === 0
+        ) {
+          break;
+        }
+      }
+      const newWords = [];
+      for (let k = idx + 1; k < nameEnd; k++) {
+        newWords.push(words[k]);
+      }
+      for (let k = nameEnd; k < idx + wc; k++) {
+        const ifaceId = words[k];
+        const info = combinedVars.get(ifaceId);
+        if (info) {
+          newWords.push(info.imgVarId, info.smpVarId);
+        } else {
+          newWords.push(ifaceId);
+        }
+      }
+      out.push(encodeWord(OP_ENTRY_POINT, newWords.length + 1));
+      for (let k = 0; k < newWords.length; k++) {
+        out.push(newWords[k]);
+      }
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_NAME && wc >= 2 && combinedVars.has(words[idx + 1])) {
+      const info = combinedVars.get(words[idx + 1]);
+      out.push(words[idx], info.imgVarId);
+      for (let k = 2; k < wc; k++) out.push(words[idx + k]);
+      idx += wc;
+      continue;
+    }
 
     if (op === OP_DECORATE && wc >= 3 && combinedVars.has(words[idx + 1])) {
       const info = combinedVars.get(words[idx + 1]);
