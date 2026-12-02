@@ -210,11 +210,11 @@ void ReleasePoolLocked(GuestShmPool* entry) noexcept {
   FreePool(entry);
 }
 
-void NotifySurfaceCommittedWithBuf() noexcept;
-
 } // namespace
 
 extern "C" {
+
+void NotifySurfaceCommittedWithBuf() noexcept;
 
 const wl_interface fex_wl_compositor_interface = {"wl_compositor", 4};
 const wl_interface fex_wl_shm_interface = {"wl_shm", 1};
