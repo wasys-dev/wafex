@@ -6367,3 +6367,10 @@ machine and both devices closed, page and browser closed):
   - `W92_EXPLORER_READY=1 elapsed=352s`; `dxvk_present.exe` reached `vkCreateDevice #1`, `vkCreateBuffer #1..4`, `DXGI: VK_FORMAT_D24_UNORM_S8_UINT -> VK_FORMAT_D32_SFLOAT_S8_UINT` (`DXVK_CANVAS nonZero=10480 presents=6 hash=5d7576c5`).
   - `[TID]` + `wchan` profiler pinned the exact thread behavior from `t=300s` to `t=1260s`: `tid=76` (main) `st=S`, `tid=83` (`dxvk-submit`) `st=S`, while **`tid=84`** (`comm=dxvk_present.ex`) spun `100%` `st=R` (`stime` `1982 -> 97980`) with zero `[fex-vk-host]` calls.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
+
+## Wave 93 (`FEX_WASM_TRACE_SPIN` Dispatch Watchdog, `WaylandCompositor`/`SpirvWgsl`/`OPFS`/`Audio`/`CodeArena` Tests & `getuid-getresuid-runtime`)
+- **Merged**: `fex-wasm-jit` `7519f38` (`w93/*` Octopus of `@public-ntfs` `081e6f8`, `@code-cache` `fc3dea4`, `@remap-alias` `f99c1d0`, `@x87-fwait` `2fb85b4` + `7519f38` `Dispatcher.cpp` `FEX_WASM_TRACE_SPIN` watchdog), `HighCWu/distro` `a6ce7d9` (`getuid-getresuid-runtime` dual-arch test).
+- **Gates**: Host CTest `30/30` passed, Node full suite `196/196` passed (`0` failed), incremental wasm64 `FEX` rebuilt cleanly inside `bwrap` (`54a12f16`) & synced to `gui-smoke-runtime/runtime/FEX`.
+- **Chrome 153 NVIDIA Lovelace (`dxvk`-only, `FEX_WASM_TRACE_SPIN=1`, `PAGE_ERRORS: []`, `GPU_STATUS: gpu=webgpu:lovelace (idle)`)**:
+  - `wineboot --init` preseed inside `bwrap` timed out at `20s` before `kernel32.dll` was populated (`preseededHasKernel32: false`), causing `explorer.exe` and `dxvk_present.exe` to exit with `c0000135` (`wine: could not load kernel32.dll`, `W93_APP_EXIT=53`, `elapsed=38s`). Watchdog `[fex-thr]` and `[fex-spin-sys]` emitted cleanly with zero overhead/regressions; Wave 94 will wait for `kernel32.dll` during preseed (or omit incomplete `--preseed-prefix`) and re-run DXVK with `FEX_WASM_TRACE_SPIN=1`.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
