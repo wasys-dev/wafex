@@ -111,8 +111,12 @@ namespace {
       Function.LocalGet(QuotientLocal);
       Function.I64Const(Width);
       Function.I64ShrU();
-      Function.I64Eqz();
-      Function.I32Eqz();
+      if (Width == 32) {
+        Function.I32WrapI64();
+      } else {
+        Function.I64Eqz();
+        Function.I32Eqz();
+      }
     }
     EmitGuestFaultIf(Context);
   }
@@ -136,6 +140,13 @@ namespace {
     Function.LocalSet(Local);
   }
 
+  void EmitSignFlagTest(CodeEmitter::FunctionEmitter& Function, int32_t Mask) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
+    Function.I32Const(Mask);
+    Function.I32And();
+  }
+
   void EmitUnsignedLongDivide64(LoweringContext& Context, IR::OrderedNodeWrapper Lower, IR::OrderedNodeWrapper Upper,
                                 IR::OrderedNodeWrapper Divisor, std::optional<uint32_t> QuotientDestination,
                                 std::optional<uint32_t> RemainderDestination,
@@ -147,7 +158,11 @@ namespace {
     // bits: bit 0 is the dividend sign and bit 1 is the divisor sign.
     EmitValue(Function, Context.IR, Upper, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, Context.IR, Divisor, Context.GuestEntry);
+    if (IsSameOperand(Upper, Divisor)) {
+      Function.LocalGet(WasmScratchLocal0);
+    } else {
+      EmitValue(Function, Context.IR, Divisor, Context.GuestEntry);
+    }
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, Context.IR, Lower, Context.GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
@@ -175,10 +190,7 @@ namespace {
       // Convert the 128-bit dividend to its unsigned magnitude. For a
       // two-word two's-complement value, lowAbs = 0 - low and
       // highAbs = ~high + (lowAbs == 0).
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32And();
+      EmitSignFlagTest(Function, 1);
       Function.If();
       EmitNegateLocal(Function, WasmScratchLocal2);
 
@@ -193,10 +205,7 @@ namespace {
       Function.End();
 
       // abs(INT64_MIN) is the unsigned value 2^63 and remains representable.
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I32WrapI64();
-      Function.I32Const(2);
-      Function.I32And();
+      EmitSignFlagTest(Function, 2);
       Function.If();
       EmitNegateLocal(Function, WasmScratchLocal1);
       Function.End();
@@ -278,10 +287,7 @@ namespace {
 
       // Remainder sign follows the dividend, matching signed x86 division.
       if (RemainderDestination) {
-        Function.LocalGet(WasmArithmeticResultLocal);
-        Function.I32WrapI64();
-        Function.I32Const(1);
-        Function.I32And();
+        EmitSignFlagTest(Function, 1);
         Function.If();
         EmitNegateLocal(Function, WasmScratchLocal0);
         Function.End();
@@ -311,10 +317,16 @@ namespace {
     // Preserve all inputs before writing either physical output register.
     if (Width <= 32 && HasUpper) {
       EmitCombineNarrowDividend(Context, Op->Lower, Op->Upper, Width, Signed);
+      EmitLoadDivisionOperand(Context, Op->Divisor, Width, Signed, WasmScratchLocal1);
     } else {
       EmitLoadDivisionOperand(Context, Op->Lower, Width, Signed, WasmScratchLocal0);
+      if (IsSameOperand(Op->Lower, Op->Divisor)) {
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalSet(WasmScratchLocal1);
+      } else {
+        EmitLoadDivisionOperand(Context, Op->Divisor, Width, Signed, WasmScratchLocal1);
+      }
     }
-    EmitLoadDivisionOperand(Context, Op->Divisor, Width, Signed, WasmScratchLocal1);
 
     // WebAssembly signed division traps for i64::MIN / -1. Check that case
     // explicitly as x86 #DE so it takes the same guest signal exit as the
