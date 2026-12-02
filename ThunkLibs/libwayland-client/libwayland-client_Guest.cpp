@@ -210,6 +210,8 @@ void ReleasePoolLocked(GuestShmPool* entry) noexcept {
   FreePool(entry);
 }
 
+void NotifySurfaceCommittedWithBuf() noexcept;
+
 } // namespace
 
 extern "C" {
@@ -684,6 +686,9 @@ void fex_wl_surface_commit(wl_surface* surface) {
     }
     if (src_addr != 0) {
       (void)fexfn_pack_FEXWasmWaylandUploadSurfacePixels(surface, src_addr, w, h, stride, format);
+      if (w > 0 && h > 0) {
+        NotifySurfaceCommittedWithBuf();
+      }
     }
   }
   fexfn_pack_fex_wl_surface_commit(surface);
@@ -837,6 +842,7 @@ struct GuestWlProxy {
   uint32_t mods_depressed;
   bool pipe_armed;
   bool get_fd_logged;
+  bool surface_committed_with_buf;
   bool wake_thread_started;
   volatile uint32_t wake_stop;
   pthread_t wake_thread;
@@ -1635,12 +1641,25 @@ void* PipeWakeThreadEntry(void* arg) noexcept {
 }
 
 void EnsurePipeWakeThreadLocked(GuestWlProxy* px) noexcept {
-  if (!px || px->wake_timer_fd >= 0 || px->pipe_fds[1] < 0 || px->wake_thread_started) {
+  if (!px || px->wake_timer_fd >= 0 || px->pipe_fds[1] < 0 || !px->surface_committed_with_buf ||
+      px->wake_thread_started) {
     return;
   }
   __atomic_store_n(&px->wake_stop, 0u, __ATOMIC_RELEASE);
   if (::pthread_create(&px->wake_thread, nullptr, &PipeWakeThreadEntry, px) == 0) {
     px->wake_thread_started = true;
+  }
+}
+
+void NotifySurfaceCommittedWithBuf() noexcept {
+  MutexGuard lock(&g_wl_guest_mutex);
+  for (size_t i = 0; i < g_proxy_count; ++i) {
+    GuestWlProxy* disp_px = g_proxies[i];
+    if (disp_px && disp_px->kind == PROXY_DISPLAY && disp_px->pipe_fds[1] >= 0) {
+      disp_px->surface_committed_with_buf = true;
+      EnsurePipeWakeThreadLocked(disp_px);
+      ArmWakePipeLocked(disp_px);
+    }
   }
 }
 
@@ -1700,7 +1719,6 @@ int wl_display_get_fd(wl_display* display) {
       }
       return -1;
     }
-    EnsurePipeWakeThreadLocked(px);
     ArmWakePipeLocked(px);
   }
   if (WlDebugEnabled() && !px->get_fd_logged) {
