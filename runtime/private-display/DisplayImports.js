@@ -39,6 +39,7 @@ function getSharedRingViews(sab) {
     cached = {
       words: new Int32Array(sab),
       view: new DataView(sab),
+      isSab: HAS_SAB && sab instanceof SharedArrayBuffer,
     };
     SHARED_RING_VIEWS.set(sab, cached);
   }
@@ -157,56 +158,55 @@ export function createSharedInputRing(capacity = FEX_DISP_EVENT_RING_CAPACITY) {
  * Returns true if enqueued, false if full.
  */
 export function pushEventToSharedRing(sab, event) {
-  const { words, view } = getSharedRingViews(sab);
+  const { words, isSab: useAtomics } = getSharedRingViews(sab);
   const capacity = words[2] >>> 0;
   if (capacity === 0) return false;
-  const useAtomics = HAS_SAB && sab instanceof SharedArrayBuffer;
   const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
   if (((tail - head) >>> 0) >= capacity) {
     return false;
   }
   const slot = (tail % capacity) >>> 0;
-  const offset = FEX_DISP_EVENT_RING_HEADER_BYTES + slot * FEX_DISP_EVENT_BYTES;
-  view.setUint32(offset + 0, (event.type ?? 0) >>> 0, true);
-  view.setUint32(offset + 4, (event.timestampMs ?? event.timestamp_ms ?? 0) >>> 0, true);
-  view.setInt32(offset + 8, (event.keyOrButton ?? event.key_or_button ?? 0) | 0, true);
-  view.setUint32(offset + 12, (event.modifiers ?? 0) >>> 0, true);
-  view.setInt32(offset + 16, (event.x ?? 0) | 0, true);
-  view.setInt32(offset + 20, (event.y ?? 0) | 0, true);
-  view.setInt32(offset + 24, (event.dx ?? 0) | 0, true);
-  view.setInt32(offset + 28, (event.dy ?? 0) | 0, true);
+  const wOff = 4 + slot * 8;
+  words[wOff + 0] = (event.type ?? 0) | 0;
+  words[wOff + 1] = (event.timestampMs ?? event.timestamp_ms ?? 0) | 0;
+  words[wOff + 2] = (event.keyOrButton ?? event.key_or_button ?? 0) | 0;
+  words[wOff + 3] = (event.modifiers ?? 0) | 0;
+  words[wOff + 4] = (event.x ?? 0) | 0;
+  words[wOff + 5] = (event.y ?? 0) | 0;
+  words[wOff + 6] = (event.dx ?? 0) | 0;
+  words[wOff + 7] = (event.dy ?? 0) | 0;
   if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
   else words[1] = ((tail + 1) >>> 0) | 0;
   return true;
 }
 
-function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, cachedView = null) {
+function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, cachedIsSab = null) {
   let words = cachedWords;
-  let view = cachedView;
-  if (!words || !view) {
+  let useAtomics = cachedIsSab;
+  if (!words || useAtomics === null) {
     const cached = getSharedRingViews(sab);
     words = words ?? cached.words;
-    view = view ?? cached.view;
+    if (useAtomics === null) useAtomics = cached.isSab;
   }
   const capacity = words[2] >>> 0;
   if (capacity === 0) return 0;
-  const useAtomics = HAS_SAB && sab instanceof SharedArrayBuffer;
   let head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+  if (head === tail) return 0;
   let count = 0;
   while (head !== tail && count < maxEvents) {
     const slot = (head % capacity) >>> 0;
-    const offset = FEX_DISP_EVENT_RING_HEADER_BYTES + slot * FEX_DISP_EVENT_BYTES;
+    const wOff = 4 + slot * 8;
     outList.push({
-      type: view.getUint32(offset + 0, true),
-      timestampMs: view.getUint32(offset + 4, true),
-      keyOrButton: view.getInt32(offset + 8, true),
-      modifiers: view.getUint32(offset + 12, true),
-      x: view.getInt32(offset + 16, true),
-      y: view.getInt32(offset + 20, true),
-      dx: view.getInt32(offset + 24, true),
-      dy: view.getInt32(offset + 28, true),
+      type: words[wOff + 0] >>> 0,
+      timestampMs: words[wOff + 1] >>> 0,
+      keyOrButton: words[wOff + 2],
+      modifiers: words[wOff + 3] >>> 0,
+      x: words[wOff + 4],
+      y: words[wOff + 5],
+      dx: words[wOff + 6],
+      dy: words[wOff + 7],
     });
     head = (head + 1) >>> 0;
     count++;
@@ -460,8 +460,9 @@ export function createDisplayImports({
   }
 
   const clipboardBuffer = providedClipboardBuffer ?? createSharedClipboardBuffer();
-  const sharedInputWords = sharedInputRing ? new Int32Array(sharedInputRing) : null;
-  const sharedInputView = sharedInputRing ? new DataView(sharedInputRing) : null;
+  const sharedInputViews = sharedInputRing ? getSharedRingViews(sharedInputRing) : null;
+  const sharedInputWords = sharedInputViews?.words ?? null;
+  const sharedInputIsSab = sharedInputViews?.isSab ?? false;
   let lastClipboardText = "";
   const surfaces = new Map();
   const eventQueue = [];
@@ -473,6 +474,7 @@ export function createDisplayImports({
   let cachedRingAddr = -1;
   let cachedRingBytes = -1;
   let cachedRingView = null;
+  let cachedRingI32 = null;
   let cachedMemBuffer = null;
   let cachedMemU8 = null;
   let cachedClipboardScratch = null;
@@ -697,6 +699,7 @@ export function createDisplayImports({
       cachedRingAddr = addr;
       cachedRingBytes = minBytes;
       cachedRingView = new DataView(buffer, addr);
+      cachedRingI32 = null;
     }
     const view = cachedRingView;
     const rawCapacity = view.getUint32(8, true);
@@ -715,37 +718,69 @@ export function createDisplayImports({
       cachedRingAddr = addr;
       cachedRingBytes = totalRingBytes;
       cachedRingView = new DataView(fullBuffer, addr, totalRingBytes);
+      cachedRingI32 = (addr & 3) === 0 ? new Int32Array(fullBuffer, addr, totalRingBytes >>> 2) : null;
     }
     const fullView = cachedRingView;
+    const fullI32 = cachedRingI32;
 
     if (limit === 0) {
-      fullView.setUint32(0, 0, true);
-      fullView.setUint32(4, 0, true);
-      fullView.setUint32(8, capacity, true);
+      if (fullI32) {
+        fullI32[0] = 0;
+        fullI32[1] = 0;
+        fullI32[2] = capacity;
+      } else {
+        fullView.setUint32(0, 0, true);
+        fullView.setUint32(4, 0, true);
+        fullView.setUint32(8, capacity, true);
+      }
       return 0;
     }
 
     if (sharedInputRing) {
-      popEventsFromSharedRing(sharedInputRing, maxQueuedEvents, eventQueue, sharedInputWords, sharedInputView);
+      popEventsFromSharedRing(sharedInputRing, maxQueuedEvents, eventQueue, sharedInputWords, sharedInputIsSab);
     }
 
     const count = Math.min(limit, capacity, eventQueue.length);
-    for (let i = 0; i < count; i++) {
-      const ev = eventQueue.shift();
-      const off = FEX_DISP_EVENT_RING_HEADER_BYTES + i * FEX_DISP_EVENT_BYTES;
-      fullView.setUint32(off + 0, (ev.type ?? 0) >>> 0, true);
-      fullView.setUint32(off + 4, (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0, true);
-      fullView.setInt32(off + 8, (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0, true);
-      fullView.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
-      fullView.setInt32(off + 16, (ev.x ?? 0) | 0, true);
-      fullView.setInt32(off + 20, (ev.y ?? 0) | 0, true);
-      fullView.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
-      fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
+    if (count > 0) {
+      if (fullI32) {
+        for (let i = 0; i < count; i++) {
+          const ev = eventQueue[i];
+          const wOff = 4 + i * 8;
+          fullI32[wOff + 0] = (ev.type ?? 0) | 0;
+          fullI32[wOff + 1] = (ev.timestampMs ?? ev.timestamp_ms ?? 0) | 0;
+          fullI32[wOff + 2] = (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0;
+          fullI32[wOff + 3] = (ev.modifiers ?? 0) | 0;
+          fullI32[wOff + 4] = (ev.x ?? 0) | 0;
+          fullI32[wOff + 5] = (ev.y ?? 0) | 0;
+          fullI32[wOff + 6] = (ev.dx ?? 0) | 0;
+          fullI32[wOff + 7] = (ev.dy ?? 0) | 0;
+        }
+      } else {
+        for (let i = 0; i < count; i++) {
+          const ev = eventQueue[i];
+          const off = FEX_DISP_EVENT_RING_HEADER_BYTES + i * FEX_DISP_EVENT_BYTES;
+          fullView.setUint32(off + 0, (ev.type ?? 0) >>> 0, true);
+          fullView.setUint32(off + 4, (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0, true);
+          fullView.setInt32(off + 8, (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0, true);
+          fullView.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
+          fullView.setInt32(off + 16, (ev.x ?? 0) | 0, true);
+          fullView.setInt32(off + 20, (ev.y ?? 0) | 0, true);
+          fullView.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
+          fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
+        }
+      }
+      eventQueue.splice(0, count);
     }
 
-    fullView.setUint32(0, 0, true); // head = 0
-    fullView.setUint32(4, count, true); // tail = count
-    fullView.setUint32(8, capacity, true);
+    if (fullI32) {
+      fullI32[0] = 0; // head = 0
+      fullI32[1] = count; // tail = count
+      fullI32[2] = capacity;
+    } else {
+      fullView.setUint32(0, 0, true); // head = 0
+      fullView.setUint32(4, count, true); // tail = count
+      fullView.setUint32(8, capacity, true);
+    }
     return count;
   }
 

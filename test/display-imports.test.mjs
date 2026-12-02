@@ -566,3 +566,43 @@ test("build-private-code-arena-runtime.py prewarms high-performance WebGPU with 
   assert.match(builderPy, /prewarmGpuReady\s*=\s*Promise\.race\(\[[\s\S]{0,200}?setTimeout\(resolve,\s*5000\)/);
   assert.match(builderPy, /console\.warn\("\[fex-gpu-worker\] webgpu unavailable, falling back:"/);
 });
+
+test("DisplayImports poll_events handles aligned Int32Array fast-path, unaligned DataView fallback, and batch splice", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_disp_v1;
+
+  // Aligned guest ring at 4096
+  const alignedPtr = 4096;
+  const dvAligned = new DataView(memory.buffer, alignedPtr, 16 + 4 * 32);
+  dvAligned.setUint32(8, 4, true);
+
+  disp.pushEvent({ type: 1, timestampMs: 100, keyOrButton: 0x41, modifiers: 2, x: 10, y: 20, dx: -1, dy: 3 });
+  disp.pushEvent({ type: 2, timestampMs: 200, keyOrButton: 1, modifiers: 0, x: -5, y: 30, dx: 4, dy: -2 });
+  assert.equal(pushEventToSharedRing(disp.sharedInputRing, { type: 3, timestampMs: 300, keyOrButton: 0x42, modifiers: 1, x: 50, y: 60, dx: 0, dy: 0 }), true);
+
+  assert.equal(api.poll_events(0, BigInt(alignedPtr), 2), 2);
+  assert.equal(dvAligned.getUint32(0, true), 0);
+  assert.equal(dvAligned.getUint32(4, true), 2);
+  assert.equal(dvAligned.getUint32(16 + 0, true), 1);
+  assert.equal(dvAligned.getInt32(16 + 8, true), 0x41);
+  assert.equal(dvAligned.getInt32(16 + 24, true), -1);
+  assert.equal(dvAligned.getUint32(48 + 0, true), 2);
+  assert.equal(dvAligned.getInt32(48 + 16, true), -5);
+  assert.equal(dvAligned.getInt32(48 + 28, true), -2);
+
+  // Remaining 1 event drained on unaligned ring at 8194
+  const unalignedPtr = 8194;
+  const dvUnaligned = new DataView(memory.buffer, unalignedPtr, 16 + 4 * 32);
+  dvUnaligned.setUint32(8, 4, true);
+  assert.equal(api.poll_events(0, BigInt(unalignedPtr), 4), 1);
+  assert.equal(dvUnaligned.getUint32(4, true), 1);
+  assert.equal(dvUnaligned.getUint32(16 + 0, true), 3);
+  assert.equal(dvUnaligned.getInt32(16 + 8, true), 0x42);
+
+  // Empty poll fast-paths cleanly
+  assert.equal(api.poll_events(0, BigInt(alignedPtr), 4), 0);
+  assert.equal(dvAligned.getUint32(4, true), 0);
+
+  disp.close();
+});

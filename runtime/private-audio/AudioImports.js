@@ -77,6 +77,9 @@ export function createAudioImports(options) {
     throw new TypeError("createAudioImports requires a WebAssembly.Memory");
   }
 
+  const hasOnStreamWrite = typeof onStreamWrite === "function";
+  const hasOnPcmChunk = typeof onPcmChunk === "function";
+
   const streams = new Map();
   let nextHandle = 1;
   let lastStreamId = -1;
@@ -112,7 +115,7 @@ export function createAudioImports(options) {
     stream.cachedBuffer = buffer;
     stream.hdrU32 = (stream.ringOffset & 3) === 0 ? new Uint32Array(buffer, stream.ringOffset, 8) : null;
     stream.hdrView = stream.hdrU32 ? null : new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
-    stream.dataView = new DataView(buffer);
+    stream.dataView = null;
     stream.u8View = new Uint8Array(buffer);
     stream.i16View =
       stream.format === FexAudioFormat.S16LE && (buffer.byteLength & 1) === 0
@@ -241,14 +244,14 @@ export function createAudioImports(options) {
     const readPos = hdrU32 ? hdrU32[1] : view.getUint32(4, true);
     const queuedBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
 
-    if (typeof onStreamWrite === "function") {
+    if (hasOnStreamWrite) {
       onStreamWrite({
         handle,
         bytesWritten: written,
         queuedBytes,
       });
     }
-    if (typeof onPcmChunk === "function" && queuedBytes >= stream.frameBytes) {
+    if (hasOnPcmChunk && queuedBytes >= stream.frameBytes) {
       const frames = Math.floor(queuedBytes / stream.frameBytes);
       const bytesToConsume = frames * stream.frameBytes;
       const sampleCount = frames * stream.channels;
@@ -267,7 +270,7 @@ export function createAudioImports(options) {
       const start = stream.isPow2Cap ? (readPos & stream.capMask) : ((readPos % stream.capacityBytes) >>> 0);
       const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
       const secondBytes = bytesToConsume - firstBytes;
-      const firstSamples = firstBytes / bps;
+      const firstSamples = firstBytes >>> (bps >> 1);
       const absFirst = dataBase + start;
       const absSecond = dataBase;
 
@@ -297,16 +300,12 @@ export function createAudioImports(options) {
         (absSecond & 3) === 0
       ) {
         const f32 = stream.f32View;
-        let idx = absFirst >>> 2;
-        for (let i = 0; i < firstSamples; i += 1) {
-          samples[i] = f32[idx + i];
-        }
+        const idx = absFirst >>> 2;
+        samples.set(f32.subarray(idx, idx + firstSamples), 0);
         if (secondBytes > 0) {
           const secondSamples = sampleCount - firstSamples;
-          idx = absSecond >>> 2;
-          for (let i = 0; i < secondSamples; i += 1) {
-            samples[firstSamples + i] = f32[idx + i];
-          }
+          const idx2 = absSecond >>> 2;
+          samples.set(f32.subarray(idx2, idx2 + secondSamples), firstSamples);
         }
       } else if (
         stream.format === FexAudioFormat.S32LE &&
@@ -328,7 +327,7 @@ export function createAudioImports(options) {
           }
         }
       } else {
-        const dataView = stream.dataView;
+        const dataView = stream.dataView || (stream.dataView = new DataView(buffer));
         for (let i = 0; i < sampleCount; i += 1) {
           const pos = readPos + i * bps;
           const byteOff = stream.isPow2Cap ? (pos & stream.capMask) : ((pos % stream.capacityBytes) >>> 0);

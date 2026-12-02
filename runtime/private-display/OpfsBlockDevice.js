@@ -325,6 +325,7 @@ export async function createOpfsBlockDevice(options = {}) {
   let batchedReads = 0;
   let lastPageIndex = -1;
   let lastPageBuf = null;
+  let mruTailPageIndex = -1;
   let lastReadPageIndex = -1;
   let consecutiveSeqReads = 0;
   let reads = 0;
@@ -345,8 +346,11 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   function touchPage(pageIndex, entry) {
-    pageCache.delete(pageIndex);
-    pageCache.set(pageIndex, entry);
+    if (pageIndex !== mruTailPageIndex || pageCache.get(pageIndex) !== entry) {
+      pageCache.delete(pageIndex);
+      pageCache.set(pageIndex, entry);
+      mruTailPageIndex = pageIndex;
+    }
     lastPageIndex = pageIndex;
     lastPageBuf = entry;
   }
@@ -476,6 +480,9 @@ export async function createOpfsBlockDevice(options = {}) {
       if (evictIndex === lastPageIndex) {
         lastPageIndex = -1;
         lastPageBuf = null;
+      }
+      if (evictIndex === mruTailPageIndex) {
+        mruTailPageIndex = -1;
       }
       evictions += 1;
       if (evictEntry.dirty) {
@@ -622,7 +629,11 @@ export async function createOpfsBlockDevice(options = {}) {
       if (prefetchedPages.size > 0 && prefetchedPages.delete(firstPage)) {
         readAheadHits += 1;
       }
-      target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+      if (pageOffset === 0 && len === entry.data.byteLength) {
+        target.set(entry.data, 0);
+      } else {
+        target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+      }
     } else {
       let cursor = offset;
       let dstOff = 0;
@@ -646,6 +657,34 @@ export async function createOpfsBlockDevice(options = {}) {
     if (consecutiveSeqReads >= 1) {
       scheduleReadAhead(lastPage);
     }
+    return len;
+  }
+
+  async function writeFullPageMiss(pageIndex, offset, source) {
+    const pending = inFlightPrefetches.get(pageIndex);
+    if (pending) {
+      await pending;
+    }
+    const existing = pageCache.get(pageIndex);
+    if (existing) {
+      cacheHits += 1;
+      touchPage(pageIndex, existing);
+      ensureOpen();
+      return applyWrite(offset, source, false);
+    }
+    cacheMisses += 1;
+    await evictIfNeeded(pageIndex, pageIndex);
+    ensureOpen();
+    const entry = { data: source.slice(), dirty: true };
+    touchPage(pageIndex, entry);
+    const len = source.byteLength;
+    const startSector = isPow2Sector ? (offset >>> sectorShift) : (offset / sectorSize);
+    const sectorCount = isPow2Sector ? (len >>> sectorShift) : (len / sectorSize);
+    for (let i = 0; i < sectorCount; i++) {
+      dirtySectors.add(startSector + i);
+    }
+    writes += 1;
+    bytesWritten += len;
     return len;
   }
 
@@ -753,18 +792,7 @@ export async function createOpfsBlockDevice(options = {}) {
       const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
       const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
-        let entry = null;
-        if (firstPage === lastPageIndex && lastPageBuf !== null) {
-          cacheHits += 1;
-          mruPageHits += 1;
-          entry = lastPageBuf;
-        } else {
-          entry = pageCache.get(firstPage);
-          if (entry) {
-            cacheHits += 1;
-            touchPage(firstPage, entry);
-          }
-        }
+        const entry = getPage(firstPage, true);
         if (entry) {
           if (firstPage === lastReadPageIndex + 1) {
             consecutiveSeqReads += 1;
@@ -776,7 +804,11 @@ export async function createOpfsBlockDevice(options = {}) {
             readAheadHits += 1;
           }
           const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
-          target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+          if (pageOffset === 0 && len === entry.data.byteLength) {
+            target.set(entry.data, 0);
+          } else {
+            target.set(entry.data.subarray(pageOffset, pageOffset + len), 0);
+          }
           reads += 1;
           bytesRead += len;
           if (consecutiveSeqReads >= 1) {
@@ -811,20 +843,9 @@ export async function createOpfsBlockDevice(options = {}) {
       const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
       const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
-        let entry = null;
-        if (firstPage === lastPageIndex && lastPageBuf !== null) {
-          cacheHits += 1;
-          mruPageHits += 1;
-          entry = lastPageBuf;
-        } else {
-          entry = pageCache.get(firstPage);
-          if (entry) {
-            cacheHits += 1;
-            touchPage(firstPage, entry);
-          }
-        }
+        const entry = getPage(firstPage, true);
+        const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
         if (entry) {
-          const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
           entry.data.set(source, pageOffset);
           entry.dirty = true;
           const startSector = isPow2Sector ? (offset >>> sectorShift) : (offset / sectorSize);
@@ -835,6 +856,9 @@ export async function createOpfsBlockDevice(options = {}) {
           writes += 1;
           bytesWritten += len;
           return len;
+        }
+        if (pageOffset === 0 && len === pageByteLength(firstPage)) {
+          return writeFullPageMiss(firstPage, offset, source);
         }
         return ensurePagesLoaded(firstPage, firstPage).then(() => {
           ensureOpen();
@@ -897,6 +921,7 @@ export async function createOpfsBlockDevice(options = {}) {
         dirtySectors.clear();
         lastPageIndex = -1;
         lastPageBuf = null;
+        mruTailPageIndex = -1;
       }
     },
     getStats() {

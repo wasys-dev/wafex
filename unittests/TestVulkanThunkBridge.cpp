@@ -2314,6 +2314,32 @@ int main() {
     fex_vkDestroyFence(dev, f_unsig, nullptr);
   }
 
+  // Wave 87: Large timeout WaitSemaphores (no overflow) & VK_SEMAPHORE_WAIT_ANY_BIT
+  {
+    VkSemaphoreCreateInfo smci{};
+    VkSemaphoreTypeCreateInfo tci{1000207002u /* VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO */,
+                                  nullptr, VK_SEMAPHORE_TYPE_TIMELINE, 5ull};
+    smci.pNext = &tci;
+    VkSemaphore sem_a = nullptr;
+    VkSemaphore sem_b = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev, &smci, nullptr, &sem_a) == VK_SUCCESS);
+    tci.initialValue = 1ull;
+    CHECK(fex_vkCreateSemaphore(dev, &smci, nullptr, &sem_b) == VK_SUCCESS);
+
+    VkSemaphore sems[2] = {sem_b, sem_a};
+    uint64_t vals[2] = {10ull, 5ull};
+    VkSemaphoreWaitInfo wi_any{1000207004u, nullptr, 1u /* VK_SEMAPHORE_WAIT_ANY_BIT */, 2u, sems, vals};
+    CHECK(fex_vkWaitSemaphores(dev, &wi_any, 0ull) == VK_SUCCESS);
+    CHECK(fex_vkWaitSemaphores(dev, &wi_any, 0x7FFFFFFFFFFFFFFFull) == VK_SUCCESS);
+
+    uint64_t vals_unsat[2] = {10ull, 99ull};
+    VkSemaphoreWaitInfo wi_unsat{1000207004u, nullptr, 1u, 2u, sems, vals_unsat};
+    CHECK(fex_vkWaitSemaphores(dev, &wi_unsat, 0ull) == VK_TIMEOUT);
+
+    fex_vkDestroySemaphore(dev, sem_a, nullptr);
+    fex_vkDestroySemaphore(dev, sem_b, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

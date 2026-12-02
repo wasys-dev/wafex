@@ -1024,7 +1024,7 @@ VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInf
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> shader_count{0};
     const uint32_t idx = shader_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 5u) {
+    if (idx < 4u) {
       char buf[128];
       const int n = std::snprintf(buf, sizeof(buf),
                                   "[fex-vk-host] vkCreateShaderModule #%u id=%u bytes=%zu\n",
@@ -1618,7 +1618,7 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> gfx_pipe_count{0};
     const uint32_t idx = gfx_pipe_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 5u) {
+    if (idx < 4u) {
       char buf[128];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -1648,6 +1648,18 @@ VkResult fex_vkCreateComputePipelines(VkDevice device, void* pipelineCache,
     pkt.cs_shader_id = pCreateInfos[i].stage.module ? pCreateInfos[i].stage.module->id : 0u;
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE, pkt);
     pPipelines[i] = pipe;
+  }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> comp_pipe_count{0};
+    const uint32_t idx = comp_pipe_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkCreateComputePipelines #%u count=%u first_id=%u\n",
+          idx + 1u, createInfoCount, createInfoCount > 0u ? pPipelines[0]->id : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
   }
   return VK_SUCCESS;
 }
@@ -2518,6 +2530,19 @@ VkResult fex_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physical
   pSurfaceCapabilities->currentTransform = 1u;
   pSurfaceCapabilities->supportedCompositeAlpha = 1u;
   pSurfaceCapabilities->supportedUsageFlags = 0x1Fu;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> scaps_count{0};
+    const uint32_t idx = scaps_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkGetPhysicalDeviceSurfaceCapabilitiesKHR #%u min=%u max=%u %ux%u\n",
+          idx + 1u, pSurfaceCapabilities->minImageCount, pSurfaceCapabilities->maxImageCount,
+          pSurfaceCapabilities->currentExtent.width, pSurfaceCapabilities->currentExtent.height);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   return VK_SUCCESS;
 }
 
@@ -2613,14 +2638,19 @@ VkResult fex_vkCreateXlibSurfaceKHR(VkInstance instance,
   (void)pAllocator;
   const VkResult rc = CreateSurfaceCommon(pSurface);
   if (HostVkDebugEnabled()) {
-    char buf[160];
-    const int n = std::snprintf(
-        buf, sizeof(buf),
-        "[fex-vk-host] vkCreateXlibSurfaceKHR rc=%d id=%u dpy=%p win=0x%lx\n",
-        static_cast<int>(rc), (rc == VK_SUCCESS && pSurface && *pSurface) ? (*pSurface)->id : 0u,
-        pCreateInfo ? pCreateInfo->dpy : nullptr,
-        pCreateInfo ? static_cast<unsigned long>(pCreateInfo->window) : 0ul);
-    WriteHostVkDebug(buf, n, sizeof(buf));
+    static std::atomic<uint32_t> xlib_surf_count{0};
+    const uint32_t idx = xlib_surf_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[160];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkCreateXlibSurfaceKHR #%u rc=%d id=%u dpy=%p win=0x%lx\n",
+          idx + 1u, static_cast<int>(rc),
+          (rc == VK_SUCCESS && pSurface && *pSurface) ? (*pSurface)->id : 0u,
+          pCreateInfo ? pCreateInfo->dpy : nullptr,
+          pCreateInfo ? static_cast<unsigned long>(pCreateInfo->window) : 0ul);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
   }
   return rc;
 }
@@ -2972,6 +3002,22 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
   if (fenceCount == 0u || !pFences) {
     return VK_SUCCESS;
   }
+  auto log_wait = [&](VkResult res) {
+    if (HostVkDebugEnabled()) {
+      static std::atomic<uint32_t> wf_count{0};
+      const uint32_t idx = wf_count.fetch_add(1u, std::memory_order_relaxed);
+      if (idx < 4u) {
+        char buf[128];
+        const int n = std::snprintf(
+            buf, sizeof(buf),
+            "[fex-vk-host] vkWaitForFences #%u count=%u waitAll=%u timeout=%llu rc=%d\n",
+            idx + 1u, fenceCount, waitAll, static_cast<unsigned long long>(timeout),
+            static_cast<int>(res));
+        WriteHostVkDebug(buf, n, sizeof(buf));
+      }
+    }
+    return res;
+  };
   // Lock-free fast-path when requested fences are already signaled.
   bool all_signaled = true;
   for (uint32_t i = 0; i < fenceCount; ++i) {
@@ -2981,14 +3027,14 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     }
     if (f->signaled.load(std::memory_order_acquire)) {
       if (!waitAll) {
-        return VK_SUCCESS;
+        return log_wait(VK_SUCCESS);
       }
     } else {
       all_signaled = false;
     }
   }
   if (waitAll && all_signaled) {
-    return VK_SUCCESS;
+    return log_wait(VK_SUCCESS);
   }
   bool any_signaled = false;
   for (uint32_t i = 0; i < fenceCount; ++i) {
@@ -2998,7 +3044,7 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     }
     if (!f->signaled.load(std::memory_order_acquire)) {
       std::unique_lock<std::mutex> lk(f->mu);
-      if (timeout == UINT64_MAX) {
+      if (timeout > 1000000000000000ull) {
         f->cv.wait(lk, [&] { return f->signaled.load(std::memory_order_acquire); });
       } else if (timeout > 0ull) {
         (void)f->cv.wait_for(lk, std::chrono::nanoseconds(timeout),
@@ -3009,13 +3055,13 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     if (sig) {
       any_signaled = true;
       if (!waitAll) {
-        return VK_SUCCESS;
+        return log_wait(VK_SUCCESS);
       }
     } else if (waitAll) {
-      return VK_TIMEOUT;
+      return log_wait(VK_TIMEOUT);
     }
   }
-  return (waitAll || any_signaled) ? VK_SUCCESS : VK_TIMEOUT;
+  return log_wait((waitAll || any_signaled) ? VK_SUCCESS : VK_TIMEOUT);
 }
 
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences) {
@@ -3092,6 +3138,18 @@ VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, 
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pValue = semaphore->value.load(std::memory_order_acquire);
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> sem_val_count{0};
+    const uint32_t idx = sem_val_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf),
+          "[fex-vk-host] vkGetSemaphoreCounterValue #%u sem=%u val=%llu\n",
+          idx + 1u, semaphore->id, static_cast<unsigned long long>(*pValue));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   return VK_SUCCESS;
 }
 
@@ -3124,24 +3182,71 @@ VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitI
   if (!pWaitInfo->pSemaphores || !pWaitInfo->pValues) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  const auto deadline = (timeout == UINT64_MAX)
+  const bool wait_any = (pWaitInfo->flags & 1u) != 0u;
+  const bool infinite = (timeout > 1000000000000000ull);
+  const auto deadline = infinite
                             ? std::chrono::steady_clock::time_point::max()
                             : std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
+  auto log_wait_sem = [&](VkResult res) {
+    if (HostVkDebugEnabled()) {
+      static std::atomic<uint32_t> ws_count{0};
+      const uint32_t idx = ws_count.fetch_add(1u, std::memory_order_relaxed);
+      if (idx < 4u) {
+        VkSemaphore s0 = pWaitInfo->pSemaphores[0];
+        const uint64_t cur0 = s0 ? s0->value.load(std::memory_order_relaxed) : 0ull;
+        char buf[160];
+        const int n = std::snprintf(
+            buf, sizeof(buf),
+            "[fex-vk-host] vkWaitSemaphores #%u count=%u flags=0x%x target=%llu cur=%llu rc=%d\n",
+            idx + 1u, pWaitInfo->semaphoreCount, pWaitInfo->flags,
+            static_cast<unsigned long long>(pWaitInfo->pValues[0]),
+            static_cast<unsigned long long>(cur0), static_cast<int>(res));
+        WriteHostVkDebug(buf, n, sizeof(buf));
+      }
+    }
+    return res;
+  };
+  if (wait_any) {
+    for (;;) {
+      for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; ++i) {
+        VkSemaphore sem = pWaitInfo->pSemaphores[i];
+        if (!sem || sem->value.load(std::memory_order_acquire) >= pWaitInfo->pValues[i]) {
+          return log_wait_sem(VK_SUCCESS);
+        }
+      }
+      if (timeout == 0ull || (!infinite && std::chrono::steady_clock::now() >= deadline)) {
+        return log_wait_sem(VK_TIMEOUT);
+      }
+      VkSemaphore sem0 = pWaitInfo->pSemaphores[0];
+      const uint64_t target0 = pWaitInfo->pValues[0];
+      const auto slice_end =
+          std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(5));
+      std::unique_lock<std::mutex> lk(sem0->mu);
+      (void)sem0->cv.wait_until(lk, slice_end,
+                                [&] { return sem0->value.load(std::memory_order_acquire) >= target0; });
+    }
+  }
   for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; ++i) {
     VkSemaphore sem = pWaitInfo->pSemaphores[i];
     if (!sem) {
       continue;
     }
     const uint64_t target = pWaitInfo->pValues[i];
+    if (sem->value.load(std::memory_order_acquire) >= target) {
+      continue;
+    }
+    if (timeout == 0ull) {
+      return log_wait_sem(VK_TIMEOUT);
+    }
     std::unique_lock<std::mutex> lk(sem->mu);
     auto pred = [&] { return sem->value.load(std::memory_order_acquire) >= target; };
-    if (timeout == UINT64_MAX) {
+    if (infinite) {
       sem->cv.wait(lk, pred);
     } else if (!sem->cv.wait_until(lk, deadline, pred)) {
-      return VK_TIMEOUT;
+      return log_wait_sem(VK_TIMEOUT);
     }
   }
-  return VK_SUCCESS;
+  return log_wait_sem(VK_SUCCESS);
 }
 
 VkResult fex_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* pCreateInfo,
@@ -4523,7 +4628,19 @@ VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence) {
   if (!device || !fence) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return fence->signaled.load(std::memory_order_acquire) ? VK_SUCCESS : 1 /* VK_NOT_READY */;
+  const VkResult rc = fence->signaled.load(std::memory_order_acquire) ? VK_SUCCESS : 1 /* VK_NOT_READY */;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> gfs_count{0};
+    const uint32_t idx = gfs_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkGetFenceStatus #%u fence=%u rc=%d\n",
+                                  idx + 1u, fence->id, static_cast<int>(rc));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
+  return rc;
 }
 
 VkResult fex_vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
