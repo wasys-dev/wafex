@@ -321,3 +321,22 @@ test('1-entry MRU lease cache accelerates repeated invokes and invalidates on re
   arena.close();
   assert.throws(() => arena.invoke(a, 0, 5n), Error);
 });
+
+test('GeneratedCodeModule validates multi-digit block exports (b0..b11) and rejects bad exports', () => {
+  const arena = makeArena(testMemory(), { maxSlots: 16 });
+  const blocks = Array.from({ length: 12 }, (_, i) => add(i + 1));
+  const multi = generatedModule(blocks);
+  const lease = arena.publish(multi, 12);
+  assert.equal(arena.invoke(lease, 0, 10n), 11n);
+  assert.equal(arena.invoke(lease, 10, 10n), 21n);
+  assert.equal(arena.invoke(lease, 11, 10n), 22n);
+  arena.release(lease);
+
+  // Corrupt export name "b0" -> "c0"
+  const bad = new Uint8Array(multi);
+  const idx = bad.findIndex((v, i) => v === 0x62 && bad[i + 1] === 0x30);
+  assert.ok(idx > 0);
+  bad[idx] = 0x63;
+  assert.throws(() => arena.publish(bad, 12), TypeError);
+  arena.close();
+});

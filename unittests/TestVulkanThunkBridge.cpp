@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond)                                                          \
@@ -2338,6 +2339,43 @@ int main() {
 
     fex_vkDestroySemaphore(dev, sem_a, nullptr);
     fex_vkDestroySemaphore(dev, sem_b, nullptr);
+  }
+
+  // Wave 88: Timeline semaphore wait before dev->mu avoids concurrent vkQueueSubmit deadlock
+  {
+    VkSemaphoreTypeCreateInfo tci{1000207002u, nullptr, VK_SEMAPHORE_TYPE_TIMELINE, 0ull};
+    VkSemaphoreCreateInfo smci{};
+    smci.pNext = &tci;
+    VkSemaphore tl_sem = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev, &smci, nullptr, &tl_sem) == VK_SUCCESS);
+
+    VkResult waiter_rc = VK_ERROR_INITIALIZATION_FAILED;
+    std::thread waiter([&] {
+      uint64_t wait_val = 10ull;
+      VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, nullptr,
+                                       1u, &wait_val, 0u, nullptr};
+      VkSubmitInfo si{};
+      si.sType = 4u;
+      si.pNext = &ts;
+      si.waitSemaphoreCount = 1u;
+      si.pWaitSemaphores = &tl_sem;
+      waiter_rc = fex_vkQueueSubmit(queue, 1u, &si, nullptr);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    uint64_t sig_val = 10ull;
+    VkTimelineSemaphoreSubmitInfo ts_sig{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, nullptr,
+                                         0u, nullptr, 1u, &sig_val};
+    VkSubmitInfo si_sig{};
+    si_sig.sType = 4u;
+    si_sig.pNext = &ts_sig;
+    si_sig.signalSemaphoreCount = 1u;
+    si_sig.pSignalSemaphores = &tl_sem;
+    CHECK(fex_vkQueueSubmit(queue, 1u, &si_sig, nullptr) == VK_SUCCESS);
+
+    waiter.join();
+    CHECK(waiter_rc == VK_SUCCESS);
+    fex_vkDestroySemaphore(dev, tl_sem, nullptr);
   }
 
   fex_vkDestroyDevice(dev, nullptr);

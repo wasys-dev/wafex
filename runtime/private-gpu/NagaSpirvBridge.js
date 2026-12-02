@@ -311,8 +311,7 @@ function readU32LE(bytes, byteOffset) {
   );
 }
 
-function hashSpirv53BitKey(bytes, alignedU32) {
-  const len = bytes.byteLength;
+function hashSpirv53BitKey(bytes, alignedU32, len) {
   const wordCount = len >>> 2;
   let h1 = FNV_OFFSET_32 | 0;
   let h2 = (FNV_OFFSET_32 ^ len) | 0;
@@ -337,22 +336,24 @@ function hashSpirv53BitKey(bytes, alignedU32) {
   return (h1 & 0x1fffff) * 0x100000000 + (h2 >>> 0);
 }
 
-function spirvMatchesEntry(entry, bytes, alignedU32) {
-  if (entry.bytes.byteLength !== bytes.byteLength) return false;
+function spirvMatchesEntry(entry, bytes, alignedU32, byteLength) {
+  if (entry.bytes.byteLength !== byteLength) return false;
   if (alignedU32 !== null && entry.words !== null) {
     const cachedWords = entry.words;
-    const wordCount = alignedU32.length;
+    const wordCount = byteLength >>> 2;
     for (let i = 0; i < wordCount; i++) {
       if (cachedWords[i] !== alignedU32[i]) return false;
     }
-    const cachedBytes = entry.bytes;
-    for (let i = wordCount * 4; i < bytes.byteLength; i++) {
-      if (cachedBytes[i] !== bytes[i]) return false;
+    if ((byteLength & 3) !== 0) {
+      const cachedBytes = entry.bytes;
+      for (let i = wordCount * 4; i < byteLength; i++) {
+        if (cachedBytes[i] !== bytes[i]) return false;
+      }
     }
     return true;
   }
   const cachedBytes = entry.bytes;
-  for (let i = 0; i < bytes.byteLength; i++) {
+  for (let i = 0; i < byteLength; i++) {
     if (cachedBytes[i] !== bytes[i]) return false;
   }
   return true;
@@ -405,37 +406,52 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
   }
 
   function nagaCompile(spvBytes, _info) {
-    let spv;
-    if (spvBytes instanceof Uint8Array) {
+    let spv = null;
+    let alignedU32 = null;
+    let byteLength = 0;
+    if (spvBytes instanceof Uint32Array) {
+      alignedU32 = spvBytes;
+      byteLength = spvBytes.byteLength;
+    } else if (spvBytes instanceof Uint8Array) {
       spv = spvBytes;
+      byteLength = spv.byteLength;
+      if ((spv.byteOffset & 3) === 0 && byteLength >= 4) {
+        alignedU32 = new Uint32Array(spv.buffer, spv.byteOffset, byteLength >>> 2);
+      }
+    } else if (spvBytes instanceof ArrayBuffer) {
+      byteLength = spvBytes.byteLength;
+      if (byteLength >= 4) {
+        alignedU32 = new Uint32Array(spvBytes, 0, byteLength >>> 2);
+      }
+      if ((byteLength & 3) !== 0 || alignedU32 === null) {
+        spv = new Uint8Array(spvBytes);
+      }
     } else if (ArrayBuffer.isView(spvBytes)) {
       spv = new Uint8Array(spvBytes.buffer, spvBytes.byteOffset, spvBytes.byteLength);
-    } else if (spvBytes instanceof ArrayBuffer) {
-      spv = new Uint8Array(spvBytes);
+      byteLength = spv.byteLength;
+      if ((spv.byteOffset & 3) === 0 && byteLength >= 4) {
+        alignedU32 = new Uint32Array(spv.buffer, spv.byteOffset, byteLength >>> 2);
+      }
     } else {
       throw new TypeError("nagaCompile: expected Uint8Array or ArrayBuffer");
     }
 
-    if (spv.byteLength === 0) {
+    if (byteLength === 0) {
       throw new RangeError("nagaCompile: empty SPIR-V input");
     }
 
-    const alignedU32 =
-      (spv.byteOffset & 3) === 0 && spv.byteLength >= 4
-        ? new Uint32Array(spv.buffer, spv.byteOffset, spv.byteLength >>> 2)
-        : null;
-    const cacheKey = hashSpirv53BitKey(spv, alignedU32);
+    const cacheKey = hashSpirv53BitKey(spv, alignedU32, byteLength);
     if (
       cacheKey === lastKey &&
       lastEntry !== null &&
-      spirvMatchesEntry(lastEntry, spv, alignedU32)
+      spirvMatchesEntry(lastEntry, spv, alignedU32, byteLength)
     ) {
       hits++;
       syncGlobalStats();
       return lastEntry.wgsl;
     }
     const cached = lruCache.get(cacheKey);
-    if (cached && spirvMatchesEntry(cached, spv, alignedU32)) {
+    if (cached && spirvMatchesEntry(cached, spv, alignedU32, byteLength)) {
       lruCache.delete(cacheKey);
       lruCache.set(cacheKey, cached);
       lastKey = cacheKey;
@@ -445,6 +461,11 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       return cached.wgsl;
     }
     misses++;
+    if (spv === null) {
+      spv = alignedU32 !== null
+        ? new Uint8Array(alignedU32.buffer, alignedU32.byteOffset, byteLength)
+        : new Uint8Array(spvBytes);
+    }
     const origBytes = new Uint8Array(spv);
     const origWords =
       origBytes.byteLength >= 4

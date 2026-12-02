@@ -242,8 +242,7 @@ void main() {
 
 test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evicts LRU", async () => {
   const { getCacheStats } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
-  const wasmPath = process.env.NAGA_SPV_WGSL_WASM;
-  const compiler = createNagaSpirvCompiler(fs.readFileSync(wasmPath), { maxCacheEntries: 2 });
+  const compiler = createNagaSpirvCompiler(wasmBytes, { maxCacheEntries: 2 });
 
   const spv1 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(1.0); }\n", "vert");
   const spv2 = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(2.0); }\n", "vert");
@@ -275,4 +274,27 @@ test("createNagaSpirvCompiler FNV-1a LRU cache hits on repeated compiles and evi
   assert.deepEqual(snap, { hits: 5, misses: 3, size: 2 });
   snap.hits = 999;
   assert.deepEqual(getCacheStats(), { hits: 5, misses: 3, size: 2 });
+});
+
+test("createNagaSpirvCompiler aligned Uint32Array/ArrayBuffer/Uint8Array cache hits avoid extra Uint8Array copies and isolate caller mutations", () => {
+  const compiler = createNagaSpirvCompiler(wasmBytes, { maxCacheEntries: 4 });
+  const spv = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.5); }\n", "vert");
+  const u32 = new Uint32Array(spv.buffer, spv.byteOffset, spv.byteLength >>> 2);
+
+  // First compile via Uint32Array (miss)
+  const expectedWgsl = compiler(u32);
+  assert.deepEqual(compiler.getCacheStats(), { hits: 0, misses: 1, size: 1 });
+
+  // Mutate a copy after caching to ensure cached entry owns its bytes.
+  const mutableCopy = spv.slice();
+  assert.equal(compiler(mutableCopy), expectedWgsl);
+  mutableCopy.fill(0);
+  assert.equal(compiler(u32), expectedWgsl);
+  assert.equal(compiler(spv.buffer.slice(spv.byteOffset, spv.byteOffset + spv.byteLength)), expectedWgsl);
+
+  // Unaligned view of the exact same SPIR-V bytes must hash identically and hit the cache.
+  const unalignedBuf = new Uint8Array(spv.byteLength + 3);
+  unalignedBuf.set(spv, 3);
+  assert.equal(compiler(unalignedBuf.subarray(3)), expectedWgsl);
+  assert.deepEqual(compiler.getCacheStats(), { hits: 4, misses: 1, size: 1 });
 });

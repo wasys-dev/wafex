@@ -16,9 +16,10 @@ function generationKey(value) {
  * A private import adapter for a fixed process memory. The slot and byte
  * limits apply to each arena, and maxArenas bounds the number of live arenas.
  */
-export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes, maxArenas = 1 }) {
+export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes, maxArenas = 1, codeCache = null }) {
   if (!Number.isInteger(maxArenas) || maxArenas <= 0 || maxArenas > maxArenaId)
     throw new RangeError("invalid generated code arena capacity");
+  const maxBytesBig = BigInt(maxBytes);
   const arenas = new Map();
   let nextId = 1;
   let activeInvocations = 0;
@@ -39,7 +40,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   function create() {
     if (retired || arenas.size >= maxArenas || nextId > maxArenaId) return 0;
     try {
-      const arena = new GeneratedCodeArena({ memory, helpers, maxSlots, maxBytes });
+      const arena = new GeneratedCodeArena({ memory, helpers, maxSlots, maxBytes, codeCache });
       const id = nextId;
       const record = {
         arena,
@@ -80,7 +81,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (!Number.isInteger(count) || count <= 0 || count > maxArenaId) return 0n;
     if (typeof bytes !== "bigint" || typeof size !== "bigint" || bytes < 0n || size <= 0n)
       return 0n;
-    if (size > BigInt(maxBytes)) return 0n;
+    if (size > maxBytesBig) return 0n;
 
     const buffer = memory.buffer;
     const capacity = BigInt(buffer.byteLength);
@@ -110,10 +111,12 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   function release(id, generation) {
     if (retired) return 0;
     const record = getArenaFast(id);
+    if (!record) return 0;
     const key = generationKey(generation);
-    const lease = key === record?.lastGenKey && record.lastGenLease !== null
+    if (key === undefined) return 0;
+    const lease = key === record.lastGenKey && record.lastGenLease !== null
       ? record.lastGenLease
-      : record?.generations.get(key);
+      : record.generations.get(key);
     if (!lease || !record.arena.release(lease)) return 0;
     record.generations.delete(key);
     if (record.lastGenKey === key) {
