@@ -3,6 +3,7 @@
 """Resolve and write paths using guest-rooted symlink semantics."""
 
 import argparse
+from collections import deque
 import errno
 import os
 import shutil
@@ -23,19 +24,21 @@ def resolve_guest_path(
 ):
     """Return an in-root physical host path without following host-rooted links."""
     root = _root_path(root)
+    if not isinstance(guest_path, str) or "\0" in guest_path:
+        raise ValueError("guest path must be a NUL-free string")
     if not guest_path.startswith("/"):
         raise ValueError("guest path must be absolute")
     if kind not in ("any", "file", "dir"):
         raise ValueError("unsupported path kind")
 
     components = []
-    pending = guest_path.split("/")[1:]
+    pending = deque(guest_path.split("/")[1:])
     require_directory = kind == "dir" or guest_path.endswith("/")
     symlinks = 0
     created = set()
 
     while pending:
-        component = pending.pop(0)
+        component = pending.popleft()
         if component in ("", "."):
             continue
         if component == "..":
@@ -53,7 +56,7 @@ def resolve_guest_path(
                 os.mkdir(candidate, 0o755)
             except FileExistsError:
                 # Reinspect the newly created entry; it may be a symlink.
-                pending.insert(0, component)
+                pending.appendleft(component)
                 continue
             os.chmod(candidate, 0o755)
             components.append(component)
@@ -67,6 +70,8 @@ def resolve_guest_path(
                     errno.ELOOP, "too many guest symlink traversals", guest_path
                 )
             target = os.readlink(candidate)
+            if "\0" in target:
+                raise ValueError("guest symlink target must not contain NUL bytes")
             if target.endswith("/") and not pending:
                 require_directory = True
             if target.startswith("/"):
@@ -74,7 +79,7 @@ def resolve_guest_path(
                 target_components = target.split("/")[1:]
             else:
                 target_components = target.split("/")
-            pending = target_components + pending
+            pending.extendleft(reversed(target_components))
             continue
 
         if pending and not stat.S_ISDIR(info.st_mode):
@@ -104,6 +109,8 @@ def ensure_guest_directory(root, guest_path, mode):
 
 def install_guest_file(root, guest_path, source, mode):
     """Atomically install a file under the guest root, replacing a final symlink."""
+    if not isinstance(guest_path, str) or "\0" in guest_path:
+        raise ValueError("guest file destination must be a NUL-free string")
     if not guest_path.startswith("/") or guest_path.endswith("/"):
         raise ValueError("guest file destination must be an absolute file path")
     leaf = os.path.basename(guest_path)
