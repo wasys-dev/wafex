@@ -846,6 +846,7 @@ struct GuestWlProxy {
   bool surface_committed_with_buf;
   bool wake_thread_started;
   volatile uint32_t wake_stop;
+  volatile uint32_t wake_burst_ticks;
   pthread_t wake_thread;
   int pipe_fds[2];
   int wake_event_fd;
@@ -1631,7 +1632,14 @@ void* PipeWakeThreadEntry(void* arg) noexcept {
   auto* px = static_cast<GuestWlProxy*>(arg);
   uint32_t write_count = 0;
   while (__atomic_load_n(&px->wake_stop, __ATOMIC_ACQUIRE) == 0u) {
-    timespec ts{0, 50000000};
+    uint32_t burst = __atomic_load_n(&px->wake_burst_ticks, __ATOMIC_ACQUIRE);
+    long sleep_ns = 200000000L;
+    if (burst > 0u) {
+      sleep_ns = 20000000L;
+      (void)__atomic_compare_exchange_n(&px->wake_burst_ticks, &burst, burst - 1u, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    }
+    timespec ts{0, sleep_ns};
     (void)::nanosleep(&ts, nullptr);
     if (__atomic_load_n(&px->wake_stop, __ATOMIC_ACQUIRE) != 0u) {
       break;
@@ -1850,6 +1858,13 @@ int wl_display_dispatch_pending(wl_display* display) {
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
   SyncWakePipe(display, n > 0);
+  if (n > 0) {
+    MutexGuard lock(&g_wl_guest_mutex);
+    GuestWlProxy* px = FindProxyLocked(display);
+    if (px) {
+      __atomic_store_n(&px->wake_burst_ticks, 100u, __ATOMIC_RELEASE);
+    }
+  }
   static uint32_t disp_dbg_count = 0;
   if (WlDebugEnabled() && (disp_dbg_count < 5u || n > 0)) {
     ++disp_dbg_count;
