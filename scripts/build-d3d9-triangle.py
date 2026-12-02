@@ -377,6 +377,14 @@ def build_text(iat_rvas, strings, no_draw: bool = False, hold_ms: int = 0) -> by
     if hold_ms > 0:
         asm.emit(b"\xb9" + struct.pack("<I", hold_ms))
         asm.call_iat(iat_rvas["Sleep"])
+    # pDevice->Release() (r13, IUnknown::Release = slot 2 = 0x10)
+    asm.emit(b"\x4c\x89\xe9")          # mov rcx, r13
+    asm.emit(b"\x49\x8b\x45\x00")      # mov rax, [r13]
+    asm.emit(b"\xff\x50\x10")          # call [rax+0x10]
+    # pD3D->Release() (r12, IUnknown::Release = slot 2 = 0x10)
+    asm.emit(b"\x4c\x89\xe1")          # mov rcx, r12
+    asm.emit(b"\x49\x8b\x04\x24")      # mov rax, [r12]
+    asm.emit(b"\xff\x50\x10")          # call [rax+0x10]
     asm.emit(b"\x31\xc9")  # ExitProcess(0)
     asm.call_iat(iat_rvas["ExitProcess"])
 

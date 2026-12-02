@@ -435,4 +435,33 @@ test("sanitizeSpirvForWebGpu rewrites PointSize and DemoteToHelperInvocation for
   const fsWgsl = compiler(new Uint8Array(new Uint32Array(fsWords).buffer));
   assert.match(fsWgsl, /@fragment/);
   assert.match(fsWgsl, /discard;/);
+
+  // Fragment shader using BuiltIn PointCoord (16) via both OpLoad and OpAccessChain
+  const pcWords = [
+    0x07230203, 0x00010500, 0, 25, 0,
+    enc(17, 2), 1,                          // OpCapability Shader
+    enc(14, 3), 0, 1,                       // OpMemoryModel Logical GLSL450
+    enc(15, 6), 4, 1, 0x6e69616d, 0, 10,    // OpEntryPoint Fragment %1 "main" %10
+    enc(16, 3), 1, 7,                       // OpExecutionMode %1 OriginUpperLeft
+    enc(71, 4), 10, 11, 16,                 // OpDecorate %10 BuiltIn PointCoord
+    enc(19, 2), 2,                          // OpTypeVoid %2
+    enc(33, 3), 3, 2,                       // OpTypeFunction %3 %2
+    enc(22, 3), 4, 32,                      // OpTypeFloat %4 32
+    enc(23, 4), 5, 4, 2,                    // OpTypeVector %5 %4 2
+    enc(32, 4), 6, 1, 5,                    // OpTypePointer %6 Input %5
+    enc(32, 4), 7, 1, 4,                    // OpTypePointer %7 Input %4
+    enc(21, 4), 8, 32, 0,                   // OpTypeInt %8 32 0
+    enc(43, 4), 8, 9, 0,                    // OpConstant %8 %9 0
+    enc(59, 4), 6, 10, 1,                   // OpVariable %6 %10 Input
+    enc(54, 5), 2, 1, 0, 3,                 // OpFunction %2 %1 None %3
+    enc(248, 2), 12,                        // OpLabel %12
+    enc(61, 4), 5, 13, 10,                  // OpLoad %5 %13 %10
+    enc(65, 5), 7, 14, 10, 9,               // OpAccessChain %7 %14 %10 %9
+    enc(61, 4), 4, 15, 14,                  // OpLoad %4 %15 %14
+    enc(253, 1),                            // OpReturn
+    enc(56, 1),                             // OpFunctionEnd
+  ];
+  const pcWgsl = compiler(new Uint8Array(new Uint32Array(pcWords).buffer));
+  assert.match(pcWgsl, /@fragment/);
+  assert.doesNotMatch(pcWgsl, /PointCoord/);
 });

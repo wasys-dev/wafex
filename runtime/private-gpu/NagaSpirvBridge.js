@@ -15,6 +15,8 @@ const OP_FUNCTION = 54;
 const OP_FUNCTION_END = 56;
 const OP_VARIABLE = 59;
 const OP_LOAD = 61;
+const OP_ACCESS_CHAIN = 65;
+const OP_IN_BOUNDS_ACCESS_CHAIN = 66;
 const OP_DECORATE = 71;
 const OP_COPY_OBJECT = 83;
 const OP_SAMPLED_IMAGE = 86;
@@ -24,7 +26,8 @@ const CAP_DEMOTE_TO_HELPER_INVOCATION = 5379;
 const OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
 const OP_IS_HELPER_INVOCATION_EXT = 5381;
 const DEC_BUILTIN = 11;
-const BUILTIN_POINT_SIZE = 1;
+const UNSUPPORTED_WGSL_BUILTINS = new Set([1, 9, 10, 16, 23]); // PointSize, Layer, ViewportIndex, PointCoord, HelperInvocation
+const SC_INPUT = 1;
 const SC_OUTPUT = 3;
 const SC_PRIVATE = 6;
 const STORAGE_UNIFORM_CONSTANT = 0;
@@ -359,8 +362,9 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   let constFalseId = 0;
   const ptrTypes = new Map();
   const privatePtrByPointee = new Map();
-  const pointSizeDecorated = new Set();
-  const pointSizeVars = new Map();
+  const unsupportedBuiltinDecorated = new Set();
+  const demotedVars = new Map();
+  const accessChainRewrites = new Map();
 
   let idx = 5;
   while (idx < wordCountTotal) {
@@ -394,26 +398,39 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       op === OP_DECORATE &&
       wc >= 4 &&
       words[idx + 2] === DEC_BUILTIN &&
-      words[idx + 3] === BUILTIN_POINT_SIZE
+      UNSUPPORTED_WGSL_BUILTINS.has(words[idx + 3])
     ) {
-      pointSizeDecorated.add(words[idx + 1]);
+      unsupportedBuiltinDecorated.add(words[idx + 1]);
     } else if (
       op === OP_VARIABLE &&
       wc >= 4 &&
-      words[idx + 3] === SC_OUTPUT &&
-      pointSizeDecorated.has(words[idx + 2])
+      (words[idx + 3] === SC_OUTPUT || words[idx + 3] === SC_INPUT) &&
+      unsupportedBuiltinDecorated.has(words[idx + 2])
     ) {
       const ptrId = words[idx + 1];
       const varId = words[idx + 2];
       const pointee = ptrTypes.get(ptrId)?.pointee;
       if (pointee !== undefined) {
-        pointSizeVars.set(varId, { pointee, privatePtrId: 0, needsEmitPtr: false });
+        demotedVars.set(varId, { pointee, privatePtrId: 0, needsEmitPtr: false });
+      }
+    } else if (
+      (op === OP_ACCESS_CHAIN || op === OP_IN_BOUNDS_ACCESS_CHAIN) &&
+      wc >= 4 &&
+      (demotedVars.has(words[idx + 3]) || accessChainRewrites.has(words[idx + 3]))
+    ) {
+      const elemPointee = ptrTypes.get(words[idx + 1])?.pointee;
+      if (elemPointee !== undefined) {
+        accessChainRewrites.set(words[idx + 2], {
+          pointee: elemPointee,
+          privatePtrId: 0,
+          needsEmitPtr: false,
+        });
       }
     }
     idx += wc;
   }
 
-  if (!hasDemote && pointSizeVars.size === 0) {
+  if (!hasDemote && demotedVars.size === 0) {
     return spv;
   }
 
@@ -423,17 +440,22 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     constFalseId = nextId++;
     needsEmitConstFalse = true;
   }
-  for (const info of pointSizeVars.values()) {
+  const pendingPrivPtrs = [];
+  const assignPrivatePtr = (info) => {
     let privPtr = privatePtrByPointee.get(info.pointee);
     if (!privPtr) {
       privPtr = nextId++;
       privatePtrByPointee.set(info.pointee, privPtr);
       info.needsEmitPtr = true;
+      pendingPrivPtrs.push({ pointee: info.pointee, privatePtrId: privPtr });
     }
     info.privatePtrId = privPtr;
-  }
+  };
+  for (const info of demotedVars.values()) assignPrivatePtr(info);
+  for (const info of accessChainRewrites.values()) assignPrivatePtr(info);
 
   const emittedPrivPtrs = new Set();
+  let flushedPendingPrivPtrs = false;
   const out = [words[0], words[1], words[2], 0, words[4]];
   let skipUntilLabel = false;
 
@@ -482,12 +504,12 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       continue;
     }
 
-    if (op === OP_DECORATE && wc >= 2 && pointSizeVars.has(words[idx + 1])) {
+    if (op === OP_DECORATE && wc >= 2 && demotedVars.has(words[idx + 1])) {
       idx += wc;
       continue;
     }
 
-    if (op === OP_ENTRY_POINT && wc >= 4 && pointSizeVars.size > 0) {
+    if (op === OP_ENTRY_POINT && wc >= 4 && demotedVars.size > 0) {
       let nameEnd = idx + 3;
       while (nameEnd < idx + wc) {
         const w = words[nameEnd++];
@@ -503,7 +525,7 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       const newWords = [];
       for (let k = idx + 1; k < nameEnd; k++) newWords.push(words[k]);
       for (let k = nameEnd; k < idx + wc; k++) {
-        if (!pointSizeVars.has(words[k])) newWords.push(words[k]);
+        if (!demotedVars.has(words[k])) newWords.push(words[k]);
       }
       out.push(encodeWord(OP_ENTRY_POINT, newWords.length + 1));
       for (let k = 0; k < newWords.length; k++) out.push(newWords[k]);
@@ -511,14 +533,36 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       continue;
     }
 
-    if (op === OP_VARIABLE && wc >= 4 && pointSizeVars.has(words[idx + 2])) {
+    if (op === OP_VARIABLE && wc >= 4 && demotedVars.has(words[idx + 2])) {
       const varId = words[idx + 2];
-      const info = pointSizeVars.get(varId);
+      const info = demotedVars.get(varId);
       if (info.needsEmitPtr && !emittedPrivPtrs.has(info.pointee)) {
         emittedPrivPtrs.add(info.pointee);
         out.push(encodeWord(OP_TYPE_POINTER, 4), info.privatePtrId, SC_PRIVATE, info.pointee);
       }
       out.push(encodeWord(OP_VARIABLE, 4), info.privatePtrId, varId, SC_PRIVATE);
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_FUNCTION && !flushedPendingPrivPtrs) {
+      flushedPendingPrivPtrs = true;
+      for (const p of pendingPrivPtrs) {
+        if (!emittedPrivPtrs.has(p.pointee)) {
+          emittedPrivPtrs.add(p.pointee);
+          out.push(encodeWord(OP_TYPE_POINTER, 4), p.privatePtrId, SC_PRIVATE, p.pointee);
+        }
+      }
+    }
+
+    if (
+      (op === OP_ACCESS_CHAIN || op === OP_IN_BOUNDS_ACCESS_CHAIN) &&
+      wc >= 4 &&
+      accessChainRewrites.has(words[idx + 2])
+    ) {
+      const info = accessChainRewrites.get(words[idx + 2]);
+      out.push(words[idx], info.privatePtrId);
+      for (let k = 2; k < wc; k++) out.push(words[idx + k]);
       idx += wc;
       continue;
     }
