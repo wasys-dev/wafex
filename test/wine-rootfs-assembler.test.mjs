@@ -513,7 +513,7 @@ EOF
     assert.equal(report.stages.hostTools.status, "ok");
     assert.equal(report.stages.wasm64Server.status, "ok");
     assert.equal(report.wineserverBinary, path.join(buildDir, "wasm64-server/server/wineserver"));
-    assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "wasm-wineserver");
+    assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "\x00asm\x01\x00\x00\x00");
     assert.ok(fs.existsSync(path.join(buildDir, "configure-wasm64")));
     assert.equal(typeof report.fileOutput, "string");
     const stage2Args = fs.readFileSync(path.join(buildDir, "wasm64-server/configure_args.log"), "utf8");
