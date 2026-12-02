@@ -24,8 +24,12 @@
 #include <FEXCore/Utils/SignalScopeGuards.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <shared_mutex>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace FEX::HLE {
 namespace {
@@ -82,6 +86,26 @@ namespace {
     TailDispatchState Previous;
   };
 
+  std::atomic<uint32_t> WasmSpinThreadEntryLogs {0};
+
+  bool IsWasmSpinTraceEnabled() {
+    static const bool Enabled = std::getenv("FEX_WASM_TRACE_SPIN") != nullptr;
+    return Enabled;
+  }
+
+  void WriteSpinTraceLine(const char* Buf, int Len) {
+    if (Len <= 0) {
+      return;
+    }
+    const size_t Clamped = static_cast<size_t>(Len > 255 ? 255 : Len);
+    const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+    (void)Ignored;
+  }
+
+  long GetSpinTraceTid() {
+    return static_cast<long>(::syscall(SYS_gettid));
+  }
+
   uint64_t RunDispatchLoop(Context::ContextImpl* CTX, Core::CpuStateFrame* Frame, DispatchMode Mode) {
     if (!CTX || !Frame || !Frame->Thread) {
       ERROR_AND_DIE_FMT("Wasm dispatcher requires a valid context, frame, and thread");
@@ -106,6 +130,20 @@ namespace {
 #else
     using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
 #endif
+    const bool TraceSpin = IsWasmSpinTraceEnabled();
+    uint64_t BlocksSinceSyscall = 0;
+    uint64_t SyscallCount = 0;
+    uint64_t PrevRIP = 0;
+    uint32_t SpinReports = 0;
+    uint32_t SysSpinReports = 0;
+    if (TraceSpin && WasmSpinThreadEntryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
+      char Buf[256];
+      const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-thr] tid=%ld mode=%u start_rip=0x%llx rsp=0x%llx\n",
+                                    GetSpinTraceTid(), static_cast<unsigned>(Mode),
+                                    static_cast<unsigned long long>(Frame->State.rip),
+                                    static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSP]));
+      WriteSpinTraceLine(Buf, Len);
+    }
     for (;;) {
       // Every poll happens with guest state materialized and before compilation
       // or execution of another guest block. A stop returns through the owning
@@ -118,7 +156,8 @@ namespace {
         return static_cast<uint64_t>(WasmExitReason::Stop);
       }
 
-      auto Handle = CTX->CompileWasmBlock(Frame, Frame->State.rip);
+      const uint64_t CurrentRIP = Frame->State.rip;
+      auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
       if (!Handle.has_value()) {
         ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);
       }
@@ -166,9 +205,25 @@ namespace {
       }
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
+        BlocksSinceSyscall = 0;
         const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
         const uint64_t SyscallNumber =
           CTX->Config.Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
+        if (TraceSpin) {
+          ++SyscallCount;
+          if ((SyscallCount == 50000 || SyscallCount == 250000 || SyscallCount == 1000000) && SysSpinReports < 4) {
+            ++SysSpinReports;
+            char Buf[256];
+            const int Len = std::snprintf(
+              Buf, sizeof(Buf), "[fex-spin-sys] tid=%ld syscalls=%llu sys=%llu rip=0x%llx rdi=0x%llx rsi=0x%llx rdx=0x%llx\n",
+              GetSpinTraceTid(), static_cast<unsigned long long>(SyscallCount),
+              static_cast<unsigned long long>(SyscallNumber), static_cast<unsigned long long>(CurrentRIP),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RDI]),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSI]),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RDX]));
+            WriteSpinTraceLine(Buf, Len);
+          }
+        }
         const bool IsSignalReturnSyscall =
           CTX->Config.Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
         if (IsSignalReturnSyscall) {
@@ -222,12 +277,33 @@ namespace {
           CTX->SyscallHandler->HandleSyscall(Frame);
         }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
+        if (TraceSpin) {
+          ++BlocksSinceSyscall;
+          if ((BlocksSinceSyscall == 20000 || BlocksSinceSyscall == 200000 ||
+               BlocksSinceSyscall == 1000000 || BlocksSinceSyscall == 5000000) &&
+              SpinReports < 6) {
+            ++SpinReports;
+            char Buf[256];
+            const int Len = std::snprintf(
+              Buf, sizeof(Buf),
+              "[fex-spin] tid=%ld blocks=%llu rip=0x%llx prev=0x%llx rsp=0x%llx rax=0x%llx rcx=0x%llx rdx=0x%llx\n",
+              GetSpinTraceTid(), static_cast<unsigned long long>(BlocksSinceSyscall),
+              static_cast<unsigned long long>(Frame->State.rip), static_cast<unsigned long long>(PrevRIP),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSP]),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RAX]),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RCX]),
+              static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RDX]));
+            WriteSpinTraceLine(Buf, Len);
+          }
+        }
+        PrevRIP = CurrentRIP;
         continue;
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::CallbackReturn) && Mode == DispatchMode::Callback) {
         return Reason;
       } else {
         ERROR_AND_DIE_FMT("Unsupported Wasm block exit reason {}", Reason);
       }
+      PrevRIP = CurrentRIP;
     }
   }
 
