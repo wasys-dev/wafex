@@ -269,3 +269,118 @@ test("OpfsBlockWorker onmessage serializes >36 pipelined RPCs in FIFO order and 
     env.restore();
   }
 });
+
+test("OpfsBlockWorker deferFinalize keeps size != totalBytes until finalizeSeed and abortSeed truncates+closes", async () => {
+  const DISK_BYTES = 8 * 1024 * 1024;
+  let backing = new Uint8Array(0);
+  let openHandles = 0;
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const replies = [];
+  globalThis.self = {
+    postMessage: (msg) => replies.push(msg),
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  openHandles += 1;
+                  return {
+                    getSize: () => backing.byteLength,
+                    truncate(sz) {
+                      const next = new Uint8Array(sz);
+                      next.set(backing.subarray(0, Math.min(backing.byteLength, sz)), 0);
+                      backing = next;
+                    },
+                    read(buf, { at }) {
+                      const slice = backing.subarray(at, at + buf.byteLength);
+                      buf.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(buf, { at }) {
+                      if (at + buf.byteLength > backing.byteLength) {
+                        const grown = new Uint8Array(at + buf.byteLength);
+                        grown.set(backing, 0);
+                        backing = grown;
+                      }
+                      backing.set(buf, at);
+                      return buf.byteLength;
+                    },
+                    flush() {},
+                    close() {
+                      openHandles -= 1;
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?t5=1");
+    // 1. Open with deferFinalize -> does not expand to 8 MiB upfront; abortSeed truncates to 0 and closes
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "seed-abort.img",
+      totalBytes: DISK_BYTES,
+      reset: false,
+      deferFinalize: true,
+    });
+    assert.equal(replies[0].needsSeed, true);
+    assert.equal(backing.byteLength, 0);
+    await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new Uint8Array(4096).fill(1).buffer });
+    assert.notEqual(backing.byteLength, DISK_BYTES);
+    await handleOpfsWorkerMessage({ id: 3, op: "abortSeed" });
+    assert.equal(replies[2].ok, true);
+    assert.equal(openHandles, 0);
+    assert.equal(backing.byteLength, 0);
+
+    // 2. Reopen, write chunk 2, finalizeSeed -> expands to 8 MiB, subsequent open has needsSeed=false
+    await handleOpfsWorkerMessage({
+      id: 4,
+      op: "open",
+      name: "seed-abort.img",
+      totalBytes: DISK_BYTES,
+      reset: false,
+      deferFinalize: true,
+    });
+    assert.equal(replies[3].needsSeed, true);
+    await handleOpfsWorkerMessage({
+      id: 5,
+      op: "write",
+      offset: 4 * 1024 * 1024,
+      buffer: new Uint8Array(4096).fill(2).buffer,
+    });
+    await handleOpfsWorkerMessage({ id: 6, op: "finalizeSeed", totalBytes: DISK_BYTES });
+    assert.equal(replies[5].ok, true);
+    assert.equal(backing.byteLength, DISK_BYTES);
+    await handleOpfsWorkerMessage({ id: 7, op: "close" });
+
+    await handleOpfsWorkerMessage({
+      id: 8,
+      op: "open",
+      name: "seed-abort.img",
+      totalBytes: DISK_BYTES,
+      reset: false,
+      deferFinalize: true,
+    });
+    assert.equal(replies[7].needsSeed, false);
+    await handleOpfsWorkerMessage({ id: 9, op: "close" });
+    assert.equal(openHandles, 0);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

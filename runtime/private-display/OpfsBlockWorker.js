@@ -60,7 +60,7 @@ export async function handleOpfsWorkerMessage(msg) {
 
   try {
     if (op === "open") {
-      const { name = "fex-disk.img", totalBytes, reset = false } = msg;
+      const { name = "fex-disk.img", totalBytes, reset = false, deferFinalize = false } = msg;
       if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
         throw new RangeError("OpfsBlockWorker open requires a positive totalBytes");
       }
@@ -69,12 +69,19 @@ export async function handleOpfsWorkerMessage(msg) {
       syncHandle = await fileHandle.createSyncAccessHandle();
       const existingSize = syncHandle.getSize();
       const needsSeed = Boolean(reset) || existingSize !== totalBytes;
-      if (needsSeed || existingSize < totalBytes) {
-        if (reset && existingSize > 0) {
-          syncHandle.truncate(0);
+      if (needsSeed) {
+        if (deferFinalize) {
+          if (existingSize > 0) {
+            syncHandle.truncate(0);
+            syncHandle.flush();
+          }
+        } else {
+          if (reset && existingSize > 0) {
+            syncHandle.truncate(0);
+          }
+          syncHandle.truncate(totalBytes);
+          syncHandle.flush();
         }
-        syncHandle.truncate(totalBytes);
-        syncHandle.flush();
       }
       self.postMessage({ id, ok: true, existingSize, needsSeed });
       return;
@@ -121,7 +128,42 @@ export async function handleOpfsWorkerMessage(msg) {
     }
 
     if (op === "flush") {
+      if (Number.isSafeInteger(msg.finalizeTotalBytes) && msg.finalizeTotalBytes > 0 &&
+          syncHandle.getSize() !== msg.finalizeTotalBytes) {
+        syncHandle.truncate(msg.finalizeTotalBytes);
+      }
       syncHandle.flush();
+      self.postMessage({ id, ok: true });
+      return;
+    }
+
+    if (op === "finalizeSeed") {
+      const { totalBytes } = msg;
+      if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
+        throw new RangeError("OpfsBlockWorker finalizeSeed requires a positive totalBytes");
+      }
+      if (syncHandle.getSize() !== totalBytes) {
+        syncHandle.truncate(totalBytes);
+      }
+      syncHandle.flush();
+      self.postMessage({ id, ok: true, size: syncHandle.getSize() });
+      return;
+    }
+
+    if (op === "abortSeed") {
+      try {
+        if (syncHandle.getSize() > 0) {
+          syncHandle.truncate(0);
+        }
+        syncHandle.flush();
+      } finally {
+        syncHandle.close();
+        syncHandle = null;
+        fileHandle = null;
+        scratchBuffer = null;
+        cachedScratchLen = 0;
+        cachedScratchView = null;
+      }
       self.postMessage({ id, ok: true });
       return;
     }
