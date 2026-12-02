@@ -158,9 +158,12 @@ export function createSharedInputRing(capacity = FEX_DISP_EVENT_RING_CAPACITY) {
  * Returns true if enqueued, false if full.
  */
 export function pushEventToSharedRing(sab, event) {
+  if (!sab || sab.byteLength < FEX_DISP_EVENT_RING_HEADER_BYTES) return false;
   const { words, isSab: useAtomics } = getSharedRingViews(sab);
   const capacity = words[2] >>> 0;
-  if (capacity === 0) return false;
+  if (capacity === 0 || FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES > sab.byteLength) {
+    return false;
+  }
   const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
   if (((tail - head) >>> 0) >= capacity) {
@@ -182,6 +185,7 @@ export function pushEventToSharedRing(sab, event) {
 }
 
 function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, cachedIsSab = null) {
+  if (!sab || sab.byteLength < FEX_DISP_EVENT_RING_HEADER_BYTES) return 0;
   let words = cachedWords;
   let useAtomics = cachedIsSab;
   if (!words || useAtomics === null) {
@@ -190,7 +194,9 @@ function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, ca
     if (useAtomics === null) useAtomics = cached.isSab;
   }
   const capacity = words[2] >>> 0;
-  if (capacity === 0) return 0;
+  if (capacity === 0 || FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES > sab.byteLength) {
+    return 0;
+  }
   let head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
   const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
   if (head === tail) return 0;
