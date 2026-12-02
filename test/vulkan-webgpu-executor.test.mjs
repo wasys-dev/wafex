@@ -589,3 +589,69 @@ test("VulkanWebGPUExecutor deduplicates repeated vertex/index/dynamic-offset bin
   assert.ok(calls.some((c) => c[0] === "draw" && c[1] === 3));
   assert.ok(calls.some((c) => c[0] === "drawIndexed" && c[1] === 6));
 });
+
+test("VulkanWebGPUExecutor handles multi-submit + multi-image swapchain present sequence", () => {
+  let submitCount = 0;
+  const presents = [];
+  const makePass = () => ({
+    setPipeline: () => {},
+    setBindGroup: () => {},
+    setVertexBuffer: () => {},
+    setIndexBuffer: () => {},
+    draw: () => {},
+    end: () => {},
+  });
+  const mockDevice = {
+    queue: {
+      submit: () => {
+        submitCount++;
+      },
+      writeBuffer: () => {},
+      writeTexture: () => {},
+    },
+    createBuffer: () => ({ destroy: () => {} }),
+    createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => makePass(),
+      beginComputePass: () => ({ setPipeline: () => {}, setBindGroup: () => {}, dispatchWorkgroups: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure: () => {},
+      getCurrentTexture: () => ({ createView: () => ({}) }),
+    },
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 2, dispHandle: 5, width: 320, height: 240, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new Uint8Array(0) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vertModuleId: 1, fragModuleId: 1 },
+  ]);
+
+  for (let frame = 0; frame < 3; frame++) {
+    const r = (frame + 1) * 0.25;
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 2, flags: 0, loadOp: 1, r, g: 0.5, b: 0.75, a: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 2, imageIndex: frame, dispHandle: 5, srcImageId: 0 },
+    ]);
+  }
+
+  assert.equal(submitCount, 3);
+  assert.equal(presents.length, 3);
+  assert.deepEqual(presents.map((p) => p.imageIndex), [0, 1, 2]);
+  assert.equal(ex.getStats().swapchainPresents, 3);
+  assert.ok(Math.abs(ex.getStats().lastClearColor.r - 0.75) < 1e-6);
+});

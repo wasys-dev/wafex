@@ -2903,3 +2903,80 @@ test("VulkanWebGPUExecutor caches render pass pipeline/bindGroup/vertex/index st
 
   exec.destroy();
 });
+
+test("VulkanWebGPUExecutor multi-submit compute+graphics and swapchain resize present", () => {
+  let submits = 0;
+  const presents = [];
+  const exec = createVulkanWebGPUExecutor({
+    device: {
+      queue: {
+        submit: () => {
+          submits++;
+        },
+        writeBuffer: () => {},
+        writeTexture: () => {},
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createCommandEncoder: () => ({
+        beginComputePass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          dispatchWorkgroups: () => {},
+          end: () => {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          setIndexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        finish: () => ({}),
+      }),
+    },
+    canvasContext: {
+      configure: () => {},
+      getCurrentTexture: () => ({ createView: () => ({}) }),
+    },
+    onPresent: (ev) => presents.push(ev),
+  });
+
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: "compute", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, moduleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 3, vertModuleId: 1, fragModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: 0.2, g: 0.4, b: 0.6, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 3 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+
+  // Swapchain resize + clear-only submit + present
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 2, dispHandle: 1, width: 128, height: 96, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 2, flags: 0, loadOp: 1, r: 0.8, g: 0.1, b: 0.2, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 2, imageIndex: 1, dispHandle: 1 },
+  ]);
+
+  assert.equal(submits, 3);
+  assert.equal(presents.length, 2);
+  assert.equal(presents[0].width, 64);
+  assert.equal(presents[1].width, 128);
+  assert.equal(presents[1].height, 96);
+  assert.equal(presents[1].imageIndex, 1);
+  exec.destroy();
+});
