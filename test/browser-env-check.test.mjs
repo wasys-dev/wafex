@@ -11,8 +11,10 @@ import {
   evaluateBrowserEnvironment,
   isAngleVulkanRenderer,
   isSoftwareRenderer,
+  probeBrowserEnvironment,
   probeOpfs,
   probeWebGpu,
+  renderEnvDiagnosticsBanner,
 } from "../runtime/private-display/BrowserEnvCheck.js";
 
 const LINUX_UA =
@@ -338,6 +340,182 @@ test("probeWebGpu handles legacy requestAdapterInfo/rejections and probeOpfs han
       Object.defineProperty(globalThis, "navigator", prevDesc);
     } else {
       delete globalThis.navigator;
+    }
+  }
+});
+
+test("evaluateBrowserEnvironment covers platform detection, partial COOP/COEP/SAB/Wasm64 failures, and audio notes", () => {
+  // COOP/COEP present but SharedArrayBuffer missing
+  const noSab = evaluateBrowserEnvironment(
+    baseSnapshot({ crossOriginIsolated: true, hasSharedArrayBuffer: false }),
+  );
+  assert.equal(noSab.ok, false);
+  assert.deepEqual(noSab.errors.map((e) => e.code), ["cross_origin_isolated"]);
+
+  // crossOriginIsolated + SAB ok, only Wasm64 memory64 missing
+  const noWasm64 = evaluateBrowserEnvironment(
+    baseSnapshot({ hasWasm64Shared: false }),
+  );
+  assert.equal(noWasm64.ok, false);
+  assert.deepEqual(noWasm64.errors.map((e) => e.code), ["wasm64_shared_memory"]);
+
+  // Windows + macOS platform detection and no linux_vulkan_angle_mismatch
+  const winReport = evaluateBrowserEnvironment(
+    baseSnapshot({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/153.0.0.0",
+      webgl2: { supported: true, unmaskedRenderer: "ANGLE (NVIDIA, Direct3D11)" },
+    }),
+    { requireDisplay: true, requireGpu: true },
+  );
+  assert.equal(winReport.platform, "windows");
+  assert.equal(winReport.warnings.some((w) => w.code === "linux_vulkan_angle_mismatch"), false);
+  assert.equal(winReport.recommendedCommand.includes("--use-angle=vulkan"), false);
+
+  const macReport = evaluateBrowserEnvironment(
+    baseSnapshot({
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0",
+    }),
+  );
+  assert.equal(macReport.platform, "macos");
+
+  // Audio suspended note + missing WebGL2 warning
+  const audioSuspended = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgl2: { supported: false },
+      audio: { hasAudioContext: true, hasAudioWorklet: true, state: "suspended" },
+    }),
+    { requireDisplay: true, requireAudio: true },
+  );
+  assert.ok(audioSuspended.warnings.some((w) => w.code === "webgl2_unavailable"));
+  assert.ok(audioSuspended.notes.some((n) => n.code === "audio_autoplay_suspended"));
+});
+
+test("probeWebGpu times out hung requestAdapter calls cleanly", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    writable: true,
+    value: {
+      gpu: {
+        requestAdapter() {
+          return new Promise(() => {});
+        },
+      },
+    },
+  });
+  try {
+    const res = await probeWebGpu(15);
+    assert.equal(res.supported, true);
+    assert.equal(res.hasAdapter, false);
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test("probeBrowserEnvironment detects Node Wasm64 SharedArrayBuffer/Memory64 and crossOriginIsolated state", async () => {
+  const prevCoi = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated");
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "crossOriginIsolated", {
+    configurable: true,
+    writable: true,
+    value: true,
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    writable: true,
+    value: { userAgent: LINUX_UA },
+  });
+
+  try {
+    const { snapshot, report } = await probeBrowserEnvironment({
+      timeoutMs: 10,
+      requireDisplay: false,
+      requireGpu: false,
+      requireAudio: false,
+    });
+    assert.equal(snapshot.crossOriginIsolated, true);
+    assert.equal(snapshot.hasSharedArrayBuffer, true);
+    assert.equal(snapshot.hasWasm64Shared, true);
+    assert.equal(report.ok, true);
+    assert.equal(report.summary.crossOriginIsolated, true);
+    assert.equal(report.summary.wasm64Shared, true);
+  } finally {
+    if (prevCoi) {
+      Object.defineProperty(globalThis, "crossOriginIsolated", prevCoi);
+    } else {
+      delete globalThis.crossOriginIsolated;
+    }
+    if (prevNav) {
+      Object.defineProperty(globalThis, "navigator", prevNav);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test("renderEnvDiagnosticsBanner renders ENV OK and ENV ERROR DOM trees safely", () => {
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      textContent: "",
+      children: [],
+      listeners: {},
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren() {
+        this.children = [];
+      },
+      addEventListener(ev, fn) {
+        this.listeners[ev] = fn;
+      },
+    };
+    return el;
+  };
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    writable: true,
+    value: { createElement: makeEl },
+  });
+
+  try {
+    // Null guards
+    renderEnvDiagnosticsBanner(null, null);
+
+    const container = makeEl("div");
+    const errReport = evaluateBrowserEnvironment(
+      baseSnapshot({ crossOriginIsolated: false, hasWasm64Shared: false }),
+    );
+    renderEnvDiagnosticsBanner(container, errReport);
+    assert.equal(container.children.length, 3); // header + ul + cmdWrap
+    assert.equal(container.children[0].children[0].textContent, "ENV ERROR");
+    assert.match(container.children[0].children[1].textContent, /Wasm64\+SAB: missing/);
+    assert.equal(container.children[1].children.length, 2);
+    const copyBtn = container.children[2].children[1];
+    copyBtn.listeners.click();
+    assert.equal(copyBtn.textContent, "Copy manually");
+
+    const okReport = evaluateBrowserEnvironment(baseSnapshot(), {
+      requireDisplay: true,
+      requireGpu: true,
+      requireAudio: true,
+    });
+    renderEnvDiagnosticsBanner(container, okReport);
+    assert.equal(container.children.length, 1);
+    assert.equal(container.children[0].children[0].textContent, "ENV OK");
+    assert.match(container.children[0].children[1].textContent, /Wasm64\+SAB: ready/);
+  } finally {
+    if (prevDoc) {
+      Object.defineProperty(globalThis, "document", prevDoc);
+    } else {
+      delete globalThis.document;
     }
   }
 });
