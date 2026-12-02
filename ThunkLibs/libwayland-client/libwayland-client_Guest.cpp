@@ -978,7 +978,8 @@ static void SyncKeyboardFocus(GuestWlProxy* kb, uint32_t serial) noexcept {
 void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
-  SyncKeyboardFocus(px, serial);
+  const uint32_t use_serial = serial ? serial : NextSerial();
+  SyncKeyboardFocus(px, use_serial);
   const uint32_t event_time = NextInputTimestamp(time);
   uint32_t norm_key = key;
   if (norm_key == 27u || norm_key == 0xff1bu) {
@@ -999,7 +1000,7 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
   }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
-    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, event_time, norm_key, state);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, use_serial, event_time, norm_key, state);
   }
   if (mod_bit != 0u) {
     if (state != 0u) {
@@ -1009,7 +1010,7 @@ void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time
     }
     if (px->listener[4]) {
       using ModFn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-      reinterpret_cast<ModFn>(px->listener[4])(px->user_data, px, serial, px->mods_depressed, 0u, 0u, 0u);
+      reinterpret_cast<ModFn>(px->listener[4])(px->user_data, px, use_serial, px->mods_depressed, 0u, 0u, 0u);
     }
   }
 }
@@ -1251,14 +1252,22 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
       EmitKeyboardFocusTransition(kb_target, kb_leave, kb_enter, use_serial);
     }
   }
+  uint32_t mapped_button = button;
+  if (mapped_button == 1u) {
+    mapped_button = 272u; // BTN_LEFT
+  } else if (mapped_button == 2u) {
+    mapped_button = 274u; // BTN_MIDDLE
+  } else if (mapped_button == 3u) {
+    mapped_button = 273u; // BTN_RIGHT
+  }
   static uint32_t btn_dbg_count = 0;
   if (WlDebugEnabled() && btn_dbg_count < 20u) {
     ++btn_dbg_count;
-    std::fprintf(stderr, "[fex-wl] ForwardPointerButton button=%u state=%u\n", button, state);
+    std::fprintf(stderr, "[fex-wl] ForwardPointerButton button=%u state=%u\n", mapped_button, state);
   }
   if (px->listener[3]) {
     using Fn = void (*)(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
-    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, serial, event_time, button, state);
+    reinterpret_cast<Fn>(px->listener[3])(px->user_data, px, use_serial, event_time, mapped_button, state);
   }
   if (px->version >= 5u && px->listener[5]) {
     using FrameFn = void (*)(void*, void*);
@@ -1573,7 +1582,7 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
 void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
   if (!px) return;
   if (px->wake_timer_fd >= 0) {
-    itimerspec its{{0, 250000000}, {0, 1000}};
+    itimerspec its{{0, 50000000}, {0, 1000}};
     (void)::timerfd_settime(px->wake_timer_fd, 0, &its, nullptr);
     px->pipe_armed = true;
     return;
