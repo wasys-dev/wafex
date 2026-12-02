@@ -1271,7 +1271,7 @@ int main() {
         hdr_words[3] == 0x2684u && cache_buf[16] == 0xFEu && cache_buf[31] == 0xFEu);
 
   CHECK(fex_vkMergePipelineCaches(dev, pc, 0u, nullptr) == VK_SUCCESS);
-  CHECK(fex_vkGetFenceStatus(dev, fence) == VK_SUCCESS);
+  CHECK(fex_vkGetFenceStatus(dev, fence) == 1 /* VK_NOT_READY */);
   CHECK(fex_vkResetDescriptorPool(dev, dpool, 0u) == VK_SUCCESS);
 
   VkPhysicalDeviceExternalSemaphoreInfo ext_sem_in{0, nullptr, 1u};
@@ -2224,6 +2224,21 @@ int main() {
 
     fex_vkDestroyBuffer(dev, big_buf, nullptr);
     fex_vkFreeMemory(dev, big_mem, nullptr);
+  }
+
+  // Wave 82: Fence lifecycle (Create -> NOT_READY -> QueueSubmit -> SUCCESS -> WaitForFences)
+  {
+    VkFenceCreateInfo fci{};
+    VkFence submit_fence = nullptr;
+    CHECK(fex_vkCreateFence(dev, &fci, nullptr, &submit_fence) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev, submit_fence) == 1 /* VK_NOT_READY */);
+    CHECK(fex_vkWaitForFences(dev, 1u, &submit_fence, VK_TRUE, 0ull) == VK_TIMEOUT);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, submit_fence) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev, submit_fence) == VK_SUCCESS);
+    CHECK(fex_vkWaitForFences(dev, 1u, &submit_fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(fex_vkResetFences(dev, 1u, &submit_fence) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev, submit_fence) == 1 /* VK_NOT_READY */);
+    fex_vkDestroyFence(dev, submit_fence, nullptr);
   }
 
   fex_vkDestroyDevice(dev, nullptr);
