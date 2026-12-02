@@ -38,10 +38,8 @@ namespace {
       if (Size == IR::OpSize::i32Bit) {
         // The value lives in an i64 local, so extend its sign from bit 31
         // before the arithmetic shift.
-        Function.I64Const(32);
-        Function.I64Shl();
-        Function.I64Const(32);
-        Function.I64ShrS();
+        Function.I32WrapI64();
+        Function.I64ExtendI32S();
       }
       Function.I64Const(ShiftAmount);
       Function.I64ShrS();
@@ -70,31 +68,43 @@ namespace {
     const uint32_t DestinationLocal = LogicalShiftDestinationLocal(CodeNode);
     auto& Function = Context.Function;
 
-    // Save both sources before writing the destination because allocation can
+    if (Op->ShiftAmount == 0 && IsSameOperand(Op->Src1, Op->Src2)) {
+      if (Operation == LogicalShiftOperation::And) {
+        EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);
+        NormalizeIntegerTop(Function, IROp->Size);
+      } else {
+        const int64_t Constant = Operation == LogicalShiftOperation::Xor ? 0 : (IROp->Size == IR::OpSize::i32Bit ? 0xFFFF'FFFFLL : -1LL);
+        Function.I64Const(Constant);
+      }
+      Function.LocalSet(DestinationLocal);
+      return;
+    }
+
+    // Save Src1 before writing the destination because allocation can
     // alias the result with either input.
     EmitValue(Function, Context.IR, Op->Src1, Context.GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(WasmScratchLocal0);
 
-    EmitValue(Function, Context.IR, Op->Src2, Context.GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal1);
-
-    Function.LocalGet(WasmScratchLocal1);
+    if (IsSameOperand(Op->Src1, Op->Src2)) {
+      Function.LocalGet(WasmScratchLocal0);
+    } else {
+      EmitValue(Function, Context.IR, Op->Src2, Context.GuestEntry);
+      if (Op->ShiftAmount == 0 || Op->Shift == IR::ShiftType::LSR || Op->Shift == IR::ShiftType::ROR) {
+        NormalizeIntegerTop(Function, IROp->Size);
+      }
+    }
+    if (Op->Shift == IR::ShiftType::ROR && Op->ShiftAmount != 0) {
+      Function.LocalTee(WasmScratchLocal1);
+    }
     EmitShiftedOperand(Function, IROp->Size, Op->Shift, Op->ShiftAmount, Width);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal1);
 
     if (Operation == LogicalShiftOperation::XorNot) {
-      Function.LocalGet(WasmScratchLocal1);
       Function.I64Const(-1);
       Function.I64Xor();
-      NormalizeIntegerTop(Function, IROp->Size);
-      Function.LocalSet(WasmScratchLocal1);
     }
 
     Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
     switch (Operation) {
     case LogicalShiftOperation::And: Function.I64And(); break;
     case LogicalShiftOperation::Xor:

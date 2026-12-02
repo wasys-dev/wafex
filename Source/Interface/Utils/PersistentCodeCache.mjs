@@ -41,7 +41,8 @@ export function hashWasmBytes(bytes) {
       h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
     }
   }
-  for (let i = wordCount * 4; i < len; i++) {
+  const tailStart = wordCount << 2;
+  for (let i = tailStart; i < len; i++) {
     const b = bytes[i];
     h1 = Math.imul(h1 ^ b, FNV_PRIME_32) >>> 0;
     h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
@@ -50,6 +51,7 @@ export function hashWasmBytes(bytes) {
 }
 
 function bytesEqual(a, b) {
+  if (a === b) return true;
   if (!a || !b || a.byteLength !== b.byteLength) return false;
   const len = a.byteLength;
   if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 4) {
@@ -59,7 +61,8 @@ function bytesEqual(a, b) {
     for (let i = 0; i < wordCount; i++) {
       if (wa[i] !== wb[i]) return false;
     }
-    for (let i = wordCount * 4; i < len; i++) {
+    const tailStart = wordCount << 2;
+    for (let i = tailStart; i < len; i++) {
       if (a[i] !== b[i]) return false;
     }
     return true;
@@ -148,6 +151,7 @@ export function createPersistentCodeCache({
   })();
 
   function touchLru(hash, entry) {
+    if (mem.size === 1 && mem.get(hash) === entry) return;
     mem.delete(hash);
     mem.set(hash, entry);
   }
@@ -178,7 +182,7 @@ export function createPersistentCodeCache({
     });
   }
 
-  function getOrCompile(bytes) {
+  function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
     if (!(bytes instanceof Uint8Array)) {
       throw new TypeError("getOrCompile requires a Uint8Array");
     }
@@ -202,7 +206,10 @@ export function createPersistentCodeCache({
       return existing.module;
     }
     misses++;
-    const owned = new Uint8Array(bytes);
+    const owned = takeOwnership ? bytes : new Uint8Array(bytes);
+    if (beforeCompile) {
+      beforeCompile(owned);
+    }
     const module = compileModule(owned);
     const entry = {
       module,

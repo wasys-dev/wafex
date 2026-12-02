@@ -126,3 +126,45 @@ test("GeneratedCodeArena reuses cached WebAssembly.Module across repeated publis
   arena.release(lease2);
   arena.close();
 });
+
+test("hashWasmBytes tail-bytes and GeneratedCodeArena zero-copy cache hit", () => {
+  for (const tailLen of [0, 1, 2, 3]) {
+    const raw = new Uint8Array(16 + tailLen);
+    for (let i = 0; i < raw.length; i++) raw[i] = (i * 37 + 11) & 0xff;
+    const unalignedWrap = new Uint8Array(raw.length + 3);
+    unalignedWrap.set(raw, 3);
+    assert.equal(hashWasmBytes(unalignedWrap.subarray(3)), hashWasmBytes(raw));
+  }
+
+  let compiles = 0;
+  const codeCache = createPersistentCodeCache({
+    compileModule: (bytes) => {
+      compiles++;
+      return new WebAssembly.Module(bytes);
+    },
+  });
+  const memory = new WebAssembly.Memory({
+    address: "i64",
+    initial: 1n,
+    maximum: 2n,
+    shared: true,
+  });
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 4, maxBytes: 4096, codeCache });
+
+  // Invalid module should fail inspection before compilation and leave cache clean
+  const invalidBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0xff]);
+  assert.throws(() => arena.publish(invalidBytes, 1));
+  assert.equal(compiles, 0);
+  assert.equal(codeCache.getStats().entries, 0);
+
+  const valid = makeWasm64Module(9n);
+  const l1 = arena.publish(valid, 1);
+  const l2 = arena.publish(valid, 1);
+  assert.equal(compiles, 1);
+  assert.equal(codeCache.getStats().hits, 1);
+  assert.equal(arena.invoke(l1, 0, 1n), 10n);
+  assert.equal(arena.invoke(l2, 0, 2n), 11n);
+  arena.release(l1);
+  arena.release(l2);
+  arena.close();
+});
