@@ -222,19 +222,29 @@ const GLSL_STD_450 = {
   71: { fn: "reflect", args: 2 },
 };
 
+const UTF8_DECODER = new TextDecoder();
+let stringDecodeScratch = new Uint8Array(256);
+const FLOAT_SCRATCH_BUF = new ArrayBuffer(4);
+const FLOAT_SCRATCH_U32 = new Uint32Array(FLOAT_SCRATCH_BUF);
+const FLOAT_SCRATCH_F32 = new Float32Array(FLOAT_SCRATCH_BUF);
+
 function decodeSpirvString(words, startIdx, endIdx) {
-  const bytes = [];
-  for (let i = startIdx; i < endIdx; i++) {
+  const maxBytes = (endIdx - startIdx) << 2;
+  if (maxBytes <= 0) return "";
+  if (stringDecodeScratch.byteLength < maxBytes) {
+    stringDecodeScratch = new Uint8Array(Math.max(256, maxBytes));
+  }
+  let len = 0;
+  outer: for (let i = startIdx; i < endIdx; i++) {
     const w = words[i];
     for (let b = 0; b < 4; b++) {
       const ch = (w >>> (b * 8)) & 0xff;
-      if (ch === 0) {
-        return new TextDecoder().decode(new Uint8Array(bytes));
-      }
-      bytes.push(ch);
+      if (ch === 0) break outer;
+      stringDecodeScratch[len++] = ch;
     }
   }
-  return new TextDecoder().decode(new Uint8Array(bytes));
+  if (len === 0) return "";
+  return UTF8_DECODER.decode(stringDecodeScratch.subarray(0, len));
 }
 
 function sanitizeIdent(raw, fallback) {
@@ -281,8 +291,10 @@ export function translateSpirvToWgsl(bytes, _info) {
   }
   const cachedEntry = wgslLruCache.get(cacheKey);
   if (cachedEntry && spirvMatchesEntry(cachedEntry, bytes, alignedU32, wordCountTotal)) {
-    wgslLruCache.delete(cacheKey);
-    wgslLruCache.set(cacheKey, cachedEntry);
+    if (wgslLruCache.size > 1) {
+      wgslLruCache.delete(cacheKey);
+      wgslLruCache.set(cacheKey, cachedEntry);
+    }
     lastCacheKey = cacheKey;
     lastCacheEntry = cachedEntry;
     wgslCacheHits++;
@@ -432,10 +444,10 @@ export function translateSpirvToWgsl(bytes, _info) {
         constants.set(words[pos + 2], { typeId: words[pos + 1], value: false });
         break;
       case OP.CONSTANT:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], rawWords: words.slice(pos + 3, nextPos) });
+        constants.set(words[pos + 2], { typeId: words[pos + 1], rawWords: words.subarray(pos + 3, nextPos) });
         break;
       case OP.CONSTANT_COMPOSITE:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], composite: Array.from(words.slice(pos + 3, nextPos)) });
+        constants.set(words[pos + 2], { typeId: words[pos + 1], composite: words.subarray(pos + 3, nextPos) });
         break;
       case OP.VARIABLE: {
         const v = { ptrTypeId: words[pos + 1], id: words[pos + 2], storageClass: words[pos + 3] };
@@ -455,7 +467,7 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       default:
         if (curFn) {
-          curFn.insts.push({ op, words: words.slice(pos + 1, nextPos) });
+          curFn.insts.push({ op, words: words.subarray(pos + 1, nextPos) });
         }
         break;
     }
@@ -507,7 +519,11 @@ export function translateSpirvToWgsl(bytes, _info) {
     if (typeof c.value === "boolean") return c.value ? "true" : "false";
     const t = types.get(c.typeId);
     if (c.composite) {
-      return `${formatType(c.typeId)}(${c.composite.map(formatConst).join(", ")})`;
+      const parts = new Array(c.composite.length);
+      for (let i = 0; i < c.composite.length; i++) {
+        parts[i] = formatConst(c.composite[i]);
+      }
+      return `${formatType(c.typeId)}(${parts.join(", ")})`;
     }
     const w0 = c.rawWords[0];
     if (t.kind === "int") {
@@ -517,9 +533,8 @@ export function translateSpirvToWgsl(bytes, _info) {
       return `${w0 >>> 0}u`;
     }
     if (t.kind === "float") {
-      const dv = new DataView(new ArrayBuffer(4));
-      dv.setUint32(0, w0, true);
-      const f = dv.getFloat32(0, true);
+      FLOAT_SCRATCH_U32[0] = w0;
+      const f = FLOAT_SCRATCH_F32[0];
       if (Number.isInteger(f)) return `${f}.0`;
       return `${f}`;
     }
@@ -869,9 +884,17 @@ export function translateSpirvToWgsl(bytes, _info) {
         const extOp = w[3];
         const info = GLSL_STD_450[extOp];
         if (!info) throw new Error(`SpirvToWgsl: unsupported GLSL.std.450 op ${extOp}`);
-        const args = [];
-        for (let i = 0; i < info.args; i++) args.push(getVal(w[4 + i]));
-        emitLet(w[1], w[0], `${info.fn}(${args.join(", ")})`);
+        if (info.args === 1) {
+          emitLet(w[1], w[0], `${info.fn}(${getVal(w[4])})`);
+        } else if (info.args === 2) {
+          emitLet(w[1], w[0], `${info.fn}(${getVal(w[4])}, ${getVal(w[5])})`);
+        } else if (info.args === 3) {
+          emitLet(w[1], w[0], `${info.fn}(${getVal(w[4])}, ${getVal(w[5])}, ${getVal(w[6])})`);
+        } else {
+          const args = [];
+          for (let i = 0; i < info.args; i++) args.push(getVal(w[4 + i]));
+          emitLet(w[1], w[0], `${info.fn}(${args.join(", ")})`);
+        }
         break;
       }
       case OP.KILL:
