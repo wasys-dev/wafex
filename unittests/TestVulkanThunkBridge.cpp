@@ -2,6 +2,7 @@
 #include "ThunkLibs/libvulkan/VulkanBridgeABI.h"
 #include "ThunkLibs/libvulkan/VulkanBridgeRuntime.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -2475,6 +2476,41 @@ int main() {
 
     fex_vkDestroyFence(dev, fence_unsignaled, nullptr);
     fex_vkDestroyFence(dev, fence_signaled, nullptr);
+  }
+
+  {
+    // Wave 97: waitAll=false wakes immediately when second fence signals, and finite timeout uses single deadline.
+    VkFenceCreateInfo ci{};
+    ci.sType = 8;
+    ci.flags = 0;
+    VkFence f0 = nullptr;
+    VkFence f1 = nullptr;
+    CHECK(fex_vkCreateFence(dev, &ci, nullptr, &f0) == 0);
+    CHECK(fex_vkCreateFence(dev, &ci, nullptr, &f1) == 0);
+
+    const VkFence fences[2] = {f0, f1};
+    std::thread signaler([&]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      CHECK(fex_vkQueueSubmit(queue, 0, nullptr, f1) == 0);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(fex_vkWaitForFences(dev, 2, fences, 0 /* waitAll=false */, 1000000000ull) == 0);
+    const auto elapsed_wait_any =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    signaler.join();
+    CHECK(elapsed_wait_any < 500);
+    CHECK(fex_vkGetFenceStatus(dev, f0) == 1);
+    CHECK(fex_vkGetFenceStatus(dev, f1) == 0);
+
+    CHECK(fex_vkResetFences(dev, 1, &f1) == 0);
+    const auto t1 = std::chrono::steady_clock::now();
+    CHECK(fex_vkWaitForFences(dev, 2, fences, 0 /* waitAll=false */, 40000000ull) == 2); // VK_TIMEOUT
+    const auto elapsed_timeout =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
+    CHECK(elapsed_timeout < 150);
+
+    fex_vkDestroyFence(dev, f0, nullptr);
+    fex_vkDestroyFence(dev, f1, nullptr);
   }
 
   fex_vkDestroyDevice(dev, nullptr);

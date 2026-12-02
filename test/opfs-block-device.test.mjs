@@ -1346,3 +1346,237 @@ test("OpfsBlockDevice: multi-page unaligned reads/writes across non-pow2 pageSiz
   assert.deepEqual(persisted.subarray(18432, 18432 + span2.byteLength), span2);
   await dev2.close();
 });
+
+test("OpfsBlockDevice recovers cleanly after interrupted 8 MiB seeding on both sync-access-handle and worker-sync-access-handle paths", async () => {
+  const DISK_BYTES = 8 * 1024 * 1024;
+  const CHUNK_BYTES = 4 * 1024 * 1024;
+
+  // 1. sync-access-handle path
+  {
+    let backing = new Uint8Array(0);
+    let openHandles = 0;
+    const syncStorageRoot = {
+      async getFileHandle() {
+        return {
+          async createSyncAccessHandle() {
+            openHandles += 1;
+            return {
+              getSize: () => backing.byteLength,
+              truncate(sz) {
+                const next = new Uint8Array(sz);
+                next.set(backing.subarray(0, Math.min(backing.byteLength, sz)), 0);
+                backing = next;
+              },
+              read(buf, { at }) {
+                const slice = backing.subarray(at, at + buf.byteLength);
+                buf.set(slice, 0);
+                return slice.byteLength;
+              },
+              write(buf, { at }) {
+                if (at + buf.byteLength > backing.byteLength) {
+                  const grown = new Uint8Array(at + buf.byteLength);
+                  grown.set(backing, 0);
+                  backing = grown;
+                }
+                backing.set(buf, at);
+                return buf.byteLength;
+              },
+              flush() {},
+              close() {
+                openHandles -= 1;
+              },
+            };
+          },
+        };
+      },
+    };
+
+    // Interrupted on chunk 2 (offset = 4 MiB)
+    await assert.rejects(
+      () =>
+        createOpfsBlockDevice({
+          name: "recover-sync.img",
+          capacity: DISK_BYTES,
+          storageRoot: syncStorageRoot,
+          seedChunkReader: async (off, len) => {
+            if (off >= CHUNK_BYTES) throw new Error("chunk 2 read failed");
+            return new Uint8Array(len).fill(1);
+          },
+        }),
+      /chunk 2 read failed/,
+    );
+    assert.equal(openHandles, 0);
+    assert.notEqual(backing.byteLength, DISK_BYTES);
+
+    // Reopen recovers full 8 MiB seed
+    let seedCalls = 0;
+    const dev = await createOpfsBlockDevice({
+      name: "recover-sync.img",
+      capacity: DISK_BYTES,
+      storageRoot: syncStorageRoot,
+      seedChunkReader: async (off, len) => {
+        seedCalls += 1;
+        return new Uint8Array(len).fill(off === 0 ? 1 : 2);
+      },
+    });
+    assert.equal(seedCalls, 2);
+    const probe = new Uint8Array(512);
+    await dev.read(CHUNK_BYTES, probe);
+    assert.equal(probe[0], 2);
+
+    // Write user data, close, reopen -> seedChunkReader not called, user data preserved
+    await dev.write(4096, new Uint8Array(512).fill(0xab));
+    await dev.close();
+    assert.equal(openHandles, 0);
+
+    let reopenSeedCalls = 0;
+    const dev2 = await createOpfsBlockDevice({
+      name: "recover-sync.img",
+      capacity: DISK_BYTES,
+      storageRoot: syncStorageRoot,
+      seedChunkReader: async () => {
+        reopenSeedCalls += 1;
+        return new Uint8Array(CHUNK_BYTES);
+      },
+    });
+    assert.equal(reopenSeedCalls, 0);
+    await dev2.read(4096, probe);
+    assert.equal(probe[0], 0xab);
+    await dev2.close();
+  }
+
+  // 2. worker-sync-access-handle path
+  {
+    let backing = new Uint8Array(0);
+    let openHandles = 0;
+    let terminatedWorkers = 0;
+    const origWorker = globalThis.Worker;
+    const origSelf = globalThis.self;
+    const origNav = globalThis.navigator;
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        storage: {
+          async getDirectory() {
+            return {
+              async getFileHandle() {
+                return {
+                  async createSyncAccessHandle() {
+                    openHandles += 1;
+                    return {
+                      getSize: () => backing.byteLength,
+                      truncate(sz) {
+                        const next = new Uint8Array(sz);
+                        next.set(backing.subarray(0, Math.min(backing.byteLength, sz)), 0);
+                        backing = next;
+                      },
+                      read(buf, { at }) {
+                        const slice = backing.subarray(at, at + buf.byteLength);
+                        buf.set(slice, 0);
+                        return slice.byteLength;
+                      },
+                      write(buf, { at }) {
+                        if (at + buf.byteLength > backing.byteLength) {
+                          const grown = new Uint8Array(at + buf.byteLength);
+                          grown.set(backing, 0);
+                          backing = grown;
+                        }
+                        backing.set(buf, at);
+                        return buf.byteLength;
+                      },
+                      flush() {},
+                      close() {
+                        openHandles -= 1;
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        },
+      },
+    });
+
+    const workerMod = await import("../runtime/private-display/OpfsBlockWorker.js?recover=1");
+    globalThis.Worker = class MockSeedRecoverWorker {
+      constructor() {
+        this.onmessage = null;
+        this.onerror = null;
+        this.terminated = false;
+      }
+      postMessage(msg) {
+        if (this.terminated) return;
+        globalThis.self = {
+          postMessage: (reply) => this.onmessage?.({ data: reply }),
+        };
+        void workerMod.handleOpfsWorkerMessage(msg);
+      }
+      terminate() {
+        this.terminated = true;
+        terminatedWorkers += 1;
+      }
+    };
+
+    try {
+      await assert.rejects(
+        () =>
+          createOpfsBlockDevice({
+            name: "recover-worker.img",
+            capacity: DISK_BYTES,
+            workerUrl: "mock://opfs-worker.js",
+            seedChunkReader: async (off, len) => {
+              if (off >= CHUNK_BYTES) throw new Error("worker chunk 2 read failed");
+              return new Uint8Array(len).fill(1);
+            },
+          }),
+        /worker chunk 2 read failed/,
+      );
+      assert.equal(openHandles, 0);
+      assert.equal(terminatedWorkers, 1);
+      assert.notEqual(backing.byteLength, DISK_BYTES);
+
+      let workerSeedCalls = 0;
+      const dev = await createOpfsBlockDevice({
+        name: "recover-worker.img",
+        capacity: DISK_BYTES,
+        workerUrl: "mock://opfs-worker.js",
+        seedChunkReader: async (off, len) => {
+          workerSeedCalls += 1;
+          return new Uint8Array(len).fill(off === 0 ? 1 : 2);
+        },
+      });
+      assert.equal(workerSeedCalls, 2);
+      const probe = new Uint8Array(512);
+      await dev.read(CHUNK_BYTES, probe);
+      assert.equal(probe[0], 2);
+
+      await dev.write(4096, new Uint8Array(512).fill(0xcd));
+      await dev.close();
+      assert.equal(openHandles, 0);
+
+      let reopenWorkerSeedCalls = 0;
+      const dev2 = await createOpfsBlockDevice({
+        name: "recover-worker.img",
+        capacity: DISK_BYTES,
+        workerUrl: "mock://opfs-worker.js",
+        seedChunkReader: async () => {
+          reopenWorkerSeedCalls += 1;
+          return new Uint8Array(CHUNK_BYTES);
+        },
+      });
+      assert.equal(reopenWorkerSeedCalls, 0);
+      await dev2.read(4096, probe);
+      assert.equal(probe[0], 0xcd);
+      await dev2.close();
+    } finally {
+      if (origWorker === undefined) delete globalThis.Worker;
+      else globalThis.Worker = origWorker;
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNav === undefined) delete globalThis.navigator;
+      else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    }
+  }
+});

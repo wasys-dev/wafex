@@ -24,5 +24,7 @@ bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int
 // Read-only non-blocking lookup of the guest RIP's mapping name and offset.
 bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
                                char* OutName, std::size_t OutNameSize,
-                               std::uint64_t* OutOffset) noexcept;
+                               std::uint64_t* OutOffset,
+                               std::uint64_t* OutMapBase = nullptr,
+                               std::uint64_t* OutFileOffset = nullptr) noexcept;
 } // namespace FEX::HLE

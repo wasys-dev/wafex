@@ -449,13 +449,21 @@ bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int
 
 bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
                                char* OutName, std::size_t OutNameSize,
-                               std::uint64_t* OutOffset) noexcept {
+                               std::uint64_t* OutOffset,
+                               std::uint64_t* OutMapBase,
+                               std::uint64_t* OutFileOffset) noexcept {
   if (OutName == nullptr || OutNameSize == 0) {
     return false;
   }
   OutName[0] = '\0';
   if (OutOffset != nullptr) {
     *OutOffset = 0;
+  }
+  if (OutMapBase != nullptr) {
+    *OutMapBase = 0;
+  }
+  if (OutFileOffset != nullptr) {
+    *OutFileOffset = 0;
   }
 
   auto WriteName = [&](const char* Text) noexcept {
@@ -494,6 +502,12 @@ bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
     if (GuestRIP >= Mapping.Base && GuestRIP - Mapping.Base < Mapping.Length) {
       if (OutOffset != nullptr) {
         *OutOffset = GuestRIP - Mapping.Base;
+      }
+      if (OutMapBase != nullptr) {
+        *OutMapBase = Mapping.Base;
+      }
+      if (OutFileOffset != nullptr) {
+        *OutFileOffset = Mapping.FileSource ? Mapping.FileOffset : 0;
       }
       if (!Mapping.FileSource) {
         std::snprintf(OutName, OutNameSize, "[anon:0x%" PRIx64 "]", Mapping.Base);

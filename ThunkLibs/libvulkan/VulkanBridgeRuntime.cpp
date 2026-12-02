@@ -128,6 +128,8 @@ struct VkDevice_T {
   VkInstance instance = nullptr;
   VkQueue_T default_queue{};
   std::recursive_mutex mu;
+  std::mutex fence_wait_mu;
+  std::condition_variable fence_wait_cv;
   std::vector<uint8_t> ring_storage;
   std::vector<uint8_t> staging_storage;
   uint32_t staging_offset = 0;
@@ -443,16 +445,22 @@ struct VkFramebuffer_T {
 
 struct VkFence_T {
   uint32_t id = 0;
+  VkDevice_T* dev = nullptr;
   std::atomic<bool> signaled{false};
-  std::mutex mu;
-  std::condition_variable cv;
-
-  void Signal() {
-    signaled.store(true, std::memory_order_release);
-    std::lock_guard<std::mutex> lk(mu);
-    cv.notify_all();
-  }
 };
+
+static void SignalFence(VkFence fence) {
+  if (!fence) {
+    return;
+  }
+  if (fence->dev) {
+    std::lock_guard<std::mutex> lk(fence->dev->fence_wait_mu);
+    fence->signaled.store(true, std::memory_order_release);
+    fence->dev->fence_wait_cv.notify_all();
+  } else {
+    fence->signaled.store(true, std::memory_order_release);
+  }
+}
 
 struct VkSemaphore_T {
   uint32_t id = 0;
@@ -912,7 +920,7 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
     semaphore->cv.notify_all();
   }
   if (fence) {
-    fence->Signal();
+    SignalFence(fence);
   }
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> acq_count{0};
@@ -2091,7 +2099,7 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
     }
   }
   if (fence) {
-    fence->Signal();
+    SignalFence(fence);
   }
   return VK_SUCCESS;
 }
@@ -3093,7 +3101,6 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
 
 VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences,
                              VkBool32 waitAll, uint64_t timeout) {
-  (void)device;
   if (fenceCount == 0u || !pFences) {
     return VK_SUCCESS;
   }
@@ -3124,50 +3131,62 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     }
     return res;
   };
-  // Lock-free fast-path when requested fences are already signaled.
+
+  VkDevice_T* wait_dev = device;
+  bool has_valid_fence = false;
   bool all_signaled = true;
-  for (uint32_t i = 0; i < fenceCount; ++i) {
-    VkFence f = pFences[i];
-    if (!f) {
-      continue;
-    }
-    if (f->signaled.load(std::memory_order_acquire)) {
-      if (!waitAll) {
-        return log_wait(VK_SUCCESS);
-      }
-    } else {
-      all_signaled = false;
-    }
-  }
-  if (waitAll && all_signaled) {
-    return log_wait(VK_SUCCESS);
-  }
   bool any_signaled = false;
   for (uint32_t i = 0; i < fenceCount; ++i) {
     VkFence f = pFences[i];
     if (!f) {
       continue;
     }
-    if (!f->signaled.load(std::memory_order_acquire)) {
-      std::unique_lock<std::mutex> lk(f->mu);
-      if (timeout > 1000000000000000ull) {
-        f->cv.wait(lk, [&] { return f->signaled.load(std::memory_order_acquire); });
-      } else if (timeout > 0ull) {
-        (void)f->cv.wait_for(lk, std::chrono::nanoseconds(timeout),
-                             [&] { return f->signaled.load(std::memory_order_acquire); });
-      }
+    has_valid_fence = true;
+    if (!wait_dev) {
+      wait_dev = f->dev;
     }
-    const bool sig = f->signaled.load(std::memory_order_acquire);
-    if (sig) {
+    if (f->signaled.load(std::memory_order_acquire)) {
       any_signaled = true;
-      if (!waitAll) {
-        return log_wait(VK_SUCCESS);
-      }
-    } else if (waitAll) {
-      return log_wait(VK_TIMEOUT);
+    } else {
+      all_signaled = false;
     }
   }
-  return log_wait((waitAll || any_signaled) ? VK_SUCCESS : VK_TIMEOUT);
+  if (!has_valid_fence || (!waitAll && any_signaled) || (waitAll && all_signaled)) {
+    return log_wait(VK_SUCCESS);
+  }
+  if (timeout == 0ull) {
+    return log_wait(VK_TIMEOUT);
+  }
+  if (!wait_dev) {
+    return log_wait(VK_TIMEOUT);
+  }
+
+  auto fences_satisfied = [&]() -> bool {
+    bool all_ok = true;
+    for (uint32_t i = 0; i < fenceCount; ++i) {
+      VkFence f = pFences[i];
+      if (!f) {
+        continue;
+      }
+      if (f->signaled.load(std::memory_order_acquire)) {
+        if (!waitAll) {
+          return true;
+        }
+      } else {
+        all_ok = false;
+      }
+    }
+    return waitAll && all_ok;
+  };
+
+  std::unique_lock<std::mutex> lk(wait_dev->fence_wait_mu);
+  if (timeout > 1000000000000000ull) {
+    wait_dev->fence_wait_cv.wait(lk, fences_satisfied);
+    return log_wait(VK_SUCCESS);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
+  const bool ok = wait_dev->fence_wait_cv.wait_until(lk, deadline, fences_satisfied);
+  return log_wait(ok ? VK_SUCCESS : VK_TIMEOUT);
 }
 
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences) {
@@ -3190,6 +3209,7 @@ VkResult fex_vkCreateFence(VkDevice device, const VkFenceCreateInfo* pCreateInfo
   }
   auto* f = new VkFence_T();
   f->id = device->next_resource_id++;
+  f->dev = device;
   if (pCreateInfo && (pCreateInfo->flags & 1u) != 0u) {
     f->signaled.store(true, std::memory_order_relaxed);
   }
