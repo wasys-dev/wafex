@@ -5,6 +5,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.queue = [];
+    this.queueHead = 0;
     this.readIndex = 0;
     this.paused = false;
     this.port.onmessage = (ev) => {
@@ -15,7 +16,8 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       } else if (msg.type === "pause") {
         this.paused = Boolean(msg.paused);
       } else if (msg.type === "clear") {
-        this.queue = [];
+        this.queue.length = 0;
+        this.queueHead = 0;
         this.readIndex = 0;
       }
     };
@@ -29,21 +31,28 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       for (let c = 0; c < chCount; c += 1) out[c].fill(0);
       return true;
     }
+    const out0 = out[0];
+    const out1 = chCount >= 2 ? out[1] : null;
     for (let f = 0; f < frameCount; f += 1) {
       let sampleL = 0;
       let sampleR = 0;
-      if (this.queue.length > 0) {
-        const cur = this.queue[0];
+      if (this.queueHead < this.queue.length) {
+        const cur = this.queue[this.queueHead];
         sampleL = cur[this.readIndex] || 0;
         sampleR = cur[this.readIndex + 1] !== undefined ? cur[this.readIndex + 1] : sampleL;
         this.readIndex += chCount >= 2 ? 2 : 1;
         if (this.readIndex >= cur.length) {
-          this.queue.shift();
+          this.queue[this.queueHead] = null;
+          this.queueHead += 1;
           this.readIndex = 0;
+          if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
+            this.queue = this.queue.slice(this.queueHead);
+            this.queueHead = 0;
+          }
         }
       }
-      if (chCount >= 1) out[0][f] = sampleL;
-      if (chCount >= 2) out[1][f] = sampleR;
+      if (out0) out0[f] = sampleL;
+      if (out1) out1[f] = sampleR;
     }
     return true;
   }
@@ -122,6 +131,9 @@ export function createWebAudioPlayer(options = {}) {
   }
 
   const streams = new Map();
+  let lastStreamHandle = -1;
+  let lastStream = null;
+  const workletPcmMsg = { type: "pcm", handle: 0, sampleRate: 0, channels: 0, samples: null };
   let chunksReceived = 0;
   let framesEnqueued = 0;
   let framesPlayed = 0;
@@ -136,6 +148,9 @@ export function createWebAudioPlayer(options = {}) {
   }
 
   function ensureStream(handle, sampleRate, channels) {
+    if (handle === lastStreamHandle && lastStream !== null) {
+      return lastStream;
+    }
     let s = streams.get(handle);
     if (!s) {
       s = {
@@ -149,6 +164,8 @@ export function createWebAudioPlayer(options = {}) {
       streams.set(handle, s);
       emitState({ type: "open", handle, sampleRate, channels, backend });
     }
+    lastStreamHandle = handle;
+    lastStream = s;
     return s;
   }
 
@@ -157,10 +174,21 @@ export function createWebAudioPlayer(options = {}) {
       return;
     }
     const buf = ctx.createBuffer(channels, frames, sampleRate);
-    for (let ch = 0; ch < channels; ch += 1) {
-      const channelData = buf.getChannelData(ch);
-      for (let f = 0; f < frames; f += 1) {
-        channelData[f] = samples[f * channels + ch] || 0;
+    if (channels === 1) {
+      buf.getChannelData(0).set(samples.subarray(0, frames));
+    } else if (channels === 2) {
+      const ch0 = buf.getChannelData(0);
+      const ch1 = buf.getChannelData(1);
+      for (let f = 0, s = 0; f < frames; f += 1, s += 2) {
+        ch0[f] = samples[s] || 0;
+        ch1[f] = samples[s + 1] || 0;
+      }
+    } else {
+      for (let ch = 0; ch < channels; ch += 1) {
+        const channelData = buf.getChannelData(ch);
+        for (let f = 0, s = ch; f < frames; f += 1, s += channels) {
+          channelData[f] = samples[s] || 0;
+        }
       }
     }
     const src = ctx.createBufferSource();
@@ -179,7 +207,8 @@ export function createWebAudioPlayer(options = {}) {
       return 0;
     }
     const f32 = samples instanceof Float32Array ? samples : new Float32Array(samples);
-    const frames = Math.floor(f32.length / channels);
+    const frames =
+      channels === 2 ? (f32.length >>> 1) : channels === 1 ? f32.length : Math.floor(f32.length / channels);
     if (frames <= 0) {
       return 0;
     }
@@ -195,7 +224,12 @@ export function createWebAudioPlayer(options = {}) {
 
     if (!stream.paused) {
       if (backend === "audioworklet" && workletReady && workletNode && workletNode.port) {
-        workletNode.port.postMessage({ type: "pcm", handle, sampleRate, channels, samples: f32 });
+        workletPcmMsg.handle = handle;
+        workletPcmMsg.sampleRate = sampleRate;
+        workletPcmMsg.channels = channels;
+        workletPcmMsg.samples = f32;
+        workletNode.port.postMessage(workletPcmMsg);
+        workletPcmMsg.samples = null;
       } else if (backend === "buffersource" && ctx) {
         if (ctx.state === "suspended" && typeof ctx.resume === "function") {
           Promise.resolve(ctx.resume()).catch(() => {});
@@ -210,7 +244,7 @@ export function createWebAudioPlayer(options = {}) {
   }
 
   function setPaused(handle, paused) {
-    const stream = streams.get(handle);
+    const stream = handle === lastStreamHandle && lastStream !== null ? lastStream : streams.get(handle);
     if (!stream) {
       return false;
     }
@@ -225,6 +259,10 @@ export function createWebAudioPlayer(options = {}) {
   function closeStream(handle) {
     const existed = streams.delete(handle);
     if (existed) {
+      if (handle === lastStreamHandle) {
+        lastStreamHandle = -1;
+        lastStream = null;
+      }
       emitState({ type: "close", handle, backend });
     }
     return existed;

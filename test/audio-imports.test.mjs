@@ -329,3 +329,71 @@ test("AudioImports unaligned DataView fallback handles S16LE/F32LE/S32LE cleanly
   assert.deepEqual(Array.from(chunks[1]), [0.75, -0.5]);
   audio.retire();
 });
+
+test("WebAudioPlayer mono/stereo buffersource deinterleaving, monotonic scheduling, and MRU stream cache", () => {
+  const scheduled = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = "running";
+      this.currentTime = 1.0;
+      this.destination = {};
+    }
+    createBuffer(channels, length, sampleRate) {
+      const chData = Array.from({ length: channels }, () => new Float32Array(length));
+      return { channels, length, sampleRate, chData, getChannelData: (c) => chData[c] };
+    }
+    createBufferSource() {
+      const src = {
+        buffer: null,
+        connect: () => {},
+        start: (t) => scheduled.push({ startAt: t, chData: src.buffer.chData, sampleRate: src.buffer.sampleRate }),
+      };
+      return src;
+    }
+    close() {}
+  }
+
+  const events = [];
+  const player = createWebAudioPlayer({
+    audioContextCtor: MockAudioContext,
+    onStateChange: (ev) => events.push(ev),
+  });
+  assert.equal(player.getStats().backend, "buffersource");
+
+  // Mono bulk copy fast-path (handle 1)
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.125, -0.25, 0.5]) }),
+    3,
+  );
+  // Repeated handle 1 hits MRU stream cache
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.75]) }),
+    1,
+  );
+  // Stereo interleaved fast-path (handle 2)
+  assert.equal(
+    player.enqueuePcm({
+      handle: 2,
+      sampleRate: 48000,
+      channels: 2,
+      samples: new Float32Array([0.25, -0.25, 0.5, -0.5]),
+    }),
+    2,
+  );
+
+  assert.equal(scheduled.length, 3);
+  assert.deepEqual(Array.from(scheduled[0].chData[0]), [0.125, -0.25, 0.5]);
+  assert.deepEqual(Array.from(scheduled[1].chData[0]), [0.75]);
+  assert.deepEqual(Array.from(scheduled[2].chData[0]), [0.25, 0.5]);
+  assert.deepEqual(Array.from(scheduled[2].chData[1]), [-0.25, -0.5]);
+  assert.equal(scheduled[0].startAt, 1.0);
+  assert.ok(Math.abs(scheduled[1].startAt - (1.0 + 3 / 48000)) < 1e-9);
+  assert.ok(Math.abs(scheduled[2].startAt - (1.0 + 4 / 48000)) < 1e-9);
+
+  // Close stream 2 (invalidates MRU cache) and verify open event count
+  assert.equal(player.closeStream(2), true);
+  assert.equal(player.closeStream(2), false);
+  assert.equal(player.getStats().streams, 1);
+  assert.equal(events.filter((e) => e.type === "open").length, 2);
+  player.close();
+});
