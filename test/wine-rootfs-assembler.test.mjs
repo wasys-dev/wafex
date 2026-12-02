@@ -2132,3 +2132,34 @@ test("assemble-wine-rootfs populates Default 640x480 Explorer desktop in user.re
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py --dxvk-config stages /etc/dxvk.conf and sets DXVK_CONFIG_FILE", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-config-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const cfgPath = path.join(tmpDir, "dxvk.conf");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+    fs.writeFileSync(cfgPath, "dxgi.syncInterval = 0\n");
+
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--dxvk-config",
+      cfgPath,
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.dxvkConfig, "etc/dxvk.conf");
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/etc/dxvk.conf"), "utf8"),
+      "dxgi.syncInterval = 0\n",
+    );
+    const fastRunText = fs.readFileSync(path.join(workDir, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
+    assert.match(fastRunText, /export DXVK_CONFIG_FILE="\$\{DXVK_CONFIG_FILE:-\/etc\/dxvk\.conf\}"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

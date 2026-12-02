@@ -232,6 +232,9 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         'export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"\n'
+        "if [ -f /etc/dxvk.conf ]; then\n"
+        '  export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"\n'
+        "fi\n"
         'if [ -z "${DISPLAY:-}" ]; then\n'
         '  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
         '  export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"\n'
@@ -1040,6 +1043,7 @@ def main():
     parser.add_argument("--wineserver-wasm64", type=Path, help="Optional prebuilt L2 wasm64 wineserver binary.")
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--dxvk-present", type=Path, help="Optional Win64 PE64 d3d11-present executable.")
+    parser.add_argument("--dxvk-config", type=Path, help="Optional dxvk.conf file to stage at /etc/dxvk.conf.")
     parser.add_argument("--no-desktop", action="store_true", help="Omit Explorer Virtual Desktop keys from user.reg.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
@@ -1163,28 +1167,33 @@ def main():
             ws_dst.chmod(0o755)
             staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64"
 
+        def stage_file(src_path: Path, rel_dst: str, mode: int) -> str:
+            dst_path = rootfs / rel_dst
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dst_path)
+            dst_path.chmod(mode)
+            return rel_dst
+
         staged_dxvk_probe = None
         staged_dxvk_present = None
+        staged_dxvk_config = None
         if args.dxvk_probe is not None:
             probe_src = args.dxvk_probe.resolve(strict=True)
-            probe_dst = rootfs / "tmp/wineprefix/drive_c/dxvk_probe.exe"
-            probe_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(probe_src, probe_dst)
-            probe_dst.chmod(0o755)
-            staged_dxvk_probe = "tmp/wineprefix/drive_c/dxvk_probe.exe"
+            staged_dxvk_probe = stage_file(probe_src, "tmp/wineprefix/drive_c/dxvk_probe.exe", 0o755)
             if args.dxvk_present is None:
-                present_dst = rootfs / "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
-                present_dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(probe_src, present_dst)
-                present_dst.chmod(0o755)
-                staged_dxvk_present = "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+                staged_dxvk_present = stage_file(
+                    probe_src, "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe", 0o755
+                )
         if args.dxvk_present is not None:
             present_src = args.dxvk_present.resolve(strict=True)
-            present_dst = rootfs / "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
-            present_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(present_src, present_dst)
-            present_dst.chmod(0o755)
-            staged_dxvk_present = "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+            staged_dxvk_present = stage_file(
+                present_src, "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe", 0o755
+            )
+        if args.dxvk_config is not None:
+            cfg_src = args.dxvk_config.resolve(strict=True)
+            if not cfg_src.is_file():
+                raise ValueError(f"--dxvk-config must be a regular file: {cfg_src}")
+            staged_dxvk_config = stage_file(cfg_src, "etc/dxvk.conf", 0o644)
 
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
@@ -1235,8 +1244,18 @@ def main():
             if (args.dxvk_present is not None or args.dxvk_probe is not None)
             else None
         )
+        staged_dxvk_config = "etc/dxvk.conf" if args.dxvk_config is not None else None
         staged_wow64_files = []
         wine_unix_drivers = []
+
+    preseed_resolved = args.preseed_prefix.resolve() if args.preseed_prefix is not None else None
+    preseed_has_kernel32 = bool(
+        preseed_resolved and (preseed_resolved / "drive_c/windows/system32/kernel32.dll").is_file()
+    )
+    preseed_has_notepad = bool(
+        preseed_resolved and (preseed_resolved / "drive_c/windows/system32/notepad.exe").is_file()
+    )
+    sysreg_bytes, sysreg_has_header = inspect_preseed_system_reg(args.preseed_prefix)
 
     manifest = {
         "schemaVersion": 1,
@@ -1260,24 +1279,15 @@ def main():
         "dxvkDlls": staged_dxvk_dlls,
         "dxvkProbe": staged_dxvk_probe,
         "dxvkPresent": staged_dxvk_present,
-        "preseedPrefix": str(args.preseed_prefix.resolve()) if args.preseed_prefix else None,
+        "dxvkConfig": staged_dxvk_config,
+        "preseedPrefix": str(preseed_resolved) if preseed_resolved else None,
         "preseededTargets": preseeded_targets,
         "preseededDisabledServices": preseeded_disabled_services,
-        "preseededHasKernel32": bool(
-            args.preseed_prefix is not None
-            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
-        ),
-        "preseededHasNotepad": bool(
-            args.preseed_prefix is not None
-            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/notepad.exe").is_file()
-        ),
-        "preseededSystemRegBytes": inspect_preseed_system_reg(args.preseed_prefix)[0],
-        "preseededSystemRegHasHeader": inspect_preseed_system_reg(args.preseed_prefix)[1],
-        "preseededDisableTimestamp": bool(
-            args.preseed_prefix is not None
-            and (args.preseed_prefix.resolve() / "drive_c/windows/system32/kernel32.dll").is_file()
-            and inspect_preseed_system_reg(args.preseed_prefix)[1]
-        ),
+        "preseededHasKernel32": preseed_has_kernel32,
+        "preseededHasNotepad": preseed_has_notepad,
+        "preseededSystemRegBytes": sysreg_bytes,
+        "preseededSystemRegHasHeader": sysreg_has_header,
+        "preseededDisableTimestamp": bool(preseed_has_kernel32 and sysreg_has_header),
         "wineserverWasm64": staged_wineserver_wasm64,
         "wineUnixDrivers": wine_unix_drivers,
         "wineFastRun": "usr/local/bin/wine-fast-run",
