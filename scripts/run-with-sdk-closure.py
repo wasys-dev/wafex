@@ -41,6 +41,8 @@ def require_store_path(value, package_pattern, field):
 
 
 def read_export(path, revision):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("SDK export manifest must be a regular file")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("the SDK export manifest must be a JSON object")
@@ -93,8 +95,8 @@ def read_export(path, revision):
     digest = manifest.get("closureSha256")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("SDK closure archive has no valid SHA256")
-    if archive.is_symlink() or not archive.is_file():
-        raise ValueError("SDK closure archive must be a regular sibling file")
+    if archive.is_symlink() or not archive.is_file() or archive.stat().st_size == 0:
+        raise ValueError("SDK closure archive must be a nonempty regular sibling file")
     hash_ = hashlib.sha256()
     with archive.open("rb") as content:
         for chunk in iter(lambda: content.read(1024 * 1024), b""):
@@ -112,9 +114,9 @@ def bootstrap_mounts(distribution):
         for path in store.glob("*-nix-*/bin/nix-store")
         if path.is_file() and os.access(path, os.X_OK)
     ]
-    if len(executables) != 1 or not reginfo.is_file():
+    if len(executables) != 1 or reginfo.is_symlink() or not reginfo.is_file() or reginfo.stat().st_size == 0:
         raise ValueError(
-            "Nix distribution must contain one nix-store binary and .reginfo"
+            "Nix distribution must contain one nix-store binary and nonempty .reginfo"
         )
 
     mounts = []
@@ -161,7 +163,7 @@ def main():
         "command", nargs=argparse.REMAINDER, metavar="-- COMMAND [ARGS...]"
     )
     args = parser.parse_args()
-    if len(args.command) < 2 or args.command[0] != "--":
+    if len(args.command) < 2 or args.command[0] != "--" or not args.command[1]:
         parser.error("pass an explicit command after --")
     if not re.fullmatch("[0-9a-f]{40}", args.revision):
         parser.error("--revision must be a full 40-character Git commit")
@@ -170,12 +172,22 @@ def main():
         for tool in ("bwrap", "zstd"):
             if shutil.which(tool) is None:
                 raise ValueError(f"{tool} is required")
+        if args.nix_root.is_symlink():
+            raise ValueError("--nix-root must not be a symlink")
         nix_root = args.nix_root.resolve(strict=True)
-        if Path("/tmp").resolve() not in nix_root.parents or not nix_root.is_dir():
-            raise ValueError("--nix-root must be a private directory under /tmp")
+        if (
+            Path("/tmp").resolve() not in nix_root.parents
+            or not nix_root.is_dir()
+            or not os.access(nix_root, os.W_OK | os.X_OK)
+        ):
+            raise ValueError("--nix-root must be a writable private directory under /tmp")
         distribution = args.nix_dist.resolve(strict=True)
+        if not distribution.is_dir():
+            raise ValueError("--nix-dist must be a directory")
         if nix_root == distribution:
             raise ValueError("--nix-root must be separate from --nix-dist")
+        if args.manifest.is_symlink():
+            raise ValueError("--manifest must not be a symlink")
         manifest = args.manifest.resolve(strict=True)
         archive, sdk, runtime, tooling = read_export(manifest, args.revision)
         nix_store, reginfo, bootstrap = bootstrap_mounts(distribution)
