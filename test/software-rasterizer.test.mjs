@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  clearRgbaBuffer,
+  drawTrianglesToRgbaBuffer,
+} from "../runtime/private-gpu/SoftwareRasterizer.js";
+
+function makeVertices(coords) {
+  const buf = new ArrayBuffer(coords.length * 4);
+  const f32 = new Float32Array(buf);
+  f32.set(coords);
+  return new Uint8Array(buf);
+}
+
+test("clearRgbaBuffer clamps RGBA channels, clips viewports, and supports unaligned buffers", () => {
+  // 1. Full-buffer clear with out-of-range floats clamped to [0, 255]
+  const fb = new Uint8Array(4 * 4 * 4);
+  clearRgbaBuffer(fb, 4, 4, null, -0.5, 0.5, 1.5, 2.0);
+  for (let i = 0; i < 16; i++) {
+    assert.deepEqual(Array.from(fb.subarray(i * 4, i * 4 + 4)), [0, 128, 255, 255]);
+  }
+
+  // 2. Partial/clamped viewport clear leaves pixels outside viewport untouched
+  clearRgbaBuffer(fb, 4, 4, null, 0, 0, 0, 1);
+  clearRgbaBuffer(fb, 4, 4, { x: -1, y: 1, width: 3, height: 10 }, 1, 0, 0, 1);
+  // (0,0) untouched
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 0, 0, 255]);
+  // (0,1) and (1,1) cleared to red; (2,1) untouched because x=-1,w=3 -> x=0..3? Wait: vx=0, vw=min(4,3)=3 -> x=0,1,2
+  assert.deepEqual(Array.from(fb.subarray((1 * 4 + 0) * 4, (1 * 4 + 0) * 4 + 4)), [255, 0, 0, 255]);
+  assert.deepEqual(Array.from(fb.subarray((1 * 4 + 2) * 4, (1 * 4 + 2) * 4 + 4)), [255, 0, 0, 255]);
+  assert.deepEqual(Array.from(fb.subarray((1 * 4 + 3) * 4, (1 * 4 + 3) * 4 + 4)), [0, 0, 0, 255]);
+
+  // 3. Zero-area / off-screen viewport is a clean no-op
+  clearRgbaBuffer(fb, 4, 4, { x: 10, y: 0, width: 2, height: 2 }, 0, 1, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 0, 0, 255]);
+
+  // 4. Unaligned Uint8Array view falls back to byte loop cleanly
+  const backing = new Uint8Array(2 * 2 * 4 + 1);
+  const unaligned = backing.subarray(1);
+  clearRgbaBuffer(unaligned, 2, 2, null, 0, 1, 0, 1);
+  assert.deepEqual(Array.from(unaligned.subarray(0, 8)), [0, 255, 0, 255, 0, 255, 0, 255]);
+});
+
+test("drawTrianglesToRgbaBuffer clips triangles, skips degenerate/empty, and handles CW/CCW + overdraw", () => {
+  const fb = new Uint8Array(8 * 8 * 4);
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+
+  // 1. Empty / count < 3 / zero viewport early-outs
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, { count: 2 });
+  drawTrianglesToRgbaBuffer(fb, 8, 8, { x: 8, y: 0, width: 4, height: 4 }, { count: 3 });
+  assert.equal(fb[0], 0);
+
+  // 2. Degenerate collinear triangle produces zero rasterized pixels
+  const degenerate = makeVertices([-1, -1, 0, 0, 1, 1]);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, { vertexBytes: degenerate, count: 3 });
+  for (let i = 0; i < 64; i++) {
+    assert.equal(fb[i * 4], 0);
+  }
+
+  // 3. Off-screen triangle is clipped out completely
+  const offscreen = makeVertices([2.0, 2.0, 3.0, 2.0, 2.0, 3.0]);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, { vertexBytes: offscreen, count: 3 });
+  for (let i = 0; i < 64; i++) {
+    assert.equal(fb[i * 4], 0);
+  }
+
+  // 4. Partially overhanging triangle clips cleanly to viewport [2..5, 2..5] without OOB writes
+  const clipTri = makeVertices([-2.0, 2.0, 2.0, 2.0, 0.0, -2.0]);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, { x: 2, y: 2, width: 4, height: 4 }, { vertexBytes: clipTri, count: 3 });
+  // Top-left (0,0) outside viewport remains untouched
+  assert.equal(fb[0], 0);
+  assert.equal(fb[1], 0);
+  // Center inside viewport (3,3) is shaded with alpha=255
+  const centerOff = (3 * 8 + 3) * 4;
+  assert.equal(fb[centerOff + 3], 255);
+  assert.ok(fb[centerOff] > 0 || fb[centerOff + 1] > 0 || fb[centerOff + 2] > 0);
+
+  // 5. Synthesized default triangle + multi-triangle stride/offset/first + CW winding
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null); // default synthesized triangle
+  const midOff = (4 * 8 + 4) * 4;
+  assert.ok(fb[midOff] > 0 || fb[midOff + 1] > 0 || fb[midOff + 2] > 0);
+
+  // Stride=16 (extra 8 bytes padding per vertex), offset=4, first=1, two triangles (CW then CCW)
+  const padded = new ArrayBuffer(4 + 7 * 16);
+  const dv = new DataView(padded);
+  const triVerts = [
+    // index 0 (skipped by first=1)
+    [0, 0],
+    // triangle 1 (CW) covering center
+    [-0.9, 0.9],
+    [0.9, 0.9],
+    [0.0, -0.9],
+    // triangle 2 (CCW) overdrawing center with different barycentrics
+    [-0.9, -0.9],
+    [0.9, -0.9],
+    [0.0, 0.9],
+  ];
+  for (let i = 0; i < triVerts.length; i++) {
+    dv.setFloat32(4 + i * 16, triVerts[i][0], true);
+    dv.setFloat32(4 + i * 16 + 4, triVerts[i][1], true);
+  }
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: new Uint8Array(padded),
+    stride: 16,
+    offset: 4,
+    first: 1,
+    count: 6,
+  });
+  assert.equal(fb[(4 * 8 + 4) * 4 + 3], 255);
+  assert.ok(fb[(4 * 8 + 4) * 4] > 0);
+});
