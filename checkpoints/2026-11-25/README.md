@@ -6330,3 +6330,10 @@ machine and both devices closed, page and browser closed):
 - **Chrome 153 NVIDIA Lovelace (`dxvk`-only, `runtimeSeconds=960`, `PAGE_ERRORS: []`, `GPU_STATUS: gpu=webgpu:lovelace+WebKit WebGL shader=naga`)**:
   - `explorer.exe /desktop` consumed `418s` before launching `dxvk_present.exe`, so `dxvk_present.exe` reached `DXVK_CREATEWIN_OK` -> `DXVK_D3D11_LOAD_OK` -> `DXVK_SWAPCHAIN_CALL` -> `vkCreateInstance rc=0` -> `vkCreateDevice #1 id=1 ctx=1` -> `DXGI: VK_FORMAT_D24_UNORM_S8_UINT` and hit the `920s` harness cutoff before reaching `vkWaitSemaphores`. Wave 88 skips `explorer.exe /desktop` in `dxvk` mode and fixes `fex_vkQueueSubmit` timeline lock ordering.
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
+
+## Wave 88 (`fex_vkQueueSubmit` Timeline Lock-Order Fix, `GpuImports`/`NagaSpirvBridge`/`GeneratedCode` Fast-Paths & `utimensat-futimens-runtime`)
+- **Merged**: `fex-wasm-jit` `2cf75ed` (Octopus of `@public-ntfs` `a3a2d89`, `@x87-fwait` `00a32ee`, `@code-cache` `51ecd5c`, `@remap-alias` `f309755`), `HighCWu/distro` `83a2764` (`@mntns-ioctl` `utimensat-futimens-runtime`).
+- **Gates**: Host CTest `30/30` passed (`0.47s`), Node full suite `169/169` passed (`0` failed), 7-thunk rebuild `THUNKS_7_LIBSTDCXX_CLEAN` + `WAYLAND_THUNK_LINKAGE_CLEAN` + `HOST_THUNKS_STDERR_CLEAN hits=0`, `gui-smoke-runtime/kernel` rebuilt & synced, `bench-w88.json` saved.
+- **Chrome 153 NVIDIA Lovelace (`dxvk`-only, skipping `explorer.exe /desktop`)**:
+  - `W88_XWAYLAND_READY=1 elapsed=6.00s`, `W88_EXPLORER_SKIPPED=1`; skipping `explorer.exe /desktop` caused `nodrv_CreateWindow L"The explorer process failed to start."` (`DXVK_CREATEWIN_ERR=0x00000000`, `Failed to load Wine graphics driver supporting Vulkan`), pinning that `explorer.exe /desktop` is mandatory for `winex11.drv` + `VK_KHR_win32_surface`. Wave 89 restores `explorer.exe /desktop` with extended runtime budget while merging Wave 89's 2-pass zero-contention runtime optimizations.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
