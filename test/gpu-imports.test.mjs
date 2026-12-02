@@ -1367,3 +1367,108 @@ test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and u
   assert.equal(dv.getUint32(24, true), 2);
   gpu.close();
 });
+
+test("GpuImports stress: ring/staging wraparound, context rebind, and memory.grow view refresh", () => {
+  for (const shared of [false, true]) {
+    const memory = new WebAssembly.Memory({ initial: 2, maximum: 6, shared });
+    const ringAddr = 1024;
+    const dataBytes = 128;
+    const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+    const stgAddr = 4096;
+    const stgBytes = 8192;
+    initRing(memory, ringAddr, ringBytes);
+
+    const batches = [];
+    const gpu1 = createGpuImports({
+      memory,
+      onBatch: (b) => batches.push(b.commands.map((c) => ({ type: c.type, data: c.data ? c.data.slice() : null }))),
+    });
+    const api1 = gpu1.imports.fex_gpu_v1;
+    const ctx1 = api1.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+    assert.ok(ctx1 > 0);
+
+    const dataBase = ringAddr + FEX_GPU_RING_HEADER_BYTES;
+    const stg = new Uint8Array(memory.buffer, stgAddr, stgBytes);
+    let dv = new DataView(memory.buffer);
+
+    // 1. Multiple submits wrapping the 128-byte command ring + varying staging offsets
+    let writeOff = 0;
+    for (let round = 0; round < 10; round++) {
+      const payloadLen = 64 + (round % 3) * 128;
+      const stgOff = (round * 257) % (stgBytes - payloadLen);
+      stg.fill((round + 1) & 0xff, stgOff, stgOff + payloadLen);
+
+      if (writeOff + 32 > dataBytes) {
+        const tailPad = dataBytes - writeOff;
+        if (tailPad >= 8) {
+          writeHeader(dv, dataBase + writeOff, FexGpuOpcode.NOP, tailPad);
+        }
+        writeOff = 0;
+      }
+      writeHeader(dv, dataBase + writeOff, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+      dv.setUint32(dataBase + writeOff + 8, 10 + round, true);
+      dv.setUint32(dataBase + writeOff + 12, 0x8892, true);
+      dv.setUint32(dataBase + writeOff + 16, stgOff, true);
+      dv.setUint32(dataBase + writeOff + 20, payloadLen, true);
+      dv.setUint32(dataBase + writeOff + 24, 0x88e4, true);
+      writeOff = (writeOff + 32) % dataBytes;
+
+      assert.equal(api1.submit(ctx1, writeOff, FexGpuSubmitFlags.NONE), 0);
+      const lastCmd = batches[batches.length - 1][0];
+      assert.equal(lastCmd.data.byteLength, payloadLen);
+      assert.equal(lastCmd.data[0], (round + 1) & 0xff);
+      assert.equal(lastCmd.data[payloadLen - 1], (round + 1) & 0xff);
+    }
+
+    // 2. Grow WebAssembly.Memory between submits and verify cachedBuffer invalidates cleanly
+    memory.grow(2);
+    dv = new DataView(memory.buffer);
+    const grownStg = new Uint8Array(memory.buffer, stgAddr, stgBytes);
+    grownStg.fill(0x7c, 512, 512 + 1024);
+
+    if (writeOff + 32 > dataBytes) {
+      const tailPad = dataBytes - writeOff;
+      if (tailPad >= 8) writeHeader(dv, dataBase + writeOff, FexGpuOpcode.NOP, tailPad);
+      writeOff = 0;
+    }
+    writeHeader(dv, dataBase + writeOff, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+    dv.setUint32(dataBase + writeOff + 8, 99, true);
+    dv.setUint32(dataBase + writeOff + 12, 0x8892, true);
+    dv.setUint32(dataBase + writeOff + 16, 512, true);
+    dv.setUint32(dataBase + writeOff + 20, 1024, true);
+    dv.setUint32(dataBase + writeOff + 24, 0x88e4, true);
+    writeOff = (writeOff + 32) % dataBytes;
+
+    assert.equal(api1.submit(ctx1, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(batches[batches.length - 1][0].data.byteLength, 1024);
+    assert.equal(batches[batches.length - 1][0].data[0], 0x7c);
+
+    // 3. Rebind a second GpuImports instance after growing memory to a ring/staging in newly grown pages
+    const highRingAddr = 3 * 65536;
+    const highStgAddr = 3 * 65536 + 4096;
+    initRing(memory, highRingAddr, ringBytes);
+    const rebindBatches = [];
+    const gpu2 = createGpuImports({
+      memory,
+      onBatch: (b) => rebindBatches.push(b.commands),
+    });
+    const api2 = gpu2.imports.fex_gpu_v1;
+    const ctx2 = api2.context_create(2, BigInt(highRingAddr), ringBytes, BigInt(highStgAddr), 4096);
+    assert.ok(ctx2 > 0);
+
+    new Uint8Array(memory.buffer, highStgAddr, 64).fill(0x9e);
+    writeHeader(dv, highRingAddr + FEX_GPU_RING_HEADER_BYTES, FexGpuOpcode.BUFFER_DATA_STAGING, 32);
+    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 8, 100, true);
+    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 12, 0x8892, true);
+    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 16, 0, true);
+    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 20, 64, true);
+    dv.setUint32(highRingAddr + FEX_GPU_RING_HEADER_BYTES + 24, 0x88e4, true);
+    assert.equal(api2.submit(ctx2, 32, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(rebindBatches.length, 1);
+    assert.equal(rebindBatches[0][0].data.byteLength, 64);
+    assert.equal(rebindBatches[0][0].data[0], 0x9e);
+
+    gpu1.close();
+    gpu2.close();
+  }
+});
