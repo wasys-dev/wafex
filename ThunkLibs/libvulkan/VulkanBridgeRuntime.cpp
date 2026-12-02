@@ -1053,6 +1053,18 @@ void fex_vkDestroyShaderModule(VkDevice device, VkShaderModule shaderModule,
 VkResult fex_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* pCreateInfo,
                             const void* pAllocator, VkBuffer* pBuffer) {
   (void)pAllocator;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> cb_count{0};
+    const uint32_t idx = cb_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkCreateBuffer #%u entry size=%llu usage=0x%x\n",
+          idx + 1u, static_cast<unsigned long long>(pCreateInfo ? pCreateInfo->size : 0ull),
+          pCreateInfo ? pCreateInfo->usage : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   if (!device || !pCreateInfo || !pBuffer) {
     if (HostVkDebugEnabled()) {
       char buf[128];
@@ -1083,6 +1095,19 @@ VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllo
                               const void* pAllocator, VkDeviceMemory* pMemory) {
   (void)device;
   (void)pAllocator;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> am_count{0};
+    const uint32_t idx = am_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkAllocateMemory #%u entry size=%llu memType=%u\n",
+          idx + 1u,
+          static_cast<unsigned long long>(pAllocateInfo ? pAllocateInfo->allocationSize : 0ull),
+          pAllocateInfo ? pAllocateInfo->memoryTypeIndex : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   if (!pAllocateInfo || !pMemory) {
     if (HostVkDebugEnabled()) {
       char buf[128];
@@ -1203,7 +1228,15 @@ VkResult EnqueueImageUploadChunked(VkDevice device, VkDeviceMemory memory, VkDev
 }
 
 bool HasNonZeroBytes(const uint8_t* ptr, VkDeviceSize sz) noexcept {
-  for (VkDeviceSize i = 0; i < sz; ++i) {
+  VkDeviceSize i = 0;
+  for (; i + sizeof(uint64_t) <= sz; i += sizeof(uint64_t)) {
+    uint64_t word = 0;
+    std::memcpy(&word, ptr + i, sizeof(word));
+    if (word != 0ull) {
+      return true;
+    }
+  }
+  for (; i < sz; ++i) {
     if (ptr[i] != 0u) {
       return true;
     }
@@ -1253,9 +1286,13 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   if (!srcData) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (memory->bound_buffers.empty() && !memory->bound_image) {
+    return VK_SUCCESS;
+  }
   const auto* src_bytes = static_cast<const uint8_t*>(srcData);
   const VkDeviceSize mem_end = offset + sz;
   std::vector<uint8_t> dirty_flags(memory->bound_buffers.size(), 0u);
+  bool any_dirty = false;
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
     const auto& binding = memory->bound_buffers[i];
     if (!binding.buffer || binding.buffer->size == 0) {
@@ -1272,10 +1309,27 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
     if (!binding.uploaded_nonzero ||
         std::memcmp(memory->data.data() + start, src_bytes + (start - offset), overlap_sz) != 0) {
       dirty_flags[i] = 1u;
+      any_dirty = true;
     }
   }
-  std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
-  memory->has_written_data = true;
+  if (memory->bound_image) {
+    std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
+    memory->has_written_data = true;
+  } else if (any_dirty) {
+    for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
+      if (!dirty_flags[i]) {
+        continue;
+      }
+      const auto& binding = memory->bound_buffers[i];
+      const VkDeviceSize buf_end =
+          std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
+      const VkDeviceSize start = std::max(offset, binding.offset);
+      const VkDeviceSize end = std::min(mem_end, buf_end);
+      std::memcpy(memory->data.data() + start, src_bytes + (start - offset),
+                  static_cast<size_t>(end - start));
+    }
+    memory->has_written_data = true;
+  }
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
     if (!dirty_flags[i]) {
       continue;
@@ -1292,11 +1346,23 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
     }
     binding.uploaded_nonzero = true;
   }
-  return EnqueueImageUploadChunked(device, memory, offset, sz);
+  return memory->bound_image ? EnqueueImageUploadChunked(device, memory, offset, sz) : VK_SUCCESS;
 }
 
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
                                 VkDeviceSize memoryOffset) {
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> bb_count{0};
+    const uint32_t idx = bb_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkBindBufferMemory #%u entry buf=%p mem=%p off=%llu\n",
+          idx + 1u, static_cast<void*>(buffer), static_cast<void*>(memory),
+          static_cast<unsigned long long>(memoryOffset));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   if (!buffer || !memory || memoryOffset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -1892,6 +1958,17 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* dev = queue->device;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> qs_entry_count{0};
+    const uint32_t idx = qs_entry_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkQueueSubmit #%u entry submitCount=%u fence=%p\n",
+          idx + 1u, submitCount, static_cast<void*>(fence));
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   auto find_timeline_info = [](const void* pNext) -> const VkTimelineSemaphoreSubmitInfo* {
     struct BaseHdr {
       uint32_t sType;
@@ -2699,6 +2776,18 @@ VkResult fex_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain,
 VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo,
                            const void* pAllocator, VkImage* pImage) {
   (void)pAllocator;
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> ci_count{0};
+    const uint32_t idx = ci_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkCreateImage #%u entry %ux%u fmt=%u\n",
+          idx + 1u, pCreateInfo ? pCreateInfo->extent.width : 0u,
+          pCreateInfo ? pCreateInfo->extent.height : 0u, pCreateInfo ? pCreateInfo->format : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   if (!device || !pCreateInfo || !pImage) {
     if (HostVkDebugEnabled()) {
       char buf[128];
@@ -3008,6 +3097,17 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
   if (fenceCount == 0u || !pFences) {
     return VK_SUCCESS;
   }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> wf_entry_count{0};
+    const uint32_t idx = wf_entry_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkWaitForFences #%u entry count=%u waitAll=%u\n",
+          idx + 1u, fenceCount, waitAll);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   auto log_wait = [&](VkResult res) {
     if (HostVkDebugEnabled()) {
       static std::atomic<uint32_t> wf_count{0};
@@ -3187,6 +3287,17 @@ VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitI
   }
   if (!pWaitInfo->pSemaphores || !pWaitInfo->pValues) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> ws_entry_count{0};
+    const uint32_t idx = ws_entry_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(
+          buf, sizeof(buf), "[fex-vk-host] vkWaitSemaphores #%u entry count=%u flags=0x%x\n",
+          idx + 1u, pWaitInfo->semaphoreCount, pWaitInfo->flags);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
   }
   const bool wait_any = (pWaitInfo->flags & 1u) != 0u;
   const bool infinite = (timeout > 1000000000000000ull);

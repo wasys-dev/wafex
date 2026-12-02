@@ -43,13 +43,25 @@ VkDeviceSize LookupAllocSizeLocked(VkDeviceMemory memory) {
 }
 
 void FlushAllGuestMaps() {
+  uint32_t map_count = 0;
+  uint64_t total_bytes = 0;
   pthread_mutex_lock(&g_guest_map_mutex);
   for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
     if (it->size > 0 && it->ptr != nullptr) {
+      ++map_count;
+      total_bytes += static_cast<uint64_t>(it->size);
       (void)fex_vkUploadMappedRange(it->device, it->memory, it->offset, it->size, it->ptr);
     }
   }
   pthread_mutex_unlock(&g_guest_map_mutex);
+  if (VkDebugEnabled()) {
+    static uint32_t flush_count = 0;
+    if (flush_count < 4u) {
+      ++flush_count;
+      fprintf(stderr, "[fex-vk] FlushAllGuestMaps #%u maps=%u totalBytes=%llu\n",
+              flush_count, map_count, static_cast<unsigned long long>(total_bytes));
+    }
+  }
 }
 
 bool VkDebugEnabled() {
@@ -117,6 +129,16 @@ VkResult vkCreateShaderModule(VkDevice a, const VkShaderModuleCreateInfo* b, con
 void vkDestroyShaderModule(VkDevice a, VkShaderModule b, const void* c) { fex_vkDestroyShaderModule(a, b, c); }
 VkResult vkCreateBuffer(VkDevice a, const VkBufferCreateInfo* b, const void* c, VkBuffer* d) { return fex_vkCreateBuffer(a, b, c, d); }
 VkResult vkAllocateMemory(VkDevice a, const VkMemoryAllocateInfo* b, const void* c, VkDeviceMemory* d) {
+  if (VkDebugEnabled()) {
+    static uint32_t alloc_count = 0;
+    if (alloc_count < 4u) {
+      ++alloc_count;
+      fprintf(stderr, "[fex-vk] vkAllocateMemory #%u size=%llu memType=%u\n",
+              alloc_count,
+              static_cast<unsigned long long>(b ? b->allocationSize : 0ull),
+              b ? b->memoryTypeIndex : 0u);
+    }
+  }
   const VkResult rc = fex_vkAllocateMemory(a, b, c, d);
   if (rc == VK_SUCCESS && d && *d && b) {
     GuestAllocEntry* node = static_cast<GuestAllocEntry*>(calloc(1, sizeof(GuestAllocEntry)));
@@ -162,6 +184,16 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
   node->offset = c;
   node->size = map_size;
   node->ptr = shadow;
+  if (VkDebugEnabled()) {
+    static uint32_t map_count = 0;
+    if (map_count < 4u) {
+      ++map_count;
+      fprintf(stderr, "[fex-vk] vkMapMemory #%u size=%llu offset=%llu\n",
+              map_count,
+              static_cast<unsigned long long>(map_size),
+              static_cast<unsigned long long>(c));
+    }
+  }
   pthread_mutex_lock(&g_guest_map_mutex);
   node->next = g_guest_maps;
   g_guest_maps = node;
@@ -258,6 +290,13 @@ void vkCmdDispatch(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d) { fex_
 void vkCmdEndRenderPass(VkCommandBuffer a) { fex_vkCmdEndRenderPass(a); }
 VkResult vkEndCommandBuffer(VkCommandBuffer a) { return fex_vkEndCommandBuffer(a); }
 VkResult vkQueueSubmit(VkQueue a, uint32_t b, const VkSubmitInfo* c, VkFence d) {
+  if (VkDebugEnabled()) {
+    static uint32_t submit_count = 0;
+    if (submit_count < 4u) {
+      ++submit_count;
+      fprintf(stderr, "[fex-vk] vkQueueSubmit #%u submitCount=%u\n", submit_count, b);
+    }
+  }
   FlushAllGuestMaps();
   return fex_vkQueueSubmit(a, b, c, d);
 }
@@ -735,9 +774,25 @@ void vkCmdPipelineBarrier2KHR(VkCommandBuffer a, const VkDependencyInfo* b) {
   fex_vkCmdPipelineBarrier2(a, b);
 }
 VkResult vkQueueSubmit2(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d) {
+  if (VkDebugEnabled()) {
+    static uint32_t submit2_count = 0;
+    if (submit2_count < 4u) {
+      ++submit2_count;
+      fprintf(stderr, "[fex-vk] vkQueueSubmit2 #%u submitCount=%u\n", submit2_count, b);
+    }
+  }
+  FlushAllGuestMaps();
   return fex_vkQueueSubmit2(a, b, c, d);
 }
 VkResult vkQueueSubmit2KHR(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d) {
+  if (VkDebugEnabled()) {
+    static uint32_t submit2khr_count = 0;
+    if (submit2khr_count < 4u) {
+      ++submit2khr_count;
+      fprintf(stderr, "[fex-vk] vkQueueSubmit2KHR #%u submitCount=%u\n", submit2khr_count, b);
+    }
+  }
+  FlushAllGuestMaps();
   return fex_vkQueueSubmit2(a, b, c, d);
 }
 VkResult vkCreateRenderPass2(VkDevice a, const VkRenderPassCreateInfo2* b, const void* c,

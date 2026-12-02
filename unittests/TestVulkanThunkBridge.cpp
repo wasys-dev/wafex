@@ -641,7 +641,7 @@ int main() {
   const float pre_verts[4] = {1.0f, 2.0f, 3.0f, 4.0f};
   void* pre_mapped = nullptr;
   CHECK(fex_vkMapMemory(dev, pre_mem, 0, 64, 0, &pre_mapped) == VK_SUCCESS);
-  CHECK(fex_vkUploadMappedRange(dev, pre_mem, 0, sizeof(pre_verts), pre_verts) == VK_SUCCESS);
+  std::memcpy(pre_mapped, pre_verts, sizeof(pre_verts));
   fex_vkUnmapMemory(dev, pre_mem);
   mock.decoded.clear();
   CHECK(fex_vkBindBufferMemory(dev, pre_buf, pre_mem, 0) == VK_SUCCESS);
@@ -2376,6 +2376,80 @@ int main() {
     waiter.join();
     CHECK(waiter_rc == VK_SUCCESS);
     fex_vkDestroySemaphore(dev, tl_sem, nullptr);
+  }
+
+  // Wave 90: fex_vkUploadMappedRange skips unbound memory and only uploads modified bound slices
+  {
+    auto count_upload_cmds = [&]() {
+      size_t n = 0;
+      for (const auto& cmd : mock.decoded) {
+        if (cmd.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+          ++n;
+        }
+      }
+      return n;
+    };
+
+    constexpr VkDeviceSize kUnboundSize = 64ull * 1024ull;
+    VkMemoryAllocateInfo mai_unbound{};
+    mai_unbound.allocationSize = kUnboundSize;
+    VkDeviceMemory unbound_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai_unbound, nullptr, &unbound_mem) == VK_SUCCESS);
+    std::vector<uint8_t> unbound_payload(kUnboundSize, 0xA5u);
+    const size_t uploads_before_unbound = count_upload_cmds();
+    CHECK(fex_vkUploadMappedRange(dev, unbound_mem, 0u, kUnboundSize, unbound_payload.data()) ==
+          VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    CHECK(count_upload_cmds() == uploads_before_unbound);
+    fex_vkFreeMemory(dev, unbound_mem, nullptr);
+
+    VkBufferCreateInfo bci_slice{};
+    bci_slice.size = 256u;
+    bci_slice.usage = 0x1u;
+    VkBuffer buf_a = nullptr;
+    VkBuffer buf_b = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci_slice, nullptr, &buf_a) == VK_SUCCESS);
+    CHECK(fex_vkCreateBuffer(dev, &bci_slice, nullptr, &buf_b) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai_sliced{};
+    mai_sliced.allocationSize = 4096u;
+    VkDeviceMemory sliced_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai_sliced, nullptr, &sliced_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf_a, sliced_mem, 0u) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf_b, sliced_mem, 1024u) == VK_SUCCESS);
+
+    std::vector<uint8_t> full_buf(4096u, 0u);
+    std::memset(full_buf.data() + 16u, 0x11, 32u);
+    std::memset(full_buf.data() + 1024u, 0x22, 32u);
+    const size_t uploads_before_init = count_upload_cmds();
+    CHECK(fex_vkUploadMappedRange(dev, sliced_mem, 0u, 4096u, full_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    CHECK(count_upload_cmds() == uploads_before_init + 2u);
+
+    // Identical data upload should emit zero buffer uploads.
+    const size_t uploads_before_noop = count_upload_cmds();
+    CHECK(fex_vkUploadMappedRange(dev, sliced_mem, 0u, 4096u, full_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    CHECK(count_upload_cmds() == uploads_before_noop);
+
+    // Mutate only buf_a's region; only buf_a should be uploaded.
+    std::memset(full_buf.data() + 64u, 0x33, 16u);
+    const size_t uploads_before_a = count_upload_cmds();
+    CHECK(fex_vkUploadMappedRange(dev, sliced_mem, 0u, 4096u, full_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    CHECK(count_upload_cmds() == uploads_before_a + 1u);
+
+    // Verify mapped shadow/host backing data integrity for both slices.
+    void* mapped_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev, sliced_mem, 0u, 4096u, 0u, &mapped_ptr) == VK_SUCCESS);
+    CHECK(std::memcmp(mapped_ptr, full_buf.data(), 256u) == 0);
+    CHECK(std::memcmp(static_cast<const uint8_t*>(mapped_ptr) + 1024u, full_buf.data() + 1024u,
+                      256u) == 0);
+    fex_vkUnmapMemory(dev, sliced_mem);
+
+    fex_vkDestroyBuffer(dev, buf_a, nullptr);
+    fex_vkDestroyBuffer(dev, buf_b, nullptr);
+    fex_vkFreeMemory(dev, sliced_mem, nullptr);
   }
 
   fex_vkDestroyDevice(dev, nullptr);
