@@ -42,6 +42,15 @@ VkDeviceSize LookupAllocSizeLocked(VkDeviceMemory memory) {
   return 0;
 }
 
+bool VkDebugEnabled() {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char* v = getenv("FEX_VK_DEBUG");
+    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+  }
+  return enabled != 0;
+}
+
 void FlushAllGuestMaps() {
   uint32_t map_count = 0;
   uint64_t total_bytes = 0;
@@ -62,15 +71,6 @@ void FlushAllGuestMaps() {
               flush_count, map_count, static_cast<unsigned long long>(total_bytes));
     }
   }
-}
-
-bool VkDebugEnabled() {
-  static int enabled = -1;
-  if (enabled < 0) {
-    const char* v = getenv("FEX_VK_DEBUG");
-    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
-  }
-  return enabled != 0;
 }
 
 } // namespace
