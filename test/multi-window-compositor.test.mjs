@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
+
+function makeMockPresenterLog() {
+  const calls = [];
+  const createPresenter = ({ canvas, handle }) => ({
+    canvas,
+    handle,
+    disp_surface_create(h, w, h2) {
+      calls.push(["create", h, w, h2]);
+    },
+    disp_surface_present(h, x, y, w, h2, pixels) {
+      calls.push(["present", h, x, y, w, h2, pixels.byteLength]);
+    },
+    disp_surface_destroy(h) {
+      calls.push(["destroy_surface", h]);
+    },
+    destroy() {
+      calls.push(["destroy_presenter", handle]);
+    },
+  });
+  return { calls, createPresenter };
+}
+
+test("MultiWindowCompositor window lifecycle, invalid inputs, recreate/resize, and destroy()", () => {
+  const { calls, createPresenter } = makeMockPresenterLog();
+  const containerChildren = [];
+  const closes = [];
+  const comp = createMultiWindowCompositor({
+    container: { appendChild: (el) => containerChildren.push(el) },
+    createPresenter,
+    onClose: (ev) => closes.push(ev.handle),
+  });
+
+  // Invalid geometry/handle rejected cleanly
+  assert.equal(comp.onSurfaceCreate(null), false);
+  assert.equal(comp.onSurfaceCreate({ handle: 0, width: 10, height: 10 }), false);
+  assert.equal(comp.onSurfaceCreate({ handle: -1, width: 10, height: 10 }), false);
+  assert.equal(comp.onSurfaceCreate({ handle: 1.5, width: 10, height: 10 }), false);
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 0, height: 10 }), false);
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 10, height: -2 }), false);
+  assert.equal(comp.getWindowCount(), 0);
+  assert.equal(comp.getActiveHandle(), null);
+
+  // Create and recreate (resize) same handle destroys old presenter first
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4, title: "First" }), true);
+  assert.equal(comp.getWindowCount(), 1);
+  assert.equal(containerChildren.length, 1);
+  assert.equal(comp.getWindow(1).title, "First");
+
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 8, height: 6, title: "Resized" }), true);
+  assert.equal(comp.getWindowCount(), 1);
+  assert.equal(comp.getWindow(1).width, 8);
+  assert.equal(comp.getWindow(1).height, 6);
+  assert.equal(comp.getWindow(1).title, "Resized");
+  assert.ok(calls.some((c) => c[0] === "destroy_surface" && c[1] === 1));
+  assert.ok(calls.some((c) => c[0] === "destroy_presenter" && c[1] === 1));
+
+  // Title update and unknown handle guard
+  assert.equal(comp.onSurfaceTitle(1, "Updated"), true);
+  assert.equal(comp.getWindow(1).titleEl.textContent, "Updated");
+  assert.equal(comp.onSurfaceTitle(999, "Nope"), false);
+
+  // Close button triggers onClose + onSurfaceDestroy
+  const closeBtn = comp.getWindow(1).titleBar.children[1];
+  let stopped = false;
+  closeBtn.listeners.click({ stopPropagation: () => { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(closes, [1]);
+  assert.equal(comp.getWindowCount(), 0);
+  assert.equal(comp.getActiveHandle(), null);
+
+  // destroy() cleans up all remaining windows
+  assert.equal(comp.onSurfaceCreate({ handle: 2, width: 2, height: 2 }), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 3, width: 2, height: 2 }), true);
+  assert.deepEqual(comp.getWindowIds(), [2, 3]);
+  comp.destroy();
+  assert.equal(comp.getWindowCount(), 0);
+  assert.deepEqual(comp.getWindowIds(), []);
+  assert.equal(comp.readPixels(), null);
+});
+
+test("MultiWindowCompositor routes z-order/focus across mousedown and destroy", () => {
+  const focusEvents = [];
+  const comp = createMultiWindowCompositor({
+    createPresenter: () => null,
+    onFocus: (ev) => focusEvents.push(ev.handle),
+  });
+
+  assert.equal(comp.onSurfaceCreate({ handle: 10, width: 4, height: 4 }), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 20, width: 4, height: 4 }), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 30, width: 4, height: 4 }), true);
+  assert.equal(comp.getActiveHandle(), 30);
+  assert.ok(comp.getWindow(30).zIndex > comp.getWindow(20).zIndex);
+  assert.ok(comp.getWindow(20).zIndex > comp.getWindow(10).zIndex);
+
+  // Clicking window 10 via mousedown raises its zIndex and focuses it
+  comp.getWindow(10).wrapper.listeners.mousedown();
+  assert.equal(comp.getActiveHandle(), 10);
+  assert.ok(comp.getWindow(10).zIndex > comp.getWindow(30).zIndex);
+  assert.equal(comp.getWindow(10).wrapper.style.zIndex, String(comp.getWindow(10).zIndex));
+
+  // Unknown focus returns false
+  assert.equal(comp.focusWindow(999), false);
+
+  // Destroying active window 10 falls back to highest zIndex remaining window (30)
+  assert.equal(comp.onSurfaceDestroy({ handle: 10 }), true);
+  assert.equal(comp.getActiveHandle(), 30);
+
+  // Destroying non-active window 20 keeps activeHandle=30
+  assert.equal(comp.onSurfaceDestroy({ handle: 20 }), true);
+  assert.equal(comp.getActiveHandle(), 30);
+  assert.equal(comp.onSurfaceDestroy({ handle: 999 }), false);
+  assert.deepEqual(focusEvents, [10, 20, 30, 10]);
+
+  comp.destroy();
+});
+
+test("MultiWindowCompositor composites dirty rects and clips out-of-bounds presents safely", () => {
+  const { calls, createPresenter } = makeMockPresenterLog();
+  const comp = createMultiWindowCompositor({ createPresenter });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4 }), true);
+
+  // Invalid present inputs
+  assert.equal(comp.onSurfacePresent(null), false);
+  assert.equal(comp.onSurfacePresent({ handle: 99, width: 2, height: 2, pixels: new Uint8Array(16) }), false);
+  assert.equal(comp.onSurfacePresent({ handle: 1, width: 2, height: 2, pixels: null }), false);
+  assert.equal(comp.onSurfacePresent({ handle: 1, width: 0, height: 2, pixels: new Uint8Array(16) }), false);
+  assert.equal(comp.onSurfacePresent({ handle: 1, width: 2, height: 0, pixels: new Uint8Array(16) }), false);
+
+  // 1. Full-frame fast path
+  const full = new Uint8Array(4 * 4 * 4).fill(0x10);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 4, height: 4, pixels: full }), true);
+
+  // 2. Partial dirty rect at (1, 1, 2, 2)
+  const dirty = new Uint8Array(2 * 2 * 4).fill(0xaa);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 1, y: 1, width: 2, height: 2, pixels: dirty }), true);
+  const pxAfterDirty = comp.readPixels(1);
+  // Pixel (0,0) unchanged, (1,1) and (2,2) updated to 0xaa, (3,3) unchanged
+  assert.equal(pxAfterDirty[0], 0x10);
+  assert.equal(pxAfterDirty[(1 * 4 + 1) * 4], 0xaa);
+  assert.equal(pxAfterDirty[(2 * 4 + 2) * 4], 0xaa);
+  assert.equal(pxAfterDirty[(3 * 4 + 3) * 4], 0x10);
+
+  // 3. Right/bottom overhanging dirty rect at (3, 3, 4, 4) clips to (3, 3, 1, 1) without throwing
+  const overhang = new Uint8Array(4 * 4 * 4).fill(0x77);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 3, y: 3, width: 4, height: 4, pixels: overhang }), true);
+  assert.equal(comp.readPixels(1)[(3 * 4 + 3) * 4], 0x77);
+
+  // 4. Negative X or completely off-bottom Y is safely ignored without corrupting buffer
+  const off = new Uint8Array(2 * 2 * 4).fill(0xff);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: -1, y: 0, width: 2, height: 2, pixels: off }), true);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 10, width: 4, height: 2, pixels: new Uint8Array(32).fill(0xff) }), true);
+  assert.equal(comp.readPixels(1)[0], 0x10);
+
+  // 5. Full-width negative Y (-2) clips top 2 rows and writes remaining 2 rows at y=0..1
+  const clippedFullWidth = new Uint8Array(4 * 4 * 4);
+  clippedFullWidth.fill(0x22, 0, 2 * 4 * 4);
+  clippedFullWidth.fill(0x55, 2 * 4 * 4, 4 * 4 * 4);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: -2, width: 4, height: 4, pixels: clippedFullWidth }), true);
+  const pxClipped = comp.readPixels(1);
+  assert.equal(pxClipped[0], 0x55);
+  assert.equal(pxClipped[(1 * 4 + 3) * 4], 0x55);
+
+  assert.equal(calls.filter((c) => c[0] === "present").length, 6);
+  assert.equal(comp.getWindow(1).presents, 6);
+  comp.destroy();
+});
