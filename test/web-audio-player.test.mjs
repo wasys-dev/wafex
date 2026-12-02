@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createWebAudioPlayer } from "../runtime/private-audio/WebAudioPlayer.js";
+
+function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {}) {
+  const scheduled = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = suspended ? "suspended" : "running";
+      this.currentTime = 2.0;
+      this.destination = {};
+    }
+    resume() {
+      this.state = "running";
+      onResume?.();
+      return Promise.resolve();
+    }
+    createBuffer(channels, length, sampleRate) {
+      const chData = Array.from({ length: channels }, () => new Float32Array(length));
+      return { channels, length, sampleRate, chData, getChannelData: (c) => chData[c] };
+    }
+    createBufferSource() {
+      const src = {
+        buffer: null,
+        connect: () => {},
+        start: (t) =>
+          scheduled.push({
+            startAt: t,
+            channels: src.buffer.channels,
+            length: src.buffer.length,
+            sampleRate: src.buffer.sampleRate,
+            chData: src.buffer.chData,
+          }),
+      };
+      return src;
+    }
+    close() {
+      onClose?.();
+      return Promise.resolve();
+    }
+  }
+  return { MockAudioContext, scheduled };
+}
+
+test("WebAudioPlayer headless fallback and invalid channel/sampleRate/samples guards", () => {
+  const player = createWebAudioPlayer();
+  assert.equal(player.getStats().backend, "headless");
+
+  assert.equal(player.enqueuePcm(), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 0, channels: 2, samples: [0.5, 0.5] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: -48000, channels: 2, samples: [0.5, 0.5] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 0, samples: [0.5, 0.5] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: -2, samples: [0.5, 0.5] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: [] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 4, samples: [0.1, 0.2, 0.3] }), 0);
+  assert.equal(player.getStats().chunksReceived, 0);
+
+  // Throwing / incomplete AudioContext constructors fall back cleanly to headless
+  const throwingPlayer = createWebAudioPlayer({
+    audioContextCtor: function BadCtx() {
+      throw new Error("AudioContext blocked");
+    },
+  });
+  assert.equal(throwingPlayer.getStats().backend, "headless");
+  const incompletePlayer = createWebAudioPlayer({ audioContextCtor: function EmptyCtx() {} });
+  assert.equal(incompletePlayer.getStats().backend, "headless");
+
+  player.close();
+  throwingPlayer.close();
+  incompletePlayer.close();
+});
+
+test("WebAudioPlayer buffersource handles mono/stereo/quad deinterleaving, partial frames, and suspended resume", () => {
+  let resumed = 0;
+  let closed = 0;
+  const { MockAudioContext, scheduled } = makeMockBuffersourceCtor({
+    suspended: true,
+    onResume: () => {
+      resumed += 1;
+    },
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  assert.equal(player.getStats().backend, "buffersource");
+
+  // Plain JS array input + trailing partial sample for stereo (5 samples -> 2 frames)
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: [0.1, -0.1, 0.2, -0.2, 0.9] }),
+    2,
+  );
+  assert.equal(resumed, 1);
+
+  // Quad-channel (4 channels) deinterleaving path
+  assert.equal(
+    player.enqueuePcm({
+      handle: 2,
+      sampleRate: 44100,
+      channels: 4,
+      samples: new Float32Array([0.1, 0.2, 0.3, 0.4, -0.1, -0.2, -0.3, -0.4]),
+    }),
+    2,
+  );
+
+  // Mono bulk copy path
+  assert.equal(
+    player.enqueuePcm({ handle: 3, sampleRate: 48000, channels: 1, samples: new Float32Array([0.5, -0.5]) }),
+    2,
+  );
+
+  assert.equal(scheduled.length, 3);
+  assert.deepEqual(Array.from(scheduled[0].chData[0]), [0.10000000149011612, 0.20000000298023224]);
+  assert.deepEqual(Array.from(scheduled[0].chData[1]), [-0.10000000149011612, -0.20000000298023224]);
+  assert.equal(scheduled[1].channels, 4);
+  assert.ok(Math.abs(scheduled[1].chData[3][0] - 0.4) < 1e-6);
+  assert.ok(Math.abs(scheduled[1].chData[3][1] + 0.4) < 1e-6);
+  assert.deepEqual(Array.from(scheduled[2].chData[0]), [0.5, -0.5]);
+
+  // Monotonic start times
+  assert.equal(scheduled[0].startAt, 2.0);
+  assert.ok(scheduled[1].startAt > scheduled[0].startAt);
+  assert.ok(scheduled[2].startAt > scheduled[1].startAt);
+
+  player.close();
+  assert.equal(closed, 1);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: [0, 0] }), 0);
+});
+
+test("WebAudioPlayer pause/resume, closeStream, and idempotent teardown", () => {
+  const { MockAudioContext, scheduled } = makeMockBuffersourceCtor();
+  const events = [];
+  const player = createWebAudioPlayer({
+    audioContextCtor: MockAudioContext,
+    onStateChange: (ev) => events.push(ev),
+  });
+
+  assert.equal(player.setPaused(999, true), false);
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.5, -0.5]) }),
+    1,
+  );
+  assert.equal(player.setPaused(1, true), true);
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([1.0, -1.0]) }),
+    1,
+  );
+  // Paused chunk increments framesEnqueued but does not play or schedule
+  assert.equal(player.getStats().framesEnqueued, 2);
+  assert.equal(player.getStats().framesPlayed, 1);
+  assert.equal(scheduled.length, 1);
+
+  assert.equal(player.setPaused(1, false), true);
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.25, -0.25]) }),
+    1,
+  );
+  assert.equal(player.getStats().framesPlayed, 2);
+  assert.equal(scheduled.length, 2);
+
+  assert.equal(player.closeStream(1), true);
+  assert.equal(player.closeStream(1), false);
+  assert.equal(player.getStats().streams, 0);
+
+  // Open another stream and verify close() tears down all streams and is idempotent
+  player.enqueuePcm({ handle: 5, sampleRate: 48000, channels: 1, samples: new Float32Array([0.1]) });
+  player.close();
+  player.close();
+  assert.equal(player.getStats().streams, 0);
+  assert.equal(events.filter((e) => e.type === "close").length, 2);
+});
+
+test("WebAudioPlayer audioworklet backend, processor queue compaction, underrun/overrun, and teardown", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  const posted = [];
+  const revokedUrls = [];
+  let workletSource = null;
+  let disconnected = 0;
+
+  URL.createObjectURL = (blob) => {
+    blob.text().then((txt) => {
+      workletSource = txt;
+    });
+    return "blob:fex-test-worklet";
+  };
+  URL.revokeObjectURL = (url) => {
+    revokedUrls.push(url);
+  };
+  globalThis.AudioWorkletNode = class MockAudioWorkletNode {
+    constructor() {
+      this.port = {
+        postMessage: (msg) => posted.push({ ...msg }),
+      };
+    }
+    connect() {}
+    disconnect() {
+      disconnected += 1;
+    }
+  };
+
+  class MockWorkletAudioContext {
+    constructor() {
+      this.destination = {};
+      this.audioWorklet = {
+        addModule: () => Promise.resolve(),
+      };
+    }
+    createBuffer() {
+      return { getChannelData: () => new Float32Array(0) };
+    }
+    close() {
+      return Promise.resolve();
+    }
+  }
+
+  try {
+    const player = createWebAudioPlayer({ audioContextCtor: MockWorkletAudioContext });
+    assert.equal(player.getStats().backend, "audioworklet");
+    // Wait microtasks for addModule() and blob.text()
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(
+      player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.5, -0.5]) }),
+      1,
+    );
+    player.setPaused(1, true);
+    player.setPaused(1, false);
+    assert.equal(posted.length, 3);
+    assert.equal(posted[0].type, "pcm");
+    assert.equal(posted[1].type, "pause");
+    assert.equal(posted[1].paused, true);
+    assert.equal(posted[2].paused, false);
+
+    // Exercise generated FexPcmWorkletProcessor directly (underrun, overrun compaction, pause, clear)
+    assert.ok(workletSource);
+    let ProcessorCtor = null;
+    class BaseAudioWorkletProcessor {
+      constructor() {
+        this.port = { onmessage: null };
+      }
+    }
+    const fn = new Function("AudioWorkletProcessor", "registerProcessor", workletSource);
+    fn(BaseAudioWorkletProcessor, (_name, ctor) => {
+      ProcessorCtor = ctor;
+    });
+    const proc = new ProcessorCtor();
+
+    // 1. Underrun on empty queue outputs zeros
+    const outEmpty = [[new Float32Array(4), new Float32Array(4)]];
+    outEmpty[0][0].fill(1);
+    outEmpty[0][1].fill(1);
+    assert.equal(proc.process([], outEmpty), true);
+    assert.deepEqual(Array.from(outEmpty[0][0]), [0, 0, 0, 0]);
+    assert.deepEqual(Array.from(outEmpty[0][1]), [0, 0, 0, 0]);
+
+    // 2. Push 40 chunks (triggering queueHead >= 32 compaction) and verify exact FIFO sample output
+    for (let i = 1; i <= 40; i++) {
+      proc.port.onmessage({ data: { type: "pcm", samples: new Float32Array([i * 0.01, -i * 0.01]) } });
+    }
+    const out40 = [[new Float32Array(40), new Float32Array(40)]];
+    proc.process([], out40);
+    assert.ok(Math.abs(out40[0][0][0] - 0.01) < 1e-6);
+    assert.ok(Math.abs(out40[0][0][39] - 0.4) < 1e-6);
+    assert.ok(Math.abs(out40[0][1][39] + 0.4) < 1e-6);
+
+    // 3. Pause outputs silence without discarding queued samples; clear drops queue
+    proc.port.onmessage({ data: { type: "pcm", samples: new Float32Array([0.75, -0.75]) } });
+    proc.port.onmessage({ data: { type: "pause", paused: true } });
+    const outPaused = [[new Float32Array(2), new Float32Array(2)]];
+    proc.process([], outPaused);
+    assert.deepEqual(Array.from(outPaused[0][0]), [0, 0]);
+
+    proc.port.onmessage({ data: { type: "pause", paused: false } });
+    proc.port.onmessage({ data: { type: "clear" } });
+    const outCleared = [[new Float32Array(2), new Float32Array(2)]];
+    proc.process([], outCleared);
+    assert.deepEqual(Array.from(outCleared[0][0]), [0, 0]);
+
+    player.close();
+    assert.equal(disconnected, 1);
+    assert.deepEqual(revokedUrls, ["blob:fex-test-worklet"]);
+  } finally {
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});
