@@ -2804,3 +2804,102 @@ test("VulkanWebGPUExecutor caches per-frame swapchain texture/view and blit bind
 
   exec.destroy();
 });
+
+test("VulkanWebGPUExecutor caches render pass pipeline/bindGroup/vertex/index state and static texture views across frames", () => {
+  let setPipelineCount = 0;
+  let setBindGroupCount = 0;
+  let setVertexBufferCount = 0;
+  let setIndexBufferCount = 0;
+  let staticTexCreateViewCount = 0;
+
+  const mockDevice = {
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBuffer: () => ({ destroy() {} }),
+    createTexture: (desc) => ({
+      desc,
+      createView: () => {
+        staticTexCreateViewCount += 1;
+        return { __staticView: staticTexCreateViewCount };
+      },
+      destroy() {},
+    }),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline() { setPipelineCount += 1; },
+        setBindGroup() { setBindGroupCount += 1; },
+        setVertexBuffer() { setVertexBufferCount += 1; },
+        setIndexBuffer() { setIndexBufferCount += 1; },
+        draw() {},
+        drawIndexed() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+
+  const exec = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure() {},
+      getCurrentTexture: () => ({ createView: () => ({}) }),
+    },
+    canvas: { width: 64, height: 64 },
+  });
+
+  // Setup resources
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x80 | 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, imageType: 1, vkFormat: 44, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, samples: 1, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: "vertex", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, stageHint: "fragment", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 5, vertModuleId: 1, fragModuleId: 2, topology: 3 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, entries: [{ binding: 0, kind: "buffer", bufferId: 10, offset: 0, range: 256 }] },
+  ]);
+
+  // Pass 1: duplicate binds within same render pass are deduplicated; CLEAR_DEPTH_STENCIL_IMAGE caches static view
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 20, depth: 1.0, stencil: 0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 20, depth: 1.0, stencil: 0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 10, indexType: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 10, indexType: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+  ]);
+
+  assert.equal(setPipelineCount, 1);
+  assert.equal(setBindGroupCount, 1);
+  assert.equal(setVertexBufferCount, 1);
+  assert.equal(setIndexBufferCount, 1);
+  assert.equal(staticTexCreateViewCount, 1);
+
+  // Pass 2: new render pass resets per-pass cache so bindings are re-emitted once
+  exec.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 10, indexType: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(setPipelineCount, 2);
+  assert.equal(setBindGroupCount, 2);
+  assert.equal(setVertexBufferCount, 2);
+  assert.equal(setIndexBufferCount, 2);
+
+  exec.destroy();
+});
