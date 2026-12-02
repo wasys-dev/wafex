@@ -608,9 +608,46 @@ export function lowerPushConstantsWgsl(wgsl) {
   const rewritten =
     wgsl.replace(
       PUSH_CONST_RE,
-      `@group(${pushGroup}) @binding(0)\nvar<uniform> $1: $2;`,
+      `/* fex_push_const */ @group(${pushGroup}) @binding(0)\nvar<uniform> $1: $2;`,
     ) + `\n// fex_push_group=${pushGroup}\n`;
   return { wgsl: rewritten, pushConstantGroup: pushGroup };
+}
+
+const PUSH_CONST_TAGGED_RE = /\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g;
+
+/**
+ * Remap a lowered push-constant uniform declaration from `oldGroup` to `newGroup`
+ * so linked pipeline stages do not collide with descriptor-set bindings.
+ *
+ * @param {string} wgsl
+ * @param {number} oldGroup
+ * @param {number} newGroup
+ * @returns {string}
+ */
+export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
+  if (typeof wgsl !== "string" || oldGroup === newGroup) {
+    return wgsl;
+  }
+  PUSH_CONST_TAGGED_RE.lastIndex = 0;
+  let patched;
+  if (PUSH_CONST_TAGGED_RE.test(wgsl)) {
+    PUSH_CONST_TAGGED_RE.lastIndex = 0;
+    patched = wgsl.replace(
+      PUSH_CONST_TAGGED_RE,
+      `/* fex_push_const */ @group(${newGroup}) @binding(0)`,
+    );
+  } else {
+    patched = wgsl.replace(
+      new RegExp(`@group\\s*\\(\\s*${oldGroup}\\s*\\)\\s*@binding\\s*\\(\\s*0\\s*\\)\\s*var<uniform>`, "g"),
+      `@group(${newGroup}) @binding(0)\nvar<uniform>`,
+    );
+  }
+  if (PUSH_GROUP_TAG_RE.test(patched)) {
+    patched = patched.replace(PUSH_GROUP_TAG_RE, `// fex_push_group=${newGroup}`);
+  } else {
+    patched += `\n// fex_push_group=${newGroup}\n`;
+  }
+  return patched;
 }
 
 /**

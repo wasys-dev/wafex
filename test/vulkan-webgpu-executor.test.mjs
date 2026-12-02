@@ -816,7 +816,9 @@ test("VulkanWebGPUExecutor pads missing WGSL bindgroup entries with typed dummy 
     "@group(0) @binding(1) var s_gamma: texture_1d<f32>;\n" +
     "@group(0) @binding(17) var smp1: sampler;\n" +
     "@group(1) @binding(0) var<uniform> pc: vec4<f32>;\n" +
-    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n// fex_push_group=1\n";
+    "@fragment fn main() -> @location(0) vec4<f32> {\n" +
+    "  return textureSample(s_img, smp0, vec2<f32>(0.0)) + textureSample(s_gamma, smp1, 0.0) + pc;\n" +
+    "}\n// fex_push_group=1\n";
 
   ex.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
@@ -889,7 +891,7 @@ test("re-binds descriptor sets with variant BindGroupLayout on dynamic state swi
   const fsWgsl =
     "// WGSL\n@group(0) @binding(0) var s_img: texture_2d<f32>;\n" +
     "@group(0) @binding(16) var smp0: sampler;\n" +
-    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+    "@fragment fn main() -> @location(0) vec4<f32> { return textureSample(s_img, smp0, vec2<f32>(0.0)); }\n";
 
   ex.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
@@ -928,4 +930,89 @@ test("re-binds descriptor sets with variant BindGroupLayout on dynamic state swi
     ["draw"],
     ["end"],
   ]);
+});
+
+test("reconciles colliding push-constant group, omits unreferenced WGSL bindings, and binds empty group 0", () => {
+  const createdShaders = [];
+  const createdBindGroups = [];
+  const passBindGroups = [];
+  const canvasTex = { createView: () => ({ __view: "canvas" }) };
+  const mockDevice = {
+    createShaderModule: ({ code }) => {
+      const mod = { code };
+      createdShaders.push(mod);
+      return mod;
+    },
+    createBuffer: (desc) => ({ desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ __view: "tex" }) }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({
+      desc,
+      getBindGroupLayout: (idx) => ({ __set: idx }),
+    }),
+    createBindGroup: (desc) => {
+      const bg = { __bg: createdBindGroups.length + 1, desc };
+      createdBindGroups.push(bg);
+      return bg;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (idx, bg) => passBindGroups.push({ idx, entries: bg.desc.entries }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl =
+    "// WGSL\nvar<push_constant> pc: vec4<f32>;\n" +
+    "@vertex fn main() -> @builtin(position) vec4<f32> { return pc; }\n";
+  const fsWgsl =
+    "// WGSL\n@group(0) @binding(0) var unused0: texture_2d<f32>;\n" +
+    "@group(1) @binding(1) var<uniform> unused1: vec4<f32>;\n" +
+    "@group(1) @binding(2) var<uniform> fsState: vec4<f32>;\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return fsState; }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 100, sizeBytes: 256, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // Set 0 has buffer binding 0, Set 1 has buffer bindings 0, 1, 2
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 5, layoutId: 1, binding: 0, bufferId: 100, bufferOffset: 0, range: 64, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 6, layoutId: 2, binding: 0, bufferId: 100, bufferOffset: 0, range: 64, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 6, layoutId: 2, binding: 1, bufferId: 100, bufferOffset: 0, range: 64, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 6, layoutId: 2, binding: 2, bufferId: 100, bufferOffset: 0, range: 56, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 1, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 1, groupId: 6, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  const pipeEntry = ex.state.pipelines.get(1);
+  assert.equal(pipeEntry.pushConstantGroup, 3);
+  assert.ok(createdShaders.some((s) => s.code.includes("@group(3) @binding(0)")));
+
+  const bound0 = passBindGroups.find((b) => b.idx === 0);
+  const bound1 = passBindGroups.find((b) => b.idx === 1);
+  const bound3 = passBindGroups.find((b) => b.idx === 3);
+  assert.deepEqual(bound0?.entries, [], "group 0 must be empty when unused0 is unreferenced");
+  assert.deepEqual(
+    bound1?.entries.map((e) => e.binding),
+    [2],
+    "group 1 must only include statically referenced binding 2",
+  );
+  assert.equal(bound3?.entries.length, 1, "push constants must be bound at remapped group 3");
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { lowerPushConstantsWgsl } from "./NagaSpirvBridge.js";
+import { lowerPushConstantsWgsl, remapPushConstantGroupWgsl } from "./NagaSpirvBridge.js";
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
 import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 
@@ -1022,6 +1022,7 @@ export function createVulkanWebGPUExecutor({
     pipelineLayoutCache: new Map(),
     bindGroups: new Map(),
     bindGroupCache: new Map(),
+    remappedShaderModules: new Map(),
     pipelineObjIds: new WeakMap(),
     nextPipelineObjId: 1,
     pipelines: new Map(),
@@ -1566,9 +1567,66 @@ export function createVulkanWebGPUExecutor({
       }
       return slot.buffer;
     };
-    const parseWgslBindGroups = (wgslList) => {
+    const collectReachableWgslCode = (wgsl) => {
+      const fnBodies = new Map();
+      const entryNames = [];
+      const fnHeaderRe = /(?:@(?:vertex|fragment|compute)\b[\s\S]{0,200}?)?\bfn\s+([A-Za-z_]\w*)\s*\(/g;
+      let m;
+      while ((m = fnHeaderRe.exec(wgsl)) !== null) {
+        const headerText = m[0];
+        const fnName = m[1];
+        const braceStart = wgsl.indexOf("{", m.index + m[0].length - 1);
+        if (braceStart < 0) continue;
+        let depth = 0;
+        let i = braceStart;
+        for (; i < wgsl.length; i++) {
+          const ch = wgsl.charCodeAt(i);
+          if (ch === 123) depth++;
+          else if (ch === 125) {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+        }
+        const body = wgsl.slice(braceStart, i);
+        fnBodies.set(fnName, (fnBodies.get(fnName) || "") + "\n" + body);
+        if (/@(?:vertex|fragment|compute)\b/.test(headerText)) {
+          entryNames.push(fnName);
+        }
+        fnHeaderRe.lastIndex = i;
+      }
+      if (entryNames.length === 0) {
+        return wgsl.replace(/@group\s*\(\s*\d+\s*\)[^;]*;/g, "");
+      }
+      const visited = new Set();
+      const queue = [...entryNames];
+      const chunks = [];
+      const callRe = /\b([A-Za-z_]\w*)\s*\(/g;
+      while (queue.length > 0) {
+        const name = queue.shift();
+        if (visited.has(name)) continue;
+        visited.add(name);
+        const body = fnBodies.get(name);
+        if (!body) continue;
+        chunks.push(body);
+        callRe.lastIndex = 0;
+        let cm;
+        while ((cm = callRe.exec(body)) !== null) {
+          const callee = cm[1];
+          if (!visited.has(callee) && fnBodies.has(callee)) {
+            queue.push(callee);
+          }
+        }
+      }
+      return chunks.join("\n");
+    };
+    const parseWgslBindGroups = (wgslList, { excludeGroup = null } = {}) => {
       const groups = new Map();
-      const addBinding = (g, b, typeStr) => {
+      const addBinding = (g, b, varName, typeStr, reachableCode) => {
+        if (excludeGroup !== null && g === excludeGroup) return;
+        if (!new RegExp(`\\b${varName}\\b`).test(reachableCode)) return;
         let map = groups.get(g);
         if (!map) {
           map = new Map();
@@ -1603,13 +1661,16 @@ export function createVulkanWebGPUExecutor({
         }
         map.set(b, spec);
       };
-      const reGB = /@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+[A-Za-z_]\w*\s*:\s*([^;=]+)/g;
-      const reBG = /@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+[A-Za-z_]\w*\s*:\s*([^;=]+)/g;
+      const reGB = /@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)/g;
+      const reBG = /@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)/g;
       for (const wgsl of wgslList) {
         if (typeof wgsl !== "string" || !wgsl) continue;
+        const reachableCode = collectReachableWgslCode(wgsl);
+        reGB.lastIndex = 0;
+        reBG.lastIndex = 0;
         let m;
-        while ((m = reGB.exec(wgsl)) !== null) addBinding(Number(m[1]), Number(m[2]), m[3]);
-        while ((m = reBG.exec(wgsl)) !== null) addBinding(Number(m[2]), Number(m[1]), m[3]);
+        while ((m = reGB.exec(wgsl)) !== null) addBinding(Number(m[1]), Number(m[2]), m[3], m[4], reachableCode);
+        while ((m = reBG.exec(wgsl)) !== null) addBinding(Number(m[2]), Number(m[1]), m[3], m[4], reachableCode);
       }
       return groups;
     };
@@ -1699,6 +1760,14 @@ export function createVulkanWebGPUExecutor({
       dynamicOffset,
     ) => {
       if (!targetPass || !bg) return;
+      if (
+        !isCompute &&
+        activeEntry?.pushConstantGroup !== null &&
+        activeEntry?.pushConstantGroup !== undefined &&
+        setIndex === activeEntry.pushConstantGroup
+      ) {
+        return;
+      }
       let boundObj = bg;
       if (typeof device.createBindGroup === "function") {
         if (typeof targetPipeline?.getBindGroupLayout !== "function") {
@@ -1775,6 +1844,8 @@ export function createVulkanWebGPUExecutor({
                   }
                 }
               }
+            } else if (activeEntry?.hasWgslBindGroupInfo) {
+              sigParts.push("exp:empty");
             } else if (bg.entriesByBinding?.size > 0) {
               for (const e of bg.entriesByBinding.values()) {
                 if (e.kind === "textureView" || e.kind === "storageTextureView") {
@@ -2749,14 +2820,63 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           const targets = Array.from({ length: targetCount }, () => ({ ...colorTarget }));
+          const vsNonPushGroups = parseWgslBindGroups([vs?.wgsl], {
+            excludeGroup: vs?.pushConstantGroup ?? null,
+          });
+          const fsNonPushGroups = parseWgslBindGroups([fs?.wgsl], {
+            excludeGroup: fs?.pushConstantGroup ?? null,
+          });
+          const usedNonPushGroups = new Set([...vsNonPushGroups.keys(), ...fsNonPushGroups.keys()]);
+          const vsPush = vs?.pushConstantGroup ?? null;
+          const fsPush = fs?.pushConstantGroup ?? null;
+          let finalVsModule = vs?.module;
+          let finalVsWgsl = vs?.wgsl;
+          let finalFsModule = fs?.module;
+          let finalFsWgsl = fs?.wgsl;
+          let resolvedPushGroup = vsPush ?? fsPush;
+          if (vsPush !== null || fsPush !== null) {
+            const collision =
+              (vsPush !== null && usedNonPushGroups.has(vsPush)) ||
+              (fsPush !== null && usedNonPushGroups.has(fsPush)) ||
+              (vsPush !== null && fsPush !== null && vsPush !== fsPush);
+            if (collision) {
+              let targetGroup = 3;
+              for (const candidate of [3, 2, 1, 0]) {
+                if (!usedNonPushGroups.has(candidate)) {
+                  targetGroup = candidate;
+                  break;
+                }
+              }
+              const getRemappedModule = (wgsl, oldG, newG) => {
+                const patched = remapPushConstantGroupWgsl(wgsl, oldG, newG);
+                let mod = state.remappedShaderModules.get(patched);
+                if (!mod && typeof device.createShaderModule === "function") {
+                  mod = device.createShaderModule({ code: patched });
+                  state.remappedShaderModules.set(patched, mod);
+                }
+                return { wgsl: patched, module: mod };
+              };
+              if (vsPush !== null && vsPush !== targetGroup && typeof vs?.wgsl === "string") {
+                const remapped = getRemappedModule(vs.wgsl, vsPush, targetGroup);
+                finalVsWgsl = remapped.wgsl;
+                if (remapped.module) finalVsModule = remapped.module;
+              }
+              if (fsPush !== null && fsPush !== targetGroup && typeof fs?.wgsl === "string") {
+                const remapped = getRemappedModule(fs.wgsl, fsPush, targetGroup);
+                finalFsWgsl = remapped.wgsl;
+                if (remapped.module) finalFsModule = remapped.module;
+              }
+              resolvedPushGroup = targetGroup;
+            }
+          }
           const pipelineDesc = {
             layout: "auto",
             vertex: {
-              module: vs?.module,
+              module: finalVsModule,
               entryPoint: "main",
               ...(vertexBuffers ? { buffers: vertexBuffers } : {}),
             },
-            ...(fs?.module || !fsId ? { fragment: { module: fs?.module, entryPoint: "main", targets } } : {}),
+            ...(finalFsModule || !fsId ? { fragment: { module: finalFsModule, entryPoint: "main", targets } } : {}),
             ...(hasPrimitiveOverrides
               ? {
                   primitive: {
@@ -2787,6 +2907,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             vsId: cmd.vsModuleId,
             fsId: cmd.fsModuleId,
             layoutId: cmd.layoutId,
+            resolvedPushGroup,
             vertexBuffers: pipelineDesc.vertex.buffers ?? null,
             targets,
             primitive: pipelineDesc.primitive ?? null,
@@ -2804,8 +2925,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               break;
             }
           }
-          const pushConstantGroup = vs?.pushConstantGroup ?? fs?.pushConstantGroup ?? null;
-          const expectedBindGroups = parseWgslBindGroups([vs?.wgsl, fs?.wgsl]);
+          const expectedBindGroups = parseWgslBindGroups([finalVsWgsl, finalFsWgsl], {
+            excludeGroup: resolvedPushGroup,
+          });
+          const hasNonPushGroup = (w) =>
+            typeof w === "string" &&
+            /@group\s*\(/.test(w.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""));
           state.pipelines.set(cmd.pipelineId, {
             kind: "graphics",
             pipeline,
@@ -2813,8 +2938,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             colorFormat: targetFormat,
             variants: new Map(),
             depthEnable,
-            pushConstantGroup,
+            pushConstantGroup: resolvedPushGroup,
             expectedBindGroups,
+            hasWgslBindGroupInfo: hasNonPushGroup(finalVsWgsl) || hasNonPushGroup(finalFsWgsl),
           });
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
@@ -2825,11 +2951,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             layout: "auto",
             compute: { module: cs?.module, entryPoint: "main" },
           });
+          const hasNonPushComputeGroup =
+            typeof cs?.wgsl === "string" &&
+            /@group\s*\(/.test(
+              cs.wgsl.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""),
+            );
           state.pipelines.set(cmd.pipelineId, {
             kind: "compute",
             pipeline,
             pushConstantGroup: cs?.pushConstantGroup ?? null,
-            expectedBindGroups: parseWgslBindGroups([cs?.wgsl]),
+            expectedBindGroups: parseWgslBindGroups([cs?.wgsl], {
+              excludeGroup: cs?.pushConstantGroup ?? null,
+            }),
+            hasWgslBindGroupInfo: hasNonPushComputeGroup,
           });
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
@@ -3772,6 +3906,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.imageMeta.clear();
     state.bindGroups.clear();
     state.bindGroupCache.clear();
+    state.remappedShaderModules.clear();
     state.pipelines.clear();
     state.renderPipelineCache.clear();
     state.shaders.clear();
