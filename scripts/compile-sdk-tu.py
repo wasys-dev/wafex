@@ -75,7 +75,7 @@ def find_entry(entries: list[dict[str, object]], build_dir: Path, template: Path
     for entry in entries:
         file_value = entry.get("file")
         directory_value = entry.get("directory")
-        if not isinstance(file_value, str) or not isinstance(directory_value, str):
+        if not isinstance(file_value, str) or not isinstance(directory_value, str) or not file_value or not directory_value:
             continue
         directory = absolute_lexical(Path(directory_value), build_dir)
         entry_file = absolute_lexical(Path(file_value), directory)
@@ -255,6 +255,10 @@ def fsync_directory(directory: Path) -> None:
 
 
 def compile_one(args: argparse.Namespace) -> tuple[Path, Path, int]:
+    if args.runner is not None and not args.runner.strip():
+        raise ToolError("runner must not be empty")
+    if not args.nm.strip():
+        raise ToolError("nm tool must not be empty")
     build_dir = args.build_dir.resolve(strict=True)
     if not build_dir.is_dir():
         raise ToolError("build directory is not a directory")
@@ -263,35 +267,51 @@ def compile_one(args: argparse.Namespace) -> tuple[Path, Path, int]:
         raise ToolError("source is not a regular file")
     template = absolute_lexical(args.template) if args.template is not None else source
     output = absolute_lexical(args.output)
-    if output == source:
+    if output.exists() and output.is_dir():
+        raise ToolError("output path must not be a directory")
+    if output == source or output.resolve(strict=False) == source:
         raise ToolError("output object path must differ from source")
     output.parent.mkdir(parents=True, exist_ok=True)
     metadata_path = output.with_name(output.name + ".metadata.json")
-    if metadata_path == source:
+    if metadata_path.exists() and metadata_path.is_dir():
+        raise ToolError("metadata path must not be a directory")
+    if metadata_path == source or metadata_path.resolve(strict=False) == source:
         raise ToolError("metadata path must differ from source")
 
     database, database_bytes, entries = load_compile_database(build_dir)
-    if output in {source, template, database} or metadata_path in {source, template, database}:
+    resolved_database = database.resolve(strict=False)
+    if (
+        output in {source, template, database, resolved_database}
+        or output.resolve(strict=False) in {source, resolved_database}
+        or metadata_path in {source, template, database, resolved_database}
+        or metadata_path.resolve(strict=False) in {source, resolved_database}
+    ):
         raise ToolError("output and metadata paths must differ from source and compile database files")
     compile_db_hash = sha256_bytes(database_bytes)
     entry = find_entry(entries, build_dir, template)
     directory_value = entry.get("directory")
-    if not isinstance(directory_value, str):
+    if not isinstance(directory_value, str) or not directory_value.strip():
         raise ToolError("compile entry is missing its working directory")
     directory = absolute_lexical(Path(directory_value), build_dir)
     if not directory.is_dir():
         raise ToolError("compile entry working directory does not exist")
 
     roots: list[tuple[Path, Path]] = []
+    seen_from_roots: set[Path] = set()
     for from_value, to_value in args.map_root:
         if not Path(from_value).is_absolute() or not Path(to_value).is_absolute():
             raise ToolError("map-root paths must be absolute")
         from_path = absolute_lexical(Path(from_value))
         to_path = absolute_lexical(Path(to_value))
+        if len(from_path.parts) <= 1:
+            raise ToolError("map-root source must not be filesystem root")
+        if from_path in seen_from_roots:
+            raise ToolError(f"duplicate map-root source prefix: {from_path}")
         if not to_path.is_dir():
             raise ToolError("map-root destination must be an existing directory")
         if from_path == build_dir or from_path in build_dir.parents or build_dir in from_path.parents:
             raise ToolError("map-root source must not overlap the generated-header build directory")
+        seen_from_roots.add(from_path)
         roots.append((from_path, to_path))
     roots.sort(key=lambda pair: len(pair[0].parts), reverse=True)
 
@@ -371,6 +391,8 @@ def make_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     args = parser.parse_args(argv)
+    if any(not symbol or any(ch.isspace() for ch in symbol) for symbol in args.require_definition):
+        parser.error("--require-definition symbols must be non-empty and contain no whitespace")
     if len(set(args.require_definition)) != len(args.require_definition):
         parser.error("--require-definition symbols must not be repeated")
     try:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).with_name("run-with-sdk-closure.py")
+REPLAY_SCRIPT = Path(__file__).with_name("replay-linux-bundle.py")
 PROFILE = "linux64-abi-dynamic-wasm64"
 REVISION = "1" * 40
 SDK = f"/nix/store/{'0' * 32}-linux-wasm-dynamic-sdk-wasm64"
@@ -156,6 +157,135 @@ class ImportSdkClosureTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(list(self.nix_root.iterdir()), [])
+
+    def test_rejects_symlink_manifest_and_symlink_nix_root_and_empty_archive(self):
+        manifest_link = self.root / f"sdk-{PROFILE}-{REVISION}-link.json"
+        self.manifest.write_text(json.dumps(self.fields), encoding="utf-8")
+        manifest_link.symlink_to(self.manifest)
+        res_link = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT.resolve()),
+                "--nix-dist",
+                str(self.distribution),
+                "--nix-root",
+                str(self.nix_root),
+                "--manifest",
+                str(manifest_link),
+                "--revision",
+                REVISION,
+                "--",
+                "/bin/true",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_link.returncode, 2)
+        self.assertIn("must not be a symlink", res_link.stderr)
+
+        root_link = self.root / "nix-root-link"
+        root_link.symlink_to(self.nix_root)
+        res_root_link = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT.resolve()),
+                "--nix-dist",
+                str(self.distribution),
+                "--nix-root",
+                str(root_link),
+                "--manifest",
+                str(self.manifest),
+                "--revision",
+                REVISION,
+                "--",
+                "/bin/true",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_root_link.returncode, 2)
+        self.assertIn("must not be a symlink", res_root_link.stderr)
+
+        archive = self.root / f"sdk-{PROFILE}-{REVISION}.nar.zst"
+        archive.write_bytes(b"")
+        self.fields["closureSha256"] = hashlib.sha256(b"").hexdigest()
+        res_empty = self.invoke("/bin/true")
+        self.assertEqual(res_empty.returncode, 2)
+        self.assertIn("nonempty regular sibling file", res_empty.stderr)
+
+    def test_rejects_invalid_schema2_tooling_metadata(self):
+        stem2 = f"sdk-{PROFILE}-{REVISION}-tooling"
+        manifest2 = self.root / f"{stem2}.json"
+        archive2 = self.root / f"{stem2}.nar.zst"
+        archive2.write_bytes(b"mock-zst")
+        fields2 = {
+            **self.fields,
+            "schemaVersion": 2,
+            "closureArchive": archive2.name,
+            "closureSha256": hashlib.sha256(b"mock-zst").hexdigest(),
+            "closureStorePathCount": 3,
+            "tooling": {
+                "storePath": f"/nix/store/{'3' * 32}-llvm-toolchain-development-19.1",
+                "sourceRevision": "not-a-git-commit",
+            },
+        }
+        manifest2.write_text(json.dumps(fields2), encoding="utf-8")
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT.resolve()),
+                "--nix-dist",
+                str(self.distribution),
+                "--nix-root",
+                str(self.nix_root),
+                "--manifest",
+                str(manifest2),
+                "--revision",
+                REVISION,
+                "--",
+                "/bin/true",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("tooling.sourceRevision", res.stderr)
+
+
+class ReplayLinuxBundleValidationTest(unittest.TestCase):
+    def test_rejects_invalid_args_and_non_store_runtime_assets(self):
+        with tempfile.TemporaryDirectory(prefix="fex-replay-test-", dir="/tmp") as td:
+            root = Path(td)
+            runtime_dir = root / "not-a-nix-store-runtime"
+            runtime_dir.mkdir()
+            manifest = root / "bundle.json"
+            manifest.write_text("{}", encoding="utf-8")
+
+            for extra_args, expected_err in (
+                (["--cpus", "0"], "positive decimal integer"),
+                (["--timeout-seconds", "86401"], "1 through 86400"),
+                ([], "public wasm64 runtime-assets output"),
+            ):
+                with self.subTest(extra_args=extra_args):
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(REPLAY_SCRIPT.resolve()),
+                            "--runtime-assets",
+                            str(runtime_dir),
+                            "--bundle-manifest",
+                            str(manifest),
+                            *extra_args,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 2)
+                    self.assertIn(expected_err, res.stderr)
 
 
 if __name__ == "__main__":

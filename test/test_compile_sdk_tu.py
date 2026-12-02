@@ -203,6 +203,47 @@ print(os.environ.get('FAKE_NM_OUTPUT', '0000000000000000 T required_function'))
         self.assertEqual(self.output.read_bytes(), b"previous object")
         self.assertEqual(self.metadata.read_text(encoding="utf-8"), "previous metadata\n")
 
+    def test_rejects_invalid_cli_arguments_and_map_root_edge_cases(self) -> None:
+        # Empty / whitespace / duplicate --require-definition
+        bad_sym = self._run_tool("--require-definition", "")
+        self.assertNotEqual(bad_sym.returncode, 0)
+        self.assertIn("non-empty", bad_sym.stderr)
+
+        dup_sym = self._run_tool("--require-definition", "required_function")
+        self.assertNotEqual(dup_sym.returncode, 0)
+        self.assertIn("must not be repeated", dup_sym.stderr)
+
+        # --map-root rejecting filesystem root and duplicate source prefixes
+        root_map = self._run_tool("--map-root", "/", str(self.root / "canonical"))
+        self.assertNotEqual(root_map.returncode, 0)
+        self.assertIn("filesystem root", root_map.stderr)
+
+        dup_map = self._run_tool("--map-root", str(self.root / "mirror"), str(self.root / "canonical"))
+        self.assertNotEqual(dup_map.returncode, 0)
+        self.assertIn("duplicate map-root", dup_map.stderr)
+
+        # --output pointing at an existing directory must fail before running compiler
+        out_dir = self.root / "out-dir"
+        out_dir.mkdir()
+        args = [
+            sys.executable,
+            str(SCRIPT),
+            "--build-dir",
+            str(self.build),
+            "--source",
+            str(self.source),
+            "--template",
+            str(self.template),
+            "--output",
+            str(out_dir),
+            "--nm",
+            str(self.nm),
+        ]
+        res_dir = subprocess.run(args, check=False, capture_output=True, text=True, env=self._environment())
+        self.assertNotEqual(res_dir.returncode, 0)
+        self.assertIn("must not be a directory", res_dir.stderr)
+        self.assertFalse(self.capture.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

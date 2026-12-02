@@ -455,6 +455,16 @@ function setupDisplayBridge(
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
   };
+  const updateDisplayStatus = (handle, width, height, dispPresenter, fps = null) => {
+    const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
+    const winCount = compositor ? compositor.getWindowCount() : 1;
+    const fpsPart = fps !== null ? `, fps=${fps}` : "";
+    status.textContent = `surface #${handle}: ${width}x${height} (presents=${presentCount}${fpsPart}, windows=${winCount})${scanoutTag}`;
+  };
+  const updateGpuStatus = (suffix) => {
+    const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
+    gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${suffix}`;
+  };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "display_init") {
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
@@ -493,17 +503,16 @@ function setupDisplayBridge(
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
-      const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
-      const winCount = compositor ? compositor.getWindowCount() : 1;
-      status.textContent = `surface #${msg.handle}: ${msg.width}x${msg.height} (presents=${presentCount}, windows=${winCount})${scanoutTag}`;
+      updateDisplayStatus(msg.handle, msg.width, msg.height, dispPresenter);
     } else if (msg.type === "disp_surface_present") {
       const pixelsCopy = new Uint8ClampedArray(msg.pixels);
-      if (compositor) {
-        compositor.onSurfacePresent({ ...msg, pixels: pixelsCopy });
-      }
       const dispPresenter = ensurePresenter();
+      const presentEv = compositor || dispPresenter ? { ...msg, pixels: pixelsCopy } : null;
+      if (compositor) {
+        compositor.onSurfacePresent(presentEv);
+      }
       if (dispPresenter) {
-        dispPresenter.onPresent({ ...msg, pixels: pixelsCopy });
+        dispPresenter.onPresent(presentEv);
       } else {
         const c2d = ensureCtx2d();
         if (c2d) {
@@ -516,9 +525,7 @@ function setupDisplayBridge(
       const nowMs = performance.now();
       if (dispRoundPresents === 1) dispFirstPresentMs = nowMs;
       const fps = formatFps(dispRoundPresents, dispFirstPresentMs, nowMs);
-      const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
-      const winCount = compositor ? compositor.getWindowCount() : 1;
-      status.textContent = `surface #${msg.handle}: ${canvas.width}x${canvas.height} (presents=${presentCount}, fps=${fps}, windows=${winCount})${scanoutTag}`;
+      updateDisplayStatus(msg.handle, canvas.width, canvas.height, dispPresenter, fps);
     } else if (msg.type === "disp_surface_destroy") {
       compositor?.onSurfaceDestroy(msg);
       presenter?.onSurfaceDestroy(msg);
@@ -530,8 +537,7 @@ function setupDisplayBridge(
       const cacheTag = msg.wgslCache ? ` cache=${msg.wgslCache}(${msg.wgslCacheEntries ?? 0})` : "";
       gpuRoundPresents = 0;
       gpuFirstPresentMs = 0;
-      const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
-      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${cacheTag} presents=${gpuPresentCount}`;
+      updateGpuStatus(`${cacheTag} presents=${gpuPresentCount}`);
       onWorkerGpuBackend?.({ backend: msg.backend, detail: msg.detail });
     } else if (msg.type === "gpu_frame_bitmap") {
       if (msg.width > 0 && msg.height > 0 && (canvas.width !== msg.width || canvas.height !== msg.height)) {
@@ -550,8 +556,7 @@ function setupDisplayBridge(
       if (!gpuBackendLabel && msg.backend) {
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
       }
-      const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
-      gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag} presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`;
+      updateGpuStatus(` presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`);
     }
   };
 }
@@ -734,8 +739,8 @@ try {
     throw new Error("disk mode must be snapshot, data-ext4, or opfs");
   }
   if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
-      runtimeSeconds < 1 || runtimeSeconds > 1200) {
-    throw new Error("runtimeSeconds must be a decimal integer from 1 through 1200");
+      runtimeSeconds < 1 || runtimeSeconds > 2400) {
+    throw new Error("runtimeSeconds must be a decimal integer from 1 through 2400");
   }
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
   const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });

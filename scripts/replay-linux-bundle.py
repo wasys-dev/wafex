@@ -32,6 +32,13 @@ def cpu_count(value):
     return digits
 
 
+def timeout_seconds(value):
+    digits = positive_decimal(value)
+    if len(digits) > 5 or int(digits) > 86400:
+        raise argparse.ArgumentTypeError("must be in the range 1 through 86400")
+    return digits
+
+
 def readable_asset(path):
     resolved = path.resolve(strict=True)
     if not resolved.is_file() or resolved.stat().st_size == 0 or not os.access(resolved, os.R_OK):
@@ -48,18 +55,21 @@ def main():
     parser.add_argument("--runtime-assets", required=True, type=Path, help="Public wasm64 runtime-assets store output.")
     parser.add_argument("--bundle-manifest", required=True, type=Path, help="Prepared bundle JSON from run-linux-fex.sh.")
     parser.add_argument("--cpus", type=cpu_count, default="1", help="Requested CPU count (default: 1).")
-    parser.add_argument("--timeout-seconds", type=positive_decimal, default="300", help="Runner watchdog (default: 300).")
+    parser.add_argument("--timeout-seconds", type=timeout_seconds, default="300", help="Runner watchdog (default: 300, max: 86400).")
     args = parser.parse_args()
 
     try:
+        if shutil.which("timeout") is None:
+            raise ValueError("timeout command is required")
         runtime = args.runtime_assets.resolve(strict=True)
         if not runtime.is_dir() or not RUNTIME_ASSETS.fullmatch(str(runtime)):
             raise ValueError("runtime assets must be the public wasm64 runtime-assets output")
-        node = runtime / "node"
-        if not node.is_file() or not os.access(node, os.X_OK):
+        node = (runtime / "node").resolve(strict=True)
+        if not node.is_relative_to(runtime) or not node.is_file() or not os.access(node, os.X_OK):
             raise ValueError("runtime assets must provide executable node")
-        runner = runtime / "runner/run-test.js"
-        readable_asset(runner)
+        runner = readable_asset(runtime / "runner/run-test.js")
+        if not runner.is_relative_to(runtime):
+            raise ValueError("runtime assets runner must stay inside runtime assets")
         (initramfs, vmlinux, kernel_dist, bytes_module), disk, disk_mode = read_bundle_manifest(args.bundle_manifest)
         initramfs = readable_asset(initramfs)
         kernel_dist = kernel_dist.resolve(strict=True)
