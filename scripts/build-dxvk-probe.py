@@ -805,7 +805,7 @@ def build_pe64(mode: str = "probe", subsystem: int = 3) -> bytes:
         0,              # CheckSum
         subsystem,      # Subsystem: 3=WINDOWS_CUI, 2=WINDOWS_GUI
         0x8160,         # DllCharacteristics (NX | DYNAMIC_BASE | HIGH_ENTROPY_VA | TERMINAL_SERVER_AWARE)
-        0x100000, 0x1000,
+        0x400000, 0x40000,
         0x100000, 0x1000,
         0,
         16,             # NumberOfRvaAndSizes
