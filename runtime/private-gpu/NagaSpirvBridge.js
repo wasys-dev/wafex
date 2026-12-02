@@ -2,16 +2,27 @@
 
 const SPIRV_MAGIC = 0x07230203;
 const OP_NAME = 5;
+const OP_EXTENSION = 10;
 const OP_ENTRY_POINT = 15;
+const OP_CAPABILITY = 17;
 const OP_TYPE_IMAGE = 25;
 const OP_TYPE_SAMPLER = 26;
 const OP_TYPE_SAMPLED_IMAGE = 27;
 const OP_TYPE_POINTER = 32;
 const OP_FUNCTION = 54;
+const OP_FUNCTION_END = 56;
 const OP_VARIABLE = 59;
 const OP_LOAD = 61;
 const OP_DECORATE = 71;
 const OP_SAMPLED_IMAGE = 86;
+const OP_LABEL = 248;
+const OP_KILL = 252;
+const OP_DEMOTE_TO_HELPER_INVOCATION = 5340;
+const CAP_DEMOTE_TO_HELPER_INVOCATION = 5342;
+const DEC_BUILTIN = 11;
+const BUILTIN_POINT_SIZE = 1;
+const SC_OUTPUT = 3;
+const SC_PRIVATE = 6;
 const STORAGE_UNIFORM_CONSTANT = 0;
 const DEC_BINDING = 33;
 const DEC_DESCRIPTOR_SET = 34;
@@ -293,6 +304,204 @@ export function splitCombinedImageSamplers(spvBytes) {
   return new Uint8Array(resultU32.buffer);
 }
 
+function decodeSpirvLiteralString(words, startIdx, endIdx) {
+  let s = "";
+  for (let i = startIdx; i < endIdx; i++) {
+    const w = words[i];
+    for (let b = 0; b < 4; b++) {
+      const ch = (w >>> (b * 8)) & 0xff;
+      if (ch === 0) return s;
+      s += String.fromCharCode(ch);
+    }
+  }
+  return s;
+}
+
+/**
+ * Rewrite SPIR-V features unsupported by Naga/WebGPU into WebGPU-compatible equivalents:
+ * - OpCapability DemoteToHelperInvocation / SPV_EXT_demote_to_helper_invocation + OpDemoteToHelperInvocation -> OpKill
+ * - Standalone BuiltIn PointSize Output variable -> Private variable (removes BuiltIn PointSize + OpEntryPoint entry)
+ */
+export function sanitizeSpirvForWebGpu(spvBytes) {
+  let spv;
+  if (spvBytes instanceof Uint8Array) {
+    spv = spvBytes;
+  } else if (ArrayBuffer.isView(spvBytes)) {
+    spv = new Uint8Array(spvBytes.buffer, spvBytes.byteOffset, spvBytes.byteLength);
+  } else if (spvBytes instanceof ArrayBuffer) {
+    spv = new Uint8Array(spvBytes);
+  } else {
+    return spvBytes;
+  }
+
+  if (spv.byteLength < 20 || (spv.byteLength & 3) !== 0) {
+    return spv;
+  }
+  const wordCountTotal = spv.byteLength >>> 2;
+  let words;
+  if ((spv.byteOffset & 3) === 0) {
+    words = new Uint32Array(spv.buffer, spv.byteOffset, wordCountTotal);
+    if (words[0] !== SPIRV_MAGIC) return spv;
+  } else {
+    const view = new DataView(spv.buffer, spv.byteOffset, spv.byteLength);
+    if (view.getUint32(0, true) !== SPIRV_MAGIC) return spv;
+    words = new Uint32Array(wordCountTotal);
+    for (let i = 0; i < wordCountTotal; i++) words[i] = view.getUint32(i * 4, true);
+  }
+
+  let hasDemote = false;
+  const ptrTypes = new Map();
+  const privatePtrByPointee = new Map();
+  const pointSizeDecorated = new Set();
+  const pointSizeVars = new Map();
+
+  let idx = 5;
+  while (idx < wordCountTotal) {
+    const wc = words[idx] >>> 16;
+    const op = words[idx] & 0xffff;
+    if (wc === 0 || idx + wc > wordCountTotal) return spv;
+    if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION) {
+      hasDemote = true;
+    } else if (op === OP_EXTENSION && wc >= 2) {
+      if (decodeSpirvLiteralString(words, idx + 1, idx + wc) === "SPV_EXT_demote_to_helper_invocation") {
+        hasDemote = true;
+      }
+    } else if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
+      hasDemote = true;
+    } else if (op === OP_TYPE_POINTER && wc >= 4) {
+      const id = words[idx + 1];
+      const sc = words[idx + 2];
+      const pointee = words[idx + 3];
+      ptrTypes.set(id, { sc, pointee });
+      if (sc === SC_PRIVATE && !privatePtrByPointee.has(pointee)) {
+        privatePtrByPointee.set(pointee, id);
+      }
+    } else if (
+      op === OP_DECORATE &&
+      wc >= 4 &&
+      words[idx + 2] === DEC_BUILTIN &&
+      words[idx + 3] === BUILTIN_POINT_SIZE
+    ) {
+      pointSizeDecorated.add(words[idx + 1]);
+    } else if (
+      op === OP_VARIABLE &&
+      wc >= 4 &&
+      words[idx + 3] === SC_OUTPUT &&
+      pointSizeDecorated.has(words[idx + 2])
+    ) {
+      const ptrId = words[idx + 1];
+      const varId = words[idx + 2];
+      const pointee = ptrTypes.get(ptrId)?.pointee;
+      if (pointee !== undefined) {
+        pointSizeVars.set(varId, { pointee, privatePtrId: 0, needsEmitPtr: false });
+      }
+    }
+    idx += wc;
+  }
+
+  if (!hasDemote && pointSizeVars.size === 0) {
+    return spv;
+  }
+
+  let nextId = words[3];
+  for (const info of pointSizeVars.values()) {
+    let privPtr = privatePtrByPointee.get(info.pointee);
+    if (!privPtr) {
+      privPtr = nextId++;
+      privatePtrByPointee.set(info.pointee, privPtr);
+      info.needsEmitPtr = true;
+    }
+    info.privatePtrId = privPtr;
+  }
+
+  const emittedPrivPtrs = new Set();
+  const out = [words[0], words[1], words[2], 0, words[4]];
+  let skipUntilLabel = false;
+
+  idx = 5;
+  while (idx < wordCountTotal) {
+    const wc = words[idx] >>> 16;
+    const op = words[idx] & 0xffff;
+
+    if (skipUntilLabel) {
+      if (op === OP_LABEL || op === OP_FUNCTION_END) {
+        skipUntilLabel = false;
+      } else {
+        idx += wc;
+        continue;
+      }
+    }
+
+    if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION) {
+      idx += wc;
+      continue;
+    }
+    if (
+      op === OP_EXTENSION &&
+      wc >= 2 &&
+      decodeSpirvLiteralString(words, idx + 1, idx + wc) === "SPV_EXT_demote_to_helper_invocation"
+    ) {
+      idx += wc;
+      continue;
+    }
+    if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
+      out.push(encodeWord(OP_KILL, 1));
+      skipUntilLabel = true;
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_DECORATE && wc >= 2 && pointSizeVars.has(words[idx + 1])) {
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_ENTRY_POINT && wc >= 4 && pointSizeVars.size > 0) {
+      let nameEnd = idx + 3;
+      while (nameEnd < idx + wc) {
+        const w = words[nameEnd++];
+        if (
+          (w & 0xff) === 0 ||
+          ((w >>> 8) & 0xff) === 0 ||
+          ((w >>> 16) & 0xff) === 0 ||
+          ((w >>> 24) & 0xff) === 0
+        ) {
+          break;
+        }
+      }
+      const newWords = [];
+      for (let k = idx + 1; k < nameEnd; k++) newWords.push(words[k]);
+      for (let k = nameEnd; k < idx + wc; k++) {
+        if (!pointSizeVars.has(words[k])) newWords.push(words[k]);
+      }
+      out.push(encodeWord(OP_ENTRY_POINT, newWords.length + 1));
+      for (let k = 0; k < newWords.length; k++) out.push(newWords[k]);
+      idx += wc;
+      continue;
+    }
+
+    if (op === OP_VARIABLE && wc >= 4 && pointSizeVars.has(words[idx + 2])) {
+      const varId = words[idx + 2];
+      const info = pointSizeVars.get(varId);
+      if (info.needsEmitPtr && !emittedPrivPtrs.has(info.pointee)) {
+        emittedPrivPtrs.add(info.pointee);
+        out.push(encodeWord(OP_TYPE_POINTER, 4), info.privatePtrId, SC_PRIVATE, info.pointee);
+      }
+      out.push(encodeWord(OP_VARIABLE, 4), info.privatePtrId, varId, SC_PRIVATE);
+      idx += wc;
+      continue;
+    }
+
+    for (let k = 0; k < wc; k++) out.push(words[idx + k]);
+    idx += wc;
+  }
+
+  out[3] = nextId;
+  const resultU32 = new Uint32Array(out.length);
+  for (let i = 0; i < out.length; i++) resultU32[i] = out[i];
+  return new Uint8Array(resultU32.buffer);
+}
+
 const PUSH_CONST_RE = /\bvar\s*<\s*(?:push_constant|immediate)\s*>\s*([A-Za-z0-9_]+)\s*:\s*([^;]+);/g;
 const PUSH_GROUP_TAG_RE = /\/\/\s*fex_push_group=(\d+)/;
 
@@ -518,6 +727,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
         : null;
 
     spv = splitCombinedImageSamplers(spv);
+    spv = sanitizeSpirvForWebGpu(spv);
 
     const inPtr = alloc(spv.byteLength) >>> 0;
     if (persistentScratchPtr === 0) {

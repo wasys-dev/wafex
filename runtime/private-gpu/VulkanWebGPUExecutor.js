@@ -1553,22 +1553,114 @@ export function createVulkanWebGPUExecutor({
       }
       return slot.buffer;
     };
+    const parseWgslBindGroups = (wgslList) => {
+      const groups = new Map();
+      const addBinding = (g, b, typeStr) => {
+        let map = groups.get(g);
+        if (!map) {
+          map = new Map();
+          groups.set(g, map);
+        }
+        const t = typeStr.trim();
+        let spec;
+        if (t.startsWith("sampler")) {
+          spec = { kind: "sampler" };
+        } else if (t.startsWith("texture_storage_1d")) {
+          spec = { kind: "storageTexture", dim: "1d" };
+        } else if (t.startsWith("texture_storage_2d_array")) {
+          spec = { kind: "storageTexture", dim: "2d-array" };
+        } else if (t.startsWith("texture_storage_2d")) {
+          spec = { kind: "storageTexture", dim: "2d" };
+        } else if (t.startsWith("texture_storage_3d")) {
+          spec = { kind: "storageTexture", dim: "3d" };
+        } else if (t.startsWith("texture_1d")) {
+          spec = { kind: "texture", dim: "1d" };
+        } else if (t.startsWith("texture_cube_array")) {
+          spec = { kind: "texture", dim: "cube-array" };
+        } else if (t.startsWith("texture_cube")) {
+          spec = { kind: "texture", dim: "cube" };
+        } else if (t.startsWith("texture_2d_array") || t.startsWith("texture_depth_2d_array")) {
+          spec = { kind: "texture", dim: "2d-array" };
+        } else if (t.startsWith("texture_3d")) {
+          spec = { kind: "texture", dim: "3d" };
+        } else if (t.startsWith("texture_")) {
+          spec = { kind: "texture", dim: "2d" };
+        } else {
+          spec = { kind: "buffer" };
+        }
+        map.set(b, spec);
+      };
+      const reGB = /@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+[A-Za-z_]\w*\s*:\s*([^;=]+)/g;
+      const reBG = /@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\)\s*var(?:<[^>]*>)?\s+[A-Za-z_]\w*\s*:\s*([^;=]+)/g;
+      for (const wgsl of wgslList) {
+        if (typeof wgsl !== "string" || !wgsl) continue;
+        let m;
+        while ((m = reGB.exec(wgsl)) !== null) addBinding(Number(m[1]), Number(m[2]), m[3]);
+        while ((m = reBG.exec(wgsl)) !== null) addBinding(Number(m[2]), Number(m[1]), m[3]);
+      }
+      return groups;
+    };
+
+    const getDummyTextureView = (dim = "2d", isStorage = false) => {
+      if (!state.dummyTexViews) state.dummyTexViews = new Map();
+      if (!state.dummyTextures) state.dummyTextures = [];
+      const key = `${dim}:${isStorage ? 1 : 0}`;
+      let view = state.dummyTexViews.get(key);
+      if (view) return view;
+      if (typeof device.createTexture !== "function") return null;
+      const texDim = dim === "1d" ? "1d" : dim === "3d" ? "3d" : "2d";
+      const layers = dim === "cube" ? 6 : 1;
+      const tex = device.createTexture({
+        size: [1, 1, layers],
+        dimension: texDim,
+        format: "rgba8unorm",
+        usage: isStorage ? (0x04 | 0x08) : 0x04,
+      });
+      state.dummyTextures.push(tex);
+      try {
+        view = tex.createView({ dimension: dim });
+      } catch {
+        view = tex.createView?.() ?? null;
+      }
+      if (view) state.dummyTexViews.set(key, view);
+      return view;
+    };
+
+    const getDummySampler = () => {
+      if (!state.dummySampler && typeof device.createSampler === "function") {
+        state.dummySampler = device.createSampler({});
+      }
+      return state.dummySampler ?? null;
+    };
+
+    const getDummyBuffer = () => {
+      if (!state.dummyBuffer && typeof device.createBuffer === "function") {
+        state.dummyBuffer = device.createBuffer({
+          size: 256,
+          usage: 0x40 | 0x80 | 0x08, // UNIFORM | STORAGE | COPY_DST
+        });
+      }
+      return state.dummyBuffer ?? null;
+    };
+
     const bindPushConstantsIfNeeded = (pass, pipelineEntry) => {
       const pushGroup = pipelineEntry?.pushConstantGroup;
+      const activePipe =
+        pass === renderPass && activeGraphicsPipeline ? activeGraphicsPipeline : pipelineEntry?.pipeline;
       if (
         !pass ||
         pushGroup === null ||
         pushGroup === undefined ||
         typeof device.createBindGroup !== "function" ||
-        typeof pipelineEntry.pipeline?.getBindGroupLayout !== "function"
+        typeof activePipe?.getBindGroupLayout !== "function"
       ) {
         return;
       }
       const buf = getPushBuffer(pushSlotIndex);
-      let perSlot = state.pushConstantBindGroups.get(pipelineEntry.pipeline);
+      let perSlot = state.pushConstantBindGroups.get(activePipe);
       if (!perSlot) {
         perSlot = new Map();
-        state.pushConstantBindGroups.set(pipelineEntry.pipeline, perSlot);
+        state.pushConstantBindGroups.set(activePipe, perSlot);
       }
       const key = (pushSlotIndex << 4) | (pushGroup & 0xf);
       let bg = perSlot.get(key);
@@ -1576,7 +1668,7 @@ export function createVulkanWebGPUExecutor({
         state.stats.bindGroupCacheHits++;
       } else {
         bg = device.createBindGroup({
-          layout: pipelineEntry.pipeline.getBindGroupLayout(pushGroup),
+          layout: activePipe.getBindGroupLayout(pushGroup),
           entries: [{ binding: 0, resource: { buffer: buf } }],
         });
         perSlot.set(key, bg);
@@ -2523,6 +2615,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           const pushConstantGroup = vs?.pushConstantGroup ?? fs?.pushConstantGroup ?? null;
+          const expectedBindGroups = parseWgslBindGroups([vs?.wgsl, fs?.wgsl]);
           state.pipelines.set(cmd.pipelineId, {
             kind: "graphics",
             pipeline,
@@ -2531,6 +2624,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             variants: new Map(),
             depthEnable,
             pushConstantGroup,
+            expectedBindGroups,
           });
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
@@ -2545,6 +2639,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             kind: "compute",
             pipeline,
             pushConstantGroup: cs?.pushConstantGroup ?? null,
+            expectedBindGroups: parseWgslBindGroups([cs?.wgsl]),
           });
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
@@ -2704,7 +2799,52 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 const entries = [];
                 const sigParts = [`${cmd.setIndex}:${targetPipeline === activeComputePipeline ? "c" : "g"}`];
-                if (bg.entriesByBinding?.size > 0) {
+                const activeEntry =
+                  cmd.bindPoint === 1 ? activeComputePipelineEntry : activeGraphicsPipelineEntry;
+                const expectedSet = activeEntry?.expectedBindGroups?.get(cmd.setIndex);
+                if (expectedSet && expectedSet.size > 0) {
+                  const sortedBindings = [...expectedSet.keys()].sort((a, b) => a - b);
+                  sigParts.push("exp:" + sortedBindings.join(","));
+                  for (const binding of sortedBindings) {
+                    const spec = expectedSet.get(binding);
+                    const e = bg.entriesByBinding?.get(binding);
+                    if (spec.kind === "sampler") {
+                      const smp = (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ?? getDummySampler();
+                      if (smp) {
+                        entries.push({ binding, resource: smp });
+                        sigParts.push(`${binding}:s:${e?.samplerId ?? "dummy"}`);
+                      }
+                    } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
+                      const isStorage = spec.kind === "storageTexture";
+                      const realView =
+                        e && (e.kind === "textureView" || e.kind === "storageTextureView")
+                          ? resolveImageView(e.viewId)
+                          : null;
+                      const view = realView ?? getDummyTextureView(spec.dim, isStorage);
+                      if (view) {
+                        entries.push({ binding, resource: view });
+                        sigParts.push(`${binding}:v:${realView ? e.viewId : `dummy-${spec.dim}`}`);
+                      }
+                    } else {
+                      const gpuBuf = e && e.kind === "buffer" ? state.buffers.get(e.bufferId) : null;
+                      if (gpuBuf) {
+                        const resource = {
+                          buffer: gpuBuf,
+                          offset: e.offset || 0,
+                          ...(e.range > 0 && Number.isSafeInteger(e.range) ? { size: e.range } : {}),
+                        };
+                        entries.push({ binding, resource });
+                        sigParts.push(`${binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                      } else {
+                        const dummyBuf = getDummyBuffer();
+                        if (dummyBuf) {
+                          entries.push({ binding, resource: { buffer: dummyBuf, offset: 0, size: 256 } });
+                          sigParts.push(`${binding}:b:dummy`);
+                        }
+                      }
+                    }
+                  }
+                } else if (bg.entriesByBinding?.size > 0) {
                   for (const e of bg.entriesByBinding.values()) {
                     if (e.kind === "textureView" || e.kind === "storageTextureView") {
                       const view = resolveImageView(e.viewId);
@@ -3556,6 +3696,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.queryPools.clear();
     state.depthTexture?.destroy?.();
     state.depthTexture = null;
+    if (state.dummyTextures) {
+      for (const tex of state.dummyTextures) tex?.destroy?.();
+      state.dummyTextures = [];
+    }
+    state.dummyTexViews?.clear?.();
+    state.dummyBuffer?.destroy?.();
+    state.dummyBuffer = null;
+    state.dummySampler = null;
     for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();
     state.pushConstantSlots = [];
     state.pushConstantBuffer = null;

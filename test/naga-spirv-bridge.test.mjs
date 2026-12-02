@@ -368,3 +368,70 @@ test("splitCombinedImageSamplers rewrites SPIR-V 1.6 OpEntryPoint interface vars
   assert.ok(!epIface.includes(8), "dangling combined var %8 remained in OpEntryPoint");
   assert.equal(nameTarget, epIface[0]);
 });
+
+test("sanitizeSpirvForWebGpu rewrites PointSize and DemoteToHelperInvocation for naga-wasm", () => {
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+  const enc = (op, wc) => ((wc & 0xffff) << 16) | (op & 0xffff);
+  // Vertex shader writing BuiltIn Position + BuiltIn PointSize
+  const vsWords = [
+    0x07230203, 0x00010500, 0, 20, 0,
+    enc(17, 2), 1,                          // OpCapability Shader
+    enc(14, 3), 0, 1,                       // OpMemoryModel Logical GLSL450
+    enc(15, 7), 0, 1, 0x6e69616d, 0, 10, 11,// OpEntryPoint Vertex %1 "main" %10 %11
+    enc(71, 4), 10, 11, 0,                  // OpDecorate %10 BuiltIn Position
+    enc(71, 4), 11, 11, 1,                  // OpDecorate %11 BuiltIn PointSize
+    enc(19, 2), 2,                          // OpTypeVoid %2
+    enc(33, 3), 3, 2,                       // OpTypeFunction %3 %2
+    enc(22, 3), 4, 32,                      // OpTypeFloat %4 32
+    enc(23, 4), 5, 4, 4,                    // OpTypeVector %5 %4 4
+    enc(32, 4), 6, 3, 5,                    // OpTypePointer %6 Output %5
+    enc(32, 4), 7, 3, 4,                    // OpTypePointer %7 Output %4
+    enc(43, 4), 4, 8, 0x3f800000,           // OpConstant %4 %8 1.0
+    enc(44, 7), 5, 9, 8, 8, 8, 8,           // OpConstantComposite %5 %9 (1,1,1,1)
+    enc(59, 4), 6, 10, 3,                   // OpVariable %6 %10 Output
+    enc(59, 4), 7, 11, 3,                   // OpVariable %7 %11 Output
+    enc(54, 5), 2, 1, 0, 3,                 // OpFunction %2 %1 None %3
+    enc(248, 2), 12,                        // OpLabel %12
+    enc(62, 3), 10, 9,                      // OpStore %10 %9
+    enc(62, 3), 11, 8,                      // OpStore %11 %8
+    enc(253, 1),                            // OpReturn
+    enc(56, 1),                             // OpFunctionEnd
+  ];
+  const vsWgsl = compiler(new Uint8Array(new Uint32Array(vsWords).buffer));
+  assert.match(vsWgsl, /@vertex/);
+  assert.doesNotMatch(vsWgsl, /PointSize/);
+
+  // Fragment shader using DemoteToHelperInvocation + trailing OpBranch
+  const fsWords = [
+    0x07230203, 0x00010500, 0, 20, 0,
+    enc(17, 2), 1,                          // OpCapability Shader
+    enc(17, 2), 5342,                       // OpCapability DemoteToHelperInvocation
+    // "SPV_EXT_demote_to_helper_invocation\0" = 36 bytes = 9 words
+    enc(10, 10), 0x5f565053, 0x5f545845, 0x6f6d6564, 0x745f6574, 0x65685f6f, 0x7265706c, 0x766e695f, 0x7461636f, 0x006e6f69,
+    enc(14, 3), 0, 1,                       // OpMemoryModel Logical GLSL450
+    enc(15, 6), 4, 1, 0x6e69616d, 0, 10,    // OpEntryPoint Fragment %1 "main" %10
+    enc(16, 3), 1, 7,                       // OpExecutionMode %1 OriginUpperLeft
+    enc(71, 4), 10, 30, 0,                  // OpDecorate %10 Location 0
+    enc(19, 2), 2,                          // OpTypeVoid %2
+    enc(33, 3), 3, 2,                       // OpTypeFunction %3 %2
+    enc(22, 3), 4, 32,                      // OpTypeFloat %4 32
+    enc(23, 4), 5, 4, 4,                    // OpTypeVector %5 %4 4
+    enc(32, 4), 6, 3, 5,                    // OpTypePointer %6 Output %5
+    enc(20, 2), 7,                          // OpTypeBool %7
+    enc(41, 3), 7, 8,                       // OpConstantTrue %7 %8
+    enc(59, 4), 6, 10, 3,                   // OpVariable %6 %10 Output
+    enc(54, 5), 2, 1, 0, 3,                 // OpFunction %2 %1 None %3
+    enc(248, 2), 12,                        // OpLabel %12
+    enc(247, 3), 15, 13,                    // OpSelectionMerge %15 None
+    enc(250, 4), 8, 14, 15,                 // OpBranchConditional %8 %14 %15
+    enc(248, 2), 14,                        // OpLabel %14
+    enc(5340, 1),                           // OpDemoteToHelperInvocation
+    enc(249, 2), 15,                        // OpBranch %15 (must be skipped!)
+    enc(248, 2), 15,                        // OpLabel %15
+    enc(253, 1),                            // OpReturn
+    enc(56, 1),                             // OpFunctionEnd
+  ];
+  const fsWgsl = compiler(new Uint8Array(new Uint32Array(fsWords).buffer));
+  assert.match(fsWgsl, /@fragment/);
+  assert.match(fsWgsl, /discard;/);
+});

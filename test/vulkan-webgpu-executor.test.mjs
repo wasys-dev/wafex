@@ -761,3 +761,84 @@ test("VulkanWebGPUExecutor adds viewFormats, normalizes negative viewports, and 
   assert.ok(viewports[0].y + viewports[0].h <= 256);
   assert.equal(setBindGroupCalls.length, 0);
 });
+
+test("VulkanWebGPUExecutor pads missing WGSL bindgroup entries with typed dummy resources and binds push constants on active variant", () => {
+  const createdBindGroups = [];
+  const createdTextures = [];
+  const passBindGroups = [];
+  const baseLayout = { __layout: "base" };
+  const variantLayout = { __layout: "variant" };
+  const canvasTex = { createView: () => ({ __canvasView: true }) };
+
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ __buf: true, desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      const t = { __tex: true, desc, createView: (vd) => ({ __view: vd || "default" }), destroy: () => {} };
+      createdTextures.push(t);
+      return t;
+    },
+    createSampler: () => ({ __smp: true }),
+    createShaderModule: ({ code }) => ({ code }),
+    createRenderPipeline: (desc) => {
+      const isVariant = desc.fragment?.targets?.[0]?.format === "rgba8unorm";
+      return {
+        __pipe: isVariant ? "variant" : "base",
+        getBindGroupLayout: () => (isVariant ? variantLayout : baseLayout),
+      };
+    },
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return { __bg: createdBindGroups.length, desc };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (idx, bg) => passBindGroups.push({ idx, bg }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl = "// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
+  const fsWgsl =
+    "// WGSL\n@group(0) @binding(0) var s_img: texture_2d<f32>;\n" +
+    "@group(0) @binding(16) var smp0: sampler;\n" +
+    "@group(0) @binding(1) var s_gamma: texture_1d<f32>;\n" +
+    "@group(0) @binding(17) var smp1: sampler;\n" +
+    "@group(1) @binding(0) var<uniform> pc: vec4<f32>;\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n// fex_push_group=1\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 256, height: 256, format: 37 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 20, imageId: 10, format: 37, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 30, magFilter: 1, minFilter: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // Bind only binding 0 (combined sampler+image -> 0 + 16), leaving binding 1 (1D) & 17 (sampler) unbound!
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 5, layoutId: 1, binding: 0, bufferId: 20, bufferOffset: 30, flags: 1 },
+    // Offscreen render pass targeting rgba8unorm image 10 -> triggers format-overridden variant
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 10, width: 256, height: 256, flags: 1, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  const set0Bg = createdBindGroups.find((d) => d.entries.length === 4);
+  assert.ok(set0Bg, `expected 4-entry BindGroup, got ${JSON.stringify(createdBindGroups.map((d) => d.entries.length))}`);
+  assert.deepEqual(set0Bg.entries.map((e) => e.binding), [0, 1, 16, 17]);
+  assert.ok(createdTextures.some((t) => t.desc.dimension === "1d"));
+  assert.ok(createdBindGroups.some((d) => d.layout === variantLayout));
+});

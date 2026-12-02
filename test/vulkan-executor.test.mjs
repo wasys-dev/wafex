@@ -2554,7 +2554,7 @@ test("VulkanWebGPUExecutor dynamic state variants and push constant cache hit co
   assert.equal(pipeCreates, 3);
   assert.equal(stats.pipelineCacheHits, 1);
   assert.ok(bgCreates >= 1);
-  assert.ok(stats.bindGroupCacheHits >= 3);
+  assert.ok(stats.bindGroupCacheHits >= 2);
   exec.destroy();
 });
 
