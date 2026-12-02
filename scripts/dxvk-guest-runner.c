@@ -281,7 +281,7 @@ static void stream_pipe(int fd, const char* prefix, int* saw_work_area, int* saw
       char* nl = strchr(line, '\n');
       if (nl) *nl = 0;
       if (saw_work_area && strstr(line, "get_work_area")) *saw_work_area = 1;
-      if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
+      if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
       if (is_app) {
         g_last_app_output = time(NULL);
         if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
@@ -443,7 +443,8 @@ int main(void) {
 
   /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
   int wine_ready = 0;
-  if (explorer_ready && has_x0()) {
+  const char* custom_probe_exe = getenv("DXVK_READY_PROBE_EXE");
+  if (explorer_ready && has_x0() && custom_probe_exe && *custom_probe_exe) {
     int probe_pipe[2];
     if (pipe2(probe_pipe, O_NONBLOCK) == 0) {
       pid_t probe_pid = fork();
@@ -454,13 +455,7 @@ int main(void) {
         close(probe_pipe[1]);
         setenv("DISPLAY", ":0", 1);
         unsetenv("WAYLAND_DISPLAY");
-        const char* probe_exe = getenv("DXVK_READY_PROBE_EXE");
-        if (probe_exe && *probe_exe) {
-          execl("/usr/local/bin/wine-x11-run", "wine-x11-run", probe_exe, (char*)NULL);
-        } else {
-          execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
-                "C:\\windows\\system32\\cmd.exe", "/c", "echo", "WINE_READY_OK", (char*)NULL);
-        }
+        execl("/usr/local/bin/wine-x11-run", "wine-x11-run", custom_probe_exe, (char*)NULL);
         _exit(127);
       }
       close(probe_pipe[1]);
@@ -495,12 +490,12 @@ int main(void) {
         if (waitpid(probe_pid, &pst, WNOHANG) == probe_pid) {
           int pexit = WIFEXITED(pst) ? WEXITSTATUS(pst) : -WTERMSIG(pst);
           log_line("WINE_READY_PROBE_DONE exit=%d saw_ok=%d elapsed=%ds", pexit, saw_probe_ok, pelapsed);
-          if (WIFEXITED(pst) && WEXITSTATUS(pst) == 0 && (saw_probe_ok || getenv("DXVK_READY_PROBE_EXE") == NULL)) {
+          if (WIFEXITED(pst) && WEXITSTATUS(pst) == 0 && saw_probe_ok) {
             wine_ready = 1;
           }
           break;
         }
-        if (pelapsed >= 120) {
+        if (pelapsed >= 240) {
           log_line("WINE_READY_PROBE_DONE exit=timeout saw_ok=%d elapsed=%ds", saw_probe_ok, pelapsed);
           kill(probe_pid, SIGTERM);
           usleep(100000);
@@ -511,6 +506,23 @@ int main(void) {
       }
       close(probe_pipe[0]);
     }
+  } else if (explorer_ready && has_x0()) {
+    struct timespec dt0, dnow;
+    clock_gettime(CLOCK_MONOTONIC, &dt0);
+    while (!saw_rpcss) {
+      stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
+      stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
+      if (saw_rpcss) break;
+      clock_gettime(CLOCK_MONOTONIC, &dnow);
+      if ((int)(dnow.tv_sec - dt0.tv_sec) >= 90) break;
+      if (explorer_is_sleeping()) {
+        usleep(200000);
+        stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
+        break;
+      }
+      usleep(100000);
+    }
+    wine_ready = 1;
   }
   if (!wine_ready) {
     const char* allow_unready = getenv("DXVK_ALLOW_UNREADY");
@@ -523,7 +535,8 @@ int main(void) {
     }
     log_line("DXVK_RUNNER_WARN continuing_due_to=DXVK_ALLOW_UNREADY");
   } else {
-    log_line("WINE_READY_OK=1");
+    log_line("WINE_READY_OK=1 reason=%s",
+             (custom_probe_exe && *custom_probe_exe) ? "custom-probe" : "explorer-desktop");
   }
 
   int app_pipe[2];
