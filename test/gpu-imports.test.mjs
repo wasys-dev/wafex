@@ -1340,3 +1340,30 @@ test("build-private-code-arena-runtime.py gates GPU prewarm with ensureGpuPrewar
   assert.match(builderPy, /if\s*\(!userModule\)\s*\{\s*void ensureGpuPrewarm\(\);\s*start_with_shared_ack\(init\);\s*return;\s*\}/);
   assert.match(builderPy, /setTimeout\(resolve,\s*1500\)/);
 });
+
+test("GpuImports reuses frozen EMPTY_COMMANDS across empty PRESENT submits and updates ring header cleanly", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const ringAddr = 4096;
+  const ringBytes = 4096;
+  const stgAddr = 8192;
+  const dv = new DataView(memory.buffer, ringAddr, ringBytes);
+  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(8, 32, true);
+  dv.setUint32(12, ringBytes - 32, true);
+
+  const seenCommands = [];
+  const gpu = createGpuImports({
+    memory,
+    onBatch: (b) => seenCommands.push(b.commands),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), 4096);
+  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(api.submit(ctx, 0, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(seenCommands.length, 2);
+  assert.equal(seenCommands[0], seenCommands[1]);
+  assert.equal(seenCommands[0].length, 0);
+  assert.equal(dv.getUint32(24, true), 2);
+  gpu.close();
+});

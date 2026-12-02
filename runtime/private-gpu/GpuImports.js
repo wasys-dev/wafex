@@ -95,6 +95,19 @@ function alignUp(value, align) {
 }
 
 const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
+const EMPTY_COMMANDS = Object.freeze([]);
+
+function advanceRingHeader(ringView, ringU32, wOff, updateRead) {
+  if (ringU32) {
+    if (updateRead) ringU32[4] = wOff;
+    ringU32[5] = wOff;
+    ringU32[6] = (ringU32[6] + 1) >>> 0;
+  } else {
+    if (updateRead) ringView.setUint32(16, wOff, true);
+    ringView.setUint32(20, wOff, true);
+    ringView.setUint32(24, (ringView.getUint32(24, true) + 1) >>> 0, true);
+  }
+}
 
 /**
  * Reusable non-shared staging transfer slab. Reset once per submit() so
@@ -1803,18 +1816,13 @@ export function createGpuImports({
     const uFlags = flags >>> 0;
     if (wOff > ctx.dataBytes) return -EINVAL;
 
-    const maxEnd = ctx.maxEnd ?? Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
-    const buffer = refreshSharedMemory(memory, maxEnd);
-    if (maxEnd > buffer.byteLength) {
-      return -EINVAL;
-    }
-
-    if (
-      ctx.cachedBuffer !== buffer ||
-      ctx.ringView?.buffer !== buffer ||
-      (ctx.ringU32 !== null && ctx.ringU32.buffer !== buffer) ||
-      ctx.stagingView?.buffer !== buffer
-    ) {
+    let buffer = memory.buffer;
+    if (ctx.cachedBuffer !== buffer) {
+      const maxEnd = ctx.maxEnd ?? Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
+      buffer = refreshSharedMemory(memory, maxEnd);
+      if (maxEnd > buffer.byteLength) {
+        return -EINVAL;
+      }
       ctx.cachedBuffer = buffer;
       ctx.isSharedBuffer = HAS_SAB && buffer instanceof SharedArrayBuffer;
       ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
@@ -1828,15 +1836,9 @@ export function createGpuImports({
     if (readOffset > ctx.dataBytes) return -EINVAL;
 
     if (wOff === readOffset) {
-      if (ringU32) {
-        ringU32[5] = wOff; // write_offset
-        ringU32[6] = (ringU32[6] + 1) >>> 0; // submit_seq
-      } else {
-        ringView.setUint32(20, wOff, true);
-        ringView.setUint32(24, (ringView.getUint32(24, true) + 1) >>> 0, true);
-      }
+      advanceRingHeader(ringView, ringU32, wOff, false);
       if (uFlags !== FexGpuSubmitFlags.NONE) {
-        activeBackend.executeBatch(ctx, [], uFlags);
+        activeBackend.executeBatch(ctx, EMPTY_COMMANDS, uFlags);
       }
       return 0;
     }
@@ -1860,16 +1862,7 @@ export function createGpuImports({
       return -EINVAL;
     }
 
-    if (ringU32) {
-      ringU32[4] = wOff; // read_offset
-      ringU32[5] = wOff; // write_offset
-      ringU32[6] = (ringU32[6] + 1) >>> 0; // submit_seq
-    } else {
-      ringView.setUint32(16, wOff, true); // read_offset
-      ringView.setUint32(20, wOff, true); // write_offset
-      const prevSeq = ringView.getUint32(24, true);
-      ringView.setUint32(24, (prevSeq + 1) >>> 0, true); // submit_seq
-    }
+    advanceRingHeader(ringView, ringU32, wOff, true);
 
     if (commands.length > 0 || uFlags !== FexGpuSubmitFlags.NONE) {
       activeBackend.executeBatch(ctx, commands, uFlags);
