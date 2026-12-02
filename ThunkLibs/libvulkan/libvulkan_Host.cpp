@@ -2117,6 +2117,28 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceFeatures2(VkPhysicalDevi
         bda.pNext = saved;
         (void)FEXWasmWriteThunkResult(cur_addr, &bda, sizeof(bda));
       }
+    } else {
+      auto marshal_feat = [&](auto& st) {
+        if (FEXWasmReadThunkArguments(&st, cur_addr, sizeof(st))) {
+          void* saved = st.pNext;
+          st.pNext = nullptr;
+          VkPhysicalDeviceFeatures2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &st, {}};
+          ::fex_vkGetPhysicalDeviceFeatures2(a, &tmp);
+          st.pNext = saved;
+          (void)FEXWasmWriteThunkResult(cur_addr, &st, sizeof(st));
+        }
+      };
+      if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+        VkPhysicalDeviceVulkan13Features f13{};
+        marshal_feat(f13);
+      } else if (hdr.sType ==
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT) {
+        VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2{};
+        marshal_feat(eds2);
+      } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES) {
+        VkPhysicalDeviceMaintenance4Features m4{};
+        marshal_feat(m4);
+      }
     }
     cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
   }
@@ -2246,6 +2268,32 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceProperties2(
         ::fex_vkGetPhysicalDeviceProperties2(a, &tmp);
         di.pNext = saved;
         (void)FEXWasmWriteThunkResult(cur_addr, &di, sizeof(di));
+      }
+    } else {
+      auto marshal_prop = [&](auto& st) {
+        if (FEXWasmReadThunkArguments(&st, cur_addr, sizeof(st))) {
+          void* saved = st.pNext;
+          st.pNext = nullptr;
+          VkPhysicalDeviceProperties2 tmp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &st, {}};
+          ::fex_vkGetPhysicalDeviceProperties2(a, &tmp);
+          st.pNext = saved;
+          (void)FEXWasmWriteThunkResult(cur_addr, &st, sizeof(st));
+        }
+      };
+      if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES) {
+        VkPhysicalDeviceVulkan13Properties p13{};
+        marshal_prop(p13);
+      } else if (hdr.sType ==
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT) {
+        VkPhysicalDeviceTransformFeedbackPropertiesEXT tfp{};
+        marshal_prop(tfp);
+      } else if (hdr.sType ==
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES) {
+        VkPhysicalDeviceDepthStencilResolveProperties dsr{};
+        marshal_prop(dsr);
+      } else if (hdr.sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES) {
+        VkPhysicalDeviceMaintenance4Properties m4p{};
+        marshal_prop(m4p);
       }
     }
     cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);

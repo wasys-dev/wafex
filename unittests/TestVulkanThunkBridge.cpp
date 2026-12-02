@@ -2182,6 +2182,16 @@ int main() {
     VkFormatProperties dfp{};
     fex_vkGetPhysicalDeviceFormatProperties(phys, 126u, &dfp);
     CHECK((dfp.optimalTilingFeatures & 0xDE01u) == 0xDE01u);
+
+    // Wave 80: SYNC2 sType == 1000314007u and Vulkan 1.3 shaderDemoteToHelperInvocation
+    CHECK(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES == 1000314007u);
+    VkPhysicalDeviceVulkan13Features f13_w80{};
+    f13_w80.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 f2_w80{};
+    f2_w80.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2_w80.pNext = &f13_w80;
+    fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w80);
+    CHECK(f13_w80.shaderDemoteToHelperInvocation == VK_TRUE);
   }
 
   fex_vkDestroyDevice(dev, nullptr);

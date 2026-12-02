@@ -528,21 +528,32 @@ static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept 
   pFeatures->features.features[1] = VK_TRUE;  // fullDrawIndexUint32
   pFeatures->features.features[2] = VK_TRUE;  // imageCubeArray
   pFeatures->features.features[3] = VK_TRUE;  // independentBlend
+  pFeatures->features.features[4] = VK_TRUE;  // geometryShader
+  pFeatures->features.features[5] = VK_TRUE;  // tessellationShader
+  pFeatures->features.features[6] = VK_TRUE;  // sampleRateShading
   pFeatures->features.features[7] = VK_TRUE;  // dualSrcBlend
+  pFeatures->features.features[8] = VK_TRUE;  // logicOp
   pFeatures->features.features[9] = VK_TRUE;  // multiDrawIndirect
   pFeatures->features.features[10] = VK_TRUE; // drawIndirectFirstInstance
   pFeatures->features.features[11] = VK_TRUE; // depthClamp
   pFeatures->features.features[12] = VK_TRUE; // depthBiasClamp
   pFeatures->features.features[13] = VK_TRUE; // fillModeNonSolid
-  pFeatures->features.features[14] = VK_TRUE; // depthBiasClamp (compat slot)
+  pFeatures->features.features[14] = VK_TRUE; // depthBounds
+  pFeatures->features.features[18] = VK_TRUE; // multiViewport
   pFeatures->features.features[19] = VK_TRUE; // samplerAnisotropy
   pFeatures->features.features[22] = VK_TRUE; // textureCompressionBC
+  pFeatures->features.features[23] = VK_TRUE; // occlusionQueryPrecise
+  pFeatures->features.features[24] = VK_TRUE; // pipelineStatisticsQuery
   pFeatures->features.features[25] = VK_TRUE; // vertexPipelineStoresAndAtomics
   pFeatures->features.features[26] = VK_TRUE; // fragmentStoresAndAtomics
-  pFeatures->features.features[27] = VK_TRUE; // vertexPipelineStoresAndAtomics (compat slot)
-  pFeatures->features.features[28] = VK_TRUE; // fragmentStoresAndAtomics (compat slot)
+  pFeatures->features.features[27] = VK_TRUE; // shaderTessellationAndGeometryPointSize
+  pFeatures->features.features[28] = VK_TRUE; // shaderImageGatherExtended
+  pFeatures->features.features[31] = VK_TRUE; // shaderStorageImageReadWithoutFormat
+  pFeatures->features.features[32] = VK_TRUE; // shaderStorageImageWriteWithoutFormat
   pFeatures->features.features[37] = VK_TRUE; // shaderClipDistance
   pFeatures->features.features[38] = VK_TRUE; // shaderCullDistance
+  pFeatures->features.features[39] = VK_TRUE; // shaderFloat64
+  pFeatures->features.features[40] = VK_TRUE; // shaderInt64
   pFeatures->features.features[50] = VK_TRUE; // shaderInt16
 
   int depth = 0;
@@ -564,10 +575,17 @@ static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept 
       auto* f13 = static_cast<GuestVkPhysicalDeviceVulkan13Features*>(cur);
       f13->fields[0] = VK_TRUE;  // robustImageAccess
       f13->fields[1] = VK_TRUE;  // inlineUniformBlock
+      f13->fields[2] = VK_TRUE;  // descriptorBindingInlineUniformBlockUpdateAfterBind
       f13->fields[3] = VK_TRUE;  // pipelineCreationCacheControl
       f13->fields[4] = VK_TRUE;  // privateData
-      f13->fields[6] = VK_TRUE;  // synchronization2
-      f13->fields[8] = VK_TRUE;  // dynamicRendering
+      f13->fields[5] = VK_TRUE;  // shaderDemoteToHelperInvocation
+      f13->fields[6] = VK_TRUE;  // shaderTerminateInvocation
+      f13->fields[7] = VK_TRUE;  // subgroupSizeControl
+      f13->fields[8] = VK_TRUE;  // computeFullSubgroups
+      f13->fields[9] = VK_TRUE;  // synchronization2
+      f13->fields[11] = VK_TRUE; // shaderZeroInitializeWorkgroupMemory
+      f13->fields[12] = VK_TRUE; // dynamicRendering
+      f13->fields[13] = VK_TRUE; // shaderIntegerDotProduct
       f13->fields[14] = VK_TRUE; // maintenance4
     } else if (hdr->sType == 49u /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES */) {
       auto* f11 = static_cast<VkPhysicalDeviceVulkan11Features*>(cur);
@@ -590,6 +608,17 @@ static void HardenGuestFeatures2(VkPhysicalDeviceFeatures2* pFeatures) noexcept 
       static_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(cur)->timelineSemaphore = VK_TRUE;
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES) {
       static_cast<VkPhysicalDeviceSynchronization2Features*>(cur)->synchronization2 = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
+      auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
+      tf->transformFeedback = VK_TRUE;
+      tf->geometryStreams = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT) {
+      auto* eds2 = static_cast<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT*>(cur);
+      eds2->extendedDynamicState2 = VK_TRUE;
+      eds2->extendedDynamicState2LogicOp = VK_TRUE;
+      eds2->extendedDynamicState2PatchControlPoints = VK_TRUE;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES) {
+      static_cast<VkPhysicalDeviceMaintenance4Features*>(cur)->maintenance4 = VK_TRUE;
     }
     cur = hdr->pNext;
   }
@@ -619,6 +648,18 @@ static void HardenGuestProperties2(VkPhysicalDeviceProperties2* pProperties) noe
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT) {
       auto* cb = static_cast<VkPhysicalDeviceCustomBorderColorPropertiesEXT*>(cur);
       cb->maxCustomBorderColorSamplers = 4096u;
+    } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT) {
+      auto* tfp = static_cast<VkPhysicalDeviceTransformFeedbackPropertiesEXT*>(cur);
+      tfp->maxTransformFeedbackStreams = 4u;
+      tfp->maxTransformFeedbackBuffers = 4u;
+      tfp->maxTransformFeedbackBufferSize = 0x10000000ULL;
+      tfp->maxTransformFeedbackStreamDataSize = 2048u;
+      tfp->maxTransformFeedbackBufferDataSize = 512u;
+      tfp->maxTransformFeedbackBufferDataStride = 2048u;
+      tfp->transformFeedbackQueries = VK_TRUE;
+      tfp->transformFeedbackStreamsLinesTriangles = VK_TRUE;
+      tfp->transformFeedbackRasterizationStreamSelect = VK_TRUE;
+      tfp->transformFeedbackDraw = VK_TRUE;
     }
     cur = hdr->pNext;
   }
