@@ -8,35 +8,6 @@ namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
 
-  void EmitMaskToWidth(CodeEmitter::FunctionEmitter& Function, uint32_t Width) {
-    if (Width < 64) {
-      Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
-      Function.I64And();
-    }
-  }
-
-  void EmitPackedNZ(CodeEmitter::FunctionEmitter& Function, uint32_t Width, uint32_t ResultLocal, bool IncludeN) {
-    // ResultLocal already contains the width-truncated value.
-    if (IncludeN) {
-      Function.LocalGet(ResultLocal);
-      Function.I64Const(Width - 1);
-      Function.I64ShrU();
-      Function.I64Const(1);
-      Function.I64And();
-      Function.I64Const(31);
-      Function.I64Shl();
-    }
-
-    Function.LocalGet(ResultLocal);
-    Function.I64Eqz();
-    Function.I64ExtendI32U();
-    Function.I64Const(30);
-    Function.I64Shl();
-    if (IncludeN) {
-      Function.I64Or();
-    }
-  }
-
   void EmitFrameCarry(CodeEmitter::FunctionEmitter& Function) {
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for carry arithmetic");
@@ -48,7 +19,25 @@ namespace {
 
   void EmitPackedCarryArithmeticFlags(CodeEmitter::FunctionEmitter& Function, uint32_t Width, bool Subtract, bool ZeroRight,
                                       uint32_t LeftLocal, uint32_t RightLocal, uint32_t CarryInLocal, uint32_t ResultLocal) {
-    EmitPackedNZ(Function, Width, ResultLocal, true);
+    Function.I64Const(0);
+
+    // N = result[Width - 1].
+    Function.LocalGet(ResultLocal);
+    Function.I64Const(Width - 1);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Const(31);
+    Function.I64Shl();
+    Function.I64Or();
+
+    // Z = result == 0. ResultLocal already contains the width-truncated value.
+    Function.LocalGet(ResultLocal);
+    Function.I64Eqz();
+    Function.I64ExtendI32U();
+    Function.I64Const(30);
+    Function.I64Shl();
+    Function.I64Or();
 
     // C is ARM carry-out for add and ARM no-borrow for subtract. These IR
     // operations consume ARM NZCV carry directly; the x86 CF inversion is
@@ -147,20 +136,27 @@ void EmitCmpPairZ(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Hea
   Context.Function.LocalSet(WasmArithmeticResultLocal);
 
   // CMPXCHG8B/16B update only ZF; preserve every other packed flag bit.
+  Context.Function.LocalGet(WasmScratchLocal0);
+  Context.Function.LocalGet(WasmScratchLocal2);
+  Context.Function.I64Eq();
+  Context.Function.I64ExtendI32U();
+  Context.Function.LocalSet(WasmScratchLocal0);
+
+  Context.Function.LocalGet(WasmScratchLocal1);
+  Context.Function.LocalGet(WasmArithmeticResultLocal);
+  Context.Function.I64Eq();
+  Context.Function.I64ExtendI32U();
+  Context.Function.LocalGet(WasmScratchLocal0);
+  Context.Function.I64And();
+  Context.Function.LocalSet(WasmScratchLocal0);
+
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmStateParameter);
   Require(Context.Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for CmpPairZ");
   Context.Function.I64Const(0xbfff'ffff);
   Context.Function.I64And();
-
   Context.Function.LocalGet(WasmScratchLocal0);
-  Context.Function.LocalGet(WasmScratchLocal2);
-  Context.Function.I64Eq();
-  Context.Function.LocalGet(WasmScratchLocal1);
-  Context.Function.LocalGet(WasmArithmeticResultLocal);
-  Context.Function.I64Eq();
-  Context.Function.I32And();
-  Context.Function.I64ExtendI32U();
   Context.Function.I64Const(30);
   Context.Function.I64Shl();
   Context.Function.I64Or();
@@ -168,24 +164,60 @@ void EmitCmpPairZ(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Hea
 }
 
 void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
+  uint32_t Width;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 AndWithFlags requires an 8, 16, 32, or 64-bit size"); return;
+  }
+
   const auto* Op = IR.GetOp<IR::IROp_AndWithFlags>(CodeNode);
+  const uint64_t WidthMask = LowBitsMask(Width);
 
   // Read both inputs before writing the destination; RA can tie it to Src1.
   EmitValue(Function, IR, Op->Src1, GuestEntry);
-  if (!IsSameOperand(Op->Src1, Op->Src2)) {
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, IR, Op->Src2, GuestEntry);
-    Function.LocalGet(WasmScratchLocal0);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(WidthMask));
     Function.I64And();
   }
-  EmitMaskToWidth(Function, Width);
+  Function.LocalSet(WasmScratchLocal0);
+
+  EmitValue(Function, IR, Op->Src2, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const(static_cast<int64_t>(WidthMask));
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal1);
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64And();
   Function.LocalSet(WasmArithmeticResultLocal);
 
   // Logical AND sets N/Z and clears C/V. PF and AF are maintained separately
   // by the front-end's raw flag state operations.
+  Function.I64Const(0);
+  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.I64Const(Width - 1);
+  Function.I64ShrU();
+  Function.I64Const(1);
+  Function.I64And();
+  Function.I64Const(31);
+  Function.I64Shl();
+  Function.I64Or();
+  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.I64Eqz();
+  Function.I64ExtendI32U();
+  Function.I64Const(30);
+  Function.I64Shl();
+  Function.I64Or();
+  Function.LocalSet(WasmScratchLocal2);
+
+  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   Function.LocalGet(WasmStateParameter);
-  EmitPackedNZ(Function, Width, WasmArithmeticResultLocal, true);
+  Function.LocalGet(WasmScratchLocal2);
   Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for AndWithFlags");
 
   Function.LocalGet(WasmArithmeticResultLocal);
@@ -195,10 +227,12 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
 void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   if (IROp->Op == IR::IROps::OP_CARRYINVERT) {
     Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for CarryInvert");
     Function.I64Const(1u << 29);
     Function.I64Xor();
+    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmArithmeticResultLocal);
     Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store NZCV for CarryInvert");
     return;
   }
@@ -286,16 +320,21 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   default: Require(false, "Wasm64 carry arithmetic received unsupported IR op {}", IR::GetName(IROp->Op)); return;
   }
 
+  const auto MaskToWidth = [&]() {
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
+      Function.I64And();
+    }
+  };
+
   EmitValue(Function, IR, Src1, GuestEntry);
-  EmitMaskToWidth(Function, Width);
+  MaskToWidth();
   Function.LocalSet(WasmScratchLocal0);
-  if (!HasSrc2) {
-    Function.I64Const(0);
-  } else if (IsSameOperand(Src1, Src2)) {
-    Function.LocalGet(WasmScratchLocal0);
-  } else {
+  if (HasSrc2) {
     EmitValue(Function, IR, Src2, GuestEntry);
-    EmitMaskToWidth(Function, Width);
+    MaskToWidth();
+  } else {
+    Function.I64Const(0);
   }
   Function.LocalSet(WasmScratchLocal1);
 
@@ -319,13 +358,15 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   } else {
     Function.I64Add();
   }
-  EmitMaskToWidth(Function, Width);
+  MaskToWidth();
   Function.LocalSet(WasmArithmeticResultLocal);
 
   if (WriteNZCV) {
-    Function.LocalGet(WasmStateParameter);
     EmitPackedCarryArithmeticFlags(Function, Width, Subtract, ZeroRight, WasmScratchLocal0, WasmScratchLocal1, WasmScratchLocal2,
                                    WasmArithmeticResultLocal);
+    Function.LocalSet(WasmScratchLocal2);
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal2);
     Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store carry arithmetic NZCV");
   }
 
@@ -334,10 +375,19 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   }
+  return;
 }
 
 void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
+  uint32_t Width;
+  switch (IROp->Size) {
+  case IR::OpSize::i8Bit: Width = 8; break;
+  case IR::OpSize::i16Bit: Width = 16; break;
+  case IR::OpSize::i32Bit: Width = 32; break;
+  case IR::OpSize::i64Bit: Width = 64; break;
+  default: Require(false, "Wasm64 TestNZ/TestZ requires an 8, 16, 32, or 64-bit size"); return;
+  }
+
   const bool TestNZ = IROp->Op == IR::IROps::OP_TESTNZ;
   IR::OrderedNodeWrapper Src1;
   IR::OrderedNodeWrapper Src2;
@@ -353,20 +403,49 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
   }
 
   EmitValue(Function, IR, Src1, GuestEntry);
-  if (!IsSameOperand(Src1, Src2)) {
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, IR, Src2, GuestEntry);
-    Function.LocalGet(WasmScratchLocal0);
+  if (Width < 64) {
+    Function.I64Const((uint64_t {1} << Width) - 1);
     Function.I64And();
   }
-  EmitMaskToWidth(Function, Width);
+  Function.LocalSet(WasmScratchLocal0);
+
+  EmitValue(Function, IR, Src2, GuestEntry);
+  if (Width < 64) {
+    Function.I64Const((uint64_t {1} << Width) - 1);
+    Function.I64And();
+  }
+  Function.LocalSet(WasmScratchLocal1);
+
+  Function.LocalGet(WasmScratchLocal0);
+  Function.LocalGet(WasmScratchLocal1);
+  Function.I64And();
   Function.LocalSet(WasmArithmeticResultLocal);
 
   // TestZ leaves N architecturally undefined; clear it for stable NZCV output.
   // Both operations set C=V=0 and update only the packed NZCV compatibility word.
+  Function.I64Const(0);
+  if (TestNZ) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(Width - 1);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Const(31);
+    Function.I64Shl();
+    Function.I64Or();
+  }
+  Function.LocalGet(WasmArithmeticResultLocal);
+  Function.I64Eqz();
+  Function.I64ExtendI32U();
+  Function.I64Const(30);
+  Function.I64Shl();
+  Function.I64Or();
+  Function.LocalSet(WasmScratchLocal2);
+
   Function.LocalGet(WasmStateParameter);
-  EmitPackedNZ(Function, Width, WasmArithmeticResultLocal, TestNZ);
+  Function.LocalGet(WasmScratchLocal2);
   Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store TestNZ/TestZ NZCV");
+  return;
 }
 
 } // namespace FEXCore::CPU::Wasm64
