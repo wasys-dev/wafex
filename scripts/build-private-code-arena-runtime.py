@@ -804,11 +804,13 @@ let prewarmGpuDone = false;
 let prewarmGpuReady: Promise<void> | null = null;
 {
   const gNav = (globalThis as {
-    navigator?: { gpu?: { requestAdapter?: (opts?: { forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
+    navigator?: { gpu?: { requestAdapter?: (opts?: { powerPreference?: string; forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
   }).navigator;
   if (gNav?.gpu?.requestAdapter) {
     const gpuTask = gNav.gpu
-      .requestAdapter()
+      .requestAdapter({ powerPreference: "high-performance" })
+      .catch(() => null)
+      .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.()))
       .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
       .then(async (adapter) => {
         if (!adapter) return;
@@ -841,7 +843,7 @@ let prewarmGpuReady: Promise<void> | null = null;
       .catch(() => {});
     prewarmGpuReady = Promise.race([
       Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
     ]).finally(() => {
       prewarmGpuDone = true;
     });
@@ -908,6 +910,7 @@ const retire_active_gpus = () => {
         let webgpuCtx: any = null;
         let webgl2Ctx: any = null;
         let glDetail = "";
+        let webgpuFailReason = "";
         if (prewarmedGpuDevice && OffscreenCtor) {{
           try {{
             wgpuCanvas = new OffscreenCtor(256, 256);
@@ -919,11 +922,15 @@ const retire_active_gpus = () => {
                 alphaMode: "opaque",
               }});
             }} else {{
+              webgpuFailReason = "webgpuCtx.configure unavailable";
               webgpuCtx = null;
             }}
-          }} catch {{
+          }} catch (err) {{
+            webgpuFailReason = "configure threw: " + String(err);
             webgpuCtx = null;
           }}
+        }} else {{
+          webgpuFailReason = !prewarmedGpuDevice ? "prewarmedGpuDevice is null" : "OffscreenCanvas unavailable";
         }}
         if (OffscreenCtor) {{
           try {{
@@ -935,6 +942,9 @@ const retire_active_gpus = () => {
           }} catch {{
             webgl2Ctx = null;
           }}
+        }}
+        if (!webgpuCtx && webgl2Ctx && glCanvas) {{
+          console.warn("[fex-gpu-worker] webgpu unavailable, falling back:", webgpuFailReason || "unknown");
         }}
         const workerWgslCache = {{
           backend: prewarmedWgslCache.backend,

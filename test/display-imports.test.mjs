@@ -558,3 +558,11 @@ test("display_init carries sharedInputRing and fex-browser-runner registers it i
     /if\s*\(msg\.type === "display_init"\)\s*\{\s*if\s*\(msg\.sharedInputRing\)\s*activeInputRings\.add\(msg\.sharedInputRing\);/,
   );
 });
+
+test("build-private-code-arena-runtime.py prewarms high-performance WebGPU with 5000ms timeout and logs fallback reason", async () => {
+  const fs = await import("node:fs");
+  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
+  assert.match(builderPy, /requestAdapter\(\{\s*powerPreference:\s*"high-performance"\s*\}\)/);
+  assert.match(builderPy, /prewarmGpuReady\s*=\s*Promise\.race\(\[[\s\S]{0,200}?setTimeout\(resolve,\s*5000\)/);
+  assert.match(builderPy, /console\.warn\("\[fex-gpu-worker\] webgpu unavailable, falling back:"/);
+});
