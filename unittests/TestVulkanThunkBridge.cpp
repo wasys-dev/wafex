@@ -2278,6 +2278,42 @@ int main() {
     fex_vkDestroySwapchainKHR(dev, sc, nullptr);
   }
 
+  // Wave 85: Signaled-fence WaitForFences fast-path + Swapchain/Present pResults
+  {
+    VkFenceCreateInfo fci_sig{};
+    fci_sig.flags = 1u; // VK_FENCE_CREATE_SIGNALED_BIT
+    VkFence f_sig = nullptr;
+    VkFence f_unsig = nullptr;
+    CHECK(fex_vkCreateFence(dev, &fci_sig, nullptr, &f_sig) == VK_SUCCESS);
+    VkFenceCreateInfo fci_unsig{};
+    CHECK(fex_vkCreateFence(dev, &fci_unsig, nullptr, &f_unsig) == VK_SUCCESS);
+
+    CHECK(fex_vkWaitForFences(dev, 1u, &f_sig, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+    VkFence pair[2] = {f_unsig, f_sig};
+    CHECK(fex_vkWaitForFences(dev, 2u, pair, VK_FALSE, UINT64_MAX) == VK_SUCCESS);
+
+    VkSwapchainCreateInfoKHR sci{};
+    sci.surface = surface;
+    sci.minImageCount = 2u;
+    sci.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    sci.imageExtent = {640u, 480u};
+    VkSwapchainKHR sc = nullptr;
+    CHECK(fex_vkCreateSwapchainKHR(dev, &sci, nullptr, &sc) == VK_SUCCESS);
+    uint32_t idx = 0u;
+    VkResult pres_res = VK_ERROR_INITIALIZATION_FAILED;
+    VkPresentInfoKHR pi{};
+    pi.swapchainCount = 1u;
+    pi.pSwapchains = &sc;
+    pi.pImageIndices = &idx;
+    pi.pResults = &pres_res;
+    CHECK(fex_vkQueuePresentKHR(queue, &pi) == VK_SUCCESS);
+    CHECK(pres_res == VK_SUCCESS);
+
+    fex_vkDestroySwapchainKHR(dev, sc, nullptr);
+    fex_vkDestroyFence(dev, f_sig, nullptr);
+    fex_vkDestroyFence(dev, f_unsig, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
