@@ -539,3 +539,22 @@ test("DisplayImports clamps overhanging/negative damage rects and early-outs on 
 
   disp.close();
 });
+
+test("display_init carries sharedInputRing and fex-browser-runner registers it in activeInputRings", async () => {
+  const fs = await import("node:fs");
+  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
+  assert.match(
+    builderPy,
+    /type:\s*"display_init";[\s\S]{0,120}?sharedInputRing\?:\s*SharedArrayBuffer\s*\|\s*ArrayBuffer;/,
+  );
+  assert.match(
+    builderPy,
+    /postMessage\(\{\{[\s\S]{0,120}?type:\s*"display_init",[\s\S]{0,120}?sharedInputRing:\s*displayBridge\.sharedInputRing,/,
+  );
+
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(
+    runnerHtml,
+    /if\s*\(msg\.type === "display_init"\)\s*\{\s*if\s*\(msg\.sharedInputRing\)\s*activeInputRings\.add\(msg\.sharedInputRing\);/,
+  );
+});

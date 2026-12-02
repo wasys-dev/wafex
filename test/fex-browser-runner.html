@@ -457,6 +457,7 @@ function setupDisplayBridge(
   };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "display_init") {
+      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       if (msg.sharedClipboardBuffer) {
         activeClipboardBuffer = msg.sharedClipboardBuffer;
         if (pendingClipboardText !== null) {
