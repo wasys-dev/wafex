@@ -60,9 +60,20 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     }
   }
 
-  // FEX permits garbage above Size in a GPR. Mask before every count so the
-  // i64 instruction observes exactly the input width.
+  // FEX permits garbage above Size in a GPR. For FindLSB/FindTrailingZeroes at
+  // Width < 64, setting bit Width via OR makes i64.ctz return Width on zero
+  // without masking or a zero-check select.
   EmitValue(Function, IR, Src, GuestEntry);
+  if (IsFindLSB || IsFindTrailingZeroes) {
+    if (Width < 64) {
+      Function.I64Const(static_cast<int64_t>(uint64_t {1} << Width));
+      Function.I64Or();
+    }
+    Function.I64Ctz();
+    Function.LocalSet(DestLocal);
+    return;
+  }
+
   if (Width < 64) {
     Function.I64Const(std::bit_cast<int64_t>(InputMask));
     Function.I64And();
@@ -70,19 +81,6 @@ void LoweringContext::Op_BitCount(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 
   if (IsPopcount) {
     Function.I64Popcnt();
-  } else if (IsFindLSB || IsFindTrailingZeroes) {
-    if (Width == 64) {
-      // i64.ctz(0) == 64 == Width, so no zero-check select is needed at 64 bits.
-      Function.I64Ctz();
-    } else {
-      Function.LocalSet(WasmScratchLocal0);
-      Function.I64Const(Width);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Ctz();
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Eqz();
-      Function.Select();
-    }
   } else if (IsFindMSB) {
     // For nonzero x, 63 - clz64(x) is its highest set-bit index at any input
     // width after masking. FindMSB(0) is undefined; return a stable zero.
