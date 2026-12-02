@@ -340,3 +340,36 @@ test('GeneratedCodeModule validates multi-digit block exports (b0..b11) and reje
   assert.throws(() => arena.publish(bad, 12), TypeError);
   arena.close();
 });
+
+test('GeneratedCodeArena three-way free-list coalescing and tail reclaim', () => {
+  const arena = makeArena(testMemory(), { maxSlots: 6 });
+  const mod1 = generatedModule([add(1)]);
+  const mod2 = generatedModule([add(2)]);
+
+  const a = arena.publish(mod1, 1);
+  const b = arena.publish(mod1, 1);
+  const c = arena.publish(mod1, 1);
+  const d = arena.publish(mod1, 1);
+  assert.equal(a.firstSlot, 1);
+  assert.equal(b.firstSlot, 2);
+  assert.equal(c.firstSlot, 3);
+  assert.equal(d.firstSlot, 4);
+
+  // Release a and c first (non-adjacent), then b to trigger three-way merge [1..4)
+  assert.equal(arena.release(a), true);
+  assert.equal(arena.release(c), true);
+  assert.equal(arena.release(b), true);
+
+  // Merged 3-slot range [1..4) satisfies a 3-block publish at slot 1
+  const triple = arena.publish(generatedModule([add(10), add(20), add(30)]), 3);
+  assert.equal(triple.firstSlot, 1);
+  assert.equal(arena.invoke(triple, 2, 5n), 35n);
+
+  // Release d then triple -> tail reclaim resets nextSlot back to 1
+  assert.equal(arena.release(d), true);
+  assert.equal(arena.release(triple), true);
+  const full = arena.publish(mod2, 1);
+  assert.equal(full.firstSlot, 1);
+  arena.release(full);
+  arena.close();
+});
