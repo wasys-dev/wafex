@@ -280,7 +280,7 @@ static void stream_pipe(int fd, const char* prefix, int* saw_work_area, int* saw
     while (line && *line) {
       char* nl = strchr(line, '\n');
       if (nl) *nl = 0;
-      if (saw_work_area && (strstr(line, "get_work_area") || strstr(line, "has_buf=1"))) *saw_work_area = 1;
+      if (saw_work_area && strstr(line, "get_work_area")) *saw_work_area = 1;
       if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
       if (is_app) {
         g_last_app_output = time(NULL);
@@ -384,7 +384,7 @@ int main(void) {
     close(exp_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
-    setenv("WINEDEBUG", "err+all,trace+x11drv,trace+explorer", 1);
+    setenv("WINEDEBUG", "err+all,warn+x11drv,trace+explorer", 1);
     execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
           "C:\\windows\\system32\\explorer.exe", "/desktop", (char*)NULL);
     _exit(127);
@@ -400,7 +400,7 @@ int main(void) {
   int exp_next_proc = 30;
   int explorer_ready = 0;
   for (;;) {
-    stream_pipe(xw_pipe[0], "XWAYLAND", &saw_work_area, NULL, 0);
+    stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
     stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
@@ -434,7 +434,7 @@ int main(void) {
         exp_sleep_streak = 0;
       }
     }
-    if (e >= 180) {
+    if (e >= 300) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
@@ -465,18 +465,33 @@ int main(void) {
       }
       close(probe_pipe[1]);
       int saw_probe_ok = 0;
+      int next_probe_proc = 30;
       struct timespec pt0, pnow;
       clock_gettime(CLOCK_MONOTONIC, &pt0);
       for (;;) {
+        stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
+        stream_pipe(exp_pipe[0], "EXPLORER", NULL, NULL, 0);
         char pbuf[1024];
         ssize_t pn;
         while ((pn = read(probe_pipe[0], pbuf, sizeof(pbuf) - 1)) > 0) {
           pbuf[pn] = '\0';
           if (strstr(pbuf, "WINE_READY_OK") != NULL) saw_probe_ok = 1;
+          char* line = pbuf;
+          while (line && *line) {
+            char* nl = strchr(line, '\n');
+            if (nl) *nl = '\0';
+            if (*line) log_line("[PROBE] %s", line);
+            if (!nl) break;
+            line = nl + 1;
+          }
         }
         int pst = 0;
         clock_gettime(CLOCK_MONOTONIC, &pnow);
         int pelapsed = (int)(pnow.tv_sec - pt0.tv_sec);
+        if (pelapsed >= next_probe_proc) {
+          next_probe_proc += 30;
+          dump_procs(pelapsed, 0);
+        }
         if (waitpid(probe_pid, &pst, WNOHANG) == probe_pid) {
           int pexit = WIFEXITED(pst) ? WEXITSTATUS(pst) : -WTERMSIG(pst);
           log_line("WINE_READY_PROBE_DONE exit=%d saw_ok=%d elapsed=%ds", pexit, saw_probe_ok, pelapsed);
@@ -485,7 +500,7 @@ int main(void) {
           }
           break;
         }
-        if (pelapsed >= 90) {
+        if (pelapsed >= 120) {
           log_line("WINE_READY_PROBE_DONE exit=timeout saw_ok=%d elapsed=%ds", saw_probe_ok, pelapsed);
           kill(probe_pid, SIGTERM);
           usleep(100000);
