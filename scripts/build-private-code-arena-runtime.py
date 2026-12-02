@@ -1097,9 +1097,10 @@ const retire_active_gpus = () => {
         worker,
         anchor,
         """const start_after_gpu_prewarm = (init: InitMessage) => {
+  const userModule = (init.user as { module?: WebAssembly.Module } | null)?.module;
   const needsGpu =
-    !init.module ||
-    WebAssembly.Module.imports(init.module).some((e) => e.module === "fex_gpu_v1");
+    !userModule ||
+    WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1");
   if (needsGpu) {
     const ready = ensureGpuPrewarm();
     if (!prewarmGpuDone && ready) {
