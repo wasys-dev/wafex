@@ -472,24 +472,21 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
     return 0;
   }
 #if defined(__wasm__)
-  int32_t active_disp = 0;
   int32_t active_sid = 0;
   {
     std::lock_guard<std::mutex> lock(g_wl_mutex);
     for (wl_surface* s : g_wasm_surfaces) {
       if (s && s->display == display && s->disp_handle > 0) {
-        active_disp = s->disp_handle;
         active_sid = s->surface_id;
         break;
       }
     }
   }
-  const int32_t poll_handle = (active_disp > 0) ? active_disp : 0;
   FexDispEventRing disp_ring{};
   fex_disp_event_ring_init(&disp_ring, FEX_DISP_EVENT_RING_CAPACITY);
   const uint32_t clamped_max = std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY);
   const int32_t count =
-      fex_disp_poll_events(poll_handle, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
+      fex_disp_poll_events(0, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
   if (count <= 0) {
     return 0;
   }
