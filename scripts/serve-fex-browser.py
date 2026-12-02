@@ -13,12 +13,54 @@ from urllib.parse import urlencode
 from bundle_manifest import NIX_STORE, read_bundle_manifest, valid_disk_size
 
 
+HTML_TYPE = "text/html; charset=utf-8"
 JS_TYPE = "application/javascript; charset=utf-8"
+WASM_TYPE = "application/wasm"
+OCTET_STREAM_TYPE = "application/octet-stream"
+STATIC_MIME_TYPES = {
+    ".html": HTML_TYPE,
+    ".js": JS_TYPE,
+    ".mjs": JS_TYPE,
+    ".wasm": WASM_TYPE,
+    ".cpio": OCTET_STREAM_TYPE,
+    ".img": OCTET_STREAM_TYPE,
+}
+ISOLATION_HEADERS = (
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Embedder-Policy", "require-corp"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
+SECURITY_HEADERS = (
+    *ISOLATION_HEADERS,
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+)
 DISK_ROUTE = "/disk.img"
 MAX_CPUS = 0xFFFF_FFFF
 KERNEL_PREFIX = "/kernel/dist/"
 KERNEL_MODULE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:js|mjs)")
 BYTES_IMPORT = re.compile(rb"""(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["'])@lowland/bytes\2""")
+RANGE_RE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
+
+
+def mime_type_for_path(path):
+    """Return the static MIME type for a served file path."""
+    return STATIC_MIME_TYPES.get(path.suffix.lower(), OCTET_STREAM_TYPE)
+
+
+def verify_isolation_headers(headers):
+    """Verify COOP/COEP/CORP cross-origin isolation headers on a response."""
+    normalized = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    missing_or_invalid = []
+    for name, expected in ISOLATION_HEADERS:
+        actual = normalized.get(name.lower())
+        if actual != expected:
+            missing_or_invalid.append(f"{name}={actual!r} (expected {expected!r})")
+    if missing_or_invalid:
+        raise ValueError(
+            "Cross-origin isolation header check failed: " + ", ".join(missing_or_invalid)
+        )
+    return True
 
 
 def parse_cpu_count(value):
@@ -34,13 +76,40 @@ def parse_cpu_count(value):
 
 
 def handler_for(assets, kernel_dist):
+    verify_isolation_headers(dict(SECURITY_HEADERS))
+    kernel_cache = {}
+    kernel_prefix_len = len(KERNEL_PREFIX)
+
+    def resolve_kernel_asset(route):
+        cached = kernel_cache.get(route)
+        if cached is not None:
+            return cached
+        if not route.startswith(KERNEL_PREFIX):
+            return None
+        module = route[kernel_prefix_len:]
+        if not KERNEL_MODULE.fullmatch(module):
+            return None
+        try:
+            candidate = (kernel_dist / module).resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if not candidate.is_relative_to(kernel_dist) or candidate.suffix not in (".js", ".mjs") or not candidate.is_file():
+            return None
+        try:
+            raw = candidate.read_bytes()
+        except OSError:
+            return None
+        # Browser module workers do not inherit the page's import map.
+        # Rewrite the package specifier throughout the served JS graph.
+        body = BYTES_IMPORT.sub(rb"\1\2/bytes.js\2", raw) if b"@lowland/bytes" in raw else raw
+        entry = (candidate, mime_type_for_path(candidate), body)
+        kernel_cache[route] = entry
+        return entry
+
     class Handler(BaseHTTPRequestHandler):
         def end_headers(self):
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            for header_name, header_value in SECURITY_HEADERS:
+                self.send_header(header_name, header_value)
             super().end_headers()
 
         def log_message(self, _format, *args):
@@ -54,27 +123,33 @@ def handler_for(assets, kernel_dist):
 
         def serve_asset(self, include_body):
             # Reject DNS rebinding and do not decode alternate path spellings.
-            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            expected_host = getattr(self.server, "_expected_host", None)
+            if expected_host is None:
+                expected_host = f"127.0.0.1:{self.server.server_port}"
+                self.server._expected_host = expected_host
+            if self.headers.get("Host") != expected_host:
                 self.send_error(403)
                 return
             route = self.path.partition("?")[0]
             asset = assets.get(route)
-            rewrite_imports = False
             if asset is None:
-                module = route.removeprefix(KERNEL_PREFIX)
-                if not route.startswith(KERNEL_PREFIX) or not KERNEL_MODULE.fullmatch(module):
+                kernel_entry = resolve_kernel_asset(route)
+                if kernel_entry is None:
                     self.send_error(404)
                     return
-                try:
-                    candidate = (kernel_dist / module).resolve(strict=True)
-                except (OSError, RuntimeError):
-                    self.send_error(404)
-                    return
-                if not candidate.is_relative_to(kernel_dist) or candidate.suffix not in (".js", ".mjs"):
-                    self.send_error(404)
-                    return
-                asset = (candidate, JS_TYPE)
-                rewrite_imports = True
+                _path, content_type, body = kernel_entry
+                length = len(body)
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                if include_body:
+                    try:
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                return
 
             path, content_type = asset
             try:
@@ -87,23 +162,16 @@ def handler_for(assets, kernel_dist):
                 return
 
             with stream:
-                # Browser module workers do not inherit the page's import map.
-                # Rewrite the package specifier throughout the served JS graph.
-                body = (
-                    BYTES_IMPORT.sub(rb"\1\2/bytes.js\2", stream.read())
-                    if rewrite_imports
-                    else None
-                )
-                length = len(body) if body is not None else os.fstat(stream.fileno()).st_size
+                length = os.fstat(stream.fileno()).st_size
                 if route == DISK_ROUTE and not valid_disk_size(length):
                     self.send_error(400, "Invalid disk image size")
                     return
-                range_header = self.headers.get("Range") if body is None else None
+                range_header = self.headers.get("Range")
                 start = 0
                 end = length - 1
                 status = 200
                 if range_header is not None:
-                    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", range_header.strip())
+                    match = RANGE_RE.fullmatch(range_header.strip())
                     if not match or (not match.group(1) and not match.group(2)) or length == 0:
                         self.send_response(416)
                         self.send_header("Content-Range", f"bytes */{length}")
@@ -133,20 +201,17 @@ def handler_for(assets, kernel_dist):
                 self.end_headers()
                 if include_body:
                     try:
-                        if body is None:
-                            if start > 0:
-                                stream.seek(start)
-                            # Keep the response bounded even if a staged file grows
-                            # after opening it and advertising its length.
-                            remaining = response_length
-                            while remaining:
-                                chunk = stream.read(min(remaining, 64 * 1024))
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                                remaining -= len(chunk)
-                        else:
-                            self.wfile.write(body)
+                        if start > 0:
+                            stream.seek(start)
+                        # Keep the response bounded even if a staged file grows
+                        # after opening it and advertising its length.
+                        remaining = response_length
+                        while remaining:
+                            chunk = stream.read(min(remaining, 64 * 1024))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
                     except (BrokenPipeError, ConnectionResetError):
                         pass
 
@@ -268,25 +333,25 @@ def main():
         if not entry.is_file() or not entry.is_relative_to(kernel_dist) or entry.suffix != ".js":
             parser.error("--kernel-dist must contain index.js below the canonical directory")
         assets = {
-            "/": (page, "text/html; charset=utf-8"),
-            "/index.html": (page, "text/html; charset=utf-8"),
+            "/": (page, HTML_TYPE),
+            "/index.html": (page, HTML_TYPE),
             "/env-check.js": (env_check, JS_TYPE),
-            "/initramfs.cpio": (initramfs.resolve(strict=True), "application/octet-stream"),
-            "/kernel/vmlinux.wasm": (vmlinux.resolve(strict=True), "application/wasm"),
+            "/initramfs.cpio": (initramfs.resolve(strict=True), OCTET_STREAM_TYPE),
+            "/kernel/vmlinux.wasm": (vmlinux.resolve(strict=True), WASM_TYPE),
             "/bytes.js": (bytes_module.resolve(strict=True), JS_TYPE),
         }
         if args.naga_wasm is not None:
             naga_wasm = args.naga_wasm.resolve(strict=True)
             if not naga_wasm.is_file():
                 parser.error("--naga-wasm must be a regular file")
-            assets["/naga_spv_wgsl.wasm"] = (naga_wasm, "application/wasm")
+            assets["/naga_spv_wgsl.wasm"] = (naga_wasm, WASM_TYPE)
         if any(not path.is_file() for path, _ in assets.values()):
             parser.error("the page, initramfs, vmlinux and bytes module must be regular files")
         if disk_input is not None:
             disk = disk_input.resolve(strict=True)
             if not disk.is_file() or not valid_disk_size(disk.stat().st_size):
                 parser.error("the disk must be a regular, nonempty sector-aligned image up to 64 MiB")
-            assets[DISK_ROUTE] = (disk, "application/octet-stream")
+            assets[DISK_ROUTE] = (disk, OCTET_STREAM_TYPE)
             query["disk"] = disk_mode
         if args.bundle_manifest is not None:
             for path in (entry, *(path for path, _ in assets.values())):
