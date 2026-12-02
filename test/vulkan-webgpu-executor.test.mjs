@@ -446,3 +446,75 @@ test("VulkanWebGPUExecutor configures swapchain with COPY_DST usage, falls back 
   assert.equal(ex4.state.shaders.has(99), false);
   assert.equal(ex4.state.swapchains.get(4).wgpuFormat, "bgra8unorm");
 });
+
+test("VulkanWebGPUExecutor handles DXVK multi-submit frames with clear-only passes and validation errors before swapchain present", () => {
+  const presents = [];
+  let submitCount = 0;
+  let throwNextBeginRenderPass = false;
+  const mockDevice = {
+    queue: {
+      writeBuffer: () => {},
+      submit: () => {
+        submitCount++;
+      },
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => {
+        if (throwNextBeginRenderPass) {
+          throwNextBeginRenderPass = false;
+          throw new Error("simulated invalid render pass");
+        }
+        return {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      copyTextureToTexture: () => {},
+      finish: () => ({}),
+    }),
+  };
+  const mockCanvasContext = {
+    configure: () => {},
+    getCurrentTexture: () => ({ createView: () => ({}) }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 0, height: 0 },
+    canvasContext: mockCanvasContext,
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  // Submit 1: swapchain creation + clear-only render pass + VK_QUEUE_SUBMIT
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 10, dispHandle: 3, width: 800, height: 600, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 10, flags: 0, loadOp: 1, r: 0.1, g: 0.2, b: 0.3, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // Submit 2: CLEAR_COLOR_IMAGE + invalid beginRenderPass + draw + VK_QUEUE_SUBMIT
+  throwNextBeginRenderPass = true;
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 0.4, g: 0.5, b: 0.6, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 10, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // Submit 3: empty/present-only batch triggers onPresent without throwing
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 10, imageIndex: 0, dispHandle: 3, srcImageId: 0 },
+  ]);
+
+  assert.equal(submitCount, 2);
+  assert.equal(presents.length, 1);
+  assert.equal(presents[0].swapchainId, 10);
+  assert.equal(presents[0].dispHandle, 3);
+  assert.equal(presents[0].width, 800);
+  assert.equal(presents[0].height, 600);
+  assert.equal(ex.getStats().swapchainPresents, 1);
+});

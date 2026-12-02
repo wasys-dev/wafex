@@ -1414,18 +1414,48 @@ export function createVulkanWebGPUExecutor({
       return t;
     };
     const flushEncoder = () => {
-      endCompute();
-      endRender();
-      if (didRecordEncoderWork && encoder) {
-        device.queue.submit([encoder.finish()]);
+      try {
+        endCompute();
+        endRender();
+        if (didRecordEncoderWork && encoder) {
+          device.queue.submit([encoder.finish()]);
+        }
+      } catch {} finally {
+        encoder = null;
+        didRecordEncoderWork = false;
+        invalidateFrameSwapchain();
+        pushSlotIndex = 0;
+        didDrawSincePush = false;
+        shadowPushLen = 0;
+        dynamicState = resetDynamicState();
       }
-      encoder = null;
-      didRecordEncoderWork = false;
-      invalidateFrameSwapchain();
-      pushSlotIndex = 0;
-      didDrawSincePush = false;
-      shadowPushLen = 0;
-      dynamicState = resetDynamicState();
+    };
+    const beginRenderPassSafe = (rpDesc) => {
+      activeRenderPassDesc = rpDesc;
+      try {
+        renderPass = ensureEncoder().beginRenderPass(rpDesc);
+        didRecordEncoderWork = true;
+      } catch {
+        renderPass = null;
+        activeRenderPassDesc = null;
+      }
+    };
+    const clearColorViewSafe = (enc, view, clearValue) => {
+      try {
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view, clearValue, loadOp: "clear", storeOp: "store" }],
+        });
+        pass.end();
+        didRecordEncoderWork = true;
+      } catch {}
+    };
+    const runDrawSafe = (fn) => {
+      if (!renderPass) return;
+      try {
+        resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+        fn();
+        didDrawSincePush = true;
+      } catch {}
     };
     const endCompute = () => {
       if (computePass) {
@@ -2320,9 +2350,7 @@ export function createVulkanWebGPUExecutor({
             ],
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
-          activeRenderPassDesc = rpDesc;
-          renderPass = ensureEncoder().beginRenderPass(rpDesc);
-          didRecordEncoderWork = true;
+          beginRenderPassSafe(rpDesc);
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
@@ -2367,9 +2395,7 @@ export function createVulkanWebGPUExecutor({
             colorAttachments,
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
-          activeRenderPassDesc = mrtDesc;
-          renderPass = ensureEncoder().beginRenderPass(mrtDesc);
-          didRecordEncoderWork = true;
+          beginRenderPassSafe(mrtDesc);
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE: {
@@ -2503,23 +2529,19 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
-          if (renderPass) {
-            resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
-            renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
-            didDrawSincePush = true;
-          }
+          runDrawSafe(() => renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance));
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
-          if (renderPass && typeof renderPass.drawIndexed === "function") {
-            resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
-            renderPass.drawIndexed(
-              cmd.indexCount,
-              cmd.instanceCount,
-              cmd.firstIndex,
-              cmd.vertexOffset,
-              cmd.firstInstance,
+          if (typeof renderPass?.drawIndexed === "function") {
+            runDrawSafe(() =>
+              renderPass.drawIndexed(
+                cmd.indexCount,
+                cmd.instanceCount,
+                cmd.firstIndex,
+                cmd.vertexOffset,
+                cmd.firstInstance,
+              ),
             );
-            didDrawSincePush = true;
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
@@ -2538,25 +2560,25 @@ export function createVulkanWebGPUExecutor({
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (renderPass && buf && typeof renderPass.drawIndirect === "function") {
-            resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
-            const stride = cmd.stride || 16;
-            for (let i = 0; i < cmd.drawCount; i++) {
-              renderPass.drawIndirect(buf, cmd.offset + i * stride);
-            }
-            didDrawSincePush = true;
+          if (buf && typeof renderPass?.drawIndirect === "function") {
+            runDrawSafe(() => {
+              const stride = cmd.stride || 16;
+              for (let i = 0; i < cmd.drawCount; i++) {
+                renderPass.drawIndirect(buf, cmd.offset + i * stride);
+              }
+            });
           }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (renderPass && buf && typeof renderPass.drawIndexedIndirect === "function") {
-            resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
-            const stride = cmd.stride || 20;
-            for (let i = 0; i < cmd.drawCount; i++) {
-              renderPass.drawIndexedIndirect(buf, cmd.offset + i * stride);
-            }
-            didDrawSincePush = true;
+          if (buf && typeof renderPass?.drawIndexedIndirect === "function") {
+            runDrawSafe(() => {
+              const stride = cmd.stride || 20;
+              for (let i = 0; i < cmd.drawCount; i++) {
+                renderPass.drawIndexedIndirect(buf, cmd.offset + i * stride);
+              }
+            });
           }
           break;
         }
@@ -2700,18 +2722,7 @@ export function createVulkanWebGPUExecutor({
                       arrayLayerCount: 1,
                     }))
               : getFrameSwapchainView();
-            const pass = enc.beginRenderPass({
-              colorAttachments: [
-                {
-                  view,
-                  clearValue,
-                  loadOp: "clear",
-                  storeOp: "store",
-                },
-              ],
-            });
-            pass.end();
-            didRecordEncoderWork = true;
+            clearColorViewSafe(enc, view, clearValue);
           } else {
             for (let m = 0; m < levels; m++) {
               for (let l = 0; l < layers; l++) {
@@ -2724,18 +2735,7 @@ export function createVulkanWebGPUExecutor({
                       arrayLayerCount: 1,
                     })
                   : getFrameSwapchainView();
-                const pass = enc.beginRenderPass({
-                  colorAttachments: [
-                    {
-                      view,
-                      clearValue,
-                      loadOp: "clear",
-                      storeOp: "store",
-                    },
-                  ],
-                });
-                pass.end();
-                didRecordEncoderWork = true;
+                clearColorViewSafe(enc, view, clearValue);
               }
             }
           }

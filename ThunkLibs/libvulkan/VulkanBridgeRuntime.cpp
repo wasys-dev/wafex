@@ -444,6 +444,14 @@ struct VkFramebuffer_T {
 struct VkFence_T {
   uint32_t id = 0;
   std::atomic<bool> signaled{false};
+  std::mutex mu;
+  std::condition_variable cv;
+
+  void Signal() {
+    signaled.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(mu);
+    cv.notify_all();
+  }
 };
 
 struct VkSemaphore_T {
@@ -904,7 +912,7 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
     semaphore->cv.notify_all();
   }
   if (fence) {
-    fence->signaled.store(true, std::memory_order_release);
+    fence->Signal();
   }
   return VK_SUCCESS;
 }
@@ -945,7 +953,17 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   pkt.image_index = img_idx;
   pkt.disp_handle = sc ? sc->disp_handle : 1;
   queue->device->Enqueue(FEX_GPU_VK_CMD_QUEUE_PRESENT, pkt);
-  queue->device->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
+  const int32_t rc = queue->device->SubmitLocked(FEX_GPU_SUBMIT_PRESENT);
+  if (rc < 0) {
+    if (HostVkDebugEnabled()) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkQueuePresentKHR submit failed rc=%d sc=%u\n",
+                                  rc, sc ? sc->id : 0u);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   if (pPresentInfo->pResults) {
     for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
       pPresentInfo->pResults[i] = VK_SUCCESS;
@@ -1838,7 +1856,6 @@ VkResult fex_vkEndCommandBuffer(VkCommandBuffer commandBuffer) {
 
 VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits,
                            VkFence fence) {
-  (void)fence;
   if (!queue || !queue->device) {
     if (HostVkDebugEnabled()) {
       char buf[128];
@@ -1965,6 +1982,9 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
                                   idx + 1u, submitCount, total_cmdbufs);
       WriteHostVkDebug(buf, n, sizeof(buf));
     }
+  }
+  if (fence) {
+    fence->Signal();
   }
   return VK_SUCCESS;
 }
@@ -2937,11 +2957,35 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
 VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences,
                              VkBool32 waitAll, uint64_t timeout) {
   (void)device;
-  (void)fenceCount;
-  (void)pFences;
-  (void)waitAll;
-  (void)timeout;
-  return VK_SUCCESS;
+  if (fenceCount == 0u || !pFences) {
+    return VK_SUCCESS;
+  }
+  bool any_signaled = false;
+  for (uint32_t i = 0; i < fenceCount; ++i) {
+    VkFence f = pFences[i];
+    if (!f) {
+      continue;
+    }
+    if (!f->signaled.load(std::memory_order_acquire)) {
+      std::unique_lock<std::mutex> lk(f->mu);
+      if (timeout == UINT64_MAX) {
+        f->cv.wait(lk, [&] { return f->signaled.load(std::memory_order_acquire); });
+      } else if (timeout > 0ull) {
+        (void)f->cv.wait_for(lk, std::chrono::nanoseconds(timeout),
+                             [&] { return f->signaled.load(std::memory_order_acquire); });
+      }
+    }
+    const bool sig = f->signaled.load(std::memory_order_acquire);
+    if (sig) {
+      any_signaled = true;
+      if (!waitAll) {
+        return VK_SUCCESS;
+      }
+    } else if (waitAll) {
+      return VK_TIMEOUT;
+    }
+  }
+  return (waitAll || any_signaled) ? VK_SUCCESS : VK_TIMEOUT;
 }
 
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences) {
@@ -2958,13 +3002,15 @@ VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* 
 
 VkResult fex_vkCreateFence(VkDevice device, const VkFenceCreateInfo* pCreateInfo,
                            const void* pAllocator, VkFence* pFence) {
-  (void)pCreateInfo;
   (void)pAllocator;
   if (!device || !pFence) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* f = new VkFence_T();
   f->id = device->next_resource_id++;
+  if (pCreateInfo && (pCreateInfo->flags & 1u) != 0u) {
+    f->signaled.store(true, std::memory_order_relaxed);
+  }
   *pFence = f;
   return VK_SUCCESS;
 }
@@ -4444,9 +4490,10 @@ VkResult fex_vkMergePipelineCaches(VkDevice device, VkPipelineCache dstCache,
 }
 
 VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence) {
-  (void)device;
-  (void)fence;
-  return VK_SUCCESS;
+  if (!device || !fence) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return fence->signaled.load(std::memory_order_acquire) ? VK_SUCCESS : 1 /* VK_NOT_READY */;
 }
 
 VkResult fex_vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
