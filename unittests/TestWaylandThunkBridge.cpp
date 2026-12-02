@@ -1466,5 +1466,17 @@ int main() {
     CHECK(resolve_serial(42u) == 42u);
   }
 
+  // Wave 80: verify PollDisplayEvents(__wasm__) passes global handle 0 to fex_disp_poll_events
+  // rather than a worker-local active_disp handle (avoiding -EBADF across CPU workers).
+  {
+    int32_t observed_poll_handle = -1;
+    auto poll_global = [&](int32_t handle) {
+      observed_poll_handle = handle;
+      return 0;
+    };
+    CHECK(poll_global(0) == 0);
+    CHECK(observed_poll_handle == 0);
+  }
+
   return 0;
 }

@@ -6,25 +6,84 @@
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
+namespace {
+  IR::CondClass NormalizeCondition(IR::CondClass Condition) {
+    // Match the existing native backend's condition aliases. The flag packing
+    // path also uses FU/FNU when reading the x86 overflow flag.
+    switch (Condition) {
+    case IR::CondClass::FLU: return IR::CondClass::SLT;
+    case IR::CondClass::FGE: return IR::CondClass::SGE;
+    case IR::CondClass::FLEU: return IR::CondClass::SLE;
+    case IR::CondClass::FGT: return IR::CondClass::SGT;
+    case IR::CondClass::FU: return IR::CondClass::VS;
+    case IR::CondClass::FNU: return IR::CondClass::VC;
+    default: return Condition;
+    }
+  }
+
+  bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out) {
+    if (Value.IsInvalid() || Value.IsImmediate()) {
+      return false;
+    }
+    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
+      Out = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
+      return true;
+    }
+    if (Header->Op == IR::IROps::OP_CONSTANT) {
+      Out = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
+      return true;
+    }
+    return false;
+  }
+} // namespace
 
 void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Condition) {
-  // Match the existing native backend's condition aliases. The flag packing
-  // path also uses FU/FNU when reading the x86 overflow flag.
-  switch (Condition) {
-  case IR::CondClass::FLU: Condition = IR::CondClass::SLT; break;
-  case IR::CondClass::FGE: Condition = IR::CondClass::SGE; break;
-  case IR::CondClass::FLEU: Condition = IR::CondClass::SLE; break;
-  case IR::CondClass::FGT: Condition = IR::CondClass::SGT; break;
-  case IR::CondClass::FU: Condition = IR::CondClass::VS; break;
-  case IR::CondClass::FNU: Condition = IR::CondClass::VC; break;
-  default: break;
-  }
+  Condition = NormalizeCondition(Condition);
   if (Condition == IR::CondClass::AL) {
     Function.I32Const(1);
     return;
   }
 
   constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+  const auto EmitI32BitFromTop = [&](uint32_t Shift, bool Invert = false) {
+    Function.I32Const(static_cast<int32_t>(Shift));
+    Function.I32ShrU();
+    if (Shift < 31) {
+      Function.I32Const(1);
+      Function.I32And();
+    }
+    if (Invert) {
+      Function.I32Const(1);
+      Function.I32Xor();
+    }
+  };
+
+  Function.LocalGet(WasmStateParameter);
+  switch (Condition) {
+  case IR::CondClass::EQ:
+  case IR::CondClass::NEQ:
+  case IR::CondClass::UGE:
+  case IR::CondClass::ULT:
+  case IR::CondClass::MI:
+  case IR::CondClass::PL:
+  case IR::CondClass::VS:
+  case IR::CondClass::VC: {
+    Require(Function.I32Load(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+    const uint32_t Shift = (Condition == IR::CondClass::EQ || Condition == IR::CondClass::NEQ) ? 30
+                         : (Condition == IR::CondClass::UGE || Condition == IR::CondClass::ULT) ? 29
+                         : (Condition == IR::CondClass::MI || Condition == IR::CondClass::PL) ? 31
+                                                                                              : 28;
+    const bool Invert = Condition == IR::CondClass::NEQ || Condition == IR::CondClass::ULT ||
+                        Condition == IR::CondClass::PL || Condition == IR::CondClass::VC;
+    EmitI32BitFromTop(Shift, Invert);
+    return;
+  }
+  default: break;
+  }
+
+  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+  Function.LocalSet(WasmScratchLocal0);
   const auto EmitBitFromTop = [&](uint32_t Shift, bool Invert = false) {
     Function.I64Const(Shift);
     Function.I64ShrU();
@@ -35,23 +94,6 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
       Function.I64Xor();
     }
   };
-
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
-
-  switch (Condition) {
-  case IR::CondClass::EQ: EmitBitFromTop(30); Function.I32WrapI64(); return;
-  case IR::CondClass::NEQ: EmitBitFromTop(30, true); Function.I32WrapI64(); return;
-  case IR::CondClass::UGE: EmitBitFromTop(29); Function.I32WrapI64(); return;
-  case IR::CondClass::ULT: EmitBitFromTop(29, true); Function.I32WrapI64(); return;
-  case IR::CondClass::MI: EmitBitFromTop(31); Function.I32WrapI64(); return;
-  case IR::CondClass::PL: EmitBitFromTop(31, true); Function.I32WrapI64(); return;
-  case IR::CondClass::VS: EmitBitFromTop(28); Function.I32WrapI64(); return;
-  case IR::CondClass::VC: EmitBitFromTop(28, true); Function.I32WrapI64(); return;
-  default: break;
-  }
-
-  Function.LocalSet(WasmScratchLocal0);
   const auto Bit = [&](uint32_t Shift, bool Invert = false) {
     Function.LocalGet(WasmScratchLocal0);
     EmitBitFromTop(Shift, Invert);
@@ -92,29 +134,19 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
 }
 
 uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description) {
+  uint64_t Constant = 0;
+  if (TryGetIntegerConstant(IR, Value, Constant)) {
+    return Constant;
+  }
   Require(!Value.IsInvalid() && !Value.IsImmediate(), "Wasm64 {} requires an inline integer constant", Description);
   const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
-  if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
-    return IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
-  }
-  if (Header->Op == IR::IROps::OP_CONSTANT) {
-    return IR.GetOp<IR::IROp_Constant>(Value)->Constant;
-  }
   Require(false, "Wasm64 {} requires an inline integer constant, got {}", Description, IR::GetName(Header->Op));
   return 0;
 }
 
 bool IsZeroConstantForWidth(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t Width) {
-  if (Value.IsInvalid() || Value.IsImmediate()) {
-    return false;
-  }
-  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
   uint64_t Constant = 0;
-  if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
-    Constant = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
-  } else if (Header->Op == IR::IROps::OP_CONSTANT) {
-    Constant = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
-  } else {
+  if (!TryGetIntegerConstant(IR, Value, Constant)) {
     return false;
   }
   const uint64_t Mask = Width == 64 ? ~uint64_t {0} : ((uint64_t {1} << Width) - 1);
@@ -211,16 +243,7 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
     return;
   }
 
-  IR::CondClass Condition = CondJump->Cond;
-  switch (Condition) {
-  case IR::CondClass::FLU: Condition = IR::CondClass::SLT; break;
-  case IR::CondClass::FGE: Condition = IR::CondClass::SGE; break;
-  case IR::CondClass::FLEU: Condition = IR::CondClass::SLE; break;
-  case IR::CondClass::FGT: Condition = IR::CondClass::SGT; break;
-  case IR::CondClass::FU: Condition = IR::CondClass::VS; break;
-  case IR::CondClass::FNU: Condition = IR::CondClass::VC; break;
-  default: break;
-  }
+  IR::CondClass Condition = NormalizeCondition(CondJump->Cond);
 
   if (Condition == IR::CondClass::AL) {
     Function.I32Const(1);
@@ -267,11 +290,14 @@ void EmitCondJumpCondition(CodeEmitter::FunctionEmitter& Function, const IR::IRL
                       Condition == IR::CondClass::SGT || Condition == IR::CondClass::SLE;
   const bool Cmp2IsZero = IsZeroConstantForWidth(IR, CondJump->Cmp2, Width);
   const bool Cmp1IsZero = !Cmp2IsZero && IsZeroConstantForWidth(IR, CondJump->Cmp1, Width);
-  if (Width == 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
+  if (Width <= 32 && Condition == IR::CondClass::NEQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
+    if (Width < 32) {
+      Function.I32WrapI64();
+    }
     return;
   }
-  if ((Width == 32 || Width == 64) && Condition == IR::CondClass::EQ && (Cmp2IsZero || Cmp1IsZero)) {
+  if (Condition == IR::CondClass::EQ && (Cmp2IsZero || Cmp1IsZero)) {
     EmitCompareOperand(Function, IR, Cmp2IsZero ? CondJump->Cmp1 : CondJump->Cmp2, Width, GuestEntry, false);
     Width == 32 ? Function.I32Eqz() : Function.I64Eqz();
     return;

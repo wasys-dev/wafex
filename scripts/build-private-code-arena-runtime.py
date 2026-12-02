@@ -369,6 +369,7 @@ def patch_display_kernel(source):
   | {
       type: "display_init";
       sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+      sharedInputRing?: SharedArrayBuffer | ArrayBuffer;
     }
   | {
       type: "clipboard_set";
@@ -442,6 +443,7 @@ const retire_active_displays = () => {
         postMessage({{
           type: "display_init",
           sharedClipboardBuffer: displayBridge.sharedClipboardBuffer,
+          sharedInputRing: displayBridge.sharedInputRing,
         }});
         active_display_retires.add(() => displayBridge?.retire());
       }}
@@ -602,6 +604,7 @@ def patch_audio_kernel(source):
   | {
       type: "display_init";
       sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+      sharedInputRing?: SharedArrayBuffer | ArrayBuffer;
     }
   | {
       type: "clipboard_set";
@@ -864,6 +867,7 @@ let prewarmGpuReady: Promise<void> | null = null;
   | {
       type: "display_init";
       sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
+      sharedInputRing?: SharedArrayBuffer | ArrayBuffer;
     }
   | {
       type: "clipboard_set";
