@@ -29,6 +29,47 @@ class Reader {
     return this.bytes.subarray(offset, this.offset);
   }
 
+  skip(length) {
+    if (length > this.remaining) invalid("truncated payload");
+    this.offset += length;
+  }
+
+  matchAscii(expected) {
+    const len = this.u32();
+    if (len > this.remaining) invalid("truncated payload");
+    if (len !== expected.length) return false;
+    const base = this.offset;
+    const bytes = this.bytes;
+    for (let i = 0; i < len; i++) {
+      if (bytes[base + i] !== expected.charCodeAt(i)) return false;
+    }
+    this.offset = base + len;
+    return true;
+  }
+
+  matchBlockExportName(index) {
+    const len = this.u32();
+    if (len > this.remaining) invalid("truncated payload");
+    const base = this.offset;
+    const bytes = this.bytes;
+    if (len < 2 || bytes[base] !== 0x62) return false; // 'b'
+    if (index < 10) {
+      if (len !== 2 || bytes[base + 1] !== 48 + index) return false;
+      this.offset = base + 2;
+      return true;
+    }
+    if (bytes[base + 1] === 48) return false; // no leading zero
+    let val = 0;
+    for (let i = 1; i < len; i++) {
+      const ch = bytes[base + i] - 48;
+      if (ch < 0 || ch > 9) return false;
+      val = val * 10 + ch;
+    }
+    if (val !== index) return false;
+    this.offset = base + len;
+    return true;
+  }
+
   u32() {
     let result = 0;
     for (let shift = 0; shift <= 28; shift += 7) {
@@ -56,10 +97,18 @@ function readTypes(section) {
   const blockTypes = new Set();
   for (let i = 0; i < count; i++) {
     if (section.byte() !== 0x60) invalid("expected a function type");
-    const params = section.take(section.count());
-    const results = section.take(section.count());
-    if (params.length === 1 && params[0] === 0x7e && results.length === 1 && results[0] === 0x7e) {
-      blockTypes.add(i);
+    const paramCount = section.count();
+    let isI64Unary = paramCount === 1;
+    if (isI64Unary) {
+      isI64Unary = section.byte() === 0x7e;
+    } else {
+      section.skip(paramCount);
+    }
+    const resultCount = section.count();
+    if (isI64Unary && resultCount === 1) {
+      if (section.byte() === 0x7e) blockTypes.add(i);
+    } else {
+      section.skip(resultCount);
     }
   }
   return blockTypes;
@@ -71,10 +120,9 @@ function readImports(section) {
   let table = false;
   const count = section.count();
   for (let i = 0; i < count; i++) {
-    const module = section.name();
+    if (!section.matchAscii("env")) invalid("expected an env import");
     const name = section.name();
     const kind = section.byte();
-    if (module !== "env") invalid("expected an env import");
     if (kind === 0 && name !== "memory" && name !== "__indirect_function_table") {
       section.u32(); // The engine validates the helper's declared type.
       importedFunctions++;
@@ -103,8 +151,12 @@ function readImports(section) {
  */
 export function inspectGeneratedCode(bytes, functionCount) {
   if (!Number.isSafeInteger(functionCount) || functionCount <= 0) invalid("invalid block count");
+  if (bytes.byteLength < 8) invalid("wrong WebAssembly header");
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== header[i]) invalid("wrong WebAssembly header");
+  }
   const source = new Reader(bytes);
-  if (!header.every(byte => source.byte() === byte)) invalid("wrong WebAssembly header");
+  source.offset = 8;
   let previousSection = 0;
   let importedFunctions;
   let blockTypes;
@@ -136,7 +188,7 @@ export function inspectGeneratedCode(bytes, functionCount) {
           invalid("export count or imports mismatch");
         }
         for (let i = 0; i < functionCount; i++) {
-          if (section.name() !== `b${i}` || section.byte() !== 0 || section.u32() !== importedFunctions + i) {
+          if (!section.matchBlockExportName(i) || section.byte() !== 0 || section.u32() !== importedFunctions + i) {
             invalid("unexpected block export");
           }
         }
