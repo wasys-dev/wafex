@@ -518,3 +518,74 @@ test("VulkanWebGPUExecutor handles DXVK multi-submit frames with clear-only pass
   assert.equal(presents[0].height, 600);
   assert.equal(ex.getStats().swapchainPresents, 1);
 });
+
+test("VulkanWebGPUExecutor deduplicates repeated vertex/index/dynamic-offset binds and resets across passes", () => {
+  const calls = [];
+  const makePass = () => ({
+    setPipeline: (p) => calls.push(["setPipeline", p.__id]),
+    setBindGroup: (slot, bg, dyn) => calls.push(["setBindGroup", slot, bg.__id, dyn ? dyn[0] : null]),
+    setVertexBuffer: (slot, b, off) => calls.push(["setVertexBuffer", slot, b.__id, off]),
+    setIndexBuffer: (b, fmt, off) => calls.push(["setIndexBuffer", b.__id, fmt, off]),
+    draw: (vc) => calls.push(["draw", vc]),
+    drawIndexed: (ic) => calls.push(["drawIndexed", ic]),
+    end: () => calls.push(["end"]),
+  });
+  let nextId = 1;
+  const mockDevice = {
+    queue: { submit: () => {}, writeBuffer: () => {}, writeTexture: () => {} },
+    createBuffer: () => ({ __id: nextId++, destroy: () => {} }),
+    createTexture: () => ({
+      __id: nextId++,
+      createView: () => ({ __id: nextId++ }),
+      destroy: () => {},
+    }),
+    createShaderModule: () => ({ __id: nextId++ }),
+    createRenderPipeline: () => ({ __id: nextId++, getBindGroupLayout: () => ({ __id: 99 }) }),
+    createBindGroup: () => ({ __id: nextId++ }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => makePass(),
+      finish: () => ({}),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure: () => {},
+      getCurrentTexture: () => ({ createView: () => ({ __id: 500 }) }),
+    },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, size: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, size: 256, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new Uint8Array(0) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vertModuleId: 1, fragModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, entries: [{ binding: 0, kind: "buffer", bufferId: 1, offset: 0, range: 64 }] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 2, dynamicOffset: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 2, dynamicOffset: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 2, dynamicOffset: 128 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  const bgCalls = calls.filter((c) => c[0] === "setBindGroup");
+  const vbCalls = calls.filter((c) => c[0] === "setVertexBuffer");
+  const ibCalls = calls.filter((c) => c[0] === "setIndexBuffer");
+  assert.equal(bgCalls.length, 2);
+  assert.equal(bgCalls[0][3], 64);
+  assert.equal(bgCalls[1][3], 128);
+  assert.equal(vbCalls.length, 1);
+  assert.equal(ibCalls.length, 1);
+  assert.ok(calls.some((c) => c[0] === "draw" && c[1] === 3));
+  assert.ok(calls.some((c) => c[0] === "drawIndexed" && c[1] === 6));
+});
