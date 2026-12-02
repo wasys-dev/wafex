@@ -6359,3 +6359,11 @@ machine and both devices closed, page and browser closed):
 - **Chrome 153 NVIDIA Lovelace (`dxvk`-only, `runtimeSeconds=1320`, `PAGE_ERRORS: []`, `GPU_STATUS: gpu=webgpu:lovelace+WebKit WebGL shader=naga`)**:
   - Eliminated the Wave 90 `0034` 4 MiB stack overflow (`0` SEH crashes!). Reached `vkCreateDevice #1`, `vkCreateBuffer #1..4`, `DXGI: VK_FORMAT_D24_UNORM_S8_UINT -> VK_FORMAT_D32_SFLOAT_S8_UINT` (`DXVK_CANVAS nonZero=10480 presents=6 hash=5d7576c5`), then `pid=77` (`dxvk_present.exe`) remained `st=R` (`t=540s..810s`).
 - **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
+
+## Wave 92 (`DisplayImports` Bounds Guards, Multi-Submit/Wraparound/Thunk-Script Tests, `umask-fchmodat-runtime` & `[TID]` DXVK Spin Pin)
+- **Merged**: `fex-wasm-jit` `46d8fb1` (`w92/*` Octopus of `@public-ntfs` `b83d1b7`, `@code-cache` `d40b136`, `@remap-alias` `b65200d`, `@x87-fwait` `6d1cd79`), `HighCWu/distro` `745b396` (`umask-fchmodat-runtime`).
+- **Gates**: Node full suite `189/189` passed (`0` failed), `gui-smoke-runtime/kernel` rebuilt & synced, `bench-w92.json` saved (`software_rasterizer_throughput` `2637.50 MiB/s`).
+- **Chrome 153 NVIDIA Lovelace (`dxvk`-only, `runtimeSeconds=1800`, `PAGE_ERRORS: []`, `GPU_STATUS: gpu=webgpu:lovelace+WebKit WebGL shader=naga`)**:
+  - `W92_EXPLORER_READY=1 elapsed=352s`; `dxvk_present.exe` reached `vkCreateDevice #1`, `vkCreateBuffer #1..4`, `DXGI: VK_FORMAT_D24_UNORM_S8_UINT -> VK_FORMAT_D32_SFLOAT_S8_UINT` (`DXVK_CANVAS nonZero=10480 presents=6 hash=5d7576c5`).
+  - `[TID]` + `wchan` profiler pinned the exact thread behavior from `t=300s` to `t=1260s`: `tid=76` (main) `st=S`, `tid=83` (`dxvk-submit`) `st=S`, while **`tid=84`** (`comm=dxvk_present.ex`) spun `100%` `st=R` (`stime` `1982 -> 97980`) with zero `[fex-vk-host]` calls.
+- **Cleanup & Isolation**: `CPIO_EXT4_COUNT=0`, `LGPL_HITS=0`, `FEX-wasm` clean (Rule 21), `DISTRO_HITS=NONE`.
