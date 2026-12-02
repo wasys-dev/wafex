@@ -885,7 +885,7 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> sc_count{0};
     const uint32_t idx = sc_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 8u) {
+    if (idx < 4u) {
       char buf[160];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -917,7 +917,7 @@ VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, ui
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> acq_count{0};
     const uint32_t call_idx = acq_count.fetch_add(1u, std::memory_order_relaxed);
-    if (call_idx < 8u) {
+    if (call_idx < 4u) {
       char buf[128];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -951,7 +951,7 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> present_count{0};
     const uint32_t idx = present_count.fetch_add(1u, std::memory_order_relaxed);
-    if (idx < 8u) {
+    if (idx < 4u) {
       char buf[160];
       const int n = std::snprintf(
           buf, sizeof(buf),
@@ -1892,8 +1892,6 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* dev = queue->device;
-  std::lock_guard<std::recursive_mutex> lk(dev->mu);
-  uint32_t total_cmdbufs = 0;
   auto find_timeline_info = [](const void* pNext) -> const VkTimelineSemaphoreSubmitInfo* {
     struct BaseHdr {
       uint32_t sType;
@@ -1909,6 +1907,8 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
     }
     return nullptr;
   };
+  // Wait on timeline semaphores BEFORE locking dev->mu so concurrent vkQueueSubmit
+  // calls on the same device can still acquire dev->mu and signal those semaphores.
   for (uint32_t s = 0; s < submitCount; ++s) {
     const auto& sub = pSubmits[s];
     if (const auto* ts = find_timeline_info(sub.pNext)) {
@@ -1918,12 +1918,18 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
           VkSemaphore sem = sub.pWaitSemaphores[w];
           if (sem && sem->type == VK_SEMAPHORE_TYPE_TIMELINE) {
             const uint64_t target = ts->pWaitSemaphoreValues[w];
-            std::unique_lock<std::mutex> lk(sem->mu);
-            sem->cv.wait(lk, [&] { return sem->value.load(std::memory_order_acquire) >= target; });
+            std::unique_lock<std::mutex> sem_lk(sem->mu);
+            sem->cv.wait(sem_lk,
+                         [&] { return sem->value.load(std::memory_order_acquire) >= target; });
           }
         }
       }
     }
+  }
+  std::lock_guard<std::recursive_mutex> lk(dev->mu);
+  uint32_t total_cmdbufs = 0;
+  for (uint32_t s = 0; s < submitCount; ++s) {
+    const auto& sub = pSubmits[s];
     for (uint32_t c = 0; c < sub.commandBufferCount; ++c) {
       VkCommandBuffer cb = sub.pCommandBuffers[c];
       if (!cb) {
@@ -3955,6 +3961,17 @@ void fex_vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer,
 
 VkResult fex_vkQueueSubmit2(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits,
                             VkFence fence) {
+  if (HostVkDebugEnabled()) {
+    static std::atomic<uint32_t> s2_count{0};
+    const uint32_t idx = s2_count.fetch_add(1u, std::memory_order_relaxed);
+    if (idx < 4u) {
+      char buf[128];
+      const int n = std::snprintf(buf, sizeof(buf),
+                                  "[fex-vk-host] vkQueueSubmit2 #%u submits=%u\n",
+                                  idx + 1u, submitCount);
+      WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+  }
   if (submitCount == 0u) {
     return fex_vkQueueSubmit(queue, 0u, nullptr, fence);
   }
