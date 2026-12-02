@@ -477,7 +477,7 @@ def build_text_present(iat_rvas, strings):
     # Zero DXGI_SWAP_CHAIN_DESC (72 bytes at [rsp+0x60..0xa7])
     asm.emit(b"\x31\xc0")
     for off in range(0x60, 0xA8, 8):
-        asm.emit(b"\x48\x89\x44\x24" + struct.pack("<B", off))
+        asm.emit(b"\x48\x89\x84\x24" + struct.pack("<I", off))
     asm.emit(b"\xc7\x44\x24\x60\x00\x01\x00\x00")  # Width = 256
     asm.emit(b"\xc7\x44\x24\x64\x00\x01\x00\x00")  # Height = 256
     asm.emit(b"\xc7\x44\x24\x68\x3c\x00\x00\x00")  # RefreshRate.Numerator = 60
