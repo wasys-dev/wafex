@@ -802,27 +802,41 @@ const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
 let prewarmedWgslHydrated = 0;
 let prewarmGpuDone = false;
 let prewarmGpuReady: Promise<void> | null = null;
-{
+let prewarmGpuReason = "not-started";
+const ensureGpuPrewarm = (): Promise<void> | null => {
+  if (prewarmGpuDone || prewarmGpuReady) {
+    return prewarmGpuReady;
+  }
   const gNav = (globalThis as {
     navigator?: { gpu?: { requestAdapter?: (opts?: { powerPreference?: string; forceFallbackAdapter?: boolean }) => Promise<any>; getPreferredCanvasFormat?: () => string } };
   }).navigator;
   if (gNav?.gpu?.requestAdapter) {
+    prewarmGpuReason = "pending";
     const gpuTask = gNav.gpu
       .requestAdapter({ powerPreference: "high-performance" })
       .catch(() => null)
       .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.()))
       .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
       .then(async (adapter) => {
-        if (!adapter) return;
+        if (!adapter) {
+          prewarmGpuReason = "no-adapter";
+          return;
+        }
         const dev = await adapter.requestDevice?.();
-        if (!dev) return;
+        if (!dev) {
+          prewarmGpuReason = "no-device";
+          return;
+        }
         prewarmedGpuDevice = dev;
+        prewarmGpuReason = "ready";
         prewarmedGpuFormat = gNav.gpu?.getPreferredCanvasFormat?.() || "bgra8unorm";
         prewarmedAdapterDetail = String(
           adapter.info?.description || adapter.info?.architecture || adapter.info?.vendor || "webgpu-adapter",
         );
       })
-      .catch(() => {});
+      .catch((err) => {
+        prewarmGpuReason = "error:" + String(err);
+      });
     const fetchFn = (globalThis as { fetch?: (input: string) => Promise<{ ok: boolean; arrayBuffer(): Promise<ArrayBuffer> }> }).fetch;
     const nagaTask = typeof fetchFn === "function"
       ? fetchFn("/naga_spv_wgsl.wasm")
@@ -843,14 +857,20 @@ let prewarmGpuReady: Promise<void> | null = null;
       .catch(() => {});
     prewarmGpuReady = Promise.race([
       Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)).then(() => {
+        if (!prewarmedGpuDevice && (prewarmGpuReason === "not-started" || prewarmGpuReason === "pending")) {
+          prewarmGpuReason = "timeout-5000ms";
+        }
+      }),
     ]).finally(() => {
       prewarmGpuDone = true;
     });
   } else {
+    prewarmGpuReason = "no-navigator-gpu";
     prewarmGpuDone = true;
   }
-}''',
+  return prewarmGpuReady;
+};''',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
@@ -889,6 +909,10 @@ const retire_active_gpus = () => {
     } catch {}
   }
   active_gpu_retires.clear();
+  try {
+    prewarmedGpuDevice?.destroy?.();
+  } catch {}
+  prewarmedGpuDevice = null;
 };
 """
         + anchor,
@@ -930,7 +954,7 @@ const retire_active_gpus = () => {
             webgpuCtx = null;
           }}
         }} else {{
-          webgpuFailReason = !prewarmedGpuDevice ? "prewarmedGpuDevice is null" : "OffscreenCanvas unavailable";
+          webgpuFailReason = !prewarmedGpuDevice ? "prewarmedGpuDevice is null (" + prewarmGpuReason + ")" : "OffscreenCanvas unavailable";
         }}
         if (OffscreenCtor) {{
           try {{
@@ -944,7 +968,7 @@ const retire_active_gpus = () => {
           }}
         }}
         if (!webgpuCtx && webgl2Ctx && glCanvas) {{
-          console.warn("[fex-gpu-worker] webgpu unavailable, falling back:", webgpuFailReason || "unknown");
+          console.warn("[fex-gpu-worker] webgpu unavailable, falling back:", webgpuFailReason || prewarmGpuReason || "unknown");
         }}
         const workerWgslCache = {{
           backend: prewarmedWgslCache.backend,
@@ -1073,9 +1097,15 @@ const retire_active_gpus = () => {
         worker,
         anchor,
         """const start_after_gpu_prewarm = (init: InitMessage) => {
-  if (!prewarmGpuDone && prewarmGpuReady) {
-    void prewarmGpuReady.finally(() => start_with_shared_ack(init));
-    return;
+  const needsGpu =
+    !init.module ||
+    WebAssembly.Module.imports(init.module).some((e) => e.module === "fex_gpu_v1");
+  if (needsGpu) {
+    const ready = ensureGpuPrewarm();
+    if (!prewarmGpuDone && ready) {
+      void ready.finally(() => start_with_shared_ack(init));
+      return;
+    }
   }
   start_with_shared_ack(init);
 };

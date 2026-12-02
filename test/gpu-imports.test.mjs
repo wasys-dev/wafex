@@ -1324,3 +1324,17 @@ test("GpuImports supports 512 KiB ring, 8 MiB staging slices, and cross-worker c
   gpu1.close();
   gpu2.close();
 });
+
+test("build-private-code-arena-runtime.py gates GPU prewarm with ensureGpuPrewarm, tracks prewarmGpuReason, and destroys device on retire", async () => {
+  const fs = await import("node:fs");
+  const builderPy = fs.readFileSync(new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url), "utf8");
+  assert.match(builderPy, /let prewarmGpuReason = "not-started";/);
+  assert.match(builderPy, /const ensureGpuPrewarm = \(\): Promise<void> \| null =>/);
+  assert.match(builderPy, /prewarmGpuReason = "no-navigator-gpu";/);
+  assert.match(builderPy, /prewarmGpuReason = "no-adapter";/);
+  assert.match(builderPy, /prewarmGpuReason = "no-device";/);
+  assert.match(builderPy, /prewarmGpuReason = "error:" \+ String\(err\);/);
+  assert.match(builderPy, /prewarmGpuReason = "timeout-5000ms";/);
+  assert.match(builderPy, /WebAssembly\.Module\.imports\(init\.module\)\.some\(\(e\) => e\.module === "fex_gpu_v1"\)/);
+  assert.match(builderPy, /prewarmedGpuDevice\?\.destroy\?\.\(\);\s*\} catch \{\}\s*prewarmedGpuDevice = null;/);
+});
