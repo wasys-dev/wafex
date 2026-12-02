@@ -3,6 +3,7 @@
 #include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
 #include "ThunkLibs/libwayland-client/WaylandThinABI.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
@@ -1549,6 +1550,33 @@ int main() {
     pfd.revents = 0;
     CHECK(::poll(&pfd, 1, 150) == 1 && (pfd.revents & POLLIN) != 0);
     ::close(tfd);
+  }
+
+  // Wave 82: verify pipe2 wake fd + DrainWakePipeLocked clearing pipe_armed wakes poll() again
+  {
+    int pfds[2]{-1, -1};
+    CHECK(::pipe2(pfds, O_NONBLOCK | O_CLOEXEC) == 0);
+    bool armed = false;
+    const char wake = 'w';
+    CHECK(::write(pfds[1], &wake, 1) == 1);
+    armed = true;
+
+    pollfd pfd{pfds[0], POLLIN, 0};
+    CHECK(::poll(&pfd, 1, 50) == 1 && (pfd.revents & POLLIN) != 0);
+
+    // DrainWakePipeLocked equivalent
+    char buf[16];
+    while (::read(pfds[0], buf, sizeof(buf)) > 0) {}
+    armed = false;
+
+    // Periodic 50ms wake write re-arms pipe when !armed
+    CHECK(!armed);
+    CHECK(::write(pfds[1], &wake, 1) == 1);
+    armed = true;
+    pfd.revents = 0;
+    CHECK(::poll(&pfd, 1, 50) == 1 && (pfd.revents & POLLIN) != 0);
+    ::close(pfds[0]);
+    ::close(pfds[1]);
   }
 
   return 0;

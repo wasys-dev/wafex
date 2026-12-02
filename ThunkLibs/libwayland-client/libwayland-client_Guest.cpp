@@ -1611,6 +1611,7 @@ void ArmWakePipeLocked(GuestWlProxy* px) noexcept {
 
 void* PipeWakeThreadEntry(void* arg) noexcept {
   auto* px = static_cast<GuestWlProxy*>(arg);
+  uint32_t write_count = 0;
   while (__atomic_load_n(&px->wake_stop, __ATOMIC_ACQUIRE) == 0u) {
     timespec ts{0, 50000000};
     (void)::nanosleep(&ts, nullptr);
@@ -1622,6 +1623,11 @@ void* PipeWakeThreadEntry(void* arg) noexcept {
       const char wake = 'w';
       if (::write(px->pipe_fds[1], &wake, 1) == 1) {
         px->pipe_armed = true;
+        ++write_count;
+        if (WlDebugEnabled() && (write_count == 1u || write_count == 5u)) {
+          std::fprintf(stderr, "[fex-wl-guest] PipeWakeThread write #%u fd=%d\n",
+                       write_count, px->pipe_fds[1]);
+        }
       }
     }
   }
@@ -1682,31 +1688,27 @@ int wl_display_get_fd(wl_display* display) {
   MutexGuard lock(&g_wl_guest_mutex);
   GuestWlProxy* px = FindProxyLocked(display);
   if (!px) return -1;
-  int tfd_errno = 0;
-  if (px->wake_timer_fd < 0 && px->pipe_fds[0] < 0) {
-    px->wake_timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    if (px->wake_timer_fd >= 0) {
-      ArmWakePipeLocked(px);
-    } else {
-      tfd_errno = errno;
-      if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
-        if (WlDebugEnabled() && !px->get_fd_logged) {
-          px->get_fd_logged = true;
-          std::fprintf(stderr, "[fex-wl-guest] wl_display_get_fd timerfd=%d errno=%d pipe=%d\n",
-                       px->wake_timer_fd, tfd_errno, px->pipe_fds[0]);
-        }
-        return -1;
+  int pipe_errno = 0;
+  if (px->pipe_fds[0] < 0) {
+    px->wake_timer_fd = -1;
+    if (::pipe2(px->pipe_fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+      pipe_errno = errno;
+      if (WlDebugEnabled() && !px->get_fd_logged) {
+        px->get_fd_logged = true;
+        std::fprintf(stderr, "[fex-wl-guest] wl_display_get_fd timerfd=%d errno=%d pipe=%d\n",
+                     px->wake_timer_fd, pipe_errno, px->pipe_fds[0]);
       }
-      EnsurePipeWakeThreadLocked(px);
-      ArmWakePipeLocked(px);
+      return -1;
     }
+    EnsurePipeWakeThreadLocked(px);
+    ArmWakePipeLocked(px);
   }
   if (WlDebugEnabled() && !px->get_fd_logged) {
     px->get_fd_logged = true;
     std::fprintf(stderr, "[fex-wl-guest] wl_display_get_fd timerfd=%d errno=%d pipe=%d\n",
-                 px->wake_timer_fd, tfd_errno, px->pipe_fds[0]);
+                 px->wake_timer_fd, pipe_errno, px->pipe_fds[0]);
   }
-  return px->wake_timer_fd >= 0 ? px->wake_timer_fd : px->pipe_fds[0];
+  return px->pipe_fds[0];
 }
 
 int wl_display_flush(wl_display* display) {
