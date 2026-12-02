@@ -75,15 +75,25 @@ export class GeneratedCodeArena {
       throw new RangeError("generated code slot capacity exceeded");
 
     // Neither the caller's view nor an admission-only module is retained.
-    const ownedBytes = new Uint8Array(bytes);
-    inspectGeneratedCode(ownedBytes, functionCount);
-    const module = this.#codeCache
-      ? this.#codeCache.getOrCompile(ownedBytes)
-      : new WebAssembly.Module(ownedBytes);
+    const isShared =
+      typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
+    const candidateBytes = isShared ? new Uint8Array(bytes) : bytes;
+    const byteLength = candidateBytes.byteLength;
+    let module;
+    if (this.#codeCache) {
+      module = this.#codeCache.getOrCompile(candidateBytes, {
+        takeOwnership: isShared,
+        beforeCompile: (owned) => inspectGeneratedCode(owned, functionCount),
+      });
+    } else {
+      const ownedBytes = isShared ? candidateBytes : new Uint8Array(candidateBytes);
+      inspectGeneratedCode(ownedBytes, functionCount);
+      module = new WebAssembly.Module(ownedBytes);
+    }
     const instance = new WebAssembly.Instance(module, this.#importObject);
     const end = firstSlot + functionCount;
     const lease = Object.freeze({ firstSlot, functionCount });
-    const record = { firstSlot, functionCount, bytes: ownedBytes.byteLength };
+    const record = { firstSlot, functionCount, bytes: byteLength };
     let installed = 0;
     try {
       this.#leases.set(lease, record);
@@ -125,7 +135,7 @@ export class GeneratedCodeArena {
       range.count -= functionCount;
       if (range.count === 0) this.#free.splice(freeIndex, 1);
     }
-    this.#bytes += ownedBytes.byteLength;
+    this.#bytes += byteLength;
     return lease;
   }
 
