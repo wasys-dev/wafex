@@ -1213,3 +1213,80 @@ test("OpfsBlockDevice: single-page full-page aligned write miss skips OPFS read 
   assert.deepEqual(backing.subarray(4096, 8192), payload);
   await dev.close();
 });
+
+test("OpfsBlockWorker onmessage serializes pipelined RPCs in FIFO order and handles 0-byte read without scratch allocation", async () => {
+  const replies = [];
+  const backing = new Uint8Array(8192);
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => backing.byteLength,
+                    truncate: () => {},
+                    write: (buf, { at }) => {
+                      backing.set(buf, at);
+                      return buf.byteLength;
+                    },
+                    read: (buf, { at }) => {
+                      const slice = backing.subarray(at, at + buf.byteLength);
+                      buf.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    flush: () => {},
+                    close: () => {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    await import("../runtime/private-display/OpfsBlockWorker.js?fifo=1");
+    const scope = globalThis.self;
+    const payload = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+    scope.onmessage({ data: { id: 10, op: "open", name: "fifo.img", totalBytes: 8192, reset: false } });
+    scope.onmessage({ data: { id: 11, op: "read", offset: 0, length: 0 } });
+    scope.onmessage({ data: { id: 12, op: "write", offset: 512, buffer: payload.buffer } });
+    scope.onmessage({ data: { id: 13, op: "read", offset: 512, length: 4 } });
+    scope.onmessage({ data: { id: 14, op: "close" } });
+
+    for (let i = 0; i < 20 && replies.length < 5; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.deepEqual(
+      replies.map((r) => [r.id, r.ok]),
+      [
+        [10, true],
+        [11, true],
+        [12, true],
+        [13, true],
+        [14, true],
+      ],
+    );
+    assert.equal(replies[1].bytesRead, 0);
+    assert.equal(new Uint8Array(replies[1].buffer).byteLength, 0);
+    assert.deepEqual(Array.from(new Uint8Array(replies[3].buffer)), [0xde, 0xad, 0xbe, 0xef]);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
