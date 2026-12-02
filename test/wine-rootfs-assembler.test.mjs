@@ -484,7 +484,7 @@ __tooldeps__:
 EOF
 cat > server/Makefile << 'EOF'
 wineserver:
-\tprintf 'wasm-wineserver' > wineserver
+\tprintf '\\000asm\\001\\000\\000\\000' > wineserver
 EOF
 `,
     );
