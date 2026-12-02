@@ -21,6 +21,21 @@ namespace {
     Function.I64Or();
     Function.LocalSet(Local);
   }
+
+  bool IsSameGPRLocal(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint32_t DestLocal) {
+    if (Value.IsInvalid()) {
+      return false;
+    }
+    if (!Value.IsImmediate()) {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+      if (Header->Op == IR::IROps::OP_INLINECONSTANT || Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+        return false;
+      }
+    }
+    const IR::PhysicalRegister SrcReg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+    return (SrcReg.AsRegClass() == IR::RegClass::GPR || SrcReg.AsRegClass() == IR::RegClass::GPRFixed) &&
+           LocalForRegister(SrcReg) == DestLocal;
+  }
 } // namespace
 
 void LoweringContext::Op_Constant(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -63,14 +78,8 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
                                                                                                  "16 guest GPRs");
   Require(IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit, "Wasm64 only supports 32/64-bit guest GPR register stores");
   const uint32_t DestLocal = WasmFixedRegisterLocalBase + Destination.Reg;
-  if (!Store->Value.IsInvalid() && !Store->Value.IsImmediate()) {
-    const auto* SrcHeader = IR.GetOp<IR::IROp_Header>(Store->Value);
-    if (SrcHeader->Op != IR::IROps::OP_INLINECONSTANT && SrcHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
-      const IR::PhysicalRegister SrcReg(IR.GetNode(Store->Value));
-      if (SrcReg.AsRegClass() == IR::RegClass::GPRFixed && LocalForRegister(SrcReg) == DestLocal) {
-        return;
-      }
-    }
+  if (IsSameGPRLocal(IR, Store->Value, DestLocal)) {
+    return;
   }
   EmitValue(Function, IR, Store->Value, GuestEntry);
   Function.LocalSet(DestLocal);
@@ -95,13 +104,16 @@ void LoweringContext::Op_Copy(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
       Function.LocalSet(DestLocal);
       return;
     }
-    if (SrcHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET && IROp->Size == IR::OpSize::i64Bit) {
-      const IR::PhysicalRegister SrcReg(IR.GetNode(Copy->Source));
-      if ((SrcReg.AsRegClass() == IR::RegClass::GPR || SrcReg.AsRegClass() == IR::RegClass::GPRFixed) &&
-          LocalForRegister(SrcReg) == DestLocal) {
-        return;
-      }
+    if (SrcHeader->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+      const uint64_t Normalized =
+        (GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_InlineEntrypointOffset>(Copy->Source)->Offset)) & LowBitsMask(BitWidth);
+      Function.I64Const(std::bit_cast<int64_t>(Normalized));
+      Function.LocalSet(DestLocal);
+      return;
     }
+  }
+  if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Copy->Source, DestLocal)) {
+    return;
   }
   EmitValue(Function, IR, Copy->Source, GuestEntry);
   NormalizeIntegerTop(Function, IROp->Size);
@@ -123,11 +135,15 @@ void EmitRMWHandle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_He
   }
 
   const auto* Handle = Context.IR.GetOp<IR::IROp_RMWHandle>(CodeNode);
+  const uint32_t DestLocal = LocalForRegister(Destination);
+  if (IsSameGPRLocal(Context.IR, Handle->Value, DestLocal)) {
+    return;
+  }
   // This is a real tied-source move. Reading first keeps the post-RA source
   // valid when the allocated destination aliases it, while retaining the IR's
   // non-SSA poison boundary as an ordinary runtime value copy.
   EmitValue(Context.Function, Context.IR, Handle->Value, Context.GuestEntry);
-  Context.Function.LocalSet(LocalForRegister(Destination));
+  Context.Function.LocalSet(DestLocal);
 }
 
 void LoweringContext::Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -144,40 +160,40 @@ void LoweringContext::Op_ByteSwap(IR::Ref CodeNode, const IR::IROp_Header* IROp)
                                                                                                                       "values");
   }
 
-  constexpr uint32_t Scratch = WasmScratchLocal0;
+  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
   EmitValue(Function, IR, Source, GuestEntry);
-  Function.LocalSet(Scratch);
+  Function.LocalSet(DestLocal);
 
   if (IsBitReverse) {
-    EmitSwapStage(Function, Scratch, 0x5555'5555'5555'5555ULL, 1);
-    EmitSwapStage(Function, Scratch, 0x3333'3333'3333'3333ULL, 2);
-    EmitSwapStage(Function, Scratch, 0x0f0f'0f0f'0f0f'0f0fULL, 4);
-    EmitSwapStage(Function, Scratch, 0x00ff'00ff'00ff'00ffULL, 8);
-    EmitSwapStage(Function, Scratch, 0x0000'ffff'0000'ffffULL, 16);
+    EmitSwapStage(Function, DestLocal, 0x5555'5555'5555'5555ULL, 1);
+    EmitSwapStage(Function, DestLocal, 0x3333'3333'3333'3333ULL, 2);
+    EmitSwapStage(Function, DestLocal, 0x0f0f'0f0f'0f0f'0f0fULL, 4);
+    EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
+    EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
     if (IROp->Size == IR::OpSize::i64Bit) {
-      EmitSwapStage(Function, Scratch, 0x0000'0000'ffff'ffffULL, 32);
+      EmitSwapStage(Function, DestLocal, 0x0000'0000'ffff'ffffULL, 32);
     }
   } else {
     switch (IROp->Size) {
-    case IR::OpSize::i16Bit: EmitSwapStage(Function, Scratch, 0x00ff, 8); break;
+    case IR::OpSize::i16Bit: EmitSwapStage(Function, DestLocal, 0x00ff, 8); break;
     case IR::OpSize::i32Bit:
-      EmitSwapStage(Function, Scratch, 0x00ff'00ff, 8);
-      EmitSwapStage(Function, Scratch, 0x0000'ffff, 16);
+      EmitSwapStage(Function, DestLocal, 0x00ff'00ff, 8);
+      EmitSwapStage(Function, DestLocal, 0x0000'ffff, 16);
       break;
     case IR::OpSize::i64Bit:
-      EmitSwapStage(Function, Scratch, 0x00ff'00ff'00ff'00ffULL, 8);
-      EmitSwapStage(Function, Scratch, 0x0000'ffff'0000'ffffULL, 16);
-      EmitSwapStage(Function, Scratch, 0x0000'0000'ffff'ffffULL, 32);
+      EmitSwapStage(Function, DestLocal, 0x00ff'00ff'00ff'00ffULL, 8);
+      EmitSwapStage(Function, DestLocal, 0x0000'ffff'0000'ffffULL, 16);
+      EmitSwapStage(Function, DestLocal, 0x0000'0000'ffff'ffffULL, 32);
       break;
     default: Require(false, "Wasm64 Rev supports only 16/32/64-bit values"); break;
     }
   }
 
-  Function.LocalGet(Scratch);
-  if (IROp->Size != IR::OpSize::i16Bit) {
+  if (IROp->Size == IR::OpSize::i32Bit) {
+    Function.LocalGet(DestLocal);
     NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(DestLocal);
   }
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
 
