@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 imports and clean objdump", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d9-tri-codegen-"));
+  const exePath = path.join(tmpDir, "d3d9-triangle.exe");
+  const manifestPath = path.join(tmpDir, "manifest.json");
+  try {
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"),
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const bytes = fs.readFileSync(exePath);
+    assert.equal(bytes.readUInt16LE(0), 0x5a4d); // MZ
+    const lfanew = bytes.readUInt32LE(0x3c);
+    assert.equal(bytes.subarray(lfanew, lfanew + 4).toString("ascii"), "PE\0\0");
+    assert.equal(bytes.readUInt16LE(lfanew + 4), 0x8664); // AMD64
+    assert.equal(bytes.readUInt16LE(lfanew + 24), 0x020b); // PE32+
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.format, "PE32+");
+    assert.equal(manifest.machine, "AMD64");
+    assert.deepEqual(manifest.imports["d3d9.dll"], ["Direct3DCreate9"]);
+
+    const hdrs = execFileSync("objdump", ["-p", exePath], { encoding: "utf8" });
+    assert.match(hdrs, /DLL Name:\s+KERNEL32\.dll/i);
+    assert.match(hdrs, /DLL Name:\s+USER32\.dll/i);
+    assert.match(hdrs, /DLL Name:\s+d3d9\.dll/i);
+    assert.match(hdrs, /Direct3DCreate9/);
+
+    const disasm = execFileSync("objdump", ["-d", exePath], { encoding: "utf8" });
+    for (let off = 0x60; off <= 0x98; off += 8) {
+      assert.match(disasm, new RegExp(`mov\\s+%rax,0x${off.toString(16)}\\(%rsp\\)`));
+    }
+    assert.doesNotMatch(disasm, /-0x[0-9a-f]+\(%rsp\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
