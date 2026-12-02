@@ -1215,6 +1215,291 @@ void vkGetDeviceImageMemoryRequirementsKHR(VkDevice device, const VkDeviceImageM
   vkGetDeviceImageMemoryRequirements(device, pInfo, pMemoryRequirements);
 }
 
+// --- Wave 91: Core 1.3 & EXT_extended_dynamic_state3 / EXT_transform_feedback procs ---
+struct GuestBufferView {
+  uint32_t magic;
+};
+
+struct GuestEvent {
+  uint32_t state;
+};
+
+struct GuestBufferDeviceAddressInfo {
+  uint32_t sType;
+  const void* pNext;
+  VkBuffer buffer;
+};
+
+struct GuestCopyImageInfo2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImage srcImage;
+  uint32_t srcImageLayout;
+  VkImage dstImage;
+  uint32_t dstImageLayout;
+  uint32_t regionCount;
+  const void* pRegions;
+};
+
+struct GuestImageCopy2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImageCopy copy;
+};
+
+struct GuestImageSubresource2 {
+  uint32_t sType;
+  const void* pNext;
+  VkImageSubresource imageSubresource;
+};
+
+struct GuestSubresourceLayout2 {
+  uint32_t sType;
+  void* pNext;
+  VkSubresourceLayout subresourceLayout;
+};
+
+VkResult vkCreateBufferView(VkDevice, const void*, const void*, void** pView) {
+  if (!pView) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  GuestBufferView* view = static_cast<GuestBufferView*>(calloc(1, sizeof(GuestBufferView)));
+  if (!view) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  view->magic = 0x42565731u;
+  *pView = view;
+  if (VkDebugEnabled()) {
+    static uint32_t bv_count = 0;
+    const uint32_t idx = __atomic_fetch_add(&bv_count, 1u, __ATOMIC_RELAXED);
+    if (idx < 4u) {
+      fprintf(stderr, "[fex-vk] vkCreateBufferView #%u view=%p\n", idx + 1u,
+              static_cast<void*>(view));
+    }
+  }
+  return VK_SUCCESS;
+}
+void vkDestroyBufferView(VkDevice, void* view, const void*) {
+  free(view);
+}
+
+VkResult vkCreateEvent(VkDevice, const void*, const void*, void** pEvent) {
+  if (!pEvent) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  GuestEvent* ev = static_cast<GuestEvent*>(calloc(1, sizeof(GuestEvent)));
+  if (!ev) {
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  __atomic_store_n(&ev->state, 2u, __ATOMIC_RELAXED);
+  *pEvent = ev;
+  return VK_SUCCESS;
+}
+void vkDestroyEvent(VkDevice, void* event, const void*) {
+  free(event);
+}
+VkResult vkGetEventStatus(VkDevice, void* event) {
+  if (!event) {
+    return static_cast<VkResult>(2);
+  }
+  return static_cast<VkResult>(
+      __atomic_load_n(&static_cast<GuestEvent*>(event)->state, __ATOMIC_ACQUIRE));
+}
+VkResult vkSetEvent(VkDevice, void* event) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 1u, __ATOMIC_RELEASE);
+  }
+  return VK_SUCCESS;
+}
+VkResult vkResetEvent(VkDevice, void* event) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 2u, __ATOMIC_RELEASE);
+  }
+  return VK_SUCCESS;
+}
+void vkCmdSetEvent(VkCommandBuffer, void* event, uint32_t) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 1u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdSetEvent2(VkCommandBuffer, void* event, const void*) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 1u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdSetEvent2KHR(VkCommandBuffer, void* event, const void*) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 1u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdResetEvent(VkCommandBuffer, void* event, uint32_t) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 2u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdResetEvent2(VkCommandBuffer, void* event, uint64_t) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 2u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdResetEvent2KHR(VkCommandBuffer, void* event, uint64_t) {
+  if (event) {
+    __atomic_store_n(&static_cast<GuestEvent*>(event)->state, 2u, __ATOMIC_RELEASE);
+  }
+}
+void vkCmdWaitEvents(VkCommandBuffer, uint32_t, const void* const*, uint32_t, uint32_t, uint32_t,
+                     const void*, uint32_t, const void*, uint32_t, const void*) {}
+void vkCmdWaitEvents2(VkCommandBuffer, uint32_t, const void* const*, const void*) {}
+void vkCmdWaitEvents2KHR(VkCommandBuffer, uint32_t, const void* const*, const void*) {}
+
+VkResult vkInvalidateMappedMemoryRanges(VkDevice, uint32_t, const void*) {
+  return VK_SUCCESS;
+}
+void vkGetDeviceMemoryCommitment(VkDevice, VkDeviceMemory, VkDeviceSize* pCommittedMemoryInBytes) {
+  if (pCommittedMemoryInBytes) {
+    *pCommittedMemoryInBytes = 0;
+  }
+}
+void vkGetImageSparseMemoryRequirements(VkDevice, VkImage, uint32_t* pSparseMemoryRequirementCount,
+                                        void*) {
+  if (pSparseMemoryRequirementCount) {
+    *pSparseMemoryRequirementCount = 0;
+  }
+}
+void vkGetImageSparseMemoryRequirements2(VkDevice, const void*,
+                                         uint32_t* pSparseMemoryRequirementCount, void*) {
+  if (pSparseMemoryRequirementCount) {
+    *pSparseMemoryRequirementCount = 0;
+  }
+}
+void vkGetImageSparseMemoryRequirements2KHR(VkDevice, const void*,
+                                            uint32_t* pSparseMemoryRequirementCount, void*) {
+  if (pSparseMemoryRequirementCount) {
+    *pSparseMemoryRequirementCount = 0;
+  }
+}
+VkResult vkQueueBindSparse(VkQueue, uint32_t, const void*, VkFence) {
+  return VK_SUCCESS;
+}
+uint64_t vkGetBufferDeviceAddress(VkDevice, const void* pInfo) {
+  const auto* info = static_cast<const GuestBufferDeviceAddressInfo*>(pInfo);
+  if (!info || !info->buffer) {
+    return 0ull;
+  }
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->buffer));
+}
+uint64_t vkGetBufferDeviceAddressKHR(VkDevice dev, const void* pInfo) {
+  return vkGetBufferDeviceAddress(dev, pInfo);
+}
+uint64_t vkGetBufferDeviceAddressEXT(VkDevice dev, const void* pInfo) {
+  return vkGetBufferDeviceAddress(dev, pInfo);
+}
+
+void vkCmdCopyImage2(VkCommandBuffer cmd, const void* pCopyImageInfo) {
+  const auto* info = static_cast<const GuestCopyImageInfo2*>(pCopyImageInfo);
+  if (!info || info->regionCount == 0u || !info->pRegions) {
+    return;
+  }
+  const auto* src_regions = static_cast<const GuestImageCopy2*>(info->pRegions);
+  VkImageCopy stack_regions[16];
+  VkImageCopy* regions = stack_regions;
+  if (info->regionCount > 16u) {
+    regions = static_cast<VkImageCopy*>(calloc(info->regionCount, sizeof(VkImageCopy)));
+    if (!regions) {
+      return;
+    }
+  }
+  for (uint32_t i = 0; i < info->regionCount; ++i) {
+    regions[i] = src_regions[i].copy;
+  }
+  fex_vkCmdCopyImage(cmd, info->srcImage, info->srcImageLayout, info->dstImage,
+                     info->dstImageLayout, info->regionCount, regions);
+  if (regions != stack_regions) {
+    free(regions);
+  }
+}
+void vkCmdCopyImage2KHR(VkCommandBuffer cmd, const void* pCopyImageInfo) {
+  vkCmdCopyImage2(cmd, pCopyImageInfo);
+}
+
+void vkCmdSetLineWidth(VkCommandBuffer, float) {}
+void vkCmdSetDepthBounds(VkCommandBuffer, float, float) {}
+void vkCmdSetStencilCompareMask(VkCommandBuffer, uint32_t, uint32_t) {}
+void vkCmdSetStencilWriteMask(VkCommandBuffer, uint32_t, uint32_t) {}
+void vkCmdSetDepthBoundsTestEnable(VkCommandBuffer, VkBool32) {}
+void vkCmdSetDepthBoundsTestEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetStencilOp(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+void vkCmdSetStencilOpEXT(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+void vkCmdSetDepthBias2EXT(VkCommandBuffer, const void*) {}
+void vkCmdDrawIndirectCount(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize,
+                            uint32_t, uint32_t) {}
+void vkCmdDrawIndirectCountKHR(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize,
+                               uint32_t, uint32_t) {}
+void vkCmdDrawIndexedIndirectCount(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize,
+                                   uint32_t, uint32_t) {}
+void vkCmdDrawIndexedIndirectCountKHR(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer,
+                                      VkDeviceSize, uint32_t, uint32_t) {}
+void vkCmdCopyQueryPoolResults(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t, VkBuffer,
+                               VkDeviceSize, VkDeviceSize, uint32_t) {}
+void vkCmdNextSubpass(VkCommandBuffer, uint32_t) {}
+void vkCmdExecuteCommands(VkCommandBuffer, uint32_t, const VkCommandBuffer*) {}
+void vkCmdBindIndexBuffer2KHR(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset,
+                              VkDeviceSize, uint32_t indexType) {
+  fex_vkCmdBindIndexBuffer(cmd, buffer, offset, indexType);
+}
+void vkGetRenderingAreaGranularityKHR(VkDevice dev, const void*, VkExtent2D* pGranularity) {
+  vkGetRenderAreaGranularity(dev, nullptr, pGranularity);
+}
+void vkGetDeviceImageSubresourceLayoutKHR(VkDevice, const void*, void* pLayout) {
+  if (pLayout) {
+    auto* out = static_cast<GuestSubresourceLayout2*>(pLayout);
+    memset(&out->subresourceLayout, 0, sizeof(out->subresourceLayout));
+  }
+}
+void vkGetImageSubresourceLayout2KHR(VkDevice dev, VkImage image, const void* pSubresource,
+                                     void* pLayout) {
+  if (!pLayout) {
+    return;
+  }
+  auto* out = static_cast<GuestSubresourceLayout2*>(pLayout);
+  if (pSubresource) {
+    const auto* sub = static_cast<const GuestImageSubresource2*>(pSubresource);
+    fex_vkGetImageSubresourceLayout(dev, image, &sub->imageSubresource, &out->subresourceLayout);
+  } else {
+    memset(&out->subresourceLayout, 0, sizeof(out->subresourceLayout));
+  }
+}
+VkResult vkWaitForPresentKHR(VkDevice, VkSwapchainKHR, uint64_t, uint64_t) {
+  return VK_SUCCESS;
+}
+
+void vkCmdSetTessellationDomainOriginEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdSetDepthClampEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetPolygonModeEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdSetRasterizationSamplesEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdSetSampleMaskEXT(VkCommandBuffer, uint32_t, const uint32_t*) {}
+void vkCmdSetAlphaToCoverageEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetAlphaToOneEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetLogicOpEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetColorBlendEnableEXT(VkCommandBuffer, uint32_t, uint32_t, const VkBool32*) {}
+void vkCmdSetColorBlendEquationEXT(VkCommandBuffer, uint32_t, uint32_t, const void*) {}
+void vkCmdSetColorWriteMaskEXT(VkCommandBuffer, uint32_t, uint32_t, const uint32_t*) {}
+void vkCmdSetRasterizationStreamEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdSetConservativeRasterizationModeEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdSetExtraPrimitiveOverestimationSizeEXT(VkCommandBuffer, float) {}
+void vkCmdSetDepthClipEnableEXT(VkCommandBuffer, VkBool32) {}
+void vkCmdSetLineRasterizationModeEXT(VkCommandBuffer, uint32_t) {}
+void vkCmdBindTransformFeedbackBuffersEXT(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*,
+                                          const VkDeviceSize*, const VkDeviceSize*) {}
+void vkCmdBeginTransformFeedbackEXT(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*,
+                                    const VkDeviceSize*) {}
+void vkCmdEndTransformFeedbackEXT(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*,
+                                  const VkDeviceSize*) {}
+void vkCmdDrawIndirectByteCountEXT(VkCommandBuffer, uint32_t, uint32_t, VkBuffer, VkDeviceSize,
+                                   uint32_t, uint32_t) {}
+void vkCmdBeginQueryIndexedEXT(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t, uint32_t) {}
+void vkCmdEndQueryIndexedEXT(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
+
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char* pName);
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char* pName);
 
@@ -1431,6 +1716,76 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkGetDeviceBufferMemoryRequirementsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceBufferMemoryRequirementsKHR)},
     {"vkGetDeviceImageMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceImageMemoryRequirements)},
     {"vkGetDeviceImageMemoryRequirementsKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceImageMemoryRequirementsKHR)},
+    {"vkCreateBufferView", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateBufferView)},
+    {"vkDestroyBufferView", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyBufferView)},
+    {"vkCreateEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateEvent)},
+    {"vkDestroyEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkDestroyEvent)},
+    {"vkGetEventStatus", reinterpret_cast<PFN_vkVoidFunction>(&vkGetEventStatus)},
+    {"vkSetEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkSetEvent)},
+    {"vkResetEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkResetEvent)},
+    {"vkCmdSetEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetEvent)},
+    {"vkCmdSetEvent2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetEvent2)},
+    {"vkCmdSetEvent2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetEvent2KHR)},
+    {"vkCmdResetEvent", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResetEvent)},
+    {"vkCmdResetEvent2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResetEvent2)},
+    {"vkCmdResetEvent2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdResetEvent2KHR)},
+    {"vkCmdWaitEvents", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWaitEvents)},
+    {"vkCmdWaitEvents2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWaitEvents2)},
+    {"vkCmdWaitEvents2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdWaitEvents2KHR)},
+    {"vkInvalidateMappedMemoryRanges", reinterpret_cast<PFN_vkVoidFunction>(&vkInvalidateMappedMemoryRanges)},
+    {"vkGetDeviceMemoryCommitment", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceMemoryCommitment)},
+    {"vkGetImageSparseMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSparseMemoryRequirements)},
+    {"vkGetImageSparseMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSparseMemoryRequirements2)},
+    {"vkGetImageSparseMemoryRequirements2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSparseMemoryRequirements2KHR)},
+    {"vkQueueBindSparse", reinterpret_cast<PFN_vkVoidFunction>(&vkQueueBindSparse)},
+    {"vkGetBufferDeviceAddress", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferDeviceAddress)},
+    {"vkGetBufferDeviceAddressKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferDeviceAddressKHR)},
+    {"vkGetBufferDeviceAddressEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkGetBufferDeviceAddressEXT)},
+    {"vkCmdCopyImage2", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImage2)},
+    {"vkCmdCopyImage2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyImage2KHR)},
+    {"vkCmdSetLineWidth", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetLineWidth)},
+    {"vkCmdSetDepthBounds", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBounds)},
+    {"vkCmdSetStencilCompareMask", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilCompareMask)},
+    {"vkCmdSetStencilWriteMask", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilWriteMask)},
+    {"vkCmdSetDepthBoundsTestEnable", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBoundsTestEnable)},
+    {"vkCmdSetDepthBoundsTestEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBoundsTestEnableEXT)},
+    {"vkCmdSetStencilOp", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilOp)},
+    {"vkCmdSetStencilOpEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetStencilOpEXT)},
+    {"vkCmdSetDepthBias2EXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthBias2EXT)},
+    {"vkCmdDrawIndirectCount", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndirectCount)},
+    {"vkCmdDrawIndirectCountKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndirectCountKHR)},
+    {"vkCmdDrawIndexedIndirectCount", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexedIndirectCount)},
+    {"vkCmdDrawIndexedIndirectCountKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndexedIndirectCountKHR)},
+    {"vkCmdCopyQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdCopyQueryPoolResults)},
+    {"vkCmdNextSubpass", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdNextSubpass)},
+    {"vkCmdExecuteCommands", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdExecuteCommands)},
+    {"vkCmdBindIndexBuffer2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindIndexBuffer2KHR)},
+    {"vkGetRenderingAreaGranularityKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetRenderingAreaGranularityKHR)},
+    {"vkGetDeviceImageSubresourceLayoutKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetDeviceImageSubresourceLayoutKHR)},
+    {"vkGetImageSubresourceLayout2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkGetImageSubresourceLayout2KHR)},
+    {"vkWaitForPresentKHR", reinterpret_cast<PFN_vkVoidFunction>(&vkWaitForPresentKHR)},
+    {"vkCmdSetTessellationDomainOriginEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetTessellationDomainOriginEXT)},
+    {"vkCmdSetDepthClampEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthClampEnableEXT)},
+    {"vkCmdSetPolygonModeEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetPolygonModeEXT)},
+    {"vkCmdSetRasterizationSamplesEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetRasterizationSamplesEXT)},
+    {"vkCmdSetSampleMaskEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetSampleMaskEXT)},
+    {"vkCmdSetAlphaToCoverageEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetAlphaToCoverageEnableEXT)},
+    {"vkCmdSetAlphaToOneEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetAlphaToOneEnableEXT)},
+    {"vkCmdSetLogicOpEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetLogicOpEnableEXT)},
+    {"vkCmdSetColorBlendEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetColorBlendEnableEXT)},
+    {"vkCmdSetColorBlendEquationEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetColorBlendEquationEXT)},
+    {"vkCmdSetColorWriteMaskEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetColorWriteMaskEXT)},
+    {"vkCmdSetRasterizationStreamEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetRasterizationStreamEXT)},
+    {"vkCmdSetConservativeRasterizationModeEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetConservativeRasterizationModeEXT)},
+    {"vkCmdSetExtraPrimitiveOverestimationSizeEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetExtraPrimitiveOverestimationSizeEXT)},
+    {"vkCmdSetDepthClipEnableEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetDepthClipEnableEXT)},
+    {"vkCmdSetLineRasterizationModeEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdSetLineRasterizationModeEXT)},
+    {"vkCmdBindTransformFeedbackBuffersEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBindTransformFeedbackBuffersEXT)},
+    {"vkCmdBeginTransformFeedbackEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginTransformFeedbackEXT)},
+    {"vkCmdEndTransformFeedbackEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndTransformFeedbackEXT)},
+    {"vkCmdDrawIndirectByteCountEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdDrawIndirectByteCountEXT)},
+    {"vkCmdBeginQueryIndexedEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdBeginQueryIndexedEXT)},
+    {"vkCmdEndQueryIndexedEXT", reinterpret_cast<PFN_vkVoidFunction>(&vkCmdEndQueryIndexedEXT)},
 };
 
 static const VkProcEntry kInstanceProcs[] = {
