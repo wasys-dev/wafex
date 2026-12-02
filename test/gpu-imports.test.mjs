@@ -1472,3 +1472,83 @@ test("GpuImports stress: ring/staging wraparound, context rebind, and memory.gro
     gpu2.close();
   }
 });
+
+test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and wraparound bounds", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4 });
+  const batches = [];
+  const gpu = createGpuImports({
+    memory,
+    maxContexts: 2,
+    onBatch: (b) => batches.push(b),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+
+  // Invalid context_create parameters
+  assert.equal(api.context_create(1, 1024, 256, 2048n, 256), -22); // non-BigInt ptr
+  assert.equal(api.context_create(1, -1n, 256, 2048n, 256), -22);
+  assert.equal(api.context_create(1, 1024n, 16, 2048n, 256), -22); // ringBytes <= header
+  assert.equal(api.context_create(1, BigInt(memory.buffer.byteLength), 256, 2048n, 256), -22);
+
+  // Bad ring header magic
+  const ringA = 4096;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + 128;
+  const stgA = 8192;
+  const dv = new DataView(memory.buffer);
+  dv.setUint32(ringA, 0xdeadbeef, true);
+  assert.equal(api.context_create(1, BigInt(ringA), ringBytes, BigInt(stgA), 256), -22);
+
+  // Valid contexts up to maxContexts=2, 3rd returns -ENOMEM (-12)
+  initRing(memory, ringA, ringBytes);
+  const ringB = 4608;
+  initRing(memory, ringB, ringBytes);
+  const ctx1 = api.context_create(1, BigInt(ringA), ringBytes, BigInt(stgA), 256);
+  const ctx2 = api.context_create(1, BigInt(ringB), ringBytes, BigInt(stgA), 256);
+  assert.ok(ctx1 > 0 && ctx2 > 0);
+  assert.equal(api.context_create(1, BigInt(ringB), ringBytes, BigInt(stgA), 256), -12);
+
+  // Destroy ctx2 and verify double-destroy/submit returns -EBADF (-9)
+  assert.equal(api.context_destroy(ctx2), 0);
+  assert.equal(api.context_destroy(ctx2), -9);
+  assert.equal(api.submit(ctx2, 0, FexGpuSubmitFlags.NONE), -9);
+
+  // Invalid writeOffset > dataBytes
+  assert.equal(api.submit(ctx1, 129, FexGpuSubmitFlags.NONE), -22);
+
+  // Packet length < 8 -> -EINVAL (-22)
+  const dataBase = ringA + FEX_GPU_RING_HEADER_BYTES;
+  writeHeader(dv, dataBase, FexGpuOpcode.NOP, 4);
+  assert.equal(api.submit(ctx1, 8, FexGpuSubmitFlags.NONE), -22);
+
+  // Packet length extending past writeOffset -> -EINVAL (-22)
+  writeHeader(dv, dataBase, FexGpuOpcode.NOP, 32);
+  assert.equal(api.submit(ctx1, 16, FexGpuSubmitFlags.NONE), -22);
+
+  // Unknown opcode -> -EINVAL (-22)
+  writeHeader(dv, dataBase, 0x7fff, 8);
+  assert.equal(api.submit(ctx1, 8, FexGpuSubmitFlags.NONE), -22);
+
+  // True command-ring wraparound: readOffset=96, writeOffset=16 (32B tail + 16B head)
+  dv.setUint32(ringA + 16, 96, true); // readOffset
+  writeHeader(dv, dataBase + 96, FexGpuOpcode.CLEAR_COLOR, 24);
+  dv.setFloat32(dataBase + 104, 0.25, true);
+  dv.setFloat32(dataBase + 108, 0.5, true);
+  dv.setFloat32(dataBase + 112, 0.75, true);
+  dv.setFloat32(dataBase + 116, 1.0, true);
+  writeHeader(dv, dataBase + 120, FexGpuOpcode.NOP, 8);
+  writeHeader(dv, dataBase, FexGpuOpcode.CLEAR, 16);
+  dv.setUint32(dataBase + 8, 0x4000, true);
+  assert.equal(api.submit(ctx1, 16, FexGpuSubmitFlags.PRESENT), 0);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].commands.length, 2);
+  assert.equal(batches[0].commands[0].type, FexGpuOpcode.CLEAR_COLOR);
+  assert.equal(batches[0].commands[1].type, FexGpuOpcode.CLEAR);
+  assert.equal(dv.getUint32(ringA + 16, true), 16);
+  assert.equal(dv.getUint32(ringA + 20, true), 16); // writeOffset
+  assert.equal(dv.getUint32(ringA + 24, true), 1); // submit_seq
+
+  // Retire invalidates remaining contexts
+  gpu.retire();
+  assert.equal(api.submit(ctx1, 0, FexGpuSubmitFlags.NONE), -9);
+  assert.equal(api.context_destroy(ctx1), -9);
+  assert.equal(api.context_create(1, BigInt(ringA), ringBytes, BigInt(stgA), 256), -22);
+});
