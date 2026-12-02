@@ -340,7 +340,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     all_text = "\n".join(console_lines) + "\n" + tail_text
     seen: set[str] = set()
     diag_keys = (
-        "DXVK_", "[fex-vk", "[fex-thr]", "[fex-sample]", "[fex-slow-sys]",
+        "DXVK_", "[fex-vk", "[fex-thr]", "[fex-sample]", "[fex-slow-sys]", "[fex-mmap",
         "[TID", "loaddll", "DXVK_RUNNER_", "err:", "warn:", "info:", "debug:", "::vm-test::",
     )
     for line in all_text.splitlines():
