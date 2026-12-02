@@ -373,3 +373,58 @@ test('GeneratedCodeArena three-way free-list coalescing and tail reclaim', () =>
   arena.release(full);
   arena.close();
 });
+
+test('GeneratedCodeArena multi-growth stress and publish rollback preserve slots, bytes, and live leases', () => {
+  const memory = testMemory();
+  const leaf = generatedModule([add(1)]);
+  const pair = generatedModule([add(2), add(3)]);
+  const badAbi = generatedModule([local0], { valueType: i32 });
+  const badCompile = generatedModule([[0xff]]);
+  const badLink = generatedModule([add(4)], { maximum: memoryMaximum - 1 });
+
+  const arena = makeArena(memory, { maxSlots: 24, maxBytes: 24 * leaf.byteLength });
+  const leases = [];
+
+  // Grow table across multiple doublings while injecting failing publish() calls
+  for (let i = 0; i < 8; i++) {
+    const l = arena.publish(leaf, 1);
+    leases.push(l);
+    assert.throws(() => arena.publish(badAbi, 1), TypeError);
+    assert.throws(() => arena.publish(badCompile, 1), WebAssembly.CompileError);
+    assert.throws(() => arena.publish(badLink, 1), WebAssembly.LinkError);
+    const p = arena.publish(pair, 2);
+    assert.equal(p.firstSlot, l.firstSlot + 1);
+    leases.push(p);
+  }
+
+  // 8 * (1 + 2) = 24 slots used; next publish must fail with RangeError without side effects
+  assert.throws(() => arena.publish(leaf, 1), RangeError);
+
+  // Verify every live lease across all grown table regions still executes accurately
+  for (let i = 0; i < leases.length; i++) {
+    const lease = leases[i];
+    if (lease.functionCount === 1) {
+      assert.equal(arena.invoke(lease, 0, 10n), 11n);
+    } else {
+      assert.equal(arena.invoke(lease, 0, 10n), 12n);
+      assert.equal(arena.invoke(lease, 1, 10n), 13n);
+    }
+  }
+
+  // Release middle pair, verify rollback on oversized 3-block publish, then reuse exact 2-slot gap
+  const releasedPair = leases[5];
+  assert.equal(releasedPair.functionCount, 2);
+  assert.equal(arena.release(releasedPair), true);
+  assert.throws(() => arena.publish(generatedModule([add(1), add(2), add(3)]), 3), RangeError);
+  const reused = arena.publish(pair, 2);
+  assert.equal(reused.firstSlot, releasedPair.firstSlot);
+  assert.equal(arena.invoke(reused, 1, 7n), 10n);
+
+  arena.release(reused);
+  for (let i = 0; i < leases.length; i++) {
+    if (i !== 5) {
+      assert.equal(arena.release(leases[i]), true);
+    }
+  }
+  arena.close();
+});

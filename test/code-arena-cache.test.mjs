@@ -234,3 +234,63 @@ test("PersistentCodeCache hydrates ArrayBuffer and Uint8Array rows from IndexedD
     }
   }
 });
+
+test("PersistentCodeCache LRU eviction stress with hot/cold churn and maxEntries=1", () => {
+  let compileCount = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 4,
+    compileModule: (bytes) => {
+      compileCount++;
+      return new WebAssembly.Module(bytes);
+    },
+  });
+
+  const mods = Array.from({ length: 10 }, (_, i) => makeWasm64Module(BigInt(i + 1)));
+  const hashes = mods.map((m) => hashWasmBytes(m));
+
+  // Populate 0..3
+  for (let i = 0; i < 4; i++) {
+    cache.getOrCompile(mods[i]);
+  }
+  assert.equal(compileCount, 4);
+  assert.equal(cache.getStats().entries, 4);
+
+  // Keep 0 and 1 hot while churning 4..9 through the remaining 2 slots
+  for (let i = 4; i < mods.length; i++) {
+    cache.getOrCompile(mods[0]);
+    cache.getOrCompile(mods[1]);
+    cache.getOrCompile(mods[i]);
+  }
+
+  const stats = cache.getStats();
+  assert.equal(stats.entries, 4);
+  assert.equal(compileCount, 10);
+  assert.ok(cache.get(hashes[0]) instanceof WebAssembly.Module);
+  assert.ok(cache.get(hashes[1]) instanceof WebAssembly.Module);
+  assert.ok(cache.get(hashes[8]) instanceof WebAssembly.Module);
+  assert.ok(cache.get(hashes[9]) instanceof WebAssembly.Module);
+  for (let i = 2; i < 8; i++) {
+    assert.equal(cache.get(hashes[i]), undefined);
+  }
+
+  // Re-inserting an evicted entry recompiles once and evicts the oldest remaining entry (0)
+  cache.getOrCompile(mods[2]);
+  assert.equal(compileCount, 11);
+  assert.equal(cache.get(hashes[0]), undefined);
+
+  // maxEntries=1 rapid replacement
+  let singleCompiles = 0;
+  const single = createPersistentCodeCache({
+    maxEntries: 1,
+    compileModule: (bytes) => {
+      singleCompiles++;
+      return new WebAssembly.Module(bytes);
+    },
+  });
+  single.getOrCompile(mods[0]);
+  single.getOrCompile(mods[0]);
+  single.getOrCompile(mods[1]);
+  assert.equal(single.get(hashes[0]), undefined);
+  assert.ok(single.get(hashes[1]) instanceof WebAssembly.Module);
+  assert.equal(singleCompiles, 2);
+});
