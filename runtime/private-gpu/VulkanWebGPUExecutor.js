@@ -1347,7 +1347,8 @@ export function createVulkanWebGPUExecutor({
     let passLastPipeline = null;
     const passLastBindGroups = new Map();
     const passLastVertexBuffers = new Map();
-    let passLastIndexBuffer = null;
+    const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
+    const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
     let pushSlotIndex = 0;
@@ -1438,7 +1439,7 @@ export function createVulkanWebGPUExecutor({
       passLastPipeline = null;
       passLastBindGroups.clear();
       passLastVertexBuffers.clear();
-      passLastIndexBuffer = null;
+      passLastIndexBuffer.buf = null;
     };
     const beginRenderPassSafe = (rpDesc) => {
       resetRenderPassCache();
@@ -2524,13 +2525,19 @@ export function createVulkanWebGPUExecutor({
           const dynOff = hasDyn ? (cmd.dynamicOffset | 0) : null;
           if (targetPass === renderPass) {
             const cached = passLastBindGroups.get(cmd.setIndex);
-            if (cached && cached.obj === boundObj && cached.dynOff === dynOff) {
-              break;
+            if (cached) {
+              if (cached.obj === boundObj && cached.dynOff === dynOff) {
+                break;
+              }
+              cached.obj = boundObj;
+              cached.dynOff = dynOff;
+            } else {
+              passLastBindGroups.set(cmd.setIndex, { obj: boundObj, dynOff });
             }
-            passLastBindGroups.set(cmd.setIndex, { obj: boundObj, dynOff });
           }
           if (hasDyn) {
-            targetPass.setBindGroup(cmd.setIndex, boundObj, [dynOff]);
+            dynOffsetScratch[0] = dynOff;
+            targetPass.setBindGroup(cmd.setIndex, boundObj, dynOffsetScratch);
           } else {
             targetPass.setBindGroup(cmd.setIndex, boundObj);
           }
@@ -2540,7 +2547,13 @@ export function createVulkanWebGPUExecutor({
           const buf = getBufferFast(cmd.bufferId);
           if (renderPass && buf) {
             const cached = passLastVertexBuffers.get(cmd.firstBinding);
-            if (!cached || cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
+            if (cached) {
+              if (cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
+                cached.buf = buf;
+                cached.offset = cmd.offsetBytes;
+                renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
+              }
+            } else {
               passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
               renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
             }
@@ -2552,31 +2565,40 @@ export function createVulkanWebGPUExecutor({
           if (renderPass && buf && typeof renderPass.setIndexBuffer === "function") {
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
             if (
-              !passLastIndexBuffer ||
               passLastIndexBuffer.buf !== buf ||
               passLastIndexBuffer.indexFormat !== indexFormat ||
               passLastIndexBuffer.offset !== cmd.offsetBytes
             ) {
-              passLastIndexBuffer = { buf, indexFormat, offset: cmd.offsetBytes };
+              passLastIndexBuffer.buf = buf;
+              passLastIndexBuffer.indexFormat = indexFormat;
+              passLastIndexBuffer.offset = cmd.offsetBytes;
               renderPass.setIndexBuffer(buf, indexFormat, cmd.offsetBytes);
             }
           }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
-          runDrawSafe(() => renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance));
+          if (renderPass) {
+            try {
+              resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+              renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
+              didDrawSincePush = true;
+            } catch {}
+          }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
-          if (typeof renderPass?.drawIndexed === "function") {
-            runDrawSafe(() =>
+          if (renderPass && typeof renderPass.drawIndexed === "function") {
+            try {
+              resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
               renderPass.drawIndexed(
                 cmd.indexCount,
                 cmd.instanceCount,
                 cmd.firstIndex,
                 cmd.vertexOffset,
                 cmd.firstInstance,
-              ),
-            );
+              );
+              didDrawSincePush = true;
+            } catch {}
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:

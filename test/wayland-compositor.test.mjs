@@ -246,3 +246,37 @@ test("WaylandCompositor auto-focuses first xdg_toplevel commit with wl_keyboard.
   assert.deepEqual(detached, { surfaceId: surf, dispHandle: 0, width: 0, height: 0 });
   assert.equal(compositor.surfaces.get(surf).committed.bufferId, 0);
 });
+
+test("WaylandCompositor merges incremental damage rects without intermediate allocations and resets MRU cache on destroy", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const presents = [];
+  const mockDisplay = {
+    surface_create: () => 1,
+    surface_destroy: () => 0,
+    surface_present: (h, x, y, w, h2) => {
+      presents.push([x, y, w, h2]);
+      return 0;
+    },
+  };
+  const compositor = createWaylandCompositor({ memory, display: mockDisplay });
+  const pool = compositor.createShmPool(0n, 4096);
+  const buf = compositor.createShmBuffer(pool, 0, 16, 16, 64, WL_SHM_FORMAT_ARGB8888);
+  const surf = compositor.createSurface();
+
+  // First commit presents full surface regardless of damage
+  compositor.attach(surf, buf);
+  compositor.commit(surf);
+  assert.deepEqual(presents[0], [0, 0, 16, 16]);
+
+  // Multiple damage rects + negative/overhanging + zero-area rects merge into [1, 2, 15, 10]
+  compositor.attach(surf, buf);
+  compositor.damage(surf, 0, 0, 0, 0);
+  compositor.damage(surf, 2, 3, 4, 5);
+  compositor.damage(surf, 1, 2, 20, 10);
+  compositor.commit(surf);
+  assert.deepEqual(presents[1], [1, 2, 15, 10]);
+
+  // Destroy clears MRU cache so subsequent attach throws
+  compositor.destroySurface(surf);
+  assert.throws(() => compositor.attach(surf, buf), /unknown wl_surface/);
+});

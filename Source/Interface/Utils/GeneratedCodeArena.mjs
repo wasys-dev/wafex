@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
 
+const BLOCK_EXPORT_NAMES = Array.from({ length: 32 }, (_, i) => `b${i}`);
+
 /** Own raw generated code separately from the process dynamic-linker table.
  * maxSlots counts callable entries, excluding reserved null slot zero;
  * maxBytes bounds live input bytes, not engine native-code allocation.
@@ -9,6 +11,7 @@ export class GeneratedCodeArena {
   #memory;
   #helpers;
   #table;
+  #tableLength = 1;
   #funcs = [null];
   #maxSlots;
   #maxBytes;
@@ -69,8 +72,15 @@ export class GeneratedCodeArena {
       throw new RangeError("invalid generated function count");
     if (bytes.byteLength > this.#maxBytes - this.#bytes)
       throw new RangeError("generated code byte capacity exceeded");
-    const freeIndex = this.#free.findIndex((range) => range.count >= functionCount);
-    const firstSlot = freeIndex < 0 ? this.#nextSlot : this.#free[freeIndex].first;
+    const free = this.#free;
+    let freeIndex = -1;
+    for (let i = 0; i < free.length; i++) {
+      if (free[i].count >= functionCount) {
+        freeIndex = i;
+        break;
+      }
+    }
+    const firstSlot = freeIndex < 0 ? this.#nextSlot : free[freeIndex].first;
     if (functionCount > this.#maxSlots + 1 - firstSlot)
       throw new RangeError("generated code slot capacity exceeded");
 
@@ -99,18 +109,20 @@ export class GeneratedCodeArena {
       this.#leases.set(lease, record);
       this.#lastLease = lease;
       this.#lastRecord = record;
-      const currentLength = BigInt(this.#table.length);
-      const requiredLength = BigInt(end);
-      if (requiredLength > currentLength) {
-        const maximumLength = BigInt(this.#maxSlots) + 1n;
-        let capacity = currentLength * 2n;
-        if (capacity < requiredLength) capacity = requiredLength;
+      const currentLength = this.#tableLength;
+      if (end > currentLength) {
+        const maximumLength = this.#maxSlots + 1;
+        let capacity = currentLength * 2;
+        if (capacity < end) capacity = end;
         if (capacity > maximumLength) capacity = maximumLength;
         // Spare entries stay null. Only the slots installed below are leased.
-        this.#table.grow(capacity - currentLength, null);
+        this.#table.grow(BigInt(capacity - currentLength), null);
+        this.#tableLength = capacity;
       }
+      const exports = instance.exports;
       for (; installed < functionCount; installed++) {
-        const fn = instance.exports[`b${installed}`];
+        const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
+        const fn = exports[exportName];
         this.#table.set(BigInt(firstSlot + installed), fn);
         this.#funcs[firstSlot + installed] = fn;
       }
@@ -176,28 +188,35 @@ export class GeneratedCodeArena {
     }
     this.#leases.delete(lease);
     this.#bytes -= record.bytes;
-    const range = { first: record.firstSlot, count: record.functionCount };
-    let index = this.#free.findIndex((entry) => entry.first > range.first);
-    if (index < 0) index = this.#free.length;
-    this.#free.splice(index, 0, range);
-    if (index > 0) {
-      const previous = this.#free[index - 1];
-      if (previous.first + previous.count === range.first) {
-        previous.count += range.count;
-        this.#free.splice(index, 1);
-        index--;
+    const first = record.firstSlot;
+    const count = record.functionCount;
+    const free = this.#free;
+    let index = free.length;
+    for (let i = 0; i < free.length; i++) {
+      if (free[i].first > first) {
+        index = i;
+        break;
       }
     }
-    const merged = this.#free[index];
-    const next = this.#free[index + 1];
-    if (next && merged.first + merged.count === next.first) {
-      merged.count += next.count;
-      this.#free.splice(index + 1, 1);
+    const prev = index > 0 ? free[index - 1] : null;
+    const next = index < free.length ? free[index] : null;
+    const mergePrev = prev !== null && prev.first + prev.count === first;
+    const mergeNext = next !== null && first + count === next.first;
+    if (mergePrev && mergeNext) {
+      prev.count += count + next.count;
+      free.splice(index, 1);
+    } else if (mergePrev) {
+      prev.count += count;
+    } else if (mergeNext) {
+      next.first = first;
+      next.count += count;
+    } else {
+      free.splice(index, 0, { first, count });
     }
-    const last = this.#free.at(-1);
+    const last = free.length > 0 ? free[free.length - 1] : null;
     if (last && last.first + last.count === this.#nextSlot) {
       this.#nextSlot = last.first;
-      this.#free.pop();
+      free.pop();
     }
     return true;
   }

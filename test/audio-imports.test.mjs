@@ -397,3 +397,47 @@ test("WebAudioPlayer mono/stereo buffersource deinterleaving, monotonic scheduli
   assert.equal(events.filter((e) => e.type === "open").length, 2);
   player.close();
 });
+
+test("AudioImports handles pow2 vs non-pow2 frameBytes, partial-frame tail retention, and memory.grow refresh", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 3 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c.samples.slice()),
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  // 3-channel S16LE -> 6 bytes/frame (non-power-of-2)
+  const ringOffset = 4096;
+  const capBytes = 24; // 4 frames
+  const h = api.stream_open(48000, 3, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  assert.ok(h > 0);
+  const s = audio.getStream(h);
+  assert.equal(s.frameBytes, 6);
+
+  // Write 8 bytes (1 complete 6-byte frame + 2-byte partial tail)
+  const partial = new Uint8Array(8);
+  const dv = new DataView(partial.buffer);
+  dv.setInt16(0, 16384, true);
+  dv.setInt16(2, -16384, true);
+  dv.setInt16(4, 8192, true);
+  dv.setInt16(6, 16384, true); // first sample of frame 2
+  writeRingBytes(memory, ringOffset, capBytes, partial);
+  assert.equal(api.stream_write_notify(h, 8), 8);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].length, 3);
+
+  // Grow memory and supply remaining 4 bytes of frame 2
+  memory.grow(1);
+  const tail = new Uint8Array(4);
+  const dv2 = new DataView(tail.buffer);
+  dv2.setInt16(0, -8192, true);
+  dv2.setInt16(2, 0, true);
+  writeRingBytes(memory, ringOffset, capBytes, tail);
+  assert.equal(api.stream_write_notify(h, 4), 6);
+  assert.equal(chunks.length, 2);
+  assert.ok(Math.abs(chunks[1][0] - 0.5) < 1e-3);
+  assert.ok(Math.abs(chunks[1][1] + 0.25) < 1e-3);
+  assert.equal(chunks[1][2], 0);
+  audio.retire();
+});

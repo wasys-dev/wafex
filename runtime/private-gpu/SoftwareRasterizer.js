@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+const IS_LITTLE_ENDIAN = (() => {
+  const buf = new ArrayBuffer(4);
+  new Uint32Array(buf)[0] = 0x01020304;
+  return new Uint8Array(buf)[0] === 4;
+})();
+
 function clampByte(v) {
   const n = Math.round(v * 255);
   return n < 0 ? 0 : n > 255 ? 255 : n;
@@ -14,6 +20,23 @@ export function clearRgbaBuffer(fb, width, height, viewport, r, g, b, a) {
   const vy = viewport ? Math.max(0, viewport.y | 0) : 0;
   const vw = viewport ? Math.min(width - vx, viewport.width >>> 0) : width;
   const vh = viewport ? Math.min(height - vy, viewport.height >>> 0) : height;
+  if (vw <= 0 || vh <= 0) return;
+
+  if (IS_LITTLE_ENDIAN && ArrayBuffer.isView(fb) && (fb.byteOffset & 3) === 0 && (fb.byteLength & 3) === 0) {
+    const rgba32 = (cr | (cg << 8) | (cb << 16) | (ca << 24)) >>> 0;
+    const fb32 = new Uint32Array(fb.buffer, fb.byteOffset, fb.byteLength >>> 2);
+    if (vx === 0 && vw === width) {
+      fb32.fill(rgba32, vy * width, (vy + vh) * width);
+      return;
+    }
+    const yEnd = vy + vh;
+    for (let y = vy; y < yEnd; y++) {
+      const rowStart = y * width + vx;
+      fb32.fill(rgba32, rowStart, rowStart + vw);
+    }
+    return;
+  }
+
   for (let y = vy; y < vy + vh; y++) {
     let off = (y * width + vx) * 4;
     for (let x = 0; x < vw; x++) {
@@ -53,69 +76,99 @@ export function drawTrianglesToRgbaBuffer(
     : null;
   const effectiveStride = stride > 0 ? stride : 8;
 
-  const readNdcVertex = (index) => {
+  const halfW = vw * 0.5;
+  const halfH = vh * 0.5;
+  const centerX = vx + halfW;
+  const centerY = vy + halfH;
+  const viewLen = view ? view.byteLength : 0;
+
+  const readScreenX = (index) => {
+    let nx;
     if (view) {
       const byteOff = offset + index * effectiveStride;
-      if (byteOff + 8 <= view.byteLength) {
-        return [view.getFloat32(byteOff, true), view.getFloat32(byteOff + 4, true)];
+      if (byteOff + 8 <= viewLen) {
+        nx = view.getFloat32(byteOff, true);
+        return centerX + nx * halfW;
       }
     }
     const mod = index % 3;
-    if (mod === 0) return [0.0, 0.5];
-    if (mod === 1) return [-0.5, -0.5];
-    return [0.5, -0.5];
+    nx = mod === 0 ? 0.0 : mod === 1 ? -0.5 : 0.5;
+    return centerX + nx * halfW;
   };
 
-  const toScreen = ([nx, ny]) => [
-    vx + (nx * 0.5 + 0.5) * vw,
-    vy + (0.5 - ny * 0.5) * vh,
-  ];
-
-  const defaultColors = [
-    [255, 64, 64, 255],
-    [64, 255, 64, 255],
-    [64, 64, 255, 255],
-  ];
+  const readScreenY = (index) => {
+    let ny;
+    if (view) {
+      const byteOff = offset + index * effectiveStride;
+      if (byteOff + 8 <= viewLen) {
+        ny = view.getFloat32(byteOff + 4, true);
+        return centerY - ny * halfH;
+      }
+    }
+    const mod = index % 3;
+    ny = mod === 0 ? 0.5 : -0.5;
+    return centerY - ny * halfH;
+  };
 
   for (let i = 0; i + 2 < count; i += 3) {
-    const p0 = toScreen(readNdcVertex(first + i));
-    const p1 = toScreen(readNdcVertex(first + i + 1));
-    const p2 = toScreen(readNdcVertex(first + i + 2));
+    const idx0 = first + i;
+    const x0 = readScreenX(idx0);
+    const y0 = readScreenY(idx0);
+    const x1 = readScreenX(idx0 + 1);
+    const y1 = readScreenY(idx0 + 1);
+    const x2 = readScreenX(idx0 + 2);
+    const y2 = readScreenY(idx0 + 2);
 
-    const area = edgeFn(p0[0], p0[1], p1[0], p1[1], p2[0], p2[1]);
+    const area = edgeFn(x0, y0, x1, y1, x2, y2);
     if (area === 0) continue;
     const sign = area > 0 ? 1 : -1;
+    const invArea = 1 / Math.abs(area);
 
-    const minX = Math.max(vx, Math.floor(Math.min(p0[0], p1[0], p2[0])));
-    const maxX = Math.min(vx + vw - 1, Math.ceil(Math.max(p0[0], p1[0], p2[0])));
-    const minY = Math.max(vy, Math.floor(Math.min(p0[1], p1[1], p2[1])));
-    const maxY = Math.min(vy + vh - 1, Math.ceil(Math.max(p0[1], p1[1], p2[1])));
+    const minX = Math.max(vx, Math.floor(Math.min(x0, x1, x2)));
+    const maxX = Math.min(vx + vw - 1, Math.ceil(Math.max(x0, x1, x2)));
+    const minY = Math.max(vy, Math.floor(Math.min(y0, y1, y2)));
+    const maxY = Math.min(vy + vh - 1, Math.ceil(Math.max(y0, y1, y2)));
+    if (minX > maxX || minY > maxY) continue;
+
+    const dx0 = (y2 - y1) * sign;
+    const dy0 = -(x2 - x1) * sign;
+    const dx1 = (y0 - y2) * sign;
+    const dy1 = -(x0 - x2) * sign;
+    const dx2 = (y1 - y0) * sign;
+    const dy2 = -(x1 - x0) * sign;
+
+    const startPx = minX + 0.5;
+    const startPy = minY + 0.5;
+    let w0Row = edgeFn(x1, y1, x2, y2, startPx, startPy) * sign;
+    let w1Row = edgeFn(x2, y2, x0, y0, startPx, startPy) * sign;
+    let w2Row = edgeFn(x0, y0, x1, y1, startPx, startPy) * sign;
+    let rowBaseOff = (minY * width + minX) * 4;
+    const rowStrideBytes = width * 4;
 
     for (let y = minY; y <= maxY; y++) {
+      let w0 = w0Row;
+      let w1 = w1Row;
+      let w2 = w2Row;
+      let off = rowBaseOff;
       for (let x = minX; x <= maxX; x++) {
-        const px = x + 0.5;
-        const py = y + 0.5;
-        const w0 = edgeFn(p1[0], p1[1], p2[0], p2[1], px, py) * sign;
-        const w1 = edgeFn(p2[0], p2[1], p0[0], p0[1], px, py) * sign;
-        const w2 = edgeFn(p0[0], p0[1], p1[0], p1[1], px, py) * sign;
         if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-          const inv = 1 / Math.abs(area);
-          const b0 = w0 * inv;
-          const b1 = w1 * inv;
-          const b2 = w2 * inv;
-          const off = (y * width + x) * 4;
-          fb[off] = Math.round(
-            b0 * defaultColors[0][0] + b1 * defaultColors[1][0] + b2 * defaultColors[2][0],
-          );
-          fb[off + 1] = Math.round(
-            b0 * defaultColors[0][1] + b1 * defaultColors[1][1] + b2 * defaultColors[2][1],
-          );
-          fb[off + 2] = Math.round(
-            b0 * defaultColors[0][2] + b1 * defaultColors[1][2] + b2 * defaultColors[2][2],
-          );
+          const b0 = w0 * invArea;
+          const b1 = w1 * invArea;
+          const b2 = w2 * invArea;
+          fb[off] = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
+          fb[off + 1] = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
+          fb[off + 2] = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
           fb[off + 3] = 255;
         }
+        w0 += dx0;
+        w1 += dx1;
+        w2 += dx2;
+        off += 4;
       }
+      w0Row += dy0;
+      w1Row += dy1;
+      w2Row += dy2;
+      rowBaseOff += rowStrideBytes;
     }
   }
 }

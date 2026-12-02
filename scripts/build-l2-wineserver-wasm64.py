@@ -367,8 +367,16 @@ def main():
                 report["errorTail"] = err2
             else:
                 wineserver_bin = wasm_server_dir / "server" / "wineserver"
-                if wineserver_bin.is_file():
+                if not wineserver_bin.is_file():
+                    build_failed = True
+                    report["wasmMagicValid"] = False
+                    report["errorTail"] = f"missing wineserver binary: {wineserver_bin}"
+                else:
                     report["wineserverBinary"] = str(wineserver_bin)
+                    with wineserver_bin.open("rb") as fh:
+                        magic = fh.read(8)
+                    wasm_valid = magic == b"\x00asm\x01\x00\x00\x00"
+                    report["wasmMagicValid"] = wasm_valid
                     file_proc = subprocess.run(
                         ["file", str(wineserver_bin)],
                         text=True,
@@ -377,6 +385,12 @@ def main():
                     )
                     if file_proc.returncode == 0:
                         report["fileOutput"] = file_proc.stdout.strip()
+                    if not wasm_valid:
+                        build_failed = True
+                        report["errorTail"] = (
+                            f"wineserver is not a valid WebAssembly v1 binary "
+                            f"(magic={magic!r})"
+                        )
         report["buildSucceeded"] = not build_failed
 
     if args.output_json is not None:

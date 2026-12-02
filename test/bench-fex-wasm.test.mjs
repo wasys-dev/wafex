@@ -7,6 +7,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "../runtime/private-gpu/SoftwareRasterizer.js";
+
 const BENCH_SCRIPT = fileURLToPath(new URL("../scripts/bench-fex-wasm.mjs", import.meta.url));
 
 test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_reuse, and --compare", () => {
@@ -37,6 +39,10 @@ test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_re
     assert.equal(report1.benchmarks.audio_pcm_ring_throughput.metric, "audio_pcm_ring_throughput");
     assert.equal(report1.benchmarks.audio_pcm_ring_throughput.unit, "MiB/s");
     assert.ok(report1.benchmarks.audio_pcm_ring_throughput.value > 0);
+    assert.ok(report1.benchmarks.software_rasterizer_throughput);
+    assert.equal(report1.benchmarks.software_rasterizer_throughput.metric, "software_rasterizer_throughput");
+    assert.equal(report1.benchmarks.software_rasterizer_throughput.unit, "MiB/s");
+    assert.ok(report1.benchmarks.software_rasterizer_throughput.value > 0);
 
     for (const [name, entry] of Object.entries(report1.benchmarks)) {
       assert.equal(entry.details.medianOf, 3, `${name} should record medianOf=3`);
@@ -77,4 +83,30 @@ test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_re
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("SoftwareRasterizer clearRgbaBuffer and drawTrianglesToRgbaBuffer handle aligned/unaligned buffers and sub-viewports", () => {
+  const width = 16;
+  const height = 16;
+  const fb = new Uint8Array(width * height * 4);
+  clearRgbaBuffer(fb, width, height, null, 0, 0, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 0, 0, 255]);
+
+  // Sub-viewport clear leaves outside pixels untouched
+  clearRgbaBuffer(fb, width, height, { x: 4, y: 4, width: 4, height: 4 }, 1, 0, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 0, 0, 255]);
+  const insideOff = (4 * width + 4) * 4;
+  assert.deepEqual(Array.from(fb.subarray(insideOff, insideOff + 4)), [255, 0, 0, 255]);
+
+  // Unaligned byteOffset fallback
+  const backing = new Uint8Array(width * height * 4 + 1);
+  const unalignedFb = backing.subarray(1);
+  clearRgbaBuffer(unalignedFb, width, height, null, 0, 1, 0, 1);
+  assert.deepEqual(Array.from(unalignedFb.subarray(0, 4)), [0, 255, 0, 255]);
+
+  // Rasterize default triangle in center and verify center pixel is shaded with alpha 255
+  drawTrianglesToRgbaBuffer(fb, width, height, { x: 0, y: 0, width, height }, { count: 3 });
+  const centerOff = (8 * width + 8) * 4;
+  assert.equal(fb[centerOff + 3], 255);
+  assert.ok(fb[centerOff] > 0 || fb[centerOff + 1] > 0 || fb[centerOff + 2] > 0);
 });

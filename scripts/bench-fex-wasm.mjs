@@ -23,6 +23,7 @@ import {
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import { translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
 import { createVulkanWebGPUExecutor, FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
+import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "../runtime/private-gpu/SoftwareRasterizer.js";
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
@@ -692,6 +693,29 @@ function benchAudioPcmRingThroughput() {
   };
 }
 
+function benchSoftwareRasterizerThroughput() {
+  const width = 256;
+  const height = 256;
+  const fb = new Uint8Array(width * height * 4);
+  const viewport = { x: 0, y: 0, width, height };
+  const iterations = 40;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    clearRgbaBuffer(fb, width, height, viewport, 0.1, 0.2, 0.3, 1.0);
+    drawTrianglesToRgbaBuffer(fb, width, height, viewport, { count: 3 });
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  const totalMiB = (iterations * fb.byteLength) / (1024 * 1024);
+  return {
+    metric: "software_rasterizer_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { width, height },
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.compare && args.compare.length === 2) {
@@ -712,6 +736,7 @@ async function main() {
     display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
     gpu_submit_batch_latency: await sampleMedian(benchGpuSubmitBatchLatency, args.samples),
     audio_pcm_ring_throughput: await sampleMedian(benchAudioPcmRingThroughput, args.samples),
+    software_rasterizer_throughput: await sampleMedian(benchSoftwareRasterizerThroughput, args.samples),
   };
 
   let browser = null;

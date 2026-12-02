@@ -24,23 +24,14 @@ function toDisplayPixelFormat(wlFormat) {
   }
 }
 
-function mergeRects(rects, maxW, maxH) {
-  if (!rects.length) return { x: 0, y: 0, width: maxW, height: maxH };
-  let minX = maxW;
-  let minY = maxH;
-  let maxX = 0;
-  let maxY = 0;
-  for (const r of rects) {
-    const rx = Math.max(0, r.x | 0);
-    const ry = Math.max(0, r.y | 0);
-    const rw = Math.max(0, r.width | 0);
-    const rh = Math.max(0, r.height | 0);
-    if (rw === 0 || rh === 0) continue;
-    minX = Math.min(minX, rx);
-    minY = Math.min(minY, ry);
-    maxX = Math.max(maxX, Math.min(maxW, rx + rw));
-    maxY = Math.max(maxY, Math.min(maxH, ry + rh));
-  }
+const EMPTY_KEYS = Object.freeze([]);
+
+function resolveDamageBox(p, maxW, maxH) {
+  if (!p.hasDamage) return { x: 0, y: 0, width: maxW, height: maxH };
+  const minX = p.damageMinX;
+  const minY = p.damageMinY;
+  const maxX = p.damageMaxX < maxW ? p.damageMaxX : maxW;
+  const maxY = p.damageMaxY < maxH ? p.damageMaxY : maxH;
   if (maxX <= minX || maxY <= minY) {
     return { x: 0, y: 0, width: maxW, height: maxH };
   }
@@ -81,6 +72,17 @@ export function createWaylandCompositor({
   const shmPools = new Map();
   const shmBuffers = new Map();
   const surfaces = new Map();
+  let lastSurfaceId = -1;
+  let lastSurface = null;
+  function getSurfaceFast(surfaceId) {
+    if (surfaceId === lastSurfaceId && lastSurface !== null) return lastSurface;
+    const surf = surfaces.get(surfaceId);
+    if (surf) {
+      lastSurfaceId = surfaceId;
+      lastSurface = surf;
+    }
+    return surf;
+  }
   const xdgSurfaces = new Map();
   const toplevels = new Map();
   const positioners = new Map();
@@ -161,14 +163,19 @@ export function createWaylandCompositor({
 
   function createSurface() {
     const id = nextSurfaceId++;
-    surfaces.set(id, {
+    const surf = {
       id,
+      isToplevel: false,
       pending: {
         bufferId: 0,
         hasAttach: false,
         dx: 0,
         dy: 0,
-        damage: [],
+        hasDamage: false,
+        damageMinX: 0x7fffffff,
+        damageMinY: 0x7fffffff,
+        damageMaxX: 0,
+        damageMaxY: 0,
         gpuSurface: null,
         callbacks: [],
       },
@@ -182,19 +189,19 @@ export function createWaylandCompositor({
         guestPtr: 0n,
         gpuSurface: null,
       },
-    });
+    };
+    surfaces.set(id, surf);
+    lastSurfaceId = id;
+    lastSurface = surf;
     return id;
   }
 
   function isToplevelSurface(surfaceId) {
-    for (const tl of toplevels.values()) {
-      if (tl.surfaceId === surfaceId) return true;
-    }
-    return false;
+    return Boolean(getSurfaceFast(surfaceId)?.isToplevel);
   }
 
   function attach(surfaceId, bufferId, dx = 0, dy = 0) {
-    const surf = surfaces.get(surfaceId);
+    const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
     surf.pending.bufferId = bufferId | 0;
     surf.pending.hasAttach = true;
@@ -203,7 +210,7 @@ export function createWaylandCompositor({
   }
 
   function attachGpuSurface(surfaceId, { gpuCtxHandle, dispHandle = 0, width, height, format = WL_SHM_FORMAT_ARGB8888 }) {
-    const surf = surfaces.get(surfaceId);
+    const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
     surf.pending.gpuSurface = {
       gpuCtxHandle: gpuCtxHandle | 0,
@@ -215,19 +222,39 @@ export function createWaylandCompositor({
   }
 
   function damage(surfaceId, x, y, width, height) {
-    const surf = surfaces.get(surfaceId);
+    const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
-    surf.pending.damage.push({ x: x | 0, y: y | 0, width: width | 0, height: height | 0 });
+    const rw = width | 0;
+    const rh = height | 0;
+    if (rw <= 0 || rh <= 0) return;
+    const rx = (x | 0) < 0 ? 0 : (x | 0);
+    const ry = (y | 0) < 0 ? 0 : (y | 0);
+    const xEnd = (x | 0) + rw;
+    const yEnd = (y | 0) + rh;
+    if (xEnd <= rx || yEnd <= ry) return;
+    const p = surf.pending;
+    if (!p.hasDamage) {
+      p.hasDamage = true;
+      p.damageMinX = rx;
+      p.damageMinY = ry;
+      p.damageMaxX = xEnd;
+      p.damageMaxY = yEnd;
+    } else {
+      if (rx < p.damageMinX) p.damageMinX = rx;
+      if (ry < p.damageMinY) p.damageMinY = ry;
+      if (xEnd > p.damageMaxX) p.damageMaxX = xEnd;
+      if (yEnd > p.damageMaxY) p.damageMaxY = yEnd;
+    }
   }
 
   function frame(surfaceId, callback) {
-    const surf = surfaces.get(surfaceId);
+    const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
     if (typeof callback === "function") surf.pending.callbacks.push(callback);
   }
 
   function commit(surfaceId) {
-    const surf = surfaces.get(surfaceId);
+    const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
     const p = surf.pending;
     const c = surf.committed;
@@ -236,7 +263,7 @@ export function createWaylandCompositor({
       c.gpuSurface = p.gpuSurface;
       c.width = p.gpuSurface.width;
       c.height = p.gpuSurface.height;
-      const rect = mergeRects(p.damage, c.width, c.height);
+      const rect = resolveDamageBox(p, c.width, c.height);
       onGpuPresent?.({
         surfaceId,
         gpuCtxHandle: c.gpuSurface.gpuCtxHandle,
@@ -266,11 +293,24 @@ export function createWaylandCompositor({
           );
           if (handle <= 0) throw new Error(`fex_disp_v1.surface_create failed: ${handle}`);
           c.dispHandle = handle;
+          display.surface_present(c.dispHandle, 0, 0, buf.width, buf.height, 1);
+        } else {
+          let dx = 0;
+          let dy = 0;
+          let dw = buf.width;
+          let dh = buf.height;
+          if (p.hasDamage) {
+            const maxX = p.damageMaxX < buf.width ? p.damageMaxX : buf.width;
+            const maxY = p.damageMaxY < buf.height ? p.damageMaxY : buf.height;
+            if (maxX > p.damageMinX && maxY > p.damageMinY) {
+              dx = p.damageMinX;
+              dy = p.damageMinY;
+              dw = maxX - dx;
+              dh = maxY - dy;
+            }
+          }
+          display.surface_present(c.dispHandle, dx, dy, dw, dh, 1);
         }
-        const rect = needsCreate
-          ? { x: 0, y: 0, width: buf.width, height: buf.height }
-          : mergeRects(p.damage, buf.width, buf.height);
-        display.surface_present(c.dispHandle, rect.x, rect.y, rect.width, rect.height, 1);
       }
       c.bufferId = buf.id;
       c.width = buf.width;
@@ -291,23 +331,29 @@ export function createWaylandCompositor({
       c.guestPtr = 0n;
     }
 
-    if ((p.gpuSurface || p.bufferId !== 0) && seat.keyboardFocus === 0 && isToplevelSurface(surfaceId)) {
+    if ((p.gpuSurface || p.bufferId !== 0) && seat.keyboardFocus === 0 && surf.isToplevel) {
       seat.keyboardFocus = surfaceId;
       onKeyboardEvent?.({
         kind: "enter",
         surfaceId,
         serial: nextSerial++,
-        keys: [...seat.pressedKeys],
+        keys: seat.pressedKeys.size > 0 ? [...seat.pressedKeys] : EMPTY_KEYS,
       });
     }
 
-    const callbacks = p.callbacks.splice(0);
-    p.damage.length = 0;
+    p.hasDamage = false;
+    p.damageMinX = 0x7fffffff;
+    p.damageMinY = 0x7fffffff;
+    p.damageMaxX = 0;
+    p.damageMaxY = 0;
     p.hasAttach = false;
     p.gpuSurface = null;
 
-    const nowMs = Date.now() >>> 0;
-    for (const cb of callbacks) cb(nowMs);
+    if (p.callbacks.length > 0) {
+      const callbacks = p.callbacks.splice(0);
+      const nowMs = Date.now() >>> 0;
+      for (const cb of callbacks) cb(nowMs);
+    }
     return { surfaceId, dispHandle: c.dispHandle, width: c.width, height: c.height };
   }
 
@@ -318,6 +364,10 @@ export function createWaylandCompositor({
       display.surface_destroy(surf.committed.dispHandle);
     }
     surfaces.delete(surfaceId);
+    if (surfaceId === lastSurfaceId) {
+      lastSurfaceId = -1;
+      lastSurface = null;
+    }
     if (seat.keyboardFocus === surfaceId) seat.keyboardFocus = 0;
     if (seat.pointerFocus === surfaceId) seat.pointerFocus = 0;
   }
@@ -332,6 +382,8 @@ export function createWaylandCompositor({
   function getToplevel(xdgSurfaceId) {
     const xs = xdgSurfaces.get(xdgSurfaceId);
     if (!xs) throw new Error(`unknown xdg_surface ${xdgSurfaceId}`);
+    const surf = getSurfaceFast(xs.surfaceId);
+    if (surf) surf.isToplevel = true;
     const id = nextToplevelId++;
     toplevels.set(id, { id, xdgSurfaceId, surfaceId: xs.surfaceId, title: "", width: 0, height: 0, states: [] });
     return id;
