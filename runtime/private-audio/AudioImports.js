@@ -160,14 +160,20 @@ export function createAudioImports(options) {
       return -ENOMEM;
     }
 
+    const isPow2Frame = (frameBytes & (frameBytes - 1)) === 0;
     const stream = {
       handle,
       sampleRate: rate,
       channels: ch,
       format: fmt,
       sampleBytes: bps,
+      sampleShift: bps >> 1,
       frameBytes,
+      isPow2Frame,
+      frameShift: isPow2Frame ? (31 - Math.clz32(frameBytes)) : 0,
       ringOffset,
+      dataBase: ringOffset + FEX_AUDIO_RING_HEADER_BYTES,
+      ringEndBytes: ringOffset + totalBytes,
       capacityBytes: cap,
       isPow2Cap: (cap & (cap - 1)) === 0,
       capMask: cap - 1,
@@ -233,11 +239,13 @@ export function createAudioImports(options) {
     const written = bytesWritten >>> 0;
     stream.totalBytesWritten += written;
 
-    const buffer = refreshSharedMemory(
-      memory,
-      stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
-    );
-    ensureStreamViews(stream, buffer);
+    let buffer = memory.buffer;
+    if (stream.cachedBuffer !== buffer) {
+      if (buffer.byteLength < stream.ringEndBytes) {
+        buffer = refreshSharedMemory(memory, stream.ringEndBytes);
+      }
+      ensureStreamViews(stream, buffer);
+    }
     const hdrU32 = stream.hdrU32;
     const view = stream.hdrView;
     const writePos = hdrU32 ? hdrU32[0] : view.getUint32(0, true);
@@ -252,21 +260,25 @@ export function createAudioImports(options) {
       });
     }
     if (hasOnPcmChunk && queuedBytes >= stream.frameBytes) {
-      const frames = Math.floor(queuedBytes / stream.frameBytes);
-      const bytesToConsume = frames * stream.frameBytes;
-      const sampleCount = frames * stream.channels;
+      const frames = stream.isPow2Frame
+        ? (queuedBytes >>> stream.frameShift)
+        : Math.floor(queuedBytes / stream.frameBytes);
+      const bytesToConsume = stream.isPow2Frame
+        ? (frames << stream.frameShift)
+        : frames * stream.frameBytes;
+      const sampleCount = bytesToConsume >>> stream.sampleShift;
       if (!stream.pcmScratch || stream.pcmScratch.length < sampleCount) {
         stream.pcmScratch = new Float32Array(Math.max(16384, sampleCount * 2));
         stream.pcmScratchCursor = 0;
       }
-      if ((stream.pcmScratchCursor ?? 0) + sampleCount > stream.pcmScratch.length) {
+      if (stream.pcmScratchCursor + sampleCount > stream.pcmScratch.length) {
         stream.pcmScratchCursor = 0;
       }
-      const startIdx = stream.pcmScratchCursor ?? 0;
+      const startIdx = stream.pcmScratchCursor;
       const samples = stream.pcmScratch.subarray(startIdx, startIdx + sampleCount);
       stream.pcmScratchCursor = startIdx + sampleCount;
       const bps = stream.sampleBytes;
-      const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+      const dataBase = stream.dataBase;
       const start = stream.isPow2Cap ? (readPos & stream.capMask) : ((readPos % stream.capacityBytes) >>> 0);
       const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
       const secondBytes = bytesToConsume - firstBytes;
@@ -389,17 +401,21 @@ export function createAudioImports(options) {
       return null;
     }
     const reqFrames = maxFrames >>> 0;
-    const buffer = refreshSharedMemory(
-      memory,
-      stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES + stream.capacityBytes,
-    );
-    ensureStreamViews(stream, buffer);
+    let buffer = memory.buffer;
+    if (stream.cachedBuffer !== buffer) {
+      if (buffer.byteLength < stream.ringEndBytes) {
+        buffer = refreshSharedMemory(memory, stream.ringEndBytes);
+      }
+      ensureStreamViews(stream, buffer);
+    }
     const hdrU32 = stream.hdrU32;
     const header = stream.hdrView;
     const writePos = hdrU32 ? hdrU32[0] : header.getUint32(0, true);
     const readPos = hdrU32 ? hdrU32[1] : header.getUint32(4, true);
     const availableBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
-    const availableFrames = Math.floor(availableBytes / stream.frameBytes);
+    const availableFrames = stream.isPow2Frame
+      ? (availableBytes >>> stream.frameShift)
+      : Math.floor(availableBytes / stream.frameBytes);
 
     if (stream.paused) {
       return {
@@ -411,7 +427,9 @@ export function createAudioImports(options) {
     }
 
     const framesRead = Math.min(reqFrames, availableFrames);
-    const bytesRead = framesRead * stream.frameBytes;
+    const bytesRead = stream.isPow2Frame
+      ? (framesRead << stream.frameShift)
+      : framesRead * stream.frameBytes;
     const underrun = framesRead < reqFrames;
     if (underrun) {
       stream.underrunCount += 1;
@@ -421,7 +439,7 @@ export function createAudioImports(options) {
 
     const pcm = bytesRead > 0 ? new Uint8Array(bytesRead) : EMPTY_U8;
     if (bytesRead > 0) {
-      const dataBase = stream.ringOffset + FEX_AUDIO_RING_HEADER_BYTES;
+      const dataBase = stream.dataBase;
       const start = stream.isPow2Cap ? (readPos & stream.capMask) : ((readPos % stream.capacityBytes) >>> 0);
       const firstLen = Math.min(bytesRead, stream.capacityBytes - start);
       const u8 = stream.u8View;
