@@ -30,6 +30,15 @@ const opfsReset = params.get("opfsReset") === "1";
 const pointerLockEnabled = params.get("pointerLock") === "1";
 const initialClipboardParam = params.get("clipboard");
 globalThis.__fexConsoleLog = [];
+globalThis.__fexRounds = [];
+globalThis.__fexRoundPageErrors = [];
+window.addEventListener("error", (ev) => {
+  globalThis.__fexRoundPageErrors.push(String(ev?.message || ev?.error || "pageerror"));
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  globalThis.__fexRoundPageErrors.push(String(ev?.reason || "unhandledrejection"));
+});
+window.__fexGetRounds = () => globalThis.__fexRounds;
 window.__fexReadConsoleTail = () =>
   Array.isArray(globalThis.__fexConsoleLog)
     ? globalThis.__fexConsoleLog.join("\n")
@@ -125,14 +134,57 @@ function createWritableDisk(kernel, image) {
   });
 }
 
+function readCurrentPresentsCount() {
+  const gpuText = document.querySelector("#gpu-status")?.textContent || "";
+  const dispText = document.querySelector("#display-status")?.textContent || "";
+  const m = gpuText.match(/\bpresents=(\d+)\b/) || dispText.match(/\bpresents=(\d+)\b/);
+  return m ? Number(m[1]) : 0;
+}
+
+function sampleCanvasGeometry() {
+  const c = document.querySelector("#fex-display");
+  if (!c || c.width === 0 || c.height === 0) {
+    return { ok: false, width: 0, height: 0, nonZero: 0, nonBg: 0, uniq: 0, reason: "empty-canvas" };
+  }
+  const ctx = c.getContext("2d");
+  if (!ctx) {
+    return { ok: false, width: c.width, height: c.height, nonZero: -1, nonBg: 0, uniq: 0, reason: "no-2d-ctx" };
+  }
+  const d = ctx.getImageData(0, 0, c.width, c.height).data;
+  const bgR = d[0], bgG = d[1], bgB = d[2], bgA = d[3];
+  let nonZero = 0;
+  let nonBg = 0;
+  const uniqSet = new Set();
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+    if (r || g || b) nonZero++;
+    if (r !== bgR || g !== bgG || b !== bgB || a !== bgA) nonBg++;
+    if (uniqSet.size < 256) uniqSet.add(((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
+  }
+  const ok = nonZero > 1 && nonBg > 1 && uniqSet.size >= 2;
+  return { ok, width: c.width, height: c.height, nonZero, nonBg, uniq: uniqSet.size };
+}
+
+function extractRoundMarkers(text) {
+  const found = new Set();
+  const re = /\b(?:DX9|DX11|DXVK)_[A-Z0-9_]+\b/g;
+  let m;
+  while ((m = re.exec(text)) !== null) found.add(m[0]);
+  return Array.from(found);
+}
+
 async function runRound(kernel, initcpio, round, createDisk) {
   const phase = `Round ${round}`;
   const outcome = Promise.withResolvers();
   void outcome.promise.catch(() => {});
+  const startConsoleIdx = Array.isArray(globalThis.__fexConsoleLog) ? globalThis.__fexConsoleLog.length : 0;
+  const startPageErrIdx = Array.isArray(globalThis.__fexRoundPageErrors) ? globalThis.__fexRoundPageErrors.length : 0;
+  const startPresents = readCurrentPresentsCount();
   let firstError;
   let passes = 0;
   let stages = 0;
   let tail = "";
+  let machineClosed = false;
 
   function recordError(error) {
     if (firstError) return;
@@ -185,6 +237,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
       .pipeTo(consoleSink((line) => observe(line, false), recordError))
       .catch(recordError);
     const prematureClose = machine.closed.then(() => {
+      machineClosed = true;
       if (passes !== 1) throw new Error("machine closed before a pass marker");
     });
     await bounded(Promise.race([outcome.promise, prematureClose]), runtimeSeconds * 1000, `${phase} runtime`);
@@ -215,10 +268,39 @@ async function runRound(kernel, initcpio, round, createDisk) {
       for (const value of results) {
         if (value.status === "rejected") recordError(value.reason);
       }
+      if (machine && closing.includes(machine.closed)) {
+        const mcRes = results[devices.length];
+        if (mcRes && mcRes.status === "fulfilled") machineClosed = true;
+      }
     } catch (error) {
       recordError(error);
     }
   }
+
+  const roundLines = Array.isArray(globalThis.__fexConsoleLog)
+    ? globalThis.__fexConsoleLog.slice(startConsoleIdx)
+    : [];
+  const roundConsoleText = roundLines.join("\n");
+  const roundPageErrors = Array.isArray(globalThis.__fexRoundPageErrors)
+    ? globalThis.__fexRoundPageErrors.slice(startPageErrIdx)
+    : [];
+  const exitMatches = [...roundConsoleText.matchAll(/DXVK_APP_EXIT=(-?\d+)/g)];
+  const appExit = exitMatches.length > 0 ? Number(exitMatches[exitMatches.length - 1][1]) : null;
+  const endPresents = readCurrentPresentsCount();
+  const roundOk = !firstError && passes === 1 && (expectedStage === null || stages === 1);
+  globalThis.__fexRounds.push({
+    round,
+    result: roundOk ? "PASS" : "FAIL",
+    app_exit: appExit,
+    markers: extractRoundMarkers(roundConsoleText),
+    gpu_presents_delta: Math.max(0, endPresents - startPresents),
+    geometry_check: displayEnabled ? sampleCanvasGeometry() : { ok: true, nonZero: 0, nonBg: 0, uniq: 0 },
+    machine_closed: machineClosed,
+    timed_out: Boolean(firstError && String(firstError.message).includes("timed out")),
+    stalled: roundConsoleText.includes("DXVK_RUNNER_STALL_EARLY_EXIT"),
+    page_errors: roundPageErrors,
+    console_text: roundConsoleText,
+  });
 
   if (firstError) throw new Error(`${phase}: ${firstError.message}\n${tail}`, { cause: firstError });
   if (passes !== 1 || (expectedStage !== null && stages !== 1)) {

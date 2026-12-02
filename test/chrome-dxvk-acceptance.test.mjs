@@ -103,9 +103,84 @@ test("dxvk-guest-runner.c compiles cleanly with gcc -static -O2 -Wall -Wextra", 
   }
 });
 
-test("fex-browser-runner.html supports ?rounds=1|2 with default 2", () => {
+test("fex-browser-runner.html supports ?rounds=1|2 with default 2 and records per-round __fexRounds", () => {
   const html = fs.readFileSync(RUNNER_HTML, "utf8");
   assert.match(html, /params\.get\("rounds"\)\s*\?\?\s*"2"/);
   assert.match(html, /roundsArgument !== "1" && roundsArgument !== "2"/);
   assert.match(html, /if\s*\(rounds >= 2\)/);
+  assert.match(html, /window\.__fexGetRounds\s*=/);
+  assert.match(html, /gpu_presents_delta/);
+  assert.match(html, /geometry_check/);
+});
+
+function makeD3d9Round(round, overrides = {}) {
+  const markers = [
+    "DX9_CREATEWIN_OK",
+    "DX9_CREATE9_OK",
+    "DX9_DEVICE_OK",
+    "DX9_FRAME0_OK",
+    "DX9_FRAMES_OK",
+  ];
+  return {
+    round,
+    result: "PASS",
+    app_exit: 0,
+    markers,
+    gpu_presents_delta: 12,
+    geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 8500, uniq: 42 },
+    machine_closed: true,
+    timed_out: false,
+    stalled: false,
+    page_errors: [],
+    console_text: [...markers, `DXVK_APP_EXIT=0`, "::vm-test::pass"].join("\n"),
+    ...overrides,
+  };
+}
+
+test("run-chrome-dxvk-acceptance.py --profile d3d9-triangle accepts 2 valid rounds and rejects Anti-Case A (no-draw) and Anti-Case B (round 2 desktop-only)", () => {
+  const pass2Rounds = {
+    result: "PASS",
+    timed_out: false,
+    stalled: false,
+    canvas_non_zero: 24000,
+    page_errors: [],
+    rounds: [makeD3d9Round(1), makeD3d9Round(2)],
+  };
+  const passRes = runSelfTestEval(pass2Rounds, ["--profile", "d3d9-triangle"]);
+  assert.equal(passRes.status, 0, passRes.stderr);
+  const passSummary = JSON.parse(passRes.stdout);
+  assert.equal(passSummary.ok, true);
+  assert.equal(passSummary.rounds_count, 2);
+  assert.equal(passSummary.gpu_presents, 24);
+
+  // Anti-Case A: Clear + Present without Draw -> geometry_check.ok == false must fail
+  const antiCaseA = {
+    ...pass2Rounds,
+    rounds: [
+      makeD3d9Round(1),
+      makeD3d9Round(2, {
+        geometry_check: { ok: false, width: 256, height: 256, nonZero: 65536, nonBg: 0, uniq: 1 },
+      }),
+    ],
+  };
+  const resA = runSelfTestEval(antiCaseA, ["--profile", "d3d9-triangle", "--mode", "accept"]);
+  assert.notEqual(resA.status, 0);
+  assert.match(resA.stderr, /geometry_check\.ok/);
+
+  // Anti-Case B: Round 1 ok, Round 2 only desktop (missing app markers + gpu_presents_delta=0) must fail
+  const antiCaseB = {
+    ...pass2Rounds,
+    rounds: [
+      makeD3d9Round(1),
+      makeD3d9Round(2, {
+        markers: [],
+        gpu_presents_delta: 0,
+        console_text: "WINE_READY_OK=1\n::vm-test::pass\n",
+      }),
+    ],
+  };
+  const resB = runSelfTestEval(antiCaseB, ["--profile", "d3d9-triangle", "--mode", "accept"]);
+  assert.notEqual(resB.status, 0);
+  assert.match(resB.stderr, /round 2: missing required marker/);
+  assert.match(resB.stderr, /round 2: gpu_presents_delta=0/);
 });
