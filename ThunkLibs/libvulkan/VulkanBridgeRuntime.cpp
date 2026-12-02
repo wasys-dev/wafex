@@ -4870,7 +4870,15 @@ void fex_vkCmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBi
                                  const VkDeviceSize* pOffsets, const VkDeviceSize* pSizes,
                                  const VkDeviceSize* pStrides) {
   (void)pSizes;
-  (void)pStrides;
+  if (commandBuffer && commandBuffer->recording && pStrides && bindingCount > 0u) {
+    for (uint32_t i = 0; i < bindingCount; ++i) {
+      FexGpuVkCmdSetExtendedDynamicState spkt{};
+      spkt.state_kind = 7u; // vertexInputBindingStride
+      spkt.value0 = firstBinding + i;
+      spkt.value1 = static_cast<uint32_t>(pStrides[i]);
+      commandBuffer->Record(FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE, spkt);
+    }
+  }
   fex_vkCmdBindVertexBuffers(commandBuffer, firstBinding, bindingCount, pBuffers, pOffsets);
 }
 

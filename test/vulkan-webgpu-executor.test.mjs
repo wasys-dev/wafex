@@ -1016,3 +1016,83 @@ test("reconciles colliding push-constant group, omits unreferenced WGSL bindings
   );
   assert.equal(bound3?.entries.length, 1, "push constants must be bound at remapped group 3");
 });
+
+test("handles sparse/unused vertex layout, BGRA8 format, dynamic stride (kind=7), pre-pass bind, and dummy slot fallback", () => {
+  const createdPipelines = [];
+  const passOps = [];
+  const canvasTex = { createView: () => ({ __view: "canvas" }) };
+  const mockDevice = {
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ __buf: true, desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ __view: "tex" }) }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return {
+        desc,
+        getBindGroupLayout: (idx) => ({ __set: idx }),
+      };
+    },
+    createBindGroup: (desc) => ({ desc }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => passOps.push(["setPipeline", p.desc.vertex.buffers]),
+        setBindGroup: () => {},
+        setVertexBuffer: (slot, buf, off) => passOps.push(["setVertexBuffer", slot, buf.desc.size, off]),
+        draw: () => passOps.push(["draw"]),
+        end: () => passOps.push(["end"]),
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl =
+    "// WGSL\nstruct VsIn { @location(0) pos: vec4<f32>, @location(1) col: vec4<f32> };\n" +
+    "@vertex fn main(in: VsIn) -> @builtin(position) vec4<f32> { return in.pos + in.col; }\n";
+  const fsWgsl = "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 1024, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+      pipelineId: 1,
+      bindings: [
+        { binding: 0, stride: 0, inputRate: 0 },
+        { binding: 1, stride: 16, inputRate: 0 },
+        { binding: 2, stride: 16, inputRate: 0 }, // unused @location(5) -> must be omitted!
+      ],
+      attributes: [
+        { location: 0, binding: 0, vkFormat: 109, offset: 0 },
+        { location: 1, binding: 1, vkFormat: 44, offset: 0 },  // VK_FORMAT_B8G8R8A8_UNORM -> unorm8x4-bgra
+        { location: 5, binding: 2, vkFormat: 109, offset: 0 }, // unused by VS!
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // Bind slot 0 BEFORE beginRenderPass; leave slot 1 unbound to verify dummy fallback!
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bindingCount: 1, bufferId: 10, offsetBytes: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 1, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 7, value0: 0, value1: 20 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 2, "expected base pipeline + dynamic stride=20 variant");
+  assert.equal(createdPipelines[0].vertex.buffers.length, 2, "unused binding 2 must be omitted");
+  assert.equal(createdPipelines[0].vertex.buffers[1].attributes[0].format, "unorm8x4-bgra");
+  assert.equal(createdPipelines[1].vertex.buffers[0].arrayStride, 20);
+  const vb0 = passOps.find((op) => op[0] === "setVertexBuffer" && op[1] === 0);
+  const vb1 = passOps.find((op) => op[0] === "setVertexBuffer" && op[1] === 1);
+  assert.deepEqual(vb0, ["setVertexBuffer", 0, 1024, 64]);
+  assert.deepEqual(vb1, ["setVertexBuffer", 1, 4096, 0]);
+});

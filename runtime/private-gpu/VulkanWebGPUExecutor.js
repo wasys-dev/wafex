@@ -1357,6 +1357,7 @@ export function createVulkanWebGPUExecutor({
     const passLastBindGroups = new Map();
     const passBoundDescriptorSets = new Map();
     const passLastVertexBuffers = new Map();
+    const cmdBoundVertexBuffers = new Map();
     const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
     const dynOffsetScratch = [0];
     let activeComputePipeline = null;
@@ -1374,6 +1375,7 @@ export function createVulkanWebGPUExecutor({
       depthWriteEnable: null,
       depthCompare: null,
       stencilTestEnable: null,
+      vertexStrides: null,
     });
     let dynamicState = resetDynamicState();
 
@@ -1444,6 +1446,7 @@ export function createVulkanWebGPUExecutor({
         didDrawSincePush = false;
         state.didDrawSincePush = false;
         shadowPushLen = 0;
+        cmdBoundVertexBuffers.clear();
         dynamicState = resetDynamicState();
       }
     };
@@ -1469,6 +1472,12 @@ export function createVulkanWebGPUExecutor({
       try {
         renderPass = ensureEncoder().beginRenderPass(rpDesc);
         didRecordEncoderWork = true;
+        if (renderPass && cmdBoundVertexBuffers.size > 0 && typeof renderPass.setVertexBuffer === "function") {
+          for (const [slot, rec] of cmdBoundVertexBuffers.entries()) {
+            passLastVertexBuffers.set(slot, { buf: rec.buf, offset: rec.offset });
+            renderPass.setVertexBuffer(slot, rec.buf, rec.offset);
+          }
+        }
       } catch {
         renderPass = null;
         activeRenderPassDesc = null;
@@ -1495,6 +1504,24 @@ export function createVulkanWebGPUExecutor({
       if (!renderPass) return;
       try {
         resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+        const reqSlots = activeGraphicsPipelineEntry?.requiredVertexSlots;
+        if (reqSlots && reqSlots.length > 0 && typeof renderPass.setVertexBuffer === "function") {
+          for (const slot of reqSlots) {
+            if (!passLastVertexBuffers.has(slot)) {
+              const bound = cmdBoundVertexBuffers.get(slot);
+              if (bound) {
+                passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset });
+                renderPass.setVertexBuffer(slot, bound.buf, bound.offset);
+              } else {
+                const dummyBuf = getDummyBuffer();
+                if (dummyBuf) {
+                  passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0 });
+                  renderPass.setVertexBuffer(slot, dummyBuf, 0);
+                }
+              }
+            }
+          }
+        }
         fn();
         didDrawSincePush = true;
         state.didDrawSincePush = true;
@@ -1710,8 +1737,8 @@ export function createVulkanWebGPUExecutor({
     const getDummyBuffer = () => {
       if (!state.dummyBuffer && typeof device.createBuffer === "function") {
         state.dummyBuffer = device.createBuffer({
-          size: 256,
-          usage: 0x40 | 0x80 | 0x08, // UNIFORM | STORAGE | COPY_DST
+          size: 4096,
+          usage: 0x20 | 0x40 | 0x80 | 0x08, // VERTEX | UNIFORM | STORAGE | COPY_DST
         });
       }
       return state.dummyBuffer ?? null;
@@ -1947,8 +1974,14 @@ export function createVulkanWebGPUExecutor({
       const needsFormatOverride = Boolean(
         activeRenderPassFormat && entry.colorFormat && activeRenderPassFormat !== entry.colorFormat,
       );
+      const hasDynamicStrides = Boolean(
+        dynamicState.vertexStrides &&
+          dynamicState.vertexStrides.size > 0 &&
+          entry.pipelineDesc.vertex?.buffers?.length > 0,
+      );
       const hasOverride =
         needsFormatOverride ||
+        hasDynamicStrides ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
         dynamicState.topology !== null ||
@@ -1962,7 +1995,17 @@ export function createVulkanWebGPUExecutor({
         }
         return entry.pipeline;
       }
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}`;
+      let strideKey = "";
+      if (hasDynamicStrides) {
+        const parts = [];
+        for (const [slot, stride] of [...dynamicState.vertexStrides.entries()].sort((a, b) => a[0] - b[0])) {
+          if (entry.pipelineDesc.vertex.buffers[slot]) {
+            parts.push(`${slot}:${stride}`);
+          }
+        }
+        strideKey = parts.join(",");
+      }
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2000,8 +2043,20 @@ export function createVulkanWebGPUExecutor({
                 targets: base.fragment.targets.map((t) => ({ ...t, format: activeRenderPassFormat })),
               }
             : base.fragment;
+        const vertex =
+          hasDynamicStrides && base.vertex?.buffers
+            ? {
+                ...base.vertex,
+                buffers: base.vertex.buffers.map((b, slot) =>
+                  b && dynamicState.vertexStrides.has(slot)
+                    ? { ...b, arrayStride: dynamicState.vertexStrides.get(slot) }
+                    : b,
+                ),
+              }
+            : base.vertex;
         const variantDesc = {
           ...base,
+          vertex,
           fragment,
           primitive: prim,
           ...(depthStencil ? { depthStencil } : {}),
@@ -2710,30 +2765,68 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const separateLoc1 = (pFlags & 0x10) !== 0;
           const loc1SameStride = (pFlags & 0x20) !== 0;
           const customLayout = state.vertexLayouts.get(cmd.pipelineId);
+          const parseVsInputLocations = (wgsl) => {
+            const locs = new Set();
+            if (typeof wgsl !== "string" || !wgsl) return locs;
+            const m = wgsl.match(/@vertex[\s\S]*?fn\s+\w+\s*\(([\s\S]*?)\)\s*(?:->|\{)/);
+            if (!m) return locs;
+            const paramText = m[1];
+            for (const lm of paramText.matchAll(/@location\s*\(\s*(\d+)\s*\)/g)) {
+              locs.add(Number(lm[1]));
+            }
+            for (const pm of paramText.matchAll(/:\s*([A-Za-z_]\w*)/g)) {
+              const typeName = pm[1];
+              const sm = wgsl.match(new RegExp(`struct\\s+${typeName}\\s*\\{([\\s\\S]*?)\\}`));
+              if (sm) {
+                for (const lm of sm[1].matchAll(/@location\s*\(\s*(\d+)\s*\)/g)) {
+                  locs.add(Number(lm[1]));
+                }
+              }
+            }
+            return locs;
+          };
           let vertexBuffers;
           if (customLayout && customLayout.bindings.length > 0) {
             const VK_FORMAT_TO_GPU = {
               37: "unorm8x4",
+              44: "unorm8x4-bgra",
+              51: "unorm8x4",
+              91: "sint32",
+              92: "uint32",
+              95: "float32",
               98: "uint32",
+              99: "sint32",
               100: "float32",
               101: "uint32x2",
+              102: "sint32x2",
               103: "float32x2",
+              105: "sint32x3",
               106: "float32x3",
               107: "uint32x4",
+              108: "sint32x4",
               109: "float32x4",
             };
-            const sortedBindings = [...customLayout.bindings].sort((a, b) => a.binding - b.binding);
-            vertexBuffers = sortedBindings.map((b) => ({
-              arrayStride: b.stride,
-              stepMode: b.inputRate === 1 ? "instance" : "vertex",
-              attributes: customLayout.attributes
-                .filter((a) => a.binding === b.binding)
-                .map((a) => ({
+            const vsLocs = parseVsInputLocations(vs?.wgsl);
+            const slots = [];
+            for (const b of customLayout.bindings) {
+              const attrs = customLayout.attributes.filter(
+                (a) => a.binding === b.binding && (vsLocs.size === 0 || vsLocs.has(a.location)),
+              );
+              if (attrs.length === 0) continue;
+              slots[b.binding] = {
+                arrayStride: b.stride,
+                stepMode: b.inputRate === 1 ? "instance" : "vertex",
+                attributes: attrs.map((a) => ({
                   shaderLocation: a.location,
                   format: VK_FORMAT_TO_GPU[a.vkFormat] || "float32x4",
                   offset: a.offset,
                 })),
-            }));
+              };
+            }
+            for (let s = 0; s < slots.length; s++) {
+              if (!slots[s]) slots[s] = null;
+            }
+            vertexBuffers = slots.some(Boolean) ? slots : undefined;
           } else if (separateLoc1 && (mask & 0x1) && (mask & (0x2 | 0x4 | 0x8))) {
             const loc1Fmt = (mask & 0x8) ? "float32x4" : (mask & 0x4) ? "float32x2" : "float32x3";
             const defaultLoc1Stride = (mask & 0x8) ? 16 : (mask & 0x4) ? 8 : 12;
@@ -2931,6 +3024,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const hasNonPushGroup = (w) =>
             typeof w === "string" &&
             /@group\s*\(/.test(w.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""));
+          const requiredVertexSlots = [];
+          if (Array.isArray(pipelineDesc.vertex?.buffers)) {
+            for (let slot = 0; slot < pipelineDesc.vertex.buffers.length; slot++) {
+              if (pipelineDesc.vertex.buffers[slot]) requiredVertexSlots.push(slot);
+            }
+          }
           state.pipelines.set(cmd.pipelineId, {
             kind: "graphics",
             pipeline,
@@ -2940,6 +3039,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             depthEnable,
             pushConstantGroup: resolvedPushGroup,
             expectedBindGroups,
+            requiredVertexSlots,
             hasWgslBindGroupInfo: hasNonPushGroup(finalVsWgsl) || hasNonPushGroup(finalFsWgsl),
           });
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
@@ -3111,18 +3211,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
           const buf = getBufferFast(cmd.bufferId);
-          if (renderPass && buf) {
-            const cached = passLastVertexBuffers.get(cmd.firstBinding);
-            if (cached) {
-              if (cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
-                cached.buf = buf;
-                cached.offset = cmd.offsetBytes;
+          if (buf) {
+            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
+            if (renderPass) {
+              const cached = passLastVertexBuffers.get(cmd.firstBinding);
+              if (cached) {
+                if (cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
+                  cached.buf = buf;
+                  cached.offset = cmd.offsetBytes;
+                  renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
+                }
+              } else {
+                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
                 renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
               }
-            } else {
-              passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
-              renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
             }
+          } else {
+            cmdBoundVertexBuffers.delete(cmd.firstBinding);
           }
           break;
         }
@@ -3145,20 +3250,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
           if (renderPass) {
-            try {
-              resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+            runDrawSafe(() => {
               renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
-              didDrawSincePush = true;
-              state.didDrawSincePush = true;
-            } catch (err) {
-              recordDrawError(err);
-            }
+            });
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
           if (renderPass && typeof renderPass.drawIndexed === "function") {
-            try {
-              resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+            runDrawSafe(() => {
               renderPass.drawIndexed(
                 cmd.indexCount,
                 cmd.instanceCount,
@@ -3166,11 +3265,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 cmd.vertexOffset,
                 cmd.firstInstance,
               );
-              didDrawSincePush = true;
-              state.didDrawSincePush = true;
-            } catch (err) {
-              recordDrawError(err);
-            }
+            });
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
@@ -3283,6 +3378,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               break;
             case 6:
               dynamicState.stencilTestEnable = Boolean(cmd.value0);
+              break;
+            case 7:
+              if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
+              dynamicState.vertexStrides.set(cmd.value0, cmd.value1);
               break;
             default:
               break;

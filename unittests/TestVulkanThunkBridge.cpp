@@ -2513,6 +2513,50 @@ int main() {
     fex_vkDestroyFence(dev, f1, nullptr);
   }
 
+  {
+    // Wave 110: fex_vkCmdBindVertexBuffers2 forwards pStrides via FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE (kind=7).
+    const size_t before_decoded = mock.decoded.size();
+    VkCommandPool pool = nullptr;
+    VkCommandBuffer cmd = nullptr;
+    VkCommandPoolCreateInfo pool_ci{39u, nullptr, 0u, 0u};
+    CHECK(fex_vkCreateCommandPool(dev, &pool_ci, nullptr, &pool) == 0);
+    VkCommandBufferAllocateInfo alloc_info{};
+    alloc_info.sType = 40u;
+    alloc_info.commandPool = pool;
+    alloc_info.commandBufferCount = 1u;
+    CHECK(fex_vkAllocateCommandBuffers(dev, &alloc_info, &cmd) == 0);
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = 42u;
+    CHECK(fex_vkBeginCommandBuffer(cmd, &begin_info) == 0);
+
+    VkBufferCreateInfo bci{};
+    bci.sType = 12u;
+    bci.size = 256u;
+    bci.usage = 0x80u;
+    VkBuffer vbo = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &vbo) == 0);
+    const VkDeviceSize off = 0u;
+    const VkDeviceSize sz = 256u;
+    const VkDeviceSize stride = 20u;
+    fex_vkCmdBindVertexBuffers2(cmd, 0u, 1u, &vbo, &off, &sz, &stride);
+    CHECK(fex_vkEndCommandBuffer(cmd) == 0);
+    VkSubmitInfo sub{0, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(queue, 1u, &sub, nullptr) == 0);
+
+    bool saw_stride = false;
+    for (size_t i = before_decoded; i < mock.decoded.size(); ++i) {
+      const auto& c = mock.decoded[i];
+      if (c.type == FEX_GPU_VK_CMD_SET_EXTENDED_DYNAMIC_STATE &&
+          c.w0 == 7u && c.w1 == 0u) {
+        saw_stride = true;
+      }
+    }
+    CHECK(saw_stride);
+    fex_vkDestroyBuffer(dev, vbo, nullptr);
+    fex_vkFreeCommandBuffers(dev, pool, 1u, &cmd);
+    fex_vkDestroyCommandPool(dev, pool, nullptr);
+  }
+
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
