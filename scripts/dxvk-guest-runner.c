@@ -18,6 +18,65 @@ static int g_console_fd = -1;
 static time_t g_last_app_output = 0;
 static int g_saw_swapchain = 0;
 static int g_saw_present_frames_ok = 0;
+static const char* g_swapchain_marker = "DXVK_SWAPCHAIN_CALL";
+static const char* g_done_marker = "DXVK_PRESENT_FRAMES_OK";
+
+struct runner_profile {
+  const char* name;
+  const char* pe_path;
+  const char* alt_pe_path;
+  const char* swapchain_marker;
+  const char* done_marker;
+};
+
+static const struct runner_profile k_profiles[] = {
+  {"d3d11-probe", "C:\\windows\\system32\\dxvk_present.exe", NULL, "DXVK_SWAPCHAIN_CALL", "DXVK_PRESENT_FRAMES_OK"},
+  {"d3d9-triangle", "C:\\windows\\system32\\d3d9-triangle.exe", "C:\\windows\\system32\\d3d9_triangle.exe", "DX9_FRAME0_OK", "DX9_FRAMES_OK"},
+  {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
+};
+
+static const struct runner_profile* resolve_runner_profile(void) {
+  static char prof_buf[64];
+  const char* name = getenv("DXVK_RUNNER_PROFILE");
+  if (!name || !*name) {
+    int fd = open("/etc/dxvk-runner-profile", O_RDONLY);
+    if (fd >= 0) {
+      ssize_t n = read(fd, prof_buf, sizeof(prof_buf) - 1);
+      close(fd);
+      if (n > 0) {
+        prof_buf[n] = '\0';
+        while (n > 0 && (prof_buf[n - 1] == '\n' || prof_buf[n - 1] == '\r' ||
+                           prof_buf[n - 1] == ' ' || prof_buf[n - 1] == '\t')) {
+          prof_buf[--n] = '\0';
+        }
+        if (prof_buf[0] != '\0') name = prof_buf;
+      }
+    }
+  }
+  if (!name || !*name) name = "d3d11-probe";
+  for (size_t i = 0; i < sizeof(k_profiles) / sizeof(k_profiles[0]); ++i) {
+    if (strcmp(name, k_profiles[i].name) == 0) {
+      return &k_profiles[i];
+    }
+  }
+  return NULL;
+}
+
+static const char* select_existing_pe(const struct runner_profile* prof) {
+  if (prof->alt_pe_path) {
+    struct stat st;
+    const char* primary_rel = strncmp(prof->pe_path, "C:\\", 3) == 0 ? prof->pe_path + 2 : prof->pe_path;
+    char unix_path[256];
+    snprintf(unix_path, sizeof(unix_path), "%s", primary_rel);
+    for (char* p = unix_path; *p; ++p) {
+      if (*p == '\\') *p = '/';
+    }
+    if (stat(unix_path, &st) != 0) {
+      return prof->alt_pe_path;
+    }
+  }
+  return prof->pe_path;
+}
 
 static void log_line(const char* fmt, ...) {
   char buf[2048];
@@ -225,8 +284,8 @@ static void stream_pipe(int fd, const char* prefix, int* saw_work_area, int* saw
       if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
       if (is_app) {
         g_last_app_output = time(NULL);
-        if (strstr(line, "DXVK_SWAPCHAIN_CALL")) g_saw_swapchain = 1;
-        if (strstr(line, "DXVK_PRESENT_FRAMES_OK")) g_saw_present_frames_ok = 1;
+        if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
+        if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
       }
       log_line("[%s] %s", prefix, line);
       if (!nl) break;
@@ -252,7 +311,16 @@ int main(void) {
   }
 
   g_console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
-  log_line("DXVK_RUNNER_START mode=dxvk");
+  const struct runner_profile* profile = resolve_runner_profile();
+  if (!profile) {
+    log_line("DXVK_RUNNER_FAIL reason=unknown-profile");
+    return 125;
+  }
+  g_swapchain_marker = profile->swapchain_marker;
+  g_done_marker = profile->done_marker;
+  const char* target_pe = select_existing_pe(profile);
+  log_line("DXVK_RUNNER_START mode=dxvk profile=%s pe=%s marker=%s",
+           profile->name, target_pe, g_done_marker);
 
   (void)!chown("/tmp", 0, 0);
   chmod("/tmp", 01777);
@@ -330,9 +398,16 @@ int main(void) {
   int saw_rpcss = 0;
   int exp_sleep_streak = 0;
   int exp_next_proc = 30;
+  int explorer_ready = 0;
   for (;;) {
     stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
     stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
+    int exp_st = 0;
+    if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
+      log_line("DXVK_EXPLORER_READY=0 reason=explorer-exited status=%d",
+               WIFEXITED(exp_st) ? WEXITSTATUS(exp_st) : -WTERMSIG(exp_st));
+      break;
+    }
     clock_gettime(CLOCK_MONOTONIC, &now);
     int e = (int)(now.tv_sec - exp_t0.tv_sec);
     if (e >= exp_next_proc) {
@@ -341,27 +416,95 @@ int main(void) {
     }
     if (saw_work_area) {
       if (saw_rpcss) {
-        sleep(5);
+        sleep(2);
         stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
         stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
-        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e + 5);
+        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e + 2);
+        explorer_ready = 1;
         break;
       }
       if (explorer_is_sleeping()) {
         exp_sleep_streak++;
         if (exp_sleep_streak >= 10) {
           log_line("DXVK_EXPLORER_READY=1 reason=sleep10 elapsed=%ds", e);
+          explorer_ready = 1;
           break;
         }
       } else {
         exp_sleep_streak = 0;
       }
     }
-    if (e >= 420) {
+    if (e >= 180) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
     sleep(1);
+  }
+
+  /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
+  int wine_ready = 0;
+  if (explorer_ready && has_x0()) {
+    int probe_pipe[2];
+    if (pipe2(probe_pipe, O_NONBLOCK) == 0) {
+      pid_t probe_pid = fork();
+      if (probe_pid == 0) {
+        dup2(probe_pipe[1], STDOUT_FILENO);
+        dup2(probe_pipe[1], STDERR_FILENO);
+        close(probe_pipe[0]);
+        close(probe_pipe[1]);
+        setenv("DISPLAY", ":0", 1);
+        unsetenv("WAYLAND_DISPLAY");
+        const char* probe_exe = getenv("DXVK_READY_PROBE_EXE");
+        if (probe_exe && *probe_exe) {
+          execl("/usr/local/bin/wine-x11-run", "wine-x11-run", probe_exe, (char*)NULL);
+        } else {
+          execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
+                "C:\\windows\\system32\\cmd.exe", "/c", "echo", "WINE_READY_OK", (char*)NULL);
+        }
+        _exit(127);
+      }
+      close(probe_pipe[1]);
+      int saw_probe_ok = 0;
+      struct timespec pt0, pnow;
+      clock_gettime(CLOCK_MONOTONIC, &pt0);
+      for (;;) {
+        char pbuf[1024];
+        ssize_t pn;
+        while ((pn = read(probe_pipe[0], pbuf, sizeof(pbuf) - 1)) > 0) {
+          pbuf[pn] = '\0';
+          if (strstr(pbuf, "WINE_READY_OK") != NULL) saw_probe_ok = 1;
+        }
+        int pst = 0;
+        if (waitpid(probe_pid, &pst, WNOHANG) == probe_pid) {
+          if (WIFEXITED(pst) && WEXITSTATUS(pst) == 0 && (saw_probe_ok || getenv("DXVK_READY_PROBE_EXE") == NULL)) {
+            wine_ready = 1;
+          }
+          break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &pnow);
+        if ((int)(pnow.tv_sec - pt0.tv_sec) >= 30) {
+          kill(probe_pid, SIGTERM);
+          usleep(100000);
+          waitpid(probe_pid, &pst, WNOHANG);
+          break;
+        }
+        usleep(50000);
+      }
+      close(probe_pipe[0]);
+    }
+  }
+  if (!wine_ready) {
+    const char* allow_unready = getenv("DXVK_ALLOW_UNREADY");
+    log_line("WINE_READY_FAIL saw_work_area=%d explorer_ready=%d", saw_work_area, explorer_ready);
+    if (!allow_unready || strcmp(allow_unready, "1") != 0) {
+      kill(exp_pid, SIGTERM);
+      kill(xw_pid, SIGTERM);
+      log_line("DXVK_RUNNER_FAIL reason=wine-not-ready");
+      return 125;
+    }
+    log_line("DXVK_RUNNER_WARN continuing_due_to=DXVK_ALLOW_UNREADY");
+  } else {
+    log_line("WINE_READY_OK=1");
   }
 
   int app_pipe[2];
@@ -384,8 +527,7 @@ int main(void) {
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 1);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 1);
     setenv("WINEDEBUG", "err+all,warn+vulkan,trace+loaddll", 1);
-    execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
-          "C:\\windows\\system32\\dxvk_present.exe", (char*)NULL);
+    execl("/usr/local/bin/wine-x11-run", "wine-x11-run", target_pe, (char*)NULL);
     _exit(127);
   }
   close(app_pipe[1]);

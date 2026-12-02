@@ -17,6 +17,8 @@ SECTION_ALIGNMENT = 0x1000
 FILE_ALIGNMENT = 0x200
 TEXT_RVA = 0x1000
 RDATA_RVA = 0x2000
+VERTEX_STRIDE = struct.calcsize("<4fI")
+VERTEX_BYTES = VERTEX_STRIDE * 3
 
 KERNEL32_IMPORTS = (
     "GetStdHandle",
@@ -103,6 +105,12 @@ def build_rdata():
         ("msg_create9_fail", b"DX9_CREATE9_FAIL\n"),
         ("msg_device_ok", b"DX9_DEVICE_OK\n"),
         ("msg_device_fail", b"DX9_DEVICE_FAIL\n"),
+        ("msg_clear_fail", b"DX9_CLEAR_FAIL\n"),
+        ("msg_beginscene_fail", b"DX9_BEGINSCENE_FAIL\n"),
+        ("msg_setfvf_fail", b"DX9_SETFVF_FAIL\n"),
+        ("msg_draw_fail", b"DX9_DRAW_FAIL\n"),
+        ("msg_endscene_fail", b"DX9_ENDSCENE_FAIL\n"),
+        ("msg_present_fail", b"DX9_PRESENT_FAIL\n"),
         ("msg_frame0_ok", b"DX9_FRAME0_OK\n"),
         ("msg_frames_ok", b"DX9_FRAMES_OK\n"),
     )
@@ -112,9 +120,9 @@ def build_rdata():
 
     while len(buf) % 16:
         buf.append(0)
-    # 3 screen-space vertices (D3DFVF_XYZRHW | D3DFVF_DIFFUSE = 0x44, stride 24):
+    # 3 screen-space vertices (D3DFVF_XYZRHW | D3DFVF_DIFFUSE = 0x44, stride 20):
     # (128,40) red, (216,216) green, (40,216) blue
-    strings["triangle_verts"] = (RDATA_RVA + len(buf), 72)
+    strings["triangle_verts"] = (RDATA_RVA + len(buf), VERTEX_BYTES)
     buf.extend(struct.pack("<4fI", 128.0, 40.0, 0.0, 1.0, 0xFFFF0000))
     buf.extend(struct.pack("<4fI", 216.0, 216.0, 0.0, 1.0, 0xFF00FF00))
     buf.extend(struct.pack("<4fI", 40.0, 216.0, 0.0, 1.0, 0xFF0000FF))
@@ -187,7 +195,7 @@ class X64Builder:
         return bytes(self.code)
 
 
-def build_text(iat_rvas, strings) -> bytes:
+def build_text(iat_rvas, strings, no_draw: bool = False, hold_ms: int = 0) -> bytes:
     asm = X64Builder(TEXT_RVA)
     # Prologue: push rbx, rsi, rdi, rbp, r12, r13; sub rsp, 0x108 (16-byte aligned)
     asm.emit(b"\x53\x56\x57\x55\x41\x54\x41\x55\x48\x81\xec\x08\x01\x00\x00")
@@ -320,28 +328,41 @@ def build_text(iat_rvas, strings) -> bytes:
     asm.emit(b"\x48\xc7\x44\x24\x30\x00\x00\x00\x00")  # Stencil = 0
     asm.emit(b"\x49\x8b\x45\x00")                      # mov rax, [r13]
     asm.emit(b"\xff\x90\x58\x01\x00\x00")              # call [rax+0x158]
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail_clear")
 
     # BeginScene() -> slot 41 = 0x148
     asm.emit(b"\x4c\x89\xe9\x49\x8b\x45\x00\xff\x90\x48\x01\x00\x00")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail_beginscene")
 
-    # SetFVF(0x44) -> slot 89 = 0x2c8
-    asm.emit(b"\x4c\x89\xe9\xba\x44\x00\x00\x00\x49\x8b\x45\x00\xff\x90\xc8\x02\x00\x00")
+    if not no_draw:
+        # SetFVF(0x44) -> slot 89 = 0x2c8
+        asm.emit(b"\x4c\x89\xe9\xba\x44\x00\x00\x00\x49\x8b\x45\x00\xff\x90\xc8\x02\x00\x00")
+        asm.emit(b"\x85\xc0")
+        asm.jnz_label("fail_setfvf")
 
-    # DrawPrimitiveUP(D3DPT_TRIANGLELIST=4, 1, verts, 24) -> slot 83 = 0x298
-    asm.emit(b"\x4c\x89\xe9")                          # rcx = pDevice
-    asm.emit(b"\xba\x04\x00\x00\x00")                  # edx = 4
-    asm.emit(b"\x41\xb8\x01\x00\x00\x00")              # r8d = 1
-    asm.lea_r9(strings["triangle_verts"][0])           # r9 = &verts
-    asm.emit(b"\x48\xc7\x44\x24\x20\x18\x00\x00\x00")  # stride = 24
-    asm.emit(b"\x49\x8b\x45\x00\xff\x90\x98\x02\x00\x00")
+        # DrawPrimitiveUP(D3DPT_TRIANGLELIST=4, 1, verts, VERTEX_STRIDE=20) -> slot 83 = 0x298
+        asm.emit(b"\x4c\x89\xe9")                          # rcx = pDevice
+        asm.emit(b"\xba\x04\x00\x00\x00")                  # edx = 4
+        asm.emit(b"\x41\xb8\x01\x00\x00\x00")              # r8d = 1
+        asm.lea_r9(strings["triangle_verts"][0])           # r9 = &verts
+        asm.emit(b"\x48\xc7\x44\x24\x20" + struct.pack("<I", VERTEX_STRIDE))
+        asm.emit(b"\x49\x8b\x45\x00\xff\x90\x98\x02\x00\x00")
+        asm.emit(b"\x85\xc0")
+        asm.jnz_label("fail_draw")
 
     # EndScene() -> slot 42 = 0x150
     asm.emit(b"\x4c\x89\xe9\x49\x8b\x45\x00\xff\x90\x50\x01\x00\x00")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail_endscene")
 
     # Present(NULL, NULL, NULL, NULL) -> slot 17 = 0x88
     asm.emit(b"\x4c\x89\xe9\x31\xd2\x45\x31\xc0\x45\x31\xc9")
     asm.emit(b"\x48\xc7\x44\x24\x20\x00\x00\x00\x00")
     asm.emit(b"\x49\x8b\x45\x00\xff\x90\x88\x00\x00\x00")
+    asm.emit(b"\x85\xc0")
+    asm.jnz_label("fail_present")
 
     asm.emit(b"\x85\xf6")  # test esi, esi
     asm.jnz_label("skip_frame0_msg")
@@ -353,23 +374,27 @@ def build_text(iat_rvas, strings) -> bytes:
     asm.jnz_label("frame_loop")
 
     emit_write("msg_frames_ok")
+    if hold_ms > 0:
+        asm.emit(b"\xb9" + struct.pack("<I", hold_ms))
+        asm.call_iat(iat_rvas["Sleep"])
     asm.emit(b"\x31\xc9")  # ExitProcess(0)
     asm.call_iat(iat_rvas["ExitProcess"])
 
-    asm.label("fail_createwin")
-    emit_write("msg_createwin_fail")
-    asm.emit(b"\xb9\x01\x00\x00\x00")
-    asm.call_iat(iat_rvas["ExitProcess"])
-
-    asm.label("fail_create9")
-    emit_write("msg_create9_fail")
-    asm.emit(b"\xb9\x02\x00\x00\x00")
-    asm.call_iat(iat_rvas["ExitProcess"])
-
-    asm.label("fail_device")
-    emit_write("msg_device_fail")
-    asm.emit(b"\xb9\x03\x00\x00\x00")
-    asm.call_iat(iat_rvas["ExitProcess"])
+    for label_name, msg_key, exit_code in (
+        ("fail_createwin", "msg_createwin_fail", 1),
+        ("fail_create9", "msg_create9_fail", 2),
+        ("fail_device", "msg_device_fail", 3),
+        ("fail_clear", "msg_clear_fail", 4),
+        ("fail_beginscene", "msg_beginscene_fail", 5),
+        ("fail_setfvf", "msg_setfvf_fail", 6),
+        ("fail_draw", "msg_draw_fail", 7),
+        ("fail_endscene", "msg_endscene_fail", 8),
+        ("fail_present", "msg_present_fail", 9),
+    ):
+        asm.label(label_name)
+        emit_write(msg_key)
+        asm.emit(b"\xb9" + struct.pack("<I", exit_code))
+        asm.call_iat(iat_rvas["ExitProcess"])
 
     # write_both_fn(rdx=buf, r8d=len, r9d=flush): writes to hStdOut (rbx) and hStdErr ([rsp+0x110])
     # Wait: caller pushed nothing extra; call_label pushed 8 bytes ret addr, plus sub rsp, 0x48 = 0x50
@@ -407,9 +432,9 @@ def build_text(iat_rvas, strings) -> bytes:
     return asm.finalize()
 
 
-def build_pe64(subsystem: int = 3) -> bytes:
+def build_pe64(subsystem: int = 3, no_draw: bool = False, hold_ms: int = 0) -> bytes:
     rdata_raw, iat_rvas, strings, iat_rva, iat_size, idt_size = build_rdata()
-    text_raw = build_text(iat_rvas, strings)
+    text_raw = build_text(iat_rvas, strings, no_draw=no_draw, hold_ms=hold_ms)
 
     headers_size = FILE_ALIGNMENT
     text_raw_aligned = align_up(len(text_raw), FILE_ALIGNMENT)
@@ -508,10 +533,14 @@ def main():
     parser.add_argument("--subsystem", choices=("cui", "gui"), default="cui", help="PE subsystem: cui (3) or gui (2).")
     parser.add_argument("--manifest-out", type=Path, help="Optional JSON manifest output path.")
     parser.add_argument("--dry-run", action="store_true", help="Build in memory without writing output exe.")
+    parser.add_argument("--no-draw", action="store_true", help="Skip DrawPrimitiveUP while keeping Clear/BeginScene/EndScene/Present.")
+    parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N milliseconds before ExitProcess(0).")
     args = parser.parse_args()
+    if args.hold_ms < 0:
+        parser.error("--hold-ms must be >= 0")
 
     sub_id = 2 if args.subsystem == "gui" else 3
-    pe = build_pe64(subsystem=sub_id)
+    pe = build_pe64(subsystem=sub_id, no_draw=args.no_draw, hold_ms=args.hold_ms)
     if not args.dry_run:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(pe)
@@ -524,6 +553,10 @@ def main():
                     "machine": "AMD64",
                     "subsystem": args.subsystem,
                     "bytes": len(pe),
+                    "vertexStride": VERTEX_STRIDE,
+                    "vertexBytes": VERTEX_BYTES,
+                    "noDraw": args.no_draw,
+                    "holdMs": args.hold_ms,
                     "imports": {
                         "KERNEL32.dll": list(KERNEL32_IMPORTS),
                         "USER32.dll": list(USER32_IMPORTS),

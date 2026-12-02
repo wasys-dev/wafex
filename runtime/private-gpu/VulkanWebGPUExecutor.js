@@ -1053,8 +1053,13 @@ export function createVulkanWebGPUExecutor({
       packetsProcessed: 0,
       swapchainPresents: 0,
       shaderModuleErrors: 0,
+      drawErrorCount: 0,
+      lastDrawError: null,
       lastClearColor: null,
     },
+    drawErrorCount: 0,
+    lastDrawError: null,
+    didDrawSincePush: false,
     activeSwapchainId: 0,
     boundVertexBufferId: 0,
     boundVertexOffset: 0,
@@ -1431,6 +1436,7 @@ export function createVulkanWebGPUExecutor({
         invalidateFrameSwapchain();
         pushSlotIndex = 0;
         didDrawSincePush = false;
+        state.didDrawSincePush = false;
         shadowPushLen = 0;
         dynamicState = resetDynamicState();
       }
@@ -1461,13 +1467,24 @@ export function createVulkanWebGPUExecutor({
         didRecordEncoderWork = true;
       } catch {}
     };
+    const recordDrawError = (err) => {
+      state.stats.drawErrorCount++;
+      state.drawErrorCount = state.stats.drawErrorCount;
+      const msg = err && err.message ? String(err.message) : String(err);
+      state.stats.lastDrawError = msg;
+      state.lastDrawError = msg;
+      console.error("[vulkan-webgpu] draw failed:", err);
+    };
     const runDrawSafe = (fn) => {
       if (!renderPass) return;
       try {
         resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
         fn();
         didDrawSincePush = true;
-      } catch {}
+        state.didDrawSincePush = true;
+      } catch (err) {
+        recordDrawError(err);
+      }
     };
     const endCompute = () => {
       if (computePass) {
@@ -2583,7 +2600,10 @@ export function createVulkanWebGPUExecutor({
               resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
               renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
               didDrawSincePush = true;
-            } catch {}
+              state.didDrawSincePush = true;
+            } catch (err) {
+              recordDrawError(err);
+            }
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
@@ -2598,7 +2618,10 @@ export function createVulkanWebGPUExecutor({
                 cmd.firstInstance,
               );
               didDrawSincePush = true;
-            } catch {}
+              state.didDrawSincePush = true;
+            } catch (err) {
+              recordDrawError(err);
+            }
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
@@ -3151,6 +3174,7 @@ export function createVulkanWebGPUExecutor({
           if (didDrawSincePush) {
             pushSlotIndex++;
             didDrawSincePush = false;
+            state.didDrawSincePush = false;
           }
           const endByte = cmd.dstOffset + cmd.dataBytes;
           if (endByte > shadowPushData.byteLength) {
@@ -3386,6 +3410,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       packetsProcessed: state.stats.packetsProcessed,
       swapchainPresents: state.stats.swapchainPresents,
       shaderModuleErrors: state.stats.shaderModuleErrors,
+      drawErrorCount: state.stats.drawErrorCount,
+      lastDrawError: state.stats.lastDrawError,
       lastClearColor: state.stats.lastClearColor ? { ...state.stats.lastClearColor } : null,
       pipelineCacheSize: state.renderPipelineCache.size,
       bindGroupCacheSize: state.bindGroupCache.size,

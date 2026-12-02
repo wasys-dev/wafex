@@ -1215,7 +1215,7 @@ int main() {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES, &sbl_f, 0};
   VkPhysicalDeviceFeatures2 f2_w9{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hqr_f, {}};
   fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w9);
-  CHECK(tf_f.transformFeedback == VK_TRUE && tf_f.geometryStreams == VK_TRUE);
+  CHECK(tf_f.transformFeedback == VK_FALSE && tf_f.geometryStreams == VK_FALSE);
   CHECK(sbl_f.scalarBlockLayout == VK_TRUE && hqr_f.hostQueryReset == VK_TRUE);
 
   VkPhysicalDeviceMemoryProperties2 mp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
@@ -1372,7 +1372,7 @@ int main() {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, &m4_f_w39, VK_TRUE, VK_TRUE};
   VkPhysicalDeviceFeatures2 f2_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &tf_f_w39, {}};
   fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w39);
-  CHECK(m4_f_w39.maintenance4 == VK_TRUE && tf_f_w39.transformFeedback == VK_TRUE);
+  CHECK(m4_f_w39.maintenance4 == VK_TRUE && tf_f_w39.transformFeedback == VK_FALSE);
 
   VkPhysicalDeviceMaintenance4Properties m4_p_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES, nullptr, 0};
   VkPhysicalDeviceDepthStencilResolveProperties dsr_p_w39{
@@ -1751,7 +1751,6 @@ int main() {
     };
     static constexpr const char* kRequiredExts[] = {
         "VK_EXT_robustness2",
-        "VK_EXT_transform_feedback",
         "VK_EXT_custom_border_color",
         "VK_EXT_depth_clip_enable",
         "VK_EXT_vertex_attribute_divisor",
@@ -1767,6 +1766,7 @@ int main() {
     for (const char* name : kRequiredExts) {
       CHECK(has_ext(name));
     }
+    CHECK(!has_ext("VK_EXT_transform_feedback"));
   }
 
   // Wave 67: Exact VkPhysicalDeviceLimits offsets/values & DXVK v2.4.1 format properties
@@ -2163,8 +2163,8 @@ int main() {
     f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     f2.pNext = &tf_feat;
     fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
-    CHECK(tf_feat.transformFeedback == VK_TRUE);
-    CHECK(tf_feat.geometryStreams == VK_TRUE);
+    CHECK(tf_feat.transformFeedback == VK_FALSE);
+    CHECK(tf_feat.geometryStreams == VK_FALSE);
     for (uint32_t idx : {15u, 16u, 17u, 27u, 30u, 31u, 32u, 54u}) {
       CHECK(f2.features.features[idx] == VK_TRUE);
     }

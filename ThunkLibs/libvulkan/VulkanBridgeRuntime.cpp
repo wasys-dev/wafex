@@ -2217,7 +2217,6 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_EXT_custom_border_color", 12u},
       {"VK_EXT_robustness2", 1u},
       {"VK_KHR_driver_properties", 1u},
-      {"VK_EXT_transform_feedback", 1u},
       {"VK_KHR_shader_float_controls", 4u},
       {"VK_KHR_spirv_1_4", 1u},
       {"VK_EXT_line_rasterization", 1u},
@@ -2378,8 +2377,8 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
       auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
-      tf->transformFeedback = VK_TRUE;
-      tf->geometryStreams = VK_TRUE;
+      tf->transformFeedback = VK_FALSE;
+      tf->geometryStreams = VK_FALSE;
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
       auto* yc = static_cast<VkPhysicalDeviceSamplerYcbcrConversionFeatures*>(cur);

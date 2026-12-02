@@ -14,13 +14,32 @@ import sys
 import threading
 import time
 
-DEFAULT_REQUIRED_MARKERS = [
-    "DXVK_CREATEWIN_OK",
-    "DXVK_D3D11_DEVICE_OK",
-    "DXVK_D3D11_SWAPCHAIN_OK",
-    "DXVK_PRESENT_FRAME0_OK",
-    "DXVK_PRESENT_FRAMES_OK",
-]
+PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
+    "d3d11-probe": [
+        "DXVK_CREATEWIN_OK",
+        "DXVK_D3D11_DEVICE_OK",
+        "DXVK_D3D11_SWAPCHAIN_OK",
+        "DXVK_PRESENT_FRAME0_OK",
+        "DXVK_PRESENT_FRAMES_OK",
+    ],
+    "d3d9-triangle": [
+        "DX9_CREATEWIN_OK",
+        "DX9_CREATE9_OK",
+        "DX9_DEVICE_OK",
+        "DX9_FRAME0_OK",
+        "DX9_FRAMES_OK",
+    ],
+    "d3d11-triangle": [
+        "DX11_CREATEWIN_OK",
+        "DX11_DEVICE_OK",
+        "DX11_SWAPCHAIN_OK",
+        "DX11_SHADERS_OK",
+        "DX11_FRAME0_OK",
+        "DX11_FRAMES_OK",
+    ],
+}
+DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
+TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 
@@ -35,21 +54,79 @@ def parse_gpu_presents(gpu_status: str | None, fallback: int | None = None) -> i
     return 0
 
 
+def _evaluate_geometry_check(
+    geom: object,
+    prefix: str,
+    failures: list[str],
+) -> None:
+    if not isinstance(geom, dict):
+        failures.append(f"{prefix}missing geometry_check object for triangle profile")
+        return
+    if geom.get("ok") is not True:
+        failures.append(f"{prefix}geometry_check.ok is {geom.get('ok')!r}, expected True")
+        return
+    non_zero = geom.get("nonZero")
+    if isinstance(non_zero, int) and not isinstance(non_zero, bool) and non_zero <= 1:
+        failures.append(f"{prefix}geometry_check.nonZero={non_zero}, expected > 1")
+    non_bg = geom.get("nonBg")
+    if isinstance(non_bg, int) and not isinstance(non_bg, bool) and non_bg <= 1:
+        failures.append(f"{prefix}geometry_check.nonBg={non_bg}, expected > 1")
+
+
+def _evaluate_single_round(
+    r: dict[str, object],
+    idx: int,
+    required_markers: list[str],
+    require_gpu_presents: int,
+    mode: str,
+    profile: str,
+    failures: list[str],
+) -> None:
+    prefix = f"round {r.get('round', idx + 1)}: "
+    if r.get("result") != "PASS":
+        failures.append(f"{prefix}result is {r.get('result')!r}, expected 'PASS'")
+    if r.get("app_exit") != 0:
+        failures.append(f"{prefix}app_exit is {r.get('app_exit')!r}, expected 0")
+    if r.get("machine_closed") is not True:
+        failures.append(f"{prefix}machine_closed is {r.get('machine_closed')!r}, expected True")
+    if bool(r.get("timed_out", False)):
+        failures.append(f"{prefix}timed out")
+    if bool(r.get("stalled", False)):
+        failures.append(f"{prefix}stalled")
+
+    r_console = str(r.get("console_text") or "")
+    if "::vm-test::fail" in r_console or "WINE_READY_FAIL" in r_console:
+        failures.append(f"{prefix}observed failure marker in round output")
+
+    r_markers = set(str(m) for m in (r.get("markers") or []))
+    for marker in required_markers:
+        if marker not in r_markers and marker not in r_console:
+            failures.append(f"{prefix}missing required marker: {marker}")
+
+    r_presents = r.get("gpu_presents_delta")
+    if not isinstance(r_presents, int) or isinstance(r_presents, bool) or r_presents < require_gpu_presents:
+        failures.append(f"{prefix}gpu_presents_delta={r_presents!r} < required {require_gpu_presents}")
+
+    r_page_errors = r.get("page_errors")
+    if not isinstance(r_page_errors, list) or len(r_page_errors) > 0:
+        failures.append(f"{prefix}page_errors must be empty, got {r_page_errors!r}")
+
+    if profile in TRIANGLE_PROFILES and mode == "accept":
+        _evaluate_geometry_check(r.get("geometry_check"), prefix, failures)
+
+
 def evaluate_acceptance(
     payload: dict[str, object],
     required_markers: list[str],
     require_gpu_presents: int,
     mode: str = "accept",
+    profile: str = "d3d11-probe",
 ) -> tuple[bool, list[str], dict[str, object]]:
     failures: list[str] = []
 
     result_val = payload.get("result")
     if result_val != "PASS":
         failures.append(f"result is {result_val!r}, expected 'PASS'")
-
-    app_exit = payload.get("app_exit")
-    if app_exit != 0:
-        failures.append(f"app_exit is {app_exit!r}, expected 0")
 
     timed_out = bool(payload.get("timed_out", False))
     stalled = bool(payload.get("stalled", False))
@@ -58,38 +135,62 @@ def evaluate_acceptance(
     if stalled:
         failures.append("run stalled")
 
-    console_text = str(payload.get("console_text") or "")
-    log_text = str(payload.get("log_text") or "")
-    combined_text = f"{console_text}\n{log_text}"
-    if "::vm-test::fail" in combined_text:
-        failures.append("observed ::vm-test::fail marker in guest output")
-
-    marker_set = set(str(m) for m in (payload.get("markers") or []))
-    for marker in required_markers:
-        if marker not in marker_set and marker not in combined_text:
-            failures.append(f"missing required marker: {marker}")
-
-    gpu_status = payload.get("gpu_status")
-    gpu_presents = parse_gpu_presents(
-        gpu_status if isinstance(gpu_status, str) else None,
-        payload.get("gpu_presents") if isinstance(payload.get("gpu_presents"), int) else None,
-    )
-    if gpu_presents < require_gpu_presents:
-        failures.append(f"gpu_presents={gpu_presents} < required {require_gpu_presents}")
-
-    canvas_non_zero = payload.get("canvas_non_zero")
-    if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
-        failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
-
     page_errors = payload.get("page_errors")
     if not isinstance(page_errors, list) or len(page_errors) > 0:
         failures.append(f"page_errors must be empty, got {page_errors!r}")
 
+    rounds = payload.get("rounds")
+    if isinstance(rounds, list) and len(rounds) > 0:
+        for idx, r in enumerate(rounds):
+            if not isinstance(r, dict):
+                failures.append(f"round {idx + 1}: entry must be an object")
+                continue
+            _evaluate_single_round(r, idx, required_markers, require_gpu_presents, mode, profile, failures)
+        app_exit = payload.get("app_exit", rounds[-1].get("app_exit") if isinstance(rounds[-1], dict) else None)
+        gpu_presents = sum(
+            r.get("gpu_presents_delta", 0)
+            for r in rounds
+            if isinstance(r, dict) and isinstance(r.get("gpu_presents_delta"), int) and not isinstance(r.get("gpu_presents_delta"), bool)
+        )
+        canvas_non_zero = payload.get("canvas_non_zero")
+    else:
+        app_exit = payload.get("app_exit")
+        if app_exit != 0:
+            failures.append(f"app_exit is {app_exit!r}, expected 0")
+
+        console_text = str(payload.get("console_text") or "")
+        log_text = str(payload.get("log_text") or "")
+        combined_text = f"{console_text}\n{log_text}"
+        if "::vm-test::fail" in combined_text or "WINE_READY_FAIL" in combined_text:
+            failures.append("observed ::vm-test::fail or WINE_READY_FAIL marker in guest output")
+
+        marker_set = set(str(m) for m in (payload.get("markers") or []))
+        for marker in required_markers:
+            if marker not in marker_set and marker not in combined_text:
+                failures.append(f"missing required marker: {marker}")
+
+        gpu_status = payload.get("gpu_status")
+        gpu_presents = parse_gpu_presents(
+            gpu_status if isinstance(gpu_status, str) else None,
+            payload.get("gpu_presents") if isinstance(payload.get("gpu_presents"), int) else None,
+        )
+        if gpu_presents < require_gpu_presents:
+            failures.append(f"gpu_presents={gpu_presents} < required {require_gpu_presents}")
+
+        canvas_non_zero = payload.get("canvas_non_zero")
+        if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
+            failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
+
+        if profile in TRIANGLE_PROFILES and mode == "accept" and "geometry_check" in payload:
+            _evaluate_geometry_check(payload.get("geometry_check"), "", failures)
+
     summary = {
         "mode": mode,
+        "profile": profile,
         "ok": len(failures) == 0,
         "result": result_val,
         "app_exit": app_exit,
+        "rounds_count": len(rounds) if isinstance(rounds, list) else 0,
         "gpu_presents": gpu_presents,
         "canvas_non_zero": canvas_non_zero,
         "page_errors_count": len(page_errors) if isinstance(page_errors, list) else -1,
@@ -114,6 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--require-gpu-presents", type=int, default=1, help="Minimum #gpu-status presents count")
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
+    parser.add_argument(
+        "--profile",
+        choices=["d3d9-triangle", "d3d11-triangle", "d3d11-probe"],
+        default="d3d11-probe",
+        help="Runner & marker profile (default: d3d11-probe)",
+    )
     parser.add_argument("--self-test-eval", type=Path, help="Evaluate a saved acceptance JSON payload and exit")
     return parser
 
@@ -329,6 +436,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             time.sleep(2.0)
 
         st = page.evaluate(_CANVAS_STATS_JS)
+        rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")
         tail_text = page.evaluate(
             "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
         )
@@ -363,12 +471,14 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         "gpu_status": st.get("gs") or "",
         "canvas_non_zero": st.get("nonZero"),
         "page_errors": page_errors,
+        "rounds": rounds_data if isinstance(rounds_data, list) else [],
     }
     ok, failures, summary = evaluate_acceptance(
         payload,
         required_markers=required_markers,
         require_gpu_presents=args.require_gpu_presents,
         mode=args.mode,
+        profile=args.profile,
     )
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
@@ -383,7 +493,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    required_markers = args.require_markers if args.require_markers else list(DEFAULT_REQUIRED_MARKERS)
+    required_markers = args.require_markers if args.require_markers else list(PROFILE_REQUIRED_MARKERS[args.profile])
 
     if args.self_test_eval is not None:
         raw = args.self_test_eval.read_text(encoding="utf-8")
@@ -396,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
             required_markers=required_markers,
             require_gpu_presents=args.require_gpu_presents,
             mode=args.mode,
+            profile=args.profile,
         )
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)

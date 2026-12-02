@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+
+KERNEL32_DEF = """LIBRARY KERNEL32.dll
+EXPORTS
+  ExitProcess
+  GetStdHandle
+  WriteFile
+  LoadLibraryA
+  GetProcAddress
+  GetModuleHandleA
+  Sleep
+"""
+
+USER32_DEF = """LIBRARY USER32.dll
+EXPORTS
+  RegisterClassExA
+  CreateWindowExA
+  DefWindowProcA
+  ShowWindow
+  UpdateWindow
+  PeekMessageA
+  TranslateMessage
+  DispatchMessageA
+  DestroyWindow
+"""
+
+
+def find_dlltool() -> str:
+    for name in ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"):
+        p = shutil.which(name)
+        if p:
+            return p
+    raise RuntimeError("llvm-dlltool not found")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build standalone Win64 D3D11 triangle PE32+ executable")
+    parser.add_argument("--output", required=True, help="Output .exe path")
+    parser.add_argument("--no-draw", action="store_true", help="Skip Draw(3, 0) call")
+    parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
+    parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
+    args = parser.parse_args()
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    src_path = repo_root / "test" / "fixtures" / "d3d11-triangle-win64.c"
+    out_path = pathlib.Path(args.output).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    clang = "/usr/bin/clang"
+    lld_link = "/usr/bin/lld-link"
+    dlltool = find_dlltool()
+
+    with tempfile.TemporaryDirectory(prefix="d3d11-tri-") as tmp:
+        tmp_dir = pathlib.Path(tmp)
+        k32_def = tmp_dir / "kernel32.def"
+        u32_def = tmp_dir / "user32.def"
+        k32_lib = tmp_dir / "kernel32.lib"
+        u32_lib = tmp_dir / "user32.lib"
+        obj_path = tmp_dir / "d3d11-triangle.obj"
+
+        k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
+        u32_def.write_text(USER32_DEF, encoding="utf-8")
+
+        subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
+        subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
+
+        compile_cmd = [
+            clang,
+            "--target=x86_64-pc-windows-msvc",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-mno-stack-arg-probe",
+            f"-DD3D11_NO_DRAW={1 if args.no_draw else 0}",
+            f"-DD3D11_HOLD_MS={int(args.hold_ms)}",
+            "-c",
+            str(src_path),
+            "-o",
+            str(obj_path),
+        ]
+        subprocess.run(compile_cmd, check=True)
+
+        link_cmd = [
+            lld_link,
+            "/subsystem:console",
+            "/entry:mainCRTStartup",
+            "/nodefaultlib",
+            f"/out:{out_path}",
+            str(obj_path),
+            str(k32_lib),
+            str(u32_lib),
+        ]
+        subprocess.run(link_cmd, check=True)
+
+    if args.manifest_out:
+        manifest_path = pathlib.Path(args.manifest_out).resolve()
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "output": str(out_path),
+            "sizeBytes": out_path.stat().st_size,
+            "noDraw": bool(args.no_draw),
+            "holdMs": int(args.hold_ms),
+            "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
+            "vertices": [
+                [0.0, 0.6875, 1.0, 0.0, 0.0, 1.0],
+                [0.6875, -0.6875, 0.0, 1.0, 0.0, 1.0],
+                [-0.6875, -0.6875, 0.0, 0.0, 1.0, 1.0],
+            ],
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

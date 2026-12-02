@@ -36,6 +36,9 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.format, "PE32+");
     assert.equal(manifest.machine, "AMD64");
+    assert.equal(manifest.vertexStride, 20);
+    assert.equal(manifest.vertexBytes, 60);
+    assert.equal(manifest.noDraw, false);
     assert.deepEqual(manifest.imports["d3d9.dll"], ["Direct3DCreate9"]);
 
     const hdrs = execFileSync("objdump", ["-p", exePath], { encoding: "utf8" });
@@ -49,6 +52,39 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
       assert.match(disasm, new RegExp(`mov\\s+%rax,0x${off.toString(16)}\\(%rsp\\)`));
     }
     assert.doesNotMatch(disasm, /-0x[0-9a-f]+\(%rsp\)/);
+    // Stride 20 (0x14) passed to DrawPrimitiveUP at [rsp+0x20]
+    assert.match(disasm, /\$0x14,0x20\(%rsp\)/);
+
+    // HRESULT failure strings present in .rdata
+    assert.ok(bytes.includes(Buffer.from("DX9_CLEAR_FAIL\n")));
+    assert.ok(bytes.includes(Buffer.from("DX9_BEGINSCENE_FAIL\n")));
+    assert.ok(bytes.includes(Buffer.from("DX9_SETFVF_FAIL\n")));
+    assert.ok(bytes.includes(Buffer.from("DX9_DRAW_FAIL\n")));
+    assert.ok(bytes.includes(Buffer.from("DX9_ENDSCENE_FAIL\n")));
+    assert.ok(bytes.includes(Buffer.from("DX9_PRESENT_FAIL\n")));
+
+    // --no-draw + --hold-ms mode omits DrawPrimitiveUP stride push
+    const noDrawExe = path.join(tmpDir, "d3d9-nodraw.exe");
+    const noDrawManifestPath = path.join(tmpDir, "nodraw.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"),
+        "--output",
+        noDrawExe,
+        "--manifest-out",
+        noDrawManifestPath,
+        "--no-draw",
+        "--hold-ms",
+        "150",
+      ],
+      { encoding: "utf8" },
+    );
+    const noDrawManifest = JSON.parse(fs.readFileSync(noDrawManifestPath, "utf8"));
+    assert.equal(noDrawManifest.noDraw, true);
+    assert.equal(noDrawManifest.holdMs, 150);
+    const noDrawDisasm = execFileSync("objdump", ["-d", noDrawExe], { encoding: "utf8" });
+    assert.doesNotMatch(noDrawDisasm, /\$0x14,0x20\(%rsp\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

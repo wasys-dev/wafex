@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+
+"""Verify rendered D3D9/D3D11 triangle pixels in a PNG or XWD image."""
+
+import argparse
+import json
+from pathlib import Path
+import struct
+import zlib
+
+
+BG_COLOR = (16, 32, 64)
+
+
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def load_png_rgb(data: bytes):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("invalid PNG signature")
+    pos = 8
+    width = height = 0
+    bit_depth = color_type = 0
+    palette = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+        pos += 8
+        chunk = data[pos : pos + length]
+        pos += length + 4  # skip CRC
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if bit_depth != 8 or comp != 0 or filt != 0 or interlace != 0:
+                raise ValueError(f"unsupported PNG format: depth={bit_depth} interlace={interlace}")
+        elif ctype == b"PLTE":
+            palette = [tuple(chunk[i : i + 3]) for i in range(0, len(chunk), 3)]
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+
+    bpp_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    if color_type not in bpp_map or width <= 0 or height <= 0:
+        raise ValueError(f"unsupported PNG color_type={color_type} {width}x{height}")
+    bpp = bpp_map[color_type]
+    raw = zlib.decompress(bytes(idat))
+    stride = width * bpp
+    pixels = bytearray(width * height * 3)
+    prev_row = bytearray(stride)
+
+    src_pos = 0
+    for y in range(height):
+        ftype = raw[src_pos]
+        src_pos += 1
+        row = bytearray(raw[src_pos : src_pos + stride])
+        src_pos += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev_row[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev_row[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up = prev_row[i]
+                up_left = prev_row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth(left, up, up_left)) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"unsupported PNG filter {ftype}")
+
+        dst_base = y * width * 3
+        if color_type == 2:
+            pixels[dst_base : dst_base + width * 3] = row
+        elif color_type == 6:
+            for x in range(width):
+                pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = row[x * 4 : x * 4 + 3]
+        elif color_type == 0:
+            for x in range(width):
+                v = row[x]
+                pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((v, v, v))
+        elif color_type == 4:
+            for x in range(width):
+                v = row[x * 2]
+                pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((v, v, v))
+        elif color_type == 3 and palette:
+            for x in range(width):
+                r, g, b = palette[row[x]]
+                pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((r, g, b))
+        prev_row = row
+
+    return width, height, bytes(pixels)
+
+
+def load_xwd_rgb(data: bytes):
+    if len(data) < 100:
+        raise ValueError("truncated XWD header")
+    header_size, file_version = struct.unpack(">II", data[:8])
+    if file_version != 7 or header_size < 100:
+        raise ValueError(f"unsupported XWD version={file_version} header={header_size}")
+    fields = struct.unpack(">25I", data[:100])
+    width = fields[4]
+    height = fields[5]
+    byte_order = fields[7]
+    bpp = fields[11]
+    bytes_per_line = fields[12]
+    ncolors = fields[19]
+    offset = header_size + ncolors * 12
+    pixels = bytearray(width * height * 3)
+    step = bpp // 8
+    if step not in (3, 4):
+        raise ValueError(f"unsupported XWD bpp={bpp}")
+    for y in range(height):
+        row_off = offset + y * bytes_per_line
+        dst_base = y * width * 3
+        for x in range(width):
+            p = row_off + x * step
+            if byte_order == 0:  # LSBFirst: BGR(A)
+                b, g, r = data[p], data[p + 1], data[p + 2]
+            else:  # MSBFirst: (A)RGB
+                off = 1 if step == 4 else 0
+                r, g, b = data[p + off], data[p + off + 1], data[p + off + 2]
+            pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((r, g, b))
+    return width, height, bytes(pixels)
+
+
+def load_image_rgb(path: Path):
+    data = path.read_bytes()
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return load_png_rgb(data)
+    return load_xwd_rgb(data)
+
+
+def verify_triangle_pixels(width: int, height: int, rgb: bytes):
+    def get_px(x: int, y: int):
+        x = max(0, min(width - 1, x))
+        y = max(0, min(height - 1, y))
+        off = (y * width + x) * 3
+        return rgb[off], rgb[off + 1], rgb[off + 2]
+
+    def is_bg(px, tol=16):
+        return all(abs(px[i] - BG_COLOR[i]) <= tol for i in range(3))
+
+    corners_xy = ((4, 4), (width - 5, 4), (4, height - 5), (width - 5, height - 5))
+    corners = [{"x": x, "y": y, "rgb": list(get_px(x, y)), "ok": is_bg(get_px(x, y))} for x, y in corners_xy]
+    corners_ok = all(c["ok"] for c in corners)
+
+    cx = 128 if width >= 256 else width // 2
+    cy = 150 if height >= 256 else int(height * 150 / 256)
+    center_rgb = get_px(cx, cy)
+    center_non_bg = max(abs(center_rgb[i] - BG_COLOR[i]) for i in range(3)) > 20
+
+    def check_vertex(vx: int, vy: int, channel_idx: int, name: str):
+        sx = int(vx * width / 256) if width != 256 else vx
+        sy = int(vy * height / 256) if height != 256 else vy
+        best_px = None
+        best_score = -999
+        for dy in range(-24, 25):
+            for dx in range(-24, 25):
+                px = get_px(sx + dx, sy + dy)
+                other_max = max(px[j] for j in range(3) if j != channel_idx)
+                score = px[channel_idx] - other_max
+                if px[channel_idx] >= 160 and score > 40 and score > best_score:
+                    best_score = score
+                    best_px = list(px)
+        return {"name": name, "ok": best_px is not None, "rgb": best_px}
+
+    v_top = check_vertex(128, 40, 0, "top_red")
+    v_right = check_vertex(216, 216, 1, "right_green")
+    v_left = check_vertex(40, 216, 2, "left_blue")
+    vertices = [v_top, v_right, v_left]
+    vertices_ok = all(v["ok"] for v in vertices)
+
+    ok = bool(corners_ok and center_non_bg and vertices_ok)
+    return {
+        "ok": ok,
+        "width": width,
+        "height": height,
+        "cornersOk": corners_ok,
+        "corners": corners,
+        "centerOk": center_non_bg,
+        "center": {"x": cx, "y": cy, "rgb": list(center_rgb)},
+        "verticesOk": vertices_ok,
+        "vertices": vertices,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Verify D3D9/D3D11 triangle screenshot pixels.")
+    parser.add_argument("image", type=Path, help="Input PNG or XWD screenshot path.")
+    parser.add_argument("--json-out", type=Path, help="Optional JSON report path.")
+    args = parser.parse_args()
+
+    width, height, rgb = load_image_rgb(args.image)
+    report = verify_triangle_pixels(width, height, rgb)
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report))
+    raise SystemExit(0 if report["ok"] else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -95,6 +95,11 @@ namespace {
     return Enabled;
   }
 
+  bool IsWasmMmapTraceAllEnabled() {
+    static const bool Enabled = std::getenv("FEX_WASM_TRACE_MMAP_ALL") != nullptr;
+    return Enabled;
+  }
+
   void WriteSpinTraceLine(const char* Buf, int Len) {
     if (Len <= 0) {
       return;
@@ -152,7 +157,9 @@ namespace {
     uint32_t SysSpinReports = 0;
     uint32_t SampleReports = 0;
     uint32_t SlowSysReports = 0;
-    uint64_t MmapCount = 0;
+    uint64_t ConsecutiveMmapOps = 0;
+    uint64_t NonMmapSyscalls = 0;
+    uint64_t LargeProtNoneMmapCount = 0;
     uint32_t MmapTraceEmitted = 0;
     bool MmapTraceActive = false;
     if (TraceSpin && WasmSpinThreadEntryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
@@ -311,13 +318,14 @@ namespace {
 
         auto InvokeSyscallWithTrace = [&]() {
           const bool IsMmapOrMunmap = TraceSpin && (SyscallNumber == 9 || SyscallNumber == 11);
-          uint64_t PreRIP = 0;
+          uint64_t SyscallInsnRIP = 0;
           uint64_t PreRSP = 0;
           uint64_t PreArgs[6] {};
           bool EmitMmapTrace = false;
           if (IsMmapOrMunmap) {
-            ++MmapCount;
-            PreRIP = CurrentRIP;
+            NonMmapSyscalls = 0;
+            ++ConsecutiveMmapOps;
+            SyscallInsnRIP = (CurrentRIP >= 2) ? (CurrentRIP - 2) : CurrentRIP;
             PreRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
             PreArgs[0] = Frame->State.gregs[FEXCore::X86State::REG_RDI];
             PreArgs[1] = Frame->State.gregs[FEXCore::X86State::REG_RSI];
@@ -325,13 +333,19 @@ namespace {
             PreArgs[3] = Frame->State.gregs[FEXCore::X86State::REG_R10];
             PreArgs[4] = Frame->State.gregs[FEXCore::X86State::REG_R8];
             PreArgs[5] = Frame->State.gregs[FEXCore::X86State::REG_R9];
+            if (SyscallNumber == 9 && PreArgs[1] >= 0x400000 && PreArgs[2] == 0) {
+              ++LargeProtNoneMmapCount;
+            }
             if (!MmapTraceActive && MmapTraceEmitted == 0 &&
-                (MmapCount >= 64 ||
-                 (SyscallNumber == 9 && (PreArgs[0] == 0x410000 || PreArgs[1] == 0x410000) &&
-                  PreArgs[2] == 0))) {
+                (ConsecutiveMmapOps >= 16 || LargeProtNoneMmapCount >= 3 ||
+                 IsWasmMmapTraceAllEnabled())) {
               MmapTraceActive = true;
             }
             EmitMmapTrace = MmapTraceActive && MmapTraceEmitted < 24u;
+          } else if (TraceSpin) {
+            if (++NonMmapSyscalls > 4) {
+              ConsecutiveMmapOps = 0;
+            }
           }
 
           const uint64_t SysStartMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
@@ -367,14 +381,14 @@ namespace {
             uint64_t MapBase = 0;
             uint64_t FileOff = 0;
             (void)FEX::HLE::TryResolveGuestRIPMapping(
-              Frame, PreRIP, ModName, sizeof(ModName), &ModOff, &MapBase, &FileOff);
+              Frame, SyscallInsnRIP, ModName, sizeof(ModName), &ModOff, &MapBase, &FileOff);
             const long Tid = GetSpinTraceTid();
             if (MmapTraceEmitted == 0) {
               char MapBuf[320];
               const int MapLen = std::snprintf(
                 MapBuf, sizeof(MapBuf),
                 "[fex-mmap-map] tid=%ld rip=0x%llx base=0x%llx file_off=0x%llx path=%s\n",
-                Tid, static_cast<unsigned long long>(PreRIP),
+                Tid, static_cast<unsigned long long>(SyscallInsnRIP),
                 static_cast<unsigned long long>(MapBase),
                 static_cast<unsigned long long>(FileOff), ModName);
               WriteSpinTraceLine(MapBuf, MapLen);
@@ -386,9 +400,11 @@ namespace {
             char Buf[512];
             const int Len = std::snprintf(
               Buf, sizeof(Buf),
-              "[fex-mmap] tid=%ld seq=%u sys=%llu pre_rip=0x%llx post_rip=0x%llx a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx ret=0x%llx err=%lld rsp=0x%llx mod=%s+0x%llx\n",
+              "[fex-mmap] tid=%ld seq=%u sys=%llu pre_rip=0x%llx post_rip=0x%llx last_rip=0x%llx a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx ret=0x%llx err=%lld rsp=0x%llx mod=%s+0x%llx\n",
               Tid, Seq, static_cast<unsigned long long>(SyscallNumber),
-              static_cast<unsigned long long>(PreRIP), static_cast<unsigned long long>(PostRIP),
+              static_cast<unsigned long long>(SyscallInsnRIP),
+              static_cast<unsigned long long>(PostRIP),
+              static_cast<unsigned long long>(PrevRIP),
               static_cast<unsigned long long>(PreArgs[0]),
               static_cast<unsigned long long>(PreArgs[1]),
               static_cast<unsigned long long>(PreArgs[2]),
@@ -400,6 +416,7 @@ namespace {
               static_cast<unsigned long long>(ModOff));
             WriteSpinTraceLine(Buf, Len);
           }
+          PrevRIP = CurrentRIP;
         };
 
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
