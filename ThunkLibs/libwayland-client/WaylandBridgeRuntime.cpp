@@ -115,7 +115,20 @@ FexWlEvent TranslateDispEventToWl(const FexDispEvent& ev, int32_t surface_id) no
     case FEX_DISP_EVENT_MOUSE_BUTTON_DOWN:
     case FEX_DISP_EVENT_MOUSE_BUTTON_UP:
       out.type = FEX_WL_EVENT_POINTER_BUTTON;
-      out.key_or_button = static_cast<uint32_t>(ev.key_or_button);
+      switch (ev.key_or_button) {
+        case 1:
+          out.key_or_button = 272u; // BTN_LEFT
+          break;
+        case 2:
+          out.key_or_button = 274u; // BTN_MIDDLE
+          break;
+        case 3:
+          out.key_or_button = 273u; // BTN_RIGHT
+          break;
+        default:
+          out.key_or_button = static_cast<uint32_t>(ev.key_or_button);
+          break;
+      }
       out.state = (ev.type == FEX_DISP_EVENT_MOUSE_BUTTON_DOWN) ? 1u : 0u;
       break;
     case FEX_DISP_EVENT_WINDOW_RESIZE:

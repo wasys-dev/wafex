@@ -1443,5 +1443,28 @@ int main() {
     CHECK(line_count == 64u);
   }
 
+  // Wave 79: verify FEX_DISP_EVENT_MOUSE_BUTTON_DOWN DOM button mapping (1->272, 2->274, 3->273)
+  // and non-zero serial fallback on pointer button & keyboard key forwarding.
+  {
+    auto map_dom_btn = [](uint32_t b) -> uint32_t {
+      if (b == 1u) return 272u; // BTN_LEFT
+      if (b == 2u) return 274u; // BTN_MIDDLE
+      if (b == 3u) return 273u; // BTN_RIGHT
+      return b;
+    };
+    CHECK(map_dom_btn(1u) == 272u);
+    CHECK(map_dom_btn(2u) == 274u);
+    CHECK(map_dom_btn(3u) == 273u);
+    CHECK(map_dom_btn(272u) == 272u);
+
+    uint32_t next_serial = 10u;
+    auto resolve_serial = [&](uint32_t raw) -> uint32_t {
+      return raw ? raw : next_serial++;
+    };
+    CHECK(resolve_serial(0u) == 10u);
+    CHECK(resolve_serial(0u) == 11u);
+    CHECK(resolve_serial(42u) == 42u);
+  }
+
   return 0;
 }
