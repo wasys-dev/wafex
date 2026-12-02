@@ -53,17 +53,11 @@ function createFullscreenProgram(gl) {
 }
 
 function createImageDataForRect(ctx, pixels, width, height) {
-  const clamped =
-    pixels instanceof Uint8ClampedArray
-      ? pixels
-      : new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-  if (typeof ImageData !== "undefined") {
-    const img = new ImageData(width, height);
-    img.data.set(clamped);
-    return img;
-  }
-  const img = ctx.createImageData(width, height);
-  img.data.set(clamped);
+  const img =
+    typeof ImageData !== "undefined"
+      ? new ImageData(width, height)
+      : ctx.createImageData(width, height);
+  img.data.set(pixels);
   return img;
 }
 
@@ -201,6 +195,16 @@ export function createGpuDisplayPresenter(options = {}) {
     return false;
   }
 
+  function recordPresent(x, y, width, height) {
+    presentCount += 1;
+    hasPresented = true;
+    lastRectObj.x = x;
+    lastRectObj.y = y;
+    lastRectObj.width = width;
+    lastRectObj.height = height;
+    return true;
+  }
+
   function disp_surface_present(handle, x, y, width, height, pixels) {
     const surf = getSurfaceFast(handle);
     if (!surf || !pixels || width <= 0 || height <= 0) {
@@ -248,13 +252,7 @@ export function createGpuDisplayPresenter(options = {}) {
         glSamplerBound = true;
       }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      presentCount += 1;
-      hasPresented = true;
-      lastRectObj.x = x;
-      lastRectObj.y = y;
-      lastRectObj.width = width;
-      lastRectObj.height = height;
-      return true;
+      return recordPresent(x, y, width, height);
     }
     if (backend === "canvas2d" && ctx2d) {
       let img = surf.cachedImageData;
@@ -264,20 +262,10 @@ export function createGpuDisplayPresenter(options = {}) {
         surf.cachedImageWidth = width;
         surf.cachedImageHeight = height;
       } else {
-        const clamped =
-          pixels instanceof Uint8ClampedArray
-            ? pixels
-            : new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-        img.data.set(clamped);
+        img.data.set(pixels);
       }
       ctx2d.putImageData(img, x, y);
-      presentCount += 1;
-      hasPresented = true;
-      lastRectObj.x = x;
-      lastRectObj.y = y;
-      lastRectObj.width = width;
-      lastRectObj.height = height;
-      return true;
+      return recordPresent(x, y, width, height);
     }
     return false;
   }
