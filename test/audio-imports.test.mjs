@@ -441,3 +441,63 @@ test("AudioImports handles pow2 vs non-pow2 frameBytes, partial-frame tail reten
   assert.equal(chunks[1][2], 0);
   audio.retire();
 });
+
+test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacity ring", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c.samples.slice()),
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  const ringOffset = 4096;
+  const capBytes = 24; // non-pow2 (6 stereo S16LE frames)
+  const h = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capBytes);
+  assert.ok(h > 0);
+
+  // Position write_pos & read_pos near 2^32 boundary: 0xfffffff8 (mod 24 = 16)
+  const hdr = new DataView(memory.buffer, ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+  const startPos = 0xfffffff8;
+  hdr.setUint32(0, startPos, true);
+  hdr.setUint32(4, startPos, true);
+
+  // Write 16 bytes (4 stereo frames): 8 bytes at [16..24), wrapping to 8 bytes at [0..8)
+  const payload = new Uint8Array(16);
+  const dv = new DataView(payload.buffer);
+  const expected = [16384, -16384, 8192, -8192, 32767, 0, -32768, 16384];
+  for (let i = 0; i < expected.length; i++) {
+    dv.setInt16(i * 2, expected[i], true);
+  }
+  writeRingBytes(memory, ringOffset, capBytes, payload);
+  assert.equal(hdr.getUint32(0, true), 8); // (0xfffffff8 + 16) >>> 0 === 8
+
+  assert.equal(api.stream_write_notify(h, 16), 16);
+  assert.equal(hdr.getUint32(4, true), 8); // read_pos also wrapped cleanly to 8
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].length, 8);
+  assert.ok(Math.abs(chunks[0][0] - 0.5) < 1e-3);
+  assert.ok(Math.abs(chunks[0][1] + 0.5) < 1e-3);
+  assert.ok(Math.abs(chunks[0][4] - 1.0) < 1e-3);
+  assert.ok(Math.abs(chunks[0][6] + 1.0) < 1e-3);
+
+  // Also verify consumeFrames across uint32 wraparound
+  const h2 = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(8192), capBytes);
+  const audioNoChunk = createAudioImports({ memory });
+  const api2 = audioNoChunk.imports.fex_audio_v1;
+  const h3 = api2.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(12288), capBytes);
+  const hdr3 = new DataView(memory.buffer, 12288, FEX_AUDIO_RING_HEADER_BYTES);
+  hdr3.setUint32(0, 0xfffffffc, true);
+  hdr3.setUint32(4, 0xfffffffc, true);
+  writeRingBytes(memory, 12288, capBytes, payload.subarray(0, 8));
+  assert.equal(hdr3.getUint32(0, true), 4);
+  const res = audioNoChunk.consumeFrames(h3, 2);
+  assert.equal(res.framesRead, 2);
+  assert.equal(res.underrun, false);
+  assert.equal(hdr3.getUint32(4, true), 4);
+  assert.deepEqual(Array.from(res.pcm), Array.from(payload.subarray(0, 8)));
+
+  void h2;
+  audio.retire();
+  audioNoChunk.retire();
+});
