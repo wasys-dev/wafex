@@ -155,3 +155,30 @@ void main() { frag_color = vec4(0.25, 0.5, 0.75, 1.0); }`,
   assert.equal(wgsl3, wgsl1);
   assert.equal(afterUnaligned.hits, after.hits + 1);
 });
+
+test("SpirvToWgsl decodes long identifiers, float/composite constants, and 1/2/3-arg GLSL builtins", () => {
+  const longName = "very_long_uniform_field_" + "x".repeat(80);
+  const spv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) in vec4 v_in;
+layout(set = 0, binding = 0) uniform Params {
+  vec4 ${longName};
+} params;
+layout(location = 0) out vec4 frag_color;
+void main() {
+  vec4 c = vec4(2.0, -0.5, 0.125, 1.0);
+  vec4 s = sin(v_in);
+  vec4 m = min(s, params.${longName});
+  frag_color = clamp(m, vec4(0.0), c);
+}`,
+    "frag",
+  );
+  const wgsl = translateSpirvToWgsl(spv);
+  assert.match(wgsl, new RegExp(longName));
+  assert.match(wgsl, /2\.0/);
+  assert.match(wgsl, /-0\.5/);
+  assert.match(wgsl, /0\.125/);
+  assert.match(wgsl, /sin\(/);
+  assert.match(wgsl, /min\(/);
+  assert.match(wgsl, /clamp\(/);
+});

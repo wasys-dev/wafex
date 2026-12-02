@@ -969,6 +969,36 @@ def build_pe32_console(subsystem: int = 3) -> bytes:
     return bytes(image)
 
 
+def validate_pe_image(pe_bytes: bytes, expected_machine: int, expected_subsystem: int) -> None:
+    if len(pe_bytes) < 0x100 or struct.unpack_from("<H", pe_bytes, 0)[0] != 0x5A4D:
+        raise ValueError("invalid DOS MZ header")
+    pe_off = struct.unpack_from("<I", pe_bytes, 0x3C)[0]
+    if pe_off + 24 > len(pe_bytes) or pe_bytes[pe_off : pe_off + 4] != b"PE\x00\x00":
+        raise ValueError("invalid PE signature")
+    machine, num_sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", pe_bytes, pe_off + 4)
+    if machine != expected_machine or num_sections != 2:
+        raise ValueError(f"unexpected COFF header: machine={hex(machine)} sections={num_sections}")
+    opt_off = pe_off + 24
+    if opt_off + opt_size > len(pe_bytes):
+        raise ValueError("optional header exceeds image")
+    magic = struct.unpack_from("<H", pe_bytes, opt_off)[0]
+    size_of_image = struct.unpack_from("<I", pe_bytes, opt_off + 56)[0]
+    subsystem = struct.unpack_from("<H", pe_bytes, opt_off + 68)[0]
+    if subsystem != expected_subsystem:
+        raise ValueError(f"unexpected subsystem: {subsystem}")
+    if magic == 0x020B:
+        stack_reserve, stack_commit = struct.unpack_from("<QQ", pe_bytes, opt_off + 72)
+        if stack_reserve < 0x400000 or stack_commit < 0x40000:
+            raise ValueError(f"PE32+ stack too small: reserve={hex(stack_reserve)} commit={hex(stack_commit)}")
+    elif magic != 0x010B:
+        raise ValueError(f"unexpected optional header magic: {hex(magic)}")
+    sec_off = opt_off + opt_size
+    for i in range(num_sections):
+        _, vsize, vaddr, raw_sz, raw_ptr = struct.unpack_from("<8sIIII", pe_bytes, sec_off + i * 40)
+        if raw_ptr + raw_sz > len(pe_bytes) or vaddr + vsize > size_of_image:
+            raise ValueError(f"section {i} out of image bounds")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Output Win64 PE32+ executable path.")
@@ -980,7 +1010,9 @@ def main():
 
     subsystem_id = 2 if args.subsystem == "gui" else 3
     subsystem_name = "WINDOWS_GUI" if args.subsystem == "gui" else "WINDOWS_CUI"
+    expected_machine = 0x014C if args.mode == "pe32-console" else 0x8664
     pe_bytes = build_pe32_console(subsystem=subsystem_id) if args.mode == "pe32-console" else build_pe64(mode=args.mode, subsystem=subsystem_id)
+    validate_pe_image(pe_bytes, expected_machine, subsystem_id)
     if not args.dry_run:
         out_path = args.output.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)

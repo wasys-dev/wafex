@@ -248,3 +248,32 @@ test("build-dxvk-probe.py --mode d3d11-present --subsystem gui emits WINDOWS_GUI
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-dxvk-probe.py --dry-run validates PE32+ stack reserve/commit without writing exe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-dryrun-"));
+  try {
+    const exePath = path.join(tmpDir, "dxvk-dry.exe");
+    const manifestPath = path.join(tmpDir, "dxvk-dry.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-dxvk-probe.py"),
+        "--mode",
+        "d3d11-present",
+        "--output",
+        exePath,
+        "--manifest-out",
+        manifestPath,
+        "--dry-run",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fs.existsSync(exePath), false);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.dryRun, true);
+    assert.equal(manifest.machine, "AMD64");
+    assert.ok(manifest.sizeBytes > 0x400);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

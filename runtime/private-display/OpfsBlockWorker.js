@@ -2,13 +2,22 @@
 
 let fileHandle = null;
 let syncHandle = null;
-let rpcChain = Promise.resolve();
 let scratchBuffer = null;
 let cachedScratchLen = 0;
 let cachedScratchView = null;
+const EMPTY_U8 = new Uint8Array(0);
+const readOpts = { at: 0 };
+const writeOpts = { at: 0 };
+const transferList = [null];
+const pendingQueue = [];
+let pendingHead = 0;
+let rpcActive = false;
 
 function getScratchView(byteLength) {
   const len = byteLength >>> 0;
+  if (len === 0) {
+    return EMPTY_U8;
+  }
   if (!scratchBuffer || scratchBuffer.byteLength < len) {
     let nextCap = scratchBuffer ? scratchBuffer.byteLength : 65536;
     while (nextCap < len) nextCap *= 2;
@@ -78,16 +87,23 @@ export async function handleOpfsWorkerMessage(msg) {
     if (op === "read") {
       const { offset, length } = msg;
       const scratchView = getScratchView(length);
-      const bytesRead = syncHandle.read(scratchView, { at: offset });
+      readOpts.at = offset;
+      const bytesRead = syncHandle.read(scratchView, readOpts);
       const out = scratchView.slice(0, length);
-      self.postMessage({ id, ok: true, buffer: out.buffer, bytesRead }, [out.buffer]);
+      transferList[0] = out.buffer;
+      try {
+        self.postMessage({ id, ok: true, buffer: out.buffer, bytesRead }, transferList);
+      } finally {
+        transferList[0] = null;
+      }
       return;
     }
 
     if (op === "write") {
       const { offset, buffer } = msg;
       const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-      const bytesWritten = syncHandle.write(view, { at: offset });
+      writeOpts.at = offset;
+      const bytesWritten = syncHandle.write(view, writeOpts);
       if (bytesWritten !== view.byteLength) {
         if (bytesWritten > view.byteLength || bytesWritten < 0) {
           const signed = bytesWritten | 0;
@@ -135,9 +151,37 @@ export async function handleOpfsWorkerMessage(msg) {
   }
 }
 
+function drainPendingQueue() {
+  while (pendingHead < pendingQueue.length) {
+    const nextMsg = pendingQueue[pendingHead];
+    pendingQueue[pendingHead] = null;
+    pendingHead += 1;
+    if (pendingHead >= 32 && pendingHead * 2 >= pendingQueue.length) {
+      pendingQueue.splice(0, pendingHead);
+      pendingHead = 0;
+    }
+    const done = handleOpfsWorkerMessage(nextMsg);
+    if (done && typeof done.then === "function") {
+      done.then(drainPendingQueue, drainPendingQueue);
+      return;
+    }
+  }
+  rpcActive = false;
+}
+
 const workerScope = typeof self !== "undefined" ? self : globalThis;
 workerScope.onmessage = (event) => {
   const msg = event?.data;
   if (!msg || typeof msg !== "object") return;
-  rpcChain = rpcChain.then(() => handleOpfsWorkerMessage(msg), () => handleOpfsWorkerMessage(msg));
+  if (rpcActive) {
+    pendingQueue.push(msg);
+    return;
+  }
+  rpcActive = true;
+  const done = handleOpfsWorkerMessage(msg);
+  if (done && typeof done.then === "function") {
+    done.then(drainPendingQueue, drainPendingQueue);
+  } else {
+    drainPendingQueue();
+  }
 };

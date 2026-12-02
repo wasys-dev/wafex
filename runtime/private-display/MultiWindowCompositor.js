@@ -166,29 +166,31 @@ export function createMultiWindowCompositor(options = {}) {
     const x = ev.x ?? 0;
     const y = ev.y ?? 0;
     win.presents += 1;
-    if (x === 0 && width === win.width && y >= 0 && y + height <= win.height) {
-      const totalBytes = width * height * 4;
-      if (y === 0 && height === win.height && pixels.byteLength === totalBytes) {
-        win.pixels.set(pixels, 0);
-      } else {
-        win.pixels.set(
-          pixels.byteLength === totalBytes ? pixels : pixels.subarray(0, totalBytes),
-          y * win.width * 4,
-        );
-      }
-    } else if (x >= 0) {
-      const copyW = Math.min(width, Math.max(0, win.width - x));
-      if (copyW > 0) {
-        const copyBytes = copyW * 4;
+    const rowStart = y < 0 ? -y : 0;
+    const rowEnd = Math.min(height, win.height - y);
+    if (rowEnd > rowStart) {
+      if (x === 0 && width === win.width) {
         const srcRowBytes = width * 4;
-        const dstRowBytes = win.width * 4;
-        const xBytes = x * 4;
-        for (let row = 0; row < height; row += 1) {
-          const dstY = y + row;
-          if (dstY < 0 || dstY >= win.height) continue;
-          const srcOff = row * srcRowBytes;
-          const dstOff = dstY * dstRowBytes + xBytes;
+        const srcOff = rowStart * srcRowBytes;
+        const copyBytes = (rowEnd - rowStart) * srcRowBytes;
+        const dstOff = (y + rowStart) * win.width * 4;
+        if (srcOff === 0 && pixels.byteLength === copyBytes) {
+          win.pixels.set(pixels, dstOff);
+        } else {
           win.pixels.set(pixels.subarray(srcOff, srcOff + copyBytes), dstOff);
+        }
+      } else if (x >= 0) {
+        const copyW = Math.min(width, Math.max(0, win.width - x));
+        if (copyW > 0) {
+          const copyBytes = copyW * 4;
+          const srcRowBytes = width * 4;
+          const dstRowBytes = win.width * 4;
+          const xBytes = x * 4;
+          for (let row = rowStart; row < rowEnd; row += 1) {
+            const srcOff = row * srcRowBytes;
+            const dstOff = (y + row) * dstRowBytes + xBytes;
+            win.pixels.set(pixels.subarray(srcOff, srcOff + copyBytes), dstOff);
+          }
         }
       }
     }

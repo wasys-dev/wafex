@@ -606,3 +606,40 @@ test("DisplayImports poll_events handles aligned Int32Array fast-path, unaligned
 
   disp.close();
 });
+
+test("GpuDisplayPresenter reuses Canvas2D ImageData with Uint8Array input and MultiWindowCompositor clips full-width Y-overhang blits", () => {
+  const putCalls = [];
+  const canvas2d = {
+    width: 0,
+    height: 0,
+    getContext(kind) {
+      if (kind !== "2d") return null;
+      return {
+        createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: (img, x, y) => putCalls.push({ img, x, y }),
+      };
+    },
+  };
+  const presenter = createGpuDisplayPresenter({ canvas: canvas2d, preferWebGL2: false });
+  assert.equal(presenter.disp_surface_create(1, 2, 2), true);
+  const frame1 = new Uint8Array(2 * 2 * 4).fill(0x11);
+  const frame2 = new Uint8Array(2 * 2 * 4).fill(0x22);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 2, 2, frame1), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 2, 2, frame2), true);
+  assert.equal(putCalls.length, 2);
+  assert.equal(putCalls[0].img, putCalls[1].img);
+  assert.equal(putCalls[1].img.data[0], 0x22);
+  presenter.destroy();
+
+  const comp = createMultiWindowCompositor({ createPresenter: () => null });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 2, height: 2 }), true);
+  // Full-width blit with negative Y (-1) clips top row and copies row 1 to y=0
+  const clipped = new Uint8Array([
+    1, 2, 3, 4, 5, 6, 7, 8,
+    9, 10, 11, 12, 13, 14, 15, 16,
+  ]);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: -1, width: 2, height: 2, pixels: clipped }), true);
+  const read = comp.readPixels(1);
+  assert.deepEqual(Array.from(read.subarray(0, 8)), [9, 10, 11, 12, 13, 14, 15, 16]);
+  comp.destroy();
+});

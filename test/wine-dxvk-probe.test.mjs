@@ -43,6 +43,9 @@ test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and mani
     assert.equal(pe.readUInt16LE(peOff + 24), 0x020b); // PE32+
     assert.equal(pe.readUInt32LE(peOff + 40), 0x1000); // AddressOfEntryPoint
     assert.equal(pe.readUInt16LE(peOff + 92), 3); // WINDOWS_CUI
+    const optOff = peOff + 24;
+    assert.equal(pe.readBigUInt64LE(optOff + 72), 0x400000n); // SizeOfStackReserve
+    assert.equal(pe.readBigUInt64LE(optOff + 80), 0x40000n); // SizeOfStackCommit
 
     const text = pe.toString("latin1");
     for (const marker of [

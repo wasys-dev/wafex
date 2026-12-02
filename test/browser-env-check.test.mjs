@@ -11,6 +11,7 @@ import {
   evaluateBrowserEnvironment,
   isAngleVulkanRenderer,
   isSoftwareRenderer,
+  probeOpfs,
   probeWebGpu,
 } from "../runtime/private-display/BrowserEnvCheck.js";
 
@@ -256,6 +257,82 @@ test("probeWebGpu prefers high-performance hardware adapter and falls back grace
     assert.equal(fb.architecture, "swiftshader");
     assert.equal(fb.isFallbackAdapter, true);
     assert.deepEqual(calls2, [{ powerPreference: "high-performance" }, null, { forceFallbackAdapter: true }]);
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test("probeWebGpu handles legacy requestAdapterInfo/rejections and probeOpfs handles missing or throwing storage", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const setNavigator = (nav) =>
+    Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+
+  try {
+    // WebGPU: rejection on high-performance falls back to default, legacy requestAdapterInfo() populates info
+    setNavigator({
+      gpu: {
+        async requestAdapter(opts) {
+          if (opts?.powerPreference === "high-performance") {
+            throw new Error("high-performance rejected");
+          }
+          if (!opts) {
+            return {
+              isFallbackAdapter: false,
+              async requestAdapterInfo() {
+                return { vendor: "amd", architecture: "rdna3", device: "0x744c", description: "Radeon RX 7900" };
+              },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    const legacyRes = await probeWebGpu(100);
+    assert.equal(legacyRes.supported, true);
+    assert.equal(legacyRes.hasAdapter, true);
+    assert.equal(legacyRes.vendor, "amd");
+    assert.equal(legacyRes.architecture, "rdna3");
+
+    // WebGPU: missing navigator.gpu
+    setNavigator({});
+    const missingGpu = await probeWebGpu(50);
+    assert.equal(missingGpu.supported, false);
+    assert.equal(missingGpu.hasAdapter, false);
+
+    // OPFS: missing storage.getDirectory
+    const opfsMissing = await probeOpfs();
+    assert.equal(opfsMissing.supported, false);
+    assert.equal(opfsMissing.hasGetDirectory, false);
+
+    // OPFS: getDirectory throws SecurityError
+    setNavigator({
+      storage: {
+        async getDirectory() {
+          throw new Error("SecurityError: OPFS blocked");
+        },
+      },
+    });
+    const opfsErr = await probeOpfs();
+    assert.equal(opfsErr.supported, false);
+    assert.equal(opfsErr.hasGetDirectory, true);
+    assert.match(opfsErr.error, /SecurityError/);
+
+    // OPFS: getDirectory succeeds
+    setNavigator({
+      storage: {
+        async getDirectory() {
+          return { name: "" };
+        },
+      },
+    });
+    const opfsOk = await probeOpfs();
+    assert.equal(opfsOk.supported, true);
+    assert.equal(opfsOk.hasGetDirectory, true);
+    assert.equal(opfsOk.error, "");
   } finally {
     if (prevDesc) {
       Object.defineProperty(globalThis, "navigator", prevDesc);

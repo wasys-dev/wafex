@@ -239,26 +239,33 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
   };
 }
 
+let cachedWasm64Shared = null;
+
 function probeWasm64Shared() {
+  if (cachedWasm64Shared !== null) return cachedWasm64Shared;
   try {
-    if (typeof WebAssembly?.Memory !== "function") return false;
+    if (typeof WebAssembly?.Memory !== "function") {
+      cachedWasm64Shared = false;
+      return false;
+    }
     const mem = new WebAssembly.Memory({
       initial: 1n,
       maximum: 1n,
       address: "i64",
       shared: true,
     });
-    return mem instanceof WebAssembly.Memory;
+    cachedWasm64Shared = mem instanceof WebAssembly.Memory;
+    return cachedWasm64Shared;
   } catch {
+    cachedWasm64Shared = false;
     return false;
   }
 }
 
-export async function probeWebGpu(timeoutMs = 2500) {
-  const gpu = globalThis.navigator?.gpu;
-  if (!gpu || typeof gpu.requestAdapter !== "function") {
+function makeWebGpuResult(supported, adapter = null, info = null) {
+  if (!supported || !adapter) {
     return {
-      supported: false,
+      supported,
       hasAdapter: false,
       isFallbackAdapter: false,
       vendor: "",
@@ -267,12 +274,35 @@ export async function probeWebGpu(timeoutMs = 2500) {
       description: "",
     };
   }
+  const resolved = info || adapter.info || {};
+  return {
+    supported: true,
+    hasAdapter: true,
+    isFallbackAdapter: Boolean(adapter.isFallbackAdapter ?? resolved.isFallbackAdapter),
+    vendor: String(resolved.vendor || ""),
+    architecture: String(resolved.architecture || ""),
+    device: String(resolved.device || ""),
+    description: String(resolved.description || ""),
+  };
+}
 
-  const raceTimeout = (promise) =>
-    Promise.race([
+export async function probeWebGpu(timeoutMs = 2500) {
+  const gpu = globalThis.navigator?.gpu;
+  if (!gpu || typeof gpu.requestAdapter !== "function") {
+    return makeWebGpuResult(false);
+  }
+
+  const raceTimeout = (promise) => {
+    let timer = null;
+    return Promise.race([
       promise,
-      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-    ]);
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]).finally(() => {
+      if (timer !== null) clearTimeout(timer);
+    });
+  };
 
   try {
     let adapter = await raceTimeout(gpu.requestAdapter({ powerPreference: "high-performance" })).catch(() => null);
@@ -283,35 +313,45 @@ export async function probeWebGpu(timeoutMs = 2500) {
       adapter = await raceTimeout(gpu.requestAdapter({ forceFallbackAdapter: true })).catch(() => null);
     }
     if (!adapter) {
-      return {
-        supported: true,
-        hasAdapter: false,
-        isFallbackAdapter: false,
-        vendor: "",
-        architecture: "",
-        device: "",
-        description: "",
-      };
+      return makeWebGpuResult(true);
     }
-    const info = adapter.info || {};
-    return {
-      supported: true,
-      hasAdapter: true,
-      isFallbackAdapter: Boolean(adapter.isFallbackAdapter ?? info.isFallbackAdapter),
-      vendor: String(info.vendor || ""),
-      architecture: String(info.architecture || ""),
-      device: String(info.device || ""),
-      description: String(info.description || ""),
-    };
+    let info = adapter.info || null;
+    if (!info && typeof adapter.requestAdapterInfo === "function") {
+      info = await raceTimeout(adapter.requestAdapterInfo()).catch(() => null);
+    }
+    return makeWebGpuResult(true, adapter, info);
   } catch {
+    return makeWebGpuResult(true);
+  }
+}
+
+export async function probeOpfs() {
+  const storage = globalThis.navigator?.storage;
+  const hasGetDirectory = typeof storage?.getDirectory === "function";
+  const hasSyncAccessHandle =
+    typeof globalThis.FileSystemFileHandle?.prototype?.createSyncAccessHandle === "function";
+  if (!hasGetDirectory) {
     return {
-      supported: true,
-      hasAdapter: false,
-      isFallbackAdapter: false,
-      vendor: "",
-      architecture: "",
-      device: "",
-      description: "",
+      supported: false,
+      hasGetDirectory: false,
+      hasSyncAccessHandle,
+      error: "storage.getDirectory unavailable",
+    };
+  }
+  try {
+    const root = await storage.getDirectory();
+    return {
+      supported: Boolean(root),
+      hasGetDirectory: true,
+      hasSyncAccessHandle,
+      error: root ? "" : "getDirectory returned null",
+    };
+  } catch (err) {
+    return {
+      supported: false,
+      hasGetDirectory: true,
+      hasSyncAccessHandle,
+      error: String(err?.message || err || "opfs-error"),
     };
   }
 }
@@ -383,7 +423,8 @@ function probeAudio() {
 }
 
 export async function probeBrowserEnvironment(options = {}) {
-  const [webgpu] = await Promise.all([probeWebGpu(options.timeoutMs ?? 2500)]);
+  const timeoutMs = options.timeoutMs ?? 2500;
+  const [webgpu, opfs] = await Promise.all([probeWebGpu(timeoutMs), probeOpfs()]);
   const snapshot = {
     userAgent: String(globalThis.navigator?.userAgent || ""),
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
@@ -392,6 +433,7 @@ export async function probeBrowserEnvironment(options = {}) {
     webgpu,
     webgl2: probeWebGl2(),
     audio: probeAudio(),
+    opfs,
     workerGpuBackend: options.workerGpuBackend ?? null,
   };
   const report = evaluateBrowserEnvironment(snapshot, options);
