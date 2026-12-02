@@ -1098,13 +1098,18 @@ const retire_active_gpus = () => {
         anchor,
         """const start_after_gpu_prewarm = (init: InitMessage) => {
   const userModule = (init.user as { module?: WebAssembly.Module } | null)?.module;
-  const needsGpu =
-    !userModule ||
-    WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1");
-  if (needsGpu) {
+  if (!userModule) {
+    void ensureGpuPrewarm();
+    start_with_shared_ack(init);
+    return;
+  }
+  if (WebAssembly.Module.imports(userModule).some((e) => e.module === "fex_gpu_v1")) {
     const ready = ensureGpuPrewarm();
     if (!prewarmGpuDone && ready) {
-      void ready.finally(() => start_with_shared_ack(init));
+      void Promise.race([
+        ready,
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]).finally(() => start_with_shared_ack(init));
       return;
     }
   }
