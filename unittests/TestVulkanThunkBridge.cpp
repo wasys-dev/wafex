@@ -3321,6 +3321,47 @@ int main() {
     CHECK((bc1_fp3.optimalTilingFeatures & 0x1ull) == 0x1ull);
     CHECK((bc1_fp3.optimalTilingFeatures & 0x80ull) == 0ull);
     CHECK((bc1_fp3.optimalTilingFeatures & (1ull << 31)) == 0ull);
+
+    // Wave 122 Sprint #22: pNext zeroing for VkExternalImageFormatProperties & VkMemoryDedicatedRequirements
+    struct TestExternalImageFormatProps {
+      uint32_t sType;
+      void* pNext;
+      uint32_t externalMemoryFeatures;
+      uint32_t exportFromImportedHandleTypes;
+      uint32_t compatibleHandleTypes;
+      uint32_t pad;
+    } ext_ifp{1000071001u, nullptr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u};
+    VkImageFormatProperties2 ifp2_ext{};
+    ifp2_ext.pNext = &ext_ifp;
+    CHECK(fex_vkGetPhysicalDeviceImageFormatProperties2(phys, &ifi, &ifp2_ext) == VK_SUCCESS);
+    CHECK(ext_ifp.externalMemoryFeatures == 0u);
+    CHECK(ext_ifp.exportFromImportedHandleTypes == 0u);
+    CHECK(ext_ifp.compatibleHandleTypes == 0u);
+    CHECK(ifp2_ext.pNext == &ext_ifp);
+
+    struct TestDedicatedReq {
+      uint32_t sType;
+      void* pNext;
+      uint32_t prefersDedicatedAllocation;
+      uint32_t requiresDedicatedAllocation;
+    };
+    TestDedicatedReq buf_ded{1000127000u, nullptr, 0xDEADBEEFu, 0xDEADBEEFu};
+    VkBufferMemoryRequirementsInfo2 bmri{};
+    bmri.buffer = buf;
+    VkMemoryRequirements2 bmr2{};
+    bmr2.pNext = &buf_ded;
+    fex_vkGetBufferMemoryRequirements2(dev, &bmri, &bmr2);
+    CHECK(buf_ded.prefersDedicatedAllocation == 0u);
+    CHECK(buf_ded.requiresDedicatedAllocation == 0u);
+
+    TestDedicatedReq img_ded{1000127000u, nullptr, 0xDEADBEEFu, 0xDEADBEEFu};
+    VkImageMemoryRequirementsInfo2 imri{};
+    imri.image = tex_img;
+    VkMemoryRequirements2 imr2{};
+    imr2.pNext = &img_ded;
+    fex_vkGetImageMemoryRequirements2(dev, &imri, &imr2);
+    CHECK(img_ded.prefersDedicatedAllocation == 0u);
+    CHECK(img_ded.requiresDedicatedAllocation == 0u);
   }
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

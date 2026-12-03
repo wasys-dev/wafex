@@ -2975,6 +2975,35 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceQueueFamilyProperties2(
   }
 }
 
+static void MarshalMemoryRequirements2PNext(void* guest_pnext) {
+  struct PNextHeader {
+    uint32_t sType;
+    void* pNext;
+  };
+  uint64_t cur_addr = reinterpret_cast<uint64_t>(guest_pnext);
+  for (int i = 0; i < 16 && cur_addr != 0; ++i) {
+    PNextHeader hdr{};
+    if (!FEXWasmReadThunkArguments(&hdr, cur_addr, sizeof(hdr))) {
+      break;
+    }
+    if (hdr.sType == 1000127000u /* VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS */) {
+      struct DedicatedRequirementsLocal {
+        uint32_t sType;
+        void* pNext;
+        uint32_t prefersDedicatedAllocation;
+        uint32_t requiresDedicatedAllocation;
+      } req{};
+      static_assert(sizeof(DedicatedRequirementsLocal) == 24, "VkMemoryDedicatedRequirements ABI mismatch");
+      if (FEXWasmReadThunkArguments(&req, cur_addr, sizeof(req))) {
+        req.prefersDedicatedAllocation = 0u;
+        req.requiresDedicatedAllocation = 0u;
+        (void)FEXWasmWriteThunkResult(cur_addr, &req, sizeof(req));
+      }
+    }
+    cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
+  }
+}
+
 static VkResult fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceImageFormatProperties2(
     VkPhysicalDevice a, const VkPhysicalDeviceImageFormatInfo2* b, VkImageFormatProperties2* c) {
   if (!b || !c) {
@@ -2987,12 +3016,63 @@ static VkResult fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceImageFormatPropertie
                                  sizeof(local_props))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  local_info.pNext = nullptr;
   void* const guest_pnext = local_props.pNext;
+  local_props.pNext = nullptr;
   const VkResult rc = ::fex_vkGetPhysicalDeviceImageFormatProperties2(a, &local_info, &local_props);
   local_props.pNext = guest_pnext;
-  if (rc == VK_SUCCESS &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_props, sizeof(local_props))) {
-    return VK_ERROR_INITIALIZATION_FAILED;
+  if (rc == VK_SUCCESS) {
+    struct PNextHeader {
+      uint32_t sType;
+      void* pNext;
+    };
+    uint64_t cur_addr = reinterpret_cast<uint64_t>(guest_pnext);
+    for (int i = 0; i < 16 && cur_addr != 0; ++i) {
+      PNextHeader hdr{};
+      if (!FEXWasmReadThunkArguments(&hdr, cur_addr, sizeof(hdr))) {
+        break;
+      }
+      if (hdr.sType == 1000071001u /* VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES */) {
+        struct ExternalImageFormatPropertiesLocal {
+          uint32_t sType;
+          void* pNext;
+          uint32_t externalMemoryFeatures;
+          uint32_t exportFromImportedHandleTypes;
+          uint32_t compatibleHandleTypes;
+          uint32_t pad;
+        } ext{};
+        static_assert(sizeof(ExternalImageFormatPropertiesLocal) == 32, "VkExternalImageFormatProperties ABI mismatch");
+        if (FEXWasmReadThunkArguments(&ext, cur_addr, sizeof(ext))) {
+          void* saved = ext.pNext;
+          ext.pNext = nullptr;
+          VkImageFormatProperties2 tmp{local_props.sType, &ext, {}};
+          ::fex_vkGetPhysicalDeviceImageFormatProperties2(a, &local_info, &tmp);
+          ext.pNext = saved;
+          (void)FEXWasmWriteThunkResult(cur_addr, &ext, sizeof(ext));
+        }
+      } else if (hdr.sType == 1000156005u /* VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES */) {
+        struct YcbcrImageFormatPropertiesLocal {
+          uint32_t sType;
+          void* pNext;
+          uint32_t combinedImageSamplerDescriptorCount;
+          uint32_t pad;
+        } ycbcr{};
+        static_assert(sizeof(YcbcrImageFormatPropertiesLocal) == 24,
+                      "VkSamplerYcbcrConversionImageFormatProperties ABI mismatch");
+        if (FEXWasmReadThunkArguments(&ycbcr, cur_addr, sizeof(ycbcr))) {
+          void* saved = ycbcr.pNext;
+          ycbcr.pNext = nullptr;
+          VkImageFormatProperties2 tmp{local_props.sType, &ycbcr, {}};
+          ::fex_vkGetPhysicalDeviceImageFormatProperties2(a, &local_info, &tmp);
+          ycbcr.pNext = saved;
+          (void)FEXWasmWriteThunkResult(cur_addr, &ycbcr, sizeof(ycbcr));
+        }
+      }
+      cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
+    }
+    if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_props, sizeof(local_props))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
   }
   return rc;
 }
@@ -3008,8 +3088,11 @@ static void fexfn_impl_libvulkan_fex_vkGetBufferMemoryRequirements2(
       !FEXWasmReadThunkArguments(&local_req, reinterpret_cast<uint64_t>(c), sizeof(local_req))) {
     return;
   }
+  local_info.pNext = nullptr;
   void* const guest_pnext = local_req.pNext;
+  local_req.pNext = nullptr;
   ::fex_vkGetBufferMemoryRequirements2(a, &local_info, &local_req);
+  MarshalMemoryRequirements2PNext(guest_pnext);
   local_req.pNext = guest_pnext;
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_req, sizeof(local_req));
 }
@@ -3025,8 +3108,11 @@ static void fexfn_impl_libvulkan_fex_vkGetImageMemoryRequirements2(
       !FEXWasmReadThunkArguments(&local_req, reinterpret_cast<uint64_t>(c), sizeof(local_req))) {
     return;
   }
+  local_info.pNext = nullptr;
   void* const guest_pnext = local_req.pNext;
+  local_req.pNext = nullptr;
   ::fex_vkGetImageMemoryRequirements2(a, &local_info, &local_req);
+  MarshalMemoryRequirements2PNext(guest_pnext);
   local_req.pNext = guest_pnext;
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_req, sizeof(local_req));
 }

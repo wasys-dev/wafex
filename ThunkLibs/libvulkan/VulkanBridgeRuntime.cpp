@@ -4943,6 +4943,31 @@ void fex_vkGetPhysicalDeviceQueueFamilyProperties2(
   *pQueueFamilyPropertyCount = count;
 }
 
+namespace {
+void PopulateMemoryRequirements2PNext(void* pNext) {
+  struct BaseOut {
+    uint32_t sType;
+    void* pNext;
+  };
+  for (void* cur = pNext; cur != nullptr;) {
+    auto* base = static_cast<BaseOut*>(cur);
+    if (base->sType == 1000127000u /* VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS */) {
+      struct DedicatedRequirementsOut {
+        uint32_t sType;
+        void* pNext;
+        uint32_t prefersDedicatedAllocation;
+        uint32_t requiresDedicatedAllocation;
+      };
+      static_assert(sizeof(DedicatedRequirementsOut) == 24, "VkMemoryDedicatedRequirements ABI mismatch");
+      auto* out = static_cast<DedicatedRequirementsOut*>(cur);
+      out->prefersDedicatedAllocation = 0u;
+      out->requiresDedicatedAllocation = 0u;
+    }
+    cur = base->pNext;
+  }
+}
+} // namespace
+
 VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(
     VkPhysicalDevice physicalDevice, const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
     VkImageFormatProperties2* pImageFormatProperties) {
@@ -4956,6 +4981,41 @@ VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(
   pImageFormatProperties->imageFormatProperties.maxArrayLayers = 2048u;
   pImageFormatProperties->imageFormatProperties.sampleCounts = 0xFu;
   pImageFormatProperties->imageFormatProperties.maxResourceSize = 1024ull * 1024ull * 1024ull;
+
+  struct BaseOut {
+    uint32_t sType;
+    void* pNext;
+  };
+  for (void* cur = pImageFormatProperties->pNext; cur != nullptr;) {
+    auto* base = static_cast<BaseOut*>(cur);
+    if (base->sType == 1000071001u /* VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES */) {
+      struct ExternalImageFormatPropertiesOut {
+        uint32_t sType;
+        void* pNext;
+        uint32_t externalMemoryFeatures;
+        uint32_t exportFromImportedHandleTypes;
+        uint32_t compatibleHandleTypes;
+        uint32_t pad;
+      };
+      static_assert(sizeof(ExternalImageFormatPropertiesOut) == 32, "VkExternalImageFormatProperties ABI mismatch");
+      auto* out = static_cast<ExternalImageFormatPropertiesOut*>(cur);
+      out->externalMemoryFeatures = 0u;
+      out->exportFromImportedHandleTypes = 0u;
+      out->compatibleHandleTypes = 0u;
+    } else if (base->sType == 1000156005u /* VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES */) {
+      struct YcbcrImageFormatPropertiesOut {
+        uint32_t sType;
+        void* pNext;
+        uint32_t combinedImageSamplerDescriptorCount;
+        uint32_t pad;
+      };
+      static_assert(sizeof(YcbcrImageFormatPropertiesOut) == 24,
+                    "VkSamplerYcbcrConversionImageFormatProperties ABI mismatch");
+      auto* out = static_cast<YcbcrImageFormatPropertiesOut*>(cur);
+      out->combinedImageSamplerDescriptorCount = 1u;
+    }
+    cur = base->pNext;
+  }
   return VK_SUCCESS;
 }
 
@@ -4967,6 +5027,7 @@ void fex_vkGetBufferMemoryRequirements2(VkDevice device,
   }
   fex_vkGetBufferMemoryRequirements(device, pInfo->buffer,
                                     &pMemoryRequirements->memoryRequirements);
+  PopulateMemoryRequirements2PNext(pMemoryRequirements->pNext);
 }
 
 void fex_vkGetImageMemoryRequirements2(VkDevice device,
@@ -4977,6 +5038,7 @@ void fex_vkGetImageMemoryRequirements2(VkDevice device,
   }
   fex_vkGetImageMemoryRequirements(device, pInfo->image,
                                    &pMemoryRequirements->memoryRequirements);
+  PopulateMemoryRequirements2PNext(pMemoryRequirements->pNext);
 }
 
 VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount,
