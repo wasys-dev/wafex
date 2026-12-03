@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ThunkLibs/libvulkan/VulkanBridgeABI.h"
 #include "ThunkLibs/libvulkan/VulkanBridgeRuntime.h"
+#include "ThunkLibs/libvulkan/VulkanDirtyPageDiff.h"
 
 #include <chrono>
 #include <cstdio>
@@ -2675,6 +2676,100 @@ int main() {
     fex_vkDestroyBuffer(dev, vbo, nullptr);
     fex_vkFreeCommandBuffers(dev, pool, 1u, &cmd);
     fex_vkDestroyCommandPool(dev, pool, nullptr);
+  }
+
+  {
+    // Wave 114b: guest 4 KiB dirty-page diffing & contiguous run coalescing
+    constexpr size_t kLargeSize = 16u * 1024u * 1024u;
+    std::vector<uint8_t> guest(kLargeSize, 0u);
+    std::vector<uint8_t> shadow(kLargeSize, 0u);
+    struct Run {
+      size_t off;
+      size_t sz;
+    };
+    std::vector<Run> runs;
+    uint32_t dirty_pages = 0;
+    uint32_t upload_calls = 0;
+
+    // 1. Clean 16 MiB buffer produces 0 uploads
+    uint64_t bytes = FlushDirtyPageRuns4K(
+        guest.data(), shadow.data(), kLargeSize,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return true;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(bytes == 0u);
+    CHECK(dirty_pages == 0u);
+    CHECK(upload_calls == 0u);
+    CHECK(runs.empty());
+
+    // 2. Single dirty byte in page 2 uploads only [8192, 12288)
+    guest[8192u + 123u] = 0xABu;
+    bytes = FlushDirtyPageRuns4K(
+        guest.data(), shadow.data(), kLargeSize,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return true;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(bytes == 4096u);
+    CHECK(dirty_pages == 1u);
+    CHECK(upload_calls == 1u);
+    CHECK(runs.size() == 1u);
+    CHECK(runs[0].off == 8192u && runs[0].sz == 4096u);
+
+    // 3. Re-flush without further edits uploads 0 bytes
+    runs.clear();
+    bytes = FlushDirtyPageRuns4K(
+        guest.data(), shadow.data(), kLargeSize,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return true;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(bytes == 0u);
+    CHECK(dirty_pages == 0u);
+    CHECK(upload_calls == 0u);
+    CHECK(runs.empty());
+
+    // 4. Coalesce 3 contiguous pages + separate trailing partial page
+    constexpr size_t kPartialSize = 33000u; // 8 * 4096 + 232
+    std::vector<uint8_t> g2(kPartialSize, 0u);
+    std::vector<uint8_t> s2(kPartialSize, 0u);
+    g2[16384u] = 1u;
+    g2[20480u + 10u] = 2u;
+    g2[24576u + 4095u] = 3u;
+    g2[32900u] = 4u;
+    runs.clear();
+    bytes = FlushDirtyPageRuns4K(
+        g2.data(), s2.data(), kPartialSize,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return true;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(dirty_pages == 4u);
+    CHECK(upload_calls == 2u);
+    CHECK(bytes == 12288u + 232u);
+    CHECK(runs.size() == 2u);
+    CHECK(runs[0].off == 16384u && runs[0].sz == 12288u);
+    CHECK(runs[1].off == 32768u && runs[1].sz == 232u);
+
+    // 5. Failed upload leaves shadow dirty for retry
+    g2[0u] = 0x55u;
+    runs.clear();
+    bytes = FlushDirtyPageRuns4K(
+        g2.data(), s2.data(), kPartialSize,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return false;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(bytes == 0u);
+    CHECK(dirty_pages == 1u);
+    CHECK(upload_calls == 1u);
+    CHECK(s2[0u] == 0u);
   }
 
   fex_vkDestroyDevice(dev, nullptr);
