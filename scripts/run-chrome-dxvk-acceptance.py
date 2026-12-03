@@ -1112,14 +1112,14 @@ def build_chrome_launch_command(
 
 def build_input_probe_cdp_sequence(canvas_box: dict[str, float] | None = None) -> list[tuple[str, dict[str, object]]]:
     if isinstance(canvas_box, dict) and canvas_box.get("width", 0) > 0 and canvas_box.get("height", 0) > 0:
-        cx = float(canvas_box["x"]) + float(canvas_box["width"]) * 0.5
-        cy = float(canvas_box["y"]) + float(canvas_box["height"]) * 0.5
+        cx = float(canvas_box["x"]) + min(float(canvas_box["width"]) * 0.5, 128.0)
+        cy = float(canvas_box["y"]) + min(float(canvas_box["height"]) * 0.5, 128.0)
     else:
         cx, cy = 640.0, 400.0
     return [
         ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
-        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
-        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "buttons": 1, "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1}),
         (
             "Input.dispatchKeyEvent",
             {
@@ -1449,6 +1449,11 @@ def summarize_host_mem(
     return out
 
 
+def should_dispatch_input_probe(console_lines: list[str], round_console_start: int = 0) -> bool:
+    """Only dispatch CDP input-probe events after the guest window itself is created."""
+    return any("INPUT_PROBE_CREATEWIN_OK" in ln for ln in console_lines[round_console_start:])
+
+
 def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
     ready = page.evaluate(
         "() => { const c = document.querySelector('#fex-display'); if (c && typeof c.focus === 'function') c.focus(); return !!(c && c.width > 0 && c.height > 0); }"
@@ -1746,10 +1751,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                         captured_rounds[r_num] = r_path
                     if args.profile == "input-probe":
                         cur_round = (done_count + 1) if isinstance(done_count, int) else 1
-                        if cur_round not in injected_rounds and any(
-                            ("INPUT_PROBE_CREATEWIN_OK" in ln or "WINE_READY_OK" in ln or "DXVK_EXPLORER_READY=1" in ln)
-                            for ln in console_lines[round_console_start:]
-                        ):
+                        if cur_round not in injected_rounds and should_dispatch_input_probe(console_lines, round_console_start):
                             try:
                                 if dispatch_input_probe_cdp(cdp_session, page):
                                     injected_rounds.add(cur_round)

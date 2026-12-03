@@ -3213,3 +3213,32 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py targets top-left 256x256 window and waits for INPUT_PROBE_CREATEWIN_OK before CDP dispatch", () => {
+  const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+large_seq = mod.build_input_probe_cdp_sequence({"x": 0.0, "y": 0.0, "width": 1280.0, "height": 800.0})
+lines_boot = ["DXVK_EXPLORER_READY=1", "WINE_READY_OK"]
+lines_win = ["DXVK_EXPLORER_READY=1", "WINE_READY_OK", "INPUT_PROBE_CREATEWIN_OK"]
+print(json.dumps({
+    "large_seq": large_seq,
+    "before_win": mod.should_dispatch_input_probe(lines_boot, 0),
+    "at_win": mod.should_dispatch_input_probe(lines_win, 0),
+    "next_round_before_win": mod.should_dispatch_input_probe([*lines_win, "WINE_READY_OK"], 3),
+    "next_round_at_win": mod.should_dispatch_input_probe([*lines_win, "WINE_READY_OK", "INPUT_PROBE_CREATEWIN_OK"], 3),
+}))
+`;
+  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  assert.equal(data.large_seq[0][1].x, 128);
+  assert.equal(data.large_seq[0][1].y, 128);
+  assert.equal(data.large_seq[1][1].buttons, 1);
+  assert.equal(data.large_seq[2][1].buttons, 0);
+  assert.equal(data.before_win, false);
+  assert.equal(data.at_win, true);
+  assert.equal(data.next_round_before_win, false);
+  assert.equal(data.next_round_at_win, true);
+});
