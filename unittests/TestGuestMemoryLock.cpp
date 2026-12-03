@@ -104,5 +104,12 @@ int main() {
   assert(FEXWasmGuestSetMempolicyHomeNode64(nullptr, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
   assert(FEXWasmGuestMlock64(&Frame, std::uint64_t {1} << 48, 0x1000) == Err(ENOMEM));
 
+  // 6. Unaligned page-spanning mlock, UINT64_MAX length overflow, and zero-length mlock2/home_node.
+  assert(FEXWasmGuestMlock64(&Frame, 0x10FFF, 0x100) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, 0x11FFF, 0x100) == Err(ENOMEM));
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, std::numeric_limits<std::uint64_t>::max()) == Err(ENOMEM));
+  assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0, 1) == 0);
+  assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0, 0, 0) == 0);
+
   return 0;
 }
