@@ -2896,7 +2896,10 @@ export function createVulkanWebGPUExecutor({
           let next = { ...t, ...(targetFmt ? { format: targetFmt } : {}) };
           const fmtToCheck = next.format || activeRenderPassFormat || "";
           const isInt = /(?:uint|sint)$/.test(fmtToCheck);
-          if (isInt || dynamicState.blendEnable === false) {
+          const isUnblendableFloat =
+            /^(?:r|rg|rgba)32float$/.test(fmtToCheck) &&
+            !device.features?.has?.("float32-blendable");
+          if (isInt || isUnblendableFloat || dynamicState.blendEnable === false) {
             delete next.blend;
           } else if (dynamicState.blendEnable === true && !next.blend) {
             next.blend = DEFAULT_ALPHA_BLEND;
@@ -5478,6 +5481,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ? Math.max(0, Math.floor(cmd.colorAttachment))
             : 0;
           const savedDesc = activeRenderPassDesc;
+          if (savedDesc) {
+            const hasTargetColor = clearColor && Boolean(savedDesc.colorAttachments?.[colorAttIdx]);
+            const savedDs = savedDesc.depthStencilAttachment;
+            const canClearDepth = clearDepth && Boolean(savedDs && !savedDs.depthReadOnly && savedDs.depthLoadOp);
+            const canClearStencil = clearStencil && Boolean(savedDs && !savedDs.stencilReadOnly && savedDs.stencilLoadOp);
+            if (!hasTargetColor && !canClearDepth && !canClearStencil) break;
+          }
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
           const savedRpImages = activeRenderPassImageIds;
@@ -5509,9 +5519,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const depthStencilAttachment = savedDesc.depthStencilAttachment
               ? {
                   ...savedDesc.depthStencilAttachment,
-                  depthLoadOp: clearDepth ? "clear" : "load",
-                  ...(clearDepth ? { depthClearValue: depthVal } : {}),
-                  ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                  ...(savedDesc.depthStencilAttachment.depthLoadOp && !savedDesc.depthStencilAttachment.depthReadOnly
+                    ? {
+                        depthLoadOp: clearDepth ? "clear" : "load",
+                        ...(clearDepth ? { depthClearValue: depthVal } : {}),
+                      }
+                    : {}),
+                  ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                     ? {
                         stencilLoadOp: clearStencil ? "clear" : "load",
                         ...(clearStencil && cmd.stencil !== undefined
@@ -5534,7 +5548,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     depthStencilAttachment: {
                       ...savedDesc.depthStencilAttachment,
-                      ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                      ...(savedDesc.depthStencilAttachment.depthLoadOp && !savedDesc.depthStencilAttachment.depthReadOnly
+                        ? { depthLoadOp: "load" }
+                        : {}),
                       ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                         ? { stencilLoadOp: "load" }
                         : {}),
@@ -6465,7 +6481,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   false,
                 );
               }
-              if (!copied && !crossBaseFormat) {
+              if (!copied && !crossBaseFormat && srcIs3d === dstIs3d) {
                 ensureEncoder().copyTextureToTexture?.(
                   { texture: srcTex, mipLevel: srcMip, origin: { x: sx, y: sy, z: sz } },
                   { texture: dstTex, mipLevel: dstMip, origin: { x: dx, y: dy, z: dz } },

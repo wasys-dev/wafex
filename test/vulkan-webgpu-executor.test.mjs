@@ -8267,3 +8267,127 @@ test("VulkanWebGPUExecutor skips logGpuTrace string formatting when __fexGpuTrac
     else globalThis.__fexGpuTraceLog = prevLog;
   }
 });
+
+test("VulkanWebGPUExecutor VK_CMD_CLEAR_ATTACHMENTS respects depthReadOnly/stencilReadOnly and skips out-of-range colorAttachment", () => {
+  const renderPassDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPassDescs.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, vkFormat: 129, usage: 0x20, mipLevels: 1, imageType: 1, samples: 1 },
+    // Read-only depth (flag 32) + hasDepth (flag 2) + writable stencil pass
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 2 | 32, colorCount: 1, colorImageIds: [10], depthImageId: 11, stencilLoadOp: 1, stencilStoreOp: 1, width: 64, height: 64 },
+    // Out-of-range colorAttachment (idx 2) on color-only clear should be a no-op (not split pass)
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: 2, r: 1, g: 0, b: 0, a: 1 },
+    // Stencil clear on depthReadOnly pass must not set depthLoadOp
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 4, stencil: 0x55 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // Initial pass + clearPass + reopenPass = 3 passes (out-of-range color clear did not split)
+  assert.equal(renderPassDescs.length, 3);
+  const clearDs = renderPassDescs[1].depthStencilAttachment;
+  assert.equal(clearDs.depthLoadOp, undefined);
+  assert.equal(clearDs.stencilLoadOp, "clear");
+  assert.equal(clearDs.stencilClearValue, 0x55);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor VK_CMD_COPY_IMAGE skips 2D<->3D dimension mismatch and strips blend on dynamic rgba32float target", () => {
+  const copies = [];
+  const pipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc) => {
+      pipelines.push(desc);
+      return {};
+    },
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      copyTextureToTexture: (src, dst, size) => {
+        copies.push({ src, dst, size });
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 4, vkFormat: 37, usage: 0x3, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 4, vkFormat: 37, usage: 0x3, mipLevels: 1, imageType: 2, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 1, dstImageId: 2, width: 16, height: 16, depth: 1, aspectMask: 1 },
+    // Dynamic blendEnable on rgba32float (vkFormat 109) without float32-blendable must omit blend
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 16, height: 16, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, blendEnable: true },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [3], width: 16, height: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_ENABLE, blendEnable: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(copies.length, 0);
+  const floatPipe = pipelines.find((p) => p.fragment?.targets?.[0]?.format === "rgba32float");
+  assert.ok(floatPipe, "expected dynamic rgba32float pipeline variant");
+  assert.equal(floatPipe.fragment.targets[0].blend, undefined);
+  ex.destroy();
+});
