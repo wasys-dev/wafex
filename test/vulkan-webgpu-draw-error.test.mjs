@@ -21,6 +21,9 @@ function createThrowingDrawExecutor({ throwOnDraw = true, throwOnDrawIndexed = t
       createView: () => ({}),
       destroy: () => {},
     }),
+    createBuffer: () => ({
+      destroy: () => {},
+    }),
     createCommandEncoder: () => ({
       beginRenderPass: () => ({
         setPipeline: () => {},
@@ -128,6 +131,12 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         format: 44,
       },
       {
+        type: FexGpuVulkanOpcode.VK_CREATE_BUFFER,
+        bufferId: 99,
+        sizeBytes: 64,
+        usage: 0x0040,
+      },
+      {
         type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS,
         swapchainId: 2,
         width: 256,
@@ -137,6 +146,12 @@ test("VulkanWebGPUExecutor records drawErrorCount and keeps didDrawSincePush=fal
         clearB: 0.25,
         clearA: 1.0,
         loadOp: 1,
+      },
+      {
+        type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER,
+        bufferId: 99,
+        offsetBytes: 0,
+        indexType: 0,
       },
       {
         type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED,

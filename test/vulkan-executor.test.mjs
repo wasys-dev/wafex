@@ -485,6 +485,9 @@ test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_
 
   exec.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 90, stageHint: "compute", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 91, moduleId: 90 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 91 },
     { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
     { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
     { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.05, g: 0.1, b: 0.25, a: 1 },
@@ -1819,6 +1822,9 @@ test("Vulkan 0x126..0x12A indirect/blend/stencil, compute push constants, and se
     v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 0n, true);
     v.setUint32(o + 24, 2, true); v.setUint32(o + 28, 16, true);
   });
+  push(FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, 24, 0, (o) => {
+    v.setUint32(o + 8, 10, true); v.setUint32(o + 12, 0, true); v.setBigUint64(o + 16, 0n, true);
+  });
   push(FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, 32, 0, (o) => {
     v.setUint32(o + 8, 10, true); v.setBigUint64(o + 16, 32n, true);
     v.setUint32(o + 24, 2, true); v.setUint32(o + 28, 20, true);
@@ -2855,7 +2861,7 @@ test("VulkanWebGPUExecutor caches render pass pipeline/bindGroup/vertex/index st
   exec.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
     { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x80 | 0x40 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, imageType: 1, vkFormat: 44, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, samples: 1, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, imageType: 1, vkFormat: 126, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, samples: 1, usage: 0x20 },
     { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: "vertex", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
     { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, stageHint: "fragment", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
     { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 5, vertModuleId: 1, fragModuleId: 2, topology: 3 },

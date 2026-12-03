@@ -2435,6 +2435,36 @@ static void fexfn_impl_libvulkan_fex_vkGetPhysicalDeviceFormatProperties2(
   ::fex_vkGetPhysicalDeviceFormatProperties2(a, b, &local_fp2);
   local_fp2.pNext = guest_pnext;
   (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), &local_fp2, sizeof(local_fp2));
+
+  uint64_t cur_addr = reinterpret_cast<uint64_t>(guest_pnext);
+  for (uint32_t steps = 0; cur_addr != 0 && steps < 64u; ++steps) {
+    struct BaseOut {
+      uint32_t sType;
+      void* pNext;
+    } hdr{};
+    if (!FEXWasmReadThunkArguments(&hdr, cur_addr, sizeof(hdr))) {
+      break;
+    }
+    if (hdr.sType == 1000360000u /* VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3 */) {
+      struct FormatProperties3Local {
+        uint32_t sType;
+        void* pNext;
+        uint64_t linearTilingFeatures;
+        uint64_t optimalTilingFeatures;
+        uint64_t bufferFeatures;
+      } fp3{};
+      static_assert(sizeof(FormatProperties3Local) == 40, "VkFormatProperties3 ABI mismatch");
+      if (FEXWasmReadThunkArguments(&fp3, cur_addr, sizeof(fp3))) {
+        void* saved = fp3.pNext;
+        fp3.pNext = nullptr;
+        VkFormatProperties2 tmp{local_fp2.sType, &fp3, {}};
+        ::fex_vkGetPhysicalDeviceFormatProperties2(a, b, &tmp);
+        fp3.pNext = saved;
+        (void)FEXWasmWriteThunkResult(cur_addr, &fp3, sizeof(fp3));
+      }
+    }
+    cur_addr = reinterpret_cast<uint64_t>(hdr.pNext);
+  }
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateDescriptorUpdateTemplate(

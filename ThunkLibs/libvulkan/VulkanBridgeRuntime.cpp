@@ -3839,6 +3839,7 @@ void fex_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice, u
     uint64_t optimalTilingFeatures;
     uint64_t bufferFeatures;
   };
+  static_assert(sizeof(FormatProperties3Out) == 40, "VkFormatProperties3 ABI mismatch");
 
   const VkFormatProperties& fp = pFormatProperties->formatProperties;
   const bool is_depth = (format == 124u || format == 126u || format == 129u || format == 130u);
