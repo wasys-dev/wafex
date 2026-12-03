@@ -9,14 +9,23 @@ let prewarmedAdapterDetail = "";
 let prewarmedNagaCompile;
 let prewarmedWgslHydrated = 0;
 let prewarmReason = "not-started";
+let uncapturedErrorCount = 0;
+let lastUncapturedError = "";
+let deviceLostCount = 0;
+let lastDeviceLostReason = "";
+let lastDeviceLostMessage = "";
 const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1", { maxEntries: 1024 });
 const onUncapturedError = (ev) => {
-  console.warn("[fex-gpu-service] uncapturederror:", ev?.error?.message || String(ev?.error || ev));
+  uncapturedErrorCount++;
+  const msg = ev?.error?.message || String(ev?.error || ev);
+  lastUncapturedError = msg;
+  console.warn("[fex-gpu-service] uncapturederror:", msg);
 };
 
 let gpuBridge = null;
 let initPromise = null;
 let shuttingDown = false;
+let shutdownPromise = null;
 let activeWebgpuCtx = null;
 let activeWgpuCanvas = null;
 let activeGlCanvas = null;
@@ -36,7 +45,20 @@ async function prewarmResources() {
             return;
           }
           prewarmedGpuAdapter = adapter;
-          const dev = await adapter.requestDevice?.();
+          const wantFeatures = ["texture-compression-bc", "timestamp-query"].filter((f) =>
+            Boolean(adapter.features?.has?.(f)),
+          );
+          let dev = null;
+          if (wantFeatures.length > 0) {
+            try {
+              dev = await adapter.requestDevice?.({ requiredFeatures: wantFeatures });
+            } catch {
+              dev = null;
+            }
+          }
+          if (!dev) {
+            dev = await adapter.requestDevice?.();
+          }
           if (!dev) {
             prewarmReason = "no-device";
             prewarmedGpuAdapter = null;
@@ -50,6 +72,29 @@ async function prewarmResources() {
             return;
           }
           dev.addEventListener?.("uncapturederror", onUncapturedError);
+          if (dev.lost && typeof dev.lost.then === "function") {
+            dev.lost.then(
+              (info) => {
+                if (shuttingDown) return;
+                deviceLostCount++;
+                lastDeviceLostReason = String(info?.reason || "unknown");
+                lastDeviceLostMessage = String(info?.message || "");
+                if (prewarmedGpuDevice === dev) {
+                  prewarmedGpuDevice = null;
+                  prewarmReason = `lost:${lastDeviceLostReason}`;
+                }
+                try {
+                  self.postMessage({
+                    type: "gpu_device_lost",
+                    reason: lastDeviceLostReason,
+                    message: lastDeviceLostMessage,
+                    deviceLostCount,
+                  });
+                } catch {}
+              },
+              () => {},
+            );
+          }
           prewarmedGpuDevice = dev;
           prewarmReason = "ready";
           prewarmedGpuFormat = gNav.gpu?.getPreferredCanvasFormat?.() || "bgra8unorm";
@@ -127,11 +172,24 @@ async function ensureInitialized() {
           wgpuCanvas = new OffscreenCtor(256, 256);
           webgpuCtx = wgpuCanvas.getContext("webgpu");
           if (webgpuCtx?.configure) {
-            webgpuCtx.configure({
-              device: prewarmedGpuDevice,
-              format: prewarmedGpuFormat,
-              alphaMode: "opaque",
-            });
+            const srgbViewFmt =
+              prewarmedGpuFormat === "bgra8unorm" || prewarmedGpuFormat === "rgba8unorm"
+                ? `${prewarmedGpuFormat}-srgb`
+                : null;
+            try {
+              webgpuCtx.configure({
+                device: prewarmedGpuDevice,
+                format: prewarmedGpuFormat,
+                alphaMode: "opaque",
+                ...(srgbViewFmt ? { viewFormats: [srgbViewFmt] } : {}),
+              });
+            } catch {
+              webgpuCtx.configure({
+                device: prewarmedGpuDevice,
+                format: prewarmedGpuFormat,
+                alphaMode: "opaque",
+              });
+            }
             activeWebgpuCtx = webgpuCtx;
             activeWgpuCanvas = wgpuCanvas;
           } else {
@@ -182,6 +240,7 @@ async function ensureInitialized() {
         },
         loadAll: (targetMap) => (shuttingDown ? Promise.resolve(0) : prewarmedWgslCache.loadAll(targetMap)),
         flush: () => prewarmedWgslCache.flush?.(),
+        close: () => prewarmedWgslCache.close?.(),
         size: () => prewarmedWgslCache.size(),
         getStats: () =>
           typeof prewarmedWgslCache.getStats === "function"
@@ -259,6 +318,10 @@ async function ensureInitialized() {
         wgslCacheMisses: wgslStats?.misses ?? 0,
         wgslCacheEvictions: wgslStats?.evictions ?? 0,
         wgslCacheErrors: wgslStats?.idbErrors ?? 0,
+        uncapturedErrorCount,
+        ...(lastUncapturedError ? { lastUncapturedError } : {}),
+        deviceLostCount,
+        ...(lastDeviceLostReason ? { lastDeviceLostReason } : {}),
       });
       return gpuBridge;
       } catch (err) {
@@ -352,6 +415,10 @@ function buildGpuStatus() {
     wgslCacheMisses: wgslStats?.misses ?? 0,
     wgslCacheEvictions: wgslStats?.evictions ?? 0,
     wgslCacheErrors: wgslStats?.idbErrors ?? 0,
+    uncapturedErrorCount,
+    ...(lastUncapturedError ? { lastUncapturedError } : {}),
+    deviceLostCount,
+    ...(lastDeviceLostReason ? { lastDeviceLostReason } : {}),
     attachedPorts: attachedPorts.size,
     shuttingDown,
   };
@@ -413,55 +480,64 @@ self.onmessage = async (event) => {
     };
     msg.port.start();
   } else if (msg.type === "shutdown") {
-    shuttingDown = true;
-    for (const port of attachedPorts) {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      shuttingDown = true;
+      for (const port of attachedPorts) {
+        try {
+          port.onmessage = null;
+          port.close();
+        } catch {}
+      }
+      attachedPorts.clear();
+      lastCtrlSab = null;
+      lastCtrlView = null;
+      initPromise = null;
+      prewarmedNagaCompile = undefined;
       try {
-        port.onmessage = null;
-        port.close();
+        activeWebgpuCtx?.unconfigure?.();
       } catch {}
-    }
-    attachedPorts.clear();
-    lastCtrlSab = null;
-    lastCtrlView = null;
-    initPromise = null;
-    prewarmedNagaCompile = undefined;
-    try {
-      activeWebgpuCtx?.unconfigure?.();
-    } catch {}
-    activeWebgpuCtx = null;
-    if (activeWgpuCanvas) {
+      activeWebgpuCtx = null;
+      if (activeWgpuCanvas) {
+        try {
+          activeWgpuCanvas.width = 0;
+          activeWgpuCanvas.height = 0;
+        } catch {}
+        activeWgpuCanvas = null;
+      }
+      if (activeGlCanvas) {
+        try {
+          activeGlCanvas.width = 0;
+          activeGlCanvas.height = 0;
+        } catch {}
+        activeGlCanvas = null;
+      }
       try {
-        activeWgpuCanvas.width = 0;
-        activeWgpuCanvas.height = 0;
+        gpuBridge?.retire();
       } catch {}
-      activeWgpuCanvas = null;
-    }
-    if (activeGlCanvas) {
+      gpuBridge = null;
       try {
-        activeGlCanvas.width = 0;
-        activeGlCanvas.height = 0;
+        await prewarmedWgslCache.flush?.();
       } catch {}
-      activeGlCanvas = null;
-    }
-    try {
-      gpuBridge?.retire();
-    } catch {}
-    gpuBridge = null;
-    try {
-      await prewarmedWgslCache.flush?.();
-    } catch {}
-    try {
-      await prewarmedWgslCache.close?.();
-    } catch {}
-    try {
-      prewarmedGpuDevice?.removeEventListener?.("uncapturederror", onUncapturedError);
-      prewarmedGpuDevice?.destroy?.();
-    } catch {}
-    prewarmedGpuDevice = null;
-    prewarmedGpuAdapter = null;
-    prewarmReason = "closed";
-    prewarmedAdapterDetail = "";
-    prewarmedWgslHydrated = 0;
-    self.close();
+      try {
+        await prewarmedWgslCache.close?.();
+      } catch {}
+      try {
+        prewarmedGpuDevice?.removeEventListener?.("uncapturederror", onUncapturedError);
+        prewarmedGpuDevice?.destroy?.();
+      } catch {}
+      prewarmedGpuDevice = null;
+      prewarmedGpuAdapter = null;
+      prewarmReason = "closed";
+      prewarmedAdapterDetail = "";
+      prewarmedWgslHydrated = 0;
+      uncapturedErrorCount = 0;
+      lastUncapturedError = "";
+      deviceLostCount = 0;
+      lastDeviceLostReason = "";
+      lastDeviceLostMessage = "";
+      self.close();
+    })();
+    return shutdownPromise;
   }
 };
