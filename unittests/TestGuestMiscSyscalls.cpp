@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestEpollInternal.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFutexValidation.h"
 #include "FEXWasm/GuestIOBounce.h"
@@ -158,6 +159,25 @@ int main() {
 
     assert(FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 7, 8));
     assert(!FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 6, 8));
+  }
+
+  // 8b. GuestEpoll stack buffer avoids heap allocation for <= 64 epoll_events.
+  {
+    struct epoll_event StackEvents[FEX::HLE::EpollInternal::kGuestEpollStackEventCount] {};
+    FEX::HLE::EpollInternal::GuestEpollHeapAlloc HeapEvents {nullptr, &std::free};
+
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(1, StackEvents, FEX::HLE::EpollInternal::kGuestEpollStackEventCount,
+                                                           HeapEvents) == StackEvents);
+    assert(HeapEvents == nullptr);
+
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(
+             FEX::HLE::EpollInternal::kGuestEpollStackEventCount, StackEvents, FEX::HLE::EpollInternal::kGuestEpollStackEventCount,
+             HeapEvents) == StackEvents);
+    assert(HeapEvents == nullptr);
+
+    struct epoll_event* BigEvents = FEX::HLE::EpollInternal::SelectGuestEpollBuffer(
+      FEX::HLE::EpollInternal::kGuestEpollStackEventCount + 1, StackEvents, FEX::HLE::EpollInternal::kGuestEpollStackEventCount, HeapEvents);
+    assert(BigEvents != nullptr && BigEvents != StackEvents && HeapEvents.get() == BigEvents);
   }
 
   // 9. GuestTimeValidation fast-fail clock-id and timespec checks.
