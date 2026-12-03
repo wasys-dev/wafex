@@ -83,8 +83,11 @@ std::uint64_t WasmMapGuestAnonymous(FEXCore::Context::Context* Context, SyscallH
   // Fixed mappings retain their requested address, including when callers
   // combine MAP_32BIT with MAP_FIXED or MAP_FIXED_NOREPLACE.
   const bool NeedsGuestPlacement = !Fixed && !NoReplace;
+  // Keep default top-down anonymous placement within the 47-bit x86-64 user
+  // address range so Wine 64-bit / win32u / glibc never receive bit-47-set pointers.
+  constexpr std::uint64_t DefaultAnonymousPlacementLimit = (1ULL << 47) - GuestPageSize;
   const std::uint64_t PlacementAddressLimit =
-    NeedsGuestPlacement && GuestAddressLimit == 0 ? SyscallHandler::TASK_MAX_64BIT : GuestAddressLimit;
+    NeedsGuestPlacement && GuestAddressLimit == 0 ? DefaultAnonymousPlacementLimit : GuestAddressLimit;
 
   if (Length > std::numeric_limits<uint64_t>::max() - (GuestPageSize - 1)) {
     return ErrorResult(ENOMEM);

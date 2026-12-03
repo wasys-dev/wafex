@@ -525,6 +525,13 @@ FEXWasmGuestMsync64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, 
 }
 
 void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  const int SavedErrno = errno;
+  struct ErrnoRestoreGuard {
+    int Saved;
+    ~ErrnoRestoreGuard() noexcept {
+      errno = Saved;
+    }
+  } RestoreErrno {SavedErrno};
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
     return;
@@ -562,6 +569,13 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
 }
 
 void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOrUnlinkedOnly) noexcept {
+  const int SavedErrno = errno;
+  struct ErrnoRestoreGuard {
+    int Saved;
+    ~ErrnoRestoreGuard() noexcept {
+      errno = Saved;
+    }
+  } RestoreErrno {SavedErrno};
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
     return;

@@ -850,6 +850,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestIOBounce COMMAND TestGuestIOBounce)
 
+  add_executable(TestGuestSleep
+    unittests/TestGuestSleep.cpp
+    Source/Interface/HLE/GuestSleep.cpp)
+  target_include_directories(TestGuestSleep PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestSleep COMMAND TestGuestSleep)
+
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
   target_include_directories(TestDisplayBridgeABI PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
