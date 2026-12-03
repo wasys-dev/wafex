@@ -294,6 +294,30 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         metric_row("sample_hits", baseline["sample"]["total_hits"], optimized["sample"]["total_hits"], "hits"),
         metric_row("mmap_eexist_retries", baseline["mmap"]["total_eexist_retries"], optimized["mmap"]["total_eexist_retries"], "retries"),
     ]
+    b_gpu = baseline.get("gpu") or {}
+    o_gpu = optimized.get("gpu") or {}
+    if (
+        b_gpu.get("gpu_presents") is not None
+        or o_gpu.get("gpu_presents") is not None
+        or (b_gpu.get("uncapturederror_count") or 0) > 0
+        or (o_gpu.get("uncapturederror_count") or 0) > 0
+    ):
+        rows.append(
+            metric_row(
+                "uncapturederror_count",
+                b_gpu.get("uncapturederror_count", 0),
+                o_gpu.get("uncapturederror_count", 0),
+                "errors",
+            )
+        )
+        rows.append(
+            metric_row(
+                "gpu_presents",
+                b_gpu.get("gpu_presents"),
+                o_gpu.get("gpu_presents"),
+                "presents",
+            )
+        )
     return {
         "baseline": baseline.get("path", "baseline"),
         "optimized": optimized.get("path", "optimized"),

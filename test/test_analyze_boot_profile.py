@@ -365,6 +365,42 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### GPU / WGSL Diagnostics", md)
         self.assertIn("gpu_presents=`14`, uncapturederror=`1`, wgsl_gpu_warnings=`2`", md)
 
+    def test_compare_gpu_presents_and_uncapturederror_count(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=40.0 app_s=100.0",
+                "[vulkan-webgpu] uncapturederror: bad bitcast",
+                "[vulkan-webgpu] uncapturederror: bad shader",
+                "GPU_STATUS: ready=1 presents=5",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=20.0 app_s=50.0",
+                "GPU_STATUS: ready=1 presents=10",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["uncapturederror_count"]["baseline"], 2)
+            self.assertEqual(rows["uncapturederror_count"]["optimized"], 0)
+            self.assertEqual(rows["uncapturederror_count"]["delta"], -2)
+            self.assertEqual(rows["gpu_presents"]["baseline"], 5)
+            self.assertEqual(rows["gpu_presents"]["optimized"], 10)
+            self.assertEqual(rows["gpu_presents"]["delta"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
