@@ -167,6 +167,18 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.equal(parsedD3d9DrawMf.d3d11Draw, false);
     assert.equal(parsedD3d9DrawMf.marker, "WOW64_D3D9_DRAW_OK");
 
+    const buildSrc = fs.readFileSync(BUILD_SCRIPT, "utf8");
+    assert.match(
+      buildSrc,
+      /CreateWindowExA\(0, cls_name, "FEX WoW64 D3D9 Draw", 0x90000000u, 0, 0, 256, 256/,
+      "expected borderless WS_POPUP | WS_VISIBLE at (0, 0, 256, 256) for --d3d9-draw",
+    );
+    assert.match(
+      buildSrc,
+      /CreateWindowExA\(0, cls_name, "FEX WoW64 D3D11 Draw", 0x90000000u, 0, 0, 256, 256/,
+      "expected borderless WS_POPUP | WS_VISIBLE at (0, 0, 256, 256) for --d3d11-draw",
+    );
+
     const d3d11DrawExe = path.join(tmpDir, "wow64_d3d11_draw_probe.exe");
     const d3d11DrawMf = path.join(tmpDir, "d3d11_draw_manifest.json");
     execFileSync("python3", [BUILD_SCRIPT, "--d3d11-draw", "--hold-ms", "150", "--output", d3d11DrawExe, "--manifest-out", d3d11DrawMf], {
