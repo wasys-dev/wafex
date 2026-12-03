@@ -2000,3 +2000,59 @@ test("OpfsBlockDevice releases transient seed buffers and pageCache references a
   assert.equal(dev.getStats().dirtyPageCount, 0);
   assert.equal(dev.getStats().dirtySectorCount, 0);
 });
+
+test("OpfsBlockDevice worker backend cleans up workerPending on postMessage throw and terminates on close error", async () => {
+  const origWorker = globalThis.Worker;
+  let terminated = 0;
+  let throwOnRead = false;
+  let failClose = false;
+
+  globalThis.Worker = class MockWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      if (msg.op === "read" && throwOnRead) {
+        throw new Error("postMessage clone failure");
+      }
+      queueMicrotask(() => {
+        if (msg.op === "open") {
+          this.onmessage?.({ data: { id: msg.id, ok: true, existingSize: msg.totalBytes, needsSeed: false } });
+        } else if (msg.op === "flush") {
+          this.onmessage?.({ data: { id: msg.id, ok: true } });
+        } else if (msg.op === "close") {
+          if (failClose) {
+            this.onmessage?.({ data: { id: msg.id, ok: false, error: "worker close failed" } });
+          } else {
+            this.onmessage?.({ data: { id: msg.id, ok: true } });
+          }
+        }
+      });
+    }
+    terminate() {
+      terminated += 1;
+    }
+  };
+
+  try {
+    const dev = await createOpfsBlockDevice({
+      name: "worker-err.img",
+      capacity: 16384,
+      sectorSize: 512,
+      pageSize: 4096,
+      workerUrl: "mock://worker.js",
+    });
+
+    throwOnRead = true;
+    await assert.rejects(() => dev.read(0, new Uint8Array(512)), /postMessage clone failure/);
+
+    failClose = true;
+    await assert.rejects(() => dev.close(), /worker close failed/);
+    assert.equal(terminated, 1);
+    assert.equal(dev.getStats().closed, true);
+  } finally {
+    if (origWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = origWorker;
+  }
+});

@@ -91,15 +91,16 @@ async function ensureInitialized() {
   if (gpuBridge) return gpuBridge;
   if (!initPromise) {
     initPromise = (async () => {
-      await prewarmResources();
-      if (shuttingDown) {
-        try {
-          prewarmedGpuDevice?.destroy?.();
-        } catch {}
-        prewarmedGpuDevice = null;
-        return null;
-      }
-      const OffscreenCtor = globalThis.OffscreenCanvas;
+      try {
+        await prewarmResources();
+        if (shuttingDown) {
+          try {
+            prewarmedGpuDevice?.destroy?.();
+          } catch {}
+          prewarmedGpuDevice = null;
+          return null;
+        }
+        const OffscreenCtor = globalThis.OffscreenCanvas;
       let wgpuCanvas;
       let glCanvas;
       let webgpuCtx = null;
@@ -222,6 +223,20 @@ async function ensureInitialized() {
         wgslCacheEntries: prewarmedWgslHydrated,
       });
       return gpuBridge;
+      } catch (err) {
+        initPromise = null;
+        try {
+          self.postMessage({
+            type: "gpu_backend_info",
+            backend: "error",
+            detail: err?.message || String(err),
+            shaderCompiler: "none",
+            wgslCache: prewarmedWgslCache.backend,
+            wgslCacheEntries: prewarmedWgslHydrated,
+          });
+        } catch {}
+        throw err;
+      }
     })();
   }
   return initPromise;
@@ -234,7 +249,7 @@ let lastCtrlSab = null;
 let lastCtrlView = null;
 
 function handleRpc(bridge, req) {
-  if (!req || !req.ctrl) return;
+  if (!req || !req.ctrl || req.ctrl.byteLength < 8) return;
   let ctrl;
   if (req.ctrl === lastCtrlSab && lastCtrlView !== null) {
     ctrl = lastCtrlView;
@@ -286,7 +301,16 @@ self.onmessage = async (event) => {
       } catch {}
       return;
     }
-    const bridge = await ensureInitialized();
+    let bridge = null;
+    try {
+      bridge = await ensureInitialized();
+    } catch (err) {
+      console.warn("[fex-gpu-service] attach_client init failed:", err);
+      try {
+        msg.port.close();
+      } catch {}
+      return;
+    }
     if (shuttingDown || !bridge) {
       try {
         msg.port.close();

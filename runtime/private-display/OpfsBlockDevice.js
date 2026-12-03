@@ -167,7 +167,12 @@ export async function createOpfsBlockDevice(options = {}) {
     return new Promise((resolve, reject) => {
       const id = workerNextId++;
       workerPending.set(id, { resolve, reject });
-      worker.postMessage({ id, ...payload }, transfer);
+      try {
+        worker.postMessage({ id, ...payload }, transfer);
+      } catch (err) {
+        workerPending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -997,11 +1002,18 @@ export async function createOpfsBlockDevice(options = {}) {
         } finally {
           closed = true;
           if (worker) {
+            let closeTimer = null;
             try {
-              await workerCall({ op: "close" });
+              await Promise.race([
+                workerCall({ op: "close" }),
+                new Promise((_, reject) => {
+                  closeTimer = setTimeout(() => reject(new Error("OpfsBlockWorker close timeout")), 5000);
+                }),
+              ]);
             } catch (err) {
               workerCloseError = err;
             } finally {
+              if (closeTimer !== null) clearTimeout(closeTimer);
               for (const entry of workerPending.values()) {
                 entry.reject(new Error("OpfsBlockDevice closed"));
               }
