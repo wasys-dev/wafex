@@ -2910,6 +2910,72 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
     assert.equal(evalRes.status, 0, evalRes.stderr);
     const writtenSummary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
     assert.deepEqual(writtenSummary.host_mem, data.summary);
+
+    const tableCheck = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util, json; spec=importlib.util.spec_from_file_location('a', ${JSON.stringify(ACCEPTANCE_PY)}); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.format_acceptance_table(json.loads(${JSON.stringify(JSON.stringify(writtenSummary))})))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(tableCheck, /peak_chrome_rss_mib=900(?:\.0)? peak_swap_used_mib=2192(?:\.0)? min_mem_available_mib=10000(?:\.0)?/);
+
+    const sceneJson = path.join(dir, "d3d11-scene.json");
+    fs.writeFileSync(
+      sceneJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1200,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: [
+              "DX11_SCENE_CREATEWIN_OK",
+              "DX11_SCENE_DEVICE_OK",
+              "DX11_SCENE_SWAPCHAIN_OK",
+              "DX11_SCENE_RESOURCES_OK",
+              "DX11_SCENE_SHADERS_OK",
+              "DX11_SCENE_FRAME0_OK",
+              "DX11_SCENE_FRAMES_OK",
+            ],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            geometry_check: {
+              ok: true,
+              nonBgCount: 36000,
+              cornersOk: true,
+              centerOk: true,
+              colorsOk: true,
+              presentColors: ["red", "green", "blue", "yellow"],
+            },
+            console_text:
+              "DX11_SCENE_CREATEWIN_OK\nDX11_SCENE_DEVICE_OK\nDX11_SCENE_SWAPCHAIN_OK\nDX11_SCENE_RESOURCES_OK\nDX11_SCENE_SHADERS_OK\nDX11_SCENE_FRAME0_OK\nDX11_SCENE_FRAMES_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const sceneRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sceneJson, "--profile", "d3d11-scene", "--bcn", "--bc3", "--dynamic-vb"],
+      { encoding: "utf8" },
+    );
+    assert.equal(sceneRes.status, 0, sceneRes.stderr);
+    const sceneSummary = JSON.parse(sceneRes.stdout);
+    assert.equal(sceneSummary.ok, true);
+    assert.equal(sceneSummary.profile, "d3d11-scene");
+    assert.equal(sceneSummary.bcn, true);
+    assert.equal(sceneSummary.bc3, true);
+    assert.equal(sceneSummary.dynamicVb, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
