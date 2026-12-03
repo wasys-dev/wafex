@@ -490,6 +490,7 @@ def build_profile_pe(
     work_tmp: Path,
     no_draw: bool = False,
     dry_run: bool = False,
+    extra_args: list[str] | None = None,
 ) -> tuple[Path, dict]:
     env_key, script_name = PROFILE_BUILD_SCRIPTS[profile]
     override = os.environ.get(env_key, "").strip()
@@ -512,6 +513,8 @@ def build_profile_pe(
         cmd.append("--no-draw")
     if dry_run:
         cmd.append("--dry-run")
+    if extra_args:
+        cmd.extend(extra_args)
     subprocess.run(cmd, check=True)
     if not dry_run:
         validate_pe_file(exe_path, f"built {profile}{suffix} PE")
@@ -521,8 +524,13 @@ def build_profile_pe(
     return exe_path, manifest
 
 
-def build_negative_pe(profile: str, work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
-    return build_profile_pe(profile, work_tmp, no_draw=True, dry_run=dry_run)
+def build_negative_pe(
+    profile: str,
+    work_tmp: Path,
+    dry_run: bool = False,
+    extra_args: list[str] | None = None,
+) -> tuple[Path, dict]:
+    return build_profile_pe(profile, work_tmp, no_draw=True, dry_run=dry_run, extra_args=extra_args)
 
 
 def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
@@ -705,6 +713,11 @@ def main() -> None:
         help="Build and inject external-input input_probe.exe (INPUT_PROBE_SELF_POST=0) for Chrome CDP input testing.",
     )
     parser.add_argument(
+        "--bcn",
+        action="store_true",
+        help="Forward --bcn (DXGI_FORMAT_BC1_UNORM) when auto-building --profile d3d11-cube.",
+    )
+    parser.add_argument(
         "--pre-check",
         action="store_true",
         help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
@@ -764,9 +777,14 @@ def main() -> None:
             args.profile = "input-probe"
         elif args.profile != "input-probe":
             raise ValueError("--input-probe-external requires --profile input-probe")
+    if args.bcn:
+        if args.profile is None:
+            args.profile = "d3d11-cube"
+        elif args.profile != "d3d11-cube":
+            raise ValueError("--bcn requires --profile d3d11-cube")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.bcn or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -849,16 +867,20 @@ def main() -> None:
             )
             injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
         if (
-            args.profile in ("d3d11-scene", "d3d9-cube")
-            and not negative_mode
-            and not any(dst_p == PROFILE_DEFAULT_TARGETS[args.profile] for _, dst_p, _ in injections)
-            and (args.dry_run or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile]))
+            (
+                args.profile in ("d3d11-scene", "d3d9-cube")
+                and (args.dry_run or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile]))
+            )
+            or (args.profile == "d3d11-cube" and args.bcn)
+        ) and not negative_mode and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS[args.profile] for _, dst_p, _ in injections
         ):
             built_prof_pe, built_profile_manifest = build_profile_pe(
                 args.profile,
                 tmp_dir,
                 no_draw=False,
                 dry_run=args.dry_run,
+                extra_args=["--bcn"] if args.bcn else None,
             )
             injections.append((built_prof_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
         if include_wow64:
@@ -880,7 +902,12 @@ def main() -> None:
                 raise ValueError(
                     "--negative no-draw auto-build requires --profile d3d9-triangle or d3d11-triangle"
                 )
-            built_pe, built_manifest = build_negative_pe(args.profile, tmp_dir, dry_run=args.dry_run)
+            built_pe, built_manifest = build_negative_pe(
+                args.profile,
+                tmp_dir,
+                dry_run=args.dry_run,
+                extra_args=["--bcn"] if args.bcn else None,
+            )
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
 
         if args.pre_check:
@@ -968,6 +995,7 @@ def main() -> None:
         "dxvkX32Staged": dxvk_x32_staged,
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
+        "bcn": bool(args.bcn),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
