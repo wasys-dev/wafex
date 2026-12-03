@@ -525,3 +525,91 @@ test("SpirvToWgsl translates ImageSampleProjImplicitLod, ImageQueryLevels/Size, 
   assert.match(csWgsl, /workgroupBarrier\(\);/);
   assert.match(csWgsl, /atomicExchange\(&buf_21\.m0, 1u\)/);
 });
+
+test("SpirvToWgsl translates Dref shadow sampling, OpImageWrite storage textures, BitField ops, and BitCount/FindILsb/FindUMsb", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  // Fragment shader with depth2d shadow sampling (DrefImplicitLod + DrefExplicitLod)
+  const fsWords = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1),
+    ...op(14, 0, 1),
+    ...op(15, 4, 1, 0x6e69616d, 0),
+    ...op(16, 1, 7),
+    ...op(71, 20, 34, 0), // DescriptorSet 0
+    ...op(71, 20, 33, 0), // Binding 0
+    ...op(19, 2),
+    ...op(33, 3, 2),
+    ...op(22, 4, 32), // f32
+    ...op(23, 5, 4, 2), // vec2<f32>
+    ...op(25, 6, 4, 1, 1, 0, 0, 1, 0), // OpTypeImage f32 2D depth=1
+    ...op(27, 7, 6), // OpTypeSampledImage %6
+    ...op(32, 8, 0, 7),
+    ...op(59, 8, 20, 0),
+    ...op(43, 4, 9, floatBits(0.5)), // 0.5
+    ...op(44, 5, 10, 9, 9), // vec2<f32>(0.5, 0.5)
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 11),
+    ...op(61, 7, 12, 20), // OpLoad
+    ...op(89, 4, 13, 12, 10, 9), // OpImageSampleDrefImplicitLod
+    ...op(90, 4, 14, 12, 10, 9, 2, 9), // OpImageSampleDrefExplicitLod
+    ...op(253),
+    ...op(56),
+  ];
+  const fsWgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(fsWords).buffer));
+  assert.match(fsWgsl, /var tex_20: texture_depth_2d;/);
+  assert.match(fsWgsl, /var tex_20_sampler: sampler_comparison;/);
+  assert.match(fsWgsl, /textureSampleCompare\(tex_20, tex_20_sampler,/);
+  assert.match(fsWgsl, /textureSampleCompareLevel\(tex_20, tex_20_sampler,/);
+
+  // Compute shader with OpImageWrite (storage texture), BitField ops, BitCount, FindILsb, FindUMsb
+  const csWords = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1),
+    ...op(11, 1, 0x534c4c47, 0x6474732e, 0x3035342e, 0), // GLSL.std.450
+    ...op(14, 0, 1),
+    ...op(15, 5, 2, 0x6e69616d, 0),
+    ...op(16, 2, 17, 1, 1, 1),
+    ...op(71, 20, 34, 0),
+    ...op(71, 20, 33, 0),
+    ...op(19, 3),
+    ...op(33, 4, 3),
+    ...op(21, 5, 32, 0), // u32
+    ...op(21, 6, 32, 1), // i32
+    ...op(22, 7, 32), // f32
+    ...op(23, 8, 6, 2), // vec2<i32>
+    ...op(23, 9, 7, 4), // vec4<f32>
+    ...op(25, 10, 7, 1, 0, 0, 0, 2, 4), // storage 2D rgba8unorm (sampled=2, fmt=4)
+    ...op(32, 11, 0, 10),
+    ...op(59, 11, 20, 0),
+    ...op(43, 5, 12, 0xff), // 255u
+    ...op(43, 6, 13, 4), // 4i
+    ...op(43, 6, 14, 0), // 0i
+    ...op(43, 7, 15, floatBits(1.0)),
+    ...op(44, 8, 16, 14, 14), // vec2<i32>(0, 0)
+    ...op(44, 9, 17, 15, 15, 15, 15), // vec4<f32>(1,1,1,1)
+    ...op(54, 3, 2, 0, 4),
+    ...op(248, 18),
+    ...op(61, 10, 19, 20), // OpLoad storage image
+    ...op(99, 19, 16, 17), // OpImageWrite
+    ...op(204, 5, 21, 12, 13, 13), // OpBitFieldUExtract
+    ...op(202, 5, 22, 12, 21, 13, 13), // OpBitFieldInsert
+    ...op(206, 5, 23, 22), // OpBitCount
+    ...op(12, 5, 24, 1, 73, 22), // FindILsb
+    ...op(12, 5, 25, 1, 75, 22), // FindUMsb
+    ...op(253),
+    ...op(56),
+  ];
+  const csWgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(csWords).buffer));
+  assert.match(csWgsl, /var tex_20: texture_storage_2d<rgba8unorm, write>;/);
+  assert.match(csWgsl, /textureStore\(tex_20,/);
+  assert.match(csWgsl, /extractBits\(/);
+  assert.match(csWgsl, /insertBits\(/);
+  assert.match(csWgsl, /u32\(countOneBits\(/);
+  assert.match(csWgsl, /firstTrailingBit\(/);
+  assert.match(csWgsl, /firstLeadingBit\(/);
+});

@@ -108,8 +108,11 @@ const OP = {
   SAMPLED_IMAGE: 86,
   IMAGE_SAMPLE_IMPLICIT_LOD: 87,
   IMAGE_SAMPLE_EXPLICIT_LOD: 88,
+  IMAGE_SAMPLE_DREF_IMPLICIT_LOD: 89,
+  IMAGE_SAMPLE_DREF_EXPLICIT_LOD: 90,
   IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: 91,
   IMAGE_FETCH: 95,
+  IMAGE_WRITE: 99,
   IMAGE: 100,
   IMAGE_QUERY_SIZE_LOD: 103,
   IMAGE_QUERY_SIZE: 104,
@@ -177,6 +180,11 @@ const OP = {
   BITWISE_XOR: 198,
   BITWISE_AND: 199,
   NOT: 200,
+  BIT_FIELD_INSERT: 202,
+  BIT_FIELD_S_EXTRACT: 203,
+  BIT_FIELD_U_EXTRACT: 204,
+  BIT_REVERSE: 205,
+  BIT_COUNT: 206,
   DPDX: 207,
   DPDY: 208,
   FWIDTH: 209,
@@ -288,6 +296,9 @@ const GLSL_STD_450 = {
   70: { fn: "faceforward", args: 3 },
   71: { fn: "reflect", args: 2 },
   72: { fn: "refract", args: 3 },
+  73: { fn: "firstTrailingBit", args: 1 },
+  74: { fn: "firstLeadingBit", args: 1 },
+  75: { fn: "firstLeadingBit", args: 1 },
 };
 
 const UTF8_DECODER = new TextDecoder();
@@ -497,6 +508,7 @@ export function translateSpirvToWgsl(bytes, _info) {
           arrayed: words[pos + 5],
           ms: words[pos + 6],
           sampled: words[pos + 7],
+          imageFormat: words[pos + 8] ?? 0,
         });
         break;
       case OP.TYPE_SAMPLER:
@@ -599,6 +611,36 @@ export function translateSpirvToWgsl(bytes, _info) {
       case "sampled_image": return formatType(t.imageType);
       case "image": {
         const elem = formatType(t.sampledType);
+        if (t.sampled === 2) {
+          const SPIRV_IMAGE_FORMAT_TO_WGSL = {
+            1: "rgba32float",
+            2: "rgba16float",
+            3: "r32float",
+            4: "rgba8unorm",
+            5: "rgba8snorm",
+            6: "rg32float",
+            7: "rg16float",
+            11: "rgba32sint",
+            12: "rgba16sint",
+            13: "rgba8sint",
+            14: "r32sint",
+            15: "rg32sint",
+            16: "rg16sint",
+            20: "rgba32uint",
+            21: "rgba16uint",
+            22: "rgba8uint",
+            24: "r32uint",
+            25: "rg32uint",
+            26: "rg16uint",
+          };
+          const fmt = SPIRV_IMAGE_FORMAT_TO_WGSL[t.imageFormat] || "rgba8unorm";
+          const access = t.nonWritable ? "read" : "write";
+          if (t.dim === 0) return `texture_storage_1d<${fmt}, ${access}>`;
+          if (t.dim === 2) return `texture_storage_3d<${fmt}, ${access}>`;
+          return t.arrayed
+            ? `texture_storage_2d_array<${fmt}, ${access}>`
+            : `texture_storage_2d<${fmt}, ${access}>`;
+        }
         if (t.depth === 1) {
           if (t.dim === 1) return t.arrayed ? "texture_depth_2d_array" : "texture_depth_2d";
           if (t.dim === 3) return t.arrayed ? "texture_depth_cube_array" : "texture_depth_cube";
@@ -755,8 +797,10 @@ export function translateSpirvToWgsl(bytes, _info) {
       v.wgslName = varName;
       v.isUniformConstant = true;
       if (pointeeT.kind === "sampled_image") {
+        const imgT = types.get(pointeeT.imageType);
+        const sampType = imgT?.depth === 1 ? "sampler_comparison" : "sampler";
         lines.push(`@group(${set}) @binding(${binding}) var ${varName}: ${formatType(pointeeT.imageType)};`);
-        lines.push(`@group(${set}) @binding(${binding}) var ${varName}_sampler: sampler;`);
+        lines.push(`@group(${set}) @binding(${binding}) var ${varName}_sampler: ${sampType};`);
         v.pairedSamplerName = `${varName}_sampler`;
       } else {
         lines.push(`@group(${set}) @binding(${binding}) var ${varName}: ${formatType(pointeeTid)};`);
@@ -1057,6 +1101,20 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod})`);
         break;
       }
+      case OP.IMAGE_SAMPLE_DREF_IMPLICIT_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const samp = si ? si.samp : `${tex}_sampler`;
+        emitLet(w[1], w[0], `textureSampleCompare(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])})`);
+        break;
+      }
+      case OP.IMAGE_SAMPLE_DREF_EXPLICIT_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const samp = si ? si.samp : `${tex}_sampler`;
+        emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])})`);
+        break;
+      }
       case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
@@ -1078,6 +1136,9 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lod})`);
         break;
       }
+      case OP.IMAGE_WRITE:
+        lines.push(`  textureStore(${getVal(w[0])}, ${getVal(w[1])}, ${getVal(w[2])});`);
+        break;
       case OP.IMAGE_QUERY_SIZE_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
@@ -1214,6 +1275,29 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.NOT:
         emitLet(w[1], w[0], `(~${getVal(w[2])})`);
         break;
+      case OP.BIT_FIELD_INSERT:
+        emitLet(
+          w[1],
+          w[0],
+          `insertBits(${getVal(w[2])}, ${getVal(w[3])}, u32(${getVal(w[4])}), u32(${getVal(w[5])}))`,
+        );
+        break;
+      case OP.BIT_FIELD_S_EXTRACT:
+      case OP.BIT_FIELD_U_EXTRACT:
+        emitLet(
+          w[1],
+          w[0],
+          `extractBits(${getVal(w[2])}, u32(${getVal(w[3])}), u32(${getVal(w[4])}))`,
+        );
+        break;
+      case OP.BIT_REVERSE:
+        emitLet(w[1], w[0], `reverseBits(${getVal(w[2])})`);
+        break;
+      case OP.BIT_COUNT: {
+        const resWgsl = formatType(w[0]);
+        emitLet(w[1], w[0], `${resWgsl}(countOneBits(${getVal(w[2])}))`);
+        break;
+      }
       case OP.DPDX:
         emitLet(w[1], w[0], `dpdx(${getVal(w[2])})`);
         break;
