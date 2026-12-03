@@ -340,3 +340,56 @@ void main() {
     { group: 0, binding: 16, addrSpace: null, name: "shadow_smp", type: "sampler_comparison", isPushConstant: false },
   ]);
 });
+
+test("SpirvToWgsl handles vec2 VectorShuffle, int Undef shuffle, CompositeInsert, and FUnord comparisons + Select", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  // Compute shader exercising vec2 OpVectorShuffle, vec2<i32> Undef shuffle, OpCompositeInsert, OpFUnordNotEqual, OpSelect
+  const words = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 5, 1, 0x6e69616d, 0), // OpEntryPoint GLCompute %1 "main"
+    ...op(16, 1, 17, 1, 1, 1), // OpExecutionMode %1 LocalSize 1 1 1
+    ...op(19, 2), // %2 = void
+    ...op(33, 3, 2), // %3 = fn() -> void
+    ...op(20, 4), // %4 = bool
+    ...op(22, 5, 32), // %5 = f32
+    ...op(21, 6, 32, 1), // %6 = i32
+    ...op(23, 7, 5, 2), // %7 = vec2<f32>
+    ...op(23, 8, 5, 4), // %8 = vec4<f32>
+    ...op(23, 9, 6, 2), // %9 = vec2<i32>
+    ...op(43, 5, 10, floatBits(1.0)), // %10 = 1.0
+    ...op(43, 5, 11, floatBits(2.0)), // %11 = 2.0
+    ...op(43, 6, 12, 7), // %12 = 7i
+    ...op(44, 7, 13, 10, 11), // %13 = vec2<f32>(1.0, 2.0)
+    ...op(44, 8, 14, 10, 10, 10, 10), // %14 = vec4<f32>(1,1,1,1)
+    ...op(44, 9, 15, 12, 12), // %15 = vec2<i32>(7i, 7i)
+    ...op(54, 2, 1, 0, 3), // OpFunction %2 %1 None %3
+    ...op(248, 16), // OpLabel %16
+    // %17 = OpVectorShuffle %7 %13 %13 1 2 -> must use v1.y, v2.x (NOT v1.z!)
+    ...op(79, 7, 17, 13, 13, 1, 2),
+    // %18 = OpVectorShuffle %9 %15 %15 0 0xffffffff -> must emit 0i (NOT 0.0!)
+    ...op(79, 9, 18, 15, 15, 0, 0xffffffff),
+    // %19 = OpCompositeInsert %8 %11 %14 2 -> var t...: vec4<f32> = ...; t....z = 2.0;
+    ...op(82, 8, 19, 11, 14, 2),
+    // %20 = OpFUnordNotEqual %4 %10 %11
+    ...op(183, 4, 20, 10, 11),
+    // %21 = OpSelect %5 %20 %10 %11
+    ...op(169, 5, 21, 20, 10, 11),
+    ...op(253), // OpReturn
+    ...op(56), // OpFunctionEnd
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /vec2<f32>\(.*\.y,\s*.*\.x\)/);
+  assert.doesNotMatch(wgsl, /\.z,\s/); // vec2 shuffle must not emit .z
+  assert.match(wgsl, /vec2<i32>\(.*\.x,\s*0i\)/);
+  assert.match(wgsl, /var \w+: vec4<f32> = vec4<f32>\(/);
+  assert.match(wgsl, /\.z = 2\.0;/);
+  assert.match(wgsl, /\(1\.0 != 2\.0\)/);
+  assert.match(wgsl, /select\(2\.0, 1\.0,/);
+});

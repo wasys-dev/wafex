@@ -135,11 +135,17 @@ const OP = {
   U_LESS_THAN_EQUAL: 178,
   S_LESS_THAN_EQUAL: 179,
   F_ORD_EQUAL: 180,
+  F_UNORD_EQUAL: 181,
   F_ORD_NOT_EQUAL: 182,
+  F_UNORD_NOT_EQUAL: 183,
   F_ORD_LESS_THAN: 184,
+  F_UNORD_LESS_THAN: 185,
   F_ORD_GREATER_THAN: 186,
+  F_UNORD_GREATER_THAN: 187,
   F_ORD_LESS_THAN_EQUAL: 188,
+  F_UNORD_LESS_THAN_EQUAL: 189,
   F_ORD_GREATER_THAN_EQUAL: 190,
+  F_UNORD_GREATER_THAN_EQUAL: 191,
   SHIFT_RIGHT_LOGICAL: 194,
   SHIFT_RIGHT_ARITHMETIC: 195,
   SHIFT_LEFT_LOGICAL: 196,
@@ -727,11 +733,13 @@ export function translateSpirvToWgsl(bytes, _info) {
   };
 
   const swizzleChars = ["x", "y", "z", "w"];
+  const exprTypes = new Map();
   let tempSeq = 0;
   const emitLet = (resId, resTypeId, rhs) => {
     const name = sanitizeIdent(names.get(resId), `t${tempSeq++}`);
     lines.push(`  let ${name}: ${formatType(resTypeId)} = ${rhs};`);
     exprs.set(resId, name);
+    exprTypes.set(resId, resTypeId);
   };
 
   for (const inst of mainFn.insts) {
@@ -811,16 +819,45 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], base);
         break;
       }
+      case OP.COMPOSITE_INSERT: {
+        const tmpName = sanitizeIdent(names.get(w[1]), `t${tempSeq++}`);
+        lines.push(`  var ${tmpName}: ${formatType(w[0])} = ${getVal(w[3])};`);
+        let target = tmpName;
+        let curT = types.get(w[0]);
+        for (let i = 4; i < w.length; i++) {
+          const idx = w[i];
+          if (curT?.kind === "struct") {
+            target = `${target}.field_${idx}`;
+            curT = types.get(curT.members?.[idx]);
+          } else {
+            target = idx < 4 && curT?.kind === "vec" ? `${target}.${swizzleChars[idx]}` : `${target}[${idx}]`;
+            curT = curT?.elem !== undefined ? types.get(curT.elem) : curT?.col !== undefined ? types.get(curT.col) : undefined;
+          }
+        }
+        lines.push(`  ${target} = ${getVal(w[2])};`);
+        exprs.set(w[1], tmpName);
+        exprTypes.set(w[1], w[0]);
+        break;
+      }
       case OP.VECTOR_SHUFFLE: {
         const v1 = getVal(w[2]);
         const v2 = getVal(w[3]);
-        const t = types.get(w[0]);
-        const n1 = 4; // Conservative; actual component count of v1:
+        const v1TypeId = constants.get(w[2])?.typeId ?? exprTypes.get(w[2]);
+        const v1Type = v1TypeId !== undefined ? types.get(v1TypeId) : null;
+        const n1 = v1Type?.kind === "vec" ? v1Type.count : 4;
+        const outType = types.get(w[0]);
+        const elemType = outType?.elem !== undefined ? types.get(outType.elem) : null;
+        const undefLit =
+          elemType?.kind === "int"
+            ? (elemType.signed ? "0i" : "0u")
+            : elemType?.kind === "bool"
+              ? "false"
+              : "0.0";
         const comps = [];
         for (let i = 4; i < w.length; i++) {
           const idx = w[i];
           if (idx === 0xffffffff) {
-            comps.push("0.0");
+            comps.push(undefLit);
           } else if (idx < n1) {
             comps.push(`${v1}.${swizzleChars[idx]}`);
           } else {
@@ -892,30 +929,36 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       case OP.I_EQUAL:
       case OP.F_ORD_EQUAL:
+      case OP.F_UNORD_EQUAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} == ${getVal(w[3])})`);
         break;
       case OP.I_NOT_EQUAL:
       case OP.F_ORD_NOT_EQUAL:
+      case OP.F_UNORD_NOT_EQUAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} != ${getVal(w[3])})`);
         break;
       case OP.U_GREATER_THAN:
       case OP.S_GREATER_THAN:
       case OP.F_ORD_GREATER_THAN:
+      case OP.F_UNORD_GREATER_THAN:
         emitLet(w[1], w[0], `(${getVal(w[2])} > ${getVal(w[3])})`);
         break;
       case OP.U_GREATER_THAN_EQUAL:
       case OP.S_GREATER_THAN_EQUAL:
       case OP.F_ORD_GREATER_THAN_EQUAL:
+      case OP.F_UNORD_GREATER_THAN_EQUAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} >= ${getVal(w[3])})`);
         break;
       case OP.U_LESS_THAN:
       case OP.S_LESS_THAN:
       case OP.F_ORD_LESS_THAN:
+      case OP.F_UNORD_LESS_THAN:
         emitLet(w[1], w[0], `(${getVal(w[2])} < ${getVal(w[3])})`);
         break;
       case OP.U_LESS_THAN_EQUAL:
       case OP.S_LESS_THAN_EQUAL:
       case OP.F_ORD_LESS_THAN_EQUAL:
+      case OP.F_UNORD_LESS_THAN_EQUAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} <= ${getVal(w[3])})`);
         break;
       case OP.SELECT:
