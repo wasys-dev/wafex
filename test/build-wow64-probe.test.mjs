@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-wow64-probe.py");
+
+function assertValidPe32I386(exePath) {
+  const bytes = fs.readFileSync(exePath);
+  assert.ok(bytes.byteLength >= 512, "PE32 file too small");
+  assert.equal(bytes[0], 0x4d); // 'M'
+  assert.equal(bytes[1], 0x5a); // 'Z'
+  const peOff = bytes.readUInt32LE(0x3c);
+  assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
+  const machine = bytes.readUInt16LE(peOff + 4);
+  assert.equal(machine, 0x014c); // IMAGE_FILE_MACHINE_I386
+  const optMagic = bytes.readUInt16LE(peOff + 24);
+  assert.equal(optMagic, 0x10b); // PE32
+  const subsystem = bytes.readUInt16LE(peOff + 24 + 68);
+  assert.equal(subsystem, 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+  assert.ok(bytes.includes(Buffer.from("WOW64_PROBE_OK\n")), "expected WOW64_PROBE_OK string");
+  assert.ok(bytes.includes(Buffer.from("KERNEL32.dll")), "expected KERNEL32.dll import");
+}
+
+test("build-wow64-probe.py --dry-run emits PE32 i386 manifest and rejects path collisions", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-dry-"));
+  try {
+    const exePath = path.join(tmpDir, "wow64_probe.exe");
+    const mfPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--dry-run", "--manifest-out", mfPath], {
+      stdio: "pipe",
+    });
+    assert.equal(fs.existsSync(exePath), false);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.format, "PE32");
+    assert.equal(mf.machine, "I386");
+    assert.equal(mf.machineCode, "0x014c");
+    assert.equal(mf.optionalMagic, "0x10b");
+    assert.equal(mf.entryPoint, "mainCRTStartup");
+    assert.equal(mf.marker, "WOW64_PROBE_OK");
+    assert.equal(mf.dryRun, true);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], {
+        stdio: "pipe",
+      });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-build-"));
+  try {
+    const exePath = path.join(tmpDir, "wow64_probe.exe");
+    const mfPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", mfPath], {
+      stdio: "pipe",
+    });
+    assertValidPe32I386(exePath);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.dryRun, false);
+    assert.ok(mf.sizeBytes > 0);
+    assert.ok(mf.sha256);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
