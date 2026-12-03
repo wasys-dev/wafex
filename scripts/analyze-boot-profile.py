@@ -21,6 +21,7 @@ RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
 RE_WINEPREFIX_STAT = re.compile(r"\bDXVK_WINEPREFIX_STAT\s+(.*)")
 RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
 RE_CODE_CACHE_SUMMARY = re.compile(r"\bCODE_CACHE_SUMMARY:\s*(\{.*\})")
+RE_HOST_MEM = re.compile(r"\bHOST_MEM:?\s+(.*)")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
@@ -88,6 +89,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "wineprefix_stat": None,
     }
     code_cache_stats: Any = None
+    host_mem_samples: list[dict[str, Any]] = []
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -125,6 +127,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     code_cache_stats = parsed_cc_summary
             except json.JSONDecodeError:
                 pass
+        if m := RE_HOST_MEM.search(line):
+            kv = parse_kv_fields(m.group(1))
+            hm_entry: dict[str, Any] = {}
+            for int_k in ("round", "chrome_procs"):
+                if int_k in kv and kv[int_k].isdigit():
+                    hm_entry[int_k] = int(kv[int_k])
+            for flt_k in ("mem_available_mib", "swap_free_mib", "swap_used_mib", "chrome_rss_mib"):
+                if flt_k in kv:
+                    try:
+                        hm_entry[flt_k] = float(kv[flt_k])
+                    except ValueError:
+                        pass
+            if any(k in hm_entry for k in ("mem_available_mib", "swap_used_mib", "chrome_rss_mib")):
+                host_mem_samples.append(hm_entry)
         if m := RE_APP_EXIT.search(line):
             stages["app_exit_code"] = int(m.group(1))
             stages["app_s"] = float(m.group(2))
@@ -230,6 +246,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if k in code_cache_stats
         }
 
+    host_mem_summary: dict[str, Any] | None = None
+    if host_mem_samples:
+        host_mem_summary = {"samples": host_mem_samples}
+        mem_avails = [s["mem_available_mib"] for s in host_mem_samples if "mem_available_mib" in s]
+        swap_useds = [s["swap_used_mib"] for s in host_mem_samples if "swap_used_mib" in s]
+        chrome_rsss = [s["chrome_rss_mib"] for s in host_mem_samples if "chrome_rss_mib" in s]
+        if mem_avails:
+            host_mem_summary["min_mem_available_mib"] = min(mem_avails)
+            host_mem_summary["last_mem_available_mib"] = mem_avails[-1]
+        if swap_useds:
+            host_mem_summary["peak_swap_used_mib"] = max(swap_useds)
+            host_mem_summary["last_swap_used_mib"] = swap_useds[-1]
+        if chrome_rsss:
+            host_mem_summary["peak_chrome_rss_mib"] = max(chrome_rsss)
+            host_mem_summary["last_chrome_rss_mib"] = chrome_rsss[-1]
+
     return {
         "stages": stages,
         "milestones": milestones,
@@ -265,6 +297,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "wineserver": wineserver_info,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
+        "host_mem": host_mem_summary,
     }
 
 
@@ -348,6 +381,12 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "tx",
             )
         )
+    b_hm = baseline.get("host_mem") or {}
+    o_hm = optimized.get("host_mem") or {}
+    if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")):
+        rows.append(metric_row("mem_available_min_mib", b_hm.get("min_mem_available_mib"), o_hm.get("min_mem_available_mib"), "MiB"))
+        rows.append(metric_row("swap_used_peak_mib", b_hm.get("peak_swap_used_mib"), o_hm.get("peak_swap_used_mib"), "MiB"))
+        rows.append(metric_row("chrome_rss_peak_mib", b_hm.get("peak_chrome_rss_mib"), o_hm.get("peak_chrome_rss_mib"), "MiB"))
     return {
         "baseline": baseline.get("path", "baseline"),
         "optimized": optimized.get("path", "optimized"),
@@ -478,6 +517,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"idbCommittedTransactions=`{cc.get('idbCommittedTransactions')}`, "
                 f"bytesSaved=`{cc.get('bytesSaved')}`"
             )
+    if report.get("host_mem"):
+        hm = report["host_mem"]
+        lines += [
+            "",
+            "### Host Memory / Swap",
+            f"- min_mem_available_mib=`{hm.get('min_mem_available_mib')}`, "
+            f"peak_swap_used_mib=`{hm.get('peak_swap_used_mib')}`, "
+            f"peak_chrome_rss_mib=`{hm.get('peak_chrome_rss_mib')}`",
+        ]
     if report["sample"].get("top5"):
         lines += [
             "",

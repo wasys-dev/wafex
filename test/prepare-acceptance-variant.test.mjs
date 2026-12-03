@@ -1888,7 +1888,7 @@ test("prepare-acceptance-variant.py --profile d3d11-cube --bcn forwards --bcn wi
           { stdio: "pipe" },
         );
       },
-      (err) => /--bcn requires --profile d3d11-cube/i.test(String(err.stderr)),
+      (err) => /--bcn requires --profile d3d11-cube or d3d11-scene/i.test(String(err.stderr)),
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2133,6 +2133,135 @@ test("prepare-acceptance-variant.py cleans prep-variant-* tmpdirs in finally acr
       (err) => /Insufficient free space inside ext4 image/i.test(String(err.stderr)),
     );
     assert.deepEqual(fs.readdirSync(isolatedTmp), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py supports --bc3 and d3d11-scene --bcn/--bc3/--dynamic-vb forwarding", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-bc3-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockBuilder = path.join(tmpDir, "mock-build-scene-bcn.py");
+    fs.writeFileSync(
+      mockBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--bcn', action='store_true')",
+        "p.add_argument('--bc3', action='store_true')",
+        "p.add_argument('--dynamic-vb', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-SCENE' + (b'-BCN' if a.bcn else b'') + (b'-BC3' if a.bc3 else b'') + (b'-DYNVB' if a.dynamic_vb else b''))",
+        "fmt = 'DXGI_FORMAT_BC3_UNORM' if a.bc3 else ('DXGI_FORMAT_BC1_UNORM' if a.bcn else 'DXGI_FORMAT_R8G8B8A8_UNORM')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'useBcn': bool(a.bcn), 'useBc3': bool(a.bc3), 'dynamicVb': bool(a.dynamic_vb), 'textureFormat': fmt}))",
+      ].join("\n"),
+      "utf8",
+    );
+    const env = {
+      ...process.env,
+      BUILD_D3D11_SCENE_SCRIPT: mockBuilder,
+      BUILD_D3D11_CUBE_SCRIPT: mockBuilder,
+    };
+
+    const sceneBcnDry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "scene-bcn-dry.ext4"),
+          "--profile",
+          "d3d11-scene",
+          "--bcn",
+          "--dynamic-vb",
+          "--pre-check",
+          "--dry-run",
+        ],
+        { env, encoding: "utf8" },
+      ),
+    );
+    assert.equal(sceneBcnDry.bcn, true);
+    assert.equal(sceneBcnDry.bc3, false);
+    assert.equal(sceneBcnDry.dynamicVb, true);
+    assert.equal(sceneBcnDry.builtProfileManifest.useBcn, true);
+    assert.equal(sceneBcnDry.builtProfileManifest.dynamicVb, true);
+    assert.equal(sceneBcnDry.builtProfileManifest.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+
+    const sceneBc3Img = path.join(tmpDir, "scene-bc3.ext4");
+    const sceneBc3 = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          sceneBc3Img,
+          "--profile",
+          "d3d11-scene",
+          "--bc3",
+          "--dynamic-vb",
+          "--pre-check",
+        ],
+        { env, encoding: "utf8" },
+      ),
+    );
+    assert.equal(sceneBc3.bcn, false);
+    assert.equal(sceneBc3.bc3, true);
+    assert.equal(sceneBc3.dynamicVb, true);
+    assert.equal(sceneBc3.builtProfileManifest.useBc3, true);
+    assert.equal(sceneBc3.builtProfileManifest.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    const injectedBytes = debugfsCat(sceneBc3Img, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe");
+    assert.equal(injectedBytes.toString("ascii"), "MZ-MOCK-SCENE-BC3-DYNVB");
+
+    const cubeBc3Dry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "cube-bc3-dry.ext4"),
+          "--profile",
+          "d3d11-cube",
+          "--bc3",
+          "--dry-run",
+        ],
+        { env, encoding: "utf8" },
+      ),
+    );
+    assert.equal(cubeBc3Dry.bc3, true);
+    assert.equal(cubeBc3Dry.builtProfileManifest.useBc3, true);
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            path.join(tmpDir, "bad-both.ext4"),
+            "--profile",
+            "d3d11-scene",
+            "--bcn",
+            "--bc3",
+            "--dry-run",
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--bcn and --bc3 are mutually exclusive/i.test(String(err.stderr)),
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

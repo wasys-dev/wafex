@@ -443,6 +443,53 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(rows["code_cache_idb_committed"]["optimized"], 3)
             self.assertEqual(rows["code_cache_idb_committed"]["delta"], 2)
 
+    def test_host_mem_parsing_and_compare(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=40.0 app_s=100.0",
+                "HOST_MEM: round=1 mem_available_mib=8000.0 swap_free_mib=4000.0 swap_used_mib=4000.0 chrome_rss_mib=1800.0 chrome_procs=8",
+                "HOST_MEM: round=2 mem_available_mib=6500.0 swap_free_mib=3000.0 swap_used_mib=5000.0 chrome_rss_mib=2200.0 chrome_procs=9",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=20.0 app_s=50.0",
+                "HOST_MEM: round=1 mem_available_mib=12000.0 swap_free_mib=7500.0 swap_used_mib=500.0 chrome_rss_mib=900.0 chrome_procs=6",
+                "HOST_MEM: round=2 mem_available_mib=11500.0 swap_free_mib=7400.0 swap_used_mib=600.0 chrome_rss_mib=950.0 chrome_procs=6",
+            ]
+        )
+        report = mod.parse_boot_log_text(base_log)
+        self.assertEqual(len(report["host_mem"]["samples"]), 2)
+        self.assertAlmostEqual(report["host_mem"]["min_mem_available_mib"], 6500.0)
+        self.assertAlmostEqual(report["host_mem"]["peak_swap_used_mib"], 5000.0)
+        self.assertAlmostEqual(report["host_mem"]["peak_chrome_rss_mib"], 2200.0)
+        md = mod.format_markdown_report(report)
+        self.assertIn("### Host Memory / Swap", md)
+        self.assertIn("min_mem_available_mib=`6500.0`", md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertAlmostEqual(rows["mem_available_min_mib"]["baseline"], 6500.0)
+            self.assertAlmostEqual(rows["mem_available_min_mib"]["optimized"], 11500.0)
+            self.assertAlmostEqual(rows["mem_available_min_mib"]["delta"], 5000.0)
+            self.assertAlmostEqual(rows["swap_used_peak_mib"]["baseline"], 5000.0)
+            self.assertAlmostEqual(rows["swap_used_peak_mib"]["optimized"], 600.0)
+            self.assertAlmostEqual(rows["swap_used_peak_mib"]["delta"], -4400.0)
+            self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["baseline"], 2200.0)
+            self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["optimized"], 950.0)
+            self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["delta"], -1250.0)
+
 
 if __name__ == "__main__":
     unittest.main()

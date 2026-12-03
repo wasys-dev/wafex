@@ -741,6 +741,11 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += f" app_delta={td['app_s_delta']}s"
         if td.get("app_s_speedup") is not None:
             header += f" app_speedup={td['app_s_speedup']}x"
+    hm = summary.get("host_mem")
+    if isinstance(hm, dict):
+        for key in ("peak_chrome_rss_mib", "peak_swap_used_mib", "min_mem_available_mib"):
+            if hm.get(key) is not None:
+                header += f" {key}={hm[key]}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]

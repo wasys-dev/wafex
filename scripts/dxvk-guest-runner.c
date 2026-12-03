@@ -787,7 +787,7 @@ int main(void) {
   struct timespec xw_t0, xw_t1;
   clock_gettime(CLOCK_MONOTONIC, &xw_t0);
   int xw_ready = 0;
-  for (int i = 0; i < 600; ++i) {
+  for (int i = 0; i < 1500; ++i) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
     int xw_st = 0;
@@ -800,10 +800,10 @@ int main(void) {
     }
     if (has_x0()) {
       xw_ready = 1;
-      log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", i * 0.05);
+      log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", i * 0.02);
       break;
     }
-    usleep(50000);
+    usleep(20000);
   }
   clock_gettime(CLOCK_MONOTONIC, &xw_t1);
   double xwayland_s = (double)(xw_t1.tv_sec - xw_t0.tv_sec) + (double)(xw_t1.tv_nsec - xw_t0.tv_nsec) / 1e9;
@@ -835,7 +835,7 @@ int main(void) {
         ws_ready = 1;
         break;
       }
-      usleep(50000);
+      usleep(20000);
     }
     struct stat wp_st;
     char expected_server_dir[128] = {0};
@@ -849,7 +849,7 @@ int main(void) {
       log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, (unsigned)getuid());
     }
     if (ws_ready) {
-      log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.05);
+      log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.02);
       log_line("DXVK_WINESERVER_SOCK=%s", ws_sock_path);
       if (expected_server_dir[0] != '\0' && ws_server_dir[0] != '\0' &&
           strcmp(ws_server_dir, expected_server_dir) != 0) {
@@ -862,7 +862,9 @@ int main(void) {
         log_line("DXVK_WINESERVER_READY=0 reason=socket-timeout");
       }
     }
-    dump_wineserver_tmp_dirs();
+    if (!ws_ready || debug_mode) {
+      dump_wineserver_tmp_dirs();
+    }
   }
 
   int exp_pipe[2];
@@ -942,7 +944,7 @@ int main(void) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
-    usleep(100000);
+    usleep(50000);
   }
   struct timespec exp_t1;
   clock_gettime(CLOCK_MONOTONIC, &exp_t1);
@@ -1024,11 +1026,11 @@ int main(void) {
         clock_gettime(CLOCK_MONOTONIC, &dnow);
         if ((int)(dnow.tv_sec - dt0.tv_sec) >= 3) break;
         if (explorer_is_sleeping()) {
-          usleep(100000);
+          usleep(20000);
           stream_pipe(&exp_reader, "EXPLORER", NULL, &saw_rpcss, 0);
           break;
         }
-        usleep(50000);
+        usleep(20000);
       }
     }
     wine_ready = 1;
@@ -1131,7 +1133,7 @@ int main(void) {
     if (r == app_pid) {
       app_exited = 1;
       app_status = decode_wait_status(st);
-      usleep(200000);
+      usleep(50000);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);

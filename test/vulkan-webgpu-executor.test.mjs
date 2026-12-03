@@ -5790,3 +5790,166 @@ test("VulkanWebGPUExecutor repacks 64x64 BC1 (rawBpr=128) via GPU uploadScratch 
   assert.deepEqual(copyBufToTexCalls[0].size, [64, 64, 1]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor supports BC6H (143/144) + fallback, multi-draw indirect, and clamped dynamic vertex stride", () => {
+  const createdTextures = [];
+  const createdPipelines = [];
+  const indirectCalls = [];
+  const indexedIndirectCalls = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(pos, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    limits: { maxVertexBufferArrayStride: 2048 },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, createView: () => ({}), destroy: () => {} };
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { desc, getBindGroupLayout: () => ({}) };
+    },
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setVertexBuffer: () => {},
+        setIndexBuffer: () => {},
+        drawIndirect: (_b, off) => indirectCalls.push(off),
+        drawIndexedIndirect: (_b, off) => indexedIndirectCalls.push(off),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 143, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 144, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 256, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, attribMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 3, offset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offset: 0, indexType: 0 },
+    // Dynamic vertex stride clamped to maxVertexBufferArrayStride (8192 -> 2048); invalid slot -1 ignored
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 7, value0: 0, value1: 8192 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 7, value0: -1, value1: 32 },
+    // Multi-draw indirect (3 draws, stride=24) & indexed indirect (2 draws, stride=0 -> 20)
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, bufferId: 1, offset: 0, drawCount: 3, stride: 24 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 1, offset: 80, drawCount: 2, stride: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.ok(createdTextures.some((t) => t.format === "bc6h-rgb-ufloat"));
+  assert.ok(createdTextures.some((t) => t.format === "bc6h-rgb-float"));
+  assert.equal(vkFormatToWebGpu(143, { features: new Set() }), "rgba8unorm");
+  assert.equal(vkFormatToWebGpu(144, { features: new Set() }), "rgba8unorm");
+
+  const dynPipe = createdPipelines.find((p) => p.vertex?.buffers?.[0]?.arrayStride === 2048);
+  assert.ok(dynPipe);
+
+  assert.deepEqual(indirectCalls, [0, 24, 48]);
+  assert.deepEqual(indexedIndirectCalls, [80, 100]);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor guards negative dynamicOffset on unsized buffers and matches depth-only/stencil-only aspect views in MRT", () => {
+  const boundDynOffsets = [];
+  const renderPasses = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var<uniform> u: vec4<f32>;\n@fragment fn main() -> @location(0) vec4<f32> { return u; }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    limits: { minUniformBufferOffsetAlignment: 256, minStorageBufferOffsetAlignment: 256 },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => ({ ...(vDesc || {}), __texFmt: desc.format }),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setBindGroup: (_idx, _bg, dyn) => {
+            if (dyn) boundDynOffsets.push(dyn[0]);
+          },
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    // depth24plus-stencil8 image (10) with depth-only view (viewId=10) -> MRT depthStencilAttachment must NOT set stencilLoadOp
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x20, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 10, imageId: 10, viewType: 1, vkFormat: 129, aspectMask: 2, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    // stencil-only view (viewId=11) -> MRT must fall back to ensureDepthView instead of attaching stencil-only view
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 11, imageId: 10, viewType: 1, vkFormat: 129, aspectMask: 4, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 0, flags: 0, bufferId: 1, bufferOffset: 0, range: 256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorCount: 1, colorImageIds: [12], depthImageId: 10, width: 64, height: 64, flags: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    // Negative dynamicOffset (-256) must clamp to 0 (not wrap to 4294967040)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 20, flags: 2, dynamicOffset: -256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorCount: 1, colorImageIds: [12], depthImageId: 11, width: 64, height: 64, flags: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(boundDynOffsets, [0]);
+  assert.equal(renderPasses[0].depthStencilAttachment.view.aspect, "depth-only");
+  assert.equal(renderPasses[0].depthStencilAttachment.stencilLoadOp, undefined);
+  assert.notEqual(renderPasses[1].depthStencilAttachment.view.aspect, "stencil-only");
+  ex.destroy();
+});

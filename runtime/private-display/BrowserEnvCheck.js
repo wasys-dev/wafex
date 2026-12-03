@@ -152,6 +152,25 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
     }
   }
 
+  if (requireGpu && hasHardwareWebGpu && webgpu) {
+    if (webgpu.hasTextureCompressionBc === false) {
+      pushCheck(
+        "webgpu_bc_unavailable",
+        "info",
+        "WebGPU 适配器未报告 texture-compression-bc 特性",
+        "BCn 压缩纹理将回退为 RGBA8 解压上传（可能增加显存与带宽占用）。",
+      );
+    }
+    if (webgpu.hasTimestampQuery === false) {
+      pushCheck(
+        "webgpu_timestamp_query_unavailable",
+        "info",
+        "WebGPU 适配器未报告 timestamp-query 特性",
+        "GPU timestamp query 将回退为 noop/0 占位。",
+      );
+    }
+  }
+
   const webglRendererText = webgl2 ? webgl2.unmaskedRenderer || webgl2.renderer || "" : "";
   if (requireDisplay || requireGpu) {
     if (!webgl2 || !webgl2.supported) {
@@ -249,6 +268,11 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
     }
   }
 
+  const webgpuFeatures =
+    webgpu && webgpu.hasAdapter && typeof webgpu.hasTextureCompressionBc === "boolean"
+      ? `bc=${webgpu.hasTextureCompressionBc ? "on" : "off"},ts=${webgpu.hasTimestampQuery ? "on" : "off"}`
+      : null;
+
   const severity = errors.length > 0 ? "error" : warnings.length > 0 ? "warn" : "ok";
   return {
     ok: errors.length === 0,
@@ -261,6 +285,7 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
     recommendedCommand,
     summary: {
       webgpu: formatWebGpuSummary(webgpu, workerGpu),
+      webgpuFeatures,
       webgl2: formatWebGl2Summary(webgl2),
       opfs: opfs ? (opfs.supported ? "ready" : "unavailable") : "unknown",
       crossOriginIsolated: Boolean(snap.crossOriginIsolated),
@@ -298,6 +323,8 @@ function makeWebGpuResult(supported, adapter = null, info = null) {
       supported,
       hasAdapter: false,
       isFallbackAdapter: false,
+      hasTextureCompressionBc: false,
+      hasTimestampQuery: false,
       vendor: "",
       architecture: "",
       device: "",
@@ -310,11 +337,24 @@ function makeWebGpuResult(supported, adapter = null, info = null) {
   } catch {
     adapterInfo = null;
   }
+  let hasTextureCompressionBc = false;
+  let hasTimestampQuery = false;
+  try {
+    const features = adapter.features;
+    if (features && typeof features.has === "function") {
+      hasTextureCompressionBc = Boolean(features.has("texture-compression-bc"));
+      hasTimestampQuery = Boolean(features.has("timestamp-query"));
+    }
+  } catch {
+    // Ignore feature inspection errors on restricted adapters.
+  }
   const resolved = info || adapterInfo || {};
   return {
     supported: true,
     hasAdapter: true,
     isFallbackAdapter: Boolean(adapter.isFallbackAdapter || resolved.isFallbackAdapter),
+    hasTextureCompressionBc,
+    hasTimestampQuery,
     vendor: String(resolved.vendor || ""),
     architecture: String(resolved.architecture || ""),
     device: String(resolved.device || ""),
@@ -542,8 +582,9 @@ export function renderEnvDiagnosticsBanner(container, report) {
   header.appendChild(badge);
 
   const summaryText = document.createElement("span");
+  const featuresSuffix = report.summary?.webgpuFeatures ? ` (${report.summary.webgpuFeatures})` : "";
   summaryText.textContent =
-    `WebGPU: ${report.summary?.webgpu ?? "unknown"} | ` +
+    `WebGPU: ${report.summary?.webgpu ?? "unknown"}${featuresSuffix} | ` +
     `WebGL2: ${report.summary?.webgl2 ?? "unknown"} | ` +
     `Wasm64+SAB: ${report.summary?.wasm64Shared && report.summary?.crossOriginIsolated ? "ready" : "missing"}`;
   header.appendChild(summaryText);

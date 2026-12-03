@@ -222,3 +222,10 @@ test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers
     assert.ok(src.includes(marker), `missing failure marker ${marker}`);
   }
 });
+
+test("dxvk-guest-runner.c trims fast-boot startup polling and sleep overhead", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /usleep\(20000\)/);
+  assert.match(src, /sleep_ms >= 2000/);
+  assert.match(src, /if \(!ws_ready \|\| debug_mode\) \{\s*dump_wineserver_tmp_dirs\(\);\s*\}/);
+});
