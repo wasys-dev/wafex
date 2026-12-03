@@ -2905,6 +2905,89 @@ int main() {
     fex_vkDestroyDevice(dev4, nullptr);
   }
 
+  {
+    // Wave 116d: vkCmdBlitImage filter/region validation and vkCmdClearColorImage subresource range checks
+    VkDevice dev5 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev5) == VK_SUCCESS && dev5 != nullptr);
+    VkQueue q5 = nullptr;
+    fex_vkGetDeviceQueue(dev5, 0u, 0u, &q5);
+    CHECK(q5 != nullptr);
+
+    VkImageCreateInfo ici5{0, nullptr, 0, 1, 37 /* R8G8B8A8_UNORM */, {64, 64, 1}, 1, 1, 1, 0, 0x16u, 0, 0, nullptr, 0};
+    VkImage src_img = nullptr;
+    VkImage dst_img = nullptr;
+    CHECK(fex_vkCreateImage(dev5, &ici5, nullptr, &src_img) == VK_SUCCESS && src_img != nullptr);
+    CHECK(fex_vkCreateImage(dev5, &ici5, nullptr, &dst_img) == VK_SUCCESS && dst_img != nullptr);
+
+    VkCommandPool pool5 = nullptr;
+    VkCommandPoolCreateInfo cpci5{0, nullptr, 0, 0};
+    CHECK(fex_vkCreateCommandPool(dev5, &cpci5, nullptr, &pool5) == VK_SUCCESS && pool5 != nullptr);
+    VkCommandBuffer cmd5 = nullptr;
+    VkCommandBufferAllocateInfo cbai5{0, nullptr, pool5, 0, 1};
+    CHECK(fex_vkAllocateCommandBuffers(dev5, &cbai5, &cmd5) == VK_SUCCESS && cmd5 != nullptr);
+
+    mock.decoded.clear();
+    VkCommandBufferBeginInfo cbbi5{0, nullptr, 0, nullptr};
+    CHECK(fex_vkBeginCommandBuffer(cmd5, &cbbi5) == VK_SUCCESS);
+
+    // Invalid filter (999) and null image must be ignored
+    VkImageBlit valid_blit{{0x1u, 0, 0, 1}, {{0, 0, 0}, {32, 32, 1}},
+                           {0x1u, 0, 0, 1}, {{0, 64, 0}, {64, 0, 1}}};
+    fex_vkCmdBlitImage(cmd5, src_img, 0, dst_img, 0, 1, &valid_blit, 999u);
+    fex_vkCmdBlitImage(cmd5, nullptr, 0, dst_img, 0, 1, &valid_blit, 1u);
+
+    // Degenerate (zero-area) and zero-layerCount regions skipped, valid flipped/clamped region emitted
+    VkImageBlit blits[3] = {
+        {{0x1u, 0, 0, 0}, {{0, 0, 0}, {16, 16, 1}}, {0x1u, 0, 0, 1}, {{0, 0, 0}, {16, 16, 1}}},
+        {{0x1u, 0, 0, 1}, {{10, 10, 0}, {10, 20, 1}}, {0x1u, 0, 0, 1}, {{0, 0, 0}, {16, 16, 1}}},
+        {{0x1u, 0, 0, 1}, {{-4, 0, 0}, {99, 32, 1}}, {0x1u, 0, 0, 1}, {{0, 64, 0}, {64, 0, 1}}},
+    };
+    fex_vkCmdBlitImage(cmd5, src_img, 0, dst_img, 0, 3, blits, 1u);
+
+    // ClearColorImage: non-color aspect, zero levelCount/layerCount, and null image skipped; REMAINING_* normalized
+    VkClearColorValue cval{{0.25f, 0.5f, 0.75f, 1.0f}};
+    VkImageSubresourceRange ranges[4] = {
+        {0x2u /* DEPTH */, 0u, 1u, 0u, 1u},
+        {0x1u, 0u, 0u, 0u, 1u},
+        {0x1u, 0u, 1u, 0u, 0u},
+        {0x1u, 0u, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu},
+    };
+    fex_vkCmdClearColorImage(cmd5, nullptr, 0u, &cval, 1u, &ranges[3]);
+    fex_vkCmdClearColorImage(cmd5, dst_img, 0u, &cval, 4u, ranges);
+
+    CHECK(fex_vkEndCommandBuffer(cmd5) == VK_SUCCESS);
+    VkSubmitInfo sub5{0, nullptr, 0, nullptr, nullptr, 1, &cmd5, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(q5, 1u, &sub5, nullptr) == VK_SUCCESS);
+
+    uint32_t blit_count = 0u;
+    uint32_t clear_count = 0u;
+    bool saw_linear_blit = false;
+    bool saw_normalized_clear = false;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_BLIT_IMAGE) {
+        ++blit_count;
+        if (c.flags == FEX_GPU_VK_BLIT_FILTER_LINEAR) {
+          saw_linear_blit = true;
+        }
+      } else if (c.type == FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE) {
+        ++clear_count;
+        if (c.flags == 1u) {
+          saw_normalized_clear = true;
+        }
+      }
+    }
+    CHECK(blit_count == 1u);
+    CHECK(saw_linear_blit);
+    CHECK(clear_count == 1u);
+    CHECK(saw_normalized_clear);
+
+    fex_vkFreeCommandBuffers(dev5, pool5, 1u, &cmd5);
+    fex_vkDestroyCommandPool(dev5, pool5, nullptr);
+    fex_vkDestroyImage(dev5, src_img, nullptr);
+    fex_vkDestroyImage(dev5, dst_img, nullptr);
+    fex_vkDestroyDevice(dev5, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

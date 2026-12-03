@@ -3850,22 +3850,50 @@ void fex_vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_
                         const VkImageBlit* pRegions, uint32_t filter) {
   (void)srcImageLayout;
   (void)dstImageLayout;
-  if (!commandBuffer || !commandBuffer->recording || !pRegions) {
+  if (!commandBuffer || !commandBuffer->recording || !srcImage || !dstImage ||
+      regionCount == 0u || !pRegions) {
     return;
   }
-  const uint16_t flags = (filter == 1u) ? FEX_GPU_VK_BLIT_FILTER_LINEAR : 0u;
+  uint16_t flags = 0u;
+  if (filter == 0u) {
+    flags = 0u;
+  } else if (filter == 1u || filter == 1000015000u) {
+    flags = FEX_GPU_VK_BLIT_FILTER_LINEAR;
+  } else {
+    return;
+  }
+  auto clamp_coord = [](int32_t v, uint32_t limit) -> int32_t {
+    if (v < 0) return 0;
+    if (limit > 0u && static_cast<uint32_t>(v) > limit) return static_cast<int32_t>(limit);
+    return v;
+  };
   for (uint32_t i = 0; i < regionCount; ++i) {
+    if (pRegions[i].srcSubresource.layerCount == 0u ||
+        pRegions[i].dstSubresource.layerCount == 0u) {
+      continue;
+    }
+    const int32_t src_x0 = clamp_coord(pRegions[i].srcOffsets[0].x, srcImage->width);
+    const int32_t src_y0 = clamp_coord(pRegions[i].srcOffsets[0].y, srcImage->height);
+    const int32_t src_x1 = clamp_coord(pRegions[i].srcOffsets[1].x, srcImage->width);
+    const int32_t src_y1 = clamp_coord(pRegions[i].srcOffsets[1].y, srcImage->height);
+    const int32_t dst_x0 = clamp_coord(pRegions[i].dstOffsets[0].x, dstImage->width);
+    const int32_t dst_y0 = clamp_coord(pRegions[i].dstOffsets[0].y, dstImage->height);
+    const int32_t dst_x1 = clamp_coord(pRegions[i].dstOffsets[1].x, dstImage->width);
+    const int32_t dst_y1 = clamp_coord(pRegions[i].dstOffsets[1].y, dstImage->height);
+    if (src_x0 == src_x1 || src_y0 == src_y1 || dst_x0 == dst_x1 || dst_y0 == dst_y1) {
+      continue;
+    }
     FexGpuVkCmdBlitImage pkt{};
-    pkt.src_image_id = srcImage ? srcImage->id : 0u;
-    pkt.dst_image_id = dstImage ? dstImage->id : 0u;
-    pkt.src_x0 = pRegions[i].srcOffsets[0].x;
-    pkt.src_y0 = pRegions[i].srcOffsets[0].y;
-    pkt.src_x1 = pRegions[i].srcOffsets[1].x;
-    pkt.src_y1 = pRegions[i].srcOffsets[1].y;
-    pkt.dst_x0 = pRegions[i].dstOffsets[0].x;
-    pkt.dst_y0 = pRegions[i].dstOffsets[0].y;
-    pkt.dst_x1 = pRegions[i].dstOffsets[1].x;
-    pkt.dst_y1 = pRegions[i].dstOffsets[1].y;
+    pkt.src_image_id = srcImage->id;
+    pkt.dst_image_id = dstImage->id;
+    pkt.src_x0 = src_x0;
+    pkt.src_y0 = src_y0;
+    pkt.src_x1 = src_x1;
+    pkt.src_y1 = src_y1;
+    pkt.dst_x0 = dst_x0;
+    pkt.dst_y0 = dst_y0;
+    pkt.dst_x1 = dst_x1;
+    pkt.dst_y1 = dst_y1;
     commandBuffer->Record(FEX_GPU_VK_CMD_BLIT_IMAGE, pkt, flags);
   }
 }
@@ -4344,20 +4372,30 @@ void fex_vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, uint
                               const VkClearColorValue* pColor, uint32_t rangeCount,
                               const VkImageSubresourceRange* pRanges) {
   (void)imageLayout;
-  if (!commandBuffer || !commandBuffer->recording || !pColor || rangeCount == 0u || !pRanges) {
+  if (!commandBuffer || !commandBuffer->recording || !image || !pColor ||
+      rangeCount == 0u || !pRanges) {
     return;
   }
   for (uint32_t i = 0; i < rangeCount; ++i) {
+    const auto& r = pRanges[i];
+    if (r.aspectMask != 0u && (r.aspectMask & 0x1u /* VK_IMAGE_ASPECT_COLOR_BIT */) == 0u) {
+      continue;
+    }
+    if (r.levelCount == 0u || r.layerCount == 0u) {
+      continue;
+    }
+    const uint32_t level_count = (r.levelCount == 0xFFFFFFFFu) ? 1u : r.levelCount;
+    const uint32_t layer_count = (r.layerCount == 0xFFFFFFFFu) ? 1u : std::min<uint32_t>(r.layerCount, 0xFFFFu);
     FexGpuVkCmdClearColorImage pkt{};
-    pkt.image_id = image ? image->id : 0u;
-    pkt.base_mip_level = pRanges[i].baseMipLevel;
-    pkt.level_count = pRanges[i].levelCount;
-    pkt.base_array_layer = pRanges[i].baseArrayLayer;
+    pkt.image_id = image->id;
+    pkt.base_mip_level = r.baseMipLevel;
+    pkt.level_count = level_count;
+    pkt.base_array_layer = r.baseArrayLayer;
     pkt.r = pColor->float32[0];
     pkt.g = pColor->float32[1];
     pkt.b = pColor->float32[2];
     pkt.a = pColor->float32[3];
-    const uint16_t flags = static_cast<uint16_t>(pRanges[i].layerCount & 0xFFFFu);
+    const uint16_t flags = static_cast<uint16_t>(layer_count & 0xFFFFu);
     commandBuffer->Record(FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE, pkt, flags);
   }
 }
