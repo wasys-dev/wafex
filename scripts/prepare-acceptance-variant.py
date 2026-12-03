@@ -81,13 +81,19 @@ tmp_root="${WINESERVER_TMP_ROOT:-/tmp}"
 uid_val="$(id -u 2>/dev/null || echo 0)"
 expected_wine_dir="$tmp_root/.wine-$uid_val"
 if [ -d "$prefix_dir" ] && command -v stat >/dev/null 2>&1; then
-  "$ws_bin" "$@" &
-  ws_pid=$!
   dev_hex="$(stat -c '%D' "$prefix_dir" 2>/dev/null || true)"
   ino_dec="$(stat -c '%i' "$prefix_dir" 2>/dev/null || true)"
+  expected_srv=""
   if [ -n "$dev_hex" ] && [ -n "$ino_dec" ]; then
     ino_hex="$(printf '%x' "$ino_dec" 2>/dev/null || true)"
     expected_srv="server-${dev_hex}-${ino_hex}"
+    if [ "$has_f" -eq 0 ] && { [ -S "$expected_wine_dir/$expected_srv/socket" ] || [ -S "/run/user/$uid_val/wine/$expected_srv/socket" ]; }; then
+      exit 0
+    fi
+  fi
+  "$ws_bin" "$@" &
+  ws_pid=$!
+  if [ -n "$expected_srv" ]; then
     i=0
     while [ "$i" -lt 200 ]; do
       for sock in "$tmp_root"/.wine-*/server-*/socket "$tmp_root"/wine-*/server-*/socket; do

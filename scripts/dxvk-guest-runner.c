@@ -202,6 +202,27 @@ static void scrub_stale_tmp_sockets(void) {
   log_line("DXVK_TMP_SCRUBBED removed=%d", removed);
 }
 
+static void setup_wineserver_run_user_bind(void) {
+  (void)umount2("/run/user/0/wine", MNT_DETACH);
+  mkdir("/tmp/.wine-0", 0700);
+  (void)!chown("/tmp/.wine-0", 0, 0);
+  chmod("/tmp/.wine-0", 0700);
+  mkdir("/run", 0755);
+  mkdir("/run/user", 0755);
+  mkdir("/run/user/0", 0700);
+  (void)!chown("/run/user/0", 0, 0);
+  chmod("/run/user/0", 0700);
+  mkdir("/run/user/0/wine", 0700);
+  (void)!chown("/run/user/0/wine", 0, 0);
+  chmod("/run/user/0/wine", 0700);
+  if (mount("/tmp/.wine-0", "/run/user/0/wine", NULL, MS_BIND, NULL) == 0) {
+    chmod("/run/user/0/wine", 0700);
+    log_line("DXVK_WINESERVER_BIND_MOUNT=1");
+  } else {
+    log_line("DXVK_WINESERVER_BIND_MOUNT=0 errno=%d", errno);
+  }
+}
+
 static void cleanup_children_and_sockets(pid_t exp_pid, pid_t xw_pid) {
   int st = 0;
   if (exp_pid > 0) kill(exp_pid, SIGTERM);
@@ -618,6 +639,7 @@ int main(void) {
   chmod("/tmp", 01777);
   (void)!chown("/tmp/wineprefix", 0, 0);
   scrub_stale_tmp_sockets();
+  setup_wineserver_run_user_bind();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
   const int app_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);

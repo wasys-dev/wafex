@@ -1235,6 +1235,25 @@ const emit_code_cache_stats = (cache) => {
     return patched, True
 
 
+def patch_compiled_index_js(index_text):
+    if 'case "code_cache_stats":' in index_text:
+        return index_text, False
+    worker_exit_anchor = '                        case "worker_exit": {'
+    if worker_exit_anchor not in index_text:
+        raise ValueError("index.js missing worker_exit switch case anchor")
+    patched = index_text.replace(
+        worker_exit_anchor,
+        """                        case "code_cache_stats": {
+                            const sink = globalThis.__fexCodeCacheSink ?? globalThis.__fexDisplaySink;
+                            sink?.(message);
+                            break;
+                        }
+                        case "worker_exit": {""",
+        1,
+    )
+    return patched, True
+
+
 def sync_runtime_dir(args):
     runtime_dir = args.sync_runtime_dir
     if runtime_dir.is_symlink() or not runtime_dir.is_dir():
@@ -1285,6 +1304,16 @@ def sync_runtime_dir(args):
         if not args.dry_run:
             worker_js.write_text(patched_worker, encoding="utf-8")
         synced_files.append(str(worker_js))
+
+    index_js = kernel_dist / "index.js"
+    index_patched = False
+    if index_js.is_file():
+        index_text = index_js.read_text(encoding="utf-8")
+        patched_index, index_patched = patch_compiled_index_js(index_text)
+        if index_patched:
+            if not args.dry_run:
+                index_js.write_text(patched_index, encoding="utf-8")
+            synced_files.append(str(index_js))
 
     runner_src = PROJECT / "test" / "fex-browser-runner.html"
     runner_dst = resolved / "runtime" / "fex-browser-runner.html"
