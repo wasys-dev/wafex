@@ -1196,6 +1196,13 @@ def format_code_cache_summary_line(
         ws_mode = summary.get("wineserver_mode")
         if isinstance(ws_mode, str) and ws_mode:
             payload["wineserver_mode"] = ws_mode
+        if summary.get("chrome_low_mem") is True:
+            payload["chrome_low_mem"] = True
+        hm = summary.get("host_mem")
+        if isinstance(hm, dict):
+            for key in ("peak_chrome_rss_mib", "peak_swap_used_mib", "min_mem_available_mib"):
+                if hm.get(key) is not None:
+                    payload[key] = hm[key]
     return f"CODE_CACHE_SUMMARY: {json.dumps(payload, sort_keys=True)}"
 
 
