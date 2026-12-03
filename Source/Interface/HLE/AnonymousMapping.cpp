@@ -202,22 +202,27 @@ PrepareWasmAnonymousMapping(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, s
   }
 
   // Guest mappings in this software address space retain the same backing
-  // owner for shared aliases. Allocate that owner in the hosting process;
-  // guest sharing is recorded separately in PrepareMapBacking below.
+  // owner for shared aliases. When guest placement is requested, resolve the
+  // free guest range before allocating host backing so out-of-space requests
+  // fail fast without transient backing allocations.
+  std::uint64_t GuestBase = RequestedAddress;
+  if (NeedsGuestPlacement) {
+    const auto SelectedAddress =
+      FindFreeWasmGuestRange(AddressSpace, RequestedAddress, GuestLength, GuestAddressLimit, AdditionalOccupiedRanges);
+    if (!SelectedAddress) {
+      return std::nullopt;
+    }
+    GuestBase = *SelectedAddress;
+  }
+
   std::shared_ptr<FEXCore::CPU::WasmGuestBacking> Backing = FEXCore::CPU::WasmGuestBacking::Allocate(GuestLength);
   if (!Backing) {
     return std::nullopt;
   }
 
   std::uint64_t HostBase = Backing->HostBase();
-  std::uint64_t GuestBase = ExactAddress ? RequestedAddress : HostBase;
-
-  if (NeedsGuestPlacement) {
-    const auto SelectedAddress = FindFreeWasmGuestRange(AddressSpace, RequestedAddress, GuestLength, GuestAddressLimit, AdditionalOccupiedRanges);
-    if (!SelectedAddress) {
-      return std::nullopt;
-    }
-    GuestBase = *SelectedAddress;
+  if (!ExactAddress) {
+    GuestBase = HostBase;
   }
 
   // Host pages are normally at least 4 KiB. If a host uses smaller pages, an

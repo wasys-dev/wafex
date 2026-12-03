@@ -326,5 +326,34 @@ int main() {
     CHECK(AddressSpace.Unmap(HeapBase, HeapReserveLen) == 0);
   }
 
+  // Wave 122 Sprint #23: PrepareWasmAnonymousMapping fast-fail & guest-placement checks.
+  {
+    // Invalid protection bits -> EINVAL; exceeding MaximumProtection -> EACCES.
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, 0, 4096, 0x80u, false, false, false).has_value());
+    CHECK(errno == EINVAL);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, 0, 4096, WasmGuestAddressSpace::Write, false, false, false, 0, {},
+                                                 WasmGuestAddressSpace::Read)
+             .has_value());
+    CHECK(errno == EACCES);
+
+    // Oversized length exceeding GuestAddressLimit fast-fails with ENOMEM without backing allocation.
+    constexpr uint64_t SmallLimit = 1ULL << 20;
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, 0, SmallLimit, WasmGuestAddressSpace::Read, false, false, false, SmallLimit)
+             .has_value());
+    CHECK(errno == ENOMEM);
+
+    // Unaligned length rounds up to 4 KiB page boundary on lazy PROT_NONE reservation.
+    auto RoundedLazy =
+      FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, 0x10000000ULL, 4097ULL, 0, false, false, false, 1ULL << 32);
+    CHECK(RoundedLazy.has_value());
+    CHECK(RoundedLazy->Length == 8192ULL);
+    CHECK((RoundedLazy->GuestBase & 4095ULL) == 0);
+    CHECK(RoundedLazy->GuestBase + RoundedLazy->Length <= (1ULL << 32));
+  }
+
   return 0;
 }
