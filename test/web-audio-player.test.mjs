@@ -291,3 +291,81 @@ test("WebAudioPlayer audioworklet backend, processor queue compaction, underrun/
     URL.revokeObjectURL = origRevokeUrl;
   }
 });
+
+test("WebAudioPlayer handles addModule rejection after close and throwing AudioWorklet port safely", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  const revokedUrls = [];
+  let rejectAddModule;
+
+  URL.createObjectURL = () => "blob:fex-test-reject";
+  URL.revokeObjectURL = (u) => revokedUrls.push(u);
+
+  try {
+    // 1. close() called while addModule() is still pending, then addModule() rejects
+    class PendingCtx {
+      constructor() {
+        this.state = "running";
+        this.audioWorklet = {
+          addModule: () =>
+            new Promise((_res, rej) => {
+              rejectAddModule = rej;
+            }),
+        };
+      }
+      createBuffer() {
+        return {};
+      }
+      close() {
+        this.state = "closed";
+        return Promise.resolve();
+      }
+    }
+    globalThis.AudioWorkletNode = class {};
+    const p1 = createWebAudioPlayer({ audioContextCtor: PendingCtx });
+    assert.equal(p1.getStats().backend, "audioworklet");
+    p1.close();
+    rejectAddModule(new Error("worklet load aborted"));
+    await Promise.resolve();
+    await Promise.resolve();
+    // Backend must remain audioworklet (not flip to buffersource after close) and URL revoked once
+    assert.equal(p1.getStats().backend, "audioworklet");
+    assert.deepEqual(revokedUrls, ["blob:fex-test-reject"]);
+
+    // 2. Throwing worklet port on postMessage does not crash enqueuePcm or setPaused
+    class ReadyCtx {
+      constructor() {
+        this.state = "running";
+        this.destination = {};
+        this.audioWorklet = { addModule: () => Promise.resolve() };
+      }
+      close() {
+        return Promise.resolve();
+      }
+    }
+    globalThis.AudioWorkletNode = class {
+      constructor() {
+        this.port = {
+          postMessage() {
+            throw new Error("port detached");
+          },
+          close() {},
+        };
+      }
+      connect() {}
+      disconnect() {}
+    };
+    const p2 = createWebAudioPlayer({ audioContextCtor: ReadyCtx });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(p2.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.1, -0.1]) }), 1);
+    assert.equal(p2.setPaused(1, true), true);
+    p2.close();
+  } finally {
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});

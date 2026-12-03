@@ -571,3 +571,48 @@ test("WebAudioPlayer + AudioImports handle suspend/resume, closeStream, AudioCon
   assert.equal(ctxResumeCount, 2);
   assert.equal(ctxCloseCount, 2);
 });
+
+test("AudioImports guards detached/shrunk ring buffer and completes retire() even if onStreamClose throws", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  let closeCalls = 0;
+  let throwOnClose = false;
+  const audio = createAudioImports({
+    memory,
+    onStreamClose: () => {
+      closeCalls += 1;
+      if (throwOnClose && closeCalls === 1) {
+        throw new Error("boom in audio close");
+      }
+    },
+  });
+  const api = audio.imports.fex_audio_v1;
+  const h1 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h2 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 8192n, 256);
+  assert.ok(h1 > 0 && h2 > 0);
+
+  // Simulate detached/shrunk ring buffer via proxy memory returning a 0-byte ArrayBuffer
+  const detachedMem = new WebAssembly.Memory({ initial: 2 });
+  const origDescriptor = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
+  let forceDetached = false;
+  const wrappedAudio = createAudioImports({ memory: detachedMem });
+  const hDetached = wrappedAudio.imports.fex_audio_v1.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.ok(hDetached > 0);
+  // Swap getter on detachedMem instance only to simulate detached ArrayBuffer (byteLength === 0)
+  Object.defineProperty(detachedMem, "buffer", {
+    get() {
+      return forceDetached ? new ArrayBuffer(0) : origDescriptor.get.call(this);
+    },
+  });
+  forceDetached = true;
+  assert.equal(wrappedAudio.imports.fex_audio_v1.stream_write_notify(hDetached, 16), -9);
+  assert.equal(wrappedAudio.consumeFrames(hDetached, 4), null);
+  wrappedAudio.retire();
+
+  // retire() must finish closing all streams even if onStreamClose throws on the first one
+  throwOnClose = true;
+  audio.retire();
+  audio.retire();
+  assert.equal(closeCalls, 2);
+  assert.equal(audio.getStream(h1), undefined);
+  assert.equal(audio.getStream(h2), undefined);
+});

@@ -116,7 +116,15 @@ export function createWebAudioPlayer(options = {}) {
             workletReady = true;
           })
           .catch(() => {
-            backend = "buffersource";
+            if (!closed) {
+              backend = ctx && typeof ctx.createBuffer === "function" ? "buffersource" : "headless";
+            }
+          })
+          .finally(() => {
+            if (workletBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+              URL.revokeObjectURL(workletBlobUrl);
+              workletBlobUrl = null;
+            }
           });
       } else if (ctx && typeof ctx.createBuffer === "function") {
         backend = "buffersource";
@@ -231,8 +239,13 @@ export function createWebAudioPlayer(options = {}) {
         workletPcmMsg.sampleRate = sampleRate;
         workletPcmMsg.channels = channels;
         workletPcmMsg.samples = f32;
-        workletNode.port.postMessage(workletPcmMsg);
-        workletPcmMsg.samples = null;
+        try {
+          workletNode.port.postMessage(workletPcmMsg);
+        } catch {
+          // ignore closed/detached port
+        } finally {
+          workletPcmMsg.samples = null;
+        }
       } else if (backend === "buffersource" && ctx) {
         scheduleBufferSource(f32, sampleRate, channels, frames);
       }
@@ -251,7 +264,11 @@ export function createWebAudioPlayer(options = {}) {
     }
     stream.paused = Boolean(paused);
     if (workletReady && workletNode && workletNode.port) {
-      workletNode.port.postMessage({ type: "pause", handle, paused: stream.paused });
+      try {
+        workletNode.port.postMessage({ type: "pause", handle, paused: stream.paused });
+      } catch {
+        // ignore closed/detached port
+      }
     }
     emitState({ type: "pause", handle, paused: stream.paused, backend });
     return true;

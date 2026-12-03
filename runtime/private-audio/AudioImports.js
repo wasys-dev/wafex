@@ -243,8 +243,11 @@ export function createAudioImports(options) {
 
     let buffer = memory.buffer;
     if (stream.cachedBuffer !== buffer) {
-      if (buffer.byteLength < stream.ringEndBytes) {
+      if (!buffer || buffer.byteLength < stream.ringEndBytes) {
         buffer = refreshSharedMemory(memory, stream.ringEndBytes);
+      }
+      if (!buffer || buffer.byteLength < stream.ringEndBytes) {
+        return -EBADF;
       }
       ensureStreamViews(stream, buffer);
     }
@@ -414,8 +417,11 @@ export function createAudioImports(options) {
     const reqFrames = maxFrames >>> 0;
     let buffer = memory.buffer;
     if (stream.cachedBuffer !== buffer) {
-      if (buffer.byteLength < stream.ringEndBytes) {
+      if (!buffer || buffer.byteLength < stream.ringEndBytes) {
         buffer = refreshSharedMemory(memory, stream.ringEndBytes);
+      }
+      if (!buffer || buffer.byteLength < stream.ringEndBytes) {
+        return null;
       }
       ensureStreamViews(stream, buffer);
     }
@@ -477,8 +483,15 @@ export function createAudioImports(options) {
     if (retired) return;
     retired = true;
     for (const handle of Array.from(streams.keys())) {
-      stream_close(handle);
+      try {
+        stream_close(handle);
+      } catch {
+        streams.delete(handle);
+      }
     }
+    streams.clear();
+    lastStreamId = -1;
+    lastStream = null;
   }
 
   return {
