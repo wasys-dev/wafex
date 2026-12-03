@@ -666,3 +666,55 @@ test("probeOpfs times out hung getDirectory and evaluateBrowserEnvironment repor
   assert.ok(coiErr);
   assert.match(coiErr.detail, /crossOriginIsolated=true, SharedArrayBuffer=false/);
 });
+
+test("probeWebGpu recovers from synchronous requestAdapter throw, probeOpfs catches sync throw, and worker_gpu_error is reported", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        gpu: {
+          requestAdapter(opts) {
+            if (opts?.powerPreference === "high-performance") {
+              throw new Error("sync high-performance failure");
+            }
+            return Promise.resolve({
+              isFallbackAdapter: false,
+              info: { vendor: "nvidia", architecture: "lovelace", device: "0x2704", description: "RTX 4080" },
+            });
+          },
+        },
+        storage: {
+          getDirectory() {
+            throw new Error("sync opfs blocked");
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const gpuRes = await probeWebGpu(100);
+    assert.equal(gpuRes.supported, true);
+    assert.equal(gpuRes.hasAdapter, true);
+    assert.equal(gpuRes.vendor, "nvidia");
+
+    const opfsRes = await probeOpfs(100);
+    assert.equal(opfsRes.supported, false);
+    assert.match(opfsRes.error, /sync opfs blocked/);
+
+    const errReport = evaluateBrowserEnvironment(
+      baseSnapshot({ workerGpuBackend: { backend: "error", detail: "device lost" } }),
+      { requireGpu: true },
+    );
+    assert.equal(errReport.severity, "warn");
+    const errWarn = errReport.warnings.find((w) => w.code === "worker_gpu_error");
+    assert.ok(errWarn);
+    assert.match(errWarn.detail, /device lost/);
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});

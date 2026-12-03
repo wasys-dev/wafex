@@ -194,6 +194,13 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
       "Worker GPU 后端已降级为软件光栅器 (SoftwareRasterizer)",
       `Worker 实际运行在 software 模式 (${workerGpu.detail || "no hardware gpu"})。请按下方推荐参数启用 WebGPU 与 ANGLE-Vulkan WebGL2。`,
     );
+  } else if (requireGpu && workerGpu?.backend === "error") {
+    pushCheck(
+      "worker_gpu_error",
+      "warn",
+      "Worker GPU 初始化失败 (GpuServiceWorker error)",
+      `Worker GPU 后端初始化出错 (${workerGpu.detail || "unknown error"})。`,
+    );
   }
 
   const audio = snap.audio || null;
@@ -338,12 +345,21 @@ export async function probeWebGpu(timeoutMs = 2500) {
   }
 
   try {
-    let adapter = await withTimeout(gpu.requestAdapter({ powerPreference: "high-performance" }), timeoutMs).catch(() => null);
+    let adapter = await withTimeout(
+      Promise.resolve().then(() => gpu.requestAdapter({ powerPreference: "high-performance" })),
+      timeoutMs,
+    ).catch(() => null);
     if (!adapter) {
-      adapter = await withTimeout(gpu.requestAdapter(), timeoutMs).catch(() => null);
+      adapter = await withTimeout(
+        Promise.resolve().then(() => gpu.requestAdapter()),
+        timeoutMs,
+      ).catch(() => null);
     }
     if (!adapter) {
-      adapter = await withTimeout(gpu.requestAdapter({ forceFallbackAdapter: true }), timeoutMs).catch(() => null);
+      adapter = await withTimeout(
+        Promise.resolve().then(() => gpu.requestAdapter({ forceFallbackAdapter: true })),
+        timeoutMs,
+      ).catch(() => null);
     }
     if (!adapter) {
       return makeWebGpuResult(true);
@@ -355,7 +371,10 @@ export async function probeWebGpu(timeoutMs = 2500) {
       info = null;
     }
     if (!hasAdapterMetadata(info) && typeof adapter.requestAdapterInfo === "function") {
-      const requested = await withTimeout(adapter.requestAdapterInfo(), timeoutMs).catch(() => null);
+      const requested = await withTimeout(
+        Promise.resolve().then(() => adapter.requestAdapterInfo()),
+        timeoutMs,
+      ).catch(() => null);
       if (requested) info = requested;
     }
     return makeWebGpuResult(true, adapter, info);
