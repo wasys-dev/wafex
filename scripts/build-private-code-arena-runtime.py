@@ -1169,27 +1169,32 @@ const get_shared_code_cache = () => {
                 maxTotalBytes: 192 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
                     ? () => new Promise((resolve) => {
-                        try {
-                            const ch = new MessageChannel();
-                            let settled = false;
-                            const finish = (rows) => {
-                                if (settled)
-                                    return;
-                                settled = true;
+                        let ch = null;
+                        let timer;
+                        let settled = false;
+                        const finish = (rows) => {
+                            if (settled)
+                                return;
+                            settled = true;
+                            if (timer !== undefined)
                                 clearTimeout(timer);
-                                try {
+                            try {
+                                if (ch) {
                                     ch.port1.onmessage = null;
                                     ch.port1.close();
                                 }
-                                catch { }
-                                resolve(rows);
-                            };
-                            const timer = setTimeout(() => finish(null), 15000);
+                            }
+                            catch { }
+                            resolve(rows);
+                        };
+                        try {
+                            ch = new MessageChannel();
+                            timer = setTimeout(() => finish(null), 15000);
                             ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
                         }
                         catch {
-                            resolve(null);
+                            finish(null);
                         }
                     })
                     : null,
@@ -1361,27 +1366,32 @@ const emit_code_cache_stats = (cache) => {
             "                onPersist: (batch) => {",
             """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
                     ? () => new Promise((resolve) => {
-                        try {
-                            const ch = new MessageChannel();
-                            let settled = false;
-                            const finish = (rows) => {
-                                if (settled)
-                                    return;
-                                settled = true;
+                        let ch = null;
+                        let timer;
+                        let settled = false;
+                        const finish = (rows) => {
+                            if (settled)
+                                return;
+                            settled = true;
+                            if (timer !== undefined)
                                 clearTimeout(timer);
-                                try {
+                            try {
+                                if (ch) {
                                     ch.port1.onmessage = null;
                                     ch.port1.close();
                                 }
-                                catch { }
-                                resolve(rows);
-                            };
-                            const timer = setTimeout(() => finish(null), 15000);
+                            }
+                            catch { }
+                            resolve(rows);
+                        };
+                        try {
+                            ch = new MessageChannel();
+                            timer = setTimeout(() => finish(null), 15000);
                             ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
                         }
                         catch {
-                            resolve(null);
+                            finish(null);
                         }
                     })
                     : null,
