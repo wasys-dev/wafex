@@ -3489,3 +3489,64 @@ test("VulkanWebGPUExecutor clamps VK_CMD_DISPATCH workgroups, handles 3D VK_CMD_
   assert.deepEqual(bufCopies[0], { srcOff: 4, dstOff: 0, size: 4 });
   assert.deepEqual(Array.from(ex.state.bufferShadow.get(31).subarray(2, 6)), [6, 7, 8, 9]);
 });
+
+test("VulkanWebGPUExecutor hardens vertexBuffer slot/offset bounds, signed vertexOffset/firstInstance, and viewport/scissor edge cases", () => {
+  const vbCalls = [];
+  const vpCalls = [];
+  const scCalls = [];
+  const drawCalls = [];
+  const drawIdxCalls = [];
+  const mockDev = {
+    limits: { maxVertexBuffers: 8 },
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setViewport: (x, y, w, h, minD, maxD) => vpCalls.push({ x, y, w, h, minD, maxD }),
+        setScissorRect: (x, y, w, h) => scCalls.push({ x, y, w, h }),
+        setVertexBuffer: (slot, _buf, offset) => vbCalls.push({ slot, offset }),
+        setIndexBuffer: () => {},
+        draw: (vc, ic, fv, fi) => drawCalls.push({ vc, ic, fv, fi }),
+        drawIndexed: (ic, inc, fi, vo, fin) => drawIdxCalls.push({ ic, inc, fi, vo, fin }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 16, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 100, height: 80, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    // Non-finite viewport width/height -> fallback to 100x80; minDepth=-0.5 -> 0, maxDepth=-0.2 -> 0
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: Number.NaN, height: Number.POSITIVE_INFINITY, minDepth: -0.5, maxDepth: -0.2 },
+    // Negative scissor width/height -> clamped to 1x1 (not 4294967286)
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 10, y: 20, width: -10, height: -5 },
+    // Out-of-range vertex buffer slot 8 -> skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 8, bufferId: 1, offsetBytes: 0 },
+    // Unaligned vertex buffer offset 66 -> aligned down to 64
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 66 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 0, indexType: 0 },
+    // Negative firstVertex / firstInstance -> clamped to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: -2, firstInstance: -1 },
+    // Signed vertexOffset=-4 preserved, negative firstIndex/firstInstance clamped to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: -3, vertexOffset: -4, firstInstance: -2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(vpCalls, [{ x: 0, y: 0, w: 100, h: 80, minD: 0, maxD: 0 }]);
+  assert.deepEqual(scCalls, [{ x: 10, y: 20, w: 1, h: 1 }]);
+  assert.deepEqual(vbCalls, [{ slot: 0, offset: 64 }]);
+  assert.deepEqual(drawCalls, [{ vc: 3, ic: 1, fv: 0, fi: 0 }]);
+  assert.deepEqual(drawIdxCalls, [{ ic: 6, inc: 1, fi: 0, vo: -4, fin: 0 }]);
+});

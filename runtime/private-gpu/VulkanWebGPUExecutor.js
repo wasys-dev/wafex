@@ -1676,10 +1676,10 @@ export function createVulkanWebGPUExecutor({
       if (!pass || !sc || typeof pass.setScissorRect !== "function") return;
       const maxW = Math.max(1, activeRenderPassWidth);
       const maxH = Math.max(1, activeRenderPassHeight);
-      const rawX = sc.x | 0;
-      const rawY = sc.y | 0;
-      const rawW = sc.width >>> 0;
-      const rawH = sc.height >>> 0;
+      const rawX = Number.isFinite(sc.x) ? (sc.x | 0) : 0;
+      const rawY = Number.isFinite(sc.y) ? (sc.y | 0) : 0;
+      const rawW = Number.isFinite(sc.width) ? Math.max(0, Math.trunc(sc.width)) : maxW;
+      const rawH = Number.isFinite(sc.height) ? Math.max(0, Math.trunc(sc.height)) : maxH;
       const sx = Math.max(0, Math.min(rawX, maxW - 1));
       const sy = Math.max(0, Math.min(rawY, maxH - 1));
       const adjW = rawX < 0 ? Math.max(0, rawW + rawX) : rawW;
@@ -3897,26 +3897,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
+          const slot = cmd.firstBinding >>> 0;
+          const maxVb = device.limits?.maxVertexBuffers || 8;
+          if (slot >= maxVb) break;
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
-            const offset = Math.max(0, cmd.offsetBytes || 0) & ~3;
-            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset, bufferId: cmd.bufferId });
+            let offset = Math.max(0, cmd.offsetBytes || 0);
+            offset = offset - (offset % 4);
+            cmdBoundVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
             if (renderPass) {
-              const cached = passLastVertexBuffers.get(cmd.firstBinding);
+              const cached = passLastVertexBuffers.get(slot);
               if (cached) {
                 if (cached.buf !== buf || cached.offset !== offset) {
                   cached.buf = buf;
                   cached.offset = offset;
                   cached.bufferId = cmd.bufferId;
-                  renderPass.setVertexBuffer(cmd.firstBinding, buf, offset);
+                  renderPass.setVertexBuffer(slot, buf, offset);
                 }
               } else {
-                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset, bufferId: cmd.bufferId });
-                renderPass.setVertexBuffer(cmd.firstBinding, buf, offset);
+                passLastVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
+                renderPass.setVertexBuffer(slot, buf, offset);
               }
             }
           } else {
-            cmdBoundVertexBuffers.delete(cmd.firstBinding);
+            cmdBoundVertexBuffers.delete(slot);
+            passLastVertexBuffers.delete(slot);
           }
           break;
         }
@@ -3948,7 +3953,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
           if (renderPass && cmd.vertexCount > 0 && cmd.instanceCount > 0) {
             runDrawSafe(() => {
-              renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
+              renderPass.draw(
+                cmd.vertexCount >>> 0,
+                cmd.instanceCount >>> 0,
+                Math.max(0, cmd.firstVertex | 0),
+                Math.max(0, cmd.firstInstance | 0),
+              );
             });
           }
           break;
@@ -3978,11 +3988,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 );
               }
               renderPass.drawIndexed(
-                cmd.indexCount,
-                cmd.instanceCount,
-                cmd.firstIndex,
-                cmd.vertexOffset,
-                cmd.firstInstance,
+                cmd.indexCount >>> 0,
+                cmd.instanceCount >>> 0,
+                Math.max(0, cmd.firstIndex | 0),
+                cmd.vertexOffset | 0,
+                Math.max(0, cmd.firstInstance | 0),
               );
             });
           }
