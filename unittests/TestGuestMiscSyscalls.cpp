@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestIOBounce.h"
+#include "FEXWasm/GuestIOVectorValidation.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
 #include "FEXWasm/GuestPollBuffer.h"
 #include "FEXWasm/GuestSocketValidation.h"
@@ -183,6 +184,21 @@ int main() {
     assert(FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE, Amount) &&
            Amount == FEX::HLE::kGuestSocketMaxRWCount);
     assert(!FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE + 1, Amount));
+  }
+
+  // 11. GuestIOVectorValidation range and argument fast-fail checks.
+  {
+    assert(FEX::HLE::IsNumericallyValidGuestIOVectorRange(0x1000, 16, 64));
+    assert(!FEX::HLE::IsNumericallyValidGuestIOVectorRange(UINT64_MAX - 8, 16, 64));
+    assert(FEX::HLE::IsNumericallyValidGuestIOVectorRange(0xFFFF0000ULL, 0x10000ULL, 32));
+    assert(!FEX::HLE::IsNumericallyValidGuestIOVectorRange(0xFFFF0000ULL, 0x10001ULL, 32));
+
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 0, false, 0, false, 0) == 0);
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 1, false, 0, false, 0) == EFAULT);
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(64, FEX::HLE::kGuestIOVectorMax + 1, false, 0, false, 0x1000) == EINVAL);
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 1, true, -1, false, 0x1000) == EINVAL);
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 1, true, -1, true, 0x1000) == 0);
+    assert(FEX::HLE::ValidateGuestVectorIOArgs(16, 1, false, 0, false, 0x1000) == EINVAL);
   }
 
   return 0;

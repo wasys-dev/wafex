@@ -4,6 +4,7 @@
 #endif
 #include "FEXWasm/GuestIOVector.h"
 #include "FEXWasm/GuestIOBounce.h"
+#include "FEXWasm/GuestIOVectorValidation.h"
 
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
@@ -488,11 +489,7 @@ bool DecodeGuestIovec(const std::byte* Descriptor, uint32_t GuestWordBits, uint6
 }
 
 bool IsNumericallyValidGuestRange(uint64_t Base, uint64_t Length, uint32_t GuestWordBits) noexcept {
-  if (GuestWordBits == 32) {
-    constexpr uint64_t GuestAddressSpaceSize = uint64_t {1} << 32;
-    return Base < GuestAddressSpaceSize && Length <= GuestAddressSpaceSize - Base;
-  }
-  return Length <= std::numeric_limits<uint64_t>::max() - Base;
+  return FEX::HLE::IsNumericallyValidGuestIOVectorRange(Base, Length, GuestWordBits);
 }
 
 uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t GuestIov, uint32_t Count,
@@ -501,14 +498,9 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
-  if (GuestWordBits != 32 && GuestWordBits != 64) {
-    return ErrorResult(EINVAL);
-  }
-  if (Count > GuestIovMax) {
-    return ErrorResult(EINVAL);
-  }
-  if (IsPositioned && Offset < 0 && !(IsV2 && Offset == -1)) {
-    return ErrorResult(EINVAL);
+  if (const int ArgError = FEX::HLE::ValidateGuestVectorIOArgs(GuestWordBits, Count, IsPositioned, Offset, IsV2, GuestIov);
+      ArgError != 0) {
+    return ErrorResult(ArgError);
   }
 
   const uint32_t VectorCount = Count;
