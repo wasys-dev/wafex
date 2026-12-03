@@ -1749,6 +1749,32 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.equal(ws64PrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
     assert.equal(fs.readFileSync(ws64ArgsLog, "utf8").trim(), "-p");
 
+    // Verify /run/user/*/wine/server-*/socket also prevents duplicate wineserver spawn
+    assert.match(warmText, /\/run\/user\/\*\/wine\/server-\*\/socket/);
+    const runUserWineDir = path.join(tmpDir, "run-user-sock/0/wine/server-fe00-b8");
+    fs.mkdirSync(runUserWineDir, { recursive: true });
+    fs.writeFileSync(path.join(runUserWineDir, "socket"), "");
+    const ws64ArgsLog2 = path.join(tmpDir, "ws64.args2.log");
+    const stubWs64NoDup = path.join(tmpDir, "stub-ws64-nodup");
+    fs.writeFileSync(stubWs64NoDup, `#!/bin/sh\nprintf '%s\\n' "$*" > "${ws64ArgsLog2}"\n`, { mode: 0o755 });
+    const wrappedRunUserScript = path.join(tmpDir, "wine-desktop-warm-runuser-test");
+    fs.writeFileSync(
+      wrappedRunUserScript,
+      warmText
+        .replaceAll("/usr/lib/wine/wineserver64", stubWs64NoDup)
+        .replace("/tmp/.wine-*/server-*/socket", path.join(tmpDir, "no-tmp-wine-*/server-*/socket"))
+        .replace("/run/user/*/wine/server-*/socket", path.join(tmpDir, "run-user-sock/*/wine/server-*/socket"))
+        .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
+        .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubX11}"`),
+      { mode: 0o755 },
+    );
+    const runUserOut = execFileSync(wrappedRunUserScript, ["C:\\dxvk_probe.exe"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0" },
+    });
+    assert.equal(runUserOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
+    assert.equal(fs.existsSync(ws64ArgsLog2), false);
+
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const x11InheritWrapper = path.join(tmpDir, "wine-x11-inherit-test");
     fs.writeFileSync(
