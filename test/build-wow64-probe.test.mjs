@@ -87,6 +87,8 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(guiBytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
     assert.ok(guiBytes.includes(Buffer.from("RegisterClassExA")), "expected RegisterClassExA import");
     assert.ok(guiBytes.includes(Buffer.from("CreateWindowExA")), "expected CreateWindowExA import");
+    assert.ok(guiBytes.includes(Buffer.from("WOW64_GUI_PROBE_FAIL=createwin\n")), "expected stage diagnostic");
+    assert.equal(guiBytes.includes(Buffer.from("gdi32.dll")), false, "must not depend on gdi32.dll");
     const parsedGuiMf = JSON.parse(fs.readFileSync(guiMf, "utf8"));
     assert.equal(parsedGuiMf.gui, true);
     assert.equal(parsedGuiMf.d3d9, false);
@@ -107,6 +109,7 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d9Bytes.includes(Buffer.from("Direct3DCreate9")), "expected Direct3DCreate9 string");
     assert.ok(d3d9Bytes.includes(Buffer.from("LoadLibraryA")), "expected LoadLibraryA import");
     assert.ok(d3d9Bytes.includes(Buffer.from("GetProcAddress")), "expected GetProcAddress import");
+    assert.ok(d3d9Bytes.includes(Buffer.from("WOW64_D3D9_PROBE_FAIL=create9\n")), "expected d3d9 stage diagnostic");
     const parsedD3d9Mf = JSON.parse(fs.readFileSync(d3d9Mf, "utf8"));
     assert.equal(parsedD3d9Mf.gui, false);
     assert.equal(parsedD3d9Mf.d3d9, true);
@@ -126,6 +129,7 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_PROBE_OK\n")), "expected WOW64_D3D11_PROBE_OK string");
     assert.ok(d3d11Bytes.includes(Buffer.from("d3d11.dll")), "expected d3d11.dll string");
     assert.ok(d3d11Bytes.includes(Buffer.from("D3D11CreateDevice")), "expected D3D11CreateDevice string");
+    assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_PROBE_FAIL=createdevice\n")), "expected d3d11 stage diagnostic");
     const parsedD3d11Mf = JSON.parse(fs.readFileSync(d3d11Mf, "utf8"));
     assert.equal(parsedD3d11Mf.gui, false);
     assert.equal(parsedD3d11Mf.d3d9, false);
