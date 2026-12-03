@@ -217,6 +217,36 @@ static int has_x0(void) {
   return stat("/tmp/.X11-unix/X0", &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
+static int has_wineserver_socket(void) {
+  DIR* d = opendir("/tmp");
+  if (!d) return 0;
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (strncmp(e->d_name, ".wine-", 6) != 0) continue;
+    char wine_dir[512];
+    int wn = snprintf(wine_dir, sizeof(wine_dir), "/tmp/%s", e->d_name);
+    if (wn <= 0 || (size_t)wn >= sizeof(wine_dir)) continue;
+    DIR* wd = opendir(wine_dir);
+    if (!wd) continue;
+    struct dirent* se;
+    while ((se = readdir(wd)) != NULL) {
+      if (strncmp(se->d_name, "server-", 7) != 0) continue;
+      char sock_path[1024];
+      int sn = snprintf(sock_path, sizeof(sock_path), "%s/%s/socket", wine_dir, se->d_name);
+      if (sn <= 0 || (size_t)sn >= sizeof(sock_path)) continue;
+      struct stat st;
+      if (stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode)) {
+        closedir(wd);
+        closedir(d);
+        return 1;
+      }
+    }
+    closedir(wd);
+  }
+  closedir(d);
+  return 0;
+}
+
 static int explorer_is_sleeping(void) {
   DIR* d = opendir("/proc");
   if (!d) return 0;
@@ -563,8 +593,9 @@ int main(void) {
   log_line("DXVK_XWAYLAND_PID=%d", xw_pid);
 
   /* Pre-launch persistent wineserver64 in parallel with Xwayland startup */
+  pid_t ws_pid = -1;
   if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") && access("/usr/lib/wine/wineserver64", X_OK) == 0) {
-    pid_t ws_pid = fork();
+    ws_pid = fork();
     if (ws_pid == 0) {
       int out_fd = debug_mode && g_console_fd >= 0 ? g_console_fd : open("/dev/null", O_WRONLY);
       if (out_fd >= 0) {
@@ -603,6 +634,30 @@ int main(void) {
     cleanup_children_and_sockets(-1, xw_pid);
     log_line("DXVK_RUNNER_FAIL reason=xwayland-socket-timeout");
     return 125;
+  }
+
+  if (ws_pid > 0) {
+    int ws_ready = has_wineserver_socket();
+    int ws_exited = 0;
+    int ws_i = 0;
+    for (; ws_i < 100 && !ws_ready; ++ws_i) {
+      int ws_st = 0;
+      if (waitpid(ws_pid, &ws_st, WNOHANG) == ws_pid) {
+        log_line("DXVK_WINESERVER_READY=0 reason=exited status=%d", decode_wait_status(ws_st));
+        ws_exited = 1;
+        break;
+      }
+      if (has_wineserver_socket()) {
+        ws_ready = 1;
+        break;
+      }
+      usleep(50000);
+    }
+    if (ws_ready) {
+      log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.05);
+    } else if (!ws_exited) {
+      log_line("DXVK_WINESERVER_READY=0 reason=socket-timeout");
+    }
   }
 
   int exp_pipe[2];
