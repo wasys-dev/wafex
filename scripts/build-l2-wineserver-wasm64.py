@@ -183,6 +183,11 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#include <sys/socket.h>\n"
         "#include <sys/un.h>\n"
         "#include <sys/resource.h>\n"
+        "#include <sys/poll.h>\n"
+        "#include <sys/statfs.h>\n"
+        "#include <sys/time.h>\n"
+        "#include <sys/uio.h>\n"
+        "#include <signal.h>\n"
         "#include <fcntl.h>\n"
         "#include <time.h>\n"
         "#include <unistd.h>\n"
@@ -202,6 +207,12 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "_Static_assert(sizeof(struct flock) == 32, \"wasm64 struct flock size\");\n"
         "_Static_assert(offsetof(struct flock, l_start) == 8 && offsetof(struct flock, l_len) == 16 && offsetof(struct flock, l_pid) == 24, \"wasm64 struct flock layout\");\n"
         "_Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8, \"wasm64 struct timespec layout\");\n"
+        "_Static_assert(sizeof(struct pollfd) == 8 && offsetof(struct pollfd, events) == 4 && offsetof(struct pollfd, revents) == 6, \"wasm64 struct pollfd layout\");\n"
+        "_Static_assert(sizeof(struct iovec) == 16 && offsetof(struct iovec, iov_len) == 8, \"wasm64 struct iovec layout\");\n"
+        "_Static_assert(sizeof(struct timeval) == 16 && offsetof(struct timeval, tv_usec) == 8, \"wasm64 struct timeval layout\");\n"
+        "_Static_assert(sizeof(struct stat) == 144, \"wasm64 struct stat size\");\n"
+        "_Static_assert(sizeof(struct statfs) == 120, \"wasm64 struct statfs size\");\n"
+        "_Static_assert(sizeof(sigset_t) == 128, \"wasm64 sigset_t size\");\n"
         "struct user {\n"
         "  unsigned long int u_debugreg[8];\n"
         "};\n"
@@ -315,6 +326,12 @@ def main():
             "rlimitBytes": 16,
             "flockBytes": 32,
             "timespecBytes": 16,
+            "pollfdBytes": 8,
+            "iovecBytes": 16,
+            "timevalBytes": 16,
+            "statBytes": 144,
+            "statfsBytes": 120,
+            "sigsetTBytes": 128,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
