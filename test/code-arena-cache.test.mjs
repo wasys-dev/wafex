@@ -1711,3 +1711,159 @@ test("PersistentCodeCache multi-round worker close and reopen hydrates 200 block
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache 3-round warm-start preserves getOrCompile() zero-compile hit path and exact bytesSaved across flushSync()/tx.commit()", async () => {
+  const store = new Map();
+  let commitCalls = 0;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              commit() {
+                commitCalls++;
+              },
+            };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+              clear() {
+                store.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const makeBlock = (i) =>
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff, (i % 7) + 1]);
+    const r1Blocks = Array.from({ length: 70 }, (_, i) => makeBlock(i));
+    const r2NewBlocks = Array.from({ length: 10 }, (_, i) => makeBlock(100 + i));
+    const sum70 = r1Blocks.reduce((acc, b) => acc + b.byteLength, 0);
+    const sum80 = sum70 + r2NewBlocks.reduce((acc, b) => acc + b.byteLength, 0);
+
+    // Round 1: cold compile 70 blocks (64 batch + 6 tail flushed via flushSync + tx.commit)
+    let r1Compiles = 0;
+    const c1 = createPersistentCodeCache({
+      dbName: "w141-3round-warm",
+      abiKey: "w141",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => {
+        r1Compiles++;
+        return { len: bytes.byteLength };
+      },
+    });
+    await c1.ready;
+    for (const b of r1Blocks) c1.getOrCompile(b);
+    c1.flushSync();
+    await c1.close();
+    const s1 = c1.getStats();
+    assert.equal(r1Compiles, 70);
+    assert.equal(commitCalls, 2);
+    assert.equal(s1.compileCount, 70);
+    assert.equal(s1.hits, 0);
+    assert.equal(s1.bytesSaved, 0);
+    assert.equal(s1.idbCommittedTransactions, 2);
+    assert.equal(s1.idbPendingOps, 0);
+
+    // Round 2: warm-start 70 blocks + compile 10 new blocks + flushSync + post-flushSync MRU/mem hits
+    let r2Compiles = 0;
+    const c2 = createPersistentCodeCache({
+      dbName: "w141-3round-warm",
+      abiKey: "w141",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => {
+        r2Compiles++;
+        return { len: bytes.byteLength };
+      },
+    });
+    await c2.ready;
+    assert.equal(r2Compiles, 70);
+    for (const b of r1Blocks) c2.getOrCompile(b);
+    assert.equal(r2Compiles, 70);
+    for (const b of r2NewBlocks) c2.getOrCompile(b);
+    assert.equal(r2Compiles, 80);
+
+    c2.flushSync();
+    assert.equal(c2.getStats().idbPendingOps, 0);
+    // Repeat hits after flushSync(): MRU fast-path hit on last block + mem.get hit on first new block
+    c2.getOrCompile(r2NewBlocks[9]);
+    c2.getOrCompile(r2NewBlocks[0]);
+    assert.equal(r2Compiles, 80);
+
+    await c2.close();
+    const s2 = c2.getStats();
+    assert.equal(s2.hydratedEntries, 70);
+    assert.equal(s2.compileCount, 10);
+    assert.equal(s2.hits, 72);
+    assert.equal(s2.misses, 10);
+    assert.equal(s2.bytesSaved, sum70 + r2NewBlocks[9].byteLength + r2NewBlocks[0].byteLength);
+    assert.ok(s2.idbCommittedTransactions >= 1);
+
+    // Round 3: full warm-start of all 80 blocks -> 0 post-hydration compiles, hitRate=1
+    let r3Compiles = 0;
+    const c3 = createPersistentCodeCache({
+      dbName: "w141-3round-warm",
+      abiKey: "w141",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => {
+        r3Compiles++;
+        return { len: bytes.byteLength };
+      },
+    });
+    await c3.ready;
+    assert.equal(r3Compiles, 80);
+    for (const b of [...r1Blocks, ...r2NewBlocks]) c3.getOrCompile(b);
+    assert.equal(r3Compiles, 80);
+
+    const s3 = c3.getStats();
+    assert.equal(s3.hydratedEntries, 80);
+    assert.equal(s3.hits, 80);
+    assert.equal(s3.misses, 0);
+    assert.equal(s3.compileCount, 0);
+    assert.equal(s3.totalCompileMs, 0);
+    assert.equal(s3.hitRate, 1);
+    assert.equal(s3.bytesSaved, sum80);
+    assert.equal(s3.idbPendingOps, 0);
+    await c3.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
