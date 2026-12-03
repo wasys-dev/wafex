@@ -768,6 +768,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
           height: view.getUint32(offset + 28, true),
           mipLevel: view.getUint32(offset + 32, true),
           arrayLayer: view.getUint32(offset + 36, true),
+          depth: sizeBytes >= 44 ? view.getUint32(offset + 40, true) : 1,
+          rowsPerImage: sizeBytes >= 48 ? view.getUint32(offset + 44, true) : 0,
         };
       }
       return {
@@ -1031,6 +1033,8 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         height: view.getUint32(offset + 28, true),
         mipLevel: view.getUint32(offset + 32, true),
         arrayLayer: view.getUint32(offset + 36, true),
+        depth: sizeBytes >= 44 ? view.getUint32(offset + 40, true) : 1,
+        rowsPerImage: sizeBytes >= 48 ? view.getUint32(offset + 44, true) : 0,
       };
     case FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE:
       return {
@@ -3735,15 +3739,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
             const is3d = tex.dimension === "3d";
-            const mipLevel = Math.min(Math.max(0, cmd.mipLevel || 0), Math.max(0, (meta?.mipLevels || 1) - 1));
+            const mipLevel = Math.min(
+              Number.isFinite(cmd.mipLevel) ? Math.max(0, Math.trunc(cmd.mipLevel)) : 0,
+              Math.max(0, (meta?.mipLevels || 1) - 1),
+            );
             const mipW = meta?.width ? Math.max(1, meta.width >> mipLevel) : cmd.width;
             const mipH = meta?.height ? Math.max(1, meta.height >> mipLevel) : cmd.height;
             const rawD = meta?.depthOrLayers || 1;
             const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
-            const copyW = Math.max(1, Math.min(cmd.width, mipW));
-            const copyH = Math.max(1, Math.min(cmd.height, mipH));
-            const arrayLayer = Math.min(Math.max(0, cmd.arrayLayer || 0), Math.max(0, mipD - 1));
-            const copyD = Math.max(1, Math.min(Math.max(1, cmd.depth || 1), mipD - arrayLayer));
+            const copyW = Math.max(1, Math.min(Math.trunc(cmd.width), mipW));
+            const copyH = Math.max(1, Math.min(Math.trunc(cmd.height), mipH));
+            const arrayLayer = Math.min(
+              Number.isFinite(cmd.arrayLayer) ? Math.max(0, Math.trunc(cmd.arrayLayer)) : 0,
+              Math.max(0, mipD - 1),
+            );
+            const reqD = Number.isFinite(cmd.depth) ? Math.max(1, Math.trunc(cmd.depth)) : 1;
+            const copyD = Math.max(1, Math.min(reqD, mipD - arrayLayer));
             const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
@@ -3751,11 +3762,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const minRowBytes = isCompressed
               ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
               : copyW * texelBytes;
-            const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
+            const reqBpr = Number.isFinite(cmd.bytesPerRow) ? Math.max(0, Math.trunc(cmd.bytesPerRow)) : 0;
+            const rawBpr = Math.max(minRowBytes, reqBpr || minRowBytes);
             const minRows = isCompressed
               ? Math.max(1, Math.ceil(copyH / 4))
               : copyH;
-            const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
+            const reqRows = Number.isFinite(cmd.rowsPerImage) ? Math.max(0, Math.trunc(cmd.rowsPerImage)) : 0;
+            const rowsPerImage = Math.max(minRows, reqRows || minRows);
             const copySize = isCompressed
               ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), copyD]
               : [copyW, copyH, copyD];
@@ -3765,20 +3778,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               origin: { x: 0, y: 0, z: arrayLayer },
             };
             const shadow = state.bufferShadow.get(cmd.bufferId);
-            const bufOff = Math.max(0, cmd.bufferOffset || 0);
-            const neededBytes = rawBpr * rowsPerImage * copyD;
+            const bufOff = Number.isFinite(cmd.bufferOffset) ? Math.max(0, Math.trunc(cmd.bufferOffset)) : 0;
+            const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+            const minShadowBytes = totalRows > 1 ? rawBpr * (totalRows - 1) + minRowBytes : minRowBytes;
             if (
               rawBpr % 256 !== 0 &&
               shadow &&
-              bufOff + neededBytes <= shadow.byteLength &&
+              bufOff + minShadowBytes <= shadow.byteLength &&
               typeof device.queue?.writeTexture === "function"
             ) {
               if (didRecordEncoderWork) {
                 flushEncoder();
               }
+              const shadowEnd = Math.min(shadow.byteLength, bufOff + rawBpr * totalRows);
               device.queue.writeTexture(
                 dst,
-                copyNonShared(shadow.subarray(bufOff, bufOff + neededBytes)),
+                copyNonShared(shadow.subarray(bufOff, shadowEnd)),
                 { bytesPerRow: rawBpr, rowsPerImage },
                 copySize,
               );
@@ -3790,13 +3805,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (typeof enc.copyBufferToTexture === "function") {
                 const srcBufSize = state.bufferSizes.get(cmd.bufferId) || 0;
                 const alignedBpr = (rawBpr + 255) & ~255;
-                const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
                 const alignedOff = bufOff & ~3;
                 const minDirectBytes =
                   totalRows > 1 ? alignedBpr * (totalRows - 1) + minRowBytes : minRowBytes;
                 const directOob = srcBufSize > 0 && alignedOff + minDirectBytes > srcBufSize;
                 if (
-                  (isCompressed && (rawBpr % 256 !== 0 || directOob)) &&
+                  ((isCompressed || copyD > 1) && (rawBpr % 256 !== 0 || directOob)) &&
                   typeof enc.copyBufferToBuffer === "function"
                 ) {
                   const scratchNeeded = alignedBpr * totalRows;
@@ -5005,36 +5019,50 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const is3d = srcTex.dimension === "3d";
             const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
-            const mipLevel = Math.min(Math.max(0, cmd.mipLevel || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const mipLevel = Math.min(
+              Number.isFinite(cmd.mipLevel) ? Math.max(0, Math.trunc(cmd.mipLevel)) : 0,
+              Math.max(0, (srcMeta?.mipLevels || 1) - 1),
+            );
             const mipW = srcMeta?.width ? Math.max(1, srcMeta.width >> mipLevel) : cmd.width;
             const mipH = srcMeta?.height ? Math.max(1, srcMeta.height >> mipLevel) : cmd.height;
             const rawD = srcMeta?.depthOrLayers || 1;
             const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
-            const w = Math.max(1, Math.min(cmd.width, mipW));
-            const h = Math.max(1, Math.min(cmd.height, mipH));
-            const arrayLayer = Math.min(Math.max(0, cmd.arrayLayer || 0), Math.max(0, mipD - 1));
-            const copyD = Math.max(1, Math.min(Math.max(1, cmd.depth || 1), mipD - arrayLayer));
+            const w = Math.max(1, Math.min(Math.trunc(cmd.width), mipW));
+            const h = Math.max(1, Math.min(Math.trunc(cmd.height), mipH));
+            const arrayLayer = Math.min(
+              Number.isFinite(cmd.arrayLayer) ? Math.max(0, Math.trunc(cmd.arrayLayer)) : 0,
+              Math.max(0, mipD - 1),
+            );
+            const reqD = Number.isFinite(cmd.depth) ? Math.max(1, Math.trunc(cmd.depth)) : 1;
+            const copyD = Math.max(1, Math.min(reqD, mipD - arrayLayer));
             const blockBytes =
               srcMeta?.format?.startsWith("bc1") || srcMeta?.format?.startsWith("bc4") ? 8 : 16;
             const texelBytes = webGpuTexelBytes(srcMeta?.format);
             const minRowBytes = isCompressed
               ? Math.max(1, Math.ceil(w / 4)) * blockBytes
               : w * texelBytes;
-            const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
+            const reqBpr = Number.isFinite(cmd.bytesPerRow) ? Math.max(0, Math.trunc(cmd.bytesPerRow)) : 0;
+            const rawBpr = Math.max(minRowBytes, reqBpr || minRowBytes);
             const alignedBpr = (rawBpr + 255) & ~255;
             const minRows = isCompressed ? Math.max(1, Math.ceil(h / 4)) : h;
-            const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
+            const reqRows = Number.isFinite(cmd.rowsPerImage) ? Math.max(0, Math.trunc(cmd.rowsPerImage)) : 0;
+            const rowsPerImage = Math.max(minRows, reqRows || minRows);
             const copySize = isCompressed
               ? [Math.max(4, (w + 3) & ~3), Math.max(4, (h + 3) & ~3), copyD]
               : [w, h, copyD];
-            const dstOffset = Math.max(0, cmd.dstOffset || 0);
+            const dstOffset = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+            const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+            const dstBufSize = state.bufferSizes.get(cmd.dstBufferId) || 0;
+            const minDirectBytes =
+              totalRows > 1 ? alignedBpr * (totalRows - 1) + minRowBytes : minRowBytes;
+            const directOob = dstBufSize > 0 && dstOffset + minDirectBytes > dstBufSize;
             const enc = ensureEncoder();
             const srcCopy = {
               texture: srcTex,
               mipLevel,
               origin: { x: 0, y: 0, z: arrayLayer },
             };
-            if (rawBpr % 256 === 0 && dstOffset % 4 === 0) {
+            if (rawBpr % 256 === 0 && dstOffset % 4 === 0 && !directOob) {
               enc.copyTextureToBuffer?.(
                 srcCopy,
                 {
@@ -5047,7 +5075,6 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               );
               didRecordEncoderWork = true;
             } else {
-              const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
               const needed = alignedBpr * totalRows;
               if (!state.readbackScratch || state.readbackScratchSize < needed) {
                 state.readbackScratch?.destroy?.();

@@ -6654,3 +6654,90 @@ test("VulkanWebGPUExecutor handles CLEAR_COLOR/DEPTH_STENCIL_IMAGE array/cube/st
   assert.equal(lastPipe.primitive.frontFace, "cw");
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor clamps 3D texture depth>1, non-zero mipLevel/arrayLayer offsets, and OOB readback in COPY_BUFFER_TO_IMAGE / COPY_IMAGE_TO_BUFFER", () => {
+  // 1) Binary decode checks for 48B depth + rowsPerImage
+  const buf = new ArrayBuffer(48);
+  const dv = new DataView(buf);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, 10, true);
+  dv.setUint32(16, 64, true); // bufferOffset / dstOffset
+  dv.setUint32(20, 32, true); // bytesPerRow
+  dv.setUint32(24, 4, true);  // width
+  dv.setUint32(28, 4, true);  // height
+  dv.setUint32(32, 1, true);  // mipLevel
+  dv.setUint32(36, 2, true);  // arrayLayer / z
+  dv.setUint32(40, 3, true);  // depth
+  dv.setUint32(44, 6, true);  // rowsPerImage
+  const decC2i = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, 0, 48, new Uint8Array(0), () => new Uint8Array(0));
+  const decI2b = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, 0, 48, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(decC2i.depth, 3);
+  assert.equal(decC2i.rowsPerImage, 6);
+  assert.equal(decI2b.depth, 3);
+  assert.equal(decI2b.rowsPerImage, 6);
+
+  const writeTexCalls = [];
+  const copyBufToBufCalls = [];
+  const copyBufToTexCalls = [];
+  const copyTexToBufCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      depthOrArrayLayers: desc.size[2],
+      dimension: desc.dimension || "2d",
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => copyBufToBufCalls.push({ srcOff, dstOff, size }),
+      copyBufferToTexture: (src, dst, size) => copyBufToTexCalls.push({ src, dst, size }),
+      copyTextureToBuffer: (src, dst, size) => copyTexToBufCalls.push({ src, dst, size }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => writeTexCalls.push({ dst, byteLength: data.byteLength, layout, size }),
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  // 3D rgba8unorm 16x16x8, 4 mips -> mip 1 is 8x8x4; mip 2 is 4x4x2
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 8, vkFormat: 37, usage: 0x07, mipLevels: 4, imageType: 2, samples: 1 },
+    // 2D-array rgba8unorm 8x8 x 4 layers, 3 mips -> mip 2 is 2x2 x 4 layers (layers do NOT halve!)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 8, height: 8, depthOrLayers: 4, vkFormat: 37, usage: 0x07, mipLevels: 3, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x05 }, // tight readback buffer (256B)
+    // Upload 3D mip 1 (8x8x4) starting at z=2, depth=5 -> clamped to z=2, copyD=2; exact shadow without trailing padding on last slice
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: new Uint8Array(32 * (8 * 1 + 8)) }, // rowsPerImage=8, totalRows=16 -> 512B
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 16, height: 16, depth: 5, mipLevel: 1, arrayLayer: 2, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 8 },
+    // Uncompressed 3D mip 1 upload from GPU-only buffer 2 (no shadow, rawBpr=32 % 256 !== 0) -> must repack via uploadScratch
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 2, imageId: 10, width: 4, height: 2, depth: 2, mipLevel: 1, arrayLayer: 1, bufferOffset: 0, bytesPerRow: 16, rowsPerImage: 2 },
+    // 2D-array mip 2 (2x2 x 4 layers): arrayLayer=3, depth=4 -> clamped to z=3, copyD=1 (array layers preserved!)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 11, dstBufferId: 2, dstOffset: 0, bytesPerRow: 256, width: 2, height: 2, depth: 4, mipLevel: 2, arrayLayer: 3 },
+  ]);
+
+  assert.equal(writeTexCalls.length, 1);
+  assert.equal(writeTexCalls[0].dst.mipLevel, 1);
+  assert.deepEqual(writeTexCalls[0].dst.origin, { x: 0, y: 0, z: 2 });
+  assert.deepEqual(writeTexCalls[0].size, [8, 8, 2]);
+  assert.equal(copyBufToTexCalls.length, 1);
+  assert.deepEqual(copyBufToTexCalls[0].dst.origin, { x: 0, y: 0, z: 1 });
+  assert.deepEqual(copyBufToTexCalls[0].size, [4, 2, 2]);
+  assert.equal(copyBufToBufCalls.length, 5); // 4 rows uploadScratch (2x2 slices) + 1 in-bounds row readbackScratch (row 1 OOB on 256B buf skipped!)
+  assert.equal(copyTexToBufCalls.length, 1);
+  assert.equal(copyTexToBufCalls[0].src.mipLevel, 2);
+  assert.deepEqual(copyTexToBufCalls[0].src.origin, { x: 0, y: 0, z: 3 });
+  assert.deepEqual(copyTexToBufCalls[0].size, [2, 2, 1]);
+  ex.destroy();
+});
