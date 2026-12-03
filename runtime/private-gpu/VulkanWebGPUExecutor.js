@@ -1337,24 +1337,32 @@ export function createVulkanWebGPUExecutor({
   }
 
   function executeBatchSoftware(commands) {
-    const ensureDepthTexture = (width, height) => {
+    const ensureDepthTexture = (width, height, sampleCount = 1) => {
       const w = Math.max(1, width | 0);
       const h = Math.max(1, height | 0);
-      if (!state.depthTexture || state.depthWidth !== w || state.depthHeight !== h) {
+      const sc = sampleCount > 1 ? sampleCount : 1;
+      if (
+        !state.depthTexture ||
+        state.depthWidth !== w ||
+        state.depthHeight !== h ||
+        (state.depthSampleCount || 1) !== sc
+      ) {
         state.depthTexture?.destroy?.();
         state.depthTextureView = null;
         state.depthTexture = device.createTexture({
           size: [w, h, 1],
           format: "depth24plus",
           usage: 0x0010, // GPUTextureUsage.RENDER_ATTACHMENT
+          ...(sc > 1 ? { sampleCount: sc } : {}),
         });
         state.depthWidth = w;
         state.depthHeight = h;
+        state.depthSampleCount = sc;
       }
       return state.depthTexture;
     };
-    const ensureDepthView = (width, height) => {
-      const tex = ensureDepthTexture(width, height);
+    const ensureDepthView = (width, height, sampleCount = 1) => {
+      const tex = ensureDepthTexture(width, height, sampleCount);
       if (!state.depthTextureView) {
         state.depthTextureView = tex.createView();
       }
@@ -1367,6 +1375,7 @@ export function createVulkanWebGPUExecutor({
         if (
           next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_SUBMIT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_PRESENT
         ) {
@@ -1523,6 +1532,8 @@ export function createVulkanWebGPUExecutor({
     let renderPass = null;
     let activeRenderPassDesc = null;
     let activeRenderPassFormat = format;
+    let activeRenderPassFormats = null;
+    let activeRenderPassSampleCount = 1;
     let activeRenderPassDepthFormat = null;
     let computePass = null;
     let activeGraphicsPipeline = null;
@@ -1623,6 +1634,8 @@ export function createVulkanWebGPUExecutor({
         encoder = null;
         didRecordEncoderWork = false;
         activeRenderPassFormat = format;
+        activeRenderPassFormats = null;
+        activeRenderPassSampleCount = 1;
         activeRenderPassDepthFormat = null;
         invalidateFrameSwapchain();
         pushSlotIndex = 0;
@@ -1889,6 +1902,8 @@ export function createVulkanWebGPUExecutor({
       resetRenderPassCache();
       activeRenderPassDesc = null;
       activeRenderPassFormat = format;
+      activeRenderPassFormats = null;
+      activeRenderPassSampleCount = 1;
       activeRenderPassDepthFormat = null;
       activeGraphicsPipeline = null;
       activeGraphicsPipelineEntry = null;
@@ -2372,6 +2387,15 @@ export function createVulkanWebGPUExecutor({
       const needsFormatOverride = Boolean(
         activeRenderPassFormat && entry.colorFormat && activeRenderPassFormat !== entry.colorFormat,
       );
+      const baseTargets = entry.pipelineDesc.fragment?.targets;
+      const mrtTargetsMismatch = Boolean(
+        activeRenderPassFormats !== null &&
+          baseTargets &&
+          (baseTargets.length !== activeRenderPassFormats.length ||
+            baseTargets.some((t, i) => t && activeRenderPassFormats[i] && t.format !== activeRenderPassFormats[i])),
+      );
+      const baseSampleCount = entry.pipelineDesc.multisample?.count || 1;
+      const needsSampleCountOverride = activeRenderPassSampleCount !== baseSampleCount;
       const hasDynamicStrides = Boolean(
         dynamicState.vertexStrides &&
           dynamicState.vertexStrides.size > 0 &&
@@ -2403,6 +2427,8 @@ export function createVulkanWebGPUExecutor({
       );
       const hasOverride =
         needsFormatOverride ||
+        mrtTargetsMismatch ||
+        needsSampleCountOverride ||
         needsDepthFormatOverride ||
         hasDynamicStrides ||
         negViewportY ||
@@ -2434,7 +2460,9 @@ export function createVulkanWebGPUExecutor({
       const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
       const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
       const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
+      const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2475,19 +2503,36 @@ export function createVulkanWebGPUExecutor({
           }
         }
         const isIntTarget = Boolean(activeRenderPassFormat && /(?:uint|sint)$/.test(activeRenderPassFormat));
-        let fragment =
-          needsFormatOverride && base.fragment?.targets
-            ? {
-                ...base.fragment,
-                targets: base.fragment.targets.map((t) => {
-                  if (isIntTarget) {
-                    const { blend: _ignoredBlend, ...rest } = t;
-                    return { ...rest, format: activeRenderPassFormat };
-                  }
-                  return { ...t, format: activeRenderPassFormat };
-                }),
+        let fragment = base.fragment;
+        if (mrtTargetsMismatch && base.fragment?.targets) {
+          if (activeRenderPassFormats.length === 0) {
+            fragment = undefined;
+          } else {
+            fragment = {
+              ...base.fragment,
+              targets: activeRenderPassFormats.map((fmt, i) => {
+                if (!fmt) return null;
+                const tpl = base.fragment.targets[i] ?? base.fragment.targets[0] ?? { format: fmt };
+                if (/(?:uint|sint)$/.test(fmt)) {
+                  const { blend: _ignoredBlend, ...rest } = tpl;
+                  return { ...rest, format: fmt };
+                }
+                return { ...tpl, format: fmt };
+              }),
+            };
+          }
+        } else if (needsFormatOverride && base.fragment?.targets) {
+          fragment = {
+            ...base.fragment,
+            targets: base.fragment.targets.map((t) => {
+              if (isIntTarget) {
+                const { blend: _ignoredBlend, ...rest } = t;
+                return { ...rest, format: activeRenderPassFormat };
               }
-            : base.fragment;
+              return { ...t, format: activeRenderPassFormat };
+            }),
+          };
+        }
         let vertex =
           hasDynamicStrides && base.vertex?.buffers
             ? {
@@ -2539,10 +2584,14 @@ export function createVulkanWebGPUExecutor({
         const variantDesc = {
           ...base,
           vertex,
-          fragment,
+          ...(fragment ? { fragment } : {}),
           primitive: prim,
           ...(depthStencil ? { depthStencil } : {}),
+          ...(needsSampleCountOverride
+            ? { multisample: { ...(base.multisample || {}), count: activeRenderPassSampleCount } }
+            : {}),
         };
+        if (!fragment) delete variantDesc.fragment;
         if (!depthStencil) delete variantDesc.depthStencil;
         variant = device.createRenderPipeline(variantDesc);
         entry.variants.set(key, variant);
@@ -2561,24 +2610,32 @@ export function createVulkanWebGPUExecutor({
       return computePass;
     };
 
-    const ensureDepthTexture = (width, height) => {
+    const ensureDepthTexture = (width, height, sampleCount = 1) => {
       const w = Math.max(1, width | 0);
       const h = Math.max(1, height | 0);
-      if (!state.depthTexture || state.depthWidth !== w || state.depthHeight !== h) {
+      const sc = sampleCount > 1 ? sampleCount : 1;
+      if (
+        !state.depthTexture ||
+        state.depthWidth !== w ||
+        state.depthHeight !== h ||
+        (state.depthSampleCount || 1) !== sc
+      ) {
         state.depthTexture?.destroy?.();
         state.depthTextureView = null;
         state.depthTexture = device.createTexture({
           size: [w, h, 1],
           format: "depth24plus",
           usage: 0x0010, // GPUTextureUsage.RENDER_ATTACHMENT
+          ...(sc > 1 ? { sampleCount: sc } : {}),
         });
         state.depthWidth = w;
         state.depthHeight = h;
+        state.depthSampleCount = sc;
       }
       return state.depthTexture;
     };
-    const ensureDepthView = (width, height) => {
-      const tex = ensureDepthTexture(width, height);
+    const ensureDepthView = (width, height, sampleCount = 1) => {
+      const tex = ensureDepthTexture(width, height, sampleCount);
       if (!state.depthTextureView) {
         state.depthTextureView = tex.createView();
       }
@@ -2591,6 +2648,7 @@ export function createVulkanWebGPUExecutor({
         if (
           next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_SUBMIT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_PRESENT
         ) {
@@ -3752,6 +3810,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             : null;
           const scTex = !offscreenView ? getFrameSwapchainTex() : null;
           activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
+          activeRenderPassFormats = [activeRenderPassFormat];
+          const passSampleCount = offscreenMeta?.samples > 1 ? offscreenMeta.samples : 1;
+          activeRenderPassSampleCount = passSampleCount;
           const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
           const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
           activeRenderPassWidth = Math.max(
@@ -3770,7 +3831,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassDepthFormat = useDepth ? "depth24plus" : null;
           const depthStencilAttachment = useDepth
             ? {
-                view: ensureDepthView(activeRenderPassWidth, activeRenderPassHeight),
+                view: ensureDepthView(activeRenderPassWidth, activeRenderPassHeight, passSampleCount),
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
                 depthStoreOp: "store",
@@ -3808,53 +3869,120 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const loadOp = (cmd.flags & 1) !== 0 ? "load" : "clear";
           const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
           const sc = state.swapchains.get(state.activeSwapchainId);
-          const firstColorId = cmd.colorImageIds?.[0];
-          const firstMeta = firstColorId
-            ? (state.imageMeta.get(firstColorId) ?? state.imageViewMeta.get(firstColorId))
-            : null;
-          activeRenderPassFormat = firstMeta?.format ?? sc?.wgpuFormat ?? format;
-          const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
-          const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
-          activeRenderPassWidth = Math.max(
-            1,
-            firstMeta?.width ? Math.min(firstMeta.width, cmd.width > 0 ? cmd.width : firstMeta.width) : rpWidth,
-          );
-          activeRenderPassHeight = Math.max(
-            1,
-            firstMeta?.height ? Math.min(firstMeta.height, cmd.height > 0 ? cmd.height : firstMeta.height) : rpHeight,
-          );
-          const clearValue = sanitizeClearColor(cmd);
-          if (loadOp === "clear") {
-            state.stats.lastClearColor = clearValue;
-          }
-          const colorAttachments = (cmd.colorImageIds || []).map((imgId) => {
-            const resolved = resolveImageView(imgId);
-            if (resolved) markImageWritten(imgId);
-            return {
-              view: resolved ?? getFrameSwapchainView(),
-              clearValue,
-              loadOp,
-              storeOp: "store",
-            };
-          });
-          if (colorAttachments.length === 0) {
-            colorAttachments.push({
-              view: getFrameSwapchainView(),
-              clearValue,
-              loadOp,
-              storeOp: "store",
-            });
-          }
+          const rawColorIds = cmd.colorImageIds || [];
           const resolvedDepthView = cmd.depthImageId ? resolveImageView(cmd.depthImageId) : null;
           const depthMeta =
             hasDepth && resolvedDepthView
               ? (state.imageMeta.get(cmd.depthImageId) ?? state.imageViewMeta.get(cmd.depthImageId))
               : null;
-          const depthHasStencil = Boolean(depthMeta?.format?.includes("stencil"));
+          let firstValidMeta = null;
+          for (const imgId of rawColorIds) {
+            if (!imgId) continue;
+            if (resolveImageView(imgId)) {
+              firstValidMeta = state.imageMeta.get(imgId) ?? state.imageViewMeta.get(imgId) ?? null;
+              if (firstValidMeta) break;
+            }
+          }
+          const refMeta = firstValidMeta ?? (rawColorIds.length === 0 ? depthMeta : null);
+          const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
+          const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
+          activeRenderPassWidth = Math.max(
+            1,
+            refMeta?.width ? Math.min(refMeta.width, cmd.width > 0 ? cmd.width : refMeta.width) : rpWidth,
+          );
+          activeRenderPassHeight = Math.max(
+            1,
+            refMeta?.height ? Math.min(refMeta.height, cmd.height > 0 ? cmd.height : refMeta.height) : rpHeight,
+          );
+          let passSampleCount = Math.max(1, refMeta?.samples || 1);
+          const clearValue = sanitizeClearColor(cmd);
+          if (loadOp === "clear") {
+            state.stats.lastClearColor = clearValue;
+          }
+          const colorFormats = [];
+          const colorAttachments = [];
+          const activeIds = [];
+          for (const imgId of rawColorIds) {
+            const resolved = imgId ? resolveImageView(imgId) : null;
+            if (!resolved) {
+              if (rawColorIds.length === 1 && !hasDepth) {
+                const scView = getFrameSwapchainView();
+                if (scView && passSampleCount === 1) {
+                  colorAttachments.push({
+                    view: scView,
+                    clearValue,
+                    loadOp,
+                    storeOp: "store",
+                  });
+                  colorFormats.push(sc?.wgpuFormat ?? format);
+                  continue;
+                }
+              }
+              colorAttachments.push(null);
+              colorFormats.push(null);
+              continue;
+            }
+            const meta = state.imageMeta.get(imgId) ?? state.imageViewMeta.get(imgId);
+            const dimMismatch =
+              Boolean(meta?.width && meta?.height) &&
+              (meta.width !== activeRenderPassWidth || meta.height !== activeRenderPassHeight);
+            const sampleMismatch = (meta?.samples || 1) !== passSampleCount;
+            if (dimMismatch || sampleMismatch) {
+              colorAttachments.push(null);
+              colorFormats.push(null);
+              continue;
+            }
+            markImageWritten(imgId);
+            activeIds.push(imgId);
+            colorAttachments.push({
+              view: resolved,
+              clearValue,
+              loadOp,
+              storeOp: "store",
+            });
+            colorFormats.push(meta?.format ?? sc?.wgpuFormat ?? format);
+          }
+          if (colorAttachments.length === 0 && !hasDepth) {
+            const scView = getFrameSwapchainView();
+            if (!scView) break;
+            colorAttachments.push({
+              view: scView,
+              clearValue,
+              loadOp,
+              storeOp: "store",
+            });
+            colorFormats.push(sc?.wgpuFormat ?? format);
+            passSampleCount = 1;
+          } else if (colorAttachments.length > 0 && colorAttachments.every((a) => a === null) && !hasDepth) {
+            const scView = getFrameSwapchainView();
+            if (!scView) break;
+            colorAttachments.length = 0;
+            colorFormats.length = 0;
+            colorAttachments.push({
+              view: scView,
+              clearValue,
+              loadOp,
+              storeOp: "store",
+            });
+            colorFormats.push(sc?.wgpuFormat ?? format);
+            passSampleCount = 1;
+          }
+          const depthMatchesPass =
+            Boolean(resolvedDepthView) &&
+            (!depthMeta?.width ||
+              (depthMeta.width === activeRenderPassWidth && depthMeta.height === activeRenderPassHeight)) &&
+            (depthMeta?.samples || 1) === passSampleCount;
           const depthView = hasDepth
-            ? (resolvedDepthView ?? ensureDepthView(activeRenderPassWidth, activeRenderPassHeight))
+            ? (depthMatchesPass
+                ? resolvedDepthView
+                : ensureDepthView(activeRenderPassWidth, activeRenderPassHeight, passSampleCount))
             : null;
-          activeRenderPassDepthFormat = depthView ? (depthMeta?.format ?? "depth24plus") : null;
+          const effectiveDepthMeta = depthMatchesPass ? depthMeta : null;
+          const depthHasStencil = Boolean(effectiveDepthMeta?.format?.includes("stencil"));
+          activeRenderPassFormat = colorFormats.find((f) => Boolean(f)) ?? null;
+          activeRenderPassFormats = colorFormats;
+          activeRenderPassSampleCount = passSampleCount;
+          activeRenderPassDepthFormat = depthView ? (effectiveDepthMeta?.format ?? "depth24plus") : null;
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
@@ -3875,7 +4003,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
           beginRenderPassSafe(mrtDesc);
-          activeRenderPassImageIds = (cmd.colorImageIds || []).filter((id) => Boolean(id));
+          activeRenderPassImageIds = activeIds;
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE: {
@@ -4369,6 +4497,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
           const savedRpImages = activeRenderPassImageIds;
+          const savedRpFormat = activeRenderPassFormat;
+          const savedRpFormats = activeRenderPassFormats;
+          const savedRpSampleCount = activeRenderPassSampleCount;
           const savedRpDepthFormat = activeRenderPassDepthFormat;
           endCompute();
           endRender();
@@ -4380,13 +4511,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const enc = ensureEncoder();
           if (savedDesc) {
             const colorAttachments = (savedDesc.colorAttachments || []).map((att, idx) =>
-              clearColor && idx === (cmd.colorAttachment || 0)
-                ? {
-                    ...att,
-                    loadOp: "clear",
-                    clearValue: sanitizedClear,
-                  }
-                : { ...att, loadOp: "load" },
+              !att
+                ? null
+                : clearColor && idx === (cmd.colorAttachment || 0)
+                  ? {
+                      ...att,
+                      loadOp: "clear",
+                      clearValue: sanitizedClear,
+                    }
+                  : { ...att, loadOp: "load" },
             );
             const depthStencilAttachment = savedDesc.depthStencilAttachment
               ? clearDepth
@@ -4412,10 +4545,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             });
             clearPass.end();
             const reopenDesc = {
-              colorAttachments: (savedDesc.colorAttachments || []).map((att) => ({
-                ...att,
-                loadOp: "load",
-              })),
+              colorAttachments: (savedDesc.colorAttachments || []).map((att) =>
+                att ? { ...att, loadOp: "load" } : null,
+              ),
               ...(savedDesc.depthStencilAttachment
                 ? {
                     depthStencilAttachment: {
@@ -4429,6 +4561,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 : {}),
             };
             beginRenderPassSafe(reopenDesc);
+            activeRenderPassFormat = savedRpFormat;
+            activeRenderPassFormats = savedRpFormats;
+            activeRenderPassSampleCount = savedRpSampleCount;
             activeRenderPassDepthFormat = savedRpDepthFormat;
             activeRenderPassImageIds = savedRpImages;
             for (const imgId of savedRpImages) markImageWritten(imgId);
@@ -4484,83 +4619,117 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const dstMip = Math.min(cmd.dstMip || 0, Math.max(0, (dstMeta?.mipLevels || 1) - 1));
             const srcLayer = Math.min(cmd.srcLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
             const dstLayer = Math.min(cmd.dstLayer || 0, Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
-            if (
-              (srcMeta?.samples || 1) > 1 &&
-              typeof srcTex.createView === "function" &&
-              (dstIsSwapchain || typeof dstTex.createView === "function")
-            ) {
-              try {
-                const srcView = srcTex.createView({
-                  dimension: "2d",
-                  baseMipLevel: srcMip,
-                  mipLevelCount: 1,
-                  baseArrayLayer: srcLayer,
-                  arrayLayerCount: 1,
-                });
-                const dstView = dstIsSwapchain
-                  ? getFrameSwapchainView()
-                  : dstTex.createView({
-                      dimension: "2d",
-                      baseMipLevel: dstMip,
-                      mipLevelCount: 1,
-                      baseArrayLayer: dstLayer,
-                      arrayLayerCount: 1,
+            const sc = getSwapchainFast(state.activeSwapchainId);
+            const srcFmt = srcMeta?.format;
+            const scFmt = sc?.wgpuFormat;
+            const dstFmt = dstIsSwapchain ? (scFmt ?? format) : (dstMeta?.format ?? scFmt ?? format);
+            const srcBaseW = srcMeta?.width || srcTex.width || 0;
+            const srcBaseH = srcMeta?.height || srcTex.height || 0;
+            const dstBaseW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
+            const dstBaseH = dstIsSwapchain ? (sc?.height || dstTex.height || 0) : (dstMeta?.height || dstTex.height || 0);
+            const srcMipW = srcBaseW > 0 ? Math.max(1, srcBaseW >> srcMip) : 0;
+            const srcMipH = srcBaseH > 0 ? Math.max(1, srcBaseH >> srcMip) : 0;
+            const dstMipW = dstBaseW > 0 ? Math.max(1, dstBaseW >> dstMip) : 0;
+            const dstMipH = dstBaseH > 0 ? Math.max(1, dstBaseH >> dstMip) : 0;
+            if ((srcMeta?.samples || 1) > 1) {
+              const dstSamplesOk = (dstMeta?.samples || 1) === 1;
+              const formatOk = !srcFmt || !dstFmt || srcFmt === dstFmt;
+              const sizeOk = !(srcMipW > 0 && dstMipW > 0) || (srcMipW === dstMipW && srcMipH === dstMipH);
+              if (
+                dstSamplesOk &&
+                formatOk &&
+                sizeOk &&
+                typeof srcTex.createView === "function" &&
+                (dstIsSwapchain || typeof dstTex.createView === "function")
+              ) {
+                try {
+                  const srcView = srcTex.createView({
+                    dimension: "2d",
+                    baseMipLevel: srcMip,
+                    mipLevelCount: 1,
+                    baseArrayLayer: srcLayer,
+                    arrayLayerCount: 1,
+                  });
+                  const dstView = dstIsSwapchain
+                    ? getFrameSwapchainView()
+                    : dstTex.createView({
+                        dimension: "2d",
+                        baseMipLevel: dstMip,
+                        mipLevelCount: 1,
+                        baseArrayLayer: dstLayer,
+                        arrayLayerCount: 1,
+                      });
+                  if (dstView) {
+                    const pass = ensureEncoder().beginRenderPass({
+                      colorAttachments: [
+                        { view: srcView, resolveTarget: dstView, loadOp: "load", storeOp: "store" },
+                      ],
                     });
-                const pass = ensureEncoder().beginRenderPass({
-                  colorAttachments: [
-                    { view: srcView, resolveTarget: dstView, loadOp: "load", storeOp: "store" },
-                  ],
-                });
-                pass.end();
-                didRecordEncoderWork = true;
-                if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
-              } catch {
-                // Ignore invalid MSAA resolve views.
+                    pass.end();
+                    didRecordEncoderWork = true;
+                    if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+                  }
+                } catch {
+                  // Ignore invalid MSAA resolve views.
+                }
               }
             } else {
-              const srcFmt = srcMeta?.format;
-              const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
-              const dstFmt = dstIsSwapchain ? (scFmt ?? format) : (dstMeta?.format ?? scFmt ?? format);
-              const crossBaseFormat =
-                Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
+              const formatMismatch = Boolean(srcFmt && dstFmt) && srcFmt !== dstFmt;
               let resolved = false;
-              if (crossBaseFormat) {
-                const dstView = dstIsSwapchain
-                  ? getFrameSwapchainView()
-                  : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
-                resolved = blitTextureToTarget(
-                  cmd.srcImageId,
-                  srcTex,
-                  dstView,
-                  dstFmt,
-                  cmd.dstX || 0,
-                  cmd.dstY || 0,
-                  cmd.width,
-                  cmd.height,
-                  false,
-                );
+              let copyW = cmd.width;
+              let copyH = cmd.height;
+              const sx = Math.max(0, cmd.srcX || 0);
+              const sy = Math.max(0, cmd.srcY || 0);
+              const dx = Math.max(0, cmd.dstX || 0);
+              const dy = Math.max(0, cmd.dstY || 0);
+              if (srcMipW > 0 && srcMipH > 0) {
+                copyW = Math.min(copyW, srcMipW - sx);
+                copyH = Math.min(copyH, srcMipH - sy);
               }
-              if (!resolved) {
-                ensureEncoder().copyTextureToTexture?.(
-                  {
-                    texture: srcTex,
-                    mipLevel: srcMip,
-                    origin: { x: cmd.srcX, y: cmd.srcY, z: srcLayer },
-                  },
-                  {
-                    texture: dstTex,
-                    mipLevel: dstMip,
-                    origin: { x: cmd.dstX, y: cmd.dstY, z: dstLayer },
-                  },
-                  {
-                    width: cmd.width,
-                    height: cmd.height,
-                    depthOrArrayLayers: 1,
-                  },
-                );
-                didRecordEncoderWork = true;
+              if (dstMipW > 0 && dstMipH > 0) {
+                copyW = Math.min(copyW, dstMipW - dx);
+                copyH = Math.min(copyH, dstMipH - dy);
               }
-              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+              if (copyW > 0 && copyH > 0) {
+                if (formatMismatch) {
+                  const dstView = dstIsSwapchain
+                    ? getFrameSwapchainView()
+                    : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+                  resolved = blitTextureToTarget(
+                    cmd.srcImageId,
+                    srcTex,
+                    dstView,
+                    dstFmt,
+                    dx,
+                    dy,
+                    copyW,
+                    copyH,
+                    false,
+                  );
+                }
+                if (!resolved && !formatMismatch) {
+                  ensureEncoder().copyTextureToTexture?.(
+                    {
+                      texture: srcTex,
+                      mipLevel: srcMip,
+                      origin: { x: sx, y: sy, z: srcLayer },
+                    },
+                    {
+                      texture: dstTex,
+                      mipLevel: dstMip,
+                      origin: { x: dx, y: dy, z: dstLayer },
+                    },
+                    {
+                      width: copyW,
+                      height: copyH,
+                      depthOrArrayLayers: 1,
+                    },
+                  );
+                  didRecordEncoderWork = true;
+                  resolved = true;
+                }
+                if (resolved && !dstIsSwapchain) markImageWritten(cmd.dstImageId);
+              }
             }
           }
           break;
@@ -4883,14 +5052,40 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             let dstH = Math.max(1, Math.abs(cmd.dstY1 - cmd.dstY0));
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const dstMeta = state.imageMeta.get(cmd.dstImageId);
+            if ((srcMeta?.samples || 1) > 1 || (dstMeta?.samples || 1) > 1) {
+              break;
+            }
+            const srcFmt = srcMeta?.format;
             const sc = getSwapchainFast(state.activeSwapchainId);
+            const scFmt = sc?.wgpuFormat;
+            const dstFmt = dstIsSwapchain ? (scFmt ?? format) : (dstMeta?.format ?? scFmt ?? format);
+            if (
+              srcFmt?.includes("24plus") ||
+              dstFmt?.includes("24plus") ||
+              /(?:uint|sint)$/.test(srcFmt || "") ||
+              /(?:uint|sint)$/.test(dstFmt || "")
+            ) {
+              break;
+            }
+            const srcTexW = srcMeta?.width || srcTex.width || 0;
+            const srcTexH = srcMeta?.height || srcTex.height || 0;
             const dstTexW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
             const dstTexH = dstIsSwapchain ? (sc?.height || dstTex.height || 0) : (dstMeta?.height || dstTex.height || 0);
-            if (dstTexW > 0) dstW = Math.max(1, Math.min(dstW, dstTexW - dstX));
-            if (dstTexH > 0) dstH = Math.max(1, Math.min(dstH, dstTexH - dstY));
-            const srcFmt = srcMeta?.format;
-            const scFmt = sc?.wgpuFormat;
-            const dstFmt = dstMeta?.format ?? scFmt ?? format;
+            if (
+              (srcTexW > 0 && srcX >= srcTexW) ||
+              (srcTexH > 0 && srcY >= srcTexH) ||
+              (dstTexW > 0 && dstX >= dstTexW) ||
+              (dstTexH > 0 && dstY >= dstTexH)
+            ) {
+              break;
+            }
+            const clampedSrcW = srcTexW > 0 ? Math.min(srcW, srcTexW - srcX) : srcW;
+            const clampedSrcH = srcTexH > 0 ? Math.min(srcH, srcTexH - srcY) : srcH;
+            if (dstTexW > 0) dstW = Math.min(dstW, dstTexW - dstX);
+            if (dstTexH > 0) dstH = Math.min(dstH, dstTexH - dstY);
+            if (clampedSrcW <= 0 || clampedSrcH <= 0 || dstW <= 0 || dstH <= 0) {
+              break;
+            }
             const formatMatches = !srcFmt || srcFmt === dstFmt;
             const flipX = (cmd.srcX0 > cmd.srcX1) !== (cmd.dstX0 > cmd.dstX1);
             const flipY = (cmd.srcY0 > cmd.srcY1) !== (cmd.dstY0 > cmd.dstY1);
@@ -4898,20 +5093,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               formatMatches &&
               !flipX &&
               !flipY &&
-              srcW === dstW &&
-              srcH === dstH;
+              clampedSrcW === dstW &&
+              clampedSrcH === dstH;
             const linear = (cmd.flags & 1) !== 0;
             const dstView = dstIsSwapchain
               ? getFrameSwapchainView()
               : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
             let uvRect = null;
             if (!sameSize) {
-              const srcTexW = Math.max(1, srcMeta?.width || srcTex.width || Math.max(cmd.srcX0, cmd.srcX1));
-              const srcTexH = Math.max(1, srcMeta?.height || srcTex.height || Math.max(cmd.srcY0, cmd.srcY1));
-              let u0 = cmd.srcX0 / srcTexW;
-              let u1 = cmd.srcX1 / srcTexW;
-              let v0 = cmd.srcY0 / srcTexH;
-              let v1 = cmd.srcY1 / srcTexH;
+              const uvSrcW = Math.max(1, srcTexW || Math.max(cmd.srcX0, cmd.srcX1));
+              const uvSrcH = Math.max(1, srcTexH || Math.max(cmd.srcY0, cmd.srcY1));
+              let u0 = cmd.srcX0 / uvSrcW;
+              let u1 = cmd.srcX1 / uvSrcW;
+              let v0 = cmd.srcY0 / uvSrcH;
+              let v1 = cmd.srcY1 / uvSrcH;
               if (cmd.dstX0 > cmd.dstX1) {
                 const tmp = u0;
                 u0 = u1;
@@ -4930,7 +5125,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ensureEncoder().copyTextureToTexture?.(
                 { texture: srcTex, origin: { x: srcX, y: srcY, z: 0 } },
                 { texture: dstTex, origin: { x: dstX, y: dstY, z: 0 } },
-                { width: Math.min(srcW, dstW), height: Math.min(srcH, dstH), depthOrArrayLayers: 1 },
+                { width: Math.min(clampedSrcW, dstW), height: Math.min(clampedSrcH, dstH), depthOrArrayLayers: 1 },
               );
               didRecordEncoderWork = true;
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);

@@ -3668,3 +3668,133 @@ test("VulkanWebGPUExecutor handles BC1/BC3/BC7 with and without texture-compress
   assert.equal(passPipes.at(-1).desc.primitive.frontFace, "cw");
   assert.equal(passPipes.at(-1).desc.depthStencil.depthCompare, "greater-equal");
 });
+
+test("VulkanWebGPUExecutor hardens MRT (depth-only, multi-format, mismatched dims, MSAA depth), VK_CMD_RESOLVE_IMAGE, and VK_CMD_BLIT_IMAGE edges", () => {
+  const createdTextures = [];
+  const createdPipelines = [];
+  const renderPasses = [];
+  const copyCalls = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\nstruct FsOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn main() -> FsOut { return FsOut(vec4<f32>(1.0), vec4<f32>(0.5)); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, width: desc.size[0], height: desc.size[1], createView: (vd) => ({ desc, vd }), destroy: () => {} };
+    },
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (s, d, sz) => copyCalls.push({ s, d, sz }),
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 256, height: 256, createView: () => ({ label: "sc" }) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    // Images:
+    // 10: 64x64 rgba8unorm
+    // 11: 64x64 rgba16float (vkFormat 97)
+    // 12: 32x32 rgba8unorm (mismatched size)
+    // 13: 128x128 depth32float (vkFormat 126)
+    // 14: 64x64 bgra8unorm MSAA 4x
+    // 15: 64x64 rgba8unorm-srgb (vkFormat 43)
+    // 16: 32x32 bgra8unorm
+    // 17: 64x64 depth24plus-stencil8 (vkFormat 129)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 97, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 128, height: 128, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 14, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, samples: 4, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 15, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 43, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 16, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 17, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x15, flags: 0 },
+
+    // 1) Depth-only MRT pass: empty colorImageIds + depthImageId=13 -> colorAttachments: [], fragment stripped
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [], depthImageId: 13, width: 0, height: 0, flags: 2, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+
+    // 2) Multi-format MRT (rgba8unorm + rgba16float) + mismatched 32x32 third slot -> slot 2 becomes null, targets=["rgba8unorm","rgba16float",null]
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [10, 11, 12], depthImageId: 0, width: 64, height: 64, flags: 0, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+
+    // 3) MSAA 4x MRT without depthImageId -> auto depth texture must have sampleCount: 4, pipeline multisample.count === 4
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [14], depthImageId: 0, width: 64, height: 64, flags: 2, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+
+    // 4) MSAA resolve with mismatched size (64x64 -> 32x32) must be skipped cleanly (no broken resolveTarget pass)
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 14, dstImageId: 16, width: 32, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+    // 5) Non-MSAA sRGB -> linear resolve (rgba8unorm-srgb -> rgba8unorm) must blit, not copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 15, dstImageId: 10, width: 64, height: 64, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+    // 6) Non-MSAA same-format resolve with oversized width/height (128x128 into 32x32) clamps copyTextureToTexture to 32x32
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 10, dstImageId: 12, width: 128, height: 128, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+
+    // 7) Blit guards: MSAA blit, depth24plus blit, and out-of-bounds dstX blit must all be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 14, dstImageId: 10, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 64, dstY1: 64, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 17, dstImageId: 17, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 64, dstY1: 64, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 10, dstImageId: 12, srcX0: 0, srcY0: 0, srcX1: 32, srcY1: 32, dstX0: 64, dstY0: 0, dstX1: 96, dstY1: 32, flags: 0 },
+  ]);
+
+  // 1) Depth-only MRT
+  assert.equal(renderPasses[0].colorAttachments.length, 0);
+  assert.ok(renderPasses[0].depthStencilAttachment);
+  assert.equal(createdPipelines[1].desc.fragment, undefined);
+  assert.equal(createdPipelines[1].desc.depthStencil.format, "depth32float");
+
+  // 2) Multi-format MRT + mismatched 3rd slot
+  assert.equal(renderPasses[1].colorAttachments.length, 3);
+  assert.equal(renderPasses[1].colorAttachments[2], null);
+  assert.deepEqual(
+    createdPipelines[2].desc.fragment.targets.map((t) => t?.format ?? null),
+    ["rgba8unorm", "rgba16float", null],
+  );
+
+  // 3) MSAA 4x auto depth & pipeline multisample
+  const msaaDepth = createdTextures.find((t) => t.format === "depth24plus" && t.sampleCount === 4);
+  assert.ok(msaaDepth);
+  assert.equal(createdPipelines[3].desc.multisample?.count, 4);
+
+  // 4, 5, 6) Resolve: only sRGB->linear blit pass (renderPasses[3]) and clamped 32x32 copyCalls[0]
+  assert.equal(renderPasses.length, 4);
+  assert.equal(copyCalls.length, 1);
+  assert.deepEqual(copyCalls[0].sz, { width: 32, height: 32, depthOrArrayLayers: 1 });
+});
