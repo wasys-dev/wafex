@@ -1090,7 +1090,205 @@ def stage_gpu(source, output):
         (output / f"{name}.js").write_text((assets / f"{name}.js").read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def render_arena_module(name):
+    assets = PROJECT / "Source" / "Interface" / "Utils"
+    script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
+    for dependency in ARENA_SOURCES:
+        script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
+        script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
+    return script
+
+
+def patch_compiled_worker_js(worker_text):
+    if (
+        "createPersistentCodeCache" in worker_text
+        and "get_shared_code_cache" in worker_text
+        and "codeCache: get_shared_code_cache()" in worker_text
+    ):
+        return worker_text, False
+
+    patched = worker_text
+    import_anchor = 'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";'
+    if import_anchor not in patched:
+        raise ValueError("worker.js missing createGeneratedCodeImports import anchor")
+    if "createPersistentCodeCache" not in patched:
+        patched = patched.replace(
+            import_anchor,
+            import_anchor
+            + '\nimport { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+            1,
+        )
+
+    retire_anchor = "const active_generated_code_retires = new Set();"
+    if retire_anchor not in patched:
+        raise ValueError("worker.js missing active_generated_code_retires anchor")
+    if "get_shared_code_cache" not in patched:
+        patched = patched.replace(
+            retire_anchor,
+            """const active_generated_code_retires = new Set();
+let shared_code_cache;
+const get_shared_code_cache = () => {
+    if (!shared_code_cache) {
+        try {
+            shared_code_cache = createPersistentCodeCache({
+                dbName: "fex-wasm-code-cache",
+                maxEntries: 2048,
+            });
+        }
+        catch {
+            return null;
+        }
+    }
+    return shared_code_cache;
+};""",
+            1,
+        )
+
+    retire_clear_anchor = "    active_generated_code_retires.clear();\n};"
+    if retire_clear_anchor not in patched:
+        raise ValueError("worker.js missing active_generated_code_retires.clear() anchor")
+    if "shared_code_cache = undefined;" not in patched:
+        patched = patched.replace(
+            retire_clear_anchor,
+            """    active_generated_code_retires.clear();
+    if (shared_code_cache) {
+        const cache = shared_code_cache;
+        shared_code_cache = undefined;
+        void cache.close().catch(() => { });
+    }
+};""",
+            1,
+        )
+
+    create_anchor = """                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });"""
+    if create_anchor not in patched:
+        raise ValueError("worker.js missing createGeneratedCodeImports({...}) anchor")
+    patched = patched.replace(
+        create_anchor,
+        """                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                    codeCache: get_shared_code_cache(),
+                });""",
+        1,
+    )
+    return patched, True
+
+
+def sync_runtime_dir(args):
+    runtime_dir = args.sync_runtime_dir
+    if runtime_dir.is_symlink() or not runtime_dir.is_dir():
+        raise ValueError(f"--sync-runtime-dir must be an existing non-symlink directory: {runtime_dir}")
+    resolved = runtime_dir.resolve(strict=True)
+    if resolved.is_relative_to(PROJECT):
+        raise ValueError("--sync-runtime-dir must point outside the source repository")
+
+    kernel_dist = resolved / "kernel" / "dist"
+    code_arena_dir = kernel_dist / "private-code-arena"
+    worker_js = kernel_dist / "worker.js"
+    manifest_path = resolved / "private-code-arena-build.json"
+    for required in (kernel_dist, code_arena_dir):
+        if not required.is_dir():
+            raise ValueError(f"runtime directory missing required folder: {required}")
+    for required in (worker_js, manifest_path):
+        if not required.is_file():
+            raise ValueError(f"runtime directory missing required file: {required}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("distroRevision", ""))):
+        raise ValueError(f"invalid distroRevision in {manifest_path}")
+    manifest_helpers = sorted(set(manifest.get("helpers") or []))
+    cpp = PROJECT / "Source/Interface/HLE/RuntimeImports.cpp"
+    expected_helpers = sorted(set(re.findall(r'"(FEXWasm\w+)"', cpp.read_text(encoding="utf-8"))))
+    if manifest_helpers != expected_helpers:
+        raise ValueError(
+            "private-code-arena-build.json helpers mismatch RuntimeImports.cpp; full rebuild required"
+        )
+
+    synced_files = []
+    arena_targets = [code_arena_dir]
+    mirrored_arena = resolved / "runtime" / "private-code-arena"
+    if mirrored_arena.is_dir():
+        arena_targets.append(mirrored_arena)
+
+    for target_dir in arena_targets:
+        for name in ARENA_SOURCES:
+            dest = target_dir / f"{name}.js"
+            content = render_arena_module(name)
+            if not args.dry_run:
+                dest.write_text(content, encoding="utf-8")
+            synced_files.append(str(dest))
+
+    worker_text = worker_js.read_text(encoding="utf-8")
+    patched_worker, worker_patched = patch_compiled_worker_js(worker_text)
+    if worker_patched:
+        if not args.dry_run:
+            worker_js.write_text(patched_worker, encoding="utf-8")
+        synced_files.append(str(worker_js))
+
+    runner_src = PROJECT / "test" / "fex-browser-runner.html"
+    runner_dst = resolved / "runtime" / "fex-browser-runner.html"
+    runner_synced = False
+    if runner_src.is_file() and runner_dst.is_file():
+        if not args.dry_run:
+            runner_dst.write_text(runner_src.read_text(encoding="utf-8"), encoding="utf-8")
+        runner_synced = True
+        synced_files.append(str(runner_dst))
+
+    if not args.dry_run:
+        node_exe = shutil.which("node")
+        if node_exe:
+            check_targets = [worker_js, *(code_arena_dir / f"{name}.js" for name in ARENA_SOURCES)]
+            for target in check_targets:
+                subprocess.run([node_exe, "--check", str(target)], check=True)
+        updated_manifest = dict(manifest)
+        updated_manifest["codeCacheSynced"] = True
+        updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
+        updated_manifest["codeCacheMaxEntries"] = 2048
+        manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
+
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "runtimeDir": str(resolved),
+                "distroRevision": manifest["distroRevision"],
+                "workerPatched": worker_patched,
+                "runnerSynced": runner_synced,
+                "syncedFiles": synced_files,
+                "dryRun": bool(args.dry_run),
+            },
+            indent=2,
+        )
+    )
+
+
 def build(args):
+    if args.sync_runtime_dir is not None:
+        sync_runtime_dir(args)
+        return
+    missing = [
+        flag
+        for flag, val in (
+            ("--distro-source", args.distro_source),
+            ("--revision", args.revision),
+            ("--base-kernel", args.base_kernel),
+            ("--tsc", args.tsc),
+            ("--out", args.out),
+        )
+        if not val
+    ]
+    if missing:
+        raise ValueError(f"missing required build arguments: {', '.join(missing)}")
     distro = args.distro_source.resolve(strict=True)
     base = args.base_kernel.resolve(strict=True)
     out = args.out.resolve()
@@ -1185,17 +1383,32 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--distro-source", type=Path, required=True)
+    parser.add_argument("--distro-source", type=Path)
     parser.add_argument(
-        "--revision", required=True, help="full Git commit of public distro sources"
+        "--revision", help="full Git commit of public distro sources"
     )
     parser.add_argument(
-        "--base-kernel", type=Path, required=True, help="matching wasm64 kernel package"
+        "--base-kernel", type=Path, help="matching wasm64 kernel package"
     )
     parser.add_argument(
-        "--tsc", required=True, help="pinned TypeScript compiler executable"
+        "--tsc", help="pinned TypeScript compiler executable"
     )
-    parser.add_argument("--out", type=Path, required=True, help="new output directory")
+    parser.add_argument("--out", type=Path, help="new output directory")
+    parser.add_argument(
+        "--sync-runtime-dir",
+        type=Path,
+        help="Sync wired PersistentCodeCache + private-code-arena/*.js + worker.js into an existing external runtime directory.",
+    )
+    parser.add_argument(
+        "--update-code-arena-only",
+        action="store_true",
+        help="Alias/marker for --sync-runtime-dir limiting updates to code-arena + worker + runner.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate runtime directory and report planned sync files without writing.",
+    )
     parser.add_argument(
         "--helper", action="append", help="override a helper name (repeatable)"
     )

@@ -871,3 +871,90 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
 });
+
+test("build-private-code-arena-runtime.py --sync-runtime-dir updates external runtime idempotently and rejects helper mismatch", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w132-sync-runtime-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+
+    const oldWorker = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      "const active_generated_code_retires = new Set();",
+      "const retire_active_generated_code = () => {",
+      "    for (const retire of active_generated_code_retires) { try { retire(); } catch {} }",
+      "    active_generated_code_retires.clear();",
+      "};",
+      "function init(context, helpers) {",
+      "    let generatedCode;",
+      "    const generatedImports = () => {",
+      "        if (!generatedCode) {",
+      "                generatedCode = createGeneratedCodeImports({",
+      "                    memory: context.memory,",
+      "                    helpers,",
+      "                    maxSlots: 16384,",
+      "                    maxBytes: 128 * 1024 * 1024,",
+      "                    maxArenas: 4,",
+      "                });",
+      "        }",
+      "        return generatedCode;",
+      "    };",
+      "    return generatedImports;",
+      "}",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), oldWorker, "utf8");
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html>old</html>", "utf8");
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+
+    // 1. Sync updates private-code-arena/*.js, worker.js, fex-browser-runner.html, and manifest
+    const out1 = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out1.ok, true);
+    assert.equal(out1.workerPatched, true);
+    assert.equal(out1.runnerSynced, true);
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /createPersistentCodeCache/);
+    assert.match(workerAfter, /codeCache:\s*get_shared_code_cache\(\)/);
+    assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
+
+    // 2. Re-running is idempotent (workerPatched: false)
+    const out2 = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { encoding: "utf8" }),
+    );
+    assert.equal(out2.ok, true);
+    assert.equal(out2.workerPatched, false);
+
+    // 3. Mismatched helpers in private-code-arena-build.json must fail cleanly
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers: ["FEXWasmBogus"] }, null, 2),
+      "utf8",
+    );
+    assert.throws(() =>
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { stdio: "pipe" }),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
