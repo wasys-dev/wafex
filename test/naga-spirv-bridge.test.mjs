@@ -582,3 +582,27 @@ test("createNagaSpirvCompiler handles large SPIR-V memory.grow, invalid SPIR-V r
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
+  // 1. Inline /* fex_push_const */ without // fex_push_group=N (e.g. from SpirvToWgsl)
+  const inlineWgsl = `/* fex_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
+  const loweredInline = lowerPushConstantsWgsl(inlineWgsl);
+  assert.equal(loweredInline.pushConstantGroup, 2);
+
+  // 2. Remap tagged @binding(0) @group(2) -> @group(5) @binding(0)
+  const remapped = remapPushConstantGroupWgsl(inlineWgsl, 2, 5);
+  assert.match(remapped, /\/\* fex_push_const \*\/ @group\(5\) @binding\(0\)/);
+  assert.match(remapped, /\/\/ fex_push_group=5/);
+
+  // 3. Re-lower after remap must report new group 5
+  assert.equal(lowerPushConstantsWgsl(remapped).pushConstantGroup, 5);
+
+  // 4. Untagged reversed @binding(0) @group(1) var<uniform> remapping
+  const untagged = `@binding(0) @group(1) var<uniform> pc2: vec4<f32>;`;
+  const remappedUntagged = remapPushConstantGroupWgsl(untagged, 1, 3);
+  assert.match(remappedUntagged, /\/\* fex_push_const \*\/ @group\(3\) @binding\(0\)/);
+
+  // 5. Invalid newGroup (-1 / null) is a safe no-op
+  assert.equal(remapPushConstantGroupWgsl(inlineWgsl, 2, -1), inlineWgsl);
+  assert.equal(remapPushConstantGroupWgsl(inlineWgsl, 2, null), inlineWgsl);
+});

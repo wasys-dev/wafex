@@ -596,6 +596,15 @@ export function lowerPushConstantsWgsl(wgsl) {
   if (tagMatch) {
     return { wgsl, pushConstantGroup: Number(tagMatch[1]) };
   }
+  const inlineTagMatch = wgsl.match(
+    /\/\*\s*fex_push_const\s*\*\/\s*(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*0\s*\)|@binding\s*\(\s*0\s*\)\s*@group\s*\(\s*(\d+)\s*\))/,
+  );
+  if (inlineTagMatch) {
+    return {
+      wgsl,
+      pushConstantGroup: Number(inlineTagMatch[1] !== undefined ? inlineTagMatch[1] : inlineTagMatch[2]),
+    };
+  }
   PUSH_CONST_RE.lastIndex = 0;
   if (!PUSH_CONST_RE.test(wgsl)) {
     return { wgsl, pushConstantGroup: null };
@@ -613,7 +622,8 @@ export function lowerPushConstantsWgsl(wgsl) {
   return { wgsl: rewritten, pushConstantGroup: pushGroup };
 }
 
-const PUSH_CONST_TAGGED_RE = /\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g;
+const PUSH_CONST_TAGGED_RE =
+  /\/\*\s*fex_push_const\s*\*\/\s*(?:@group\s*\(\s*\d+\s*\)\s*@binding\s*\(\s*0\s*\)|@binding\s*\(\s*0\s*\)\s*@group\s*\(\s*\d+\s*\))/g;
 
 /**
  * Remap a lowered push-constant uniform declaration from `oldGroup` to `newGroup`
@@ -625,7 +635,13 @@ const PUSH_CONST_TAGGED_RE = /\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)
  * @returns {string}
  */
 export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
-  if (typeof wgsl !== "string" || oldGroup === newGroup) {
+  if (
+    typeof wgsl !== "string" ||
+    oldGroup === newGroup ||
+    newGroup === null ||
+    newGroup === undefined ||
+    newGroup < 0
+  ) {
     return wgsl;
   }
   PUSH_CONST_TAGGED_RE.lastIndex = 0;
@@ -638,8 +654,11 @@ export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
     );
   } else {
     patched = wgsl.replace(
-      new RegExp(`@group\\s*\\(\\s*${oldGroup}\\s*\\)\\s*@binding\\s*\\(\\s*0\\s*\\)\\s*var<uniform>`, "g"),
-      `@group(${newGroup}) @binding(0)\nvar<uniform>`,
+      new RegExp(
+        `(?:@group\\s*\\(\\s*${oldGroup}\\s*\\)\\s*@binding\\s*\\(\\s*0\\s*\\)|@binding\\s*\\(\\s*0\\s*\\)\\s*@group\\s*\\(\\s*${oldGroup}\\s*\\))\\s*var<uniform>`,
+        "g",
+      ),
+      `/* fex_push_const */ @group(${newGroup}) @binding(0)\nvar<uniform>`,
     );
   }
   if (PUSH_GROUP_TAG_RE.test(patched)) {
