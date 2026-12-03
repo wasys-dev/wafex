@@ -110,7 +110,27 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     const parsedD3d9Mf = JSON.parse(fs.readFileSync(d3d9Mf, "utf8"));
     assert.equal(parsedD3d9Mf.gui, false);
     assert.equal(parsedD3d9Mf.d3d9, true);
+    assert.equal(parsedD3d9Mf.d3d11, false);
     assert.equal(parsedD3d9Mf.marker, "WOW64_D3D9_PROBE_OK");
+
+    const d3d11Exe = path.join(tmpDir, "wow64_d3d11_probe.exe");
+    const d3d11Mf = path.join(tmpDir, "d3d11_manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--d3d11", "--output", d3d11Exe, "--manifest-out", d3d11Mf], {
+      stdio: "pipe",
+    });
+    const d3d11Bytes = fs.readFileSync(d3d11Exe);
+    const d3d11PeOff = d3d11Bytes.readUInt32LE(0x3c);
+    assert.equal(d3d11Bytes.toString("ascii", d3d11PeOff, d3d11PeOff + 4), "PE\0\0");
+    assert.equal(d3d11Bytes.readUInt16LE(d3d11PeOff + 4), 0x014c);
+    assert.equal(d3d11Bytes.readUInt16LE(d3d11PeOff + 24), 0x10b);
+    assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_PROBE_OK\n")), "expected WOW64_D3D11_PROBE_OK string");
+    assert.ok(d3d11Bytes.includes(Buffer.from("d3d11.dll")), "expected d3d11.dll string");
+    assert.ok(d3d11Bytes.includes(Buffer.from("D3D11CreateDevice")), "expected D3D11CreateDevice string");
+    const parsedD3d11Mf = JSON.parse(fs.readFileSync(d3d11Mf, "utf8"));
+    assert.equal(parsedD3d11Mf.gui, false);
+    assert.equal(parsedD3d11Mf.d3d9, false);
+    assert.equal(parsedD3d11Mf.d3d11, true);
+    assert.equal(parsedD3d11Mf.marker, "WOW64_D3D11_PROBE_OK");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

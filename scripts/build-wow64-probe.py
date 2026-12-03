@@ -40,6 +40,10 @@ PROBE_C = r"""#include <stddef.h>
 #define WOW64_D3D9 0
 #endif
 
+#ifndef WOW64_D3D11
+#define WOW64_D3D11 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -79,6 +83,29 @@ struct IDirect3D9 {
   const IDirect3D9Vtbl* lpVtbl;
 };
 typedef IDirect3D9* (__stdcall *PFN_Direct3DCreate9)(UINT SDKVersion);
+#endif
+
+#if WOW64_D3D11
+typedef struct ID3D11Device ID3D11Device;
+typedef struct ID3D11DeviceContext ID3D11DeviceContext;
+typedef struct IUnknown32Vtbl {
+  HRESULT (__stdcall *QueryInterface)(void*, const void*, void**);
+  uint32_t (__stdcall *AddRef)(void*);
+  uint32_t (__stdcall *Release)(void*);
+} IUnknown32Vtbl;
+struct ID3D11Device { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11DeviceContext { const IUnknown32Vtbl* lpVtbl; };
+typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
+    void* pAdapter,
+    UINT DriverType,
+    HMODULE Software,
+    UINT Flags,
+    const UINT* pFeatureLevels,
+    UINT FeatureLevels,
+    UINT SDKVersion,
+    ID3D11Device** ppDevice,
+    UINT* pFeatureLevel,
+    ID3D11DeviceContext** ppImmediateContext);
 #endif
 
 #if WOW64_GUI
@@ -175,6 +202,39 @@ void mainCRTStartup(void) {
   d3d9->lpVtbl->Release(d3d9);
   static const char ok_msg[] = "WOW64_D3D9_PROBE_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#elif WOW64_D3D11
+  HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
+  if (!d3d11_mod) {
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);
+  }
+  PFN_D3D11CreateDevice pD3D11CreateDevice = (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
+  if (!pD3D11CreateDevice) {
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 2);
+    ExitProcess(2);
+  }
+  const UINT feature_levels[2] = {0xb000u, 0xa000u};
+  ID3D11Device* dev = NULL;
+  ID3D11DeviceContext* ctx = NULL;
+  UINT fl = 0;
+  HRESULT hr = pD3D11CreateDevice(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+  if (hr < 0) {
+    hr = pD3D11CreateDevice(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+  }
+  if (hr < 0 || !dev || !ctx) {
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 3);
+    ExitProcess(3);
+  }
+  ctx->lpVtbl->Release(ctx);
+  dev->lpVtbl->Release(dev);
+  static const char ok_msg[] = "WOW64_D3D11_PROBE_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #else
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
@@ -208,6 +268,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="Include 32-bit user32.dll RegisterClassExA/CreateWindowExA GUI probe")
     mode.add_argument("--d3d9", action="store_true", help="Include 32-bit d3d9.dll Direct3DCreate9(32) probe")
+    mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -256,6 +317,7 @@ def main() -> None:
                 "-mno-stack-arg-probe",
                 f"-DWOW64_GUI={1 if args.gui else 0}",
                 f"-DWOW64_D3D9={1 if args.d3d9 else 0}",
+                f"-DWOW64_D3D11={1 if args.d3d11 else 0}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -289,7 +351,8 @@ def main() -> None:
             "entryPoint": "mainCRTStartup",
             "gui": bool(args.gui),
             "d3d9": bool(args.d3d9),
-            "marker": "WOW64_GUI_PROBE_OK" if args.gui else ("WOW64_D3D9_PROBE_OK" if args.d3d9 else "WOW64_PROBE_OK"),
+            "d3d11": bool(args.d3d11),
+            "marker": "WOW64_GUI_PROBE_OK" if args.gui else ("WOW64_D3D9_PROBE_OK" if args.d3d9 else ("WOW64_D3D11_PROBE_OK" if args.d3d11 else "WOW64_PROBE_OK")),
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),
