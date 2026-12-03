@@ -4,10 +4,12 @@
 #include "Interface/Core/CPUBackend.h"
 #include "Interface/Core/JIT/Relocations.h"
 
+#include <FEXWasm/Backend.h>
 #include <FEXCore/fextl/memory.h>
 #include <FEXCore/fextl/unordered_map.h>
 #include <FEXCore/fextl/vector.h>
 
+#include <optional>
 #include <span>
 
 namespace FEXCore::Context {
@@ -36,6 +38,9 @@ public:
 
 private:
   CodeManager& Manager;
+  WasmSystemImports CachedSystemImports {};
+  std::optional<uint32_t> CachedThunkImport {};
+  bool ImportsCached = false;
   fextl::unordered_map<uint64_t, CodeHandle> SlotToHandle;
 };
 

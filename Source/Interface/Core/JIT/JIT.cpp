@@ -37,42 +37,46 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   if (IR == nullptr) {
     ERROR_AND_DIE_FMT("Wasm64 JIT requires an IR list");
   }
-  const WasmSystemImports SystemImports {
-    .MemoryLoad = Manager.FindFunctionImport("env", "FEXWasmMemoryLoad"),
-    .MemoryStore = Manager.FindFunctionImport("env", "FEXWasmMemoryStore"),
-    .MemoryLoadVector = Manager.FindFunctionImport("env", "FEXWasmMemoryLoadVector"),
-    .MemoryStoreVector = Manager.FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
-    .MemoryAtomic = Manager.FindFunctionImport("env", "FEXWasmMemoryAtomic"),
-    .MemoryCAS128 = Manager.FindFunctionImport("env", "FEXWasmMemoryCAS128"),
-    .ValidateCodeBytes = Manager.FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
-    .CPUID = Manager.FindFunctionImport("env", "FEXWasmCPUID"),
-    .XGetBV = Manager.FindFunctionImport("env", "FEXWasmXGetBV"),
-    .CycleCounter = Manager.FindFunctionImport("env", "FEXWasmCycleCounter"),
-    .ProcessorID = Manager.FindFunctionImport("env", "FEXWasmProcessorID"),
-    .SegmentDescriptor = Manager.FindFunctionImport("env", "FEXWasmLoadSegmentDescriptor"),
-    .TelemetrySetValue = Manager.FindFunctionImport("env", "FEXWasmTelemetrySetValue"),
-    .Random = Manager.FindFunctionImport("env", "FEXWasmRandom"),
-    .InvalidateCode = Manager.FindFunctionImport("env", "FEXWasmInvalidateCode"),
-    .SoftFloatBinary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatBinary"),
-    .SoftFloatConvert = Manager.FindFunctionImport("env", "FEXWasmSoftFloatConvert"),
-    .SoftFloatFromInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatFromInteger"),
-    .SoftFloatToInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatToInteger"),
-    .SoftFloatUnary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatUnary"),
-    .SoftFloatCompare = Manager.FindFunctionImport("env", "FEXWasmSoftFloatCompare"),
-    .SSEFloat32 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat32"),
-    .SSEFloat64 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat64"),
-    .SSEFMA32 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA32"),
-    .SSEFMA64 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA64"),
-    .SSEHalfConvert = Manager.FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
-    .ResolveTailTarget = Manager.FindFunctionImport("env", "FEXWasmResolveTailTarget"),
-    .TailBlockType = Manager.TailBlockTypeIndex(),
-  };
+  if (!ImportsCached) {
+    CachedSystemImports = WasmSystemImports {
+      .MemoryLoad = Manager.FindFunctionImport("env", "FEXWasmMemoryLoad"),
+      .MemoryStore = Manager.FindFunctionImport("env", "FEXWasmMemoryStore"),
+      .MemoryLoadVector = Manager.FindFunctionImport("env", "FEXWasmMemoryLoadVector"),
+      .MemoryStoreVector = Manager.FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
+      .MemoryAtomic = Manager.FindFunctionImport("env", "FEXWasmMemoryAtomic"),
+      .MemoryCAS128 = Manager.FindFunctionImport("env", "FEXWasmMemoryCAS128"),
+      .ValidateCodeBytes = Manager.FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
+      .CPUID = Manager.FindFunctionImport("env", "FEXWasmCPUID"),
+      .XGetBV = Manager.FindFunctionImport("env", "FEXWasmXGetBV"),
+      .CycleCounter = Manager.FindFunctionImport("env", "FEXWasmCycleCounter"),
+      .ProcessorID = Manager.FindFunctionImport("env", "FEXWasmProcessorID"),
+      .SegmentDescriptor = Manager.FindFunctionImport("env", "FEXWasmLoadSegmentDescriptor"),
+      .TelemetrySetValue = Manager.FindFunctionImport("env", "FEXWasmTelemetrySetValue"),
+      .Random = Manager.FindFunctionImport("env", "FEXWasmRandom"),
+      .InvalidateCode = Manager.FindFunctionImport("env", "FEXWasmInvalidateCode"),
+      .SoftFloatBinary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatBinary"),
+      .SoftFloatConvert = Manager.FindFunctionImport("env", "FEXWasmSoftFloatConvert"),
+      .SoftFloatFromInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatFromInteger"),
+      .SoftFloatToInteger = Manager.FindFunctionImport("env", "FEXWasmSoftFloatToInteger"),
+      .SoftFloatUnary = Manager.FindFunctionImport("env", "FEXWasmSoftFloatUnary"),
+      .SoftFloatCompare = Manager.FindFunctionImport("env", "FEXWasmSoftFloatCompare"),
+      .SSEFloat32 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat32"),
+      .SSEFloat64 = Manager.FindFunctionImport("env", "FEXWasmSSEFloat64"),
+      .SSEFMA32 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA32"),
+      .SSEFMA64 = Manager.FindFunctionImport("env", "FEXWasmSSEFMA64"),
+      .SSEHalfConvert = Manager.FindFunctionImport("env", "FEXWasmSSEHalfConvert"),
+      .ResolveTailTarget = Manager.FindFunctionImport("env", "FEXWasmResolveTailTarget"),
+      .TailBlockType = Manager.TailBlockTypeIndex(),
+    };
+    CachedThunkImport = Manager.FindFunctionImport("env", "FEXWasmThunk");
+    ImportsCached = true;
+  }
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
   const bool EffectiveIs64BitMode =
     FEX::HLE::FEXWasmIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
   const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
   const Wasm64IRCompileResult Compilation =
-    CompileWasm64IR(*IR, Entry, CheckTF, Manager.FindFunctionImport("env", "FEXWasmThunk"), SystemImports, GuestAddressSize);
+    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize);
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   const CodeHandle Handle = Manager.CreateFunction(
     Body, CodeEmitter::BlockABIType(), nullptr, std::span<const uint32_t>{Compilation.UsedImports});
