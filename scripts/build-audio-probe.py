@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+
+KERNEL32_DEF = """LIBRARY KERNEL32.dll
+EXPORTS
+  ExitProcess
+  FlushFileBuffers
+  GetCurrentProcess
+  GetStdHandle
+  Sleep
+  TerminateProcess
+  WriteFile
+"""
+
+WINMM_DEF = """LIBRARY WINMM.dll
+EXPORTS
+  waveOutOpen
+  waveOutPrepareHeader
+  waveOutWrite
+  waveOutUnprepareHeader
+  waveOutClose
+"""
+
+
+def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (), env_var: str = "") -> str:
+    if env_var:
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            if pathlib.Path(override).is_file() and os.access(override, os.X_OK):
+                return override
+            raise RuntimeError(f"{label} not found or not executable: {override}")
+    for name in names:
+        p = shutil.which(name)
+        if p:
+            return p
+    for fb in fallbacks:
+        if pathlib.Path(fb).is_file() and os.access(fb, os.X_OK):
+            return fb
+    raise RuntimeError(f"{label} not found (tried {', '.join(names)})")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build standalone Win64 winmm.dll waveOut audio probe PE32+ executable")
+    parser.add_argument("--output", required=True, help="Output .exe path")
+    parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after AUDIO_PROBE_OK before exiting")
+    parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
+    parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
+    args = parser.parse_args()
+    if args.hold_ms < 0:
+        parser.error("--hold-ms must be >= 0")
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    src_path = repo_root / "test" / "fixtures" / "audio-probe-win64.c"
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing audio probe source fixture: {src_path}")
+    out_path = pathlib.Path(args.output).resolve()
+    if not args.dry_run and out_path.exists() and out_path.is_dir():
+        parser.error(f"--output must not be a directory: {out_path}")
+    manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
+    if manifest_path is not None:
+        if manifest_path.exists() and manifest_path.is_dir():
+            parser.error(f"--manifest-out must not be a directory: {manifest_path}")
+        if not args.dry_run and manifest_path == out_path:
+            parser.error(f"--manifest-out must differ from --output: {manifest_path}")
+
+    defines = {"AUDIO_PROBE_HOLD_MS": int(args.hold_ms)}
+
+    if not args.dry_run:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        clang = find_tool("clang", ("clang",), ("/usr/bin/clang",), env_var="CLANG")
+        lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
+        dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
+
+        with tempfile.TemporaryDirectory(prefix="audio-probe-") as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            k32_def = tmp_dir / "kernel32.def"
+            winmm_def = tmp_dir / "winmm.def"
+            k32_lib = tmp_dir / "kernel32.lib"
+            winmm_lib = tmp_dir / "winmm.lib"
+            obj_path = tmp_dir / "audio-probe.obj"
+
+            k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
+            winmm_def.write_text(WINMM_DEF, encoding="utf-8")
+
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(winmm_def), "-l", str(winmm_lib)], check=True)
+
+            compile_cmd = [
+                clang,
+                "--target=x86_64-pc-windows-msvc",
+                "-O2",
+                "-ffreestanding",
+                "-funwind-tables",
+                "-fno-stack-protector",
+                "-mno-stack-arg-probe",
+                f"-DAUDIO_PROBE_HOLD_MS={defines['AUDIO_PROBE_HOLD_MS']}",
+                "-c",
+                str(src_path),
+                "-o",
+                str(obj_path),
+            ]
+            subprocess.run(compile_cmd, check=True)
+
+            link_cmd = [
+                lld_link,
+                "/Brepro",
+                "/subsystem:console",
+                "/entry:mainCRTStartup",
+                "/nodefaultlib",
+                "/stack:0x200000,0x20000",
+                f"/out:{out_path}",
+                str(obj_path),
+                str(k32_lib),
+                str(winmm_lib),
+            ]
+            subprocess.run(link_cmd, check=True)
+
+    if manifest_path is not None:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        out_bytes = None if args.dry_run else out_path.read_bytes()
+        manifest = {
+            "format": "PE32+",
+            "machine": "AMD64",
+            "subsystem": "WINDOWS_CUI",
+            "entryPoint": "mainCRTStartup",
+            "markers": ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            "sampleRate": 44100,
+            "channels": 1,
+            "bitsPerSample": 16,
+            "holdMs": int(args.hold_ms),
+            "defines": defines,
+            "dryRun": bool(args.dry_run),
+            "output": str(out_path),
+            "sizeBytes": 0 if out_bytes is None else len(out_bytes),
+            "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
