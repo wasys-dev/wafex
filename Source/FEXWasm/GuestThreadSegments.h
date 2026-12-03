@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/CompilerDefs.h>
 
 #include <cstdint>
@@ -23,8 +24,17 @@ void FEXWasmInitializeThreadSegments(FEXCore::Core::CpuStateFrame* Frame, Thread
 void FEXWasmSetSignalEntrySegments(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread, bool Is64BitMode);
 // Returns true if CodeSelector refers to the Linux x86-64 user 32-bit
 // compatibility-mode code segment (GDT index 4, selector 0x23).
-bool FEXWasmIsCompat32CodeSelector(std::uint16_t CodeSelector) noexcept;
+inline bool FEXWasmIsCompat32CodeSelector(std::uint16_t CodeSelector) noexcept {
+  constexpr std::uint16_t User32CodeSelector = 0x23;
+  // Match GDT index 4 (TI=0, index=4 -> 0x20..0x23) and exclude LDT (TI=1).
+  return (CodeSelector & 0xfffcU) == (User32CodeSelector & 0xfffcU);
+}
 // Resolves whether Frame is executing 64-bit code (true) or 32-bit WoW64
 // compatibility-mode code (false, CS=0x23) given the process ELF bitness.
-bool FEXWasmIs64BitCodeSegment(const FEXCore::Core::CpuStateFrame* Frame, bool ProcessIs64Bit) noexcept;
+inline bool FEXWasmIs64BitCodeSegment(const FEXCore::Core::CpuStateFrame* Frame, bool ProcessIs64Bit) noexcept {
+  if (!ProcessIs64Bit || Frame == nullptr) {
+    return ProcessIs64Bit;
+  }
+  return !FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx);
+}
 } // namespace FEX::HLE

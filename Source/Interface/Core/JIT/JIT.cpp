@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "JITClass.h"
 #include <FEXWasm/Backend.h>
+#include <FEXWasm/GuestThreadSegments.h>
 #include <FEXWasm/Passes.h>
 #include <FEXWasm/TailCache.h>
 
@@ -67,7 +68,9 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     .TailBlockType = Manager.TailBlockTypeIndex(),
   };
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
-  const auto GuestAddressSize = GuestContext->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
+  const bool EffectiveIs64BitMode =
+    FEX::HLE::FEXWasmIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
+  const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
   const Wasm64IRCompileResult Compilation =
     CompileWasm64IR(*IR, Entry, CheckTF, Manager.FindFunctionImport("env", "FEXWasmThunk"), SystemImports, GuestAddressSize);
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
