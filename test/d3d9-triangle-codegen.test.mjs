@@ -59,6 +59,8 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
       assert.match(disasm, new RegExp(`mov\\s+%rax,0x${off.toString(16)}\\(%rsp\\)`));
     }
     assert.doesNotMatch(disasm, /-0x[0-9a-f]+\(%rsp\)/);
+    // Borderless WS_POPUP | WS_VISIBLE (0x90000000) window at (0, 0)
+    assert.match(disasm, /mov\s+\$0x90000000,%r9d/);
     // Stride 20 (0x14) passed to DrawPrimitiveUP at [rsp+0x20]
     assert.match(disasm, /\$0x14,0x20\(%rsp\)/);
 
