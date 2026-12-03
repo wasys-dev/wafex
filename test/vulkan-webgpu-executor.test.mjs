@@ -7262,3 +7262,53 @@ test("VulkanWebGPUExecutor handles VK_CMD_FILL_BUFFER VK_WHOLE_SIZE inside activ
   assert.deepEqual(Array.from(ex.state.bufferShadow.get(1).subarray(0, 8)), [0, 0, 0x11, 0x22, 0, 0, 0, 0]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles VK_CMD_NEXT_SUBPASS preserving loadOp=load, blendConstants, and stencilReference", () => {
+  const rpDescs = [];
+  const blendCalls = [];
+  const stencilCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return {
+          setBlendConstant: (c) => blendCalls.push(c),
+          setStencilReference: (r) => stencilCalls.push(r),
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0.1, g: 0.2, b: 0.3, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: 0.5, g: 0.5, b: 0.5, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, faceMask: 3, reference: 0x42 },
+    { type: FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS, contents: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(rpDescs.length, 2);
+  assert.equal(rpDescs[0].colorAttachments[0].loadOp, "clear");
+  assert.equal(rpDescs[1].colorAttachments[0].loadOp, "load");
+  assert.equal(blendCalls.length, 2);
+  assert.deepEqual(stencilCalls, [0x42, 0x42]);
+  ex.destroy();
+});

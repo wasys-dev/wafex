@@ -151,6 +151,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_END_QUERY: 0x143,
   VK_CMD_WRITE_TIMESTAMP: 0x144,
   VK_CMD_COPY_QUERY_POOL_RESULTS: 0x145,
+  VK_CMD_NEXT_SUBPASS: 0x146,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -1246,6 +1247,12 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         dstBufferId: view.getUint32(offset + 20, true),
         dstOffset: Number(view.getBigUint64(offset + 24, true)),
         stride: sizeBytes >= 40 ? Number(view.getBigUint64(offset + 32, true)) : 8,
+      };
+    case FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS:
+      return {
+        type,
+        flags,
+        contents: sizeBytes >= 12 ? view.getUint32(offset + 8, true) : 0,
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -5850,6 +5857,50 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_END_RENDERING:
           endRender();
           break;
+        case FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS: {
+          if (!renderPass || !activeRenderPassDesc) break;
+          const savedDesc = activeRenderPassDesc;
+          const savedPipeEntry = activeGraphicsPipelineEntry;
+          const savedSets = new Map(passBoundDescriptorSets);
+          const savedRpImages = activeRenderPassImageIds;
+          const savedRpFormat = activeRenderPassFormat;
+          const savedRpFormats = activeRenderPassFormats;
+          const savedRpSampleCount = activeRenderPassSampleCount;
+          const savedRpDepthFormat = activeRenderPassDepthFormat;
+          endRender();
+          const reopenDesc = {
+            colorAttachments: (savedDesc.colorAttachments || []).map((att) =>
+              att ? { ...att, loadOp: "load" } : null,
+            ),
+            ...(savedDesc.depthStencilAttachment
+              ? {
+                  depthStencilAttachment: {
+                    ...savedDesc.depthStencilAttachment,
+                    depthLoadOp: "load",
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ? { stencilLoadOp: "load" }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(savedDesc.occlusionQuerySet ? { occlusionQuerySet: savedDesc.occlusionQuerySet } : {}),
+          };
+          beginRenderPassSafe(reopenDesc);
+          activeRenderPassFormat = savedRpFormat;
+          activeRenderPassFormats = savedRpFormats;
+          activeRenderPassSampleCount = savedRpSampleCount;
+          activeRenderPassDepthFormat = savedRpDepthFormat;
+          activeRenderPassImageIds = savedRpImages;
+          for (const imgId of savedRpImages) markImageWritten(imgId);
+          for (const [sIdx, rec] of savedSets.entries()) {
+            passBoundDescriptorSets.set(sIdx, rec);
+          }
+          activeGraphicsPipelineEntry = savedPipeEntry;
+          if (renderPass && savedPipeEntry) {
+            resolveDynamicGraphicsPipeline(renderPass, savedPipeEntry);
+          }
+          break;
+        }
         case FexGpuVulkanOpcode.VK_CMD_PIPELINE_BARRIER2:
           if (computePass) {
             endCompute();
