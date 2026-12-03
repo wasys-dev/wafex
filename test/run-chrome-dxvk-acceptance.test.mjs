@@ -370,3 +370,44 @@ test("run-chrome-dxvk-acceptance.py writes structured JSON summary to --json-out
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("format_milestone_line and extract_milestone_lines stream all DX11_ stages and diagnostics cleanly", () => {
+  const pyCheck = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+dx11_markers = [
+    "DX11_CREATEWIN_OK",
+    "DX11_DEVICE_OK",
+    "DX11_SWAPCHAIN_OK",
+    "DX11_SHADERS_OK",
+    "DX11_FRAME0_OK",
+    "DX11_FRAMES_OK",
+]
+for m in dx11_markers:
+    formatted = acc.format_milestone_line(m + "\\r", 12.5)
+    assert formatted == f"[+  12.50s] {m}", f"unexpected: {formatted!r}"
+
+assert acc.format_milestone_line("unrelated noise", 1.0) is None
+assert acc.format_milestone_line("err:d3d11: D3D11InternalCreateDevice: Minimum required feature level", 5.0) is not None
+assert acc.format_milestone_line("DXVK_RUNNER_STALL_EARLY_EXIT", 9.0) is not None
+
+multi = "\\n".join([
+    "noise line",
+    "DX11_CREATEWIN_OK",
+    "more noise",
+    "DX11_DEVICE_OK",
+    "DX11_SWAPCHAIN_OK",
+    "DX11_SHADERS_OK",
+    "DX11_FRAME0_OK",
+    "DX11_FRAMES_OK",
+])
+streamed = acc.extract_milestone_lines(multi, 3.25)
+assert len(streamed) == 6
+assert streamed[0] == "[+   3.25s] DX11_CREATEWIN_OK"
+assert streamed[-1] == "[+   3.25s] DX11_FRAMES_OK"
+`;
+  execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
+});

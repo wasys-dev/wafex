@@ -62,6 +62,8 @@ MILESTONE_SUBSTRINGS = (
     "DX9_",
     "DX11_",
     "DXVK_APP_EXIT",
+    "DXVK_RUNNER_",
+    "D3D11InternalCreateDevice",
     "[fex-gpu-trace]",
     "uncapturederror",
     "::vm-test::",
@@ -69,9 +71,19 @@ MILESTONE_SUBSTRINGS = (
 
 
 def format_milestone_line(line: str, elapsed_s: float) -> str | None:
-    if any(tok in line for tok in MILESTONE_SUBSTRINGS):
-        return f"[+{elapsed_s:7.2f}s] {line}"
+    clean = line.rstrip("\r\n")
+    if any(tok in clean for tok in MILESTONE_SUBSTRINGS):
+        return f"[+{elapsed_s:7.2f}s] {clean}"
     return None
+
+
+def extract_milestone_lines(text: str, elapsed_s: float) -> list[str]:
+    out: list[str] = []
+    for subline in text.splitlines():
+        formatted = format_milestone_line(subline, elapsed_s)
+        if formatted is not None:
+            out.append(formatted)
+    return out
 
 
 def round_png_path(capture_png: Path, round_num: int) -> Path:
@@ -806,8 +818,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 if log_f is not None:
                     log_f.write(line + "\n")
                     log_f.flush()
-                milestone = format_milestone_line(line, time.monotonic() - live_start)
-                if milestone is not None:
+                for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
 
             def capture_canvas_png(dest_path: Path) -> bool:
