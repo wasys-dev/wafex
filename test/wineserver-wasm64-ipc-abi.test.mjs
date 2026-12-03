@@ -30,6 +30,7 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       cmsghdrBytes: 16,
       scmRightsCmsgLenInt: 20,
       scmRightsCmsgSpaceInt: 24,
+      wineserverPageSize: 4096,
     });
 
     const compatCheck = execFileSync(
