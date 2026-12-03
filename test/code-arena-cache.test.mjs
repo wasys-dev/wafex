@@ -3725,3 +3725,222 @@ test("PersistentCodeCache ready hydration batches excess-row deletes into a sing
     globalThis.indexedDB = prevIdb;
   }
 });
+
+test("PersistentCodeCache hydrateFromHost hydrates lazily without opening IDB and falls back on null", async () => {
+  const modA = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xaa]);
+  const modB = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xbb]);
+  let idbOpens = 0;
+  const prevIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      idbOpens++;
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore() {},
+          close() {},
+          transaction() {
+            return {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = {
+                      result: [{ hash: hashWasmBytes(modB), abiKey: "", bytes: modB }],
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                };
+              },
+            };
+          },
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null,
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+  try {
+    const c1 = createPersistentCodeCache({
+      hydrateFromHost: async () => [{ hash: hashWasmBytes(modA), abiKey: "", bytes: modA }],
+      compileModule: (b) => ({ len: b.byteLength }),
+    });
+    await c1.ready;
+    assert.equal(idbOpens, 0);
+    assert.equal(c1.getStats().hydratedEntries, 1);
+    assert.equal(c1.getStats().retainedBytes, modA.byteLength);
+    c1.getOrCompile(modA);
+    assert.equal(c1.getStats().hits, 1);
+    assert.equal(c1.getStats().lazyMaterializations, 1);
+    assert.equal(c1.getStats().retainedBytes, 0);
+    await c1.close();
+
+    const c2 = createPersistentCodeCache({
+      hydrateFromHost: async () => null,
+      compileModule: (b) => ({ len: b.byteLength }),
+    });
+    await c2.ready;
+    assert.equal(idbOpens, 1);
+    assert.equal(c2.getStats().hydratedEntries, 1);
+    c2.getOrCompile(modB);
+    assert.equal(c2.getStats().hits, 1);
+    await c2.close();
+  } finally {
+    globalThis.indexedDB = prevIdb;
+  }
+});
+
+test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index.js shares one getAll across concurrent code_cache_hydrate_req", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w170-hydrate-host-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    const legacyPatchedWorker = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      "const active_generated_code_retires = new Set();",
+      "let shared_code_cache;",
+      "const get_shared_code_cache = () => {",
+      "    if (!shared_code_cache) {",
+      "        try {",
+      "            shared_code_cache = createPersistentCodeCache({",
+      '                dbName: "fex-wasm-code-cache",',
+      "                maxEntries: 24576,",
+      "                maxTotalBytes: 192 * 1024 * 1024,",
+      "                onPersist: (batch) => {",
+      '                    postMessage({ type: "code_cache_put", batch }, transfer);',
+      "                },",
+      "            });",
+      "        } catch {}",
+      "    }",
+      "    return shared_code_cache;",
+      "};",
+      "void get_shared_code_cache();",
+      "const await_shared_code_cache_ready = async () => {",
+      "    const cache = get_shared_code_cache();",
+      "    if (!cache?.ready) return;",
+      "    let timer;",
+      "    try {",
+      "        await Promise.race([cache.ready, new Promise((resolve) => { timer = setTimeout(resolve, 2000); })]);",
+      "    } finally { if (timer !== undefined) clearTimeout(timer); }",
+      "};",
+      "const emit_code_cache_stats = () => {};",
+      "const retire_active_generated_code = () => { cache.flushSync?.(); };",
+      "function init(context, helpers) { return () => createGeneratedCodeImports({ codeCache: get_shared_code_cache() }); }",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), legacyPatchedWorker, "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+
+    const out = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out.workerPatched, true);
+    assert.equal(out.indexPatched, true);
+
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /setTimeout\(resolve,\s*25000\)/);
+    assert.doesNotMatch(workerAfter, /setTimeout\(resolve,\s*2000\)/);
+    assert.match(workerAfter, /hydrateFromHost:/);
+    assert.match(workerAfter, /type:\s*"code_cache_hydrate_req"/);
+
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const fn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    let getAllCalls = 0;
+    const fakeRows = [{ hash: "h1", abiKey: "", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) }];
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                objectStore() {
+                  return {
+                    getAll() {
+                      getAllCalls++;
+                      const getReq = { result: fakeRows, onsuccess: null, onerror: null };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    const handle = fn(fakeIdb);
+    const makeReq = () =>
+      new Promise((resolve) => {
+        const port = {
+          postMessage(data) {
+            resolve(data);
+          },
+          close() {},
+        };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+      });
+    const [r1, r2, r3] = await Promise.all([makeReq(), makeReq(), makeReq()]);
+    assert.equal(getAllCalls, 1);
+    assert.equal(r1.rows.length, 1);
+    assert.equal(r2.rows.length, 1);
+    assert.equal(r3.rows.length, 1);
+
+    globalThis.__fexCloseHostCodeCache();
+    const r4 = await makeReq();
+    assert.equal(getAllCalls, 2);
+    assert.equal(r4.rows.length, 1);
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
