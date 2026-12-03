@@ -27,7 +27,12 @@ function assertValidPe32Plus(exePath) {
   assert.ok(bytes.includes(Buffer.from("waveOutReset")), "expected waveOutReset import");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_OPEN_OK\n")), "expected AUDIO_PROBE_OPEN_OK");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WRITE_OK\n")), "expected AUDIO_PROBE_WRITE_OK");
-  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=1\n")), "expected AUDIO_PROBE_WHDR_DONE diagnostic");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=1\n")), "expected AUDIO_PROBE_WHDR_DONE=1 diagnostic");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=0\n")), "expected AUDIO_PROBE_WHDR_DONE=0 diagnostic");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_")), "expected AUDIO_PROBE_ failure prefix");
+  assert.ok(bytes.includes(Buffer.from("OPEN")), "expected OPEN stage string");
+  assert.ok(bytes.includes(Buffer.from("PREPARE")), "expected PREPARE stage string");
+  assert.ok(bytes.includes(Buffer.from("WRITE")), "expected WRITE stage string");
   assert.ok(bytes.includes(Buffer.from("UNPREPARE")), "expected UNPREPARE stage string");
   assert.ok(bytes.includes(Buffer.from("CLOSE")), "expected CLOSE stage string");
   assert.ok(bytes.includes(Buffer.from("_FAIL=0x")), "expected _FAIL=0x diagnostic");
@@ -49,6 +54,8 @@ test("build-audio-probe.py --dry-run emits manifest and rejects invalid options"
     assert.equal(mf.format, "PE32+");
     assert.equal(mf.machine, "AMD64");
     assert.deepEqual(mf.markers, ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"]);
+    assert.deepEqual(mf.whdrDoneMarkers, ["AUDIO_PROBE_WHDR_DONE=1", "AUDIO_PROBE_WHDR_DONE=0"]);
+    assert.deepEqual(mf.failureStages, ["OPEN", "PREPARE", "WRITE", "UNPREPARE", "CLOSE"]);
     assert.equal(mf.sampleRate, 44100);
     assert.equal(mf.channels, 1);
     assert.equal(mf.bitsPerSample, 16);
@@ -98,6 +105,13 @@ test("build-audio-probe.py compiles valid PE32+ audio_probe.exe", () => {
     assert.equal(mf.holdMs, 250);
     assert.ok(mf.sizeBytes > 0);
     assert.ok(mf.sha256);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", path.join(tmpDir, "missing_clang.exe")], {
+        stdio: "pipe",
+        env: { ...process.env, CLANG: path.join(tmpDir, "nonexistent-clang") },
+      });
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
