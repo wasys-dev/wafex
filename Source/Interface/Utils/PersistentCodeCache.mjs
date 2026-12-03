@@ -102,6 +102,7 @@ export function createPersistentCodeCache({
   }
   let hits = 0;
   let misses = 0;
+  let stores = 0;
   let bytesSaved = 0;
   let evictions = 0;
   let compileCount = 0;
@@ -430,6 +431,7 @@ export function createPersistentCodeCache({
     lastH2 = h2;
     lastLen = len;
     evictIfNeeded();
+    stores++;
     if (hasIdb && !closed) {
       void trackIdbOp(persistEntry(hash, owned));
     }
@@ -484,6 +486,7 @@ export function createPersistentCodeCache({
     lastLen = -1;
     hits = 0;
     misses = 0;
+    stores = 0;
     bytesSaved = 0;
     evictions = 0;
     compileCount = 0;
@@ -536,6 +539,7 @@ export function createPersistentCodeCache({
     return {
       hits,
       misses,
+      stores,
       hitRate: lookups > 0 ? hits / lookups : 0,
       entries: mem.size,
       maxEntries: cap,

@@ -115,6 +115,8 @@ const get_shared_code_cache = () => {
   }
   return shared_code_cache;
 };
+// Eagerly start IndexedDB hydration while the kernel boots so Round 1/2 lookups hit immediately.
+void get_shared_code_cache();
 const retire_active_generated_code = () => {
   for (const retire of active_generated_code_retires) {
     try {
@@ -125,6 +127,11 @@ const retire_active_generated_code = () => {
   if (shared_code_cache) {
     const cache = shared_code_cache;
     shared_code_cache = undefined;
+    try {
+      if (typeof postMessage === "function") {
+        postMessage({ type: "code_cache_stats", stats: cache.getStats() });
+      }
+    } catch {}
     void cache.close().catch(() => {});
   }
 };
@@ -1140,7 +1147,9 @@ const get_shared_code_cache = () => {
         }
     }
     return shared_code_cache;
-};""",
+};
+// Eagerly start IndexedDB hydration while the kernel boots so Round 1/2 lookups hit immediately.
+void get_shared_code_cache();""",
             1,
         )
 
@@ -1154,6 +1163,12 @@ const get_shared_code_cache = () => {
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;
+        try {
+            if (typeof postMessage === "function") {
+                postMessage({ type: "code_cache_stats", stats: cache.getStats() });
+            }
+        }
+        catch { }
         void cache.close().catch(() => { });
     }
 };""",

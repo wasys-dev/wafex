@@ -849,9 +849,11 @@ test("PersistentCodeCache tracks hydratedMs across rounds and fex-browser-runner
     assert.equal(s2.hydratedEntries, 1);
     assert.ok(s2.hydratedMs >= 0);
     assert.equal(s2.compileCount, 0);
+    assert.equal(s2.stores, 0);
     assert.ok(c2.getOrCompile(m1) instanceof WebAssembly.Module);
     assert.equal(c2.getStats().hits, 1);
     assert.equal(c2.getStats().hitRate, 1);
+    assert.equal(c1.getStats().stores, 1);
     await c2.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
@@ -935,7 +937,9 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.equal(out1.runnerSynced, true);
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerAfter, /createPersistentCodeCache/);
+    assert.match(workerAfter, /void get_shared_code_cache\(\);/);
     assert.match(workerAfter, /codeCache:\s*get_shared_code_cache\(\)/);
+    assert.match(workerAfter, /type:\s*"code_cache_stats"/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
 
     // 2. Re-running is idempotent (workerPatched: false)
