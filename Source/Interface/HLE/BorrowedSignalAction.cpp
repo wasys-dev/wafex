@@ -41,7 +41,7 @@ std::uint64_t BorrowedSignalActions::Syscall(FEXCore::Core::CpuStateFrame* Frame
   static_assert(sizeof(Action) == 32);
   static_assert(offsetof(Action, Handler) == 0 && offsetof(Action, Flags) == 8 &&
                 offsetof(Action, Restorer) == 16 && offsetof(Action, Mask) == 24);
-  if (SigsetSize != sizeof(std::uint64_t)) {
+  if (SigsetSize != sizeof(std::uint64_t) || (!GuestNew && !ValidSignal(Signal))) {
     return static_cast<std::uint64_t>(-EINVAL);
   }
   if (!Frame) {

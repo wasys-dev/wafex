@@ -239,5 +239,36 @@ int main() {
     ::close(FileFD);
   }
 
+  // Empty address space clone & DontFork (MADV_DONTFORK) omission.
+  {
+    WasmGuestAddressSpace EmptyParent;
+    std::unique_ptr<WasmGuestAddressSpace> EmptyChild;
+    CHECK(EmptyParent.ClonePrivateCopyForBorrowedFork(EmptyChild) == 0);
+    CHECK(EmptyChild != nullptr && EmptyChild->GetIdentity() != EmptyParent.GetIdentity());
+    std::vector<WasmGuestAddressSpace::Mapping> EmptyMaps;
+    CHECK(EmptyChild->CaptureMappings(EmptyMaps) == 0);
+    CHECK(EmptyMaps.empty());
+
+    auto DontForkBacking = WasmGuestBacking::Allocate(4096);
+    CHECK(DontForkBacking != nullptr);
+    WasmGuestAddressSpace::Mapping DontForkMap {
+      .Base = 0x80000ULL,
+      .Length = 4096,
+      .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write,
+      .BackingBase = DontForkBacking->HostBase(),
+      .BackingOwner = DontForkBacking,
+      .DontFork = true,
+    };
+    WasmGuestAddressSpace::PreparedMappings PreparedDF;
+    CHECK(EmptyParent.PrepareMappings({&DontForkMap, 1}, PreparedDF) == 0);
+    CHECK(EmptyParent.PublishMappings(std::move(PreparedDF)) == 0);
+
+    std::unique_ptr<WasmGuestAddressSpace> DFChild;
+    CHECK(EmptyParent.ClonePrivateCopyForBorrowedFork(DFChild) == 0);
+    std::vector<WasmGuestAddressSpace::Mapping> DFMaps;
+    CHECK(DFChild->CaptureMappings(DFMaps) == 0);
+    CHECK(DFMaps.empty());
+  }
+
   return 0;
 }
