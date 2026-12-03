@@ -4004,7 +4004,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
           if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
-            ensureCompute().dispatchWorkgroups(cmd.groupX, cmd.groupY, cmd.groupZ);
+            const maxWg = device.limits?.maxComputeWorkgroupsPerDimension || 65535;
+            ensureCompute().dispatchWorkgroups(
+              Math.min(maxWg, cmd.groupX >>> 0),
+              Math.min(maxWg, cmd.groupY >>> 0),
+              Math.min(maxWg, cmd.groupZ >>> 0),
+            );
             didDrawSincePush = true;
           }
           break;
@@ -4220,16 +4225,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (!isSwapchainTarget && !tex) break;
           const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
           if (meta?.isCompressed || meta?.format?.startsWith("depth")) break;
+          const is3d = tex?.dimension === "3d";
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
-          const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
-          const baseMip = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
-          const baseLayer = Math.min(cmd.baseArrayLayer || 0, maxLayers - 1);
+          const maxLayers = tex && !is3d ? Math.max(1, meta?.depthOrLayers || 1) : 1;
+          const baseMip = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
+          const baseLayer = is3d ? 0 : Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1);
           const rawLevels =
             cmd.levelCount === 0xffffffff ? maxMips - baseMip : Math.max(1, cmd.levelCount || 1);
-          const rawLayers =
-            cmd.layerCount === 0xffffffff ? maxLayers - baseLayer : Math.max(1, cmd.layerCount || 1);
+          const rawLayers = is3d
+            ? 1
+            : (cmd.layerCount === 0xffffffff ? maxLayers - baseLayer : Math.max(1, cmd.layerCount || 1));
           const levels = tex ? Math.max(1, Math.min(rawLevels, maxMips - baseMip)) : 1;
-          const layers = tex ? Math.max(1, Math.min(rawLayers, maxLayers - baseLayer)) : 1;
+          const layers = tex && !is3d ? Math.max(1, Math.min(rawLayers, maxLayers - baseLayer)) : 1;
           const clearValue = sanitizeClearColor(cmd);
           state.stats.lastClearColor = clearValue;
           const enc = ensureEncoder();
@@ -4238,11 +4245,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? (baseMip === 0 && baseLayer === 0
                   ? (resolveImageView(cmd.imageId) ?? tex.createView())
                   : tex.createView({
-                      dimension: "2d",
+                      dimension: is3d ? "3d" : "2d",
                       baseMipLevel: baseMip,
                       mipLevelCount: 1,
-                      baseArrayLayer: baseLayer,
-                      arrayLayerCount: 1,
+                      ...(is3d ? {} : { baseArrayLayer: baseLayer, arrayLayerCount: 1 }),
                     }))
               : getFrameSwapchainView();
             clearColorViewSafe(enc, view, clearValue);
@@ -4251,11 +4257,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               for (let l = 0; l < layers; l++) {
                 const view = tex?.createView
                   ? tex.createView({
-                      dimension: "2d",
+                      dimension: is3d ? "3d" : "2d",
                       baseMipLevel: baseMip + m,
                       mipLevelCount: 1,
-                      baseArrayLayer: baseLayer + l,
-                      arrayLayerCount: 1,
+                      ...(is3d ? {} : { baseArrayLayer: baseLayer + l, arrayLayerCount: 1 }),
                     })
                   : getFrameSwapchainView();
                 clearColorViewSafe(enc, view, clearValue);
@@ -4755,13 +4760,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const srcBuf = getBufferFast(cmd.srcBufferId);
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcBuf && dstBuf && cmd.sizeBytes > 0) {
-            const srcOff = Math.max(0, cmd.srcOffset || 0) & ~3;
-            const dstOff = Math.max(0, cmd.dstOffset || 0) & ~3;
+            const rawSrcOff = Math.max(0, cmd.srcOffset || 0);
+            const rawDstOff = Math.max(0, cmd.dstOffset || 0);
+            const srcOff = rawSrcOff - (rawSrcOff % 4);
+            const dstOff = rawDstOff - (rawDstOff % 4);
             const srcLimit = state.bufferSizes.get(cmd.srcBufferId);
             const dstLimit = state.bufferSizes.get(cmd.dstBufferId);
-            let copySize = (cmd.sizeBytes + 3) & ~3;
-            if (srcLimit > 0) copySize = Math.min(copySize, Math.max(0, (srcLimit - srcOff) & ~3));
-            if (dstLimit > 0) copySize = Math.min(copySize, Math.max(0, (dstLimit - dstOff) & ~3));
+            let copySize = Math.ceil(cmd.sizeBytes / 4) * 4;
+            if (srcLimit > 0) copySize = Math.min(copySize, Math.max(0, (srcLimit - srcOff) - ((srcLimit - srcOff) % 4)));
+            if (dstLimit > 0) copySize = Math.min(copySize, Math.max(0, (dstLimit - dstOff) - ((dstLimit - dstOff) % 4)));
             if (srcBuf !== dstBuf && copySize > 0) {
               ensureEncoder().copyBufferToBuffer?.(
                 srcBuf,
@@ -4773,11 +4780,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               didRecordEncoderWork = true;
             }
             const srcShadow = state.bufferShadow.get(cmd.srcBufferId);
-            if (srcShadow && cmd.srcOffset < srcShadow.byteLength) {
-              const copyLen = Math.min(cmd.sizeBytes, srcShadow.byteLength - cmd.srcOffset);
+            if (srcShadow && rawSrcOff < srcShadow.byteLength) {
+              const copyLen = Math.min(cmd.sizeBytes, srcShadow.byteLength - rawSrcOff);
               const dstBufSize = Math.max(
                 state.bufferSizes.get(cmd.dstBufferId) || 0,
-                cmd.dstOffset + copyLen,
+                rawDstOff + copyLen,
               );
               if (copyLen > 0 && dstBufSize <= 64 * 1024 * 1024) {
                 let dstShadow = state.bufferShadow.get(cmd.dstBufferId);
@@ -4788,8 +4795,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   state.bufferShadow.set(cmd.dstBufferId, dstShadow);
                 }
                 dstShadow.set(
-                  srcShadow.subarray(cmd.srcOffset, cmd.srcOffset + copyLen),
-                  cmd.dstOffset,
+                  srcShadow.subarray(rawSrcOff, rawSrcOff + copyLen),
+                  rawDstOff,
                 );
               }
             }

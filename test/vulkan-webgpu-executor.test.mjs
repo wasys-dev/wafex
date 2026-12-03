@@ -3423,3 +3423,69 @@ test("VulkanWebGPUExecutor handles VK_CMD_QUERY_OP timestamp fallback, out-of-ra
   assert.equal(resolveCalls.length, 2);
   assert.deepEqual(resolveCalls[1], { qsId: 3, first: 2, count: 2, bufSize: 32, off: 0 });
 });
+
+test("VulkanWebGPUExecutor clamps VK_CMD_DISPATCH workgroups, handles 3D VK_CMD_CLEAR_COLOR_IMAGE, and aligns VK_CMD_COPY_BUFFER offsets", () => {
+  const dispatches = [];
+  const clearViews = [];
+  const bufCopies = [];
+  const csWgsl = new TextEncoder().encode(`// WGSL\n@compute @workgroup_size(1) fn main() {}\n`);
+
+  const mockDev = {
+    limits: { maxComputeWorkgroupsPerDimension: 65535 },
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (viewDesc) => {
+        clearViews.push(viewDesc ?? { defaultView: true });
+        return { viewDesc };
+      },
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createComputePipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: (x, y, z) => dispatches.push([x, y, z]),
+        end: () => {},
+      }),
+      beginRenderPass: () => ({ end: () => {} }),
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) =>
+        bufCopies.push({ srcOff, dstOff, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 10, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 100000, groupY: 70000, groupZ: 2 },
+    // 3D texture with depth=8, mipLevels=2 -> clearing all mips/layers must only create 2 "3d" views (not 16 "2d" views)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, width: 8, height: 8, depthOrLayers: 8, vkFormat: 37, usage: 0x04, mipLevels: 2, imageType: 2, samples: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 20, baseMipLevel: -1, levelCount: 0xffffffff, baseArrayLayer: 3, layerCount: 0xffffffff, r: 1, g: 0, b: 0, a: 1 },
+    // Copy buffer with unaligned offsets (6 -> 4, 2 -> 0)
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 30, sizeBytes: 16, usage: 0x20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 31, sizeBytes: 16, usage: 0x20 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 30, dstOffset: 0, data: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 30, dstBufferId: 31, srcOffset: 6, dstOffset: 2, sizeBytes: 4 },
+  ]);
+
+  assert.deepEqual(dispatches, [[65535, 65535, 2]]);
+  assert.equal(clearViews.length, 2);
+  assert.deepEqual(clearViews[0], { dimension: "3d", baseMipLevel: 0, mipLevelCount: 1 });
+  assert.deepEqual(clearViews[1], { dimension: "3d", baseMipLevel: 1, mipLevelCount: 1 });
+  assert.equal(bufCopies.length, 1);
+  assert.deepEqual(bufCopies[0], { srcOff: 4, dstOff: 0, size: 4 });
+  assert.deepEqual(Array.from(ex.state.bufferShadow.get(31).subarray(2, 6)), [6, 7, 8, 9]);
+});
