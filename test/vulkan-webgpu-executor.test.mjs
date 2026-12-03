@@ -4845,3 +4845,93 @@ test("VulkanWebGPUExecutor keeps depth32float/depth24plus-stencil8 stencil ops c
   assert.equal(copyTexCalls[0].dst.origin.z, 1);
   assert.deepEqual(copyTexCalls[0].sz, { width: 8, height: 8, depthOrArrayLayers: 2 });
 });
+
+test("VulkanWebGPUExecutor handles all 5 primitive topologies, static/dynamic stripIndexFormat matching, and dynamic cull/frontFace switching", () => {
+  const createdPipelines = [];
+  const passPipes = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => passPipes.push(p),
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setIndexBuffer: () => {},
+        drawIndexed: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    // Static triangle-strip pipeline (flags=2 -> topoBits=1)
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, flags: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    // 1) Static triangle-strip + uint16 IB -> stripIndexFormat: "uint16"
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 4, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    // 2) Switch to uint32 IB -> stripIndexFormat: "uint32"
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, offsetBytes: 0, indexType: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 4, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    // 3) Dynamic line-strip (stateKind=2, value0=2) + cull=back (0,2) + frontFace=cw (1,1) -> stripIndexFormat: "uint32"
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 2, value0: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 0, value0: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 1, value0: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 4, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    // 4) Dynamic point-list (0), line-list (1), triangle-list (3) -> stripIndexFormat cleared
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 2, value0: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 2, value0: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 2, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 2, value0: 3 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 0, value0: 1 }, // cull=front
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 1, value0: 0 }, // frontFace=ccw
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(passPipes[1].desc.primitive.topology, "triangle-strip");
+  assert.equal(passPipes[1].desc.primitive.stripIndexFormat, "uint16");
+  assert.equal(passPipes[2].desc.primitive.topology, "triangle-strip");
+  assert.equal(passPipes[2].desc.primitive.stripIndexFormat, "uint32");
+  assert.equal(passPipes[3].desc.primitive.topology, "line-strip");
+  assert.equal(passPipes[3].desc.primitive.stripIndexFormat, "uint32");
+  assert.equal(passPipes[3].desc.primitive.cullMode, "back");
+  assert.equal(passPipes[3].desc.primitive.frontFace, "cw");
+  assert.equal(passPipes[4].desc.primitive.topology, "point-list");
+  assert.equal(passPipes[4].desc.primitive.stripIndexFormat, undefined);
+  assert.equal(passPipes[5].desc.primitive.topology, "line-list");
+  assert.equal(passPipes[5].desc.primitive.stripIndexFormat, undefined);
+  assert.equal(passPipes[6].desc.primitive.topology, "triangle-list");
+  assert.equal(passPipes[6].desc.primitive.stripIndexFormat, undefined);
+  assert.equal(passPipes[6].desc.primitive.cullMode, "front");
+  assert.equal(passPipes[6].desc.primitive.frontFace, "ccw");
+});

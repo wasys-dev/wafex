@@ -2512,11 +2512,21 @@ export function createVulkanWebGPUExecutor({
           entry.pipelineDesc.depthStencil &&
           entry.pipelineDesc.depthStencil.format !== activeRenderPassDepthFormat,
       );
+      const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
+      const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
+      const stripIndexFmt =
+        isStripTopo && cmdBoundIndexBuffer.buf && cmdBoundIndexBuffer.indexFormat
+          ? cmdBoundIndexBuffer.indexFormat
+          : "";
+      const needsStripIndexOverride = Boolean(
+        stripIndexFmt && entry.pipelineDesc.primitive?.stripIndexFormat !== stripIndexFmt,
+      );
       const hasOverride =
         needsFormatOverride ||
         mrtTargetsMismatch ||
         needsSampleCountOverride ||
         needsDepthFormatOverride ||
+        needsStripIndexOverride ||
         hasDynamicStrides ||
         negViewportY ||
         stripDepthForColorPass ||
@@ -2546,9 +2556,6 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
-      const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
-      const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
       const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
       const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
       const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
