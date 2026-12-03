@@ -140,8 +140,10 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
 const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   131: "bc1-rgba-unorm",
   132: "bc1-rgba-unorm-srgb",
-  133: "bc2-rgba-unorm",
-  134: "bc2-rgba-unorm-srgb",
+  133: "bc1-rgba-unorm",
+  134: "bc1-rgba-unorm-srgb",
+  135: "bc2-rgba-unorm",
+  136: "bc2-rgba-unorm-srgb",
   137: "bc3-rgba-unorm",
   138: "bc3-rgba-unorm-srgb",
   139: "bc4-r-unorm",
