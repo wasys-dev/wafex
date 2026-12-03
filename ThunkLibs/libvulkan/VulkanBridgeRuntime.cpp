@@ -1967,6 +1967,12 @@ void fex_vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer,
   commandBuffer->Record(FEX_GPU_VK_CMD_BIND_INDEX_BUFFER, pkt);
 }
 
+static void fex_vkCmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer buffer,
+                                      VkDeviceSize offset, VkDeviceSize size, uint32_t indexType) {
+  (void)size;
+  fex_vkCmdBindIndexBuffer(commandBuffer, buffer, offset, indexType);
+}
+
 void fex_vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount,
                    uint32_t firstVertex, uint32_t firstInstance) {
   if (!commandBuffer || !commandBuffer->recording) {
@@ -4708,6 +4714,36 @@ void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, ui
   dev->Enqueue(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
 }
 
+static void fex_vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+                                VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data) {
+  if (!commandBuffer || !dstBuffer || size == 0u) {
+    return;
+  }
+  uint64_t fill_bytes = size;
+  if (dstBuffer->size > 0u) {
+    if (dstOffset >= dstBuffer->size) {
+      return;
+    }
+    const uint64_t avail = dstBuffer->size - dstOffset;
+    if (size == VK_WHOLE_SIZE || fill_bytes > avail) {
+      fill_bytes = avail;
+    }
+  } else if (size == VK_WHOLE_SIZE) {
+    return;
+  }
+  fill_bytes &= ~uint64_t(3u);
+  if (fill_bytes == 0u) {
+    return;
+  }
+  constexpr uint64_t kMaxChunkBytes = 65536u;
+  const size_t buf_bytes = static_cast<size_t>(std::min<uint64_t>(fill_bytes, kMaxChunkBytes));
+  std::vector<uint32_t> pattern(buf_bytes / sizeof(uint32_t), data);
+  for (uint64_t off = 0u; off < fill_bytes; off += buf_bytes) {
+    const uint64_t chunk = std::min<uint64_t>(fill_bytes - off, buf_bytes);
+    fex_vkCmdUpdateBuffer(commandBuffer, dstBuffer, dstOffset + off, chunk, pattern.data());
+  }
+}
+
 void fex_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo, VkQueue* pQueue) {
   if (!pQueueInfo) {
     return;
@@ -5114,6 +5150,7 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkDestroyBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyBuffer);
   if (name == "vkCmdPushConstants") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdPushConstants);
   if (name == "vkCmdUpdateBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdUpdateBuffer);
+  if (name == "vkCmdFillBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdFillBuffer);
   if (name == "vkGetDeviceQueue2") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkGetDeviceQueue2);
   if (name == "vkDestroyCommandPool") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroyCommandPool);
   if (name == "vkFreeMemory") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkFreeMemory);
@@ -5194,6 +5231,7 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCmdBeginRenderPass") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBeginRenderPass);
   if (name == "vkCmdBindVertexBuffers") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers);
   if (name == "vkCmdBindIndexBuffer") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindIndexBuffer);
+  if (name == "vkCmdBindIndexBuffer2" || name == "vkCmdBindIndexBuffer2KHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindIndexBuffer2);
   if (name == "vkCmdDraw") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDraw);
   if (name == "vkCmdDrawIndexed") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDrawIndexed);
   if (name == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdDispatch);

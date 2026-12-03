@@ -31,9 +31,25 @@ struct GuestMapEntry {
   GuestMapEntry* next;
 };
 
+struct GuestBufferEntry {
+  VkBuffer buffer;
+  VkDeviceSize size;
+  GuestBufferEntry* next;
+};
+
 pthread_mutex_t g_guest_map_mutex = PTHREAD_MUTEX_INITIALIZER;
 GuestAllocEntry* g_guest_allocs = nullptr;
 GuestMapEntry* g_guest_maps = nullptr;
+GuestBufferEntry* g_guest_buffers = nullptr;
+
+VkDeviceSize LookupBufferSizeLocked(VkBuffer buffer) {
+  for (GuestBufferEntry* it = g_guest_buffers; it != nullptr; it = it->next) {
+    if (it->buffer == buffer) {
+      return it->size;
+    }
+  }
+  return 0;
+}
 
 VkDeviceSize LookupAllocSizeLocked(VkDeviceMemory memory) {
   for (GuestAllocEntry* it = g_guest_allocs; it != nullptr; it = it->next) {
@@ -157,7 +173,21 @@ VkResult vkQueuePresentKHR(VkQueue a, const VkPresentInfoKHR* b) {
 }
 VkResult vkCreateShaderModule(VkDevice a, const VkShaderModuleCreateInfo* b, const void* c, VkShaderModule* d) { return fex_vkCreateShaderModule(a, b, c, d); }
 void vkDestroyShaderModule(VkDevice a, VkShaderModule b, const void* c) { fex_vkDestroyShaderModule(a, b, c); }
-VkResult vkCreateBuffer(VkDevice a, const VkBufferCreateInfo* b, const void* c, VkBuffer* d) { return fex_vkCreateBuffer(a, b, c, d); }
+VkResult vkCreateBuffer(VkDevice a, const VkBufferCreateInfo* b, const void* c, VkBuffer* d) {
+  const VkResult rc = fex_vkCreateBuffer(a, b, c, d);
+  if (rc == VK_SUCCESS && b && d && *d) {
+    GuestBufferEntry* node = static_cast<GuestBufferEntry*>(calloc(1, sizeof(GuestBufferEntry)));
+    if (node) {
+      node->buffer = *d;
+      node->size = b->size;
+      pthread_mutex_lock(&g_guest_map_mutex);
+      node->next = g_guest_buffers;
+      g_guest_buffers = node;
+      pthread_mutex_unlock(&g_guest_map_mutex);
+    }
+  }
+  return rc;
+}
 VkResult vkAllocateMemory(VkDevice a, const VkMemoryAllocateInfo* b, const void* c, VkDeviceMemory* d) {
   if (VkDebugEnabled()) {
     static uint32_t alloc_count = 0;
@@ -480,7 +510,23 @@ void vkDestroyPipelineCache(VkDevice a, VkPipelineCache b, const void* c) { fex_
 void vkDestroyPipeline(VkDevice a, VkPipeline b, const void* c) { fex_vkDestroyPipeline(a, b, c); }
 void vkDestroyPipelineLayout(VkDevice a, VkPipelineLayout b, const void* c) { fex_vkDestroyPipelineLayout(a, b, c); }
 void vkDestroySwapchainKHR(VkDevice a, VkSwapchainKHR b, const void* c) { fex_vkDestroySwapchainKHR(a, b, c); }
-void vkDestroyBuffer(VkDevice a, VkBuffer b, const void* c) { fex_vkDestroyBuffer(a, b, c); }
+void vkDestroyBuffer(VkDevice a, VkBuffer b, const void* c) {
+  if (b) {
+    pthread_mutex_lock(&g_guest_map_mutex);
+    GuestBufferEntry** prev = &g_guest_buffers;
+    while (*prev) {
+      if ((*prev)->buffer == b) {
+        GuestBufferEntry* dead = *prev;
+        *prev = dead->next;
+        free(dead);
+        break;
+      }
+      prev = &(*prev)->next;
+    }
+    pthread_mutex_unlock(&g_guest_map_mutex);
+  }
+  fex_vkDestroyBuffer(a, b, c);
+}
 void vkDestroyCommandPool(VkDevice a, VkCommandPool b, const void* c) { fex_vkDestroyCommandPool(a, b, c); }
 void vkFreeMemory(VkDevice a, VkDeviceMemory b, const void* c) {
   pthread_mutex_lock(&g_guest_map_mutex);
@@ -1033,7 +1079,37 @@ VkResult vkResetDescriptorPool(VkDevice a, VkDescriptorPool b, VkFlags c) {
 VkResult vkFreeDescriptorSets(VkDevice, VkDescriptorPool, uint32_t, const void*) {
   return VK_SUCCESS;
 }
-void vkCmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {}
+void vkCmdFillBuffer(VkCommandBuffer cmd, VkBuffer dstBuffer, VkDeviceSize dstOffset,
+                     VkDeviceSize size, uint32_t data) {
+  if (!cmd || !dstBuffer || size == 0u) {
+    return;
+  }
+  VkDeviceSize fill_bytes = size;
+  if (size == VK_WHOLE_SIZE) {
+    pthread_mutex_lock(&g_guest_map_mutex);
+    const VkDeviceSize buf_sz = LookupBufferSizeLocked(dstBuffer);
+    pthread_mutex_unlock(&g_guest_map_mutex);
+    if (buf_sz <= dstOffset) {
+      return;
+    }
+    fill_bytes = buf_sz - dstOffset;
+  }
+  fill_bytes &= ~VkDeviceSize(3u);
+  if (fill_bytes == 0u) {
+    return;
+  }
+  uint32_t pattern[1024];
+  const VkDeviceSize max_chunk = sizeof(pattern);
+  const size_t init_words = static_cast<size_t>((fill_bytes < max_chunk ? fill_bytes : max_chunk) / sizeof(uint32_t));
+  for (size_t i = 0; i < init_words; ++i) {
+    pattern[i] = data;
+  }
+  for (VkDeviceSize off = 0u; off < fill_bytes; off += max_chunk) {
+    const VkDeviceSize rem = fill_bytes - off;
+    const VkDeviceSize chunk = (rem < max_chunk) ? rem : max_chunk;
+    fex_vkCmdUpdateBuffer(cmd, dstBuffer, dstOffset + off, chunk, pattern);
+  }
+}
 void vkGetRenderAreaGranularity(VkDevice, VkRenderPass, VkExtent2D* pGranularity) {
   if (pGranularity) {
     pGranularity->width = 1u;

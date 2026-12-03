@@ -2834,6 +2834,77 @@ int main() {
     fex_vkDestroyDevice(dev3, nullptr);
   }
 
+  {
+    // Wave 116: D3D11 DXVK 2.4.1 vkCmdFillBuffer, vkCmdBindIndexBuffer2KHR, vkCmdUpdateBuffer, vkCmdDrawIndexed
+    VkDevice dev4 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev4) == VK_SUCCESS && dev4 != nullptr);
+    VkQueue q4 = nullptr;
+    fex_vkGetDeviceQueue(dev4, 0u, 0u, &q4);
+    CHECK(q4 != nullptr);
+
+    using PFN_FillBuffer = void (*)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t);
+    using PFN_BindIndex2 = void (*)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t);
+    auto pfn_fill = reinterpret_cast<PFN_FillBuffer>(fex_vkGetDeviceProcAddr(dev4, "vkCmdFillBuffer"));
+    auto pfn_bind_idx2 = reinterpret_cast<PFN_BindIndex2>(fex_vkGetDeviceProcAddr(dev4, "vkCmdBindIndexBuffer2KHR"));
+    CHECK(pfn_fill != nullptr);
+    CHECK(pfn_bind_idx2 != nullptr);
+
+    VkBufferCreateInfo bci{};
+    bci.size = 64u;
+    bci.usage = 0x80u | 0x40u;
+    VkBuffer buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev4, &bci, nullptr, &buf) == VK_SUCCESS && buf != nullptr);
+
+    VkCommandPool pool = nullptr;
+    VkCommandPoolCreateInfo cpci{0, nullptr, 0, 0};
+    CHECK(fex_vkCreateCommandPool(dev4, &cpci, nullptr, &pool) == VK_SUCCESS && pool != nullptr);
+    VkCommandBuffer cmd = nullptr;
+    VkCommandBufferAllocateInfo cbai{0, nullptr, pool, 0, 1};
+    CHECK(fex_vkAllocateCommandBuffers(dev4, &cbai, &cmd) == VK_SUCCESS && cmd != nullptr);
+
+    mock.decoded.clear();
+    VkCommandBufferBeginInfo cbbi{0, nullptr, 0, nullptr};
+    CHECK(fex_vkBeginCommandBuffer(cmd, &cbbi) == VK_SUCCESS);
+    pfn_fill(cmd, buf, 16u, VK_WHOLE_SIZE, 0xDEADBEEFu);
+    const uint32_t upd[2] = {0x11223344u, 0x55667788u};
+    fex_vkCmdUpdateBuffer(cmd, buf, 0u, sizeof(upd), upd);
+    pfn_bind_idx2(cmd, buf, 8u, 56u, 0u /* UINT16 */);
+    fex_vkCmdDrawIndexed(cmd, 6u, 2u, 1u, -3, 4u);
+    CHECK(fex_vkEndCommandBuffer(cmd) == VK_SUCCESS);
+    VkSubmitInfo sub{0, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(q4, 1u, &sub, nullptr) == VK_SUCCESS);
+
+    uint32_t upload_count = 0u;
+    bool saw_fill_16 = false;
+    bool saw_upd_0 = false;
+    bool saw_bind_idx = false;
+    bool saw_draw_idx = false;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+        ++upload_count;
+        if (c.u64_2 == 16u && c.u64_3 == 48u) {
+          saw_fill_16 = true;
+        } else if (c.u64_2 == 0u && c.u64_3 == 8u) {
+          saw_upd_0 = true;
+        }
+      } else if (c.type == FEX_GPU_VK_CMD_BIND_INDEX_BUFFER) {
+        saw_bind_idx = true;
+      } else if (c.type == FEX_GPU_VK_CMD_DRAW_INDEXED && c.w0 == 6u && c.w1 == 2u) {
+        saw_draw_idx = true;
+      }
+    }
+    CHECK(upload_count == 2u);
+    CHECK(saw_fill_16);
+    CHECK(saw_upd_0);
+    CHECK(saw_bind_idx);
+    CHECK(saw_draw_idx);
+
+    fex_vkFreeCommandBuffers(dev4, pool, 1u, &cmd);
+    fex_vkDestroyCommandPool(dev4, pool, nullptr);
+    fex_vkDestroyBuffer(dev4, buf, nullptr);
+    fex_vkDestroyDevice(dev4, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
