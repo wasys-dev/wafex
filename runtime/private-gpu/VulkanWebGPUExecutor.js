@@ -83,14 +83,20 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
   9: "r8unorm",
   16: "rg8unorm",
   37: "rgba8unorm",
+  41: "rgba8uint",
+  42: "rgba8sint",
   43: "rgba8unorm-srgb",
   44: "bgra8unorm",
   50: "bgra8unorm-srgb",
   76: "r16float",
   83: "rg16float",
   97: "rgba16float",
+  98: "r32uint",
+  99: "r32sint",
   100: "r32float",
   103: "rg32float",
+  107: "rgba32uint",
+  108: "rgba32sint",
   109: "rgba32float",
   122: "rg11b10ufloat",
   124: "depth16unorm",
@@ -2381,11 +2387,18 @@ export function createVulkanWebGPUExecutor({
             depthStencil.depthCompare = dynamicState.depthCompare;
           }
         }
+        const isIntTarget = Boolean(activeRenderPassFormat && /(?:uint|sint)$/.test(activeRenderPassFormat));
         let fragment =
           needsFormatOverride && base.fragment?.targets
             ? {
                 ...base.fragment,
-                targets: base.fragment.targets.map((t) => ({ ...t, format: activeRenderPassFormat })),
+                targets: base.fragment.targets.map((t) => {
+                  if (isIntTarget) {
+                    const { blend: _ignoredBlend, ...rest } = t;
+                    return { ...rest, format: activeRenderPassFormat };
+                  }
+                  return { ...t, format: activeRenderPassFormat };
+                }),
               }
             : base.fragment;
         let vertex =
@@ -2593,17 +2606,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           { binding: 1, resource: smp },
         ],
       });
-      const pass = ensureEncoder().beginRenderPass({
-        colorAttachments: [{ view: dstView, loadOp: "load", storeOp: "store" }],
-      });
-      pass.setPipeline(blitPipeline);
-      pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
-      pass.setScissorRect?.(dstX, dstY, dstW, dstH);
-      pass.setBindGroup(0, bg);
-      pass.draw(3, 1, 0, 0);
-      pass.end();
-      didRecordEncoderWork = true;
-      return true;
+      if (!dstView || !(dstW >= 1) || !(dstH >= 1)) return false;
+      try {
+        const pass = ensureEncoder().beginRenderPass({
+          colorAttachments: [{ view: dstView, loadOp: "load", storeOp: "store" }],
+        });
+        pass.setPipeline(blitPipeline);
+        pass.setViewport?.(dstX, dstY, dstW, dstH, 0, 1);
+        pass.setScissorRect?.(dstX, dstY, dstW, dstH);
+        pass.setBindGroup(0, bg);
+        pass.draw(3, 1, 0, 0);
+        pass.end();
+        didRecordEncoderWork = true;
+        return true;
+      } catch {
+        return false;
+      }
     };
 
     for (let cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
@@ -4389,12 +4407,38 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
           const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
-            ensureEncoder().copyTextureToTexture?.(
-              { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
-              { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
-              { width: cmd.width, height: cmd.height, depthOrArrayLayers: 1 },
-            );
-            didRecordEncoderWork = true;
+            const srcFmt = state.imageMeta.get(cmd.srcImageId)?.format;
+            const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
+            const dstFmt = dstIsSwapchain
+              ? (scFmt ?? format)
+              : (state.imageMeta.get(cmd.dstImageId)?.format ?? scFmt ?? format);
+            const crossBaseFormat =
+              Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
+            let copied = false;
+            if (crossBaseFormat) {
+              const dstView = dstIsSwapchain
+                ? getFrameSwapchainView()
+                : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+              copied = blitTextureToTarget(
+                cmd.srcImageId,
+                srcTex,
+                dstView,
+                dstFmt,
+                cmd.dstX,
+                cmd.dstY,
+                cmd.width,
+                cmd.height,
+                false,
+              );
+            }
+            if (!copied) {
+              ensureEncoder().copyTextureToTexture?.(
+                { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
+                { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
+                { width: cmd.width, height: cmd.height, depthOrArrayLayers: 1 },
+              );
+              didRecordEncoderWork = true;
+            }
             if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
           }
           break;

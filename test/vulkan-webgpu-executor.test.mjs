@@ -1661,3 +1661,177 @@ test("VulkanWebGPUExecutor normalizes WGSL sampler coordinates when bound sample
     /textureSample\(s0_, smp_, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(s0_\)\)\)\);/,
   );
 });
+
+test("normalizeUnnormalizedSamplersWgsl rewrites textureSampleBias and textureSampleGrad across dimensions and skips normalized samplers", () => {
+  const src = `// WGSL
+@group(0) @binding(0) var s1d: texture_1d<f32>;
+@group(0) @binding(1) var s2d: texture_2d<f32>;
+@group(0) @binding(2) var s3d: texture_3d<f32>;
+@group(0) @binding(16) var smp: sampler;
+@group(0) @binding(17) var smpNorm: sampler;
+@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let a = textureSampleBias(s1d, smp, pos.x, -0.5);
+  let b = textureSampleBias(s2d, smp, pos.xy + vec2<f32>(1.0), 0.25);
+  let c = textureSampleGrad(s2d, smp, pos.xy, dpdx(pos.xy), dpdy(pos.xy));
+  let d = textureSampleGrad(s3d, smp, pos.xyz, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+  let e = textureSampleBias(s2d, smpNorm, pos.xy, 0.0);
+  return a + b + c + d + e;
+}`;
+  const out = normalizeUnnormalizedSamplersWgsl(src, new Set(["0:16"]));
+  assert.match(out, /textureSampleBias\(s1d, smp, \(\(pos\.x\) \/ f32\(textureDimensions\(s1d\)\)\), -0\.5\)/);
+  assert.match(out, /textureSampleBias\(s2d, smp, \(\(pos\.xy \+ vec2<f32>\(1\.0\)\) \/ vec2<f32>\(textureDimensions\(s2d\)\)\), 0\.25\)/);
+  assert.match(out, /textureSampleGrad\(s2d, smp, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(s2d\)\)\), dpdx\(pos\.xy\), dpdy\(pos\.xy\)\)/);
+  assert.match(out, /textureSampleGrad\(s3d, smp, \(\(pos\.xyz\) \/ vec3<f32>\(textureDimensions\(s3d\)\)\), vec3<f32>\(1\.0, 0\.0, 0\.0\), vec3<f32>\(0\.0, 1\.0, 0\.0\)\)/);
+  assert.match(out, /textureSampleBias\(s2d, smpNorm, pos\.xy, 0\.0\)/);
+});
+
+test("VulkanWebGPUExecutor reuses remapped shader modules and pipeline variants across multi-pass unnormalized draws", () => {
+  const createdPipelines = [];
+  const createdShaderModules = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: () => ({ destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => {
+      const mod = { code: desc.code };
+      createdShaderModules.push(mod);
+      return mod;
+    },
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`;
+  const fsWgsl = `// WGSL
+@group(0) @binding(0) var s0_: texture_2d<f32>;
+@group(0) @binding(16) var smp_: sampler;
+@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  return textureSampleGrad(s0_, smp_, pos.xy, vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0));
+}
+`;
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 64, height: 64, format: 37, usage: 0x15 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 11, imageId: 10, format: 37, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 45, flags: 1, magFilter: 0, minFilter: 0, addressModeU: 2, addressModeV: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 0, bufferId: 11, bufferOffset: 45, flags: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 98, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 128, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 98 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 128, flags: 2, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 98 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdShaderModules.length, 3);
+  assert.equal(createdPipelines.length, 2);
+});
+
+test("VulkanWebGPUExecutor falls back to loadOp=load blit on cross-format bgra8unorm/rgba8unorm VK_CMD_COPY_IMAGE and strips blend on integer target override", () => {
+  const copyCalls = [];
+  const blitPassDescs = [];
+  const createdPipelines = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: () => ({ destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({ label: desc.format }), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copyCalls.push({ src, dst, size }),
+      beginRenderPass: (desc) => {
+        blitPassDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`;
+  const fsWgsl = `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`;
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 64, height: 64, format: 37, usage: 0x15 }, // rgba8unorm
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 11, width: 64, height: 64, format: 44, usage: 0x15 }, // bgra8unorm
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 12, width: 64, height: 64, format: 50, usage: 0x15 }, // bgra8unorm-srgb
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 13, width: 64, height: 64, format: 41, usage: 0x15 }, // rgba8uint
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 20, imageId: 13, format: 41, aspectMask: 1 },
+    // Cross-base-format copy (rgba8unorm -> bgra8unorm) must blit with loadOp="load"
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 10, dstImageId: 11, srcX: 0, srcY: 0, dstX: 0, dstY: 0, width: 32, height: 32 },
+    // Same-base-format copy (bgra8unorm -> bgra8unorm-srgb) uses copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 11, dstImageId: 12, srcX: 0, srcY: 0, dstX: 0, dstY: 0, width: 32, height: 32 },
+    // Graphics pipeline with blend overridden onto rgba8uint offscreen target strips blend
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 70,
+      vsModuleId: 1,
+      fsModuleId: 2,
+      blendEnable: 1,
+      srcColorBlendFactor: 6,
+      dstColorBlendFactor: 7,
+      colorBlendOp: 0,
+      srcAlphaBlendFactor: 1,
+      dstAlphaBlendFactor: 0,
+      alphaBlendOp: 0,
+      colorWriteMask: 0xf,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 13, width: 64, height: 64, flags: 1, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 70 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(copyCalls.length, 1);
+  assert.equal(blitPassDescs.some((d) => d.colorAttachments?.[0]?.loadOp === "load"), true);
+  const intPipeline = createdPipelines.find((p) => p.fragment?.targets?.[0]?.format === "rgba8uint");
+  assert.ok(intPipeline);
+  assert.equal(intPipeline.fragment.targets[0].blend, undefined);
+});
