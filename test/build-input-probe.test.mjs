@@ -32,7 +32,7 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
   try {
     const exePath = path.join(tmpDir, "input_probe.exe");
     const mfPath = path.join(tmpDir, "manifest.json");
-    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--dry-run", "--manifest-out", mfPath], {
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "50", "--dry-run", "--manifest-out", mfPath], {
       stdio: "pipe",
     });
     assert.equal(fs.existsSync(exePath), false);
@@ -40,11 +40,19 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
     assert.equal(mf.format, "PE32+");
     assert.equal(mf.machine, "AMD64");
     assert.equal(mf.marker, "INPUT_PROBE_OK");
-    assert.deepEqual(mf.events, ["WM_KEYDOWN", "WM_MOUSEMOVE"]);
+    assert.equal(mf.holdMs, 50);
+    assert.deepEqual(mf.defines, { INPUT_PROBE_HOLD_MS: 50 });
+    assert.deepEqual(mf.events, ["WM_KEYDOWN", "WM_MOUSEMOVE", "WM_LBUTTONDOWN"]);
     assert.equal(mf.dryRun, true);
 
     assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", tmpDir, "--dry-run"], { stdio: "pipe" });
     });
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
@@ -55,6 +63,9 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
 });
 
 test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/WM_MOUSEMOVE loop", () => {
+  const src = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(src, /0x0201u\s*\/\*\s*WM_LBUTTONDOWN\s*\*\//);
+  assert.match(src, /#if INPUT_PROBE_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)INPUT_PROBE_HOLD_MS\)/);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "input-probe-build-"));
   try {
     const exePath = path.join(tmpDir, "input_probe.exe");

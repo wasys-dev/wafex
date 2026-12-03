@@ -15,6 +15,7 @@ EXPORTS
   GetCurrentProcess
   GetModuleHandleA
   GetStdHandle
+  Sleep
   TerminateProcess
   WriteFile
 """
@@ -33,6 +34,10 @@ EXPORTS
 
 INPUT_PROBE_C = r"""#include <stddef.h>
 #include <stdint.h>
+
+#ifndef INPUT_PROBE_HOLD_MS
+#define INPUT_PROBE_HOLD_MS 0
+#endif
 
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -86,6 +91,7 @@ __declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE GetCurrentProcess(void);
 __declspec(dllimport) HINSTANCE GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) void Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 
@@ -115,6 +121,7 @@ static void print_lit(const char* msg, DWORD len) {
 
 static volatile int g_got_keydown = 0;
 static volatile int g_got_mousemove = 0;
+static volatile int g_got_lbuttondown = 0;
 
 static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == 0x0100u /* WM_KEYDOWN */ && wp == 0x41u /* 'A' */) {
@@ -123,6 +130,10 @@ static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   if (msg == 0x0200u /* WM_MOUSEMOVE */ && (uint32_t)(lp & 0xffffu) == 64u && (uint32_t)((lp >> 16) & 0xffffu) == 48u) {
     g_got_mousemove = 1;
+    return 0;
+  }
+  if (msg == 0x0201u /* WM_LBUTTONDOWN */ && (wp & 1u) != 0u && (uint32_t)(lp & 0xffffu) == 64u && (uint32_t)((lp >> 16) & 0xffffu) == 48u) {
+    g_got_lbuttondown = 1;
     return 0;
   }
   return DefWindowProcA(hwnd, msg, wp, lp);
@@ -155,9 +166,10 @@ void mainCRTStartup(void) {
 
   PostMessageA(hwnd, 0x0100u /* WM_KEYDOWN */, (WPARAM)0x41u, (LPARAM)1);
   PostMessageA(hwnd, 0x0200u /* WM_MOUSEMOVE */, (WPARAM)0, (LPARAM)((48u << 16) | 64u));
+  PostMessageA(hwnd, 0x0201u /* WM_LBUTTONDOWN */, (WPARAM)1u, (LPARAM)((48u << 16) | 64u));
 
   MSG msg;
-  for (int iter = 0; iter < 64 && (!g_got_keydown || !g_got_mousemove); ++iter) {
+  for (int iter = 0; iter < 64 && (!g_got_keydown || !g_got_mousemove || !g_got_lbuttondown); ++iter) {
     while (PeekMessageA(&msg, hwnd, 0, 0, 1 /* PM_REMOVE */)) {
       TranslateMessage(&msg);
       DispatchMessageA(&msg);
@@ -166,7 +178,7 @@ void mainCRTStartup(void) {
 
   DestroyWindow(hwnd);
 
-  if (!g_got_keydown || !g_got_mousemove) {
+  if (!g_got_keydown || !g_got_mousemove || !g_got_lbuttondown) {
     static const char fail_msg[] = "INPUT_PROBE_FAIL=dispatch\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
@@ -175,6 +187,9 @@ void mainCRTStartup(void) {
 
   static const char ok_msg[] = "INPUT_PROBE_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#if INPUT_PROBE_HOLD_MS > 0
+  Sleep((DWORD)INPUT_PROBE_HOLD_MS);
+#endif
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }
@@ -201,9 +216,12 @@ def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Win64 Win32 input event-loop probe PE32+ executable")
     parser.add_argument("--output", required=True, help="Output .exe path")
+    parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after INPUT_PROBE_OK before exiting")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    if args.hold_ms < 0:
+        parser.error("--hold-ms must be >= 0")
 
     out_path = pathlib.Path(args.output).resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():
@@ -245,6 +263,7 @@ def main() -> None:
                 "-funwind-tables",
                 "-fno-stack-protector",
                 "-mno-stack-arg-probe",
+                f"-DINPUT_PROBE_HOLD_MS={int(args.hold_ms)}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -275,7 +294,9 @@ def main() -> None:
             "subsystem": "WINDOWS_CUI",
             "entryPoint": "mainCRTStartup",
             "marker": "INPUT_PROBE_OK",
-            "events": ["WM_KEYDOWN", "WM_MOUSEMOVE"],
+            "holdMs": int(args.hold_ms),
+            "defines": {"INPUT_PROBE_HOLD_MS": int(args.hold_ms)},
+            "events": ["WM_KEYDOWN", "WM_MOUSEMOVE", "WM_LBUTTONDOWN"],
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),
