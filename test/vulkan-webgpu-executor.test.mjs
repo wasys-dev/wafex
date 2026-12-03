@@ -1919,3 +1919,96 @@ test("VulkanWebGPUExecutor forwards VK_CREATE_SAMPLER mipmapFilter and hardens V
   // Flip-Y sub-rect: u0=0.0, u1=0.5 (u2x=1.0), v0=1.0, v1=0.0 (v2y=2.0)
   assert.match(blitShaders[0], /vec2<f32>\(0\.000000, 0\.000000\), vec2<f32>\(1\.000000, 0\.000000\), vec2<f32>\(0\.000000, 2\.000000\)/);
 });
+
+test("VulkanWebGPUExecutor forwards uint16/uint32 VK_CMD_BIND_INDEX_BUFFER + VK_CMD_DRAW_INDEXED offsets and clamps VK_CREATE_IMAGE_VIEW_EXT array/mip/3D views", () => {
+  const indexBinds = [];
+  const indexedDraws = [];
+  const createdViews = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (viewDesc) => {
+        createdViews.push({ texFmt: desc.format, texDim: desc.dimension, viewDesc });
+        return { viewDesc };
+      },
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setVertexBuffer: () => {},
+        setIndexBuffer: (buf, fmt, offset) => indexBinds.push({ buf, fmt, offset }),
+        drawIndexed: (indexCount, instanceCount, firstIndex, vertexOffset, firstInstance) =>
+          indexedDraws.push({ indexCount, instanceCount, firstIndex, vertexOffset, firstInstance }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`;
+  const fsWgsl = `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`;
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, size: 256, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    // 2D array texture with 4 mips and 6 layers
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 30, width: 64, height: 64, depthOrLayers: 6, mipLevels: 4, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    // View with VK_REMAINING_MIP_LEVELS / VK_REMAINING_ARRAY_LAYERS + clamped out-of-range check
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 31, imageId: 30, vkFormat: 37, aspectMask: 2, viewType: 5, baseMipLevel: 1, levelCount: 0xffffffff, baseArrayLayer: 2, layerCount: 10 },
+    // 3D texture view must omit baseArrayLayer / arrayLayerCount
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 32, width: 16, height: 16, depthOrLayers: 8, mipLevels: 2, imageType: 2, vkFormat: 37, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 33, imageId: 32, vkFormat: 37, aspectMask: 1, viewType: 2, baseMipLevel: 0, levelCount: 2, baseArrayLayer: 0, layerCount: 1 },
+    // Draw indexed without bound index buffer must be skipped cleanly
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    // uint16 index buffer with non-zero firstIndex & negative vertexOffset
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 5, indexType: 0, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 2, firstIndex: 3, vertexOffset: -4, firstInstance: 1 },
+    // uint32 index buffer
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 5, indexType: 1, offsetBytes: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 12, instanceCount: 1, firstIndex: 6, vertexOffset: 8, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(indexBinds.length, 2);
+  assert.equal(indexBinds[0].fmt, "uint16");
+  assert.equal(indexBinds[0].offset, 16);
+  assert.equal(indexBinds[1].fmt, "uint32");
+  assert.equal(indexBinds[1].offset, 64);
+
+  assert.deepEqual(indexedDraws, [
+    { indexCount: 6, instanceCount: 2, firstIndex: 3, vertexOffset: -4, firstInstance: 1 },
+    { indexCount: 12, instanceCount: 1, firstIndex: 6, vertexOffset: 8, firstInstance: 0 },
+  ]);
+
+  const arrView = createdViews.find((v) => v.viewDesc?.dimension === "2d-array");
+  assert.ok(arrView);
+  assert.equal(arrView.viewDesc.aspect, "all"); // aspectMask=2 on color texture normalized to "all"
+  assert.equal(arrView.viewDesc.baseMipLevel, 1);
+  assert.equal(arrView.viewDesc.mipLevelCount, undefined);
+  assert.equal(arrView.viewDesc.baseArrayLayer, 2);
+  assert.equal(arrView.viewDesc.arrayLayerCount, 4); // clamped from 10 to 6 - 2
+
+  const view3d = createdViews.find((v) => v.viewDesc?.dimension === "3d");
+  assert.ok(view3d);
+  assert.equal(view3d.viewDesc.baseArrayLayer, undefined);
+  assert.equal(view3d.viewDesc.arrayLayerCount, undefined);
+  assert.equal(view3d.viewDesc.mipLevelCount, 2);
+});

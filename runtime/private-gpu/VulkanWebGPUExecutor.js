@@ -2926,27 +2926,45 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = getImageFast(cmd.imageId);
           const VIEW_TYPES = ["1d", "2d", "3d", "cube", "1d-array", "2d-array", "cube-array"];
           const dimension = VIEW_TYPES[cmd.viewType] || "2d";
+          const texMeta = state.imageMeta.get(cmd.imageId);
+          const texFmt = texMeta?.format;
+          const isDepthTex = Boolean(texFmt && texFmt.startsWith("depth"));
+          const hasStencil = Boolean(texFmt && texFmt.includes("stencil"));
           const aspect =
-            cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
+            cmd.aspectMask === 2 && isDepthTex
+              ? "depth-only"
+              : cmd.aspectMask === 4 && hasStencil
+                ? "stencil-only"
+                : "all";
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
-          const texFmt = state.imageMeta.get(cmd.imageId)?.format;
           const formatAllowed =
             Boolean(mappedFmt) &&
             (!texFmt ||
               mappedFmt === texFmt ||
               Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
+          const maxMips = Math.max(1, texMeta?.mipLevels || 1);
+          const baseMipLevel = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
+          const rawLevelCount =
+            cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
+              ? Math.min(cmd.levelCount, maxMips - baseMipLevel)
+              : null;
+          const isLayeredDim = dimension !== "3d";
+          const maxLayers = isLayeredDim ? Math.max(1, texMeta?.depthOrLayers || 1) : 1;
+          const baseArrayLayer = isLayeredDim
+            ? Math.min(cmd.baseArrayLayer || 0, maxLayers - 1)
+            : 0;
+          const rawLayerCount =
+            isLayeredDim && cmd.layerCount > 0 && cmd.layerCount !== 0xffffffff
+              ? Math.min(cmd.layerCount, maxLayers - baseArrayLayer)
+              : null;
           const viewDesc = {
             dimension,
             aspect,
             ...(formatAllowed ? { format: mappedFmt } : {}),
-            baseMipLevel: cmd.baseMipLevel || 0,
-            ...(cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
-              ? { mipLevelCount: cmd.levelCount }
-              : {}),
-            baseArrayLayer: cmd.baseArrayLayer || 0,
-            ...(cmd.layerCount > 0 && cmd.layerCount !== 0xffffffff
-              ? { arrayLayerCount: cmd.layerCount }
-              : {}),
+            baseMipLevel,
+            ...(rawLevelCount && rawLevelCount > 0 ? { mipLevelCount: rawLevelCount } : {}),
+            ...(isLayeredDim ? { baseArrayLayer } : {}),
+            ...(rawLayerCount && rawLayerCount > 0 ? { arrayLayerCount: rawLayerCount } : {}),
           };
           let view = {};
           if (tex?.createView) {
@@ -3692,19 +3710,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
+            const offset = Math.max(0, cmd.offsetBytes || 0);
             cmdBoundIndexBuffer.buf = buf;
             cmdBoundIndexBuffer.indexFormat = indexFormat;
-            cmdBoundIndexBuffer.offset = cmd.offsetBytes;
+            cmdBoundIndexBuffer.offset = offset;
             if (renderPass && typeof renderPass.setIndexBuffer === "function") {
               if (
                 passLastIndexBuffer.buf !== buf ||
                 passLastIndexBuffer.indexFormat !== indexFormat ||
-                passLastIndexBuffer.offset !== cmd.offsetBytes
+                passLastIndexBuffer.offset !== offset
               ) {
                 passLastIndexBuffer.buf = buf;
                 passLastIndexBuffer.indexFormat = indexFormat;
-                passLastIndexBuffer.offset = cmd.offsetBytes;
-                renderPass.setIndexBuffer(buf, indexFormat, cmd.offsetBytes);
+                passLastIndexBuffer.offset = offset;
+                renderPass.setIndexBuffer(buf, indexFormat, offset);
               }
             }
           } else {
@@ -3720,8 +3739,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
-          if (renderPass && typeof renderPass.drawIndexed === "function") {
+          if (renderPass && typeof renderPass.drawIndexed === "function" && cmdBoundIndexBuffer.buf) {
             runDrawSafe(() => {
+              if (
+                typeof renderPass.setIndexBuffer === "function" &&
+                (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
+                  passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
+                  passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
+              ) {
+                passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
+                passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
+                passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
+                renderPass.setIndexBuffer(
+                  cmdBoundIndexBuffer.buf,
+                  cmdBoundIndexBuffer.indexFormat,
+                  cmdBoundIndexBuffer.offset,
+                );
+              }
               renderPass.drawIndexed(
                 cmd.indexCount,
                 cmd.instanceCount,
