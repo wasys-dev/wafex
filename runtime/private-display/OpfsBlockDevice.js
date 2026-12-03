@@ -80,6 +80,31 @@ function assertFullWrite(bytesWritten, expectedBytes, offset, label) {
   }
 }
 
+function isTransientLockError(err) {
+  const name = err?.name || "";
+  const msg = err?.message || String(err || "");
+  return (
+    name === "NoModificationAllowedError" ||
+    msg.includes("NoModificationAllowedError") ||
+    msg.includes("Access Handles cannot be created")
+  );
+}
+
+async function createSyncAccessHandleWithRetry(handle, maxAttempts = 6) {
+  let delayMs = 10;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await handle.createSyncAccessHandle();
+    } catch (err) {
+      if (attempt >= maxAttempts || !isTransientLockError(err)) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs * 2, 160);
+    }
+  }
+}
+
 export async function createOpfsBlockDevice(options = {}) {
   const {
     name = "fex-disk.img",
@@ -233,7 +258,7 @@ export async function createOpfsBlockDevice(options = {}) {
 
     if (typeof fileHandle.createSyncAccessHandle === "function") {
       backend = "sync-access-handle";
-      syncHandle = await fileHandle.createSyncAccessHandle();
+      syncHandle = await createSyncAccessHandleWithRetry(fileHandle);
       const existingSize = syncHandle.getSize();
       if (reset || existingSize !== capacity) {
         try {
@@ -294,10 +319,42 @@ export async function createOpfsBlockDevice(options = {}) {
       const file = await fileHandle.getFile();
       if (reset || file.size !== capacity) {
         const writable = await fileHandle.createWritable();
+        let aborted = false;
         try {
+          const hasSeed = seedBytes !== null || seedChunkReader !== null;
+          if (hasSeed) {
+            if (typeof writable.truncate === "function") {
+              await writable.truncate(0);
+            }
+            if (seedBytes !== null) {
+              for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
+                const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
+                if (isAllZeroChunk(chunk)) {
+                  seedSkippedZeroChunks += 1;
+                  continue;
+                }
+                await writable.write({ type: "write", position: off, data: chunk.slice() });
+              }
+              seededFromInitial = true;
+            } else if (seedChunkReader !== null) {
+              for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
+                const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
+                const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
+                if (chunk.byteLength !== chunkLen) {
+                  throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
+                }
+                if (isAllZeroChunk(chunk)) {
+                  seedSkippedZeroChunks += 1;
+                  continue;
+                }
+                await writable.write({ type: "write", position: off, data: chunk.slice() });
+              }
+              seededFromInitial = true;
+            }
+          }
           if (typeof writable.truncate === "function") {
             await writable.truncate(capacity);
-          } else if (seedBytes === null && seedChunkReader === null) {
+          } else if (!hasSeed || seedBytes === null || seedBytes.byteLength < capacity) {
             // Sparse fallback for mock writables without truncate().
             await writable.write({
               type: "write",
@@ -305,40 +362,26 @@ export async function createOpfsBlockDevice(options = {}) {
               data: new Uint8Array(1),
             });
           }
-          if (seedBytes !== null) {
-            for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
-              const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
-              if (isAllZeroChunk(chunk)) {
-                seedSkippedZeroChunks += 1;
-                continue;
-              }
-              await writable.write({ type: "write", position: off, data: chunk.slice() });
+        } catch (err) {
+          if (typeof writable.abort === "function") {
+            aborted = true;
+            try {
+              await writable.abort(err);
+            } catch {
+              // ignore abort errors
             }
-            if (seedBytes.byteLength < capacity && typeof writable.truncate !== "function") {
-              await writable.write({
-                type: "write",
-                position: capacity - 1,
-                data: new Uint8Array(1),
-              });
+          } else if (typeof writable.truncate === "function") {
+            try {
+              await writable.truncate(0);
+            } catch {
+              // ignore truncate errors
             }
-            seededFromInitial = true;
-          } else if (seedChunkReader !== null) {
-            for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
-              const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
-              const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
-              if (chunk.byteLength !== chunkLen) {
-                throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
-              }
-              if (isAllZeroChunk(chunk)) {
-                seedSkippedZeroChunks += 1;
-                continue;
-              }
-              await writable.write({ type: "write", position: off, data: chunk.slice() });
-            }
-            seededFromInitial = true;
           }
+          throw err;
         } finally {
-          await writable.close();
+          if (!aborted) {
+            await writable.close();
+          }
         }
       }
     }
@@ -356,6 +399,8 @@ export async function createOpfsBlockDevice(options = {}) {
   const prefetchedPages = new Set();
   const inFlightPrefetches = new Map();
   let closed = false;
+  let closing = false;
+  let closePromise = null;
   let evictions = 0;
   let cacheHits = 0;
   let cacheMisses = 0;
@@ -375,7 +420,7 @@ export async function createOpfsBlockDevice(options = {}) {
   let bytesWritten = 0;
 
   function ensureOpen() {
-    if (closed) {
+    if (closed || closing) {
       throw new Error("OpfsBlockDevice is closed");
     }
   }
@@ -633,7 +678,7 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   function scheduleReadAhead(lastPage) {
-    if (closed || maxPages <= 2) return;
+    if (closed || closing || maxPages <= 2) return;
     for (let ahead = 1; ahead <= 2; ahead++) {
       const p = lastPage + ahead;
       if (p >= totalPages || pageCache.has(p) || inFlightPrefetches.has(p)) continue;
@@ -935,34 +980,59 @@ export async function createOpfsBlockDevice(options = {}) {
       await flushInternal();
     },
     async close() {
-      if (closed) return;
-      try {
-        await flushInternal();
-      } finally {
-        closed = true;
-        if (worker) {
-          try {
-            await workerCall({ op: "close" });
-          } finally {
-            worker.terminate?.();
-            worker = null;
+      if (closePromise) return closePromise;
+      closing = true;
+      closePromise = (async () => {
+        let flushError = null;
+        let workerCloseError = null;
+        try {
+          await flushInternal();
+        } catch (err) {
+          flushError = err;
+        } finally {
+          closed = true;
+          if (worker) {
+            try {
+              await workerCall({ op: "close" });
+            } catch (err) {
+              workerCloseError = err;
+            } finally {
+              for (const entry of workerPending.values()) {
+                entry.reject(new Error("OpfsBlockDevice closed"));
+              }
+              workerPending.clear();
+              worker.onmessage = null;
+              worker.onerror = null;
+              try {
+                worker.terminate?.();
+              } catch {
+                // ignore
+              }
+              worker = null;
+            }
           }
-        }
-        if (syncHandle) {
-          try {
-            syncHandle.close();
-          } finally {
-            syncHandle = null;
+          if (syncHandle) {
+            try {
+              syncHandle.close();
+            } catch {
+              // ignore
+            } finally {
+              syncHandle = null;
+            }
           }
+          fileHandle = null;
+          pageCache.clear();
+          prefetchedPages.clear();
+          inFlightPrefetches.clear();
+          dirtySectors.clear();
+          lastPageIndex = -1;
+          lastPageBuf = null;
+          mruTailPageIndex = -1;
         }
-        pageCache.clear();
-        prefetchedPages.clear();
-        inFlightPrefetches.clear();
-        dirtySectors.clear();
-        lastPageIndex = -1;
-        lastPageBuf = null;
-        mruTailPageIndex = -1;
-      }
+        if (flushError) throw flushError;
+        if (workerCloseError) throw workerCloseError;
+      })();
+      return closePromise;
     },
     getStats() {
       let dirtyPageCount = 0;

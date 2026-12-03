@@ -1580,3 +1580,189 @@ test("OpfsBlockDevice recovers cleanly after interrupted 8 MiB seeding on both s
     }
   }
 });
+
+test("OpfsBlockDevice retries transient NoModificationAllowedError on 2-round reopen and deduplicates concurrent close()", async () => {
+  let backing = new Uint8Array(0);
+  let openHandles = 0;
+  let createHandleCalls = 0;
+  let flushFailOnce = false;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          createHandleCalls += 1;
+          if (createHandleCalls === 2 || createHandleCalls === 3) {
+            const err = new Error("Access Handles cannot be created right now");
+            err.name = "NoModificationAllowedError";
+            throw err;
+          }
+          openHandles += 1;
+          let handleClosed = false;
+          return {
+            getSize() {
+              return backing.byteLength;
+            },
+            truncate(newSize) {
+              if (handleClosed) throw new Error("closed");
+              const next = new Uint8Array(newSize);
+              next.set(backing.subarray(0, Math.min(backing.byteLength, newSize)));
+              backing = next;
+            },
+            read(target, { at = 0 } = {}) {
+              if (handleClosed) throw new Error("closed");
+              const slice = backing.subarray(at, Math.min(backing.byteLength, at + target.byteLength));
+              target.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(source, { at = 0 } = {}) {
+              if (handleClosed) throw new Error("closed");
+              if (flushFailOnce) {
+                flushFailOnce = false;
+                throw new Error("simulated write failure during close");
+              }
+              if (at + source.byteLength > backing.byteLength) {
+                const next = new Uint8Array(at + source.byteLength);
+                next.set(backing);
+                backing = next;
+              }
+              backing.set(source, at);
+              return source.byteLength;
+            },
+            flush() {},
+            close() {
+              if (!handleClosed) {
+                handleClosed = true;
+                openHandles -= 1;
+              }
+            },
+          };
+        },
+      };
+    },
+  };
+
+  // Round 1: open, write dirty data, call concurrent close() twice -> single flush & clean close
+  const dev1 = await createOpfsBlockDevice({
+    name: "two-round.img",
+    capacity: 65536,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  await dev1.write(0, new Uint8Array(512).fill(0x5a));
+  await Promise.all([dev1.close(), dev1.close()]);
+  assert.equal(openHandles, 0);
+  assert.equal(dev1.getStats().flushes, 1);
+
+  // Round 2: rapid reopen hits 2 transient NoModificationAllowedError then succeeds and sees Round 1 data
+  const dev2 = await createOpfsBlockDevice({
+    name: "two-round.img",
+    capacity: 65536,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  assert.equal(createHandleCalls, 4);
+  assert.equal(openHandles, 1);
+  const readBuf = new Uint8Array(512);
+  await dev2.read(0, readBuf);
+  assert.equal(readBuf[0], 0x5a);
+
+  // Even if dirty flush fails during close(), syncHandle must still be closed cleanly
+  await dev2.write(512, new Uint8Array(512).fill(0x7b));
+  flushFailOnce = true;
+  await assert.rejects(() => dev2.close(), /simulated write failure during close/);
+  assert.equal(openHandles, 0);
+  assert.equal(dev2.getStats().closed, true);
+});
+
+test("OpfsBlockDevice writable-stream recovers from interrupted seed without committing full capacity", async () => {
+  const DISK_BYTES = 8 * 1024 * 1024;
+  const CHUNK_BYTES = 4 * 1024 * 1024;
+  let committed = new Uint8Array(0);
+  let abortCount = 0;
+
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async getFile() {
+          return {
+            get size() {
+              return committed.byteLength;
+            },
+            slice(start, end) {
+              return {
+                async arrayBuffer() {
+                  return committed.slice(start, end).buffer;
+                },
+              };
+            },
+          };
+        },
+        async createWritable() {
+          let staging = committed.slice();
+          let finished = false;
+          return {
+            async truncate(size) {
+              const next = new Uint8Array(size);
+              next.set(staging.subarray(0, Math.min(staging.byteLength, size)));
+              staging = next;
+            },
+            async write({ position = 0, data }) {
+              const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+              if (position + bytes.byteLength > staging.byteLength) {
+                const next = new Uint8Array(position + bytes.byteLength);
+                next.set(staging);
+                staging = next;
+              }
+              staging.set(bytes, position);
+            },
+            async abort() {
+              abortCount += 1;
+              finished = true;
+            },
+            async close() {
+              if (!finished) {
+                committed = staging;
+                finished = true;
+              }
+            },
+          };
+        },
+      };
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      createOpfsBlockDevice({
+        name: "writable-recover.img",
+        capacity: DISK_BYTES,
+        storageRoot,
+        seedChunkReader: async (off, len) => {
+          if (off >= CHUNK_BYTES) throw new Error("writable chunk 2 failed");
+          return new Uint8Array(len).fill(0x33);
+        },
+      }),
+    /writable chunk 2 failed/,
+  );
+  assert.equal(abortCount, 1);
+  assert.notEqual(committed.byteLength, DISK_BYTES);
+
+  // Round 2 reopen must detect partial seed and re-seed cleanly
+  let seedCalls = 0;
+  const dev = await createOpfsBlockDevice({
+    name: "writable-recover.img",
+    capacity: DISK_BYTES,
+    storageRoot,
+    seedChunkReader: async (off, len) => {
+      seedCalls += 1;
+      return new Uint8Array(len).fill(off === 0 ? 0x11 : 0x22);
+    },
+  });
+  assert.equal(seedCalls, 2);
+  const probe = new Uint8Array(512);
+  await dev.read(CHUNK_BYTES, probe);
+  assert.equal(probe[0], 0x22);
+  await dev.close();
+});

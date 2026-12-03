@@ -55,6 +55,31 @@ const FILE_ERROR_NAMES = {
   [-16]: "FILE_ERROR_IO",
 };
 
+function isTransientLockError(err) {
+  const name = err?.name || "";
+  const msg = err?.message || String(err || "");
+  return (
+    name === "NoModificationAllowedError" ||
+    msg.includes("NoModificationAllowedError") ||
+    msg.includes("Access Handles cannot be created")
+  );
+}
+
+async function createSyncAccessHandleWithRetry(handle, maxAttempts = 6) {
+  let delayMs = 10;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await handle.createSyncAccessHandle();
+    } catch (err) {
+      if (attempt >= maxAttempts || !isTransientLockError(err)) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs * 2, 160);
+    }
+  }
+}
+
 export async function handleOpfsWorkerMessage(msg) {
   const { id, op } = msg;
 
@@ -64,31 +89,75 @@ export async function handleOpfsWorkerMessage(msg) {
       if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
         throw new RangeError("OpfsBlockWorker open requires a positive totalBytes");
       }
-      const root = await navigator.storage.getDirectory();
-      fileHandle = await root.getFileHandle(name, { create: true });
-      syncHandle = await fileHandle.createSyncAccessHandle();
-      const existingSize = syncHandle.getSize();
-      const needsSeed = Boolean(reset) || existingSize !== totalBytes;
-      if (needsSeed) {
-        if (deferFinalize) {
-          if (existingSize > 0) {
-            syncHandle.truncate(0);
-            syncHandle.flush();
+      if (syncHandle) {
+        try {
+          syncHandle.flush?.();
+        } catch {
+          // ignore flush error before reopen
+        } finally {
+          try {
+            syncHandle.close?.();
+          } catch {
+            // ignore close error before reopen
           }
-        } else {
-          if (reset && existingSize > 0) {
-            syncHandle.truncate(0);
-          }
-          syncHandle.truncate(totalBytes);
-          syncHandle.flush();
+          syncHandle = null;
+          fileHandle = null;
         }
       }
-      self.postMessage({ id, ok: true, existingSize, needsSeed });
+      const root = await navigator.storage.getDirectory();
+      fileHandle = await root.getFileHandle(name, { create: true });
+      syncHandle = await createSyncAccessHandleWithRetry(fileHandle);
+      try {
+        const existingSize = syncHandle.getSize();
+        const needsSeed = Boolean(reset) || existingSize !== totalBytes;
+        if (needsSeed) {
+          if (deferFinalize) {
+            if (existingSize > 0) {
+              syncHandle.truncate(0);
+              syncHandle.flush();
+            }
+          } else {
+            if (reset && existingSize > 0) {
+              syncHandle.truncate(0);
+            }
+            syncHandle.truncate(totalBytes);
+            syncHandle.flush();
+          }
+        }
+        self.postMessage({ id, ok: true, existingSize, needsSeed });
+      } catch (openErr) {
+        try {
+          syncHandle.close();
+        } catch {
+          // ignore
+        }
+        syncHandle = null;
+        fileHandle = null;
+        throw openErr;
+      }
       return;
     }
 
     if (!syncHandle) {
       throw new Error("OpfsBlockWorker handle is not open");
+    }
+
+    if (op === "close") {
+      try {
+        syncHandle.flush();
+      } finally {
+        try {
+          syncHandle.close();
+        } finally {
+          syncHandle = null;
+          fileHandle = null;
+          scratchBuffer = null;
+          cachedScratchLen = 0;
+          cachedScratchView = null;
+        }
+      }
+      self.postMessage({ id, ok: true });
+      return;
     }
 
     if (op === "read") {
@@ -155,21 +224,6 @@ export async function handleOpfsWorkerMessage(msg) {
         if (syncHandle.getSize() > 0) {
           syncHandle.truncate(0);
         }
-        syncHandle.flush();
-      } finally {
-        syncHandle.close();
-        syncHandle = null;
-        fileHandle = null;
-        scratchBuffer = null;
-        cachedScratchLen = 0;
-        cachedScratchView = null;
-      }
-      self.postMessage({ id, ok: true });
-      return;
-    }
-
-    if (op === "close") {
-      try {
         syncHandle.flush();
       } finally {
         syncHandle.close();

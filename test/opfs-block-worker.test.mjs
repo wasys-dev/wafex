@@ -384,3 +384,97 @@ test("OpfsBlockWorker deferFinalize keeps size != totalBytes until finalizeSeed 
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker handles transient open retry, reopen cleanup, and close cleanup", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  let openHandles = 0;
+  let createCalls = 0;
+  let throwTruncate = false;
+  const replies = [];
+  let backing = new Uint8Array(0);
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  createCalls += 1;
+                  if (createCalls === 2) {
+                    const err = new Error("NoModificationAllowedError");
+                    err.name = "NoModificationAllowedError";
+                    throw err;
+                  }
+                  openHandles += 1;
+                  let closed = false;
+                  return {
+                    getSize() {
+                      return backing.byteLength;
+                    },
+                    truncate(sz) {
+                      if (throwTruncate) throw new Error("truncate failed");
+                      backing = new Uint8Array(sz);
+                    },
+                    flush() {},
+                    close() {
+                      if (!closed) {
+                        closed = true;
+                        openHandles -= 1;
+                      }
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?t_reopen=1");
+
+    // 1. Failed open after createSyncAccessHandle must close handle cleanly
+    throwTruncate = true;
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "fail-open.img", totalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /truncate failed/);
+    assert.equal(openHandles, 0);
+
+    // 2. Subsequent open retries transient NoModificationAllowedError and succeeds
+    throwTruncate = false;
+    await handleOpfsWorkerMessage({ id: 2, op: "open", name: "fail-open.img", totalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(openHandles, 1);
+    assert.equal(createCalls, 3);
+
+    // 3. Reopen without explicit close cleans up previous handle first
+    await handleOpfsWorkerMessage({ id: 3, op: "open", name: "fail-open.img", totalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(openHandles, 1);
+
+    await handleOpfsWorkerMessage({ id: 4, op: "close" });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(openHandles, 0);
+
+    // 4. Second close after already closed reports not open
+    await handleOpfsWorkerMessage({ id: 5, op: "close" });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /not open/);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
