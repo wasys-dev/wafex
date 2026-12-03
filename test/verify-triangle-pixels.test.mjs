@@ -54,6 +54,23 @@ function pointInTri(px, py, ax, ay, bx, by, cx, cy) {
   return !(hasNeg && hasPos);
 }
 
+function runVerify(pngPath, jsonPath) {
+  let exitCode = 0;
+  try {
+    execFileSync(
+      "python3",
+      [path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py"), pngPath, "--json-out", jsonPath],
+      { encoding: "utf8" },
+    );
+  } catch (err) {
+    exitCode = err.status ?? 1;
+  }
+  return {
+    exitCode,
+    report: JSON.parse(fs.readFileSync(jsonPath, "utf8")),
+  };
+}
+
 test("verify-triangle-pixels.py passes on synthetic RGB triangle and fails on clear-only background", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-px-"));
   const goodPng = path.join(tmpDir, "good.png");
@@ -80,31 +97,114 @@ test("verify-triangle-pixels.py passes on synthetic RGB triangle and fails on cl
       }),
     );
 
-    execFileSync(
-      "python3",
-      [path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py"), goodPng, "--json-out", goodJson],
-      { encoding: "utf8" },
-    );
-    const goodReport = JSON.parse(fs.readFileSync(goodJson, "utf8"));
+    const { exitCode: goodExit, report: goodReport } = runVerify(goodPng, goodJson);
+    assert.equal(goodExit, 0);
     assert.equal(goodReport.ok, true);
     assert.equal(goodReport.cornersOk, true);
     assert.equal(goodReport.centerOk, true);
     assert.equal(goodReport.verticesOk, true);
+    assert.ok(goodReport.nonBgCount > 10000);
+    assert.deepEqual(goodReport.nonBgBBox, [40, 40, 216, 216]);
 
-    // 2. Clear-only background (no Draw) must fail
+    // 2. Clear-only background (--no-draw) must fail with zero non-bg pixels
     fs.writeFileSync(clearOnlyPng, makePng(256, 256, () => [16, 32, 64]));
-    assert.throws(() => {
-      execFileSync(
-        "python3",
-        [path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py"), clearOnlyPng, "--json-out", badJson],
-        { encoding: "utf8" },
-      );
-    });
-    const badReport = JSON.parse(fs.readFileSync(badJson, "utf8"));
+    const { exitCode: badExit, report: badReport } = runVerify(clearOnlyPng, badJson);
+    assert.equal(badExit, 1);
     assert.equal(badReport.ok, false);
     assert.equal(badReport.cornersOk, true);
     assert.equal(badReport.centerOk, false);
     assert.equal(badReport.verticesOk, false);
+    assert.equal(badReport.nonBgCount, 0);
+    assert.equal(badReport.nonBgBBox, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("verify-triangle-pixels.py reports exact nonBgCount/nonBgBBox for --no-draw edge cases", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-nodraw-"));
+  try {
+    // 1. Near-background clear within +/-20 tolerance still counts as 0 non-bg pixels
+    const nearBgPng = path.join(tmpDir, "near-bg.png");
+    const nearBgJson = path.join(tmpDir, "near-bg.json");
+    fs.writeFileSync(nearBgPng, makePng(256, 256, () => [26, 42, 74]));
+    const { exitCode: nearExit, report: nearReport } = runVerify(nearBgPng, nearBgJson);
+    assert.equal(nearExit, 1);
+    assert.equal(nearReport.ok, false);
+    assert.equal(nearReport.nonBgCount, 0);
+    assert.equal(nearReport.nonBgBBox, null);
+
+    // 2. Single-pixel artifact on clear background reports nonBgCount=1 and tight bbox
+    const singlePxPng = path.join(tmpDir, "single-px.png");
+    const singlePxJson = path.join(tmpDir, "single-px.json");
+    fs.writeFileSync(
+      singlePxPng,
+      makePng(256, 256, (x, y) => (x === 10 && y === 20 ? [255, 255, 255] : [16, 32, 64])),
+    );
+    const { exitCode: pxExit, report: pxReport } = runVerify(singlePxPng, singlePxJson);
+    assert.equal(pxExit, 1);
+    assert.equal(pxReport.ok, false);
+    assert.equal(pxReport.cornersOk, true);
+    assert.equal(pxReport.centerOk, false);
+    assert.equal(pxReport.verticesOk, false);
+    assert.equal(pxReport.nonBgCount, 1);
+    assert.deepEqual(pxReport.nonBgBBox, [10, 20, 10, 20]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("verify-triangle-pixels.py rejects non-triangle shapes and checks nonBgCount/nonBgBBox", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-reject-"));
+  try {
+    // 1. Full-frame solid red fill fails cornersOk and verticesOk
+    const fullRedPng = path.join(tmpDir, "full-red.png");
+    const fullRedJson = path.join(tmpDir, "full-red.json");
+    fs.writeFileSync(fullRedPng, makePng(256, 256, () => [255, 0, 0]));
+    const { exitCode: fullExit, report: fullReport } = runVerify(fullRedPng, fullRedJson);
+    assert.equal(fullExit, 1);
+    assert.equal(fullReport.ok, false);
+    assert.equal(fullReport.cornersOk, false);
+    assert.equal(fullReport.centerOk, true);
+    assert.equal(fullReport.verticesOk, false);
+    assert.equal(fullReport.nonBgCount, 256 * 256);
+    assert.deepEqual(fullReport.nonBgBBox, [0, 0, 255, 255]);
+
+    // 2. Centered white rectangle keeps cornersOk/centerOk true but fails verticesOk
+    const rectPng = path.join(tmpDir, "rect.png");
+    const rectJson = path.join(tmpDir, "rect.json");
+    fs.writeFileSync(
+      rectPng,
+      makePng(256, 256, (x, y) =>
+        x >= 40 && x <= 216 && y >= 40 && y <= 216 ? [255, 255, 255] : [16, 32, 64],
+      ),
+    );
+    const { exitCode: rectExit, report: rectReport } = runVerify(rectPng, rectJson);
+    assert.equal(rectExit, 1);
+    assert.equal(rectReport.ok, false);
+    assert.equal(rectReport.cornersOk, true);
+    assert.equal(rectReport.centerOk, true);
+    assert.equal(rectReport.verticesOk, false);
+    assert.equal(rectReport.nonBgCount, 177 * 177);
+    assert.deepEqual(rectReport.nonBgBBox, [40, 40, 216, 216]);
+
+    // 3. Monochrome yellow triangle has valid geometry/bbox but fails RGB vertex check
+    const monoTriPng = path.join(tmpDir, "mono-tri.png");
+    const monoTriJson = path.join(tmpDir, "mono-tri.json");
+    fs.writeFileSync(
+      monoTriPng,
+      makePng(256, 256, (x, y) =>
+        pointInTri(x, y, 128, 40, 216, 216, 40, 216) ? [255, 255, 0] : [16, 32, 64],
+      ),
+    );
+    const { exitCode: monoExit, report: monoReport } = runVerify(monoTriPng, monoTriJson);
+    assert.equal(monoExit, 1);
+    assert.equal(monoReport.ok, false);
+    assert.equal(monoReport.cornersOk, true);
+    assert.equal(monoReport.centerOk, true);
+    assert.equal(monoReport.verticesOk, false);
+    assert.ok(monoReport.nonBgCount > 10000);
+    assert.deepEqual(monoReport.nonBgBBox, [40, 40, 216, 216]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
