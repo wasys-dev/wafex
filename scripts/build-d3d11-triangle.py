@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -97,6 +98,7 @@ def main() -> None:
 
         link_cmd = [
             lld_link,
+            "/Brepro",
             "/subsystem:console",
             "/entry:mainCRTStartup",
             "/nodefaultlib",
@@ -111,11 +113,13 @@ def main() -> None:
     if args.manifest_out:
         manifest_path = pathlib.Path(args.manifest_out).resolve()
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        out_bytes = out_path.read_bytes()
         manifest = {
             "format": "PE32+",
             "machine": "AMD64",
             "output": str(out_path),
-            "sizeBytes": out_path.stat().st_size,
+            "sizeBytes": len(out_bytes),
+            "sha256": hashlib.sha256(out_bytes).hexdigest(),
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
             "clearRgb": [16, 32, 64],
