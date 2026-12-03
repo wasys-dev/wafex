@@ -80,7 +80,16 @@ async function createSyncAccessHandleWithRetry(handle, maxAttempts = 6) {
   }
 }
 
+function clearWorkerState() {
+  syncHandle = null;
+  fileHandle = null;
+  scratchBuffer = null;
+  cachedScratchLen = 0;
+  cachedScratchView = null;
+}
+
 export async function handleOpfsWorkerMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
   const { id, op } = msg;
 
   try {
@@ -138,30 +147,33 @@ export async function handleOpfsWorkerMessage(msg) {
       return;
     }
 
-    if (!syncHandle) {
-      throw new Error("OpfsBlockWorker handle is not open");
-    }
-
     if (op === "close") {
-      try {
-        syncHandle.flush();
-      } finally {
+      if (syncHandle) {
         try {
-          syncHandle.close();
+          syncHandle.flush();
         } finally {
-          syncHandle = null;
-          fileHandle = null;
-          scratchBuffer = null;
-          cachedScratchLen = 0;
-          cachedScratchView = null;
+          try {
+            syncHandle.close();
+          } finally {
+            clearWorkerState();
+          }
         }
+      } else {
+        clearWorkerState();
       }
       self.postMessage({ id, ok: true });
       return;
     }
 
+    if (!syncHandle) {
+      throw new Error("OpfsBlockWorker handle is not open");
+    }
+
     if (op === "read") {
       const { offset, length } = msg;
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+        throw new RangeError("OpfsBlockWorker read requires non-negative safe integer offset and length");
+      }
       const scratchView = getScratchView(length);
       readOpts.at = offset;
       const bytesRead = syncHandle.read(scratchView, readOpts);
@@ -177,6 +189,9 @@ export async function handleOpfsWorkerMessage(msg) {
 
     if (op === "write") {
       const { offset, buffer } = msg;
+      if (!Number.isSafeInteger(offset) || offset < 0 || !buffer) {
+        throw new RangeError("OpfsBlockWorker write requires non-negative safe integer offset and buffer");
+      }
       const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
       writeOpts.at = offset;
       const bytesWritten = syncHandle.write(view, writeOpts);
@@ -226,12 +241,11 @@ export async function handleOpfsWorkerMessage(msg) {
         }
         syncHandle.flush();
       } finally {
-        syncHandle.close();
-        syncHandle = null;
-        fileHandle = null;
-        scratchBuffer = null;
-        cachedScratchLen = 0;
-        cachedScratchView = null;
+        try {
+          syncHandle.close();
+        } finally {
+          clearWorkerState();
+        }
       }
       self.postMessage({ id, ok: true });
       return;
@@ -239,11 +253,15 @@ export async function handleOpfsWorkerMessage(msg) {
 
     throw new Error(`Unsupported OpfsBlockWorker op: ${op}`);
   } catch (err) {
-    self.postMessage({
-      id,
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    try {
+      self.postMessage({
+        id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } catch {
+      // ignore postMessage failure during error reporting
+    }
   }
 }
 

@@ -2056,3 +2056,79 @@ test("OpfsBlockDevice worker backend cleans up workerPending on postMessage thro
     else globalThis.Worker = origWorker;
   }
 });
+
+test("OpfsBlockWorker idempotent close, negative read/write bounds, and abortSeed cleanup on close throw", async () => {
+  const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js");
+  const origSelf = globalThis.self;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const replies = [];
+  let handleClosed = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  let size = 4096;
+                  return {
+                    getSize: () => size,
+                    truncate: (n) => { size = n; },
+                    flush: () => {},
+                    read: () => 0,
+                    write: (v) => v.byteLength,
+                    close: () => {
+                      handleClosed += 1;
+                      throw new Error("syncHandle.close boom");
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // 1. Idempotent close when not open must succeed cleanly
+    await handleOpfsWorkerMessage({ id: 1, op: "close" });
+    assert.deepEqual(replies.at(-1), { id: 1, ok: true });
+
+    // 2. Open, reject negative read length without 4 GiB alloc, and reject negative write offset
+    await handleOpfsWorkerMessage({ id: 2, op: "open", name: "w.img", totalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+
+    await handleOpfsWorkerMessage({ id: 3, op: "read", offset: 0, length: -1 });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /non-negative safe integer/);
+
+    await handleOpfsWorkerMessage({ id: 4, op: "write", offset: -4, buffer: new Uint8Array(4) });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /non-negative safe integer/);
+
+    // 3. abortSeed clears syncHandle even if syncHandle.close() throws; subsequent close() is idempotent
+    await handleOpfsWorkerMessage({ id: 5, op: "abortSeed" });
+    assert.equal(handleClosed, 1);
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /syncHandle\.close boom/);
+
+    await handleOpfsWorkerMessage({ id: 6, op: "close" });
+    assert.deepEqual(replies.at(-1), { id: 6, ok: true });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
+    else delete globalThis.navigator;
+  }
+});
