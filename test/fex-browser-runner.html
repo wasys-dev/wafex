@@ -12,6 +12,7 @@
   <div id="multi-windows" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;"></div>
   <div id="display-status" style="font: 12px monospace; color: #666;"></div>
   <div id="audio-status" style="font: 12px monospace; color: #666;"></div>
+  <div id="input-status" style="font: 12px monospace; color: #666;"></div>
   <div id="gpu-status" style="font: 12px monospace; color: #666;"></div>
 </div>
 <script type="module">
@@ -371,11 +372,20 @@ function setupDisplayBridge(
   const multiWinContainer = document.querySelector("#multi-windows");
   const status = document.querySelector("#display-status");
   const audioStatus = document.querySelector("#audio-status");
+  const inputStatus = document.querySelector("#input-status");
   const gpuStatus = document.querySelector("#gpu-status");
   container.hidden = false;
   let ctx = null;
   let presenter = null;
   const activeInputRings = new Set();
+  let inputEventCount = 0;
+  let inputKeyCount = 0;
+  let inputMouseCount = 0;
+  const updateInputStatus = () => {
+    if (!inputStatus) return;
+    inputStatus.textContent = `state=ready rings=${activeInputRings.size} events=${inputEventCount} keys=${inputKeyCount} mouse=${inputMouseCount}`;
+  };
+  updateInputStatus();
   window.__fexInputPushCount = 0;
   window.__fexInputRingCount = () => activeInputRings.size;
   const compositor =
@@ -497,8 +507,12 @@ function setupDisplayBridge(
   }
 
   function emitInputEvent(event) {
+    inputEventCount++;
+    if (event.type === 2 || event.type === 3) inputKeyCount++;
+    else if (event.type === 4 || event.type === 5 || event.type === 6 || event.type === 7) inputMouseCount++;
     pushToSharedRing(event);
     globalThis.__fexWaylandCompositor?.dispatchInputEvent?.(event);
+    updateInputStatus();
   }
   globalThis.__fexAttachWaylandCompositor = (wc) => {
     globalThis.__fexWaylandCompositor = wc || null;
@@ -616,6 +630,7 @@ function setupDisplayBridge(
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "display_init") {
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
+      if (msg.sharedInputRing) updateInputStatus();
       if (msg.sharedClipboardBuffer) {
         activeClipboardBuffer = msg.sharedClipboardBuffer;
         if (pendingClipboardText !== null) {
