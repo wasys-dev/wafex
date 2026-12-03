@@ -229,6 +229,16 @@ int main() {
   CHECK(vi.visualid == 0x21ul && vi.depth == 24 && vi.c_class == 4);
   CHECK(fex_XFlush(nullptr) == 0 || fex_XFlush(nullptr) == -1);
   CHECK(fex_XSync(nullptr, 0) == 0 || fex_XSync(nullptr, 0) == -1);
+  CHECK(fex_XPending(nullptr) == 0);
+  CHECK(fex_XNextEvent(nullptr, &ev) == -1);
+
+  Display* dpy2 = fex_XOpenDisplay(nullptr);
+  CHECK(dpy2 != nullptr);
+  CHECK(fex_XNextEvent(dpy2, nullptr) == -1);
+  std::memset(&ev, 0xA5, sizeof(ev));
+  CHECK(fex_XPending(dpy2) == 0);
+  CHECK(fex_XNextEvent(dpy2, &ev) == 0 && ev.type == 0);
+  fex_XCloseDisplay(dpy2);
 
   return 0;
 }
