@@ -14,7 +14,30 @@ struct FreeGuestIOBounceBuffer {
 };
 using GuestIOBounceBuffer = std::unique_ptr<std::byte, FreeGuestIOBounceBuffer>;
 
+template<typename T>
+struct FreeGuestIOAlloc {
+  void operator()(T* Ptr) const noexcept {
+    std::free(Ptr);
+  }
+};
+
+template<typename T>
+using GuestIOHeapAlloc = std::unique_ptr<T, FreeGuestIOAlloc<T>>;
+
 inline constexpr std::size_t kGuestIOStackBounceSize = 4096;
+inline constexpr std::size_t kGuestIOVectorStackCount = 16;
+
+/// Selects a stack buffer for <= StackCount elements, falling back to heap
+/// allocation for larger vector counts.
+template<typename T>
+inline T* SelectGuestIOBuffer(std::size_t Count, T* StackBuffer, std::size_t StackCount,
+                              GuestIOHeapAlloc<T>& HeapAlloc) noexcept {
+  if (StackBuffer != nullptr && Count <= StackCount) {
+    return StackBuffer;
+  }
+  HeapAlloc.reset(static_cast<T*>(std::malloc(Count * sizeof(T))));
+  return HeapAlloc.get();
+}
 
 /// Selects a stack bounce buffer for small non-direct I/O to avoid per-syscall
 /// malloc/free overhead, falling back to heap allocation for larger transfers.

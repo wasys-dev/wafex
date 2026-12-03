@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "FEXWasm/GuestIOVector.h"
+#include "FEXWasm/GuestIOBounce.h"
 
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
@@ -528,9 +529,16 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
   const std::size_t DescriptorSize = GuestWordBits == 32 ? 8 : 16;
   const std::size_t DescriptorBytes = static_cast<std::size_t>(VectorCount) * DescriptorSize;
-  RawGuestDescriptors RawDescriptors {static_cast<std::byte*>(std::malloc(DescriptorBytes))};
-  GuestEntries Entries {static_cast<GuestIOVectorEntry*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(GuestIOVectorEntry)))};
-  HostIOVectors HostVectors {static_cast<iovec*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(iovec)))};
+  constexpr std::size_t kStackIOVecCount = FEX::HLE::kGuestIOVectorStackCount;
+  std::byte StackRawDescriptors[kStackIOVecCount * 16];
+  GuestIOVectorEntry StackEntries[kStackIOVecCount];
+  iovec StackHostVectors[kStackIOVecCount];
+  FEX::HLE::GuestIOHeapAlloc<std::byte> RawDescriptorsHeap {nullptr};
+  FEX::HLE::GuestIOHeapAlloc<GuestIOVectorEntry> EntriesHeap {nullptr};
+  FEX::HLE::GuestIOHeapAlloc<iovec> HostVectorsHeap {nullptr};
+  std::byte* const RawDescriptors = FEX::HLE::SelectGuestIOBuffer(DescriptorBytes, StackRawDescriptors, sizeof(StackRawDescriptors), RawDescriptorsHeap);
+  GuestIOVectorEntry* const Entries = FEX::HLE::SelectGuestIOBuffer(static_cast<std::size_t>(VectorCount), StackEntries, kStackIOVecCount, EntriesHeap);
+  iovec* const HostVectors = FEX::HLE::SelectGuestIOBuffer(static_cast<std::size_t>(VectorCount), StackHostVectors, kStackIOVecCount, HostVectorsHeap);
   if (!RawDescriptors || !Entries || !HostVectors) {
     return ErrorResult(ENOMEM);
   }
@@ -540,7 +548,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     DescriptorAddress = static_cast<uint32_t>(DescriptorAddress);
   }
   if (!IsNumericallyValidGuestRange(DescriptorAddress, DescriptorBytes, GuestWordBits) || DescriptorAddress > UINTPTR_MAX ||
-      FEXWasmCopyFromUser(RawDescriptors.get(), reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
+      FEXWasmCopyFromUser(RawDescriptors, reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
                           DescriptorBytes) != 0) {
     return ErrorResult(EFAULT);
   }
@@ -553,7 +561,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   for (uint32_t Index = 0; Index < VectorCount; ++Index) {
     uint64_t Base {};
     uint64_t Length {};
-    if (!DecodeGuestIovec(RawDescriptors.get() + static_cast<std::size_t>(Index) * DescriptorSize,
+    if (!DecodeGuestIovec(RawDescriptors + static_cast<std::size_t>(Index) * DescriptorSize,
                          GuestWordBits, Base, Length)) {
       return ErrorResult(EINVAL);
     }
@@ -563,26 +571,25 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
     const uint64_t Remaining = GuestMaxRWCount - SelectedTotal;
     const uint64_t SelectedLength = Length < Remaining ? Length : Remaining;
-    Entries.get()[Index] = {Base, static_cast<std::size_t>(SelectedLength)};
+    Entries[Index] = {Base, static_cast<std::size_t>(SelectedLength)};
     SelectedTotal += SelectedLength;
   }
 
   const std::size_t PayloadSize = static_cast<std::size_t>(SelectedTotal);
   std::byte DummyPayload {};
-  PayloadBuffer Payload {nullptr};
-  if (PayloadSize != 0) {
-    Payload.reset(static_cast<std::byte*>(std::malloc(PayloadSize)));
-    if (!Payload) {
-      return ErrorResult(ENOMEM);
-    }
+  std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];
+  FEX::HLE::GuestIOBounceBuffer PayloadHeap {nullptr};
+  std::byte* const PayloadBase = FEX::HLE::SelectGuestIOBounceBuffer(
+      PayloadSize, &DummyPayload, StackPayload, sizeof(StackPayload), PayloadHeap);
+  if (!PayloadBase) {
+    return ErrorResult(ENOMEM);
   }
-  std::byte* PayloadBase = PayloadSize == 0 ? &DummyPayload : Payload.get();
 
   std::size_t PayloadOffset = 0;
   for (uint32_t Index = 0; Index < VectorCount; ++Index) {
-    const auto& Entry = Entries.get()[Index];
-    HostVectors.get()[Index].iov_base = PayloadBase + PayloadOffset;
-    HostVectors.get()[Index].iov_len = Entry.SelectedLength;
+    const auto& Entry = Entries[Index];
+    HostVectors[Index].iov_base = PayloadBase + PayloadOffset;
+    HostVectors[Index].iov_len = Entry.SelectedLength;
     PayloadOffset += Entry.SelectedLength;
   }
 
@@ -590,7 +597,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     // Do not hold the mapping guard over a potentially blocking host syscall.
     // Preflight every selected guest destination before reading host data.
     for (uint32_t Index = 0; Index < VectorCount; ++Index) {
-      const auto& Entry = Entries.get()[Index];
+      const auto& Entry = Entries[Index];
       if (Entry.SelectedLength != 0 &&
           FEXCore::CPU::ValidateWasmCopyToGuestRange(Frame, Entry.Base, Entry.SelectedLength) != 0) {
         return ErrorResult(EFAULT);
@@ -600,9 +607,9 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     // Snapshot every selected guest source before the single host writev call.
     PayloadOffset = 0;
     for (uint32_t Index = 0; Index < VectorCount; ++Index) {
-      const auto& Entry = Entries.get()[Index];
+      const auto& Entry = Entries[Index];
       if (Entry.SelectedLength != 0) {
-        if (FEXWasmCopyFromUser(Payload.get() + PayloadOffset,
+        if (FEXWasmCopyFromUser(PayloadBase + PayloadOffset,
                                 reinterpret_cast<const void*>(static_cast<uintptr_t>(Entry.Base)),
                                 Entry.SelectedLength) != 0) {
           return ErrorResult(EFAULT);
@@ -613,7 +620,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
 
   if (!IsRead) {
-    return GuestVectorPwrite(Frame, HostDescriptor, Entries.get(), HostVectors.get(), VectorCount, SelectedTotal, PayloadBase,
+    return GuestVectorPwrite(Frame, HostDescriptor, Entries, HostVectors, VectorCount, SelectedTotal, PayloadBase,
                              IsPositioned, Offset, IsV2, Flags);
   }
 
@@ -639,12 +646,12 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
     return ErrorResult(ESTALE);
   }
   DirectIOLayout DirectLayout;
-  if (const int Result = PrepareDirectIOLayout(ReadFD, Entries.get(), HostVectors.get(), VectorCount, SelectedTotal,
+  if (const int Result = PrepareDirectIOLayout(ReadFD, Entries, HostVectors, VectorCount, SelectedTotal,
                                                PayloadBase, true, DirectLayout);
       Result != 0) {
     return ErrorResult(-Result);
   }
-  iovec* const ReadVectors = DirectLayout.Active ? DirectLayout.Vectors.get() : HostVectors.get();
+  iovec* const ReadVectors = DirectLayout.Active ? DirectLayout.Vectors.get() : HostVectors;
   const ssize_t HostResult = HostVectorIO(ReadFD, ReadVectors,
                                           static_cast<int>(VectorCount), true, IsPositioned, Offset, IsV2, Flags);
   if (HostResult < 0) {
@@ -657,16 +664,16 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
   if (IsRead && HostResult != 0) {
     if (DirectLayout.Active) {
-      CopyDirectIOReadToDense(DirectLayout, HostVectors.get(), VectorCount, static_cast<uint64_t>(HostResult));
+      CopyDirectIOReadToDense(DirectLayout, HostVectors, VectorCount, static_cast<uint64_t>(HostResult));
     }
     uint64_t BytesRemaining = static_cast<uint64_t>(HostResult);
     PayloadOffset = 0;
     for (uint32_t Index = 0; Index < VectorCount && BytesRemaining != 0; ++Index) {
-      const auto& Entry = Entries.get()[Index];
+      const auto& Entry = Entries[Index];
       const std::size_t CopyLength = static_cast<std::size_t>(
           BytesRemaining < Entry.SelectedLength ? BytesRemaining : Entry.SelectedLength);
       if (CopyLength != 0) {
-        if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), Payload.get() + PayloadOffset,
+        if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), PayloadBase + PayloadOffset,
                               CopyLength) != 0) {
           return ErrorResult(EFAULT);
         }

@@ -66,5 +66,20 @@ int main() {
     assert(Big != nullptr && Big != StackBuf && HeapAlloc.get() == Big);
   }
 
+  // 6. GuestIOVector stack vector buffer avoids heap allocation for <= 16 iovecs.
+  {
+    std::uint64_t StackVec[FEX::HLE::kGuestIOVectorStackCount] {};
+    FEX::HLE::GuestIOHeapAlloc<std::uint64_t> HeapVec {nullptr};
+
+    assert(FEX::HLE::SelectGuestIOBuffer(1, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec) == StackVec);
+    assert(HeapVec == nullptr);
+
+    assert(FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec) == StackVec);
+    assert(HeapVec == nullptr);
+
+    std::uint64_t* BigVec = FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec);
+    assert(BigVec != nullptr && BigVec != StackVec && HeapVec.get() == BigVec);
+  }
+
   return 0;
 }
