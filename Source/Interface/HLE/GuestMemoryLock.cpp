@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestPathCopy.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -87,20 +88,12 @@ int ValidateGuestString(std::uint64_t GuestAddress) noexcept {
   if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()) {
     return EFAULT;
   }
-  const std::uintptr_t Base = static_cast<std::uintptr_t>(GuestAddress);
-  for (std::size_t Offset = 0; Offset < PATH_MAX; ++Offset) {
-    if (Offset > std::numeric_limits<std::uintptr_t>::max() - Base) {
-      return EFAULT;
-    }
-    char Ch {};
-    if (FEXWasmCopyFromUser(&Ch, reinterpret_cast<const void*>(Base + Offset), 1) != 0) {
-      return EFAULT;
-    }
-    if (Ch == '\0') {
-      return 0;
-    }
-  }
-  return ENAMETOOLONG;
+  char Scratch[PATH_MAX];
+  return FEX::HLE::CopyGuestPathChunked(GuestAddress, Scratch, sizeof(Scratch),
+                                        [](std::uint64_t Address, char* Dst, std::size_t Size) noexcept {
+                                          return FEXWasmCopyFromUser(Dst, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
+                                                                     Size);
+                                        });
 }
 } // namespace
 
@@ -141,12 +134,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicyHomeNode
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAcct64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFilename) {
+  if (GuestFilename == 0) {
+    return ErrorResult(EPERM);
+  }
+  if (Frame == nullptr || GuestFilename > std::numeric_limits<std::uintptr_t>::max()) {
+    return ErrorResult(EFAULT);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  if (GuestFilename != 0) {
-    const int Err = ValidateGuestString(GuestFilename);
-    if (Err != 0) {
-      return ErrorResult(Err);
-    }
+  const int Err = ValidateGuestString(GuestFilename);
+  if (Err != 0) {
+    return ErrorResult(Err);
   }
   return ErrorResult(EPERM);
 }
@@ -154,6 +151,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestAcct64(
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapon64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::int32_t SwapFlags) {
   (void)SwapFlags;
+  if (Frame == nullptr || GuestPath == 0 || GuestPath > std::numeric_limits<std::uintptr_t>::max()) {
+    return ErrorResult(EFAULT);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   const int Err = ValidateGuestString(GuestPath);
   if (Err != 0) {
@@ -164,6 +164,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapon64(
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSwapoff64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath) {
+  if (Frame == nullptr || GuestPath == 0 || GuestPath > std::numeric_limits<std::uintptr_t>::max()) {
+    return ErrorResult(EFAULT);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   const int Err = ValidateGuestString(GuestPath);
   if (Err != 0) {

@@ -95,5 +95,14 @@ int main() {
   assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 0) == Err(ENOSYS));
   assert(FEXWasmGuestPkeyMprotect64(&Frame, 0x10000, 0x1000, 1, 3) == Err(EINVAL));
 
+  // 5. Fast-fail checks without Frame / scope and GuestTaskAddressLimit boundary.
+  assert(FEXWasmGuestAcct64(nullptr, 0) == Err(EPERM));
+  assert(FEXWasmGuestAcct64(nullptr, PathAddr) == Err(EFAULT));
+  assert(FEXWasmGuestSwapon64(nullptr, 0, 0) == Err(EFAULT));
+  assert(FEXWasmGuestSwapoff64(nullptr, 0) == Err(EFAULT));
+  assert(FEXWasmGuestMlock264(nullptr, 0x10000, 0x2000, 2) == Err(EINVAL));
+  assert(FEXWasmGuestSetMempolicyHomeNode64(nullptr, 0x10001, 0x1000, 0, 0) == Err(EINVAL));
+  assert(FEXWasmGuestMlock64(&Frame, std::uint64_t {1} << 48, 0x1000) == Err(ENOMEM));
+
   return 0;
 }
