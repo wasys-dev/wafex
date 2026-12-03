@@ -140,8 +140,10 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
 const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   131: "bc1-rgba-unorm",
   132: "bc1-rgba-unorm-srgb",
-  133: "bc2-rgba-unorm",
-  134: "bc2-rgba-unorm-srgb",
+  133: "bc1-rgba-unorm",
+  134: "bc1-rgba-unorm-srgb",
+  135: "bc2-rgba-unorm",
+  136: "bc2-rgba-unorm-srgb",
   137: "bc3-rgba-unorm",
   138: "bc3-rgba-unorm-srgb",
   139: "bc4-r-unorm",
@@ -2697,7 +2699,13 @@ export function createVulkanWebGPUExecutor({
           primitive: prim,
           ...(depthStencil ? { depthStencil } : {}),
           ...(needsSampleCountOverride
-            ? { multisample: { ...(base.multisample || {}), count: activeRenderPassSampleCount } }
+            ? {
+                multisample: {
+                  ...(base.multisample || {}),
+                  count: activeRenderPassSampleCount,
+                  ...(activeRenderPassSampleCount <= 1 ? { alphaToCoverageEnabled: false } : {}),
+                },
+              }
             : {}),
         };
         if (!fragment) delete variantDesc.fragment;
@@ -3874,6 +3882,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   },
                 }
               : {}),
+            ...(() => {
+              const rawMs = cmd.sampleCount || cmd.samples || 1;
+              const msCount = rawMs > 1 ? 4 : 1;
+              const msMask = cmd.sampleMask !== undefined ? (cmd.sampleMask >>> 0) : 0xffffffff;
+              const alphaToCov = msCount > 1 && Boolean(cmd.alphaToCoverageEnable || cmd.alphaToCoverageEnabled);
+              if (msCount > 1 || msMask !== 0xffffffff || alphaToCov) {
+                return {
+                  multisample: {
+                    count: msCount,
+                    ...(msMask !== 0xffffffff ? { mask: msMask } : {}),
+                    ...(alphaToCov ? { alphaToCoverageEnabled: true } : {}),
+                  },
+                };
+              }
+              return {};
+            })(),
           };
           if (typeof device.createRenderPipeline !== "function") {
             break;
@@ -3894,6 +3918,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             depthCompare: pipelineDesc.depthStencil?.depthCompare ?? null,
             primitive: pipelineDesc.primitive ?? null,
             depthStencil: pipelineDesc.depthStencil ?? null,
+            multisample: pipelineDesc.multisample ?? null,
           });
           let pipeline = state.renderPipelineCache.get(pipeCacheKey);
           if (pipeline) {
@@ -4955,9 +4980,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS:
           state.depthBias = {
-            constant: cmd.constantFactor,
-            clamp: cmd.clamp,
-            slope: cmd.slopeFactor,
+            constant: Number.isFinite(cmd.constantFactor) ? Math.round(cmd.constantFactor) : 0,
+            clamp: Number.isFinite(cmd.clamp) ? cmd.clamp : 0,
+            slope: Number.isFinite(cmd.slopeFactor) ? cmd.slopeFactor : 0,
           };
           break;
         case FexGpuVulkanOpcode.VK_CMD_QUERY_OP: {

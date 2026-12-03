@@ -58,6 +58,7 @@ def main() -> None:
     parser.add_argument("--no-draw", action="store_true", help="Skip DrawIndexed(36, 0, 0) call")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
     parser.add_argument("--size", type=int, default=256, help="Square window/swapchain/depth size in pixels (64..4096)")
+    parser.add_argument("--bcn", action="store_true", help="Pre-compress 64x64 cube texture to DXGI_FORMAT_BC1_UNORM")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -84,6 +85,7 @@ def main() -> None:
         "D3D11_NO_DRAW": 1 if args.no_draw else 0,
         "D3D11_HOLD_MS": int(args.hold_ms),
         "D3D11_WINDOW_SIZE": int(args.size),
+        "D3D11_USE_BCN": 1 if args.bcn else 0,
     }
 
     if not args.dry_run:
@@ -117,6 +119,7 @@ def main() -> None:
                 f"-DD3D11_NO_DRAW={defines['D3D11_NO_DRAW']}",
                 f"-DD3D11_HOLD_MS={defines['D3D11_HOLD_MS']}",
                 f"-DD3D11_WINDOW_SIZE={defines['D3D11_WINDOW_SIZE']}",
+                f"-DD3D11_USE_BCN={defines['D3D11_USE_BCN']}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -152,6 +155,8 @@ def main() -> None:
             "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
+            "useBcn": bool(args.bcn),
+            "textureFormat": "DXGI_FORMAT_BC1_UNORM" if args.bcn else "DXGI_FORMAT_R8G8B8A8_UNORM",
             "defines": defines,
             "clearRgb": [16, 32, 64],
             "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],

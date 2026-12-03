@@ -49,7 +49,9 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
     assert.equal(mfDraw.vertexCount, 24);
     assert.equal(mfDraw.indexCount, 36);
     assert.deepEqual(mfDraw.windowSize, [320, 320]);
-    assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320 });
+    assert.equal(mfDraw.useBcn, false);
+    assert.equal(mfDraw.textureFormat, "DXGI_FORMAT_R8G8B8A8_UNORM");
+    assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_USE_BCN: 0 });
     assert.deepEqual(mfDraw.textureSize, [64, 64]);
     assert.equal(mfDraw.depthFormat, "DXGI_FORMAT_D32_FLOAT");
     assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
@@ -96,6 +98,8 @@ test("d3d11-cube-win64.c declares exact COM vtable slots and D3D11_NO_DRAW / D3D
   assert.match(src, /#if !D3D11_NO_DRAW[\s\S]*?DrawIndexed\(ctx,\s*36,\s*0,\s*0\)/);
   assert.match(src, /#ifndef D3D11_HOLD_MS/);
   assert.match(src, /#if D3D11_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)D3D11_HOLD_MS\)/);
+  assert.match(src, /#ifndef D3D11_USE_BCN/);
+  assert.match(src, /DXGI_FORMAT_BC1_UNORM/);
   for (const marker of [
     "DX11_CUBE_CREATEWIN_OK",
     "DX11_CUBE_DEVICE_OK",
@@ -171,6 +175,36 @@ test("build-d3d11-cube.py compiles positive and --no-draw Win64 PE32+ executable
     assert.equal(mfNeg.noDraw, true);
     assert.equal(mfNeg.holdMs, 50);
     assert.notEqual(mfPos.sha256, mfNeg.sha256);
+
+    const bcnExe = path.join(tmpDir, "d3d11_cube_bcn.exe");
+    const bcnMf = path.join(tmpDir, "bcn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bcnExe, "--bcn", "--manifest-out", bcnMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bcnExe);
+    const mfBcn = JSON.parse(fs.readFileSync(bcnMf, "utf8"));
+    assert.equal(mfBcn.useBcn, true);
+    assert.equal(mfBcn.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+    assert.deepEqual(mfBcn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1 });
+    assert.notEqual(mfPos.sha256, mfBcn.sha256);
+
+    const bcnNoDrawExe = path.join(tmpDir, "d3d11_cube_bcn_nodraw.exe");
+    const bcnNoDrawMf = path.join(tmpDir, "bcn_nodraw.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bcnNoDrawExe, "--bcn", "--no-draw", "--manifest-out", bcnNoDrawMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bcnNoDrawExe);
+    const mfBcnNoDraw = JSON.parse(fs.readFileSync(bcnNoDrawMf, "utf8"));
+    assert.equal(mfBcnNoDraw.noDraw, true);
+    assert.equal(mfBcnNoDraw.useBcn, true);
+    assert.equal(mfBcnNoDraw.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+    assert.deepEqual(mfBcnNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1 });
+    assert.notEqual(mfBcnNoDraw.sha256, mfBcn.sha256);
+    assert.notEqual(mfBcnNoDraw.sha256, mfNeg.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

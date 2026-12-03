@@ -377,6 +377,8 @@ def evaluate_acceptance(
     expect_negative: str | None = None,
     expected_rounds: int | None = None,
     gpu_trace: bool = False,
+    wow64_mode: str | None = None,
+    wineserver_mode: str | None = None,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -580,6 +582,16 @@ def evaluate_acceptance(
             top_cc_stats = round_cc_list[-1]
     if top_cc_stats is not None:
         summary["codeCacheStats"] = top_cc_stats
+        cc_summary = summarize_code_cache_stats(top_cc_stats, round_summaries)
+        if cc_summary is not None:
+            summary["codeCacheSummary"] = cc_summary
+    eff_wow64_mode = wow64_mode or (payload.get("wow64_mode") if isinstance(payload.get("wow64_mode"), str) else None)
+    if eff_wow64_mode:
+        summary["wow64_mode"] = eff_wow64_mode
+    eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
+    if eff_ws_mode:
+        summary["wineserver_mode"] = eff_ws_mode
+        summary["wineserver"] = {"mode": eff_ws_mode}
     audio_status = payload.get("audio_status")
     if isinstance(audio_status, str) and audio_status.strip():
         summary["audio_status"] = audio_status.strip()
@@ -734,6 +746,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(WOW64_MODE_MARKERS.keys()),
         default=None,
         help="Optional wow64-probe mode to require a specific WOW64_*_PROBE_OK marker",
+    )
+    parser.add_argument(
+        "--wineserver-mode",
+        choices=["auto", "x86_64", "wasm64"],
+        default=None,
+        help="Optional wineserver mode metadata (e.g. x86_64 or wasm64) recorded in summary JSON",
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument(
@@ -932,6 +950,73 @@ def extract_round_code_cache_stats(r_entry: dict[str, object], page_stats: objec
     if isinstance(page_stats, list) and 0 <= idx < len(page_stats):
         return page_stats[idx]
     return None
+
+
+def _compute_hit_rate(cc: dict[str, object]) -> float | None:
+    if isinstance(cc.get("hitRate"), (int, float)) and not isinstance(cc.get("hitRate"), bool):
+        return float(cc["hitRate"])
+    hits = cc.get("hits")
+    misses = cc.get("misses")
+    if (
+        isinstance(hits, (int, float))
+        and not isinstance(hits, bool)
+        and isinstance(misses, (int, float))
+        and not isinstance(misses, bool)
+        and (hits + misses) > 0
+    ):
+        return round(float(hits) / float(hits + misses), 4)
+    return None
+
+
+def summarize_code_cache_stats(
+    code_cache_stats: object,
+    round_summaries: list[dict[str, object]] | None = None,
+) -> dict[str, object] | None:
+    if not isinstance(code_cache_stats, dict):
+        return None
+    out: dict[str, object] = {}
+    for k in (
+        "hits",
+        "misses",
+        "stores",
+        "entries",
+        "idbTransactions",
+        "idbCommittedTransactions",
+        "bytesSaved",
+        "hitRate",
+    ):
+        if k in code_cache_stats:
+            out[k] = code_cache_stats[k]
+    if "hitRate" not in out:
+        hr = _compute_hit_rate(out)
+        if hr is not None:
+            out["hitRate"] = hr
+    if isinstance(round_summaries, list) and len(round_summaries) >= 2:
+        round_rates: dict[str, float] = {}
+        ordered_rates: list[float] = []
+        for idx, rs in enumerate(round_summaries):
+            if not isinstance(rs, dict):
+                continue
+            r_cc = rs.get("codeCacheStats")
+            if not isinstance(r_cc, dict):
+                continue
+            r_hr = _compute_hit_rate(r_cc)
+            if r_hr is not None:
+                r_num = rs.get("round", idx + 1)
+                round_rates[f"round{r_num}"] = r_hr
+                ordered_rates.append(r_hr)
+        if len(ordered_rates) >= 2:
+            out["roundHitRates"] = round_rates
+            out["round1HitRate"] = ordered_rates[0]
+            out["round2HitRate"] = ordered_rates[1]
+            out["hitRateDelta"] = round(ordered_rates[1] - ordered_rates[0], 4)
+    return out or None
+
+
+def format_code_cache_summary_line(code_cache_summary: object) -> str | None:
+    if not isinstance(code_cache_summary, dict) or not code_cache_summary:
+        return None
+    return f"CODE_CACHE_SUMMARY: {json.dumps(code_cache_summary, sort_keys=True)}"
 
 
 def format_code_cache_stats_line(code_cache_stats: object) -> str | None:
@@ -1360,6 +1445,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         expect_negative=args.expect_negative,
         expected_rounds=args.rounds,
         gpu_trace=args.gpu_trace,
+        wow64_mode=args.wow64_mode,
+        wineserver_mode=args.wineserver_mode,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1370,6 +1457,9 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
     if cc_line is not None:
         print(cc_line, flush=True)
+    cc_sum_line = format_code_cache_summary_line(summary.get("codeCacheSummary"))
+    if cc_sum_line is not None:
+        print(cc_sum_line, flush=True)
     print("ACCEPTANCE_SUMMARY:", json.dumps(summary), flush=True)
     print("ACCEPTANCE_TABLE:", flush=True)
     print(format_acceptance_table(summary), flush=True)
@@ -1413,6 +1503,8 @@ def main(argv: list[str] | None = None) -> int:
             expect_negative=args.expect_negative,
             expected_rounds=args.rounds if rounds_explicit else None,
             gpu_trace=args.gpu_trace,
+            wow64_mode=args.wow64_mode,
+            wineserver_mode=args.wineserver_mode,
         )
         try:
             if args.log_path is not None:

@@ -13,6 +13,10 @@
 #define D3D11_WINDOW_SIZE 256
 #endif
 
+#ifndef D3D11_USE_BCN
+#define D3D11_USE_BCN 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -635,6 +639,48 @@ void mainCRTStartup(void) {
     fail_hr("RESOURCES", hr, 4);
   }
 
+#if D3D11_USE_BCN
+  /* 64x64 4-quadrant texture pre-compressed to DXGI_FORMAT_BC1_UNORM (16x16 8-byte blocks) */
+  static const uint16_t bc1_quad_c0[4] = {
+      0xF8A2u, /* (255, 20, 20) */
+      0x17E2u, /* (20, 255, 20) */
+      0x10BFu, /* (20, 20, 255) */
+      0xFFE2u, /* (255, 255, 20) */
+  };
+  static uint8_t bc1_blocks[16 * 16 * 8];
+  for (int by = 0; by < 16; ++by) {
+    for (int bx = 0; bx < 16; ++bx) {
+      int q = ((by >= 8) ? 2 : 0) | ((bx >= 8) ? 1 : 0);
+      uint16_t c0 = bc1_quad_c0[q];
+      size_t off = (size_t)(by * 16 + bx) * 8u;
+      bc1_blocks[off + 0] = (uint8_t)(c0 & 0xFFu);
+      bc1_blocks[off + 1] = (uint8_t)((c0 >> 8) & 0xFFu);
+      bc1_blocks[off + 2] = 0u;
+      bc1_blocks[off + 3] = 0u;
+      bc1_blocks[off + 4] = 0u;
+      bc1_blocks[off + 5] = 0u;
+      bc1_blocks[off + 6] = 0u;
+      bc1_blocks[off + 7] = 0u;
+    }
+  }
+
+  D3D11_TEXTURE2D_DESC tex_desc;
+  memset(&tex_desc, 0, sizeof(tex_desc));
+  tex_desc.Width = 64;
+  tex_desc.Height = 64;
+  tex_desc.MipLevels = 1;
+  tex_desc.ArraySize = 1;
+  tex_desc.Format = 71; /* DXGI_FORMAT_BC1_UNORM */
+  tex_desc.SampleDesc.Count = 1;
+  tex_desc.SampleDesc.Quality = 0;
+  tex_desc.Usage = 0; /* D3D11_USAGE_DEFAULT */
+  tex_desc.BindFlags = 0x08u; /* D3D11_BIND_SHADER_RESOURCE */
+
+  D3D11_SUBRESOURCE_DATA tex_init;
+  memset(&tex_init, 0, sizeof(tex_init));
+  tex_init.pSysMem = bc1_blocks;
+  tex_init.SysMemPitch = 16u * 8u;
+#else
   /* 64x64 4-quadrant RGBA8 texture + SRV + Sampler */
   static uint8_t tex_pixels[64 * 64 * 4];
   for (int y = 0; y < 64; ++y) {
@@ -668,6 +714,7 @@ void mainCRTStartup(void) {
   memset(&tex_init, 0, sizeof(tex_init));
   tex_init.pSysMem = tex_pixels;
   tex_init.SysMemPitch = 64u * 4u;
+#endif
 
   ID3D11Texture2D* tex = NULL;
   hr = dev->lpVtbl->CreateTexture2D(dev, &tex_desc, &tex_init, &tex);

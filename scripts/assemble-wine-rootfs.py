@@ -288,7 +288,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         '  display_sock="/tmp/.X11-unix/X0"\n'
         "fi\n"
         'has_wineserver_socket() {\n'
-        "  for _sock in /tmp/.wine-*/server-*/socket; do\n"
+        "  for _sock in /tmp/.wine-*/server-*/socket /run/user/*/wine/server-*/socket; do\n"
         '    if [ -S "$_sock" ] || [ -e "$_sock" ]; then\n'
         "      return 0\n"
         "    fi\n"
@@ -955,7 +955,15 @@ WOW64_CORE_PE_FILES = {
     "rpcss.exe",
     "winex11.drv",
     "winewayland.drv",
+    "winealsa.drv",
+    "winepulse.drv",
+    "msacm32.drv",
     "winevulkan.dll",
+    "d3d9.dll",
+    "d3d10core.dll",
+    "d3d11.dll",
+    "dxgi.dll",
+    "opengl32.dll",
     "setupapi.dll",
     "cfgmgr32.dll",
     "powrprof.dll",

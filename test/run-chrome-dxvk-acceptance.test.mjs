@@ -2372,3 +2372,120 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hitRate fields and records --wow64-mode / --wineserver-mode metadata", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-cc-meta-"));
+  try {
+    const ccJson = path.join(dir, "multi-round-cc.json");
+    fs.writeFileSync(
+      ccJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_D3D9_DRAW_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: {
+              hits: 20,
+              misses: 80,
+              stores: 80,
+              entries: 80,
+              idbTransactions: 2,
+              idbCommittedTransactions: 2,
+              bytesSaved: 65536,
+            },
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_D3D9_DRAW_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: {
+              hits: 90,
+              misses: 10,
+              stores: 10,
+              entries: 90,
+              idbTransactions: 3,
+              idbCommittedTransactions: 3,
+              bytesSaved: 524288,
+              hitRate: 0.9,
+            },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        ccJson,
+        "--profile",
+        "wow64-probe",
+        "--wow64-mode",
+        "d3d9-draw",
+        "--wineserver-mode",
+        "wasm64",
+        "--rounds",
+        "2",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(res.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.wow64_mode, "d3d9-draw");
+    assert.equal(summary.wineserver_mode, "wasm64");
+    assert.deepEqual(summary.wineserver, { mode: "wasm64" });
+    assert.equal(summary.rounds[0].codeCacheStats.idbTransactions, 2);
+    assert.equal(summary.rounds[0].codeCacheStats.idbCommittedTransactions, 2);
+    assert.equal(summary.rounds[0].codeCacheStats.bytesSaved, 65536);
+    assert.equal(summary.rounds[1].codeCacheStats.hitRate, 0.9);
+    assert.equal(summary.codeCacheSummary.idbCommittedTransactions, 3);
+    assert.equal(summary.codeCacheSummary.bytesSaved, 524288);
+    assert.equal(summary.codeCacheSummary.hitRate, 0.9);
+    assert.equal(summary.codeCacheSummary.round1HitRate, 0.2);
+    assert.equal(summary.codeCacheSummary.round2HitRate, 0.9);
+    assert.equal(summary.codeCacheSummary.hitRateDelta, 0.7);
+    assert.deepEqual(summary.codeCacheSummary.roundHitRates, { round1: 0.2, round2: 0.9 });
+
+    const pySummaryLineCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps({
+    "line": mod.format_code_cache_summary_line({"hitRate": 0.9, "round1HitRate": 0.2, "round2HitRate": 0.9, "hitRateDelta": 0.7}),
+    "empty": mod.format_code_cache_summary_line(None),
+}))
+`;
+    const sumLineRes = JSON.parse(execFileSync("python3", ["-c", pySummaryLineCheck], { encoding: "utf8" }));
+    assert.equal(
+      sumLineRes.line,
+      'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "hitRateDelta": 0.7, "round1HitRate": 0.2, "round2HitRate": 0.9}',
+    );
+    assert.equal(sumLineRes.empty, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

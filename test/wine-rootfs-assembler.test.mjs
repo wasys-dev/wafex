@@ -1356,6 +1356,10 @@ test("assemble-wine-rootfs --include-wow64 extracts i386-windows PE DLLs without
     fs.mkdirSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows"), { recursive: true });
     fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"), "PE_NTDLL_32");
     fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"), "PE_K32_32");
+    fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/winex11.drv"), "PE_WINEX11_32");
+    fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv"), "PE_WINEWAYLAND_32");
+    fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/winealsa.drv"), "PE_WINEALSA_32");
+    fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows/conhost.exe"), "PE_CONHOST_32");
     fs.mkdirSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu"), { recursive: true });
     fs.writeFileSync(path.join(pkgRoot, "usr/lib/i386-linux-gnu/libc.so.6"), "ELF_I386_SHOULD_NOT_STAGE");
 
@@ -1380,6 +1384,10 @@ test("assemble-wine-rootfs --include-wow64 extracts i386-windows PE DLLs without
     assert.equal(manifest.includeWow64, true);
     assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"));
     assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winex11.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winealsa.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/conhost.exe"));
 
     const rootfs = path.join(workDir, "rootfs");
     assert.equal(
@@ -1417,6 +1425,10 @@ test("assemble-wine-rootfs Pass 2 --local-debs with amd64+i386 debs and --includ
     fs.mkdirSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows"), { recursive: true });
     fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"), "PE_NTDLL_32");
     fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"), "PE_K32_32");
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/winex11.drv"), "PE_WINEX11_32");
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv"), "PE_WINEWAYLAND_32");
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/winealsa.drv"), "PE_WINEALSA_32");
+    fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/wine/i386-windows/conhost.exe"), "PE_CONHOST_32");
     fs.mkdirSync(path.join(pkg32, "usr/lib/i386-linux-gnu"), { recursive: true });
     fs.writeFileSync(path.join(pkg32, "usr/lib/i386-linux-gnu/libc.so.6"), "ELF_I386_SHOULD_NOT_STAGE");
 
@@ -1443,6 +1455,10 @@ test("assemble-wine-rootfs Pass 2 --local-debs with amd64+i386 debs and --includ
     assert.deepEqual(manifest.extractedDebs, ["wine64_9.0_amd64.deb"]);
     assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll"));
     assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winex11.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/winealsa.drv"));
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/conhost.exe"));
 
     const rootfs = path.join(workDir, "rootfs");
     assert.equal(fs.readFileSync(path.join(rootfs, "usr/lib/wine/wine64"), "utf8"), "ELF_WINE64");
@@ -1748,6 +1764,32 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     });
     assert.equal(ws64PrewarmOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
     assert.equal(fs.readFileSync(ws64ArgsLog, "utf8").trim(), "-p");
+
+    // Verify /run/user/*/wine/server-*/socket also prevents duplicate wineserver spawn
+    assert.match(warmText, /\/run\/user\/\*\/wine\/server-\*\/socket/);
+    const runUserWineDir = path.join(tmpDir, "run-user-sock/0/wine/server-fe00-b8");
+    fs.mkdirSync(runUserWineDir, { recursive: true });
+    fs.writeFileSync(path.join(runUserWineDir, "socket"), "");
+    const ws64ArgsLog2 = path.join(tmpDir, "ws64.args2.log");
+    const stubWs64NoDup = path.join(tmpDir, "stub-ws64-nodup");
+    fs.writeFileSync(stubWs64NoDup, `#!/bin/sh\nprintf '%s\\n' "$*" > "${ws64ArgsLog2}"\n`, { mode: 0o755 });
+    const wrappedRunUserScript = path.join(tmpDir, "wine-desktop-warm-runuser-test");
+    fs.writeFileSync(
+      wrappedRunUserScript,
+      warmText
+        .replaceAll("/usr/lib/wine/wineserver64", stubWs64NoDup)
+        .replace("/tmp/.wine-*/server-*/socket", path.join(tmpDir, "no-tmp-wine-*/server-*/socket"))
+        .replace("/run/user/*/wine/server-*/socket", path.join(tmpDir, "run-user-sock/*/wine/server-*/socket"))
+        .replace('runner="/usr/local/bin/wine-wayland-run"', `runner="${stubWayland}"`)
+        .replace('runner="/usr/local/bin/wine-x11-run"', `runner="${stubX11}"`),
+      { mode: 0o755 },
+    );
+    const runUserOut = execFileSync(wrappedRunUserScript, ["C:\\dxvk_probe.exe"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DISPLAY: ":0" },
+    });
+    assert.equal(runUserOut.trim(), "x11 explorer.exe /desktop=Default,640x480 C:\\dxvk_probe.exe");
+    assert.equal(fs.existsSync(ws64ArgsLog2), false);
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const x11InheritWrapper = path.join(tmpDir, "wine-x11-inherit-test");

@@ -4229,8 +4229,8 @@ test("VulkanWebGPUExecutor aligns BC1..BC7 textures/mips/256B copyBufferToTextur
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
     // NPOT 6x6 BC1 (131) -> aligned to 8x8; mipLevels=2
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 6, height: 6, depthOrLayers: 1, mipLevels: 2, imageType: 1, vkFormat: 131, usage: 0x04, flags: 0 },
-    // BC2 (133), BC3 (137), BC4 (139), BC5 (141), BC7 (145)
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 133, usage: 0x04, flags: 0 },
+    // BC2 (135), BC3 (137), BC4 (139), BC5 (141), BC7 (145)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 135, usage: 0x04, flags: 0 },
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 137, usage: 0x04, flags: 0 },
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 139, usage: 0x04, flags: 0 },
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 141, usage: 0x04, flags: 0 },
@@ -4289,8 +4289,8 @@ test("VulkanWebGPUExecutor aligns BC1..BC7 textures/mips/256B copyBufferToTextur
   assert.equal(createdPipelines[0].desc.fragment.targets[0].blend, undefined);
   assert.ok(createdPipelines[1].desc.fragment.targets[0].blend);
 
-  // 2) Without texture-compression-bc, BC2/BC4/BC5/BC7 degrade safely to rgba8unorm
-  for (const fmt of [133, 139, 141, 145]) {
+  // 2) Without texture-compression-bc, BC1/BC2/BC4/BC5/BC7 degrade safely to rgba8unorm
+  for (const fmt of [133, 135, 139, 141, 145]) {
     assert.equal(vkFormatToWebGpu(fmt, { features: new Set() }), "rgba8unorm");
   }
 });
@@ -4934,4 +4934,176 @@ test("VulkanWebGPUExecutor handles all 5 primitive topologies, static/dynamic st
   assert.equal(passPipes[6].desc.primitive.stripIndexFormat, undefined);
   assert.equal(passPipes[6].desc.primitive.cullMode, "front");
   assert.equal(passPipes[6].desc.primitive.frontFace, "ccw");
+});
+
+test("VulkanWebGPUExecutor sanitizes depthBias NaN/Infinity, isolates multisample cache key, and clears alphaToCoverage on 1x RT", () => {
+  const createdPipelines = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    // 1) NaN/Infinity depthBias -> sanitized to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: Number.NaN, clamp: Number.POSITIVE_INFINITY, slopeFactor: Number.NEGATIVE_INFINITY },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    // 2) Valid depthBias + MSAA 4x + mask 0x3 + alphaToCoverageEnabled
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: 2.6, clamp: 0.01, slopeFactor: 1.5 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 11, vsModuleId: 1, fsModuleId: 2, depthEnable: 1, sampleCount: 4, sampleMask: 0x3, alphaToCoverageEnable: 1 },
+    // 3) Same shaders/depthBias but different sampleMask (0x1) -> must NOT hit pipeline 11 cache
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 12, vsModuleId: 1, fsModuleId: 2, depthEnable: 1, sampleCount: 4, sampleMask: 0x1, alphaToCoverageEnable: 1 },
+    // 4) Draw MSAA 4x alphaToCoverage pipeline onto 1x swapchain RT -> overrides count: 1, alphaToCoverageEnabled: false
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 11 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 4);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBias, 0);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBiasClamp, 0);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBiasSlopeScale, 0);
+
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBias, 3);
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBiasClamp, 0.01);
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBiasSlopeScale, 1.5);
+  assert.deepEqual(createdPipelines[1].desc.multisample, { count: 4, mask: 0x3, alphaToCoverageEnabled: true });
+
+  assert.deepEqual(createdPipelines[2].desc.multisample, { count: 4, mask: 0x1, alphaToCoverageEnabled: true });
+
+  assert.equal(createdPipelines[3].desc.multisample.count, 1);
+  assert.equal(createdPipelines[3].desc.multisample.alphaToCoverageEnabled, false);
+});
+
+test("VulkanWebGPUExecutor handles d3d11-cube --bcn 64x64 BC1_RGBA_UNORM (vkFormat=133) end-to-end and fallback", () => {
+  const createdTextures = [];
+  const createdViews = [];
+  const writeTexCalls = [];
+  const copyBufToTexCalls = [];
+
+  const makeMockDevice = (hasBc) => ({
+    features: new Set(hasBc ? ["texture-compression-bc"] : []),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => {
+      const tex = {
+        ...desc,
+        createView: (vDesc) => {
+          const view = { ...(vDesc || {}) };
+          createdViews.push({ format: desc.format, viewDesc: vDesc });
+          return view;
+        },
+        destroy: () => {},
+      };
+      createdTextures.push(tex);
+      return tex;
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => {
+        writeTexCalls.push({ format: dst.texture.format, dataLen: data.byteLength, layout, size });
+      },
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ format: dst.texture.format, src, size });
+      },
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  });
+
+  // 1) With texture-compression-bc: 64x64 BC1_RGBA_UNORM (133) -> 16x16 blocks * 8B = 2048B, bytesPerRow=128 (staging) / 256 (copyBufferToTexture)
+  const exBc = createVulkanWebGPUExecutor({
+    device: makeMockDevice(true),
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+  const bc1Data = new Uint8Array(16 * 16 * 8); // 2048 bytes
+  exBc.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 133, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 10, imageId: 10, viewType: 1, vkFormat: 133, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 10, width: 64, height: 64, mipLevel: 0, flags: 1, data: bc1Data },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 4096, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 64, height: 64, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  const bc1Tex = createdTextures.find((t) => t.format === "bc1-rgba-unorm");
+  assert.ok(bc1Tex);
+  assert.deepEqual(bc1Tex.size, [64, 64, 1]);
+  assert.equal(createdViews[0].viewDesc.format, "bc1-rgba-unorm");
+  assert.equal(writeTexCalls.length, 1);
+  assert.equal(writeTexCalls[0].format, "bc1-rgba-unorm");
+  assert.equal(writeTexCalls[0].dataLen, 2048);
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 128);
+  assert.equal(writeTexCalls[0].layout.rowsPerImage, 16);
+  assert.deepEqual(writeTexCalls[0].size, [64, 64, 1]);
+
+  assert.equal(copyBufToTexCalls.length, 1);
+  assert.equal(copyBufToTexCalls[0].format, "bc1-rgba-unorm");
+  assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
+  assert.equal(copyBufToTexCalls[0].src.rowsPerImage, 16);
+  assert.deepEqual(copyBufToTexCalls[0].size, [64, 64, 1]);
+
+  // 2) Without texture-compression-bc: 133/134 degrade cleanly to rgba8unorm (no crash on upload)
+  const exFallback = createVulkanWebGPUExecutor({
+    device: makeMockDevice(false),
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+  exFallback.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 133, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 11, imageId: 11, viewType: 1, vkFormat: 133, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 11, width: 64, height: 64, mipLevel: 0, flags: 1, data: bc1Data },
+  ]);
+  const fallbackTex = createdTextures.find((t) => t.format === "rgba8unorm");
+  assert.ok(fallbackTex);
+  assert.equal(createdViews[1].viewDesc.format, "rgba8unorm");
+  assert.equal(writeTexCalls[1].format, "rgba8unorm");
+  assert.equal(writeTexCalls[1].dataLen, 64 * 64 * 4);
+  assert.equal(writeTexCalls[1].layout.bytesPerRow, 256);
+  assert.equal(writeTexCalls[1].layout.rowsPerImage, 64);
 });
