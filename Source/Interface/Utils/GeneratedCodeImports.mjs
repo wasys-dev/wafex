@@ -87,6 +87,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (size > maxBytesBig) return 0n;
 
     const buffer = memory.buffer;
+    if (!buffer) return 0n;
     const capacity = BigInt(buffer.byteLength);
     if (bytes > capacity || size > capacity - bytes) return 0n;
 
@@ -154,15 +155,23 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function closeArenas() {
-    for (const record of arenas.values()) {
-      record.arena.close();
-      record.generations.clear();
-      record.lastGenKey = -1;
-      record.lastGenLease = null;
+    try {
+      for (const record of arenas.values()) {
+        try {
+          record.arena.close();
+        } catch {
+          // Ignore individual arena close errors so remaining arenas/caches still tear down.
+        } finally {
+          record.generations.clear();
+          record.lastGenKey = -1;
+          record.lastGenLease = null;
+        }
+      }
+    } finally {
+      arenas.clear();
+      lastArenaId = -1;
+      lastArena = null;
     }
-    arenas.clear();
-    lastArenaId = -1;
-    lastArena = null;
   }
 
   // Exec can replace the instance from inside a generated call. Existing

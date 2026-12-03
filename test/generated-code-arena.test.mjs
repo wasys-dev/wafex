@@ -463,3 +463,64 @@ test('GeneratedCodeImports + GeneratedCodeArena multi-round teardown releases le
     assert.throws(() => host.invoke(a2, 0, 0, 6n), TypeError);
   }
 });
+
+test('GeneratedCodeImports guards detached memory on publish, supports destroy/recreate rounds, and defers retire cleanup across active invoke', () => {
+  const memory = testMemory();
+  let owner;
+  let host;
+  let insideRetireObserved = false;
+
+  const mod = generatedModule([[...local0, 0x10, 0]], { helpers: ['helper'] });
+  owner = createGeneratedCodeImports({
+    memory,
+    maxArenas: 1,
+    maxSlots: 8,
+    maxBytes: 4096,
+    helpers: {
+      helper(frame) {
+        // Retire mid-invocation: nested ops must fail cleanly while active invoke unwinds
+        owner.retire();
+        insideRetireObserved =
+          host.create() === 0 &&
+          host.publish(1, 9, 256n, BigInt(mod.byteLength), 1) === 0n &&
+          host.release(1, 0) === 0 &&
+          host.destroy(1) === 0;
+        assert.throws(() => owner.close(), /cannot close generated code imports during invocation/);
+        return frame + 1n;
+      },
+    },
+  });
+  host = owner.imports.fex_jit_v1;
+
+  // Round 1: create -> publish -> release -> destroy -> recreate within maxArenas=1
+  const a1 = host.create();
+  assert.equal(a1, 1);
+  assert.equal(host.create(), 0); // maxArenas=1 enforced
+  new Uint8Array(memory.buffer).set(mod, 256);
+  assert.ok(host.publish(a1, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+  assert.equal(host.release(a1, 0), 1);
+  assert.equal(host.release(a1, 0), 0);
+  assert.equal(host.destroy(a1), 1);
+
+  const a2 = host.create();
+  assert.equal(a2, 2);
+  assert.ok(host.publish(a2, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+
+  // Detached/empty memory.buffer on publish returns 0n cleanly
+  const origDesc = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, 'buffer');
+  let detached = false;
+  Object.defineProperty(memory, 'buffer', {
+    get() {
+      return detached ? new ArrayBuffer(0) : origDesc.get.call(this);
+    },
+  });
+  detached = true;
+  assert.equal(host.publish(a2, 1, 256n, BigInt(mod.byteLength), 1), 0n);
+  detached = false;
+
+  // Invoke triggers retire() mid-call; cleanup completes once invoke returns
+  assert.equal(host.invoke(a2, 0, 0, 41n), 42n);
+  assert.equal(insideRetireObserved, true);
+  assert.throws(() => host.invoke(a2, 0, 0, 41n), TypeError);
+  owner.close(); // idempotent after deferred retire cleanup
+});
