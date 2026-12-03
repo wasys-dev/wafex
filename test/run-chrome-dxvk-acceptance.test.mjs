@@ -658,3 +658,70 @@ write_png(${JSON.stringify(triPng)}, True)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("evaluate_acceptance and format_acceptance_table surface DX11_*_FAIL and gpu_trace diagnostics", () => {
+  const pyCheck = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+payload = {
+    "result": "FAIL",
+    "timed_out": False,
+    "stalled": False,
+    "canvas_non_zero": 0,
+    "page_errors": [],
+    "rounds": [
+        {
+            "round": 1,
+            "result": "FAIL",
+            "app_exit": 1,
+            "markers": ["DX11_CREATEWIN_OK", "DX11_DEVICE_FAIL=0x80004005"],
+            "gpu_presents_delta": 0,
+            "gpu_trace": ["frame0", "frame1"],
+            "machine_closed": True,
+            "timed_out": False,
+            "stalled": False,
+            "page_errors": [],
+            "console_text": "\\n".join([
+                "DX11_CREATEWIN_OK",
+                "DX11_DEVICE_FAIL=0x80004005",
+                "DX11_SWAPCHAIN_FAIL=0x887a0001",
+                "DX11_SHADERS_FAIL=0x80070057",
+                "DX11_PRESENT_FAIL=0x887a0005",
+                "[fex-gpu-trace] submit=1",
+                "DXVK_APP_EXIT=1",
+            ]),
+        }
+    ],
+}
+ok, failures, summary = acc.evaluate_acceptance(
+    payload,
+    required_markers=acc.PROFILE_REQUIRED_MARKERS["d3d11-triangle"],
+    require_gpu_presents=1,
+    mode="accept",
+    profile="d3d11-triangle",
+)
+assert ok is False
+joined = "; ".join(failures)
+for tok in (
+    "DX11_DEVICE_FAIL=0x80004005",
+    "DX11_SWAPCHAIN_FAIL=0x887a0001",
+    "DX11_SHADERS_FAIL=0x80070057",
+    "DX11_PRESENT_FAIL=0x887a0005",
+):
+    assert tok in joined, f"missing {tok} in {joined}"
+assert summary["rounds"][0]["gpu_trace_count"] == 2
+assert summary["rounds"][0]["diag_failures"] == [
+    "DX11_DEVICE_FAIL=0x80004005",
+    "DX11_SWAPCHAIN_FAIL=0x887a0001",
+    "DX11_SHADERS_FAIL=0x80070057",
+    "DX11_PRESENT_FAIL=0x887a0005",
+]
+table = acc.format_acceptance_table(summary)
+assert "DX11_DEVICE_FAIL=0x80004005" in table
+assert "DX11_PRESENT_FAIL=0x887a0005" in table
+`;
+  execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
+});

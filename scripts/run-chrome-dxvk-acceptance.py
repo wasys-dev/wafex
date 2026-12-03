@@ -55,6 +55,20 @@ DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+
+
+def extract_diag_fail_markers(text: str, markers: object = None) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    sources = [*(str(m) for m in markers)] if isinstance(markers, list) else []
+    sources.append(text)
+    for src in sources:
+        for match in _DIAG_FAIL_MARKER_RE.findall(src):
+            if match not in seen:
+                seen.add(match)
+                found.append(match)
+    return found
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -203,6 +217,9 @@ def _evaluate_single_round(
     r_console = str(r.get("console_text") or "")
     if "::vm-test::fail" in r_console or "WINE_READY_FAIL" in r_console:
         failures.append(f"{prefix}observed failure marker in round output")
+    diag_fails = extract_diag_fail_markers(r_console, r.get("markers"))
+    if diag_fails:
+        failures.append(f"{prefix}diagnostic failure marker(s): {', '.join(diag_fails)}")
 
     r_markers = set(str(m) for m in (r.get("markers") or []))
     for marker in required_markers:
@@ -291,18 +308,28 @@ def evaluate_acceptance(
             if non_bg_count is None and isinstance(geom, dict):
                 if isinstance(geom.get("nonBg"), int) and not isinstance(geom.get("nonBg"), bool):
                     non_bg_count = geom.get("nonBg")
+            r_console_str = str(r.get("console_text") or "")
+            r_diag_fails = extract_diag_fail_markers(r_console_str, r.get("markers"))
+            r_gpu_trace = r.get("gpu_trace")
+            r_trace_count = (
+                len(r_gpu_trace)
+                if isinstance(r_gpu_trace, list)
+                else r_console_str.count("[fex-gpu-trace]")
+            )
             round_summaries.append(
                 {
                     "round": r.get("round", idx + 1),
                     "result": r.get("result"),
                     "app_exit": r.get("app_exit"),
                     "gpu_presents": r.get("gpu_presents_delta"),
+                    "gpu_trace_count": r_trace_count,
                     "machine_closed": r.get("machine_closed") is True,
                     "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
                     "nonBgCount": non_bg_count,
                     "nonBgBBox": non_bg_bbox,
                     "vertices": px.get("vertices") if isinstance(px, dict) and isinstance(px.get("vertices"), list) else None,
                     "pixel_failures": px.get("failureReasons") if isinstance(px, dict) and isinstance(px.get("failureReasons"), list) else None,
+                    "diag_failures": r_diag_fails or None,
                     "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
                     "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
                 }
@@ -324,6 +351,9 @@ def evaluate_acceptance(
         combined_text = f"{console_text}\n{log_text}"
         if "::vm-test::fail" in combined_text or "WINE_READY_FAIL" in combined_text:
             failures.append("observed ::vm-test::fail or WINE_READY_FAIL marker in guest output")
+        diag_fails = extract_diag_fail_markers(combined_text, payload.get("markers"))
+        if diag_fails:
+            failures.append(f"diagnostic failure marker(s): {', '.join(diag_fails)}")
 
         marker_set = set(str(m) for m in (payload.get("markers") or []))
         for marker in required_markers:
