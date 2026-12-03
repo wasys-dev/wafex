@@ -643,3 +643,34 @@ void main() {
   assert.match(wgsl, /@fragment/);
   assert.doesNotMatch(wgsl, /@blend_src/);
 });
+
+test("sanitizeSpirvForWebGpu strips Invariant, ClipDistance, and ShaderNonUniform/NonUniform for naga-wasm", () => {
+  const nagaPath = findNagaWasmPath();
+  assert.ok(nagaPath, "naga_spv_wgsl.wasm must exist for test");
+  const nagaCompile = createNagaSpirvCompiler(fs.readFileSync(nagaPath));
+
+  const vsSrc = `#version 450
+layout(location = 0) in vec3 inPos;
+invariant gl_Position;
+void main() {
+  gl_Position = vec4(inPos, 1.0);
+  gl_ClipDistance[0] = inPos.y + 0.5;
+}
+`;
+  const rawSpv = compileGlslToSpirv(vsSrc, "vert");
+  const sanitized = sanitizeSpirvForWebGpu(rawSpv);
+  assert.ok(sanitized.byteLength < rawSpv.byteLength);
+  const wgsl = nagaCompile(sanitized);
+  assert.match(wgsl, /@vertex/);
+  assert.match(wgsl, /@builtin\(position\)/);
+
+  // Also verify synthetic OpCapability ShaderNonUniform (5301) + OpDecorate NonUniform (5300) are stripped
+  const synth = new Uint32Array([
+    0x07230203, 0x00010000, 0, 4, 0,
+    (2 << 16) | 17, 5301, // OpCapability ShaderNonUniform
+    (3 << 16) | 71, 1, 5300, // OpDecorate %1 NonUniform
+    (3 << 16) | 71, 2, 18, // OpDecorate %2 Invariant
+  ]);
+  const outSynth = sanitizeSpirvForWebGpu(new Uint8Array(synth.buffer));
+  assert.equal(outSynth.byteLength, 20); // header only, all 3 stripped
+});

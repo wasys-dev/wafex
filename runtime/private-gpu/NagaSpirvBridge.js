@@ -24,11 +24,12 @@ const OP_SAMPLED_IMAGE = 86;
 const OP_LABEL = 248;
 const OP_KILL = 252;
 const CAP_DRAW_PARAMETERS = 4427;
+const CAP_SHADER_NON_UNIFORM = 5301;
 const CAP_DEMOTE_TO_HELPER_INVOCATION = 5379;
 const OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
 const OP_IS_HELPER_INVOCATION_EXT = 5381;
 const DEC_BUILTIN = 11;
-const UNSUPPORTED_WGSL_BUILTINS = new Set([1, 9, 10, 16, 23, 4424, 4425, 4426]); // PointSize, Layer, ViewportIndex, PointCoord, HelperInvocation, BaseVertex, BaseInstance, DrawIndex
+const UNSUPPORTED_WGSL_BUILTINS = new Set([1, 3, 4, 9, 10, 16, 23, 4424, 4425, 4426]); // PointSize, ClipDistance, CullDistance, Layer, ViewportIndex, PointCoord, HelperInvocation, BaseVertex, BaseInstance, DrawIndex
 const SC_INPUT = 1;
 const SC_OUTPUT = 3;
 const SC_PRIVATE = 6;
@@ -36,6 +37,8 @@ const STORAGE_UNIFORM_CONSTANT = 0;
 const DEC_INDEX = 32;
 const DEC_BINDING = 33;
 const DEC_DESCRIPTOR_SET = 34;
+const DEC_INVARIANT = 18;
+const DEC_NON_UNIFORM = 5300;
 
 function encodeWord(opcode, wordCount) {
   return ((wordCount & 0xffff) << 16) | (opcode & 0xffff);
@@ -378,18 +381,34 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     if (wc === 0 || idx + wc > wordCountTotal) return spv;
     if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION) {
       hasDemote = true;
-    } else if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DRAW_PARAMETERS) {
+    } else if (
+      op === OP_CAPABILITY &&
+      wc >= 2 &&
+      (words[idx + 1] === CAP_DRAW_PARAMETERS || words[idx + 1] === CAP_SHADER_NON_UNIFORM)
+    ) {
       hasDrawParameters = true;
     } else if (op === OP_EXTENSION && wc >= 2) {
       const extName = decodeSpirvLiteralString(words, idx + 1, idx + wc);
       if (extName === "SPV_EXT_demote_to_helper_invocation") {
         hasDemote = true;
-      } else if (extName === "SPV_KHR_shader_draw_parameters") {
+      } else if (extName === "SPV_KHR_shader_draw_parameters" || extName === "SPV_EXT_descriptor_indexing") {
         hasDrawParameters = true;
       }
-    } else if (op === OP_DECORATE && wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) {
+    } else if (
+      op === OP_DECORATE &&
+      wc >= 3 &&
+      ((wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) ||
+        words[idx + 2] === DEC_INVARIANT ||
+        words[idx + 2] === DEC_NON_UNIFORM)
+    ) {
       hasBlendSrcZero = true;
-    } else if (op === OP_MEMBER_DECORATE && wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) {
+    } else if (
+      op === OP_MEMBER_DECORATE &&
+      wc >= 4 &&
+      ((wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) ||
+        words[idx + 3] === DEC_INVARIANT ||
+        words[idx + 3] === DEC_NON_UNIFORM)
+    ) {
       hasBlendSrcZero = true;
     } else if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
       hasDemote = true;
@@ -490,23 +509,41 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     if (
       op === OP_CAPABILITY &&
       wc >= 2 &&
-      (words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION || words[idx + 1] === CAP_DRAW_PARAMETERS)
+      (words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION ||
+        words[idx + 1] === CAP_DRAW_PARAMETERS ||
+        words[idx + 1] === CAP_SHADER_NON_UNIFORM)
     ) {
       idx += wc;
       continue;
     }
     if (op === OP_EXTENSION && wc >= 2) {
       const extName = decodeSpirvLiteralString(words, idx + 1, idx + wc);
-      if (extName === "SPV_EXT_demote_to_helper_invocation" || extName === "SPV_KHR_shader_draw_parameters") {
+      if (
+        extName === "SPV_EXT_demote_to_helper_invocation" ||
+        extName === "SPV_KHR_shader_draw_parameters" ||
+        extName === "SPV_EXT_descriptor_indexing"
+      ) {
         idx += wc;
         continue;
       }
     }
-    if (op === OP_DECORATE && wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) {
+    if (
+      op === OP_DECORATE &&
+      wc >= 3 &&
+      ((wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) ||
+        words[idx + 2] === DEC_INVARIANT ||
+        words[idx + 2] === DEC_NON_UNIFORM)
+    ) {
       idx += wc;
       continue;
     }
-    if (op === OP_MEMBER_DECORATE && wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) {
+    if (
+      op === OP_MEMBER_DECORATE &&
+      wc >= 4 &&
+      ((wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) ||
+        words[idx + 3] === DEC_INVARIANT ||
+        words[idx + 3] === DEC_NON_UNIFORM)
+    ) {
       idx += wc;
       continue;
     }
