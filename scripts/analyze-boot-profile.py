@@ -269,6 +269,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "idbDroppedPendingOps",
                 "round1_idb_committed",
                 "round2_hydrated",
+                "lazyMaterializations",
+                "lazyMaterializeMs",
                 "bytesSaved",
                 "wineserver_mode",
                 "chrome_low_mem",
@@ -443,6 +445,24 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "entries",
             )
         )
+    if "lazyMaterializations" in b_cc or "lazyMaterializations" in o_cc:
+        rows.append(
+            metric_row(
+                "lazy_materializations",
+                b_cc.get("lazyMaterializations"),
+                o_cc.get("lazyMaterializations"),
+                "blocks",
+            )
+        )
+    if "lazyMaterializeMs" in b_cc or "lazyMaterializeMs" in o_cc:
+        rows.append(
+            metric_row(
+                "lazy_materialize_ms",
+                b_cc.get("lazyMaterializeMs"),
+                o_cc.get("lazyMaterializeMs"),
+                "ms",
+            )
+        )
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
     if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")):
@@ -581,7 +601,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"`{json.dumps(cc, sort_keys=True)}`",
         ]
         if isinstance(cc, dict) and any(
-            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "idbDroppedPendingOps", "bytesSaved")
+            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "idbDroppedPendingOps", "lazyMaterializations", "lazyMaterializeMs", "bytesSaved")
         ):
             cc_line = (
                 f"- idbTransactions=`{cc.get('idbTransactions')}`, "
@@ -590,6 +610,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
             if "idbDroppedPendingOps" in cc:
                 cc_line += f", idbDroppedPendingOps=`{cc.get('idbDroppedPendingOps')}`"
+            if "lazyMaterializations" in cc:
+                cc_line += f", lazyMaterializations=`{cc.get('lazyMaterializations')}`"
+            if "lazyMaterializeMs" in cc:
+                cc_line += f", lazyMaterializeMs=`{cc.get('lazyMaterializeMs')}`"
             lines.append(cc_line)
     if report.get("host_mem"):
         hm = report["host_mem"]
