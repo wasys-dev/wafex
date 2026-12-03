@@ -2138,11 +2138,19 @@ export function createVulkanWebGPUExecutor({
           if (boundObj) {
             state.stats.bindGroupCacheHits++;
           } else {
-            let layout = null;
-            try {
-              layout = targetPipeline.getBindGroupLayout(setIndex);
-            } catch {
-              layout = null;
+            let layout = targetPipeline.__fexBglCache?.get(setIndex) ?? null;
+            if (!layout) {
+              try {
+                layout = targetPipeline.getBindGroupLayout(setIndex);
+                if (layout) {
+                  if (!targetPipeline.__fexBglCache) {
+                    targetPipeline.__fexBglCache = new Map();
+                  }
+                  targetPipeline.__fexBglCache.set(setIndex, layout);
+                }
+              } catch {
+                layout = null;
+              }
             }
             if (!layout) {
               return;

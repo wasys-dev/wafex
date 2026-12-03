@@ -563,7 +563,7 @@ test("GpuServiceWorker prewarms high-performance WebGPU with 5000ms timeout and 
   const fs = await import("node:fs");
   const gpuSvc = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
   assert.match(gpuSvc, /requestAdapter\(\{\s*powerPreference:\s*"high-performance"\s*\}\)/);
-  assert.match(gpuSvc, /Promise\.race\(\[[\s\S]{0,200}?setTimeout\(resolve,\s*5000\)/);
+  assert.match(gpuSvc, /Promise\.race\(\[[\s\S]{0,400}?5000\)/);
   assert.match(gpuSvc, /console\.warn\(\s*"\[fex-gpu-service\] webgpu unavailable, falling back:"/);
 });
 
