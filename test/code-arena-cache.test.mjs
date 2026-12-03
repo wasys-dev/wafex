@@ -1587,3 +1587,123 @@ test("PersistentCodeCache flushSync() commits via tx.commit() and clear() isolat
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache multi-round worker close and reopen hydrates 200 blocks with 200 hits and bytesSaved > 0", async () => {
+  const store = new Map();
+  let commitCalls = 0;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              commit() {
+                commitCalls++;
+              },
+            };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+              clear() {
+                store.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const blocks = [];
+    let expectedBytesSaved = 0;
+    for (let i = 0; i < 200; i++) {
+      const b = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]);
+      blocks.push(b);
+      expectedBytesSaved += b.byteLength;
+    }
+
+    // Round 1: write 200 blocks, flushSync() remaining < 64 tail, and close()
+    const c1 = createPersistentCodeCache({
+      dbName: "w140-reopen-200",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await c1.ready;
+
+    for (let i = 0; i < blocks.length; i++) {
+      c1.getOrCompile(blocks[i]);
+    }
+    c1.flushSync();
+    assert.equal(commitCalls, 4); // 3x 64-op batches + 1x 8-op flushSync()
+    assert.equal(c1.getStats().idbPendingOps, 0);
+    await c1.close();
+
+    const s1 = c1.getStats();
+    assert.ok(s1.idbCommittedTransactions >= 1);
+    assert.equal(s1.idbCommittedTransactions, 4);
+    assert.equal(s1.idbPendingOps, 0);
+    assert.equal(store.size, 200);
+
+    // Round 2: reopen new instance from same IndexedDB and hit all 200 blocks
+    let r2ExtraCompiles = 0;
+    const c2 = createPersistentCodeCache({
+      dbName: "w140-reopen-200",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => {
+        r2ExtraCompiles++;
+        return { len: bytes.byteLength };
+      },
+    });
+    await c2.ready;
+    assert.equal(r2ExtraCompiles, 200); // hydrated from IDB during ready
+
+    for (let i = 0; i < blocks.length; i++) {
+      c2.getOrCompile(blocks[i]);
+    }
+    assert.equal(r2ExtraCompiles, 200); // 0 misses on Round 2 lookups
+
+    const s2 = c2.getStats();
+    assert.equal(s2.hydratedEntries, 200);
+    assert.equal(s2.hits, 200);
+    assert.equal(s2.misses, 0);
+    assert.equal(s2.bytesSaved, expectedBytesSaved);
+    assert.ok(s2.bytesSaved > 0);
+    assert.equal(s2.idbPendingOps, 0);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
