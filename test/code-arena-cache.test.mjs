@@ -2721,3 +2721,108 @@ test("PersistentCodeCache lazy ready hydration avoids 2048-block startup stall a
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache lazy hydration tracks hits, bytesSaved, retainedBytes, and maxTotalBytes evictions across 1st materialize and 2nd warm hit", async () => {
+  const m1 = makeWasm64Module(1n);
+  const m2 = makeWasm64Module(2n);
+  const m3 = makeWasm64Module(3n);
+  const m4 = makeWasm64Module(4n);
+  const modBytes = m1.byteLength;
+  const store = new Map([
+    [hashWasmBytes(m1), { hash: hashWasmBytes(m1), abiKey: "", bytes: m1 }],
+    [hashWasmBytes(m2), { hash: hashWasmBytes(m2), abiKey: "", bytes: m2 }],
+    [hashWasmBytes(m3), { hash: hashWasmBytes(m3), abiKey: "", bytes: m3 }],
+  ]);
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    let compiles = 0;
+    const cache = createPersistentCodeCache({
+      dbName: "w151-lazy-evict",
+      maxEntries: 16,
+      maxTotalBytes: modBytes * 2,
+      compileModule: (bytes) => {
+        compiles++;
+        return new WebAssembly.Module(bytes);
+      },
+    });
+    await cache.ready;
+    assert.equal(compiles, 0);
+    assert.equal(cache.getStats().hydratedEntries, 3);
+    assert.equal(cache.getStats().entries, 2); // m1 evicted by maxTotalBytes
+    assert.equal(cache.getStats().evictions, 1);
+    assert.equal(cache.getStats().totalBytes, modBytes * 2);
+    assert.equal(cache.getStats().retainedBytes, modBytes * 2);
+
+    // 1st hit on m2 materializes on demand and releases m2's raw bytes
+    const mod2a = cache.getOrCompile(m2);
+    assert.ok(mod2a instanceof WebAssembly.Module);
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().bytesSaved, modBytes);
+    assert.equal(cache.getStats().retainedBytes, modBytes); // only m3 remains unmaterialized
+
+    // 2nd warm hit on m2 hits MRU fast-path with 0 compiles
+    const mod2b = cache.getOrCompile(m2);
+    assert.equal(mod2b, mod2a);
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().hits, 2);
+    assert.equal(cache.getStats().bytesSaved, modBytes * 2);
+    assert.equal(cache.getStats().retainedBytes, modBytes);
+
+    // Miss on m4 evicts still-lazy m3 under maxTotalBytes, keeping retainedBytes === m4.byteLength until flush()
+    const mod4 = cache.getOrCompile(m4);
+    assert.ok(mod4 instanceof WebAssembly.Module);
+    assert.equal(compiles, 2);
+    assert.equal(cache.getStats().evictions, 2);
+    assert.equal(cache.getStats().totalBytes, modBytes * 2);
+    assert.equal(cache.getStats().retainedBytes, modBytes);
+
+    await cache.flush();
+    assert.equal(cache.getStats().retainedBytes, 0);
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

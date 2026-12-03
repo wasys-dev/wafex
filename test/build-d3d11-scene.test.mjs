@@ -213,6 +213,7 @@ test("build-d3d11-scene.py consecutive --bcn and --bc3 --dynamic-vb builds are d
       { name: "bcn_dyn", flags: ["--bcn", "--dynamic-vb"], tex: "DXGI_FORMAT_BC1_UNORM" },
       { name: "bc3", flags: ["--bc3"], tex: "DXGI_FORMAT_BC3_UNORM" },
       { name: "bc3_dyn", flags: ["--bc3", "--dynamic-vb"], tex: "DXGI_FORMAT_BC3_UNORM" },
+      { name: "bc3_dyn_hold2000", flags: ["--bc3", "--dynamic-vb", "--hold-ms", "2000"], tex: "DXGI_FORMAT_BC3_UNORM" },
       { name: "bcn_nodraw", flags: ["--bcn", "--no-draw"], tex: "DXGI_FORMAT_BC1_UNORM" },
       { name: "bc3_dyn_nodraw", flags: ["--bc3", "--dynamic-vb", "--no-draw"], tex: "DXGI_FORMAT_BC3_UNORM" },
     ];
