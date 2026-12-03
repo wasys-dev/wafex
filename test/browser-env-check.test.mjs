@@ -519,3 +519,150 @@ test("renderEnvDiagnosticsBanner renders ENV OK and ENV ERROR DOM trees safely",
     }
   }
 });
+
+test("probeWebGpu handles Chrome 153 empty/throwing adapter.info and info.isFallbackAdapter=true", async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    // 1. Empty adapter.info falls back to requestAdapterInfo(), and info.isFallbackAdapter=true overrides false
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: {
+        gpu: {
+          async requestAdapter() {
+            return {
+              isFallbackAdapter: false,
+              info: {},
+              async requestAdapterInfo() {
+                return {
+                  isFallbackAdapter: true,
+                  vendor: "google",
+                  architecture: "swiftshader",
+                  device: "0x0000",
+                  description: "SwiftShader",
+                };
+              },
+            };
+          },
+        },
+      },
+    });
+    const fallbackRes = await probeWebGpu(50);
+    assert.equal(fallbackRes.supported, true);
+    assert.equal(fallbackRes.hasAdapter, true);
+    assert.equal(fallbackRes.isFallbackAdapter, true);
+    assert.equal(fallbackRes.vendor, "google");
+    assert.equal(fallbackRes.architecture, "swiftshader");
+
+    // 2. Throwing adapter.info getter still recovers Lovelace metadata via requestAdapterInfo()
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: {
+        gpu: {
+          async requestAdapter() {
+            return {
+              get info() {
+                throw new Error("blocked");
+              },
+              async requestAdapterInfo() {
+                return {
+                  vendor: "nvidia",
+                  architecture: "lovelace",
+                  device: "0x2704",
+                  description: "NVIDIA GeForce RTX 4080",
+                };
+              },
+            };
+          },
+        },
+      },
+    });
+    const lovelaceRes = await probeWebGpu(50);
+    assert.equal(lovelaceRes.hasAdapter, true);
+    assert.equal(lovelaceRes.isFallbackAdapter, false);
+    assert.equal(lovelaceRes.architecture, "lovelace");
+    assert.equal(lovelaceRes.description, "NVIDIA GeForce RTX 4080");
+  } finally {
+    if (prevNav) {
+      Object.defineProperty(globalThis, "navigator", prevNav);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test("probeOpfs times out hung getDirectory and evaluateBrowserEnvironment reports OPFS, SAB, and worker software WebGPU", async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: {
+        storage: {
+          getDirectory() {
+            return new Promise(() => {});
+          },
+        },
+      },
+    });
+    const opfsTimeout = await probeOpfs(15);
+    assert.equal(opfsTimeout.supported, false);
+    assert.equal(opfsTimeout.hasGetDirectory, true);
+    assert.equal(opfsTimeout.error, "opfs-timeout");
+  } finally {
+    if (prevNav) {
+      Object.defineProperty(globalThis, "navigator", prevNav);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+
+  // OPFS ready vs unavailable (requireOpfs=false -> info, requireOpfs=true -> warn)
+  const opfsReadyReport = evaluateBrowserEnvironment(
+    baseSnapshot({ opfs: { supported: true, hasGetDirectory: true, hasSyncAccessHandle: true, error: "" } }),
+  );
+  assert.equal(opfsReadyReport.summary.opfs, "ready");
+  assert.equal(opfsReadyReport.checks.find((c) => c.code === "opfs")?.level, "ok");
+
+  const opfsInfoReport = evaluateBrowserEnvironment(
+    baseSnapshot({ opfs: { supported: false, hasGetDirectory: true, hasSyncAccessHandle: false, error: "opfs-timeout" } }),
+  );
+  assert.equal(opfsInfoReport.summary.opfs, "unavailable");
+  assert.equal(opfsInfoReport.warnings.length, 0);
+  assert.equal(opfsInfoReport.notes.find((c) => c.code === "opfs_unavailable")?.level, "info");
+
+  const opfsWarnReport = evaluateBrowserEnvironment(
+    baseSnapshot({ opfs: { supported: false, hasGetDirectory: true, hasSyncAccessHandle: false, error: "opfs-timeout" } }),
+    { requireOpfs: true },
+  );
+  assert.equal(opfsWarnReport.severity, "warn");
+  assert.equal(opfsWarnReport.warnings.find((c) => c.code === "opfs_unavailable")?.level, "warn");
+
+  // Worker software WebGPU emits webgpu_software even when main-thread WebGPU has no adapter
+  const workerSwWebGpuReport = evaluateBrowserEnvironment(
+    baseSnapshot({
+      webgpu: {
+        supported: true,
+        hasAdapter: false,
+        isFallbackAdapter: false,
+        vendor: "",
+        architecture: "",
+        device: "",
+        description: "",
+      },
+      workerGpuBackend: { backend: "webgpu", detail: "SwiftShader Device (Subzero)" },
+    }),
+    { requireGpu: true, requireDisplay: true },
+  );
+  assert.ok(workerSwWebGpuReport.warnings.some((w) => w.code === "webgpu_software"));
+  assert.equal(workerSwWebGpuReport.warnings.some((w) => w.code === "webgpu_unavailable"), false);
+
+  // SAB missing with crossOriginIsolated=true includes exact flags in error detail
+  const sabMissingReport = evaluateBrowserEnvironment(
+    baseSnapshot({ crossOriginIsolated: true, hasSharedArrayBuffer: false }),
+  );
+  const coiErr = sabMissingReport.errors.find((e) => e.code === "cross_origin_isolated");
+  assert.ok(coiErr);
+  assert.match(coiErr.detail, /crossOriginIsolated=true, SharedArrayBuffer=false/);
+});

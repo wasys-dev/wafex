@@ -89,7 +89,7 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
       "cross_origin_isolated",
       "error",
       "缺少跨源隔离 / SharedArrayBuffer 不可用 (COOP/COEP missing)",
-      "当前页面未处于 crossOriginIsolated 状态或 SharedArrayBuffer 不可用。请通过 HTTPS 或 http://127.0.0.1 启动，并确保响应头包含 Cross-Origin-Opener-Policy: same-origin 与 Cross-Origin-Embedder-Policy: require-corp。",
+      `当前页面状态 crossOriginIsolated=${Boolean(snap.crossOriginIsolated)}, SharedArrayBuffer=${Boolean(snap.hasSharedArrayBuffer)}。请通过 HTTPS 或 http://127.0.0.1 启动，并确保响应头包含 Cross-Origin-Opener-Policy: same-origin 与 Cross-Origin-Embedder-Policy: require-corp。`,
     );
   } else {
     pushCheck(
@@ -124,6 +124,9 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
   const mainHardwareWebGpu = hasHardwareMainThreadWebGpu(webgpu);
   const hasHardwareWebGpu = mainHardwareWebGpu || workerHardwareWebGpu;
 
+  const workerSoftwareWebGpu =
+    workerGpu?.backend === "webgpu" && isSoftwareRenderer(workerGpu.detail);
+
   if (requireGpu) {
     if (hasHardwareWebGpu) {
       pushCheck(
@@ -132,7 +135,7 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
         "硬件 WebGPU 可用",
         `Adapter: ${formatWebGpuSummary(webgpu, workerGpu)}`,
       );
-    } else if (webgpu && webgpu.hasAdapter && isSoftwareWebGpuAdapter(webgpu)) {
+    } else if ((webgpu && webgpu.hasAdapter && isSoftwareWebGpuAdapter(webgpu)) || workerSoftwareWebGpu) {
       pushCheck(
         "webgpu_software",
         "warn",
@@ -220,6 +223,25 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
     }
   }
 
+  const opfs = snap.opfs || null;
+  if (opfs) {
+    if (opfs.supported) {
+      pushCheck(
+        "opfs",
+        "ok",
+        "OPFS 私有文件系统可用",
+        opfs.hasSyncAccessHandle ? "getDirectory + SyncAccessHandle ready" : "getDirectory ready",
+      );
+    } else {
+      pushCheck(
+        "opfs_unavailable",
+        options.requireOpfs ? "warn" : "info",
+        "OPFS 私有文件系统不可用",
+        `navigator.storage.getDirectory 不可用 (${opfs.error || "unsupported"})，持久化磁盘镜像与快照将退化为内存模式。`,
+      );
+    }
+  }
+
   const severity = errors.length > 0 ? "error" : warnings.length > 0 ? "warn" : "ok";
   return {
     ok: errors.length === 0,
@@ -233,6 +255,7 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
     summary: {
       webgpu: formatWebGpuSummary(webgpu, workerGpu),
       webgl2: formatWebGl2Summary(webgl2),
+      opfs: opfs ? (opfs.supported ? "ready" : "unavailable") : "unknown",
       crossOriginIsolated: Boolean(snap.crossOriginIsolated),
       wasm64Shared: Boolean(snap.hasWasm64Shared),
     },
@@ -274,16 +297,38 @@ function makeWebGpuResult(supported, adapter = null, info = null) {
       description: "",
     };
   }
-  const resolved = info || adapter.info || {};
+  let adapterInfo = null;
+  try {
+    adapterInfo = adapter.info || null;
+  } catch {
+    adapterInfo = null;
+  }
+  const resolved = info || adapterInfo || {};
   return {
     supported: true,
     hasAdapter: true,
-    isFallbackAdapter: Boolean(adapter.isFallbackAdapter ?? resolved.isFallbackAdapter),
+    isFallbackAdapter: Boolean(adapter.isFallbackAdapter || resolved.isFallbackAdapter),
     vendor: String(resolved.vendor || ""),
     architecture: String(resolved.architecture || ""),
     device: String(resolved.device || ""),
     description: String(resolved.description || ""),
   };
+}
+
+function withTimeout(promise, timeoutMs, fallbackValue = null) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+function hasAdapterMetadata(info) {
+  return Boolean(info && (info.vendor || info.architecture || info.device || info.description));
 }
 
 export async function probeWebGpu(timeoutMs = 2500) {
@@ -292,32 +337,26 @@ export async function probeWebGpu(timeoutMs = 2500) {
     return makeWebGpuResult(false);
   }
 
-  const raceTimeout = (promise) => {
-    let timer = null;
-    return Promise.race([
-      promise,
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), timeoutMs);
-      }),
-    ]).finally(() => {
-      if (timer !== null) clearTimeout(timer);
-    });
-  };
-
   try {
-    let adapter = await raceTimeout(gpu.requestAdapter({ powerPreference: "high-performance" })).catch(() => null);
+    let adapter = await withTimeout(gpu.requestAdapter({ powerPreference: "high-performance" }), timeoutMs).catch(() => null);
     if (!adapter) {
-      adapter = await raceTimeout(gpu.requestAdapter()).catch(() => null);
+      adapter = await withTimeout(gpu.requestAdapter(), timeoutMs).catch(() => null);
     }
     if (!adapter) {
-      adapter = await raceTimeout(gpu.requestAdapter({ forceFallbackAdapter: true })).catch(() => null);
+      adapter = await withTimeout(gpu.requestAdapter({ forceFallbackAdapter: true }), timeoutMs).catch(() => null);
     }
     if (!adapter) {
       return makeWebGpuResult(true);
     }
-    let info = adapter.info || null;
-    if (!info && typeof adapter.requestAdapterInfo === "function") {
-      info = await raceTimeout(adapter.requestAdapterInfo()).catch(() => null);
+    let info = null;
+    try {
+      info = adapter.info || null;
+    } catch {
+      info = null;
+    }
+    if (!hasAdapterMetadata(info) && typeof adapter.requestAdapterInfo === "function") {
+      const requested = await withTimeout(adapter.requestAdapterInfo(), timeoutMs).catch(() => null);
+      if (requested) info = requested;
     }
     return makeWebGpuResult(true, adapter, info);
   } catch {
@@ -325,7 +364,9 @@ export async function probeWebGpu(timeoutMs = 2500) {
   }
 }
 
-export async function probeOpfs() {
+const OPFS_TIMEOUT_SENTINEL = Symbol("opfs-timeout");
+
+export async function probeOpfs(timeoutMs = 2500) {
   const storage = globalThis.navigator?.storage;
   const hasGetDirectory = typeof storage?.getDirectory === "function";
   const hasSyncAccessHandle =
@@ -339,7 +380,15 @@ export async function probeOpfs() {
     };
   }
   try {
-    const root = await storage.getDirectory();
+    const root = await withTimeout(storage.getDirectory(), timeoutMs, OPFS_TIMEOUT_SENTINEL);
+    if (root === OPFS_TIMEOUT_SENTINEL) {
+      return {
+        supported: false,
+        hasGetDirectory: true,
+        hasSyncAccessHandle,
+        error: "opfs-timeout",
+      };
+    }
     return {
       supported: Boolean(root),
       hasGetDirectory: true,
@@ -424,7 +473,7 @@ function probeAudio() {
 
 export async function probeBrowserEnvironment(options = {}) {
   const timeoutMs = options.timeoutMs ?? 2500;
-  const [webgpu, opfs] = await Promise.all([probeWebGpu(timeoutMs), probeOpfs()]);
+  const [webgpu, opfs] = await Promise.all([probeWebGpu(timeoutMs), probeOpfs(timeoutMs)]);
   const snapshot = {
     userAgent: String(globalThis.navigator?.userAgent || ""),
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
