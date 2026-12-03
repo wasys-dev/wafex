@@ -697,6 +697,9 @@ def evaluate_acceptance(
         summary["input_status"] = input_status_str
     if input_summary is not None:
         summary["input_summary"] = input_summary
+    host_mem = payload.get("host_mem") if isinstance(payload.get("host_mem"), dict) else payload.get("hostMem")
+    if isinstance(host_mem, dict) and host_mem:
+        summary["host_mem"] = host_mem
     return len(failures) == 0, failures, summary
 
 
@@ -1172,6 +1175,174 @@ def format_code_cache_stats_line(code_cache_stats: object) -> str | None:
     return f"CODE_CACHE_STATS: {json.dumps(code_cache_stats, sort_keys=True)}"
 
 
+def read_proc_meminfo(meminfo_path: Path | str = Path("/proc/meminfo")) -> dict[str, float]:
+    """Read MemTotal/MemAvailable/SwapTotal/SwapFree from /proc/meminfo in MiB."""
+    try:
+        text = Path(meminfo_path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    kb_vals: dict[str, int] = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        if key not in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+            continue
+        parts = rest.strip().split()
+        if parts and parts[0].isdigit():
+            kb_vals[key] = int(parts[0])
+    out: dict[str, float] = {}
+    if "MemTotal" in kb_vals:
+        out["mem_total_mib"] = round(kb_vals["MemTotal"] / 1024.0, 1)
+    if "MemAvailable" in kb_vals:
+        out["mem_available_mib"] = round(kb_vals["MemAvailable"] / 1024.0, 1)
+    if "SwapTotal" in kb_vals:
+        out["swap_total_mib"] = round(kb_vals["SwapTotal"] / 1024.0, 1)
+    if "SwapFree" in kb_vals:
+        out["swap_free_mib"] = round(kb_vals["SwapFree"] / 1024.0, 1)
+    if "SwapTotal" in kb_vals and "SwapFree" in kb_vals:
+        out["swap_used_mib"] = round(max(0, kb_vals["SwapTotal"] - kb_vals["SwapFree"]) / 1024.0, 1)
+    return out
+
+
+def read_process_tree_rss_mib(
+    root_pid: int | None,
+    proc_root: Path | str = Path("/proc"),
+) -> dict[str, object]:
+    """Sum VmRSS (in MiB) across root_pid and all its descendant processes."""
+    if not isinstance(root_pid, int) or root_pid <= 0:
+        return {}
+    proc_dir = Path(proc_root)
+    try:
+        entries = list(proc_dir.iterdir())
+    except OSError:
+        return {}
+    children: dict[int, list[int]] = {}
+    seen_pids: set[int] = set()
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            stat_text = (entry / "stat").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        rparen = stat_text.rfind(")")
+        if rparen < 0:
+            continue
+        fields = stat_text[rparen + 1 :].split()
+        if len(fields) < 2 or not fields[1].lstrip("-").isdigit():
+            continue
+        ppid = int(fields[1])
+        seen_pids.add(pid)
+        children.setdefault(ppid, []).append(pid)
+    if root_pid not in seen_pids:
+        return {}
+    tree_pids: list[int] = []
+    stack = [root_pid]
+    visited: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        tree_pids.append(cur)
+        stack.extend(children.get(cur, ()))
+    total_rss_kb = 0
+    for pid in tree_pids:
+        try:
+            status_text = (proc_dir / str(pid) / "status").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in status_text.splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split(":", 1)[1].strip().split()
+                if parts and parts[0].isdigit():
+                    total_rss_kb += int(parts[0])
+                break
+    return {
+        "chrome_rss_mib": round(total_rss_kb / 1024.0, 1),
+        "chrome_procs": len(tree_pids),
+    }
+
+
+def sample_host_mem(
+    root_pid: int | None = None,
+    *,
+    meminfo_path: Path | str = Path("/proc/meminfo"),
+    proc_root: Path | str = Path("/proc"),
+) -> dict[str, object]:
+    """Sample host MemAvailable/SwapFree and Chrome process-tree RSS."""
+    sample: dict[str, object] = {}
+    meminfo = read_proc_meminfo(meminfo_path)
+    for k in ("mem_available_mib", "swap_free_mib", "swap_used_mib"):
+        if k in meminfo:
+            sample[k] = meminfo[k]
+    rss_info = read_process_tree_rss_mib(root_pid, proc_root)
+    sample.update(rss_info)
+    return sample
+
+
+def format_host_mem_line(sample: dict[str, object], round_num: int | None = None) -> str:
+    """Format a concise single-line HOST_MEM telemetry log."""
+    parts: list[str] = []
+    if round_num is not None:
+        parts.append(f"round={round_num}")
+    for key in ("mem_available_mib", "swap_free_mib", "swap_used_mib", "chrome_rss_mib", "chrome_procs"):
+        if key in sample:
+            parts.append(f"{key}={sample[key]}")
+    return "HOST_MEM: " + (" ".join(parts) if parts else "unavailable")
+
+
+def summarize_host_mem(
+    baseline: dict[str, object] | None,
+    samples: list[dict[str, object]],
+) -> dict[str, object] | None:
+    """Aggregate peak and before/after host memory, swap, and Chrome RSS deltas."""
+    all_samples: list[dict[str, object]] = []
+    if isinstance(baseline, dict) and baseline:
+        all_samples.append(baseline)
+    for s in samples:
+        if isinstance(s, dict) and s:
+            all_samples.append(s)
+    if not all_samples:
+        return None
+    out: dict[str, object] = {}
+    if isinstance(baseline, dict) and baseline:
+        out["baseline"] = dict(baseline)
+    round_entries = [dict(s) for s in samples if isinstance(s, dict) and s]
+    if round_entries:
+        out["samples"] = round_entries
+        out["after"] = dict(round_entries[-1])
+    elif isinstance(baseline, dict) and baseline:
+        out["after"] = dict(baseline)
+
+    def _nums(key: str) -> list[float]:
+        return [float(s[key]) for s in all_samples if isinstance(s.get(key), (int, float))]
+
+    mem_avails = _nums("mem_available_mib")
+    if mem_avails:
+        out["min_mem_available_mib"] = min(mem_avails)
+    swap_frees = _nums("swap_free_mib")
+    if swap_frees:
+        out["min_swap_free_mib"] = min(swap_frees)
+    swap_useds = _nums("swap_used_mib")
+    if swap_useds:
+        out["peak_swap_used_mib"] = max(swap_useds)
+    rss_vals = _nums("chrome_rss_mib")
+    if rss_vals:
+        out["peak_chrome_rss_mib"] = max(rss_vals)
+
+    after = out.get("after")
+    if isinstance(baseline, dict) and isinstance(after, dict):
+        for key in ("mem_available_mib", "swap_free_mib", "swap_used_mib", "chrome_rss_mib"):
+            b_val = baseline.get(key)
+            a_val = after.get(key)
+            if isinstance(b_val, (int, float)) and isinstance(a_val, (int, float)):
+                out[f"{key}_delta"] = round(float(a_val) - float(b_val), 1)
+    return out
+
+
 def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
     ready = page.evaluate(
         "() => { const c = document.querySelector('#fex-display'); if (c && typeof c.focus === 'function') c.focus(); return !!(c && c.width > 0 && c.height > 0); }"
@@ -1427,6 +1598,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
             captured_rounds: dict[int, Path] = {}
             round_code_cache_stats: dict[int, object] = {}
+            host_mem_samples: list[dict[str, object]] = []
+            host_mem_baseline = sample_host_mem(chrome_proc.pid)
             cdp_session = ctx.new_cdp_session(page)
             injected_rounds: set[int] = set()
             prev_done_count = 0
@@ -1446,6 +1619,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             if snap_cc is not None:
                                 for r_num in range(prev_done_count + 1, done_count + 1):
                                     round_code_cache_stats[r_num] = snap_cc
+                            hm = sample_host_mem(chrome_proc.pid)
+                            if hm:
+                                print(format_host_mem_line(hm, round_num=done_count), flush=True)
+                                host_mem_samples.append({**hm, "round": done_count})
                             prev_done_count = done_count
                             round_console_start = len(console_lines)
                             try:
@@ -1489,6 +1666,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
             )
             page_code_cache_stats = read_code_cache_stats_from_page(page)
+            host_mem_final = sample_host_mem(chrome_proc.pid)
+            host_mem_summary = summarize_host_mem(
+                host_mem_baseline,
+                [*host_mem_samples, *([host_mem_final] if host_mem_final and not host_mem_samples else [])],
+            )
             if isinstance(rounds_data, list):
                 for idx, r_entry in enumerate(rounds_data):
                     if not isinstance(r_entry, dict):
@@ -1585,6 +1767,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     }
     if st.get("ins") is not None:
         payload["input_status"] = st.get("ins") or ""
+    if host_mem_summary is not None:
+        payload["host_mem"] = host_mem_summary
     ok, failures, summary = evaluate_acceptance(
         payload,
         required_markers=required_markers,
