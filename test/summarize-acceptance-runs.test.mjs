@@ -309,7 +309,7 @@ test("summarize-acceptance-runs.py enforces --expect-profile-rounds and rejects 
       { encoding: "utf8" },
     );
     assert.equal(badSpecRes.status, 2);
-    assert.match(badSpecRes.stderr, /--expect-profile-rounds must be <profile>=<rounds>/);
+    assert.match(badSpecRes.stderr, /--expect-profile-rounds must be <profile>(\[:<expect_negative>\])?=<rounds>/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -640,6 +640,68 @@ test("summarize-acceptance-runs.py mixes .log (even with non-UTF-8 noise) and .s
     assert.match(md, /\| w123-d3d11 \| d3d11-triangle \| accept \| - \| 1 \| 0 \| 14 \| 15488 \| PASS \|/);
     assert.match(md, /\| w123-d3d11 \| 1 \| 14 \| 0 \| 15488 \| \[40, 40, 216, 216\] \| PASS \|/);
     assert.match(md, /\*\*Expectations:\*\* PASS \(d3d11-triangle>=1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarize-acceptance-runs.py isolates negative runs from positive --expect-profile-rounds and supports <profile>:<expect_negative>=<n>", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-d9-d11-neg-"));
+  try {
+    const d9Path = path.join(dir, "d3d9.json");
+    const d11PosPath = path.join(dir, "d3d11-pos.json");
+    const d11NegPath = path.join(dir, "d3d11-neg.json");
+    const mdOut = path.join(dir, "combined.md");
+
+    fs.writeFileSync(
+      d9Path,
+      JSON.stringify({ mode: "accept", profile: "d3d9-triangle", expect_negative: null, ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 22 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d11PosPath,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", expect_negative: null, ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 24 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d11NegPath,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", expect_negative: "no-draw", negative_matched: true, ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 6 }),
+      "utf8",
+    );
+
+    // Negative d3d11-triangle:no-draw=2 must NOT satisfy positive d3d11-triangle=2 when positive run is absent
+    const maskedRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, d9Path, d11NegPath, "--expect-profile-rounds", "d3d11-triangle=2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(maskedRes.status, 1);
+    assert.match(maskedRes.stderr, /missing expected profile d3d11-triangle \(rounds >= 2\)/);
+
+    // Combined D3D9 + D3D11 + negative-test run passes with explicit expectations & --sort-by profile --markdown-out
+    const allRes = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d9Path,
+        d11NegPath,
+        d11PosPath,
+        "--sort-by",
+        "profile",
+        "--expect-profile-rounds",
+        "d3d9-triangle=2",
+        "--expect-profile-rounds",
+        "d3d11-triangle=2",
+        "--expect-profile-rounds",
+        "d3d11-triangle:no-draw=2",
+        "--markdown-out",
+        mdOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(allRes.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d9-triangle>=2, d3d11-triangle>=2, d3d11-triangle:no-draw>=2\)/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

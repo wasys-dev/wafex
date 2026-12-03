@@ -231,13 +231,19 @@ def expand_log_globs(patterns: list[str]) -> list[str]:
     return matched
 
 
-def parse_expected_profile_rounds(specs: list[str]) -> dict[str, int]:
-    expected: dict[str, int] = {}
+def parse_expected_profile_rounds(specs: list[str]) -> dict[tuple[str, str], int]:
+    expected: dict[tuple[str, str], int] = {}
     for spec in specs:
         if "=" not in spec:
-            raise ValueError(f"--expect-profile-rounds must be <profile>=<rounds>, got {spec!r}")
-        profile, raw_rounds = spec.split("=", 1)
-        profile = profile.strip()
+            raise ValueError(f"--expect-profile-rounds must be <profile>[:<expect_negative>]=<rounds>, got {spec!r}")
+        lhs, raw_rounds = spec.split("=", 1)
+        lhs = lhs.strip()
+        if ":" in lhs:
+            profile, expect_neg = (part.strip() for part in lhs.split(":", 1))
+            if not expect_neg:
+                expect_neg = "-"
+        else:
+            profile, expect_neg = lhs, "-"
         if not profile:
             raise ValueError(f"--expect-profile-rounds missing profile name in {spec!r}")
         try:
@@ -246,20 +252,31 @@ def parse_expected_profile_rounds(specs: list[str]) -> dict[str, int]:
             raise ValueError(f"--expect-profile-rounds invalid integer in {spec!r}") from exc
         if rounds_n < 1:
             raise ValueError(f"--expect-profile-rounds rounds must be >= 1, got {spec!r}")
-        expected[profile] = rounds_n
+        expected[(profile, expect_neg)] = rounds_n
     return expected
 
 
-def check_profile_rounds(rows: list[dict[str, object]], expected: dict[str, int]) -> list[str]:
+def _format_expectation_label(key: tuple[str, str]) -> str:
+    profile, expect_neg = key
+    return profile if expect_neg == "-" else f"{profile}:{expect_neg}"
+
+
+def check_profile_rounds(rows: list[dict[str, object]], expected: dict[tuple[str, str], int]) -> list[str]:
     failures: list[str] = []
-    for profile, min_rounds in expected.items():
-        matching = [row for row in rows if row.get("profile") == profile]
+    for key, min_rounds in expected.items():
+        profile, expect_neg = key
+        label = _format_expectation_label(key)
+        matching = [
+            row
+            for row in rows
+            if row.get("profile") == profile and (row.get("expect_negative") or "-") == expect_neg
+        ]
         if not matching:
-            failures.append(f"missing expected profile {profile} (rounds >= {min_rounds})")
+            failures.append(f"missing expected profile {label} (rounds >= {min_rounds})")
             continue
         if not any(isinstance(row.get("rounds"), int) and row["rounds"] >= min_rounds and row.get("ok") is True for row in matching):
             best = max((row["rounds"] for row in matching if isinstance(row.get("rounds"), int)), default=0)
-            failures.append(f"profile {profile}: no passing run with rounds >= {min_rounds} (best rounds={best})")
+            failures.append(f"profile {label}: no passing run with rounds >= {min_rounds} (best rounds={best})")
     return failures
 
 
@@ -320,7 +337,7 @@ def render_markdown_with_expectations(
     entries: list[tuple[str, dict[str, object]]],
     title: str,
     include_round_details: bool,
-    expected_rounds: dict[str, int],
+    expected_rounds: dict[tuple[str, str], int],
     expectation_failures: list[str],
     sort_by: str = "input",
 ) -> str:
@@ -331,7 +348,7 @@ def render_markdown_with_expectations(
         sort_by=sort_by,
     )
     if expected_rounds:
-        spec_list = ", ".join(f"{profile}>={rounds_n}" for profile, rounds_n in expected_rounds.items())
+        spec_list = ", ".join(f"{_format_expectation_label(key)}>={rounds_n}" for key, rounds_n in expected_rounds.items())
         if expectation_failures:
             extra = [f"**Expectations:** FAIL ({spec_list})", "", "## Expectation Failures", *(f"- {msg}" for msg in expectation_failures), ""]
         else:
