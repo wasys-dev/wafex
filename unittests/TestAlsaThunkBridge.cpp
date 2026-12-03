@@ -5,6 +5,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -159,10 +160,72 @@ void TestHwParamsAndFloatLEWraparound() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestCardEnumerationAndWineAlsaHelpers() {
+  fex::alsa::ResetBridgeStateForTesting();
+  int card = -1;
+  assert(snd_card_next(&card) == 0 && card == 0);
+  char* card_name = nullptr;
+  assert(snd_card_get_name(card, &card_name) == 0 && card_name != nullptr);
+  assert(std::strcmp(card_name, "FEX Virtual Audio") == 0);
+  std::free(card_name);
+  assert(snd_card_next(&card) == 0 && card == -1);
+
+  snd_ctl_t* ctl = nullptr;
+  assert(snd_ctl_open(&ctl, "hw:0", 0) == 0 && ctl != nullptr);
+  int dev = -1;
+  assert(snd_ctl_pcm_next_device(ctl, &dev) == 0 && dev == 0);
+  snd_pcm_info_t* info = nullptr;
+  assert(snd_pcm_info_malloc(&info) == 0 && info != nullptr);
+  snd_pcm_info_set_device(info, 0);
+  snd_pcm_info_set_subdevice(info, 0);
+  snd_pcm_info_set_stream(info, SND_PCM_STREAM_PLAYBACK);
+  assert(snd_ctl_pcm_info(ctl, info) == 0);
+  assert(std::strcmp(snd_pcm_info_get_name(info), "FEX Virtual PCM") == 0);
+  snd_pcm_info_set_device(info, 1);
+  assert(snd_ctl_pcm_info(ctl, info) < 0);
+  snd_pcm_info_free(info);
+  assert(snd_ctl_pcm_next_device(ctl, &dev) == 0 && dev == -1);
+  assert(snd_ctl_close(ctl) == 0);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  unsigned int cmin = 0, cmax = 0, rmin = 0, rmax = 0, periods = 4;
+  int dir = 0;
+  assert(snd_pcm_hw_params_get_channels_min(hw, &cmin) == 0 && cmin == 1);
+  assert(snd_pcm_hw_params_get_channels_max(hw, &cmax) == 0 && cmax == 2);
+  assert(snd_pcm_hw_params_get_rate_min(hw, &rmin, &dir) == 0 && rmin == 8000);
+  assert(snd_pcm_hw_params_get_rate_max(hw, &rmax, &dir) == 0 && rmax == 96000);
+  assert(snd_pcm_hw_params_set_periods_near(pcm, hw, &periods, &dir) == 0);
+  std::vector<uint8_t> fmask_buf(snd_pcm_format_mask_sizeof(), 0);
+  auto* fmask = reinterpret_cast<snd_pcm_format_mask_t*>(fmask_buf.data());
+  snd_pcm_hw_params_get_format_mask(hw, fmask);
+  assert(snd_pcm_format_mask_test(fmask, SND_PCM_FORMAT_S16_LE) == 1);
+  assert(snd_pcm_format_mask_test(fmask, SND_PCM_FORMAT_FLOAT_LE) == 1);
+  snd_pcm_hw_params_free(hw);
+
+  uint8_t sil[8];
+  std::memset(sil, 0x5A, sizeof(sil));
+  assert(snd_pcm_format_set_silence(SND_PCM_FORMAT_S16_LE, sil, 4) == 0);
+  for (uint8_t b : sil) assert(b == 0);
+  assert(snd_pcm_readi(pcm, sil, 2) == 2);
+  assert(snd_pcm_rewind(pcm, 1) == 0);
+  assert(snd_pcm_close(pcm) == 0);
+
+  snd_seq_t* seq = nullptr;
+  assert(snd_seq_open(&seq, "default", 0, 0) < 0);
+  assert(snd_seq_close(seq) == 0);
+  snd_midi_event_t* midi = nullptr;
+  assert(snd_midi_event_new(16, &midi) < 0);
+}
+
 } // namespace
 
 int main() {
   TestSetParamsAndWriteiS16LE();
   TestHwParamsAndFloatLEWraparound();
+  TestCardEnumerationAndWineAlsaHelpers();
   return 0;
 }

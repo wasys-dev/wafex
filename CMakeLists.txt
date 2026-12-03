@@ -836,6 +836,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestMiscSyscalls COMMAND TestGuestMiscSyscalls)
 
+  add_executable(TestGuestFD
+    unittests/TestGuestFD.cpp
+    Source/Interface/HLE/GuestFD.cpp)
+  target_include_directories(TestGuestFD PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestFD COMMAND TestGuestFD)
+
   add_executable(TestDisplayBridgeABI unittests/TestDisplayBridgeABI.cpp)
   target_include_directories(TestDisplayBridgeABI PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)

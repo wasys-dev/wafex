@@ -29,6 +29,12 @@ template<>
 struct fex_gen_type<snd_pcm_info_t> : fexgen::opaque_type {};
 
 template<>
+struct fex_gen_type<snd_ctl_t> : fexgen::opaque_type {};
+
+template<>
+struct fex_gen_type<snd_pcm_format_mask_t> : fexgen::opaque_type {};
+
+template<>
 struct fex_gen_config<&::snd_pcm_open> : fexgen::custom_host_impl {};
 template<>
 struct fex_gen_config<&::snd_pcm_close> : fexgen::custom_host_impl {};
@@ -144,3 +150,47 @@ struct fex_gen_config<&::snd_pcm_format_physical_width>
 template<>
 struct fex_gen_config<&::snd_strerror>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::snd_card_next> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_card_get_name>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+template<>
+struct fex_gen_config<&::snd_ctl_open> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_ctl_close> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_ctl_pcm_next_device> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_ctl_pcm_info> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::snd_pcm_info_set_device> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_info_set_subdevice> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_info_set_stream> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_info_get_name>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
+
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_get_channels_min> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_get_channels_max> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_get_rate_min> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_get_rate_max> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_get_format_mask> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_hw_params_set_periods_near> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_sw_params_set_stop_threshold> : fexgen::custom_host_impl {};
+
+template<>
+struct fex_gen_config<&::snd_pcm_readi> : fexgen::custom_host_impl {};
+template<>
+struct fex_gen_config<&::snd_pcm_rewind> : fexgen::custom_host_impl {};

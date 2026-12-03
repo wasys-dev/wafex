@@ -1481,6 +1481,24 @@ def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
     return True
 
 
+def read_input_probe_diagnostics(page: object) -> dict[str, object]:
+    """Read optional browser input-probe counters (#input-status, __fexInputPushCount, __fexInputState)."""
+    try:
+        raw = page.evaluate(
+            """() => ({
+  inputStatus: document.querySelector('#input-status')?.textContent || '',
+  pushCount: typeof window.__fexInputPushCount === 'number' ? window.__fexInputPushCount : null,
+  hasWaylandCompositor: !!globalThis.__fexWaylandCompositor,
+  inputState: (globalThis.__fexInputState && typeof globalThis.__fexInputState === 'object')
+    ? JSON.parse(JSON.stringify(globalThis.__fexInputState))
+    : null,
+})"""
+        )
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
 def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
     xvfb_bin = shutil.which("Xvfb")
     if not xvfb_bin:
@@ -1770,7 +1788,13 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             try:
                                 if dispatch_input_probe_cdp(cdp_session, page):
                                     injected_rounds.add(cur_round)
-                                    print(f"INPUT_PROBE_CDP_DISPATCHED round={cur_round}", flush=True)
+                                    inp_diag = read_input_probe_diagnostics(page)
+                                    print(
+                                        f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
+                                        f"pushCount={inp_diag.get('pushCount')} "
+                                        f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
+                                        flush=True,
+                                    )
                             except Exception as inp_err:
                                 print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")

@@ -143,7 +143,18 @@ struct _snd_pcm_sw_params {
 
 struct _snd_pcm_info {
   int card = 0;
-  int device = 0;
+  unsigned int device = 0;
+  unsigned int subdevice = 0;
+  snd_pcm_stream_t stream = SND_PCM_STREAM_PLAYBACK;
+  std::string name = "FEX Virtual PCM";
+};
+
+struct _snd_ctl {
+  int card = 0;
+};
+
+struct _snd_pcm_format_mask {
+  uint32_t bits = 0;
 };
 
 namespace {
@@ -425,6 +436,63 @@ int snd_pcm_hw_params_get_rate(const snd_pcm_hw_params_t* params, unsigned int* 
   return 0;
 }
 
+int snd_pcm_hw_params_get_channels_min(const snd_pcm_hw_params_t* params, unsigned int* val) {
+  if (!params || !val) return -EINVAL;
+  *val = 1u;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_channels_max(const snd_pcm_hw_params_t* params, unsigned int* val) {
+  if (!params || !val) return -EINVAL;
+  *val = 2u;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_rate_min(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  if (!params || !val) return -EINVAL;
+  *val = 8000u;
+  if (dir) *dir = 0;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_rate_max(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  if (!params || !val) return -EINVAL;
+  *val = 96000u;
+  if (dir) *dir = 0;
+  return 0;
+}
+
+int snd_pcm_hw_params_set_periods_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
+  (void)pcm;
+  if (!params || !val || *val == 0) return -EINVAL;
+  params->period_size = std::max<snd_pcm_uframes_t>(128u, params->buffer_size / *val);
+  if (dir) *dir = 0;
+  return 0;
+}
+
+void snd_pcm_hw_params_get_format_mask(snd_pcm_hw_params_t* params, snd_pcm_format_mask_t* mask) {
+  (void)params;
+  if (!mask) return;
+  mask->bits = (1u << SND_PCM_FORMAT_U8) | (1u << SND_PCM_FORMAT_S16_LE) |
+               (1u << SND_PCM_FORMAT_S32_LE) | (1u << SND_PCM_FORMAT_FLOAT_LE);
+}
+
+size_t snd_pcm_format_mask_sizeof(void) { return sizeof(snd_pcm_format_mask_t); }
+
+int snd_pcm_format_mask_test(const snd_pcm_format_mask_t* mask, snd_pcm_format_t val) {
+  if (!mask || val < 0 || val >= 32) return 0;
+  return (mask->bits & (1u << static_cast<unsigned int>(val))) ? 1 : 0;
+}
+
+int snd_pcm_format_set_silence(snd_pcm_format_t format, void* buf, unsigned int samples) {
+  if (!buf && samples > 0) return -EINVAL;
+  if (samples == 0) return 0;
+  const int width_bytes = std::max(1, snd_pcm_format_physical_width(format) / 8);
+  const uint8_t fill = (format == SND_PCM_FORMAT_U8) ? 0x80u : 0x00u;
+  std::memset(buf, fill, static_cast<size_t>(samples) * static_cast<size_t>(width_bytes));
+  return 0;
+}
+
 int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
   ClosePcmStream(pcm);
@@ -461,6 +529,13 @@ int snd_pcm_sw_params_set_start_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* p
   return 0;
 }
 
+int snd_pcm_sw_params_set_stop_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) {
+  (void)pcm;
+  (void)val;
+  if (!params) return -EINVAL;
+  return 0;
+}
+
 int snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) {
   (void)pcm;
   if (!params) return -EINVAL;
@@ -486,6 +561,76 @@ int snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) {
   if (!pcm || !info) return -EINVAL;
   info->card = 0;
   info->device = 0;
+  info->subdevice = 0;
+  info->stream = pcm->stream;
+  info->name = "FEX Virtual PCM";
+  return 0;
+}
+
+void snd_pcm_info_set_device(snd_pcm_info_t* obj, unsigned int val) {
+  if (obj) obj->device = val;
+}
+
+void snd_pcm_info_set_subdevice(snd_pcm_info_t* obj, unsigned int val) {
+  if (obj) obj->subdevice = val;
+}
+
+void snd_pcm_info_set_stream(snd_pcm_info_t* obj, snd_pcm_stream_t val) {
+  if (obj) obj->stream = val;
+}
+
+const char* snd_pcm_info_get_name(const snd_pcm_info_t* obj) {
+  return obj ? obj->name.c_str() : "";
+}
+
+int snd_card_next(int* card) {
+  if (!card) return -EINVAL;
+  *card = (*card < 0) ? 0 : -1;
+  return 0;
+}
+
+int snd_card_get_name(int card, char** name) {
+  if (!name) return -EINVAL;
+  if (card != 0) return -ENODEV;
+  const char* label = "FEX Virtual Audio";
+  const size_t len = std::strlen(label) + 1;
+  char* out = static_cast<char*>(std::malloc(len));
+  if (!out) return -ENOMEM;
+  std::memcpy(out, label, len);
+  *name = out;
+  return 0;
+}
+
+int snd_ctl_open(snd_ctl_t** ctl, const char* name, int mode) {
+  (void)mode;
+  if (!ctl) return -EINVAL;
+  int card = 0;
+  if (name && std::strncmp(name, "hw:", 3) == 0) {
+    card = std::atoi(name + 3);
+  }
+  if (card != 0) return -ENODEV;
+  auto* obj = new snd_ctl_t();
+  obj->card = card;
+  *ctl = obj;
+  return 0;
+}
+
+int snd_ctl_close(snd_ctl_t* ctl) {
+  delete ctl;
+  return 0;
+}
+
+int snd_ctl_pcm_next_device(snd_ctl_t* ctl, int* device) {
+  if (!ctl || !device) return -EINVAL;
+  *device = (*device < 0) ? 0 : -1;
+  return 0;
+}
+
+int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
+  if (!ctl || !info) return -EINVAL;
+  if (info->device != 0) return -ENOENT;
+  info->card = ctl->card;
+  info->name = "FEX Virtual PCM";
   return 0;
 }
 
@@ -595,5 +740,86 @@ const char* snd_strerror(int errnum) {
   if (errnum == -EAGAIN || errnum == EAGAIN) return "Resource temporarily unavailable";
   return "ALSA error";
 }
+
+snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t size) {
+  if (!pcm || (!buffer && size > 0)) return -EINVAL;
+  if (size == 0) return 0;
+  const ssize_t bytes = snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
+  if (bytes > 0) {
+    const uint8_t fill = (pcm->format == SND_PCM_FORMAT_U8) ? 0x80u : 0x00u;
+    std::memset(buffer, fill, static_cast<size_t>(bytes));
+  }
+  return static_cast<snd_pcm_sframes_t>(size);
+}
+
+snd_pcm_sframes_t snd_pcm_rewind(snd_pcm_t* pcm, snd_pcm_uframes_t frames) {
+  (void)frames;
+  return pcm ? 0 : -EINVAL;
+}
+
+int snd_midi_event_new(size_t bufsize, snd_midi_event_t** rdev) {
+  (void)bufsize;
+  if (rdev) *rdev = nullptr;
+  return -ENOSYS;
+}
+void snd_midi_event_free(snd_midi_event_t* dev) { (void)dev; }
+void snd_midi_event_init(snd_midi_event_t* dev) { (void)dev; }
+long snd_midi_event_encode_byte(snd_midi_event_t* dev, int c, snd_seq_event_t* ev) {
+  (void)dev; (void)c; (void)ev;
+  return -ENOSYS;
+}
+
+int snd_seq_open(snd_seq_t** handle, const char* name, int streams, int mode) {
+  (void)name; (void)streams; (void)mode;
+  if (handle) *handle = nullptr;
+  return -ENOSYS;
+}
+int snd_seq_close(snd_seq_t* handle) { (void)handle; return 0; }
+int snd_seq_set_client_name(snd_seq_t* seq, const char* name) { (void)seq; (void)name; return -ENOSYS; }
+int snd_seq_create_simple_port(snd_seq_t* seq, const char* name, unsigned int caps, unsigned int type) {
+  (void)seq; (void)name; (void)caps; (void)type;
+  return -ENOSYS;
+}
+int snd_seq_delete_simple_port(snd_seq_t* seq, int port) { (void)seq; (void)port; return -ENOSYS; }
+int snd_seq_connect_from(snd_seq_t* seq, int my_port, int src_client, int src_port) {
+  (void)seq; (void)my_port; (void)src_client; (void)src_port;
+  return -ENOSYS;
+}
+int snd_seq_connect_to(snd_seq_t* seq, int my_port, int dest_client, int dest_port) {
+  (void)seq; (void)my_port; (void)dest_client; (void)dest_port;
+  return -ENOSYS;
+}
+int snd_seq_disconnect_from(snd_seq_t* seq, int my_port, int src_client, int src_port) {
+  (void)seq; (void)my_port; (void)src_client; (void)src_port;
+  return -ENOSYS;
+}
+int snd_seq_event_output_direct(snd_seq_t* seq, snd_seq_event_t* ev) { (void)seq; (void)ev; return -ENOSYS; }
+int snd_seq_event_input(snd_seq_t* seq, snd_seq_event_t** ev) {
+  (void)seq;
+  if (ev) *ev = nullptr;
+  return -ENOSYS;
+}
+int snd_seq_event_input_pending(snd_seq_t* seq, int fetch_sequencer) { (void)seq; (void)fetch_sequencer; return 0; }
+int snd_seq_free_event(snd_seq_event_t* ev) { (void)ev; return 0; }
+int snd_seq_poll_descriptors_count(snd_seq_t* handle, short events) { (void)handle; (void)events; return 0; }
+int snd_seq_poll_descriptors(snd_seq_t* handle, struct pollfd* pfds, unsigned int space, short events) {
+  (void)handle; (void)pfds; (void)space; (void)events;
+  return 0;
+}
+size_t snd_seq_client_info_sizeof(void) { return 64; }
+void snd_seq_client_info_set_client(snd_seq_client_info_t* info, int client) { (void)info; (void)client; }
+int snd_seq_client_info_get_client(const snd_seq_client_info_t* info) { (void)info; return -1; }
+const char* snd_seq_client_info_get_name(snd_seq_client_info_t* info) { (void)info; return ""; }
+int snd_seq_client_info_get_type(const snd_seq_client_info_t* info) { (void)info; return 0; }
+int snd_seq_query_next_client(snd_seq_t* handle, snd_seq_client_info_t* info) { (void)handle; (void)info; return -ENOENT; }
+size_t snd_seq_port_info_sizeof(void) { return 64; }
+void snd_seq_port_info_set_client(snd_seq_port_info_t* info, int client) { (void)info; (void)client; }
+void snd_seq_port_info_set_port(snd_seq_port_info_t* info, int port) { (void)info; (void)port; }
+const snd_seq_addr_t* snd_seq_port_info_get_addr(const snd_seq_port_info_t* info) { (void)info; return nullptr; }
+int snd_seq_port_info_get_port(const snd_seq_port_info_t* info) { (void)info; return -1; }
+const char* snd_seq_port_info_get_name(const snd_seq_port_info_t* info) { (void)info; return ""; }
+unsigned int snd_seq_port_info_get_capability(const snd_seq_port_info_t* info) { (void)info; return 0; }
+unsigned int snd_seq_port_info_get_type(const snd_seq_port_info_t* info) { (void)info; return 0; }
+int snd_seq_query_next_port(snd_seq_t* handle, snd_seq_port_info_t* info) { (void)handle; (void)info; return -ENOENT; }
 
 } // extern "C"
