@@ -3,7 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <climits>
+#include <limits>
+#include <memory>
 #include <sys/epoll.h>
 
 namespace FEX::HLE::EpollInternal {
@@ -31,5 +34,20 @@ inline struct epoll_event ToHostEvent(const LinuxX64EpollEvent& Guest) noexcept 
 
 inline LinuxX64EpollEvent ToGuestEvent(const struct epoll_event& Host) noexcept {
   return {Host.events, Host.data.u64};
+}
+
+inline constexpr std::size_t kGuestEpollStackEventCount = 64;
+using GuestEpollHeapAlloc = std::unique_ptr<struct epoll_event, decltype(&std::free)>;
+
+[[nodiscard]] inline struct epoll_event* SelectGuestEpollBuffer(std::size_t Count, struct epoll_event* StackBuffer,
+                                                                std::size_t StackCapacity, GuestEpollHeapAlloc& HeapBuffer) noexcept {
+  if (Count <= StackCapacity) {
+    return StackBuffer;
+  }
+  if (Count > std::numeric_limits<std::size_t>::max() / sizeof(struct epoll_event)) {
+    return nullptr;
+  }
+  HeapBuffer.reset(static_cast<struct epoll_event*>(std::malloc(Count * sizeof(struct epoll_event))));
+  return HeapBuffer.get();
 }
 } // namespace FEX::HLE::EpollInternal

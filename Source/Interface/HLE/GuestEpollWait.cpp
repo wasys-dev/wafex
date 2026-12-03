@@ -8,6 +8,7 @@
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -36,7 +37,6 @@ static_assert(sizeof(((struct timespec*)nullptr)->tv_nsec) == sizeof(std::int64_
 #endif
 
 namespace {
-using OwnedBuffer = std::unique_ptr<void, decltype(&std::free)>;
 constexpr std::uint64_t KernelSignalSetSize = sizeof(std::uint64_t);
 constexpr std::int64_t NanosecondsPerSecond = 1'000'000'000;
 
@@ -67,7 +67,8 @@ bool IsGuestUserRange(std::uint64_t Address, std::uint64_t Length) noexcept {
 }
 
 struct HostEventBuffer {
-  OwnedBuffer Storage {nullptr, &std::free};
+  std::array<struct epoll_event, FEX::HLE::EpollInternal::kGuestEpollStackEventCount> StackEvents {};
+  FEX::HLE::EpollInternal::GuestEpollHeapAlloc Storage {nullptr, &std::free};
   struct epoll_event* Events {};
   bool ForceKernelRangeFault {};
 
@@ -95,13 +96,11 @@ int AllocateHostEvents(std::int32_t MaxEvents, std::uint64_t GuestEvents, HostEv
   if (Count > std::numeric_limits<std::size_t>::max() / sizeof(struct epoll_event)) {
     return EINVAL;
   }
-  const std::size_t HostSize = Count * sizeof(struct epoll_event);
-  void* Storage = std::malloc(HostSize);
-  if (Storage == nullptr) {
+  Buffer.Events =
+    FEX::HLE::EpollInternal::SelectGuestEpollBuffer(Count, Buffer.StackEvents.data(), Buffer.StackEvents.size(), Buffer.Storage);
+  if (Buffer.Events == nullptr) {
     return ENOMEM;
   }
-  Buffer.Storage.reset(Storage);
-  Buffer.Events = static_cast<struct epoll_event*>(Storage);
   return 0;
 }
 
