@@ -7,6 +7,7 @@ import argparse
 import json
 from pathlib import Path
 import struct
+import sys
 import zlib
 
 
@@ -175,8 +176,8 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
     corners = [{"x": x, "y": y, "rgb": list(get_px(x, y)), "ok": is_bg(get_px(x, y))} for x, y in corners_xy]
     corners_ok = all(c["ok"] for c in corners)
 
-    cx = 128 if width >= 256 else width // 2
-    cy = 150 if height >= 256 else int(height * 150 / 256)
+    cx = 128 if width == 256 else int(width * 128 / 256)
+    cy = 150 if height == 256 else int(height * 150 / 256)
     center_rgb = get_px(cx, cy)
     center_non_bg = max(abs(center_rgb[i] - BG_COLOR[i]) for i in range(3)) > 20
 
@@ -259,7 +260,11 @@ def main():
     parser.add_argument("--json-out", type=Path, help="Optional JSON report path.")
     args = parser.parse_args()
 
-    width, height, rgb = load_image_rgb(args.image)
+    try:
+        width, height, rgb = load_image_rgb(args.image)
+    except (OSError, ValueError, struct.error, zlib.error) as exc:
+        print(f"verify-triangle-pixels: {exc}", file=sys.stderr)
+        raise SystemExit(2)
     report = verify_triangle_pixels(width, height, rgb)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

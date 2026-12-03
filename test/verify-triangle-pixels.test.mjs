@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -205,6 +205,53 @@ test("verify-triangle-pixels.py rejects non-triangle shapes and checks nonBgCoun
     assert.equal(monoReport.verticesOk, false);
     assert.ok(monoReport.nonBgCount > 10000);
     assert.deepEqual(monoReport.nonBgBBox, [40, 40, 216, 216]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("verify-triangle-pixels.py handles missing/corrupt PNGs with exit 2 and scaled 512x512 D3D11 triangle with --json-out", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-edge-"));
+  const verifyPy = path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py");
+  try {
+    const missingRes = spawnSync("python3", [verifyPy, path.join(tmpDir, "missing.png")], { encoding: "utf8" });
+    assert.equal(missingRes.status, 2);
+    assert.match(missingRes.stderr, /^verify-triangle-pixels:/);
+    assert.doesNotMatch(missingRes.stderr, /Traceback/);
+
+    const corruptPng = path.join(tmpDir, "corrupt.png");
+    fs.writeFileSync(corruptPng, "not a png", "utf8");
+    const corruptRes = spawnSync("python3", [verifyPy, corruptPng], { encoding: "utf8" });
+    assert.equal(corruptRes.status, 2);
+    assert.match(corruptRes.stderr, /^verify-triangle-pixels: (invalid PNG signature|truncated XWD header)/);
+    assert.doesNotMatch(corruptRes.stderr, /Traceback/);
+
+    // 512x512 scaled triangle + nested --json-out directory creation
+    const scaledPng = path.join(tmpDir, "scaled-512.png");
+    const nestedJson = path.join(tmpDir, "nested", "dir", "scaled.json");
+    fs.writeFileSync(
+      scaledPng,
+      makePng(512, 512, (x, y) => {
+        if (!pointInTri(x, y, 256, 80, 432, 432, 80, 432)) {
+          return [16, 32, 64];
+        }
+        const denom = (432 - 432) * (256 - 80) + (80 - 432) * (80 - 432);
+        const w0 = ((432 - 432) * (x - 80) + (80 - 432) * (y - 432)) / denom;
+        const w1 = ((432 - 80) * (x - 80) + (256 - 80) * (y - 432)) / denom;
+        const w2 = 1 - w0 - w1;
+        return [
+          Math.max(0, Math.min(255, Math.round(w0 * 255))),
+          Math.max(0, Math.min(255, Math.round(w1 * 255))),
+          Math.max(0, Math.min(255, Math.round(w2 * 255))),
+        ];
+      }),
+    );
+    const { exitCode, report } = runVerify(scaledPng, nestedJson);
+    assert.equal(exitCode, 0);
+    assert.equal(report.ok, true);
+    assert.equal(report.width, 512);
+    assert.equal(report.height, 512);
+    assert.deepEqual(report.nonBgBBox, [80, 80, 432, 432]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
