@@ -83,8 +83,6 @@ FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-
   if (_IOC_DIR(Command) != _IOC_NONE || _IOC_SIZE(Command) != 0) {
     return ErrorResult(ENOTTY);
   }
@@ -92,6 +90,7 @@ FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
       (Command >= 0x5400 && Command <= 0x54FF && Command != FIOCLEX && Command != FIONCLEX)) {
     return ErrorResult(ENOTTY);
   }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command),

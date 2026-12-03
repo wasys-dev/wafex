@@ -112,6 +112,20 @@ int main() {
   const auto mp0 = FEXWasmGuestMovePages(&Frame, 0, 0, 0, 0, 0, 0, true);
   assert(mp0 == 0 || mp0 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
 
+  // Fast-fail checks: over-limit maxnode on mbind/get_mempolicy/migrate_pages, move_pages count/null, unknown socket ioctl.
+  assert(FEXWasmGuestMbind(&Frame, 0, 0, 0, 0, 100000, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, 100000, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  assert(FEXWasmGuestMigratePages(&Frame, 0, 100000, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  assert(FEXWasmGuestMovePages(&Frame, 0, (1ULL << 20) + 1, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOMEM)));
+  assert(FEXWasmGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestSocketIoctl64(&Frame, -1, 0x12345678u, 0) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+
   std::printf("TestGuestNumaIoctl: all pass\n");
   return 0;
 }

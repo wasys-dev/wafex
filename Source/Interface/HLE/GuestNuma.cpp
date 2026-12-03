@@ -123,6 +123,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMbind(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (Maxnode > MaxNumaNodesBits) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   std::vector<unsigned long> HostMask;
@@ -147,6 +150,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicy(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (Maxnode > MaxNumaNodesBits) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   std::vector<unsigned long> HostMask;
@@ -170,11 +176,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-
   if (Maxnode > MaxNumaNodesBits) {
     return ErrorResult(EINVAL);
   }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   int HostMode = 0;
   int* HostModePtr = GuestModeOut != 0 ? &HostMode : nullptr;
@@ -215,6 +220,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMigratePages(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (Maxnode > MaxNumaNodesBits) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   std::vector<unsigned long> HostOldMask;
@@ -246,11 +254,13 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-
   if (Count > MaxMovePagesCount) {
     return ErrorResult(ENOMEM);
   }
+  if (Count != 0 && GuestPages == 0) {
+    return ErrorResult(EFAULT);
+  }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   const std::size_t PageCount = static_cast<std::size_t>(Count);
   std::vector<const void*> HostPages;
@@ -258,9 +268,6 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
   std::vector<std::int32_t> HostStatus;
 
   if (PageCount != 0) {
-    if (GuestPages == 0) {
-      return ErrorResult(EFAULT);
-    }
     HostPages.resize(PageCount, nullptr);
     if (Is32Bit) {
       std::vector<std::uint32_t> Pages32(PageCount);
