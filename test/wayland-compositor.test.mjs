@@ -7,6 +7,7 @@ import {
   WL_SHM_FORMAT_ARGB8888,
   createWaylandCompositor,
 } from "../runtime/private-wayland/WaylandCompositor.js";
+import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
 
 function fnv1a(bytes) {
   let h = 0x811c9dc5;
@@ -446,4 +447,113 @@ test("WaylandCompositor cleans up cascading surface/xdg/popup/subsurface resourc
   assert.equal(compositor.xdgSurfaces.size, 0);
   assert.deepEqual(destroyedDispHandles, [1, 2]);
   assert.equal(compositor.clipboard.mimeTypes.length, 0);
+});
+
+test("WaylandCompositor + GpuDisplayPresenter 2-round teardown leaves zero leaked textures, listeners, or pending callbacks", () => {
+  let liveTextures = 0;
+  let livePrograms = 0;
+  const listeners = new Map();
+  const glMock = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    UNPACK_ALIGNMENT: 0x0cf5,
+    TEXTURE0: 0x84c0,
+    TRIANGLE_STRIP: 0x0005,
+    createShader: () => ({}),
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter: () => true,
+    deleteShader() {},
+    createProgram: () => {
+      livePrograms += 1;
+      return {};
+    },
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter: () => true,
+    deleteProgram() {
+      livePrograms -= 1;
+    },
+    getUniformLocation: () => ({}),
+    createTexture: () => {
+      liveTextures += 1;
+      return {};
+    },
+    bindTexture() {},
+    texParameteri() {},
+    texImage2D() {},
+    texSubImage2D() {},
+    pixelStorei() {},
+    viewport() {},
+    useProgram() {},
+    activeTexture() {},
+    uniform1i() {},
+    drawArrays() {},
+    deleteTexture() {
+      liveTextures -= 1;
+    },
+    isContextLost: () => false,
+  };
+  const canvas = {
+    width: 64,
+    height: 64,
+    getContext: (kind) => (kind === "webgl2" ? glMock : null),
+    addEventListener: (ev, fn) => listeners.set(ev, fn),
+    removeEventListener: (ev, fn) => {
+      if (listeners.get(ev) === fn) listeners.delete(ev);
+    },
+  };
+
+  for (let round = 0; round < 2; round++) {
+    const presenter = createGpuDisplayPresenter({ canvas });
+    let nextH = 1;
+    const display = {
+      surface_create: (w, h) => {
+        const hdl = nextH++;
+        presenter.disp_surface_create(hdl, w, h);
+        return hdl;
+      },
+      surface_present: (hdl, x, y, w, h) => presenter.disp_surface_present(hdl, x, y, w, h, new Uint8Array(w * h * 4)),
+      surface_destroy: (hdl) => presenter.disp_surface_destroy(hdl),
+    };
+    const compositor = createWaylandCompositor({ display });
+    const pool = compositor.createShmPool(0n, 64 * 64 * 4);
+    const buf = compositor.createShmBuffer(pool, 0, 64, 64, 64 * 4, WL_SHM_FORMAT_ARGB8888);
+    const s = compositor.createSurface();
+    let pendingCbFired = false;
+    compositor.frame(s, () => {
+      pendingCbFired = true;
+    });
+    compositor.attach(s, buf);
+    compositor.commit(s);
+    assert.equal(pendingCbFired, true);
+    assert.equal(liveTextures, 1);
+
+    // Queue an uncommitted frame callback and switch to GPU surface (must destroy SHM handle)
+    let staleCbFired = false;
+    compositor.frame(s, () => {
+      staleCbFired = true;
+    });
+    compositor.attachGpuSurface(s, { gpuCtxHandle: 1, dispHandle: 0, width: 64, height: 64 });
+    compositor.commit(s);
+    assert.equal(staleCbFired, true);
+    assert.equal(liveTextures, 0);
+
+    compositor.destroy();
+    presenter.destroy();
+    assert.equal(liveTextures, 0);
+    assert.equal(livePrograms, 0);
+    assert.equal(listeners.size, 0);
+  }
 });

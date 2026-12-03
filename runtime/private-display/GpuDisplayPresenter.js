@@ -360,6 +360,7 @@ export function createGpuDisplayPresenter(options = {}) {
         glBoundTexture = null;
       }
       gl.deleteTexture(surf.texture);
+      surf.texture = null;
     }
     surf.cachedImageData = null;
     surfaces.delete(handle);

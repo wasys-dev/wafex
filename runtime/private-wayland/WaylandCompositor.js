@@ -260,6 +260,10 @@ export function createWaylandCompositor({
     const c = surf.committed;
 
     if (p.gpuSurface) {
+      if (display && c.dispHandle > 0 && p.gpuSurface.dispHandle !== c.dispHandle) {
+        display.surface_destroy(c.dispHandle);
+        c.dispHandle = 0;
+      }
       c.gpuSurface = p.gpuSurface;
       c.width = p.gpuSurface.width;
       c.height = p.gpuSurface.height;
@@ -365,6 +369,8 @@ export function createWaylandCompositor({
       surf.committed.dispHandle = 0;
     }
     surf.pending.callbacks.length = 0;
+    surf.pending.gpuSurface = null;
+    surf.committed.gpuSurface = null;
     surfaces.delete(surfaceId);
     if (surfaceId === lastSurfaceId) {
       lastSurfaceId = -1;
