@@ -30,6 +30,26 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
   }
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
+
+bool WriteGuestCString(uint64_t dst_guest_addr, uint32_t capacity, const char* str) {
+  const size_t len = str ? std::strlen(str) : 0;
+  const size_t copy_len = std::min<size_t>(len, static_cast<size_t>(capacity) - 1);
+  char stack_buf[512];
+  HostBuf<char> heap_buf;
+  char* ptr = stack_buf;
+  if (copy_len + 1 > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<char>(copy_len + 1);
+    if (!heap_buf) {
+      return false;
+    }
+    ptr = heap_buf.get();
+  }
+  if (copy_len > 0) {
+    std::memcpy(ptr, str, copy_len);
+  }
+  ptr[copy_len] = '\0';
+  return FEXWasmWriteThunkResult(dst_guest_addr, ptr, copy_len + 1);
+}
 } // namespace
 
 static int fexfn_impl_libSDL2_SDL_Init(uint32_t flags) {
@@ -137,13 +157,20 @@ static int fexfn_impl_libSDL2_SDL_UpdateTexture(SDL_Texture* texture,
     return ::SDL_UpdateTexture(texture, host_rect, nullptr, pitch);
   }
   const size_t total_bytes = static_cast<size_t>(rows) * static_cast<size_t>(pitch);
-  auto local_pixels = AllocHostBuf<uint8_t>(total_bytes);
-  if (!local_pixels ||
-      !FEXWasmReadThunkArguments(local_pixels.get(), reinterpret_cast<uint64_t>(pixels),
-                                 total_bytes)) {
+  uint8_t stack_pixels[4096];
+  HostBuf<uint8_t> heap_pixels;
+  uint8_t* ptr = stack_pixels;
+  if (total_bytes > sizeof(stack_pixels)) {
+    heap_pixels = AllocHostBuf<uint8_t>(total_bytes);
+    if (!heap_pixels) {
+      return -1;
+    }
+    ptr = heap_pixels.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(pixels), total_bytes)) {
     return -1;
   }
-  return ::SDL_UpdateTexture(texture, host_rect, local_pixels.get(), pitch);
+  return ::SDL_UpdateTexture(texture, host_rect, ptr, pitch);
 }
 
 static int fexfn_impl_libSDL2_SDL_RenderClear(SDL_Renderer* renderer) {
@@ -205,17 +232,7 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2CopyError(uint64_t dst_guest_addr, uint
   if (!dst_guest_addr || capacity == 0) {
     return -1;
   }
-  const char* err = ::SDL_GetError();
-  const size_t len = err ? std::strlen(err) : 0;
-  const size_t copy_len = std::min<size_t>(len, static_cast<size_t>(capacity) - 1);
-  auto buf = AllocHostBuf<char>(copy_len + 1);
-  if (!buf) {
-    return -1;
-  }
-  if (copy_len > 0) {
-    std::memcpy(buf.get(), err, copy_len);
-  }
-  return FEXWasmWriteThunkResult(dst_guest_addr, buf.get(), copy_len + 1) ? 0 : -1;
+  return WriteGuestCString(dst_guest_addr, capacity, ::SDL_GetError()) ? 0 : -1;
 }
 
 static int fexfn_impl_libSDL2_FEXWasmSDL2GetWindowSize(SDL_Window* window, uint64_t out_w_guest_addr,
@@ -449,16 +466,7 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2CopyHint(const char* name, uint64_t dst
   if (!val) {
     return -1;
   }
-  const size_t val_len = std::strlen(val);
-  const size_t copy_len = std::min<size_t>(val_len, static_cast<size_t>(capacity) - 1);
-  auto buf = AllocHostBuf<char>(copy_len + 1);
-  if (!buf) {
-    return -1;
-  }
-  if (copy_len > 0) {
-    std::memcpy(buf.get(), val, copy_len);
-  }
-  return FEXWasmWriteThunkResult(dst_guest_addr, buf.get(), copy_len + 1) ? 0 : -1;
+  return WriteGuestCString(dst_guest_addr, capacity, val) ? 0 : -1;
 }
 
 static void fexfn_impl_libSDL2_SDL_SetWindowSize(SDL_Window* window, int w, int h) {
@@ -608,11 +616,20 @@ static int fexfn_impl_libSDL2_SDL_QueueAudio(SDL_AudioDeviceID dev, const void* 
   if (!data || len == 0) {
     return 0;
   }
-  auto buf = AllocHostBuf<uint8_t>(len);
-  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(data), len)) {
+  uint8_t stack_buf[4096];
+  HostBuf<uint8_t> heap_buf;
+  uint8_t* ptr = stack_buf;
+  if (len > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<uint8_t>(len);
+    if (!heap_buf) {
+      return -1;
+    }
+    ptr = heap_buf.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(data), len)) {
     return -1;
   }
-  return ::SDL_QueueAudio(dev, buf.get(), len);
+  return ::SDL_QueueAudio(dev, ptr, len);
 }
 
 static uint32_t fexfn_impl_libSDL2_SDL_GetQueuedAudioSize(SDL_AudioDeviceID dev) {

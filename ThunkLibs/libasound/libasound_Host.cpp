@@ -230,13 +230,21 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
-  if (total_bytes <= 0) return 0;
-  auto local = AllocHostBuf<uint8_t>(static_cast<size_t>(total_bytes));
-  if (!local || !FEXWasmReadThunkArguments(local.get(), reinterpret_cast<uint64_t>(buffer),
-                                           static_cast<size_t>(total_bytes))) {
+  if (total_bytes < 0) return total_bytes;
+  if (total_bytes == 0) return 0;
+  uint8_t stack_buf[4096];
+  HostBuf<uint8_t> heap_buf;
+  uint8_t* ptr = stack_buf;
+  if (static_cast<size_t>(total_bytes) > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<uint8_t>(static_cast<size_t>(total_bytes));
+    if (!heap_buf) return -ENOMEM;
+    ptr = heap_buf.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(buffer),
+                                 static_cast<size_t>(total_bytes))) {
     return -EFAULT;
   }
-  return ::snd_pcm_writei(pcm, local.get(), size);
+  return ::snd_pcm_writei(pcm, ptr, size);
 }
 
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_avail(snd_pcm_t* pcm) { return ::snd_pcm_avail(pcm); }
@@ -353,11 +361,19 @@ static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate_max(const snd_pcm_hw_
 }
 
 static void fexfn_impl_libasound_snd_pcm_hw_params_get_format_mask(snd_pcm_hw_params_t* params, snd_pcm_format_mask_t* mask) {
+  if (!mask) return;
   const size_t mask_bytes = ::snd_pcm_format_mask_sizeof();
-  auto local = AllocHostBuf<uint8_t>(mask_bytes);
-  if (!local || !mask) return;
-  ::snd_pcm_hw_params_get_format_mask(params, reinterpret_cast<snd_pcm_format_mask_t*>(local.get()));
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(mask), local.get(), mask_bytes);
+  if (mask_bytes == 0) return;
+  uint8_t stack_mask[64] = {};
+  HostBuf<uint8_t> heap_mask;
+  uint8_t* ptr = stack_mask;
+  if (mask_bytes > sizeof(stack_mask)) {
+    heap_mask = AllocHostBuf<uint8_t>(mask_bytes);
+    if (!heap_mask) return;
+    ptr = heap_mask.get();
+  }
+  ::snd_pcm_hw_params_get_format_mask(params, reinterpret_cast<snd_pcm_format_mask_t*>(ptr));
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(mask), ptr, mask_bytes);
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_periods_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
@@ -381,14 +397,21 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_readi(snd_pcm_t* pcm, void
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
-  if (total_bytes <= 0) return 0;
-  auto local = AllocHostBuf<uint8_t>(static_cast<size_t>(total_bytes));
-  if (!local) return -ENOMEM;
-  const snd_pcm_sframes_t frames = ::snd_pcm_readi(pcm, local.get(), size);
+  if (total_bytes < 0) return total_bytes;
+  if (total_bytes == 0) return 0;
+  uint8_t stack_buf[4096];
+  HostBuf<uint8_t> heap_buf;
+  uint8_t* ptr = stack_buf;
+  if (static_cast<size_t>(total_bytes) > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<uint8_t>(static_cast<size_t>(total_bytes));
+    if (!heap_buf) return -ENOMEM;
+    ptr = heap_buf.get();
+  }
+  const snd_pcm_sframes_t frames = ::snd_pcm_readi(pcm, ptr, size);
   if (frames > 0) {
     const ssize_t read_bytes = ::snd_pcm_frames_to_bytes(pcm, frames);
-    if (read_bytes > 0 &&
-        !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(buffer), local.get(),
+    if (read_bytes > 0 && read_bytes <= total_bytes &&
+        !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(buffer), ptr,
                                  static_cast<size_t>(read_bytes))) {
       return -EFAULT;
     }
