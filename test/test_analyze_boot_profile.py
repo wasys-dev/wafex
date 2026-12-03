@@ -941,6 +941,21 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
         self.assertIn("- wasm_traps: `1` -> `0` (delta `-1`)", md)
 
+    def test_host_mem_chrome_rss_trend_calculation(self) -> None:
+        log = "\n".join(
+            [
+                "HOST_MEM: round=1 mem_available_mib=22000.0 swap_used_mib=0.0 chrome_rss_mib=4200.0",
+                "HOST_MEM: round=2 mem_available_mib=18000.0 swap_used_mib=128.0 chrome_rss_mib=8809.0",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        hm = rep["host_mem"]
+        self.assertAlmostEqual(hm["first_chrome_rss_mib"], 4200.0)
+        self.assertAlmostEqual(hm["last_chrome_rss_mib"], 8809.0)
+        self.assertAlmostEqual(hm["chrome_rss_delta_mib"], 4609.0)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- chrome_rss_trend: `4200.0 -> 8809.0 MiB (+4609.0 MiB)`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

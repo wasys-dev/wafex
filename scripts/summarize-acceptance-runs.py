@@ -242,11 +242,16 @@ def extract_run_row(
     if isinstance(timing, dict):
         row["timing"] = timing
     timing_delta = summary.get("timing_delta")
-    if isinstance(timing_delta, dict):
+    if isinstance(timing_delta, dict) and (
+        timing_delta.get("explorer_s_speedup") is not None or timing_delta.get("app_s_speedup") is not None
+    ):
         row["timing_delta"] = dict(timing_delta)
     cc_summary = summary.get("codeCacheSummary")
     if isinstance(cc_summary, dict):
         row["codeCacheSummary"] = dict(cc_summary)
+    host_mem = summary.get("host_mem") if isinstance(summary.get("host_mem"), dict) else summary.get("hostMem")
+    if isinstance(host_mem, dict) and host_mem:
+        row["host_mem"] = dict(host_mem)
     cc_stats = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
     if not isinstance(cc_stats, dict) and isinstance(rounds, list):
         for r in reversed(rounds):
@@ -513,6 +518,21 @@ def _format_lazy_mat_cell(cc_sum: object) -> str:
     return str(lm)
 
 
+def _format_host_mem_cell(hm: object) -> str:
+    if not isinstance(hm, dict):
+        return "-"
+    rss = hm.get("peak_chrome_rss_mib")
+    swap = hm.get("peak_swap_used_mib")
+    delta = hm.get("chrome_rss_mib_delta")
+    if rss is None and swap is None:
+        return "-"
+    rss_str = f"{float(rss):.0f}" if isinstance(rss, (int, float)) and not isinstance(rss, bool) else "-"
+    if isinstance(delta, (int, float)) and not isinstance(delta, bool) and rss_str != "-":
+        rss_str += f"({float(delta):+.0f})"
+    swap_str = f"{float(swap):.0f}" if isinstance(swap, (int, float)) and not isinstance(swap, bool) else "-"
+    return f"{rss_str}/{swap_str} MiB"
+
+
 def _format_audio_probe_cell(audio: object) -> str:
     if not isinstance(audio, dict):
         return "-"
@@ -552,6 +572,7 @@ def format_markdown_report(
         for row in rows
     )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
+    has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
 
     headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
@@ -570,6 +591,9 @@ def format_markdown_report(
         aligns.append("---:")
     if has_wineserver:
         headers.append("wineserver")
+        aligns.append("---")
+    if has_host_mem:
+        headers.append("host_mem (rss/swap)")
         aligns.append("---")
     if has_audio_probe:
         headers.append("audio_probe")
@@ -605,6 +629,8 @@ def format_markdown_report(
             cells.append(_format_lazy_mat_cell(row.get("codeCacheSummary")))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
+        if has_host_mem:
+            cells.append(_format_host_mem_cell(row.get("host_mem")))
         if has_audio_probe:
             cells.append(_format_audio_probe_cell(row.get("audio_probe")))
         cells.append(ok_str)
