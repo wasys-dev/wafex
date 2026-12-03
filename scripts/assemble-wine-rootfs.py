@@ -1279,7 +1279,19 @@ def main():
 
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
+            if out_ext4.exists() and out_ext4.is_dir():
+                raise ValueError(f"--output-ext4 must not be a directory: {out_ext4}")
+            if out_ext4 == work_dir or out_ext4 == rootfs or rootfs in out_ext4.parents or out_ext4 == manifest_out:
+                raise ValueError(f"--output-ext4 collides with --work-dir or --manifest-out: {out_ext4}")
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
+            free_bytes = shutil.disk_usage(out_ext4.parent).free
+            min_free_override = int(os.environ.get("ASSEMBLE_ROOTFS_MIN_FREE_BYTES", "0") or 0)
+            required_bytes = max(min(args.size_mib * 1024 * 1024, 64 * 1024 * 1024), min_free_override)
+            if free_bytes < required_bytes:
+                raise RuntimeError(
+                    f"Insufficient disk space in {out_ext4.parent} for {out_ext4.name}: "
+                    f"need {required_bytes} bytes, only {free_bytes} bytes available"
+                )
             tmp_dir = rootfs / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             for entry in list(tmp_dir.iterdir()):

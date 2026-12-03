@@ -259,8 +259,14 @@ def main() -> None:
     if base_path.stat().st_size == 0:
         raise ValueError(f"--base ext4 image is empty (0 bytes): {base_path}")
     out_path = args.output.resolve()
-    if out_path == base_path:
+    if out_path == base_path or (out_path.exists() and os.path.samefile(base_path, out_path)):
         raise ValueError("--output must differ from --base to keep the base image immutable")
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"--output must not be a directory: {out_path}")
+    if args.json_out is not None:
+        json_resolved = args.json_out.resolve()
+        if json_resolved == base_path or json_resolved == out_path:
+            raise ValueError(f"--json-out must not collide with --base or --output: {json_resolved}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     injections: list[tuple[Path, str, str]] = []
@@ -291,8 +297,16 @@ def main() -> None:
     if not args.profile and not injections and not removals:
         raise ValueError("Specify at least one of --profile, --inject-pe, --inject, or --remove")
 
-    # Fail fast before cloning if debugfs is unavailable.
+    # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
     find_debugfs()
+    free_bytes = shutil.disk_usage(out_path.parent).free
+    min_free_override = int(os.environ.get("PREPARE_VARIANT_MIN_FREE_BYTES", "0") or 0)
+    required_bytes = max(base_path.stat().st_size, min_free_override)
+    if free_bytes < required_bytes:
+        raise RuntimeError(
+            f"Insufficient disk space in {out_path.parent} for cloned ext4 image: "
+            f"need {required_bytes} bytes, only {free_bytes} bytes available"
+        )
 
     built_manifest = None
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:

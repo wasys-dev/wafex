@@ -522,3 +522,88 @@ test("prepare-acceptance-variant.py --profile d3d11-triangle --negative no-draw 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py and assemble-wine-rootfs.py reject path collisions and low disk space cleanly", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-collide-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "out.ext4");
+
+    // 1. --output pointing to an existing directory is rejected cleanly
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", tmpDir, "--profile", "d3d11-triangle"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--output must not be a directory/i.test(String(err.stderr)),
+    );
+
+    // 2. --json-out colliding with --base or --output is rejected cleanly
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "d3d11-triangle", "--json-out", outImg],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--json-out must not collide/i.test(String(err.stderr)),
+    );
+
+    // 3. Low disk space fails fast before cloning
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "d3d11-triangle"],
+          { stdio: "pipe", env: { ...process.env, PREPARE_VARIANT_MIN_FREE_BYTES: String(1024 ** 5) } },
+        );
+      },
+      (err) => /Insufficient disk space/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outImg), false);
+
+    // 4. assemble-wine-rootfs.py rejects --output-ext4 colliding with --manifest-out or low disk space
+    const workDir = path.join(tmpDir, "assemble-work");
+    const collideManifest = path.join(tmpDir, "collide.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            ASSEMBLE_SCRIPT,
+            "--work-dir",
+            workDir,
+            "--output-ext4",
+            collideManifest,
+            "--manifest-out",
+            collideManifest,
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--output-ext4 collides/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            ASSEMBLE_SCRIPT,
+            "--work-dir",
+            workDir,
+            "--output-ext4",
+            path.join(tmpDir, "lowspace.ext4"),
+          ],
+          { stdio: "pipe", env: { ...process.env, ASSEMBLE_ROOTFS_MIN_FREE_BYTES: String(1024 ** 5) } },
+        );
+      },
+      (err) => /Insufficient disk space/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
