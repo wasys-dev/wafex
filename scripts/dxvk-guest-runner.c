@@ -62,20 +62,34 @@ static const struct runner_profile* resolve_runner_profile(void) {
   return NULL;
 }
 
-static const char* select_existing_pe(const struct runner_profile* prof) {
-  if (prof->alt_pe_path) {
-    struct stat st;
-    const char* primary_rel = strncmp(prof->pe_path, "C:\\", 3) == 0 ? prof->pe_path + 2 : prof->pe_path;
-    char unix_path[256];
-    snprintf(unix_path, sizeof(unix_path), "%s", primary_rel);
-    for (char* p = unix_path; *p; ++p) {
-      if (*p == '\\') *p = '/';
-    }
-    if (stat(unix_path, &st) != 0) {
-      return prof->alt_pe_path;
-    }
+static int win_pe_exists(const char* prefix, const char* win_pe_path) {
+  if (!win_pe_path || !*win_pe_path) return 0;
+  const char* rel = ((win_pe_path[0] == 'C' || win_pe_path[0] == 'c') &&
+                     win_pe_path[1] == ':' &&
+                     (win_pe_path[2] == '\\' || win_pe_path[2] == '/'))
+                        ? win_pe_path + 2
+                        : win_pe_path;
+  char unix_path[512];
+  int n = snprintf(unix_path, sizeof(unix_path), "%s/drive_c%s%s", prefix,
+                   (rel[0] == '\\' || rel[0] == '/') ? "" : "/", rel);
+  if (n < 0 || (size_t)n >= sizeof(unix_path)) return 0;
+  for (char* p = unix_path; *p; ++p) {
+    if (*p == '\\') *p = '/';
   }
-  return prof->pe_path;
+  struct stat st;
+  return stat(unix_path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static const char* select_existing_pe(const struct runner_profile* prof) {
+  const char* prefix = getenv("WINEPREFIX");
+  if (!prefix || !*prefix) prefix = "/tmp/wineprefix";
+  if (win_pe_exists(prefix, prof->pe_path)) {
+    return prof->pe_path;
+  }
+  if (prof->alt_pe_path && win_pe_exists(prefix, prof->alt_pe_path)) {
+    return prof->alt_pe_path;
+  }
+  return prof->alt_pe_path ? prof->alt_pe_path : prof->pe_path;
 }
 
 static void log_line(const char* fmt, ...) {

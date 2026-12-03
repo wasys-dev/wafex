@@ -45,3 +45,12 @@ test("dxvk-guest-runner.c keeps d3d9/d3d11 markers consistent, uses line-buffere
   const stdoutRefs = src.match(/\bstdout\b/g) || [];
   assert.equal(stdoutRefs.length, 2, "only fputs/fflush for DXVK_RUNNER_PASS should reference stdout");
 });
+
+test("select_existing_pe checks WINEPREFIX/drive_c instead of root /windows/system32", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /\/tmp\/wineprefix/);
+  assert.match(src, /%s\/drive_c%s%s/);
+  assert.match(src, /win_pe_exists\(prefix,\s*prof->pe_path\)/);
+  assert.match(src, /win_pe_exists\(prefix,\s*prof->alt_pe_path\)/);
+  assert.match(src, /S_ISREG\(st\.st_mode\)/);
+});
