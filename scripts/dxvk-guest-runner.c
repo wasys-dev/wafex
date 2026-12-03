@@ -205,7 +205,7 @@ static void scrub_stale_tmp_sockets(void) {
   log_line("DXVK_TMP_SCRUBBED removed=%d", removed);
 }
 
-static void setup_wineserver_run_user_bind(void) {
+static void setup_wineserver_run_user_bind(const char* server_dir_name) {
   struct stat wine0_st;
   if (stat("/tmp/.wine-0", &wine0_st) != 0 || !S_ISDIR(wine0_st.st_mode)) {
     log_line("DXVK_WINESERVER_BIND_MOUNT=0 reason=no_tmp_wine0");
@@ -224,6 +224,15 @@ static void setup_wineserver_run_user_bind(void) {
   if (mount("/tmp/.wine-0", "/run/user/0/wine", NULL, MS_BIND, NULL) == 0) {
     chmod("/run/user/0/wine", 0700);
     log_line("DXVK_WINESERVER_BIND_MOUNT=1");
+    const char* srv = (server_dir_name && server_dir_name[0] != '\0') ? server_dir_name : "server-fe00-b8";
+    char run_sock[512];
+    int rn = snprintf(run_sock, sizeof(run_sock), "/run/user/0/wine/%s/socket", srv);
+    struct stat run_st;
+    if (rn > 0 && (size_t)rn < sizeof(run_sock) && stat(run_sock, &run_st) == 0 && S_ISSOCK(run_st.st_mode)) {
+      log_line("DXVK_WINESERVER_RUN_SOCK_OK=1 path=%s", run_sock);
+    } else {
+      log_line("DXVK_WINESERVER_RUN_SOCK_OK=0 path=%s errno=%d", run_sock, errno);
+    }
   } else {
     log_line("DXVK_WINESERVER_BIND_MOUNT=0 errno=%d", errno);
   }
@@ -287,6 +296,32 @@ static int has_wineserver_socket(char* sock_out, size_t sock_out_sz, char* serve
   return 0;
 }
 
+static void dump_wineserver_dir_entries(const char* wine_dir) {
+  DIR* wd = opendir(wine_dir);
+  if (!wd) {
+    log_line("DXVK_WINESERVER_TMP dir=%s opendir_errno=%d", wine_dir, errno);
+    return;
+  }
+  struct dirent* se;
+  int found_entry = 0;
+  while ((se = readdir(wd)) != NULL) {
+    if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+    found_entry = 1;
+    char sock_path[1024];
+    int has_sock = 0;
+    int sn = snprintf(sock_path, sizeof(sock_path), "%s/%s/socket", wine_dir, se->d_name);
+    if (sn > 0 && (size_t)sn < sizeof(sock_path)) {
+      struct stat st;
+      has_sock = (stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode)) ? 1 : 0;
+    }
+    log_line("DXVK_WINESERVER_TMP dir=%s entry=%s has_socket=%d", wine_dir, se->d_name, has_sock);
+  }
+  if (!found_entry) {
+    log_line("DXVK_WINESERVER_TMP dir=%s empty=1", wine_dir);
+  }
+  closedir(wd);
+}
+
 static void dump_wineserver_tmp_dirs(void) {
   DIR* d = opendir("/tmp");
   if (!d) return;
@@ -298,34 +333,16 @@ static void dump_wineserver_tmp_dirs(void) {
     char wine_dir[512];
     int wn = snprintf(wine_dir, sizeof(wine_dir), "/tmp/%s", e->d_name);
     if (wn <= 0 || (size_t)wn >= sizeof(wine_dir)) continue;
-    DIR* wd = opendir(wine_dir);
-    if (!wd) {
-      log_line("DXVK_WINESERVER_TMP dir=%s opendir_errno=%d", wine_dir, errno);
-      continue;
-    }
-    struct dirent* se;
-    int found_entry = 0;
-    while ((se = readdir(wd)) != NULL) {
-      if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
-      found_entry = 1;
-      char sock_path[1024];
-      int has_sock = 0;
-      int sn = snprintf(sock_path, sizeof(sock_path), "%s/%s/socket", wine_dir, se->d_name);
-      if (sn > 0 && (size_t)sn < sizeof(sock_path)) {
-        struct stat st;
-        has_sock = (stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode)) ? 1 : 0;
-      }
-      log_line("DXVK_WINESERVER_TMP dir=%s entry=%s has_socket=%d", wine_dir, se->d_name, has_sock);
-    }
-    if (!found_entry) {
-      log_line("DXVK_WINESERVER_TMP dir=%s empty=1", wine_dir);
-    }
-    closedir(wd);
+    dump_wineserver_dir_entries(wine_dir);
   }
   if (!found_dir) {
     log_line("DXVK_WINESERVER_TMP none=1");
   }
   closedir(d);
+  struct stat run_st;
+  if (stat("/run/user/0/wine", &run_st) == 0 && S_ISDIR(run_st.st_mode)) {
+    dump_wineserver_dir_entries("/run/user/0/wine");
+  }
 }
 
 static int explorer_is_sleeping(void) {
@@ -806,7 +823,7 @@ int main(void) {
           strcmp(ws_server_dir, expected_server_dir) != 0) {
         log_line("DXVK_WINESERVER_DIR_MISMATCH matched=%s expected=%s", ws_server_dir, expected_server_dir);
       }
-      setup_wineserver_run_user_bind();
+      setup_wineserver_run_user_bind(expected_server_dir[0] ? expected_server_dir : ws_server_dir);
     } else {
       if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       if (!ws_exited) {

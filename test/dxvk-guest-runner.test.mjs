@@ -133,8 +133,10 @@ test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for win
   assert.match(src, /DXVK_WINEPREFIX_STAT/);
   assert.match(src, /DXVK_WINESERVER_DIR_MISMATCH/);
   assert.doesNotMatch(src, /mkdir\("\/tmp\/\.wine-0"/);
+  assert.match(src, /DXVK_WINESERVER_RUN_SOCK_OK=1/);
+  assert.match(src, /dump_wineserver_dir_entries\("\/run\/user\/0\/wine"\)/);
   const wsReadyIdx = src.indexOf("if (ws_ready)");
-  const bindCallIdx = src.indexOf("setup_wineserver_run_user_bind();");
+  const bindCallIdx = src.lastIndexOf("setup_wineserver_run_user_bind(");
   const wsForkIdx = src.indexOf('execl("/usr/lib/wine/wineserver64"');
   assert.ok(wsReadyIdx > wsForkIdx && bindCallIdx > wsReadyIdx, "setup_wineserver_run_user_bind must run only after ws_ready");
 });
