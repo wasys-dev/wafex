@@ -257,6 +257,22 @@ test("build-d3d11-cube.py compiles positive and --no-draw Win64 PE32+ executable
     assert.equal(mfBc3.textureFormat, "DXGI_FORMAT_BC3_UNORM");
     assert.deepEqual(mfBc3.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 0, D3D11_USE_BC3: 1, D3D11_DYNAMIC_VB: 1 });
     assert.notEqual(mfBc3.sha256, mfBcnDyn.sha256);
+
+    const bc3NoDrawExe = path.join(tmpDir, "d3d11_cube_bc3_nodraw.exe");
+    const bc3NoDrawMf = path.join(tmpDir, "bc3_nodraw.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bc3NoDrawExe, "--bc3", "--no-draw", "--manifest-out", bc3NoDrawMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bc3NoDrawExe);
+    const mfBc3NoDraw = JSON.parse(fs.readFileSync(bc3NoDrawMf, "utf8"));
+    assert.equal(mfBc3NoDraw.useBc3, true);
+    assert.equal(mfBc3NoDraw.noDraw, true);
+    assert.equal(mfBc3NoDraw.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    assert.deepEqual(mfBc3NoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 0, D3D11_USE_BC3: 1, D3D11_DYNAMIC_VB: 0 });
+    assert.notEqual(mfBc3NoDraw.sha256, mfBc3.sha256);
+    assert.notEqual(mfBc3NoDraw.sha256, mfBcnNoDraw.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
