@@ -381,6 +381,7 @@ def evaluate_acceptance(
     wineserver_mode: str | None = None,
     bcn: bool = False,
     dynamic_vb: bool = False,
+    bc3: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -596,6 +597,8 @@ def evaluate_acceptance(
         summary["wineserver"] = {"mode": eff_ws_mode}
     if bcn or payload.get("bcn") is True:
         summary["bcn"] = True
+    if bc3 or payload.get("bc3") is True:
+        summary["bc3"] = True
     if dynamic_vb or payload.get("dynamicVb") is True or payload.get("dynamic_vb") is True:
         summary["dynamicVb"] = True
     audio_status = payload.get("audio_status")
@@ -630,6 +633,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += f" gpu_trace={summary.get('gpu_trace_count', 0)}"
     if summary.get("bcn") is True:
         header += " bcn=true"
+    if summary.get("bc3") is True:
+        header += " bc3=true"
     if summary.get("dynamicVb") is True:
         header += " dynamic_vb=true"
     rounds = summary.get("rounds")
@@ -767,6 +772,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--bcn",
         action="store_true",
         help="Optional metadata flag indicating BCn texture compression is enabled",
+    )
+    parser.add_argument(
+        "--bc3",
+        action="store_true",
+        help="Optional metadata flag indicating BC3_UNORM texture compression is enabled",
     )
     parser.add_argument(
         "--dynamic-vb",
@@ -1043,6 +1053,8 @@ def format_code_cache_summary_line(
     if isinstance(summary, dict):
         if summary.get("bcn") is True:
             payload["bcn"] = True
+        if summary.get("bc3") is True:
+            payload["bc3"] = True
         if summary.get("dynamicVb") is True:
             payload["dynamicVb"] = True
     return f"CODE_CACHE_SUMMARY: {json.dumps(payload, sort_keys=True)}"
@@ -1478,6 +1490,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         wineserver_mode=args.wineserver_mode,
         bcn=args.bcn,
         dynamic_vb=args.dynamic_vb,
+        bc3=args.bc3,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1538,6 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
             wineserver_mode=args.wineserver_mode,
             bcn=args.bcn,
             dynamic_vb=args.dynamic_vb,
+            bc3=args.bc3,
         )
         try:
             if args.log_path is not None:

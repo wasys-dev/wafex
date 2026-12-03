@@ -14,6 +14,17 @@ const VK_COMPARE_OPS = Object.freeze([
   "greater-equal",
   "always",
 ]);
+
+const VK_STENCIL_OPS = Object.freeze([
+  "keep",
+  "zero",
+  "replace",
+  "increment-clamp",
+  "decrement-clamp",
+  "invert",
+  "increment-wrap",
+  "decrement-wrap",
+]);
 const VK_TOPOLOGIES = Object.freeze([
   "point-list",
   "line-list",
@@ -1935,6 +1946,7 @@ export function createVulkanWebGPUExecutor({
       if (computePass) {
         computePass.end();
         computePass = null;
+        resolvePendingQueries();
       }
     };
     const resolvePendingQueries = () => {
@@ -2625,6 +2637,12 @@ export function createVulkanWebGPUExecutor({
           };
           if (needsDepthFormatOverride) {
             depthStencil.format = activeRenderPassDepthFormat;
+            if (!depthStencil.format.endsWith("-stencil8") && depthStencil.format !== "stencil8") {
+              delete depthStencil.stencilFront;
+              delete depthStencil.stencilBack;
+              delete depthStencil.stencilReadMask;
+              delete depthStencil.stencilWriteMask;
+            }
           }
           if (dynamicState.depthWriteEnable !== null) {
             depthStencil.depthWriteEnabled = dynamicState.depthWriteEnable;
@@ -3943,20 +3961,45 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   },
                 }
               : {}),
-            ...(depthEnable
+            ...(depthEnable || cmd.stencilTestEnable || cmd.stencilFront || cmd.stencilBack
               ? {
-                  depthStencil: {
-                    format: "depth24plus",
-                    depthWriteEnabled: true,
-                    depthCompare: "less-equal",
-                    ...(state.depthBias
-                      ? {
-                          depthBias: Math.round(state.depthBias.constant),
-                          depthBiasClamp: state.depthBias.clamp,
-                          depthBiasSlopeScale: state.depthBias.slope,
-                        }
-                      : {}),
-                  },
+                  depthStencil: (() => {
+                    const hasStencil = Boolean(cmd.stencilTestEnable || cmd.stencilFront || cmd.stencilBack);
+                    const mapStencilFace = (face) => ({
+                      compare: VK_COMPARE_OPS[face?.compareOp] || "always",
+                      failOp: VK_STENCIL_OPS[face?.failOp] || "keep",
+                      depthFailOp: VK_STENCIL_OPS[face?.depthFailOp] || "keep",
+                      passOp: VK_STENCIL_OPS[face?.passOp] || "keep",
+                    });
+                    return {
+                      format: hasStencil ? "depth24plus-stencil8" : "depth24plus",
+                      depthWriteEnabled: depthEnable
+                        ? (cmd.depthWriteEnable !== undefined ? Boolean(cmd.depthWriteEnable) : true)
+                        : false,
+                      depthCompare: depthEnable
+                        ? (VK_COMPARE_OPS[cmd.depthCompareOp] || "less-equal")
+                        : "always",
+                      ...(hasStencil
+                        ? {
+                            stencilFront: mapStencilFace(cmd.stencilFront),
+                            stencilBack: mapStencilFace(cmd.stencilBack || cmd.stencilFront),
+                            ...(cmd.stencilReadMask !== undefined
+                              ? { stencilReadMask: cmd.stencilReadMask & 0xff }
+                              : {}),
+                            ...(cmd.stencilWriteMask !== undefined
+                              ? { stencilWriteMask: cmd.stencilWriteMask & 0xff }
+                              : {}),
+                          }
+                        : {}),
+                      ...(state.depthBias
+                        ? {
+                            depthBias: Math.round(state.depthBias.constant),
+                            depthBiasClamp: state.depthBias.clamp,
+                            depthBiasSlopeScale: state.depthBias.slope,
+                          }
+                        : {}),
+                    };
+                  })(),
                 }
               : {}),
             ...(() => {
@@ -4633,17 +4676,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
             const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const mipW = srcMeta?.width ? Math.max(1, srcMeta.width >> mipLevel) : cmd.width;
             const mipH = srcMeta?.height ? Math.max(1, srcMeta.height >> mipLevel) : cmd.height;
             const w = Math.max(1, Math.min(cmd.width, mipW));
             const h = Math.max(1, Math.min(cmd.height, mipH));
             const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const blockBytes =
+              srcMeta?.format?.startsWith("bc1") || srcMeta?.format?.startsWith("bc4") ? 8 : 16;
             const texelBytes = webGpuTexelBytes(srcMeta?.format);
-            const minRowBytes = w * texelBytes;
+            const minRowBytes = isCompressed
+              ? Math.max(1, Math.ceil(w / 4)) * blockBytes
+              : w * texelBytes;
             const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const alignedBpr = (rawBpr + 255) & ~255;
-            const rowsPerImage = Math.max(h, cmd.rowsPerImage || h);
+            const minRows = isCompressed ? Math.max(1, Math.ceil(h / 4)) : h;
+            const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
+            const copySize = isCompressed
+              ? [Math.max(4, (w + 3) & ~3), Math.max(4, (h + 3) & ~3), 1]
+              : [w, h, 1];
             const dstOffset = Math.max(0, cmd.dstOffset || 0);
             const enc = ensureEncoder();
             const srcCopy = {
@@ -4660,11 +4712,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   bytesPerRow: alignedBpr,
                   rowsPerImage,
                 },
-                [w, h, 1],
+                copySize,
               );
               didRecordEncoderWork = true;
             } else {
-              const needed = alignedBpr * h;
+              const needed = alignedBpr * minRows;
               if (!state.readbackScratch || state.readbackScratchSize < needed) {
                 state.readbackScratch?.destroy?.();
                 state.readbackScratch = device.createBuffer({
@@ -4681,11 +4733,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   bytesPerRow: alignedBpr,
                   rowsPerImage,
                 },
-                [w, h, 1],
+                copySize,
               );
               const dstBufSize = state.bufferSizes.get(cmd.dstBufferId) || Infinity;
               const rowCopyBytes = (rawBpr + 3) & ~3;
-              for (let row = 0; row < h; row++) {
+              for (let row = 0; row < minRows; row++) {
                 const dstOff = (dstOffset + row * rawBpr) & ~3;
                 const maxAvail = Number.isFinite(dstBufSize)
                   ? Math.max(0, (dstBufSize - dstOff) & ~3)
@@ -4813,7 +4865,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS: {
           const clearColor = (cmd.aspectMask & 1) !== 0;
           const clearDepth = (cmd.aspectMask & 2) !== 0;
-          if (!clearColor && !clearDepth) break;
+          const clearStencil = (cmd.aspectMask & 4) !== 0;
+          if (!clearColor && !clearDepth && !clearStencil) break;
+          if (cmd.rect && (cmd.rect.width <= 0 || cmd.rect.height <= 0)) break;
+          const colorAttIdx = Number.isFinite(cmd.colorAttachment)
+            ? Math.max(0, Math.floor(cmd.colorAttachment))
+            : 0;
           const savedDesc = activeRenderPassDesc;
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
@@ -4826,7 +4883,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           endRender();
           const sanitizedClear = sanitizeClearColor(cmd);
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
-          if (clearColor && (cmd.colorAttachment || 0) === 0) {
+          const stencilVal = Number.isFinite(cmd.stencil) ? (cmd.stencil >>> 0) & 0xff : 0;
+          if (clearColor && colorAttIdx === 0) {
             state.stats.lastClearColor = sanitizedClear;
           }
           const enc = ensureEncoder();
@@ -4834,7 +4892,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const colorAttachments = (savedDesc.colorAttachments || []).map((att, idx) =>
               !att
                 ? null
-                : clearColor && idx === (cmd.colorAttachment || 0)
+                : clearColor && idx === colorAttIdx
                   ? {
                       ...att,
                       loadOp: "clear",
@@ -4843,32 +4901,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   : { ...att, loadOp: "load" },
             );
             const depthStencilAttachment = savedDesc.depthStencilAttachment
-              ? clearDepth
-                ? {
-                    ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "clear",
-                    depthClearValue: depthVal,
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? {
-                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
-                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
-                            ? { stencilClearValue: cmd.stencil >>> 0 }
-                            : {}),
-                        }
-                      : {}),
-                  }
-                : {
-                    ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "load",
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? {
-                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
-                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
-                            ? { stencilClearValue: cmd.stencil >>> 0 }
-                            : {}),
-                        }
-                      : {}),
-                  }
+              ? {
+                  ...savedDesc.depthStencilAttachment,
+                  depthLoadOp: clearDepth ? "clear" : "load",
+                  ...(clearDepth ? { depthClearValue: depthVal } : {}),
+                  ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                    ? {
+                        stencilLoadOp: clearStencil ? "clear" : "load",
+                        ...(clearStencil && cmd.stencil !== undefined
+                          ? { stencilClearValue: stencilVal }
+                          : {}),
+                      }
+                    : {}),
+                }
               : undefined;
             const clearPass = enc.beginRenderPass({
               colorAttachments,
@@ -5127,8 +5172,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               pool.values.fill(0n, first, end);
             }
           } else if (cmd.opKind === 4 && pool) {
-            const qIdx = cmd.firstQuery >>> 0;
-            if (qIdx < pool.count) {
+            const rawIdx = cmd.firstQuery ?? 0;
+            if (!Number.isFinite(rawIdx) || rawIdx < 0) break;
+            const qIdx = Math.floor(rawIdx) >>> 0;
+            if (qIdx < pool.count && !pool.active) {
               pool.active = true;
               pool.lastBeginQuery = qIdx;
               if (
@@ -5153,10 +5200,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               renderPass.endOcclusionQuery();
             }
             if (pool.querySet) {
-              const qFirst = (cmd.firstQuery ?? pool.lastBeginQuery ?? 0) >>> 0;
+              const rawFirst = cmd.firstQuery ?? pool.lastBeginQuery ?? 0;
+              if (!Number.isFinite(rawFirst) || rawFirst < 0) break;
+              const qFirst = Math.floor(rawFirst) >>> 0;
               if (qFirst < pool.count) {
                 const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
-                if (!renderPass) {
+                if (!renderPass && !computePass) {
                   const enc = ensureEncoder();
                   if (typeof enc.resolveQuerySet === "function") {
                     enc.resolveQuerySet(
@@ -5174,17 +5223,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
             }
           } else if (cmd.opKind === 6 && pool) {
-            const qFirst = cmd.firstQuery >>> 0;
+            const rawFirst = cmd.firstQuery ?? 0;
+            if (!Number.isFinite(rawFirst) || rawFirst < 0) break;
+            const qFirst = Math.floor(rawFirst) >>> 0;
             if (qFirst < pool.count) {
               pool.values[qFirst] = BigInt(Date.now()) * 1000000n;
               if (pool.querySet) {
-                const enc = ensureEncoder();
-                if (pool.type === 1 && typeof enc.writeTimestamp === "function") {
-                  enc.writeTimestamp(pool.querySet, qFirst);
-                  didRecordEncoderWork = true;
-                }
                 const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
-                if (!renderPass) {
+                if (!renderPass && !computePass) {
+                  const enc = ensureEncoder();
+                  if (pool.type === 1 && typeof enc.writeTimestamp === "function") {
+                    enc.writeTimestamp(pool.querySet, qFirst);
+                    didRecordEncoderWork = true;
+                  }
                   if (typeof enc.resolveQuerySet === "function") {
                     enc.resolveQuerySet(
                       pool.querySet,
