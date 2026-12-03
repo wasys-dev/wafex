@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import subprocess
@@ -464,6 +465,7 @@ def evaluate_acceptance(
     bcn: bool = False,
     dynamic_vb: bool = False,
     bc3: bool = False,
+    chrome_low_mem: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -689,6 +691,8 @@ def evaluate_acceptance(
         summary["bc3"] = True
     if dynamic_vb or payload.get("dynamicVb") is True or payload.get("dynamic_vb") is True:
         summary["dynamicVb"] = True
+    if chrome_low_mem or payload.get("chrome_low_mem") is True:
+        summary["chrome_low_mem"] = True
     if audio_status_str is not None:
         summary["audio_status"] = audio_status_str
     if audio_summary is not None:
@@ -733,6 +737,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += " bc3=true"
     if summary.get("dynamicVb") is True:
         header += " dynamic_vb=true"
+    if summary.get("chrome_low_mem") is True:
+        header += " chrome_low_mem=true"
     ws_mode = summary.get("wineserver_mode")
     if isinstance(ws_mode, str) and ws_mode:
         header += f" wineserver_mode={ws_mode}"
@@ -894,6 +900,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument(
+        "--chrome-low-mem",
+        action="store_true",
+        help="Enable memory-bounded Chrome/V8 flags (2 GiB JS heap, renderer-process-limit=1, round-end pressure GC)",
+    )
+    parser.add_argument(
         "--expect-negative",
         choices=["no-draw"],
         default=None,
@@ -1003,7 +1014,14 @@ _CANVAS_STATS_JS = """() => {
 }"""
 
 
-def build_chrome_launch_command(cdp_port: int, user_data_dir: Path, use_xvfb: bool) -> list[str]:
+def build_chrome_launch_command(
+    cdp_port: int,
+    user_data_dir: Path,
+    use_xvfb: bool,
+    *,
+    low_mem: bool = False,
+) -> list[str]:
+    js_flags = "--js-flags=--max-old-space-size=2048 --optimize-for-size" if low_mem else "--js-flags=--max-old-space-size=4096"
     chrome_args = [
         "--enable-features=Vulkan",
         "--enable-unsafe-webgpu",
@@ -1017,8 +1035,15 @@ def build_chrome_launch_command(cdp_port: int, user_data_dir: Path, use_xvfb: bo
         "--metrics-recording-only",
         "--no-pings",
         "--disable-domain-reliability",
-        "--js-flags=--max-old-space-size=4096",
+        js_flags,
     ]
+    if low_mem:
+        chrome_args.extend([
+            "--renderer-process-limit=1",
+            "--disable-features=BackForwardCache,Translate",
+            "--disable-breakpad",
+            "--no-service-autorun",
+        ])
     if not use_xvfb:
         chrome_args.insert(0, "--headless=new")
     return [
@@ -1541,12 +1566,13 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     timed_out = False
     cdp_port = _pick_free_port()
     user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
-    chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb)
+    chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
     chrome_proc = subprocess.Popen(
         chrome_cmd,
         env=launch_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=(os.name == "posix"),
     )
     try:
         with sync_playwright() as p:
@@ -1632,6 +1658,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             round_console_start = len(console_lines)
                             try:
                                 cdp_session.send("HeapProfiler.collectGarbage")
+                                if args.chrome_low_mem:
+                                    cdp_session.send("Memory.simulatePressureNotification", {"level": "critical"})
                             except Exception:
                                 pass
                         if args.capture_png is not None:
@@ -1728,6 +1756,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             except subprocess.TimeoutExpired:
                 chrome_proc.kill()
                 chrome_proc.wait()
+        if os.name == "posix":
+            try:
+                os.killpg(chrome_proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
         shutil.rmtree(user_data_dir, ignore_errors=True)
         if xvfb_proc is not None:
             xvfb_proc.terminate()
@@ -1788,6 +1821,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         bcn=args.bcn,
         dynamic_vb=args.dynamic_vb,
         bc3=args.bc3,
+        chrome_low_mem=args.chrome_low_mem,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1851,6 +1885,7 @@ def main(argv: list[str] | None = None) -> int:
             bcn=args.bcn,
             dynamic_vb=args.dynamic_vb,
             bc3=args.bc3,
+            chrome_low_mem=args.chrome_low_mem,
         )
         try:
             if args.log_path is not None:
