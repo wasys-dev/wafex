@@ -266,7 +266,24 @@ int main() {
   CHECK(ShouldRefreshMapping(LargeMap, TempSt));
   CHECK(!ShouldRefreshMapping(LargeMap, TempSt));
 
+  // 4) Size change on large linked mapping refreshes once, then skips.
+  CHECK(::ftruncate(TempFD, static_cast<off_t>(LargeSize + 4096)) == 0);
+  CHECK(::fstat(TempFD, &TempSt) == 0);
+  CHECK(ShouldRefreshMapping(LargeMap, TempSt));
+  CHECK(!ShouldRefreshMapping(LargeMap, TempSt));
+
+  // 5) Unlinked file (st_nlink == 0) always refreshes and is not cached, and clean SnapshotDirtyRange returns false.
   ::unlink(TempPath);
+  CHECK(::fstat(TempFD, &TempSt) == 0);
+  CHECK(TempSt.st_nlink == 0);
+  CHECK(ShouldRefreshMapping(LargeMap, TempSt));
+  CHECK(ShouldRefreshMapping(LargeMap, TempSt));
+  {
+    WasmGuestSharedFileChunk::DirtyPageSnapshot CleanSnap {};
+    WasmGuestMemoryGuard Guard;
+    CHECK(!TempPage->Owner->SnapshotDirtyRange(0, 0, 4096, CleanSnap));
+  }
+
   ::close(TempFD);
   return 0;
 }

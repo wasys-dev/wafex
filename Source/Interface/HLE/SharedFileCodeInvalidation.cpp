@@ -22,6 +22,9 @@ int CollectSharedFileCodeInvalidationRanges(std::span<const FEXCore::CPU::WasmGu
   if (Length > std::numeric_limits<std::uint64_t>::max() - FileOffset) {
     return -EOVERFLOW;
   }
+  if (Mappings.empty()) {
+    return 0;
+  }
   const std::uint64_t FileEnd = FileOffset + Length;
 
   try {
