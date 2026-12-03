@@ -181,15 +181,27 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#undef FEX_WASM64_RESTORE_X86_64\n"
         "#endif\n"
         "#include <sys/socket.h>\n"
+        "#include <sys/un.h>\n"
+        "#include <sys/resource.h>\n"
+        "#include <fcntl.h>\n"
+        "#include <time.h>\n"
         "#include <unistd.h>\n"
         "_Static_assert(sizeof(dev_t) >= 4, \"dev_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(ino_t) >= 4, \"ino_t width for Wine server-<dev>-<ino>\");\n"
+        "_Static_assert(sizeof(off_t) == 8, \"wasm64 off_t must be 64-bit\");\n"
         "_Static_assert(sizeof(struct epoll_event) == 16, \"wasm64 kernel struct epoll_event must be 16 bytes (unpacked)\");\n"
         "_Static_assert(offsetof(struct epoll_event, data) == 8, \"wasm64 kernel struct epoll_event.data must be at offset 8\");\n"
         "_Static_assert(sizeof(struct msghdr) == 56, \"wasm64 LP64 struct msghdr size\");\n"
         "_Static_assert(sizeof(struct cmsghdr) == 16, \"wasm64 LP64 struct cmsghdr size\");\n"
         "_Static_assert(CMSG_LEN(sizeof(int)) == 20, \"SCM_RIGHTS CMSG_LEN(int) must be 20\");\n"
         "_Static_assert(CMSG_SPACE(sizeof(int)) == 24, \"SCM_RIGHTS CMSG_SPACE(int) must be 24\");\n"
+        "_Static_assert(sizeof(struct sockaddr_un) == 110, \"wasm64 struct sockaddr_un size\");\n"
+        "_Static_assert(offsetof(struct sockaddr_un, sun_path) == 2, \"wasm64 struct sockaddr_un.sun_path offset\");\n"
+        "_Static_assert(sizeof(struct ucred) == 12, \"wasm64 struct ucred size\");\n"
+        "_Static_assert(sizeof(struct rlimit) == 16, \"wasm64 struct rlimit size\");\n"
+        "_Static_assert(sizeof(struct flock) == 32, \"wasm64 struct flock size\");\n"
+        "_Static_assert(offsetof(struct flock, l_start) == 8 && offsetof(struct flock, l_len) == 16 && offsetof(struct flock, l_pid) == 24, \"wasm64 struct flock layout\");\n"
+        "_Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8, \"wasm64 struct timespec layout\");\n"
         "struct user {\n"
         "  unsigned long int u_debugreg[8];\n"
         "};\n"
@@ -297,6 +309,12 @@ def main():
             "scmRightsCmsgLenInt": 20,
             "scmRightsCmsgSpaceInt": 24,
             "wineserverPageSize": 4096,
+            "offTBytes": 8,
+            "sockaddrUnBytes": 110,
+            "ucredBytes": 12,
+            "rlimitBytes": 16,
+            "flockBytes": 32,
+            "timespecBytes": 16,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

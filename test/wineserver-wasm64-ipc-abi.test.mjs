@@ -31,6 +31,12 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       scmRightsCmsgLenInt: 20,
       scmRightsCmsgSpaceInt: 24,
       wineserverPageSize: 4096,
+      offTBytes: 8,
+      sockaddrUnBytes: 110,
+      ucredBytes: 12,
+      rlimitBytes: 16,
+      flockBytes: 32,
+      timespecBytes: 16,
     });
 
     const compatCheck = execFileSync(
@@ -57,6 +63,13 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /sizeof\(struct cmsghdr\) == 16/);
     assert.match(compatCheck, /CMSG_LEN\(sizeof\(int\)\) == 20/);
     assert.match(compatCheck, /CMSG_SPACE\(sizeof\(int\)\) == 24/);
+    assert.match(compatCheck, /sizeof\(off_t\) == 8/);
+    assert.match(compatCheck, /sizeof\(struct sockaddr_un\) == 110/);
+    assert.match(compatCheck, /offsetof\(struct sockaddr_un, sun_path\) == 2/);
+    assert.match(compatCheck, /sizeof\(struct ucred\) == 12/);
+    assert.match(compatCheck, /sizeof\(struct rlimit\) == 16/);
+    assert.match(compatCheck, /sizeof\(struct flock\) == 32/);
+    assert.match(compatCheck, /sizeof\(struct timespec\) == 16/);
     assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
     assert.match(compatCheck, /#define sysconf\(name\) fex_wasm64_wineserver_sysconf\(name\)/);
 
