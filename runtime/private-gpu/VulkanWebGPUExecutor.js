@@ -1192,6 +1192,7 @@ export function createVulkanWebGPUExecutor({
     shaderModuleCache: new Map(),
     remappedShaderModules: new Map(),
     pipelineObjIds: new WeakMap(),
+    bglObjIds: new WeakMap(),
     nextPipelineObjId: 1,
     pipelines: new Map(),
     renderPipelineCache: new Map(),
@@ -1689,6 +1690,15 @@ export function createVulkanWebGPUExecutor({
       if (!id) {
         id = state.nextPipelineObjId++;
         state.pipelineObjIds.set(obj, id);
+      }
+      return id;
+    };
+    const getBglObjId = (obj) => {
+      if (!obj || typeof obj !== "object") return 0;
+      let id = state.bglObjIds.get(obj);
+      if (!id) {
+        id = state.nextPipelineObjId++;
+        state.bglObjIds.set(obj, id);
       }
       return id;
     };
@@ -2204,7 +2214,11 @@ export function createVulkanWebGPUExecutor({
                 }
               }
             }
-            const bgSig = `${sigParts.join("|")}@p${getPipelineObjId(targetPipeline)}:${layout?.__id ?? ""}`;
+            const layoutKey =
+              layout && typeof layout === "object"
+                ? `l${getBglObjId(layout)}`
+                : `p${getPipelineObjId(targetPipeline)}:${layout?.__id ?? ""}`;
+            const bgSig = `${sigParts.join("|")}@${layoutKey}`;
             boundObj = state.bindGroupCache.get(bgSig);
             if (boundObj) {
               state.stats.bindGroupCacheHits++;
@@ -3153,56 +3167,63 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP: {
           let bg = state.bindGroups.get(cmd.groupId);
-          if (!bg || !(bg.entriesByBinding instanceof Map)) {
+          const isNew = !bg || !(bg.entriesByBinding instanceof Map);
+          if (isNew) {
             bg = {
               layoutId: cmd.layoutId,
               entriesByBinding: new Map(),
               gpuBindGroups: new WeakMap(),
             };
             state.bindGroups.set(cmd.groupId, bg);
-          } else {
-            bg.layoutId = cmd.layoutId;
-            bg.gpuBindGroups = new WeakMap();
-            bg.lastPipeline = null;
-            bg.lastSetIndex = -1;
-            bg.lastGpuBindGroup = null;
           }
+          const binding = cmd.binding ?? 0;
+          const entriesEqual = (a, b) =>
+            Boolean(a && b) &&
+            a.kind === b.kind &&
+            a.isStorage === b.isStorage &&
+            a.bufferId === b.bufferId &&
+            a.offset === b.offset &&
+            a.range === b.range &&
+            a.viewId === b.viewId &&
+            a.samplerId === b.samplerId;
+          let changed = isNew || bg.layoutId !== cmd.layoutId;
+          const setEntry = (bIdx, nextEntry) => {
+            if (!changed && !entriesEqual(bg.entriesByBinding.get(bIdx), nextEntry)) {
+              changed = true;
+            }
+            bg.entriesByBinding.set(bIdx, nextEntry);
+          };
           if ((cmd.flags & 1) !== 0) {
-            const binding = cmd.binding ?? 0;
-            bg.entriesByBinding.set(binding, {
+            setEntry(binding, {
               kind: "textureView",
               binding,
               viewId: cmd.bufferId,
             });
-            bg.entriesByBinding.set(binding + 16, {
+            setEntry(binding + 16, {
               kind: "sampler",
               binding: binding + 16,
               samplerId: cmd.bufferOffset ?? 0,
             });
           } else if ((cmd.flags & 8) !== 0) {
-            const binding = cmd.binding ?? 0;
-            bg.entriesByBinding.set(binding, {
+            setEntry(binding, {
               kind: "sampler",
               binding,
               samplerId: cmd.bufferOffset ?? 0,
             });
           } else if ((cmd.flags & 16) !== 0) {
-            const binding = cmd.binding ?? 0;
-            bg.entriesByBinding.set(binding, {
+            setEntry(binding, {
               kind: "textureView",
               binding,
               viewId: cmd.bufferId,
             });
           } else if ((cmd.flags & 32) !== 0) {
-            const binding = cmd.binding ?? 0;
-            bg.entriesByBinding.set(binding, {
+            setEntry(binding, {
               kind: "storageTextureView",
               binding,
               viewId: cmd.bufferId,
             });
           } else if (typeof cmd.bufferId === "number") {
-            const binding = cmd.binding ?? 0;
-            bg.entriesByBinding.set(binding, {
+            setEntry(binding, {
               kind: "buffer",
               isStorage: (cmd.flags & 4) !== 0,
               binding,
@@ -3210,6 +3231,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               offset: cmd.bufferOffset ?? 0,
               range: cmd.range ?? 0,
             });
+          }
+          if (changed && !isNew) {
+            bg.layoutId = cmd.layoutId;
+            bg.gpuBindGroups = new WeakMap();
+            bg.lastPipeline = null;
+            bg.lastSetIndex = -1;
+            bg.lastGpuBindGroup = null;
           }
           break;
         }

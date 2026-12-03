@@ -2223,3 +2223,68 @@ test("VulkanWebGPUExecutor caches GPUShaderModule and renderPipeline across iden
   assert.equal(stats.shaderModuleCacheHits, 2);
   assert.equal(stats.pipelineCacheHits, 1);
 });
+
+test("VulkanWebGPUExecutor avoids redundant createBindGroup across unchanged VK_CREATE_BIND_GROUP updates and shared GPUBindGroupLayout pipelines", () => {
+  let createBindGroupCalls = 0;
+  const sharedBgl = { label: "shared-bgl" };
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => sharedBgl,
+    createBindGroup: (desc) => {
+      createBindGroupCalls++;
+      return { ...desc };
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => sharedBgl }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@group(0) @binding(0) var<uniform> ubo: vec4<f32>;\n@vertex fn main() -> @builtin(position) vec4<f32> { return ubo; }\n`);
+  const fs1Wgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n`);
+  const fs2Wgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, size: 256, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fs1Wgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 3, code: fs2Wgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 11, vsModuleId: 1, fsModuleId: 3 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64, flags: 0 },
+    // Frame 1: pipeline 10 with group 7
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // Unchanged VK_CREATE_BIND_GROUP update on group 7 must not invalidate cached gpuBindGroup
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 0, bufferId: 1, bufferOffset: 0, range: 64, flags: 0 },
+    // Frame 2: pipeline 11 (different pipeline, same sharedBgl) with group 7 -> must hit bindGroupCache
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 11 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createBindGroupCalls, 1);
+  assert.ok(ex.getStats().bindGroupCacheHits >= 1);
+});
