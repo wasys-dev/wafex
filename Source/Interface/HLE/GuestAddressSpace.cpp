@@ -279,10 +279,12 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
   }
 
   if (!Replace) {
-    for (const auto& [RegionStart, Region] : State.Regions) {
-      if (Overlaps(RegionStart, Region, Base, End)) {
-        return -EEXIST;
-      }
+    auto It = State.Regions.upper_bound(Base);
+    if (It != State.Regions.begin() && Overlaps(std::prev(It)->first, std::prev(It)->second, Base, End)) {
+      return -EEXIST;
+    }
+    if (It != State.Regions.end() && Overlaps(It->first, It->second, Base, End)) {
+      return -EEXIST;
     }
   }
 
