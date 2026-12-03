@@ -612,3 +612,66 @@ test('GeneratedCodeArena tracks publishFailures, releaseCount, and codeCacheStat
   arena.close();
   assert.equal(arena.getStats().codeCacheStats, null);
 });
+
+test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollback, codeCache zero-copy hits, and multi-round retire', async () => {
+  const { createPersistentCodeCache } = await import('../Source/Interface/Utils/PersistentCodeCache.mjs');
+  const codeCache = createPersistentCodeCache({ maxEntries: 16 });
+  await codeCache.ready;
+
+  const memory = testMemory(); // initial: 1 page (64 KiB)
+  const mod = generatedModule([add(9)]);
+
+  // Round 1: grow memory to 2 pages, publish into page 2, hit arena-full, then retire
+  const g1 = createGeneratedCodeImports({
+    memory,
+    maxSlots: 2,
+    maxBytes: mod.byteLength * 2,
+    maxArenas: 1,
+    codeCache,
+  });
+  const h1 = g1.imports.fex_jit_v1;
+  const a1 = h1.create();
+  assert.equal(a1, 1);
+
+  memory.grow(1n); // now 128 KiB; place module at offset 65536 (in newly grown page)
+  new Uint8Array(memory.buffer).set(mod, 65536);
+  const slot1 = h1.publish(a1, 1, 65536n, BigInt(mod.byteLength), 1);
+  assert.equal(slot1, 1n);
+  assert.equal(h1.invoke(a1, 1, 0, 10n), 19n);
+
+  // Second publish hits codeCache zero-copy
+  const slot2 = h1.publish(a1, 2, 65536n, BigInt(mod.byteLength), 1);
+  assert.equal(slot2, 2n);
+  assert.equal(codeCache.getStats().hits, 1);
+  assert.equal(codeCache.getStats().misses, 1);
+
+  // Arena full (maxSlots=2): 3rd publish returns 0n without disturbing existing leases
+  assert.equal(h1.publish(a1, 3, 65536n, BigInt(mod.byteLength), 1), 0n);
+  assert.equal(h1.invoke(a1, 1, 0, 10n), 19n);
+  assert.equal(h1.invoke(a1, 2, 0, 11n), 20n);
+
+  // Invalid module in grown page rolls back cleanly (returns 0n)
+  new Uint8Array(memory.buffer).set([0x00, 0x01, 0x02, 0x03], 70000);
+  assert.equal(h1.publish(a1, 4, 70000n, 4n, 1), 0n);
+
+  g1.retire();
+  assert.throws(() => h1.invoke(a1, 1, 0, 10n), TypeError);
+
+  // Round 2: fresh GeneratedCodeImports sharing same codeCache gets immediate hit
+  const g2 = createGeneratedCodeImports({
+    memory,
+    maxSlots: 2,
+    maxBytes: mod.byteLength * 2,
+    maxArenas: 1,
+    codeCache,
+  });
+  const h2 = g2.imports.fex_jit_v1;
+  const a2 = h2.create();
+  assert.equal(h2.publish(a2, 1, 65536n, BigInt(mod.byteLength), 1), 1n);
+  assert.equal(h2.invoke(a2, 1, 0, 20n), 29n);
+  assert.equal(codeCache.getStats().hits, 2);
+  assert.equal(codeCache.getStats().misses, 1);
+
+  g2.retire();
+  await codeCache.close();
+});
