@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Build standalone Win64 D3D11 multi-object scene PE32+ executable.
+
+Supports --bcn (DXGI_FORMAT_BC1_UNORM) or --bc3 (DXGI_FORMAT_BC3_UNORM, mutually
+exclusive with --bcn), --dynamic-vb (D3D11_USAGE_DYNAMIC + Map(WRITE_DISCARD)),
+--no-draw, --hold-ms, --size, --dry-run, and --manifest-out (emitting format,
+machine, sha256, noDraw, holdMs, dynamicVb, useBcn, useBc3, textureFormat,
+defines, clearRgb, windowSize, rttSize, and features).
+"""
 import argparse
 import hashlib
 import json
