@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestTime.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestTimeValidation.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <bit>
@@ -110,7 +111,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime(FEXCore::Core::
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || (Output == 0 && FEX::HLE::IsKnownValidClockId(Clock))) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
@@ -147,6 +148,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (Tv == 0 && Timezone == 0) {
+    return 0;
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
@@ -201,7 +205,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime32(FEXCore::Core
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, std::uint64_t Output) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || (Output == 0 && FEX::HLE::IsKnownValidClockId(Clock))) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
@@ -244,6 +248,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, std::uint64_t Timezone) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (Tv == 0 && Timezone == 0) {
+    return 0;
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 

@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
 #include "FEXWasm/GuestPollBuffer.h"
+#include "FEXWasm/GuestTimeValidation.h"
 #include "FEXWasm/GuestPathCopy.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -152,6 +153,20 @@ int main() {
 
     assert(FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 7, 8));
     assert(!FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 6, 8));
+  }
+
+  // 9. GuestTimeValidation fast-fail clock-id and timespec checks.
+  {
+    assert(FEX::HLE::IsKnownValidClockId(CLOCK_REALTIME));
+    assert(FEX::HLE::IsKnownValidClockId(CLOCK_MONOTONIC));
+    assert(!FEX::HLE::IsKnownValidClockId(-1));
+    assert(!FEX::HLE::IsKnownValidClockId(999));
+
+    assert(FEX::HLE::IsValidTimespecValues(0, 0));
+    assert(FEX::HLE::IsValidTimespecValues(1, 999'999'999));
+    assert(!FEX::HLE::IsValidTimespecValues(-1, 0));
+    assert(!FEX::HLE::IsValidTimespecValues(0, -1));
+    assert(!FEX::HLE::IsValidTimespecValues(0, 1'000'000'000));
   }
 
   return 0;
