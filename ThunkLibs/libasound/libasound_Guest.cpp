@@ -23,9 +23,35 @@ const char* snd_pcm_name(snd_pcm_t* pcm) {
   return "default";
 }
 
-size_t snd_pcm_hw_params_sizeof(void) { return 64; }
-size_t snd_pcm_sw_params_sizeof(void) { return 32; }
-size_t snd_pcm_info_sizeof(void) { return 16; }
+size_t snd_pcm_hw_params_sizeof(void) { return sizeof(snd_pcm_hw_params_t); }
+int snd_pcm_hw_params_malloc(snd_pcm_hw_params_t** ptr) {
+  if (!ptr) return -EINVAL;
+  auto* p = static_cast<snd_pcm_hw_params_t*>(std::calloc(1, sizeof(snd_pcm_hw_params_t)));
+  if (!p) return -ENOMEM;
+  *ptr = p;
+  return 0;
+}
+void snd_pcm_hw_params_free(snd_pcm_hw_params_t* obj) { std::free(obj); }
+
+size_t snd_pcm_sw_params_sizeof(void) { return sizeof(snd_pcm_sw_params_t); }
+int snd_pcm_sw_params_malloc(snd_pcm_sw_params_t** ptr) {
+  if (!ptr) return -EINVAL;
+  auto* p = static_cast<snd_pcm_sw_params_t*>(std::calloc(1, sizeof(snd_pcm_sw_params_t)));
+  if (!p) return -ENOMEM;
+  *ptr = p;
+  return 0;
+}
+void snd_pcm_sw_params_free(snd_pcm_sw_params_t* obj) { std::free(obj); }
+
+size_t snd_pcm_info_sizeof(void) { return sizeof(snd_pcm_info_t); }
+int snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
+  if (!ptr) return -EINVAL;
+  auto* p = static_cast<snd_pcm_info_t*>(std::calloc(1, sizeof(snd_pcm_info_t)));
+  if (!p) return -ENOMEM;
+  *ptr = p;
+  return 0;
+}
+void snd_pcm_info_free(snd_pcm_info_t* obj) { std::free(obj); }
 
 int snd_pcm_format_physical_width(snd_pcm_format_t format) {
   switch (format) {
@@ -75,11 +101,10 @@ int snd_card_get_name(int card, char** name) {
 }
 
 const char* snd_pcm_info_get_name(const snd_pcm_info_t* obj) {
-  (void)obj;
-  return "FEX Virtual PCM";
+  return (obj && obj->name[0] != '\0') ? obj->name : "FEX Virtual PCM";
 }
 
-size_t snd_pcm_format_mask_sizeof(void) { return sizeof(uint32_t); }
+size_t snd_pcm_format_mask_sizeof(void) { return sizeof(snd_pcm_format_mask_t); }
 
 int snd_pcm_format_mask_test(const snd_pcm_format_mask_t* mask, snd_pcm_format_t val) {
   if (!mask || static_cast<int>(val) < 0 || static_cast<int>(val) >= 32) return 0;

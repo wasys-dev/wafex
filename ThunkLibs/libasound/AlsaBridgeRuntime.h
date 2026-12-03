@@ -62,6 +62,32 @@ typedef enum _snd_pcm_format {
   SND_PCM_FORMAT_FLOAT_BE = 15,
 } snd_pcm_format_t;
 
+struct _snd_pcm_hw_params {
+  snd_pcm_access_t access;
+  snd_pcm_format_t format;
+  unsigned int channels;
+  unsigned int rate;
+  snd_pcm_uframes_t buffer_size;
+  snd_pcm_uframes_t period_size;
+};
+
+struct _snd_pcm_sw_params {
+  snd_pcm_uframes_t start_threshold;
+  snd_pcm_uframes_t avail_min;
+};
+
+struct _snd_pcm_info {
+  int card;
+  unsigned int device;
+  unsigned int subdevice;
+  snd_pcm_stream_t stream;
+  char name[64];
+};
+
+struct _snd_pcm_format_mask {
+  uint32_t bits;
+};
+
 typedef enum _snd_pcm_state {
   SND_PCM_STATE_OPEN = 0,
   SND_PCM_STATE_SETUP = 1,

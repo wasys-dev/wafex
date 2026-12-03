@@ -70,9 +70,11 @@ template<>
 struct fex_gen_config<&::snd_pcm_hw_params_sizeof>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_hw_params_malloc> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_hw_params_malloc>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_hw_params_free> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_hw_params_free>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
 struct fex_gen_config<&::snd_pcm_hw_params_any> : fexgen::custom_host_impl {};
 template<>
@@ -108,9 +110,11 @@ template<>
 struct fex_gen_config<&::snd_pcm_sw_params_sizeof>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_sw_params_malloc> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_sw_params_malloc>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_sw_params_free> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_sw_params_free>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
 struct fex_gen_config<&::snd_pcm_sw_params_current> : fexgen::custom_host_impl {};
 template<>
@@ -124,9 +128,11 @@ template<>
 struct fex_gen_config<&::snd_pcm_info_sizeof>
     : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_info_malloc> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_info_malloc>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
-struct fex_gen_config<&::snd_pcm_info_free> : fexgen::custom_host_impl {};
+struct fex_gen_config<&::snd_pcm_info_free>
+    : fexgen::custom_host_impl, fexgen::custom_guest_entrypoint {};
 template<>
 struct fex_gen_config<&::snd_pcm_info> : fexgen::custom_host_impl {};
 
