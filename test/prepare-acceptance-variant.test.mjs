@@ -2266,3 +2266,113 @@ test("prepare-acceptance-variant.py supports --bc3 and d3d11-scene --bcn/--bc3/-
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py combines --wineserver-wasm64, --include-wow64 --wow64-mode d3d9-draw, and --fast-boot", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-ws-wow64-fast-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    fs.mkdirSync(path.join(seedDir, "tmp/wineprefix"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/lib/wine"), { recursive: true });
+    fs.writeFileSync(path.join(seedDir, "usr/lib/wine/wineserver64"), "ELF-ORIG-WS");
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n',
+    );
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "8M"],
+      { stdio: "pipe" },
+    );
+
+    const wasmWs = path.join(tmpDir, "wineserver-wasm64");
+    const wasmPayload = Buffer.from("\x00asm\x01\x00\x00\x00WASM-WS-COMBO");
+    fs.writeFileSync(wasmWs, wasmPayload);
+
+    const debPkg = path.join(tmpDir, "pkg-i386");
+    const i386Win = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(i386Win, { recursive: true });
+    fs.writeFileSync(path.join(i386Win, "d3d9.dll"), "MZ-I386-D3D9");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkg, "DEBIAN/control"),
+      "Package: libwine-i386-combo\nVersion: 9.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const dxvkRoot = path.join(tmpDir, "dxvk-2.4");
+    fs.mkdirSync(path.join(dxvkRoot, "x32"), { recursive: true });
+    fs.writeFileSync(path.join(dxvkRoot, "x32/d3d9.dll"), "MZ-DXVK-X32-D3D9");
+    const dxvkTar = path.join(tmpDir, "dxvk-2.4.tar.gz");
+    execFileSync("tar", ["-czf", dxvkTar, "-C", tmpDir, "dxvk-2.4"], { stdio: "pipe" });
+
+    const mockWow64Builder = path.join(tmpDir, "mock-build-wow64-probe.py");
+    fs.writeFileSync(
+      mockWow64Builder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--d3d9-draw', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-WOW64-D3D9-DRAW')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'d3d9Draw': bool(a.d3d9_draw), 'marker': 'WOW64_D3D9_DRAW_OK'}))",
+      ].join("\n") + "\n",
+    );
+
+    const outImg = path.join(tmpDir, "combo.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d9-draw",
+          "--include-wow64",
+          "--wow64-deb",
+          wow64Deb,
+          "--dxvk-tarball",
+          dxvkTar,
+          "--wineserver-wasm64",
+          wasmWs,
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "d3d9-draw");
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.wow64StagedCount, 2);
+    assert.deepEqual(summary.dxvkX32Staged, ["d3d9.dll"]);
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.fastFontconfig, true);
+    assert.equal(summary.fastWineX11, true);
+    assert.equal(summary.wineserverWasm64, fs.realpathSync(wasmWs));
+    assert.equal(summary.builtWow64ProbeManifest.d3d9Draw, true);
+    assert.equal(summary.preCheck.ok, true);
+    assert.equal(debugfsCat(outImg, "/usr/local/bin/wineserver-wasm64").equals(wasmPayload), true);
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").toString("ascii"),
+      "MZ-MOCK-WOW64-D3D9-DRAW",
+    );
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/d3d9.dll").toString("ascii"),
+      "MZ-DXVK-X32-D3D9",
+    );
+    assert.match(debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8"), /^"Graphics"="x11"$/m);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
