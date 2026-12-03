@@ -27,6 +27,8 @@ struct DecodedVkCmd {
   uint32_t size_bytes = 0;
   uint32_t w0 = 0;
   uint32_t w1 = 0;
+  uint64_t u64_2 = 0;
+  uint64_t u64_3 = 0;
 };
 
 struct MockVkGpuState {
@@ -90,6 +92,10 @@ int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, vo
       if (pkt.size_bytes >= 16u) {
         std::memcpy(&cmd.w0, data + r + 8u, sizeof(uint32_t));
         std::memcpy(&cmd.w1, data + r + 12u, sizeof(uint32_t));
+      }
+      if (pkt.size_bytes >= 32u) {
+        std::memcpy(&cmd.u64_2, data + r + 16u, sizeof(uint64_t));
+        std::memcpy(&cmd.u64_3, data + r + 24u, sizeof(uint64_t));
       }
       st->decoded.push_back(cmd);
     }
@@ -2451,6 +2457,55 @@ int main() {
     fex_vkDestroyBuffer(dev, buf_a, nullptr);
     fex_vkDestroyBuffer(dev, buf_b, nullptr);
     fex_vkFreeMemory(dev, sliced_mem, nullptr);
+  }
+
+  // Wave 113: fex_vkUploadMappedRange coalesces 4 KiB dirty pages instead of re-uploading 256 KiB
+  {
+    auto collect_uploads_from = [&](size_t start_idx) {
+      std::vector<DecodedVkCmd> out;
+      for (size_t idx = start_idx; idx < mock.decoded.size(); ++idx) {
+        if (mock.decoded[idx].type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+          out.push_back(mock.decoded[idx]);
+        }
+      }
+      return out;
+    };
+
+    constexpr VkDeviceSize kBigSize = 256ull * 1024ull;
+    VkBufferCreateInfo bci_big{};
+    bci_big.size = kBigSize;
+    bci_big.usage = 0x1u;
+    VkBuffer buf_big = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci_big, nullptr, &buf_big) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai_big{};
+    mai_big.allocationSize = kBigSize;
+    VkDeviceMemory big_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai_big, nullptr, &big_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf_big, big_mem, 0u) == VK_SUCCESS);
+
+    std::vector<uint8_t> big_buf(kBigSize, 0u);
+    std::memset(big_buf.data(), 0x5A, 64u);
+    const size_t idx0 = mock.decoded.size();
+    CHECK(fex_vkUploadMappedRange(dev, big_mem, 0u, kBigSize, big_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    auto u0 = collect_uploads_from(idx0);
+    CHECK(u0.size() == 1u);
+    CHECK(u0[0].u64_2 == 0u);
+    CHECK(u0[0].u64_3 == 4096u);
+
+    std::memset(big_buf.data() + 131072u, 0x7B, 16u);
+    const size_t idx1 = mock.decoded.size();
+    CHECK(fex_vkUploadMappedRange(dev, big_mem, 0u, kBigSize, big_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+    auto u1 = collect_uploads_from(idx1);
+    CHECK(u1.size() == 1u);
+    CHECK(u1[0].w0 == u0[0].w0);
+    CHECK(u1[0].u64_2 == 131072u);
+    CHECK(u1[0].u64_3 == 4096u);
+
+    fex_vkDestroyBuffer(dev, buf_big, nullptr);
+    fex_vkFreeMemory(dev, big_mem, nullptr);
   }
 
   {

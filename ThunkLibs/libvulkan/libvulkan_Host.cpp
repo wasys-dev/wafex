@@ -362,12 +362,25 @@ static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDevic
   if (!e || d == VK_WHOLE_SIZE) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  auto local_src = AllocHostBuf<uint8_t>(static_cast<size_t>(d));
-  if (!local_src ||
-      !FEXWasmReadThunkArguments(local_src.get(), reinterpret_cast<uint64_t>(e), static_cast<size_t>(d))) {
+  constexpr VkDeviceSize kChunk = 256ull * 1024ull;
+  const size_t buf_sz = static_cast<size_t>(std::min(d, kChunk));
+  auto local_src = AllocHostBuf<uint8_t>(buf_sz);
+  if (!local_src) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return ::fex_vkUploadMappedRange(a, b, c, d, local_src.get());
+  for (VkDeviceSize off = 0; off < d;) {
+    const VkDeviceSize chunk = std::min(d - off, kChunk);
+    if (!FEXWasmReadThunkArguments(local_src.get(), reinterpret_cast<uint64_t>(e) + off,
+                                   static_cast<size_t>(chunk))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    const VkResult rc = ::fex_vkUploadMappedRange(a, b, c + off, chunk, local_src.get());
+    if (rc != VK_SUCCESS) {
+      return rc;
+    }
+    off += chunk;
+  }
+  return VK_SUCCESS;
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkBindBufferMemory(VkDevice a, VkBuffer b, VkDeviceMemory c, VkDeviceSize d) {

@@ -1301,8 +1301,9 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   }
   const auto* src_bytes = static_cast<const uint8_t*>(srcData);
   const VkDeviceSize mem_end = offset + sz;
-  std::vector<uint8_t> dirty_flags(memory->bound_buffers.size(), 0u);
-  bool any_dirty = false;
+  constexpr VkDeviceSize kDirtyPageBytes = 4096ull;
+  std::vector<std::vector<std::pair<VkDeviceSize, VkDeviceSize>>> dirty_runs(
+      memory->bound_buffers.size());
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
     const auto& binding = memory->bound_buffers[i];
     if (!binding.buffer || binding.buffer->size == 0) {
@@ -1315,44 +1316,47 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
     if (end <= start) {
       continue;
     }
-    const size_t overlap_sz = static_cast<size_t>(end - start);
-    if (!binding.uploaded_nonzero ||
-        std::memcmp(memory->data.data() + start, src_bytes + (start - offset), overlap_sz) != 0) {
-      dirty_flags[i] = 1u;
-      any_dirty = true;
+    auto& runs = dirty_runs[i];
+    for (VkDeviceSize p = start; p < end; p += kDirtyPageBytes) {
+      const VkDeviceSize p_end = std::min(end, p + kDirtyPageBytes);
+      const size_t chunk_sz = static_cast<size_t>(p_end - p);
+      const uint8_t* src_ptr = src_bytes + (p - offset);
+      const bool dirty =
+          (std::memcmp(memory->data.data() + p, src_ptr, chunk_sz) != 0) ||
+          (!binding.uploaded_nonzero && HasNonZeroBytes(src_ptr, chunk_sz));
+      if (!dirty) {
+        continue;
+      }
+      if (!runs.empty() && runs.back().second == p) {
+        runs.back().second = p_end;
+      } else {
+        runs.emplace_back(p, p_end);
+      }
     }
   }
   if (memory->bound_image) {
     std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
     memory->has_written_data = true;
-  } else if (any_dirty) {
+  } else {
     for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
-      if (!dirty_flags[i]) {
-        continue;
+      for (const auto& run : dirty_runs[i]) {
+        std::memcpy(memory->data.data() + run.first, src_bytes + (run.first - offset),
+                    static_cast<size_t>(run.second - run.first));
+        memory->has_written_data = true;
       }
-      const auto& binding = memory->bound_buffers[i];
-      const VkDeviceSize buf_end =
-          std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
-      const VkDeviceSize start = std::max(offset, binding.offset);
-      const VkDeviceSize end = std::min(mem_end, buf_end);
-      std::memcpy(memory->data.data() + start, src_bytes + (start - offset),
-                  static_cast<size_t>(end - start));
     }
-    memory->has_written_data = true;
   }
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
-    if (!dirty_flags[i]) {
+    if (dirty_runs[i].empty()) {
       continue;
     }
     auto& binding = memory->bound_buffers[i];
-    const VkDeviceSize buf_end =
-        std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
-    const VkDeviceSize start = std::max(offset, binding.offset);
-    const VkDeviceSize end = std::min(mem_end, buf_end);
-    const VkResult rc =
-        EnqueueBufferSliceChunked(device, binding.buffer, memory, start, end, binding.offset);
-    if (rc != VK_SUCCESS) {
-      return rc;
+    for (const auto& run : dirty_runs[i]) {
+      const VkResult rc = EnqueueBufferSliceChunked(device, binding.buffer, memory, run.first,
+                                                    run.second, binding.offset);
+      if (rc != VK_SUCCESS) {
+        return rc;
+      }
     }
     binding.uploaded_nonzero = true;
   }

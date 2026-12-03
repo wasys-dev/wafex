@@ -1459,7 +1459,7 @@ export function createVulkanWebGPUExecutor({
       }
     };
     const logGpuTrace = (msg) => {
-      if (state.stats.swapchainPresents < 2 && state.traceLines < 40) {
+      if (state.stats.swapchainPresents < 2 && state.traceLines < 160) {
         state.traceLines++;
         console.warn(`[fex-gpu-trace] ${msg}`);
       }
@@ -1522,7 +1522,7 @@ export function createVulkanWebGPUExecutor({
         didRecordEncoderWork = true;
         if (renderPass && cmdBoundVertexBuffers.size > 0 && typeof renderPass.setVertexBuffer === "function") {
           for (const [slot, rec] of cmdBoundVertexBuffers.entries()) {
-            passLastVertexBuffers.set(slot, { buf: rec.buf, offset: rec.offset });
+            passLastVertexBuffers.set(slot, { buf: rec.buf, offset: rec.offset, bufferId: rec.bufferId ?? 0 });
             renderPass.setVertexBuffer(slot, rec.buf, rec.offset);
           }
         }
@@ -1560,12 +1560,12 @@ export function createVulkanWebGPUExecutor({
             if (!passLastVertexBuffers.has(slot)) {
               const bound = cmdBoundVertexBuffers.get(slot);
               if (bound) {
-                passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset });
+                passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset, bufferId: bound.bufferId ?? 0 });
                 renderPass.setVertexBuffer(slot, bound.buf, bound.offset);
               } else {
                 const dummyBuf = getDummyBuffer();
                 if (dummyBuf) {
-                  passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0 });
+                  passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0, bufferId: 0 });
                   renderPass.setVertexBuffer(slot, dummyBuf, 0);
                 }
               }
@@ -1576,6 +1576,65 @@ export function createVulkanWebGPUExecutor({
         logGpuTrace(
           `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"}`,
         );
+        if (
+          state.stats.swapchainPresents < 1 &&
+          !state.dumpedFirstVboDraw &&
+          activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
+        ) {
+          state.dumpedFirstVboDraw = true;
+          const fmtHexF32 = (u8) => {
+            if (!u8 || u8.byteLength === 0) return "empty";
+            const hex = Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
+            const f32 = [];
+            const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            for (let i = 0; i + 4 <= u8.byteLength; i += 4) {
+              f32.push(Number(dv.getFloat32(i, true).toPrecision(5)));
+            }
+            return `hex=${hex} f32=[${f32.join(",")}]`;
+          };
+          logGpuTrace(
+            `vbo-draw-state ${JSON.stringify({
+              pipe: activeGraphicsPipelineEntry.pipelineId,
+              prim: activeGraphicsPipelineEntry.pipelineDesc?.primitive ?? null,
+              ds: activeGraphicsPipelineEntry.pipelineDesc?.depthStencil ?? null,
+              vbufs: activeGraphicsPipelineEntry.pipelineDesc?.vertex?.buffers ?? null,
+              dyn: {
+                cull: dynamicState.cullMode,
+                ff: dynamicState.frontFace,
+                topo: dynamicState.topology,
+                dTest: dynamicState.depthTestEnable,
+                dCmp: dynamicState.depthCompare,
+                strides: dynamicState.vertexStrides ? [...dynamicState.vertexStrides.entries()] : [],
+              },
+              sc: cmdScissor,
+              vp: cmdViewport,
+            })}`,
+          );
+          for (const [slot, rec] of passLastVertexBuffers.entries()) {
+            const shadow = rec.bufferId ? state.bufferShadow.get(rec.bufferId) : null;
+            const slice = shadow && rec.offset < shadow.byteLength
+              ? shadow.subarray(rec.offset, Math.min(shadow.byteLength, rec.offset + 64))
+              : null;
+            logGpuTrace(`vbo-draw-vbs slot=${slot} buf=${rec.bufferId ?? 0} off=${rec.offset} ${fmtHexF32(slice)}`);
+          }
+          logGpuTrace(
+            `vbo-draw-push len=${shadowPushLen} ${fmtHexF32(shadowPushData.subarray(0, Math.min(shadowPushLen, 64)))}`,
+          );
+          for (const [setIdx, rec] of passBoundDescriptorSets.entries()) {
+            const raw = rec.bg?.entriesByBinding ? [...rec.bg.entriesByBinding.entries()] : [];
+            logGpuTrace(`vbo-draw-sets set=${setIdx} dyn=${rec.dynamicOffset ?? "none"} raw=${JSON.stringify(raw)}`);
+          }
+          for (const [label, wgsl] of [
+            ["vs", activeGraphicsPipelineEntry.vsWgsl],
+            ["fs", activeGraphicsPipelineEntry.fsWgsl],
+          ]) {
+            if (typeof wgsl === "string") {
+              for (let pos = 0, part = 0; pos < wgsl.length; pos += 700, part++) {
+                logGpuTrace(`vbo-draw-wgsl-${label}[${part}] ${wgsl.slice(pos, pos + 700).replace(/\n/g, "\\n")}`);
+              }
+            }
+          }
+        }
         didDrawSincePush = true;
         state.didDrawSincePush = true;
       } catch (err) {
@@ -3112,6 +3171,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             expectedBindGroups,
             requiredVertexSlots,
             hasWgslBindGroupInfo: hasNonPushGroup(finalVsWgsl) || hasNonPushGroup(finalFsWgsl),
+            vsWgsl: finalVsWgsl,
+            fsWgsl: finalFsWgsl,
           });
           logGpuTrace(
             `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")}`,
@@ -3291,17 +3352,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
-            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
+            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes, bufferId: cmd.bufferId });
             if (renderPass) {
               const cached = passLastVertexBuffers.get(cmd.firstBinding);
               if (cached) {
                 if (cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
                   cached.buf = buf;
                   cached.offset = cmd.offsetBytes;
+                  cached.bufferId = cmd.bufferId;
                   renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
                 }
               } else {
-                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes });
+                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes, bufferId: cmd.bufferId });
                 renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
               }
             }
