@@ -718,3 +718,76 @@ test("probeWebGpu recovers from synchronous requestAdapter throw, probeOpfs catc
     }
   }
 });
+
+test("probeWebGpu probes texture-compression-bc and timestamp-query features and surfaces them in summary and banner", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevDoc = globalThis.document;
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        gpu: {
+          requestAdapter() {
+            return Promise.resolve({
+              isFallbackAdapter: false,
+              features: new Set(["texture-compression-bc", "timestamp-query"]),
+              info: { vendor: "nvidia", architecture: "lovelace", device: "0x2704", description: "RTX 4080" },
+            });
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const gpuFull = await probeWebGpu(100);
+    assert.equal(gpuFull.hasTextureCompressionBc, true);
+    assert.equal(gpuFull.hasTimestampQuery, true);
+
+    const okReport = evaluateBrowserEnvironment(baseSnapshot({ webgpu: gpuFull }), { requireGpu: true });
+    assert.equal(okReport.summary.webgpuFeatures, "bc=on,ts=on");
+    assert.equal(okReport.notes.some((n) => n.code === "webgpu_bc_unavailable"), false);
+
+    // Minimal DOM stub for renderEnvDiagnosticsBanner
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        style: {},
+        children: [],
+        textContent: "",
+        appendChild(c) {
+          this.children.push(c);
+        },
+        replaceChildren(...c) {
+          this.children = c;
+        },
+        addEventListener() {},
+      };
+      return el;
+    };
+    globalThis.document = { createElement: makeEl };
+    const banner = makeEl("div");
+    renderEnvDiagnosticsBanner(banner, okReport);
+    const headerText = banner.children[0].children[1].textContent;
+    assert.match(headerText, /WebGPU:.*\(bc=on,ts=on\)/);
+
+    // Missing features emit info notes without escalating severity to warn
+    const noFeatReport = evaluateBrowserEnvironment(
+      baseSnapshot({
+        webgpu: { ...gpuFull, hasTextureCompressionBc: false, hasTimestampQuery: false },
+      }),
+      { requireGpu: true },
+    );
+    assert.equal(noFeatReport.severity, "ok");
+    assert.equal(noFeatReport.summary.webgpuFeatures, "bc=off,ts=off");
+    assert.ok(noFeatReport.notes.some((n) => n.code === "webgpu_bc_unavailable"));
+    assert.ok(noFeatReport.notes.some((n) => n.code === "webgpu_timestamp_query_unavailable"));
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
