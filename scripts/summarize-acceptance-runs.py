@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -393,7 +394,29 @@ def build_parser() -> argparse.ArgumentParser:
         dest="require_all_ok",
         help="Exit with status 1 if any summarized run has ok != true",
     )
+    parser.add_argument(
+        "--boot-compare",
+        nargs=2,
+        metavar=("BASELINE_LOG", "OPTIMIZED_LOG"),
+        help="Optional baseline and optimized boot logs to embed a cold-boot comparison table",
+    )
     return parser
+
+
+def _load_boot_compare(baseline_path: str | Path, optimized_path: str | Path) -> tuple[dict[str, object], str]:
+    base_p = Path(baseline_path)
+    opt_p = Path(optimized_path)
+    for label, path in (("baseline", base_p), ("optimized", opt_p)):
+        if not path.is_file():
+            raise ValueError(f"--boot-compare {label} file not found: {path}")
+    mod_path = Path(__file__).resolve().with_name("analyze-boot-profile.py")
+    spec = importlib.util.spec_from_file_location("analyze_boot_profile", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"failed to load {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    comp = mod.compare_reports(mod.parse_boot_log_file(base_p), mod.parse_boot_log_file(opt_p))
+    return comp, mod.format_compare_markdown(comp)
 
 
 def render_markdown_with_expectations(
@@ -403,6 +426,7 @@ def render_markdown_with_expectations(
     expected_rounds: dict[tuple[str, str], int],
     expectation_failures: list[str],
     sort_by: str = "input",
+    boot_compare_md: str | None = None,
 ) -> str:
     md_output = format_markdown_report(
         entries,
@@ -417,12 +441,16 @@ def render_markdown_with_expectations(
         else:
             extra = [f"**Expectations:** PASS ({spec_list})", ""]
         md_output += "\n" + "\n".join(extra)
+    if boot_compare_md:
+        md_output = md_output.rstrip("\n") + "\n\n" + boot_compare_md.rstrip("\n") + "\n"
     return md_output
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    boot_compare_data: dict[str, object] | None = None
+    boot_compare_md: str | None = None
     try:
         expected_rounds = parse_expected_profile_rounds(args.expect_profile_rounds)
         out_specs = [
@@ -442,11 +470,15 @@ def main(argv: list[str] | None = None) -> int:
         if not specs:
             raise ValueError("provide at least one input path or --log-glob pattern")
         entries = [load_summary_entry(spec) for spec in specs]
+        if args.boot_compare:
+            boot_compare_data, boot_compare_md = _load_boot_compare(args.boot_compare[0], args.boot_compare[1])
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2
 
     agg = summarize_runs(entries, include_round_details=args.include_round_details, sort_by=args.sort_by)
+    if boot_compare_data is not None:
+        agg["boot_compare"] = boot_compare_data
     expectation_failures = check_profile_rounds(agg["rows"], expected_rounds)
     if expectation_failures:
         agg["expectation_failures"] = expectation_failures
@@ -459,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_rounds=expected_rounds,
         expectation_failures=expectation_failures,
         sort_by=args.sort_by,
+        boot_compare_md=boot_compare_md,
     )
     json_output = json.dumps(agg, indent=2) + "\n"
     output = json_output if args.as_json else md_output

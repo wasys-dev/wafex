@@ -927,3 +927,93 @@ test("summarize-acceptance-runs.py displays timing_s (xw/exp/app) in Markdown an
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --boot-compare embeds cold-boot comparison table in Markdown and JSON", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-boot-cmp-"));
+  try {
+    const runJson = path.join(dir, "d3d11-cube.json");
+    const baseLog = path.join(dir, "baseline.log");
+    const optLog = path.join(dir, "optimized.log");
+    const mdOut = path.join(dir, "report.md");
+    const jsonOut = path.join(dir, "report.json");
+
+    fs.writeFileSync(
+      runJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 10,
+      }),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      baseLog,
+      [
+        "[+10.00s] DXVK_TIMING xwayland_s=10.000 explorer_s=40.000 app_s=120.000",
+        "[+12.00s] [fex-slow-sys] sys=9 ms=250 mod=wine64",
+        "[+13.00s] [fex-spin-sys] mod=ntdll.so syscalls=5000",
+        "[+14.00s] [fex-sample] mod=libX11.so dt_ms=100",
+        "[+15.00s] [fex-mmap] tid=101 err=-17",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      optLog,
+      [
+        "[+5.00s] DXVK_TIMING xwayland_s=5.000 explorer_s=20.000 app_s=60.000",
+        "[+6.00s] [fex-slow-sys] sys=9 ms=100 mod=wine64",
+        "[+7.00s] [fex-mmap] tid=101 err=0",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        runJson,
+        "--boot-compare",
+        baseLog,
+        optLog,
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+
+    assert.match(md, /## Boot Profile Comparison:/);
+    assert.match(md, /\| Metric \| Baseline \| Optimized \| Delta \| Speedup \|/);
+    assert.match(md, /\| `xwayland_s` \| 10\.0s \| 5\.0s \| -5\.00 \| 2\.00x \|/);
+    assert.match(md, /\| `explorer_s` \| 40\.0s \| 20\.0s \| -20\.00 \| 2\.00x \|/);
+    assert.match(md, /\| `app_s` \| 120\.0s \| 60\.0s \| -60\.00 \| 2\.00x \|/);
+    assert.match(md, /\| `slow_sys_ms` \| 250ms \| 100ms \| -150 \| 2\.50x \|/);
+    assert.match(md, /\| `mmap_eexist_retries` \| 1retries \| 0retries \| -1 \| - \|/);
+
+    assert.equal(agg.boot_compare.baseline, baseLog);
+    assert.equal(agg.boot_compare.optimized, optLog);
+    assert.equal(agg.boot_compare.rows.length, 7);
+    const appRow = agg.boot_compare.rows.find((r) => r.metric === "app_s");
+    assert.equal(appRow.speedup, 2);
+
+    // Missing --boot-compare file exits cleanly with status 2
+    const badRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, runJson, "--boot-compare", baseLog, path.join(dir, "missing.log")],
+      { encoding: "utf8" },
+    );
+    assert.equal(badRes.status, 2);
+    assert.match(badRes.stderr, /--boot-compare optimized file not found:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
