@@ -237,6 +237,7 @@ export class GeneratedCodeArena {
     this.#helpers = null;
     this.#table = null;
     this.#funcs = null;
+    this.#codeCache = null;
     this.#closed = true;
   }
 }

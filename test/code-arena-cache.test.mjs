@@ -294,3 +294,101 @@ test("PersistentCodeCache LRU eviction stress with hot/cold churn and maxEntries
   assert.ok(single.get(hashes[1]) instanceof WebAssembly.Module);
   assert.equal(singleCompiles, 2);
 });
+
+test("PersistentCodeCache evicts from IndexedDB, flushes/closes cleanly across rounds, and GeneratedCodeArena.close() releases refs", async () => {
+  const origIdb = globalThis.indexedDB;
+  const store = new Map();
+  let dbCloses = 0;
+  let clearCalls = 0;
+
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            dbCloses += 1;
+          },
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              objectStore() {
+                return {
+                  put(row) {
+                    store.set(row.hash, row);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  delete(key) {
+                    store.delete(key);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  clear() {
+                    clearCalls += 1;
+                    store.clear();
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  getAll() {
+                    const gReq = { result: Array.from(store.values()), onsuccess: null, onerror: null };
+                    queueMicrotask(() => gReq.onsuccess?.());
+                    return gReq;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const m1 = makeWasm64Module(1n);
+    const m2 = makeWasm64Module(2n);
+    const m3 = makeWasm64Module(3n);
+    const h1 = hashWasmBytes(m1);
+    const h2 = hashWasmBytes(m2);
+    const h3 = hashWasmBytes(m3);
+
+    // Round 1: maxEntries=2, insert 3 modules -> h1 evicted from both mem and IndexedDB
+    const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+    const cache1 = createPersistentCodeCache({ dbName: "w120-idb-test", maxEntries: 2 });
+    await cache1.ready;
+    const arena1 = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 4096, codeCache: cache1 });
+    arena1.publish(m1, 1);
+    arena1.publish(m2, 1);
+    arena1.publish(m3, 1);
+    await cache1.flush();
+
+    assert.equal(store.has(h1), false);
+    assert.equal(store.has(h2), true);
+    assert.equal(store.has(h3), true);
+
+    arena1.close();
+    await cache1.close();
+    await cache1.close(); // idempotent
+    assert.equal(dbCloses, 1);
+    assert.equal(cache1.getStats().entries, 0);
+    assert.equal(cache1.getStats().closed, true);
+
+    // Round 2: new cache hydrates only h2 and h3, then clear() wipes IndexedDB too
+    const cache2 = createPersistentCodeCache({ dbName: "w120-idb-test", maxEntries: 2 });
+    await cache2.ready;
+    assert.equal(cache2.get(h1), undefined);
+    assert.ok(cache2.get(h2) instanceof WebAssembly.Module);
+    assert.ok(cache2.get(h3) instanceof WebAssembly.Module);
+    cache2.clear();
+    await cache2.flush();
+    assert.equal(clearCalls, 1);
+    assert.equal(store.size, 0);
+    await cache2.close();
+    assert.equal(dbCloses, 2);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

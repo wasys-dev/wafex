@@ -106,9 +106,12 @@ export function createPersistentCodeCache({
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
   let dbPromise = null;
+  let openedDb = null;
+  let closed = false;
+  const pendingWrites = new Set();
 
   function openDb() {
-    if (!hasIdb) return Promise.resolve(null);
+    if (!hasIdb || closed) return Promise.resolve(null);
     if (!dbPromise) {
       dbPromise = new Promise((resolve) => {
         try {
@@ -119,9 +122,30 @@ export function createPersistentCodeCache({
               db.createObjectStore("modules", { keyPath: "hash" });
             }
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
+          req.onsuccess = () => {
+            const db = req.result;
+            openedDb = db;
+            db.onclose = () => {
+              if (openedDb === db) openedDb = null;
+              dbPromise = null;
+            };
+            db.onversionchange = () => {
+              try {
+                db.close?.();
+              } catch {
+                // ignore
+              }
+              if (openedDb === db) openedDb = null;
+              dbPromise = null;
+            };
+            resolve(db);
+          };
+          req.onerror = () => {
+            dbPromise = null;
+            resolve(null);
+          };
         } catch {
+          dbPromise = null;
           resolve(null);
         }
       });
@@ -183,6 +207,13 @@ export function createPersistentCodeCache({
     mem.set(hash, entry);
   }
 
+  function trackIdbOp(promise) {
+    pendingWrites.add(promise);
+    return promise.finally(() => {
+      pendingWrites.delete(promise);
+    });
+  }
+
   function evictIfNeeded() {
     while (mem.size > cap) {
       const oldestKey = mem.keys().next().value;
@@ -192,7 +223,40 @@ export function createPersistentCodeCache({
         lastEntry = null;
         lastLen = -1;
       }
+      if (hasIdb && !closed) {
+        void trackIdbOp(deleteEntry(oldestKey));
+      }
     }
+  }
+
+  async function deleteEntry(hash) {
+    const db = await openDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction("modules", "readwrite");
+        tx.objectStore("modules").delete(hash);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function clearIdbStore() {
+    const db = await openDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction("modules", "readwrite");
+        tx.objectStore("modules").clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
   }
 
   async function persistEntry(hash, bytes) {
@@ -261,8 +325,8 @@ export function createPersistentCodeCache({
     lastH2 = h2;
     lastLen = len;
     evictIfNeeded();
-    if (hasIdb) {
-      void persistEntry(hash, owned);
+    if (hasIdb && !closed) {
+      void trackIdbOp(persistEntry(hash, owned));
     }
     return module;
   }
@@ -304,6 +368,38 @@ export function createPersistentCodeCache({
     hits = 0;
     misses = 0;
     bytesSaved = 0;
+    if (hasIdb && !closed) {
+      void trackIdbOp(clearIdbStore());
+    }
+  }
+
+  async function flush() {
+    await ready;
+    while (pendingWrites.size > 0) {
+      await Promise.allSettled([...pendingWrites]);
+    }
+  }
+
+  async function close() {
+    if (closed) return;
+    await flush();
+    closed = true;
+    mem.clear();
+    lastKey = null;
+    lastEntry = null;
+    lastLen = -1;
+    if (openedDb) {
+      const db = openedDb;
+      openedDb = null;
+      dbPromise = null;
+      try {
+        db.close?.();
+      } catch {
+        // ignore
+      }
+    } else {
+      dbPromise = null;
+    }
   }
 
   function getStats() {
@@ -313,6 +409,7 @@ export function createPersistentCodeCache({
       entries: mem.size,
       bytesSaved,
       backend: hasIdb ? "indexeddb" : "memory",
+      closed,
     };
   }
 
@@ -323,6 +420,8 @@ export function createPersistentCodeCache({
     get,
     set,
     clear,
+    flush,
+    close,
     getStats,
   };
 }
