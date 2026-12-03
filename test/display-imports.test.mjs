@@ -874,6 +874,171 @@ test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and on
   disp.retire();
 });
 
+test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource maps, and IDB across multi-round restarts", async () => {
+  const {
+    createGpuImports,
+    FEX_GPU_RING_MAGIC,
+    FEX_GPU_ABI_VERSION,
+    FEX_GPU_RING_HEADER_BYTES,
+  } = await import("../runtime/private-gpu/GpuImports.js");
+
+  // 1. GpuImports WebGL2 multi-round retire() cleanup
+  const deleted = { shaders: 0, programs: 0, buffers: 0, textures: 0, vaos: 0, fbos: 0 };
+  const mockGl = {
+    getParameter: () => "mock-gl",
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    createBuffer: () => ({}),
+    createTexture: () => ({}),
+    createVertexArray: () => ({}),
+    createFramebuffer: () => ({}),
+    deleteShader: () => { deleted.shaders++; },
+    deleteProgram: () => { deleted.programs++; },
+    deleteBuffer: () => { deleted.buffers++; },
+    deleteTexture: () => { deleted.textures++; },
+    deleteVertexArray: () => { deleted.vaos++; },
+    deleteFramebuffer: () => { deleted.fbos++; },
+  };
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const ringHdr = new DataView(memory.buffer, 1024, FEX_GPU_RING_HEADER_BYTES);
+  ringHdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  ringHdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  ringHdr.setUint32(8, FEX_GPU_RING_HEADER_BYTES, true);
+  ringHdr.setUint32(12, 4096 - FEX_GPU_RING_HEADER_BYTES, true);
+  for (let round = 0; round < 2; round++) {
+    const gpu = createGpuImports({ memory, gl: mockGl, glCanvas: { width: 128, height: 128 } });
+    const fns = gpu.imports.fex_gpu_v1;
+    const h = fns.context_create(0, 1024n, 4096, 8192n, 4096);
+    assert.ok(h > 0);
+    // Calling retire() must destroy backend contexts and clear state cleanly
+    gpu.retire();
+    assert.equal(fns.context_create(0, 1024n, 4096, 8192n, 4096), -22);
+    assert.equal(fns.context_destroy(h), -9);
+  }
+
+  // 2. GpuServiceWorker multi-round restart: unconfigures webgpuCtx, zeroes OffscreenCanvas, closes IDB
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origFetch = globalThis.fetch;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origIdb = globalThis.indexedDB;
+
+  let unconfigured = 0;
+  let devicesDestroyed = 0;
+  let idbClosed = 0;
+  const canvases = [];
+
+  class MockOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      canvases.push(this);
+    }
+    getContext(kind) {
+      if (kind === "webgpu") {
+        return {
+          configure() {},
+          unconfigure() { unconfigured++; },
+          getCurrentTexture: () => ({ createView: () => ({}) }),
+        };
+      }
+      if (kind === "webgl2") {
+        return mockGl;
+      }
+      return null;
+    }
+    transferToImageBitmap() {
+      return { close() {} };
+    }
+  }
+
+  globalThis.OffscreenCanvas = MockOffscreenCanvas;
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() { idbClosed++; },
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put() { queueMicrotask(() => tx.oncomplete?.()); },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        async requestAdapter() {
+          return {
+            info: { description: "mock-gpu-w128" },
+            async requestDevice() {
+              return {
+                destroy() { devicesDestroyed++; },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    for (let round = 0; round < 2; round++) {
+      const scope = { postMessage() {}, close() {} };
+      globalThis.self = scope;
+      await import(`../runtime/private-gpu/GpuServiceWorker.js?w128-r=${round}-${Date.now()}`);
+      await new Promise((r) => setTimeout(r, 25));
+      const port = { onmessage: null, start() {}, close() {} };
+      await scope.onmessage({ data: { type: "attach_client", port } });
+      assert.equal(typeof port.onmessage, "function");
+      await scope.onmessage({ data: { type: "shutdown" } });
+      assert.equal(port.onmessage, null);
+    }
+
+    assert.equal(unconfigured, 2);
+    assert.equal(devicesDestroyed, 2);
+    assert.equal(idbClosed, 2);
+    assert.equal(canvases.length, 4);
+    for (const c of canvases) {
+      assert.equal(c.width, 0);
+      assert.equal(c.height, 0);
+    }
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origOffscreen === undefined) delete globalThis.OffscreenCanvas;
+    else globalThis.OffscreenCanvas = origOffscreen;
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
+
 test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
   const origSelf = globalThis.self;
   const origNav = globalThis.navigator;

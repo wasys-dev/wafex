@@ -939,6 +939,13 @@ export function createWebGPUBackend({
       if (state) {
         for (const buf of state.buffers.values()) buf.destroy?.();
         for (const tex of state.textures.values()) tex.destroy?.();
+        state.shaders.clear();
+        state.programs.clear();
+        state.buffers.clear();
+        state.textures.clear();
+        state.vertexAttribs.clear();
+        if (state.vkCommands) state.vkCommands.length = 0;
+        if (state.glCommands) state.glCommands.length = 0;
         contexts.delete(ctx.handle);
       }
     },
@@ -948,6 +955,13 @@ export function createWebGPUBackend({
       for (const state of contexts.values()) {
         for (const buf of state.buffers.values()) buf.destroy?.();
         for (const tex of state.textures.values()) tex.destroy?.();
+        state.shaders.clear();
+        state.programs.clear();
+        state.buffers.clear();
+        state.textures.clear();
+        state.vertexAttribs.clear();
+        if (state.vkCommands) state.vkCommands.length = 0;
+        if (state.glCommands) state.glCommands.length = 0;
       }
       contexts.clear();
     },
@@ -1260,8 +1274,33 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         state.mruVao = null;
         state.mruFboId = -1;
         state.mruFbo = null;
+        state.shaders.clear();
+        state.programs.clear();
+        state.buffers.clear();
+        state.textures.clear();
+        state.vaos.clear();
+        state.fbos.clear();
+        state.uniformLocations.clear();
         contexts.delete(ctx.handle);
       }
+    },
+    destroy() {
+      for (const state of [...contexts.values()]) {
+        for (const s of state.shaders.values()) gl.deleteShader?.(s);
+        for (const p of state.programs.values()) gl.deleteProgram?.(p);
+        for (const b of state.buffers.values()) gl.deleteBuffer?.(b);
+        for (const t of state.textures.values()) gl.deleteTexture?.(t);
+        for (const v of state.vaos.values()) gl.deleteVertexArray?.(v);
+        for (const f of state.fbos.values()) gl.deleteFramebuffer?.(f);
+        state.shaders.clear();
+        state.programs.clear();
+        state.buffers.clear();
+        state.textures.clear();
+        state.vaos.clear();
+        state.fbos.clear();
+        state.uniformLocations.clear();
+      }
+      contexts.clear();
     },
     executeBatch(ctx, commands) {
       const state = contexts.get(ctx.handle);

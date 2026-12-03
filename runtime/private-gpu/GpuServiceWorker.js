@@ -13,6 +13,9 @@ const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
 let gpuBridge = null;
 let initPromise = null;
 let shuttingDown = false;
+let activeWebgpuCtx = null;
+let activeWgpuCanvas = null;
+let activeGlCanvas = null;
 const attachedPorts = new Set();
 
 async function prewarmResources() {
@@ -118,6 +121,8 @@ async function ensureInitialized() {
               format: prewarmedGpuFormat,
               alphaMode: "opaque",
             });
+            activeWebgpuCtx = webgpuCtx;
+            activeWgpuCanvas = wgpuCanvas;
           } else {
             webgpuFailReason = "webgpuCtx.configure unavailable";
             webgpuCtx = null;
@@ -138,6 +143,7 @@ async function ensureInitialized() {
           webgl2Ctx = glCanvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false });
           if (webgl2Ctx) {
             glDetail = String(webgl2Ctx.getParameter?.(0x1f01) || "webgl2-offscreen");
+            activeGlCanvas = glCanvas;
           }
         } catch {
           webgl2Ctx = null;
@@ -360,6 +366,24 @@ self.onmessage = async (event) => {
     initPromise = null;
     prewarmedNagaCompile = undefined;
     try {
+      activeWebgpuCtx?.unconfigure?.();
+    } catch {}
+    activeWebgpuCtx = null;
+    if (activeWgpuCanvas) {
+      try {
+        activeWgpuCanvas.width = 0;
+        activeWgpuCanvas.height = 0;
+      } catch {}
+      activeWgpuCanvas = null;
+    }
+    if (activeGlCanvas) {
+      try {
+        activeGlCanvas.width = 0;
+        activeGlCanvas.height = 0;
+      } catch {}
+      activeGlCanvas = null;
+    }
+    try {
       gpuBridge?.retire();
     } catch {}
     gpuBridge = null;
@@ -367,6 +391,8 @@ self.onmessage = async (event) => {
       prewarmedGpuDevice?.destroy?.();
     } catch {}
     prewarmedGpuDevice = null;
+    prewarmedAdapterDetail = "";
+    prewarmedWgslHydrated = 0;
     try {
       await prewarmedWgslCache.close?.();
     } catch {}
