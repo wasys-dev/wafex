@@ -13,32 +13,124 @@ EXPORTS
   ExitProcess@4
   FlushFileBuffers@4
   GetCurrentProcess@0
+  GetModuleHandleA@4
   GetStdHandle@4
   TerminateProcess@8
   WriteFile@20
 """
 
+USER32_DEF = """LIBRARY USER32.dll
+EXPORTS
+  CreateWindowExA@48
+  DefWindowProcA@16
+  DestroyWindow@4
+  RegisterClassExA@4
+"""
+
 PROBE_C = r"""#include <stddef.h>
 #include <stdint.h>
+
+#ifndef WOW64_GUI
+#define WOW64_GUI 0
+#endif
 
 typedef int32_t BOOL;
 typedef uint32_t UINT;
 typedef uint32_t DWORD;
+typedef uint16_t WORD;
+typedef uintptr_t WPARAM;
+typedef intptr_t LPARAM;
+typedef intptr_t LRESULT;
 typedef void* HANDLE;
+typedef void* HINSTANCE;
+typedef void* HWND;
+typedef void* HICON;
+typedef void* HCURSOR;
+typedef void* HBRUSH;
+typedef void* HMENU;
+typedef const char* LPCSTR;
 
 __declspec(dllimport) void __stdcall ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
+__declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 
-void mainCRTStartup(void) {
-  static const char msg[] = "WOW64_PROBE_OK\n";
+#if WOW64_GUI
+typedef LRESULT (__stdcall *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+
+typedef struct {
+  UINT cbSize;
+  UINT style;
+  WNDPROC lpfnWndProc;
+  int cbClsExtra;
+  int cbWndExtra;
+  HINSTANCE hInstance;
+  HICON hIcon;
+  HCURSOR hCursor;
+  HBRUSH hbrBackground;
+  LPCSTR lpszMenuName;
+  LPCSTR lpszClassName;
+  HICON hIconSm;
+} WNDCLASSEXA;
+
+__declspec(dllimport) WORD __stdcall RegisterClassExA(const WNDCLASSEXA* lpwcx);
+__declspec(dllimport) HWND __stdcall CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, void* lpParam);
+__declspec(dllimport) LRESULT __stdcall DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+__declspec(dllimport) BOOL __stdcall DestroyWindow(HWND hWnd);
+
+void* memset(void* dst, int c, size_t n) {
+  volatile unsigned char* p = (volatile unsigned char*)dst;
+  for (size_t i = 0; i < n; ++i) {
+    p[i] = (unsigned char)c;
+  }
+  return dst;
+}
+
+static LRESULT __stdcall wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  return DefWindowProcA(hwnd, msg, wp, lp);
+}
+#endif
+
+static void print_lit(const char* msg, DWORD len) {
   HANDLE h = GetStdHandle((DWORD)-11);
   DWORD written = 0;
-  WriteFile(h, msg, (DWORD)(sizeof(msg) - 1), &written, NULL);
+  WriteFile(h, msg, len, &written, NULL);
   FlushFileBuffers(h);
+}
+
+void mainCRTStartup(void) {
+#if WOW64_GUI
+  HINSTANCE hinst = GetModuleHandleA(NULL);
+  const char* cls_name = "FexWow64GuiProbe";
+  WNDCLASSEXA wc;
+  memset(&wc, 0, sizeof(wc));
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = wnd_proc;
+  wc.hInstance = hinst;
+  wc.lpszClassName = cls_name;
+  if (!RegisterClassExA(&wc)) {
+    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);
+  }
+  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 Probe", 0x80000000u, 0, 0, 64, 64, NULL, NULL, hinst, NULL);
+  if (!hwnd) {
+    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 2);
+    ExitProcess(2);
+  }
+  DestroyWindow(hwnd);
+  static const char ok_msg[] = "WOW64_GUI_PROBE_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#else
+  static const char msg[] = "WOW64_PROBE_OK\n";
+  print_lit(msg, (DWORD)(sizeof(msg) - 1));
+#endif
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }
@@ -65,6 +157,7 @@ def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Win32 (i386) PE32 WoW64 probe executable")
     parser.add_argument("--output", required=True, help="Output .exe path")
+    parser.add_argument("--gui", action="store_true", help="Include 32-bit user32.dll RegisterClassExA/CreateWindowExA GUI probe")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -96,6 +189,13 @@ def main() -> None:
             k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
 
             subprocess.run([dlltool, "-m", "i386", "-k", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
+            libs = [str(k32_lib)]
+            if args.gui:
+                u32_def = tmp_dir / "user32.def"
+                u32_lib = tmp_dir / "user32.lib"
+                u32_def.write_text(USER32_DEF, encoding="utf-8")
+                subprocess.run([dlltool, "-m", "i386", "-k", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
+                libs.append(str(u32_lib))
 
             compile_cmd = [
                 clang,
@@ -104,6 +204,7 @@ def main() -> None:
                 "-ffreestanding",
                 "-fno-stack-protector",
                 "-mno-stack-arg-probe",
+                f"-DWOW64_GUI={1 if args.gui else 0}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -121,7 +222,7 @@ def main() -> None:
                 "/stack:0x100000,0x10000",
                 f"/out:{out_path}",
                 str(obj_path),
-                str(k32_lib),
+                *libs,
             ]
             subprocess.run(link_cmd, check=True)
 
@@ -135,7 +236,8 @@ def main() -> None:
             "optionalMagic": "0x10b",
             "subsystem": "WINDOWS_CUI",
             "entryPoint": "mainCRTStartup",
-            "marker": "WOW64_PROBE_OK",
+            "gui": bool(args.gui),
+            "marker": "WOW64_GUI_PROBE_OK" if args.gui else "WOW64_PROBE_OK",
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),

@@ -42,6 +42,7 @@ test("build-wow64-probe.py --dry-run emits PE32 i386 manifest and rejects path c
     assert.equal(mf.machineCode, "0x014c");
     assert.equal(mf.optionalMagic, "0x10b");
     assert.equal(mf.entryPoint, "mainCRTStartup");
+    assert.equal(mf.gui, false);
     assert.equal(mf.marker, "WOW64_PROBE_OK");
     assert.equal(mf.dryRun, true);
 
@@ -71,6 +72,24 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.equal(mf.dryRun, false);
     assert.ok(mf.sizeBytes > 0);
     assert.ok(mf.sha256);
+
+    const guiExe = path.join(tmpDir, "wow64_gui_probe.exe");
+    const guiMf = path.join(tmpDir, "gui_manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--gui", "--output", guiExe, "--manifest-out", guiMf], {
+      stdio: "pipe",
+    });
+    const guiBytes = fs.readFileSync(guiExe);
+    const peOff = guiBytes.readUInt32LE(0x3c);
+    assert.equal(guiBytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
+    assert.equal(guiBytes.readUInt16LE(peOff + 4), 0x014c);
+    assert.equal(guiBytes.readUInt16LE(peOff + 24), 0x10b);
+    assert.ok(guiBytes.includes(Buffer.from("WOW64_GUI_PROBE_OK\n")), "expected WOW64_GUI_PROBE_OK string");
+    assert.ok(guiBytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
+    assert.ok(guiBytes.includes(Buffer.from("RegisterClassExA")), "expected RegisterClassExA import");
+    assert.ok(guiBytes.includes(Buffer.from("CreateWindowExA")), "expected CreateWindowExA import");
+    const parsedGuiMf = JSON.parse(fs.readFileSync(guiMf, "utf8"));
+    assert.equal(parsedGuiMf.gui, true);
+    assert.equal(parsedGuiMf.marker, "WOW64_GUI_PROBE_OK");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
