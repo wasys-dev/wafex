@@ -2237,10 +2237,10 @@ export function createVulkanWebGPUExecutor({
                     sigParts.push(`${e.binding}:v:${e.viewId}`);
                   }
                 } else if (e.kind === "sampler") {
-                  const smp = state.samplers.get(e.samplerId);
+                  const smp = state.samplers.get(e.samplerId) ?? getDummySampler();
                   if (smp) {
                     entries.push({ binding: e.binding, resource: smp });
-                    sigParts.push(`${e.binding}:s:${e.samplerId}`);
+                    sigParts.push(`${e.binding}:s:${state.samplers.has(e.samplerId) ? e.samplerId : "dummy"}`);
                   }
                 } else {
                   const gpuBuf = state.buffers.get(e.bufferId);
@@ -2282,7 +2282,7 @@ export function createVulkanWebGPUExecutor({
         return;
       }
       const hasDyn = (flags & 2) !== 0;
-      const dynOff = hasDyn ? (dynamicOffset >>> 0) : null;
+      const dynOff = hasDyn ? ((dynamicOffset >>> 0) & ~3) : null;
       if (targetPass === renderPass) {
         const cached = passLastBindGroups.get(setIndex);
         if (cached) {
@@ -3078,6 +3078,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
           const addressModeU = mapAddr(cmd.addressModeU ?? 2);
           const addressModeV = mapAddr(cmd.addressModeV ?? cmd.addressModeU ?? 2);
+          const allLinear = magFilter === "linear" && minFilter === "linear" && mipmapFilter === "linear";
+          const maxAnisotropy =
+            allLinear && cmd.maxAnisotropy > 1
+              ? Math.min(16, Math.max(1, Math.round(cmd.maxAnisotropy)))
+              : 1;
           const sampler = device.createSampler?.({
             magFilter,
             minFilter,
@@ -3085,6 +3090,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             addressModeU,
             addressModeV,
             addressModeW: addressModeU,
+            ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
           }) ?? {};
           state.samplers.set(cmd.samplerId, sampler);
           if ((cmd.flags & 1) !== 0) {

@@ -3006,3 +3006,73 @@ test("VulkanWebGPUExecutor skips zero-count draw/drawIndexed/dispatch and clamps
   assert.deepEqual(dispatches, [{ x: 2, y: 1, z: 1 }]);
   assert.deepEqual(indirectDispatches, [8]);
 });
+
+test("VulkanWebGPUExecutor clamps sampler maxAnisotropy, pads missing samplers in fallback bindGroups, and 4B-aligns dynamicOffset", () => {
+  const samplerDescs = [];
+  const createdBindGroups = [];
+  const boundDynOffsets = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => {
+      const s = { ...desc };
+      samplerDescs.push(s);
+      return s;
+    },
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: (_idx, _bg, dyn) => {
+          if (dyn) boundDynOffsets.push(dyn[0]);
+        },
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  // Fallback pipeline without WGSL binding info (no @group in vs/fs)
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // All-linear with maxAnisotropy=32 -> clamped to 16
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, maxAnisotropy: 32, addressModeU: 0, addressModeV: 0 },
+    // Nearest filter with maxAnisotropy=8 -> maxAnisotropy omitted
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 0, minFilter: 1, mipmapMode: 1, maxAnisotropy: 8, addressModeU: 0, addressModeV: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    // Bind group referencing uncreated samplerId=999 -> must pad with dummy sampler
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 1, bufferId: 0, bufferOffset: 999, flags: 8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    // Dynamic offset 67 -> 4B-aligned to 64
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 2, dynamicOffset: 67 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(samplerDescs[0].maxAnisotropy, 16);
+  assert.equal(samplerDescs[1].maxAnisotropy, undefined);
+  assert.equal(createdBindGroups.length, 1);
+  assert.equal(createdBindGroups[0].entries.length, 1);
+  assert.equal(createdBindGroups[0].entries[0].binding, 1);
+  assert.deepEqual(boundDynOffsets, [64]);
+});
