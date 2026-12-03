@@ -4294,3 +4294,97 @@ test("VulkanWebGPUExecutor aligns BC1..BC7 textures/mips/256B copyBufferToTextur
     assert.equal(vkFormatToWebGpu(fmt, { features: new Set() }), "rgba8unorm");
   }
 });
+
+test("VulkanWebGPUExecutor hardens VK_CREATE_SAMPLER compare/unfilterable/anisotropy and blit/clear/resolve mip-layer clamping", () => {
+  const samplerDescs = [];
+  const createdBindGroups = [];
+  const copyCalls = [];
+  const renderPasses = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var dTex: texture_depth_2d;\n@group(0) @binding(1) var dSmp: sampler_comparison;\n@fragment fn main() -> @location(0) vec4<f32> { let c = textureSampleCompare(dTex, dSmp, vec2<f32>(0.5), 0.5); return vec4<f32>(c); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: (vd) => ({ desc, vd }), destroy: () => {} }),
+    createSampler: (desc) => {
+      samplerDescs.push(desc);
+      return { ...desc };
+    },
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (s, d, sz) => copyCalls.push({ s, d, sz }),
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 1) Anisotropy clamped to 16; Infinity -> 1; compareEnable strips anisotropy; unfilterable forces nearest
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, maxAnisotropy: 64 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, maxAnisotropy: Number.POSITIVE_INFINITY },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 3, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, compareEnable: 1, compareOp: 3, maxAnisotropy: 8 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 4, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, unfilterable: 1, maxAnisotropy: 8 },
+
+    // Comparison sampler mismatch: binding non-comparison samplerId=1 to sampler_comparison slot must fall back to dummy comparison sampler
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x14, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 0, flags: 16, bufferId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 1, flags: 8, bufferOffset: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 20, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+
+    // Blit with out-of-range mip/layer (srcMip=9->1, srcLayer=9->1) on 16x16 2-mip 2-layer rgba8unorm textures -> clamped to 8x8 at mip 1, z=1
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 16, height: 16, depthOrLayers: 2, mipLevels: 2, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 16, height: 16, depthOrLayers: 2, mipLevels: 2, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 11, dstImageId: 12, srcX0: 0, srcY0: 0, srcX1: 16, srcY1: 16, dstX0: 0, dstY0: 0, dstX1: 16, dstY1: 16, srcMip: 9, dstMip: 9, srcLayer: 9, dstLayer: 9, flags: 0 },
+  ]);
+
+  assert.equal(samplerDescs[0].maxAnisotropy, 16);
+  assert.equal(samplerDescs[1].maxAnisotropy, undefined);
+  assert.equal(samplerDescs[2].compare, "less-equal");
+  assert.equal(samplerDescs[2].maxAnisotropy, undefined);
+  assert.equal(samplerDescs[3].magFilter, "nearest");
+  assert.equal(samplerDescs[3].minFilter, "nearest");
+  assert.equal(samplerDescs[3].mipmapFilter, "nearest");
+  assert.equal(samplerDescs[3].maxAnisotropy, undefined);
+
+  // Dummy comparison sampler was synthesized (compare: "less") and bound instead of non-comparison samplerId=1
+  const boundSmp = createdBindGroups[0].entries.find((e) => e.binding === 1).resource;
+  assert.equal(boundSmp.compare, "less");
+
+  assert.equal(copyCalls.length, 1);
+  assert.equal(copyCalls[0].s.mipLevel, 1);
+  assert.equal(copyCalls[0].s.origin.z, 1);
+  assert.deepEqual(copyCalls[0].sz, { width: 8, height: 8, depthOrArrayLayers: 1 });
+});
