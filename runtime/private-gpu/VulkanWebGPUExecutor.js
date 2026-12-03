@@ -3576,16 +3576,49 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               endRender();
               const enc = ensureEncoder();
               if (typeof enc.copyBufferToTexture === "function") {
-                enc.copyBufferToTexture(
-                  {
-                    buffer: buf,
-                    offset: bufOff & ~3,
-                    bytesPerRow: (rawBpr + 255) & ~255,
-                    rowsPerImage,
-                  },
-                  dst,
-                  copySize,
-                );
+                if (isCompressed && rawBpr % 256 !== 0 && typeof enc.copyBufferToBuffer === "function") {
+                  const alignedBpr = (rawBpr + 255) & ~255;
+                  const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+                  const scratchNeeded = alignedBpr * totalRows;
+                  if (!state.uploadScratch || state.uploadScratchSize < scratchNeeded) {
+                    state.uploadScratch?.destroy?.();
+                    state.uploadScratch = device.createBuffer({
+                      size: Math.max(256, scratchNeeded),
+                      usage: 0x0008 | 0x0004,
+                    });
+                    state.uploadScratchSize = Math.max(256, scratchNeeded);
+                  }
+                  const rowCopyBytes = (rawBpr + 3) & ~3;
+                  for (let z = 0; z < copyD; z++) {
+                    for (let row = 0; row < minRows; row++) {
+                      const linearRow = z * rowsPerImage + row;
+                      const srcOff = (bufOff + linearRow * rawBpr) & ~3;
+                      const dstOff = linearRow * alignedBpr;
+                      enc.copyBufferToBuffer(buf, srcOff, state.uploadScratch, dstOff, rowCopyBytes);
+                    }
+                  }
+                  enc.copyBufferToTexture(
+                    {
+                      buffer: state.uploadScratch,
+                      offset: 0,
+                      bytesPerRow: alignedBpr,
+                      rowsPerImage,
+                    },
+                    dst,
+                    copySize,
+                  );
+                } else {
+                  enc.copyBufferToTexture(
+                    {
+                      buffer: buf,
+                      offset: bufOff & ~3,
+                      bytesPerRow: (rawBpr + 255) & ~255,
+                      rowsPerImage,
+                    },
+                    dst,
+                    copySize,
+                  );
+                }
                 didRecordEncoderWork = true;
                 markImageWritten(cmd.imageId);
               }
@@ -5692,6 +5725,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.buffers.clear();
     state.bufferSizes.clear();
     state.bufferShadow.clear();
+    state.uploadScratch?.destroy?.();
+    state.uploadScratch = null;
+    state.uploadScratchSize = 0;
+    state.readbackScratch?.destroy?.();
+    state.readbackScratch = null;
+    state.readbackScratchSize = 0;
     state.images.clear();
     state.imageMeta.clear();
     state.imageViews.clear();

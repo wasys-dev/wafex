@@ -39,7 +39,10 @@ test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options"
     assert.equal(mf.machine, "AMD64");
     assert.deepEqual(mf.windowSize, [320, 320]);
     assert.equal(mf.dynamicVb, false);
-    assert.deepEqual(mf.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_DYNAMIC_VB: 0 });
+    assert.equal(mf.useBcn, false);
+    assert.equal(mf.useBc3, false);
+    assert.equal(mf.textureFormat, "DXGI_FORMAT_R8G8B8A8_UNORM");
+    assert.deepEqual(mf.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_DYNAMIC_VB: 0, D3D11_USE_BCN: 0, D3D11_USE_BC3: 0 });
     assert.deepEqual(mf.rttSize, [64, 64]);
     assert.deepEqual(mf.features, ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw"]);
 
@@ -51,6 +54,9 @@ test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options"
     });
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--bcn", "--bc3", "--dry-run"], { stdio: "pipe" });
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -99,7 +105,7 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
     assert.equal(mfNeg.noDraw, true);
     assert.equal(mfNeg.holdMs, 50);
-    assert.deepEqual(mfNeg.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 50, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 0 });
+    assert.deepEqual(mfNeg.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 50, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 0, D3D11_USE_BCN: 0, D3D11_USE_BC3: 0 });
     assert.notEqual(mfPos.sha256, mfNeg.sha256);
 
     const dynExe = path.join(tmpDir, "d3d11_scene_dynvb.exe");
@@ -112,7 +118,7 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     assertValidPe32Plus(dynExe);
     const mfDyn = JSON.parse(fs.readFileSync(dynMf, "utf8"));
     assert.equal(mfDyn.dynamicVb, true);
-    assert.deepEqual(mfDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1 });
+    assert.deepEqual(mfDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1, D3D11_USE_BCN: 0, D3D11_USE_BC3: 0 });
     assert.notEqual(mfPos.sha256, mfDyn.sha256);
 
     const dynNoDrawExe = path.join(tmpDir, "d3d11_scene_dynvb_nodraw.exe");
@@ -126,9 +132,40 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     const mfDynNoDraw = JSON.parse(fs.readFileSync(dynNoDrawMf, "utf8"));
     assert.equal(mfDynNoDraw.dynamicVb, true);
     assert.equal(mfDynNoDraw.noDraw, true);
-    assert.deepEqual(mfDynNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1 });
+    assert.deepEqual(mfDynNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1, D3D11_USE_BCN: 0, D3D11_USE_BC3: 0 });
     assert.notEqual(mfDynNoDraw.sha256, mfDyn.sha256);
     assert.notEqual(mfDynNoDraw.sha256, mfNeg.sha256);
+
+    const bcnExe = path.join(tmpDir, "d3d11_scene_bcn.exe");
+    const bcnMf = path.join(tmpDir, "bcn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bcnExe, "--bcn", "--manifest-out", bcnMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bcnExe);
+    const mfBcn = JSON.parse(fs.readFileSync(bcnMf, "utf8"));
+    assert.equal(mfBcn.useBcn, true);
+    assert.equal(mfBcn.useBc3, false);
+    assert.equal(mfBcn.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+    assert.deepEqual(mfBcn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 0, D3D11_USE_BCN: 1, D3D11_USE_BC3: 0 });
+    assert.notEqual(mfBcn.sha256, mfPos.sha256);
+
+    const bc3Exe = path.join(tmpDir, "d3d11_scene_bc3.exe");
+    const bc3Mf = path.join(tmpDir, "bc3.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bc3Exe, "--bc3", "--dynamic-vb", "--manifest-out", bc3Mf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bc3Exe);
+    const mfBc3 = JSON.parse(fs.readFileSync(bc3Mf, "utf8"));
+    assert.equal(mfBc3.useBcn, false);
+    assert.equal(mfBc3.useBc3, true);
+    assert.equal(mfBc3.dynamicVb, true);
+    assert.equal(mfBc3.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    assert.deepEqual(mfBc3.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1, D3D11_USE_BCN: 0, D3D11_USE_BC3: 1 });
+    assert.notEqual(mfBc3.sha256, mfBcn.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

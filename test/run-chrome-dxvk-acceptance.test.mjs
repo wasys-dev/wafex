@@ -2794,3 +2794,123 @@ test("run-chrome-dxvk-acceptance.py validates #input-status for input-probe", ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py samples /proc/meminfo & Chrome process-tree RSS into HOST_MEM and summary.json", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-host-mem-"));
+  try {
+    const meminfo1 = path.join(dir, "meminfo1");
+    const meminfo2 = path.join(dir, "meminfo2");
+    fs.writeFileSync(
+      meminfo1,
+      [
+        "MemTotal:       32768000 kB",
+        "MemFree:         2048000 kB",
+        "MemAvailable:   16384000 kB",
+        "SwapTotal:       8388608 kB",
+        "SwapFree:        8192000 kB",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      meminfo2,
+      [
+        "MemTotal:       32768000 kB",
+        "MemFree:          512000 kB",
+        "MemAvailable:   10240000 kB",
+        "SwapTotal:       8388608 kB",
+        "SwapFree:        6144000 kB",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const proc1 = path.join(dir, "proc1");
+    const proc2 = path.join(dir, "proc2");
+    for (const [procDir, rssMap] of [
+      [proc1, { 100: [1, 102400], 101: [100, 204800], 999: [1, 999999] }],
+      [proc2, { 100: [1, 153600], 101: [100, 512000], 102: [101, 256000], 999: [1, 999999] }],
+    ]) {
+      fs.mkdirSync(procDir, { recursive: true });
+      for (const [pid, [ppid, rssKb]] of Object.entries(rssMap)) {
+        const pdir = path.join(procDir, pid);
+        fs.mkdirSync(pdir, { recursive: true });
+        fs.writeFileSync(pdir + "/stat", `${pid} (chrome helper) S ${ppid} 100 100 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n`, "utf8");
+        fs.writeFileSync(pdir + "/status", `Name:\tchrome\nPid:\t${pid}\nPPid:\t${ppid}\nVmRSS:\t${rssKb} kB\n`, "utf8");
+      }
+    }
+
+    const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+base = mod.sample_host_mem(100, meminfo_path=${JSON.stringify(meminfo1)}, proc_root=${JSON.stringify(proc1)})
+r1 = mod.sample_host_mem(100, meminfo_path=${JSON.stringify(meminfo2)}, proc_root=${JSON.stringify(proc2)})
+r1["round"] = 1
+line = mod.format_host_mem_line(r1, round_num=1)
+summary = mod.summarize_host_mem(base, [r1])
+print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
+`;
+    const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.equal(data.base.mem_available_mib, 16000);
+    assert.equal(data.base.swap_free_mib, 8000);
+    assert.equal(data.base.swap_used_mib, 192);
+    assert.equal(data.base.chrome_rss_mib, 300);
+    assert.equal(data.base.chrome_procs, 2);
+
+    assert.equal(data.r1.mem_available_mib, 10000);
+    assert.equal(data.r1.swap_free_mib, 6000);
+    assert.equal(data.r1.swap_used_mib, 2192);
+    assert.equal(data.r1.chrome_rss_mib, 900);
+    assert.equal(data.r1.chrome_procs, 3);
+
+    assert.match(data.line, /^HOST_MEM: round=1 mem_available_mib=10000\.0 swap_free_mib=6000\.0 swap_used_mib=2192\.0 chrome_rss_mib=900\.0 chrome_procs=3$/);
+    assert.equal(data.summary.min_mem_available_mib, 10000);
+    assert.equal(data.summary.min_swap_free_mib, 6000);
+    assert.equal(data.summary.peak_swap_used_mib, 2192);
+    assert.equal(data.summary.peak_chrome_rss_mib, 900);
+    assert.equal(data.summary.mem_available_mib_delta, -6000);
+    assert.equal(data.summary.swap_free_mib_delta, -2000);
+    assert.equal(data.summary.swap_used_mib_delta, 2000);
+    assert.equal(data.summary.chrome_rss_mib_delta, 600);
+
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        host_mem: data.summary,
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const evalRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "wow64-probe", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(evalRes.status, 0, evalRes.stderr);
+    const writtenSummary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.deepEqual(writtenSummary.host_mem, data.summary);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1867,3 +1867,95 @@ test("PersistentCodeCache 3-round warm-start preserves getOrCompile() zero-compi
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache coalesces multi-turn cold-boot writes before openDb() and bounds pending queue via maxPendingWrites", async () => {
+  const store = new Map();
+  let resolveOpen = null;
+  let rwTxCount = 0;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      resolveOpen = () => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction(_name, mode) {
+            if (mode === "readwrite") rwTxCount++;
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      };
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w142-coalesce-cap",
+      maxEntries: 16,
+      maxPendingWrites: 3,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+
+    // Turn 1 before openDb() resolves
+    const blocks = Array.from({ length: 5 }, (_, i) =>
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i]),
+    );
+    cache.getOrCompile(blocks[0]);
+    cache.getOrCompile(blocks[1]);
+    await Promise.resolve();
+
+    // Turn 2 before openDb() resolves: total 5 > maxPendingWrites=3 -> 2 oldest pending puts dropped
+    cache.getOrCompile(blocks[2]);
+    cache.getOrCompile(blocks[3]);
+    cache.getOrCompile(blocks[4]);
+    assert.equal(cache.getStats().idbPendingOps, 3);
+    assert.equal(cache.getStats().idbDroppedPendingOps, 2);
+    assert.equal(rwTxCount, 0);
+
+    // Resolve openDb() -> all 3 remaining pending writes coalesce into 1 single readwrite transaction
+    resolveOpen();
+    await cache.ready;
+    await cache.flush();
+
+    const s = cache.getStats();
+    assert.equal(rwTxCount, 1);
+    assert.equal(s.idbTransactions, 1);
+    assert.equal(s.idbCommittedTransactions, 1);
+    assert.equal(s.idbPendingOps, 0);
+    assert.equal(s.idbDroppedPendingOps, 2);
+    assert.equal(store.size, 3);
+    assert.ok(store.has(hashWasmBytes(blocks[2])));
+    assert.ok(store.has(hashWasmBytes(blocks[3])));
+    assert.ok(store.has(hashWasmBytes(blocks[4])));
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

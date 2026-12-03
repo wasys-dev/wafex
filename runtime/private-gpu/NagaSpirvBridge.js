@@ -924,13 +924,13 @@ export function sanitizeNonFiniteBitcastWgsl(wgsl) {
 
   if (hasDivOrRem) {
     rewritten = rewritten.replace(
-      /(?<![\w.])(0x[0-9a-fA-F]+[ui]?|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?[fhui]?|\.\d+(?:[eE][+-]?\d+)?[fh]?)\s*([/%])\s*(-?(?:0x0+|0+(?:\.0*)?(?:[eE][+-]?\d+)?)[fhui]?)(?![\w.])/g,
+      /(?<![\w.])(0x[0-9a-fA-F]+[ui]?|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?[fui]?|\.\d+(?:[eE][+-]?\d+)?f?)\s*([/%])\s*(-?(?:0x0+|(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?\d+)?)[fui]?)(?![\w.])/g,
       (full, lhs, op, rhs) => {
         const isFloat =
           lhs.includes(".") ||
           rhs.includes(".") ||
-          /[fh]$/.test(lhs) ||
-          /[fh]$/.test(rhs) ||
+          lhs.endsWith("f") ||
+          rhs.endsWith("f") ||
           (!lhs.startsWith("0x") && !lhs.startsWith("0X") && /[eE]/.test(lhs)) ||
           (!rhs.startsWith("0x") && !rhs.startsWith("0X") && /[eE]/.test(rhs));
         const fnOp = op === "/" ? "div" : "rem";
@@ -958,20 +958,18 @@ export function sanitizeNonFiniteBitcastWgsl(wgsl) {
       helperPrefix += helperCode;
     }
   }
-  if (needsDerivDiag) {
-    return WGSL_DIAGNOSTIC_DERIV_DIRECTIVE + helperPrefix + rewritten;
-  }
+  const diagPrefix = needsDerivDiag ? WGSL_DIAGNOSTIC_DERIV_DIRECTIVE : "";
   if (helperPrefix) {
     const m = rewritten.match(
       /^(?:(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(?:diagnostic|enable|requires)\b[^;]*;\s*\n?)+/,
     );
     if (m) {
       const lead = m[0].endsWith("\n") ? m[0] : `${m[0]}\n`;
-      return lead + helperPrefix + rewritten.slice(m[0].length);
+      return diagPrefix + lead + helperPrefix + rewritten.slice(m[0].length);
     }
-    return helperPrefix + rewritten;
+    return diagPrefix + helperPrefix + rewritten;
   }
-  return rewritten;
+  return diagPrefix + rewritten;
 }
 
 /**

@@ -717,3 +717,106 @@ test("AudioImports and WebAudioPlayer release streams, AudioContext, and buffers
     else globalThis.AudioContext = origAudioCtx;
   }
 });
+
+test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2 ring and recovers across multi-round memory.grow + AudioContext resume/close", async () => {
+  const origAudioCtx = globalThis.AudioContext;
+  let resumeCalls = 0;
+  let closeCalls = 0;
+
+  globalThis.AudioContext = class MockAudioContext {
+    constructor() {
+      this.state = "suspended";
+      this.sampleRate = 48000;
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    resume() {
+      resumeCalls++;
+      this.state = "running";
+      return Promise.resolve();
+    }
+    createBuffer(channels, frames, sampleRate) {
+      return {
+        numberOfChannels: channels,
+        length: frames,
+        sampleRate,
+        getChannelData: () => new Float32Array(frames),
+      };
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, start() {}, stop() {}, disconnect() {} };
+    }
+    close() {
+      this.state = "closed";
+      closeCalls++;
+      return Promise.resolve();
+    }
+  };
+
+  try {
+    // Round 1: unaligned ringOffset (4097) + non-pow2 capacity (24) + uint32 2^32 wraparound + memory.grow
+    const mem1 = new WebAssembly.Memory({ initial: 1, maximum: 3 });
+    const chunks1 = [];
+    const player1 = createWebAudioPlayer();
+    const audio1 = createAudioImports({
+      memory: mem1,
+      onPcmChunk: (chunk) => {
+        chunks1.push(chunk.samples.slice());
+        player1.enqueuePcm(chunk);
+      },
+      onStreamClose: player1.onStreamClose,
+    });
+    const api1 = audio1.imports.fex_audio_v1;
+    const ringOffset = 4097; // unaligned -> DataView fallback
+    const capBytes = 24; // non-pow2 (6 F32LE mono frames)
+    const h1 = api1.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+    assert.ok(h1 > 0);
+
+    mem1.grow(1); // grow mid-round -> invalidates cached ArrayBuffer
+    const hdr = new DataView(mem1.buffer, ringOffset, 32);
+    const readPos = 0xfffffffc;
+    const writePos = 8; // (writePos - readPos) >>> 0 === 12 bytes (3 F32LE samples)
+    hdr.setUint32(0, writePos, true);
+    hdr.setUint32(4, readPos, true);
+    const dataBase = ringOffset + 32;
+    const dv = new DataView(mem1.buffer);
+    const s0Off = (readPos % capBytes) >>> 0;
+    const s1Off = ((readPos + 4) >>> 0) % capBytes;
+    const s2Off = ((readPos + 8) >>> 0) % capBytes;
+    dv.setFloat32(dataBase + s0Off, 0.25, true);
+    dv.setFloat32(dataBase + s1Off, -0.5, true);
+    dv.setFloat32(dataBase + s2Off, 0.75, true);
+
+    assert.equal(api1.stream_write_notify(h1, 12), 12);
+    assert.equal(chunks1.length, 1);
+    assert.deepEqual(Array.from(chunks1[0]), [0.25, -0.5, 0.75]);
+    assert.equal(hdr.getUint32(4, true), writePos);
+
+    audio1.retire();
+    player1.close();
+    assert.equal(audio1.getStream(h1), undefined);
+    assert.equal(api1.stream_write_notify(h1, 4), -9);
+
+    // Round 2: fresh instance + suspended AudioContext auto-resume
+    const mem2 = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+    const player2 = createWebAudioPlayer();
+    const audio2 = createAudioImports({
+      memory: mem2,
+      onPcmChunk: (chunk) => player2.enqueuePcm(chunk),
+      onStreamClose: player2.onStreamClose,
+    });
+    const h2 = audio2.imports.fex_audio_v1.stream_open(48000, 1, FexAudioFormat.F32LE, 4096n, 24);
+    assert.ok(h2 > 0);
+    writeRingBytes(mem2, 4096, 24, new Uint8Array(new Float32Array([0.5, -0.5]).buffer));
+    assert.equal(audio2.imports.fex_audio_v1.stream_write_notify(h2, 8), 8);
+    await Promise.resolve();
+    assert.ok(resumeCalls >= 1);
+
+    audio2.retire();
+    player2.close();
+    assert.equal(closeCalls, 2);
+  } finally {
+    if (origAudioCtx === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = origAudioCtx;
+  }
+});
