@@ -1508,58 +1508,67 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
     if (!w.dstSet) {
       continue;
     }
+    const uint32_t count = (w.descriptorCount > 0u) ? w.descriptorCount : 1u;
     if ((w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
          w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
          w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
          w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) &&
         w.pBufferInfo) {
-      FexGpuVkCmdCreateBindGroup pkt{};
-      pkt.bind_group_id = w.dstSet->id;
-      pkt.layout_id = w.dstSet->layout_id;
-      pkt.binding = w.dstBinding;
-      pkt.buffer_id = w.pBufferInfo[0].buffer ? w.pBufferInfo[0].buffer->id : 0u;
-      pkt.offset = w.pBufferInfo[0].offset;
-      pkt.range = w.pBufferInfo[0].range;
       uint16_t flags = 0u;
       if (w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
           w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
         flags |= FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER;
       }
-      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flags);
+      for (uint32_t d = 0; d < count; ++d) {
+        FexGpuVkCmdCreateBindGroup pkt{};
+        pkt.bind_group_id = w.dstSet->id;
+        pkt.layout_id = w.dstSet->layout_id;
+        pkt.binding = w.dstBinding + d;
+        pkt.buffer_id = w.pBufferInfo[d].buffer ? w.pBufferInfo[d].buffer->id : 0u;
+        pkt.offset = w.pBufferInfo[d].offset;
+        pkt.range = w.pBufferInfo[d].range;
+        device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flags);
+      }
     } else if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && w.pImageInfo) {
-      FexGpuVkCmdCreateBindGroup pkt{};
-      pkt.bind_group_id = w.dstSet->id;
-      pkt.layout_id = w.dstSet->layout_id;
-      pkt.binding = w.dstBinding;
-      pkt.buffer_id = w.pImageInfo[0].imageView ? w.pImageInfo[0].imageView->id : 0u;
-      pkt.offset = static_cast<uint64_t>(w.pImageInfo[0].sampler ? w.pImageInfo[0].sampler->id : 0u);
-      pkt.range = 0ull;
-      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
-                      FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER);
+      for (uint32_t d = 0; d < count; ++d) {
+        FexGpuVkCmdCreateBindGroup pkt{};
+        pkt.bind_group_id = w.dstSet->id;
+        pkt.layout_id = w.dstSet->layout_id;
+        pkt.binding = w.dstBinding + d;
+        pkt.buffer_id = w.pImageInfo[d].imageView ? w.pImageInfo[d].imageView->id : 0u;
+        pkt.offset = static_cast<uint64_t>(w.pImageInfo[d].sampler ? w.pImageInfo[d].sampler->id : 0u);
+        pkt.range = 0ull;
+        device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
+                        FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER);
+      }
     } else if (w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER && w.pImageInfo) {
-      FexGpuVkCmdCreateBindGroup pkt{};
-      pkt.bind_group_id = w.dstSet->id;
-      pkt.layout_id = w.dstSet->layout_id;
-      pkt.binding = w.dstBinding;
-      pkt.buffer_id = 0u;
-      pkt.offset = static_cast<uint64_t>(w.pImageInfo[0].sampler ? w.pImageInfo[0].sampler->id : 0u);
-      pkt.range = 0ull;
-      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
-                      FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY);
+      for (uint32_t d = 0; d < count; ++d) {
+        FexGpuVkCmdCreateBindGroup pkt{};
+        pkt.bind_group_id = w.dstSet->id;
+        pkt.layout_id = w.dstSet->layout_id;
+        pkt.binding = w.dstBinding + d;
+        pkt.buffer_id = 0u;
+        pkt.offset = static_cast<uint64_t>(w.pImageInfo[d].sampler ? w.pImageInfo[d].sampler->id : 0u);
+        pkt.range = 0ull;
+        device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt,
+                        FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY);
+      }
     } else if ((w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
                 w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) &&
                w.pImageInfo) {
-      FexGpuVkCmdCreateBindGroup pkt{};
-      pkt.bind_group_id = w.dstSet->id;
-      pkt.layout_id = w.dstSet->layout_id;
-      pkt.binding = w.dstBinding;
-      pkt.buffer_id = w.pImageInfo[0].imageView ? w.pImageInfo[0].imageView->id : 0u;
-      pkt.offset = 0ull;
-      pkt.range = 0ull;
       const uint16_t flag = (w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                                 ? FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE
                                 : FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY;
-      device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flag);
+      for (uint32_t d = 0; d < count; ++d) {
+        FexGpuVkCmdCreateBindGroup pkt{};
+        pkt.bind_group_id = w.dstSet->id;
+        pkt.layout_id = w.dstSet->layout_id;
+        pkt.binding = w.dstBinding + d;
+        pkt.buffer_id = w.pImageInfo[d].imageView ? w.pImageInfo[d].imageView->id : 0u;
+        pkt.offset = 0ull;
+        pkt.range = 0ull;
+        device->Enqueue(FEX_GPU_VK_CMD_CREATE_BIND_GROUP, pkt, flag);
+      }
     }
   }
 }
@@ -1726,8 +1735,11 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
       pipe_flags |= 0x20u;
     }
     if (const auto* cb = pCreateInfos[i].pColorBlendState) {
-      if (cb->attachmentCount > 0 && cb->pAttachments && cb->pAttachments[0].blendEnable) {
-        pipe_flags |= 1u;
+      for (uint32_t a = 0; a < cb->attachmentCount && cb->pAttachments; ++a) {
+        if (cb->pAttachments[a].blendEnable) {
+          pipe_flags |= 1u;
+          break;
+        }
       }
     }
     if (const auto* ia = pCreateInfos[i].pInputAssemblyState) {
@@ -4456,17 +4468,27 @@ void fex_vkCmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmen
   }
   for (uint32_t a = 0; a < attachmentCount; ++a) {
     const auto& att = pAttachments[a];
+    if (att.aspectMask == 0u) {
+      continue;
+    }
     for (uint32_t r = 0; r < rectCount; ++r) {
       const auto& rc = pRects[r];
+      if (rc.layerCount == 0u || rc.rect.extent.width == 0u || rc.rect.extent.height == 0u) {
+        continue;
+      }
       FexGpuVkCmdClearAttachments pkt{};
       pkt.aspect_mask = att.aspectMask;
       pkt.color_attachment = att.colorAttachment;
-      pkt.r = att.clearValue.color.float32[0];
-      pkt.g = att.clearValue.color.float32[1];
-      pkt.b = att.clearValue.color.float32[2];
-      pkt.a = att.clearValue.color.float32[3];
-      pkt.depth = att.clearValue.depthStencil.depth;
-      pkt.stencil = att.clearValue.depthStencil.stencil;
+      if ((att.aspectMask & 0x1u /* VK_IMAGE_ASPECT_COLOR_BIT */) != 0u) {
+        pkt.r = att.clearValue.color.float32[0];
+        pkt.g = att.clearValue.color.float32[1];
+        pkt.b = att.clearValue.color.float32[2];
+        pkt.a = att.clearValue.color.float32[3];
+      }
+      if ((att.aspectMask & 0x6u /* DEPTH | STENCIL */) != 0u) {
+        pkt.depth = att.clearValue.depthStencil.depth;
+        pkt.stencil = att.clearValue.depthStencil.stencil;
+      }
       pkt.rect_x = rc.rect.offset[0];
       pkt.rect_y = rc.rect.offset[1];
       pkt.rect_w = rc.rect.extent.width;

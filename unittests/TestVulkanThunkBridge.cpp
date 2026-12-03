@@ -3033,6 +3033,124 @@ int main() {
     fex_vkDestroyFence(nullptr, fence6, nullptr);
   }
 
+  {
+    // Wave 118: multi-descriptor UpdateDescriptorSets, dynamic offset BindDescriptorSets, multi-att blend, ClearAttachments validation
+    VkDevice dev7 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev7) == VK_SUCCESS && dev7 != nullptr);
+    VkQueue q7 = nullptr;
+    fex_vkGetDeviceQueue(dev7, 0u, 0u, &q7);
+
+    VkBufferCreateInfo bci7{};
+    bci7.size = 512u;
+    bci7.usage = 0x10u; // UNIFORM_BUFFER
+    VkBuffer ubo7 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev7, &bci7, nullptr, &ubo7) == VK_SUCCESS && ubo7 != nullptr);
+
+    VkDescriptorSetLayoutBinding dslb7{1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2u, 0x11u, nullptr};
+    VkDescriptorSetLayoutCreateInfo dslci7{0, nullptr, 0, 1u, &dslb7};
+    VkDescriptorSetLayout dsl7 = nullptr;
+    CHECK(fex_vkCreateDescriptorSetLayout(dev7, &dslci7, nullptr, &dsl7) == VK_SUCCESS);
+
+    VkDescriptorPoolSize dps7{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4u};
+    VkDescriptorPoolCreateInfo dpci7{0, nullptr, 0, 2u, 1u, &dps7};
+    VkDescriptorPool dpool7 = nullptr;
+    CHECK(fex_vkCreateDescriptorPool(dev7, &dpci7, nullptr, &dpool7) == VK_SUCCESS);
+
+    VkDescriptorSetAllocateInfo dsai7{0, nullptr, dpool7, 1u, &dsl7};
+    VkDescriptorSet dset7 = nullptr;
+    CHECK(fex_vkAllocateDescriptorSets(dev7, &dsai7, &dset7) == VK_SUCCESS && dset7 != nullptr);
+
+    mock.decoded.clear();
+    VkDescriptorBufferInfo binfo7[2] = {{ubo7, 0u, 256u}, {ubo7, 256u, 256u}};
+    VkWriteDescriptorSet wds7{0, nullptr, dset7, 1u, 0u, 2u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, binfo7, nullptr};
+    fex_vkUpdateDescriptorSets(dev7, 1u, &wds7, 0u, nullptr);
+
+    // Graphics pipeline with attachment[1].blendEnable == 1
+    const uint32_t spirv7[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+    VkShaderModuleCreateInfo smci7{0, nullptr, 0, sizeof(spirv7), spirv7};
+    VkShaderModule vs7 = nullptr, fs7 = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev7, &smci7, nullptr, &vs7) == VK_SUCCESS);
+    CHECK(fex_vkCreateShaderModule(dev7, &smci7, nullptr, &fs7) == VK_SUCCESS);
+    VkPipelineLayoutCreateInfo plci7{0, nullptr, 0, 1u, &dsl7, 0u, nullptr};
+    VkPipelineLayout pl7 = nullptr;
+    CHECK(fex_vkCreatePipelineLayout(dev7, &plci7, nullptr, &pl7) == VK_SUCCESS);
+    VkRenderPassCreateInfo rpci7{0, nullptr, 0, 0, nullptr, 0, nullptr, 0, nullptr};
+    VkRenderPass rp7 = nullptr;
+    CHECK(fex_vkCreateRenderPass(dev7, &rpci7, nullptr, &rp7) == VK_SUCCESS);
+
+    VkPipelineShaderStageCreateInfo st7[2] = {
+        {0, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs7, "main", nullptr},
+        {0, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs7, "main", nullptr},
+    };
+    VkPipelineColorBlendAttachmentState cb_atts7[2] = {
+        {0, 0, 0, 0, 0, 0, 0, 0xFu},
+        {1, 1, 0, 0, 1, 0, 0, 0xFu},
+    };
+    VkPipelineColorBlendStateCreateInfo cb7{0, nullptr, 0, 0, 0, 2u, cb_atts7, {0, 0, 0, 0}};
+    VkPipelineDepthStencilStateCreateInfo ds7{0, nullptr, 0, 1u, 1u, 1u, 0, 0, {}, {}, 0.0f, 1.0f};
+    VkGraphicsPipelineCreateInfo gpci7{0, nullptr, 0, 2u, st7, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &ds7, &cb7, nullptr, pl7, rp7, 0u, nullptr, -1};
+    VkPipeline pipe7 = nullptr;
+    CHECK(fex_vkCreateGraphicsPipelines(dev7, nullptr, 1u, &gpci7, nullptr, &pipe7) == VK_SUCCESS);
+
+    VkCommandPool pool7 = nullptr;
+    VkCommandPoolCreateInfo cpci7{0, nullptr, 0, 0};
+    CHECK(fex_vkCreateCommandPool(dev7, &cpci7, nullptr, &pool7) == VK_SUCCESS);
+    VkCommandBuffer cmd7 = nullptr;
+    VkCommandBufferAllocateInfo cbai7{0, nullptr, pool7, 0, 1};
+    CHECK(fex_vkAllocateCommandBuffers(dev7, &cbai7, &cmd7) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo cbbi7{0, nullptr, 0, nullptr};
+    CHECK(fex_vkBeginCommandBuffer(cmd7, &cbbi7) == VK_SUCCESS);
+    const uint32_t dyn_off7 = 256u;
+    fex_vkCmdBindDescriptorSets(cmd7, VK_PIPELINE_BIND_POINT_GRAPHICS, pl7, 0u, 1u, &dset7, 1u, &dyn_off7);
+    VkClearAttachment clr_atts7[2] = {
+        {0u /* invalid zero aspect */, 0u, {{1.0f, 0.0f, 0.0f, 1.0f}}},
+        {0x1u /* COLOR */, 0u, {{0.1f, 0.2f, 0.3f, 1.0f}}},
+    };
+    VkClearRect clr_rects7[2] = {
+        {{{0, 0}, {0, 16}}, 0u, 1u}, // zero width
+        {{{0, 0}, {32, 32}}, 0u, 1u},
+    };
+    fex_vkCmdClearAttachments(cmd7, 2u, clr_atts7, 2u, clr_rects7);
+    fex_vkCmdDraw(cmd7, 3u, 1u, 0u, 0u);
+    CHECK(fex_vkEndCommandBuffer(cmd7) == VK_SUCCESS);
+    VkSubmitInfo sub7{0, nullptr, 0, nullptr, nullptr, 1, &cmd7, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(q7, 1u, &sub7, nullptr) == VK_SUCCESS);
+
+    uint32_t bind_group_creates = 0u;
+    bool saw_dyn_bind = false;
+    bool saw_blend_pipe = false;
+    uint32_t clear_att_count = 0u;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP && c.w0 != 0u) {
+        ++bind_group_creates;
+      } else if (c.type == FEX_GPU_VK_CMD_BIND_BIND_GROUP &&
+                 (c.flags & FEX_GPU_VK_BIND_GROUP_FLAG_DYNAMIC_OFFSET) != 0u) {
+        saw_dyn_bind = true;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE && (c.flags & 1u) != 0u) {
+        saw_blend_pipe = true;
+      } else if (c.type == FEX_GPU_VK_CMD_CLEAR_ATTACHMENTS) {
+        ++clear_att_count;
+      }
+    }
+    CHECK(bind_group_creates == 2u);
+    CHECK(saw_dyn_bind);
+    CHECK(saw_blend_pipe);
+    CHECK(clear_att_count == 1u);
+
+    fex_vkFreeCommandBuffers(dev7, pool7, 1u, &cmd7);
+    fex_vkDestroyCommandPool(dev7, pool7, nullptr);
+    fex_vkDestroyPipeline(dev7, pipe7, nullptr);
+    fex_vkDestroyRenderPass(dev7, rp7, nullptr);
+    fex_vkDestroyPipelineLayout(dev7, pl7, nullptr);
+    fex_vkDestroyShaderModule(dev7, vs7, nullptr);
+    fex_vkDestroyShaderModule(dev7, fs7, nullptr);
+    fex_vkDestroyDescriptorPool(dev7, dpool7, nullptr);
+    fex_vkDestroyDescriptorSetLayout(dev7, dsl7, nullptr);
+    fex_vkDestroyBuffer(dev7, ubo7, nullptr);
+    fex_vkDestroyDevice(dev7, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
