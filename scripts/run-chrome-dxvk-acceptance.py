@@ -367,6 +367,69 @@ def evaluate_acceptance(
     return len(failures) == 0, failures, summary
 
 
+def _fmt_cell(val: object, default: str = "-") -> str:
+    return default if val is None else str(val)
+
+
+def _fmt_bool_status(val: object) -> str:
+    if val is True:
+        return "PASS"
+    if val is False:
+        return "FAIL"
+    return "-"
+
+
+def format_acceptance_table(summary: dict[str, object]) -> str:
+    """Format a concise human-readable per-round table alongside ACCEPTANCE_SUMMARY."""
+    expect_neg = summary.get("expect_negative") or "none"
+    failures = summary.get("failures") if isinstance(summary.get("failures"), list) else []
+    header = (
+        f"ok={summary.get('ok')} mode={summary.get('mode')} profile={summary.get('profile')} "
+        f"expect_negative={expect_neg} negative_matched={summary.get('negative_matched')} "
+        f"rounds={summary.get('rounds_count')} presents={summary.get('gpu_presents')} "
+        f"failures={len(failures)}"
+    )
+    rounds = summary.get("rounds")
+    if not isinstance(rounds, list) or len(rounds) == 0:
+        lines = [header, "(no per-round entries)"]
+        if failures:
+            lines.append("failures: " + "; ".join(str(f) for f in failures))
+        return "\n".join(lines)
+
+    cols = ("round", "result", "exit", "presents", "closed", "geom", "pixel", "nonBg", "bbox")
+    rows: list[tuple[str, ...]] = []
+    for r in rounds:
+        if not isinstance(r, dict):
+            continue
+        px_status = _fmt_bool_status(r.get("pixel_ok"))
+        px_failures = r.get("pixel_failures")
+        if px_status == "FAIL" and isinstance(px_failures, list) and px_failures:
+            px_status = f"FAIL({','.join(str(x) for x in px_failures)})"
+        bbox = r.get("nonBgBBox")
+        bbox_str = json.dumps(bbox) if isinstance(bbox, list) else "-"
+        rows.append(
+            (
+                _fmt_cell(r.get("round")),
+                _fmt_cell(r.get("result")),
+                _fmt_cell(r.get("app_exit")),
+                _fmt_cell(r.get("gpu_presents")),
+                "yes" if r.get("machine_closed") is True else "no",
+                _fmt_bool_status(r.get("geometry_ok")),
+                px_status,
+                _fmt_cell(r.get("nonBgCount")),
+                bbox_str,
+            )
+        )
+
+    widths = [max(len(cols[i]), *(len(row[i]) for row in rows)) for i in range(len(cols))]
+    fmt_row = lambda cells: " | ".join(cells[i].ljust(widths[i]) for i in range(len(cols)))
+    sep = "-+-".join("-" * w for w in widths)
+    lines = [header, fmt_row(cols), sep, *(fmt_row(row) for row in rows)]
+    if failures:
+        lines.append("failures: " + "; ".join(str(f) for f in failures))
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--initramfs", type=Path, help="Path to initramfs.cpio")
@@ -873,6 +936,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
     print("ACCEPTANCE_SUMMARY:", json.dumps(summary), flush=True)
+    print("ACCEPTANCE_TABLE:", flush=True)
+    print(format_acceptance_table(summary), flush=True)
     if not ok:
         print("FAIL: " + "; ".join(failures), file=sys.stderr, flush=True)
         return 1

@@ -195,3 +195,112 @@ assert bad_dim["failureReasons"] == ["invalid-image-dimensions"]
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("format_acceptance_table renders concise per-round summaries for --expect-negative, d3d11-triangle, and 2-round runs", () => {
+  const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+markers = [
+    "DX11_CREATEWIN_OK",
+    "DX11_DEVICE_OK",
+    "DX11_SWAPCHAIN_OK",
+    "DX11_SHADERS_OK",
+    "DX11_FRAME0_OK",
+    "DX11_FRAMES_OK",
+]
+
+# 1. Two-round d3d11-triangle run (round 1 pass, round 2 pixel failure)
+two_round_payload = {
+    "result": "PASS",
+    "timed_out": False,
+    "stalled": False,
+    "canvas_non_zero": 24000,
+    "page_errors": [],
+    "rounds": [
+        {
+            "round": 1,
+            "result": "PASS",
+            "app_exit": 0,
+            "markers": markers,
+            "gpu_presents_delta": 12,
+            "geometry_check": {"ok": True, "width": 256, "height": 256, "nonZero": 24000, "nonBg": 15488, "uniq": 42},
+            "pixel_check": {"ok": True, "nonBgCount": 15488, "nonBgBBox": [40, 40, 216, 216], "vertices": [], "failureReasons": []},
+            "machine_closed": True,
+            "timed_out": False,
+            "stalled": False,
+            "page_errors": [],
+            "console_text": "DXVK_APP_EXIT=0",
+        },
+        {
+            "round": 2,
+            "result": "PASS",
+            "app_exit": 0,
+            "markers": markers,
+            "gpu_presents_delta": 14,
+            "geometry_check": {"ok": True, "width": 256, "height": 256, "nonZero": 24000, "nonBg": 15488, "uniq": 40},
+            "pixel_check": {"ok": False, "nonBgCount": 15488, "nonBgBBox": [40, 40, 216, 216], "vertices": [], "failureReasons": ["missing-right_green"]},
+            "machine_closed": True,
+            "timed_out": False,
+            "stalled": False,
+            "page_errors": [],
+            "console_text": "DXVK_APP_EXIT=0",
+        },
+    ],
+}
+ok_tri, _, summary_tri = acc.evaluate_acceptance(
+    two_round_payload,
+    required_markers=markers,
+    require_gpu_presents=1,
+    mode="accept",
+    profile="d3d11-triangle",
+)
+assert ok_tri is False
+table_tri = acc.format_acceptance_table(summary_tri)
+assert "ok=False mode=accept profile=d3d11-triangle expect_negative=none negative_matched=False rounds=2 presents=26" in table_tri
+assert "round | result | exit | presents | closed | geom | pixel" in table_tri
+assert "1     | PASS   | 0    | 12       | yes    | PASS | PASS" in table_tri
+assert "FAIL(missing-right_green)" in table_tri
+assert "[40, 40, 216, 216]" in table_tri
+
+# 2. --expect-negative no-draw run
+neg_payload = {
+    "result": "PASS",
+    "timed_out": False,
+    "stalled": False,
+    "canvas_non_zero": 1,
+    "page_errors": [],
+    "rounds": [
+        {
+            "round": 1,
+            "result": "PASS",
+            "app_exit": 0,
+            "markers": ["DX9_CREATE_OK", "DX9_PRESENT_OK"],
+            "gpu_presents_delta": 5,
+            "geometry_check": {"ok": False, "reason": "uniform-background", "nonZero": 0, "nonBg": 0, "uniq": 1},
+            "pixel_check": {"ok": False, "nonBgCount": 0, "nonBgBBox": None, "vertices": [], "failureReasons": ["no-non-background-pixels"]},
+            "machine_closed": True,
+            "timed_out": False,
+            "stalled": False,
+            "page_errors": [],
+            "console_text": "DXVK_APP_EXIT=0",
+        }
+    ],
+}
+ok_neg, _, summary_neg = acc.evaluate_acceptance(
+    neg_payload,
+    required_markers=["DX9_CREATE_OK", "DX9_PRESENT_OK"],
+    require_gpu_presents=1,
+    mode="accept",
+    profile="d3d9-triangle",
+    expect_negative="no-draw",
+)
+assert ok_neg is True
+table_neg = acc.format_acceptance_table(summary_neg)
+assert "ok=True mode=accept profile=d3d9-triangle expect_negative=no-draw negative_matched=True rounds=1 presents=5 failures=0" in table_neg
+assert "FAIL(no-non-background-pixels)" in table_neg
+`;
+  execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
+});
