@@ -7746,3 +7746,63 @@ test("VulkanWebGPUExecutor omits depthLoadOp/depthStoreOp on stencil8 VK_CMD_BEG
   assert.equal(rpDescs[0].depthStencilAttachment.stencilStoreOp, "store");
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor strips blend on rgba32float target without float32-blendable and clamps viewport/scissor", () => {
+  const pipeDescs = [];
+  const viewports = [];
+  const scissors = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (d) => {
+      pipeDescs.push(d);
+      return d;
+    },
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setViewport: (...args) => viewports.push(args),
+        setScissorRect: (...args) => scissors.push(args),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "rgba32float",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0, blendEnable: true },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 }, // rgba32float
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [10], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: -10, y: 0, width: 200, height: -32, minDepth: -0.5, maxDepth: 2.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -8, y: 10, width: 100, height: 100 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(pipeDescs.length, 1);
+  assert.equal(pipeDescs[0].fragment.targets[0].format, "rgba32float");
+  assert.equal(pipeDescs[0].fragment.targets[0].blend, undefined);
+  assert.deepEqual(viewports[0], [0, 0, 64, 32, 0, 1]);
+  assert.deepEqual(scissors[0], [0, 10, 64, 54]);
+  ex.destroy();
+});

@@ -4210,8 +4210,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const targetFormat = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat ?? format;
           const blendOn = Boolean(cmd.blendEnable) || alphaBlend;
           const isIntColorFmt = /(?:uint|sint)$/.test(targetFormat);
+          const isUnblendableFloat =
+            /^(?:r|rg|rgba)32float$/.test(targetFormat) &&
+            !device.features?.has?.("float32-blendable");
           let blendDesc;
-          if (blendOn && !isIntColorFmt) {
+          if (blendOn && !isIntColorFmt && !isUnblendableFloat) {
             const colorOp = VK_BLEND_OPS[cmd.colorBlendOp] ?? "add";
             const alphaOp = VK_BLEND_OPS[cmd.alphaBlendOp] ?? "add";
             const colorMinMax = colorOp === "min" || colorOp === "max";
