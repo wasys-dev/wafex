@@ -20,6 +20,7 @@ export class GeneratedCodeArena {
   #free = [];
   #leases = new Map();
   #active = 0;
+  #retired = false;
   #closed = false;
   #codeCache = null;
   #importObject = null;
@@ -62,7 +63,7 @@ export class GeneratedCodeArena {
   }
 
   publish(bytes, functionCount) {
-    if (this.#closed) throw new Error("generated code arena is closed");
+    if (this.#closed || this.#retired) throw new Error("generated code arena is closed");
     if (!(bytes instanceof Uint8Array)) throw new TypeError("expected generated code bytes");
     if (
       !Number.isSafeInteger(functionCount) ||
@@ -170,6 +171,9 @@ export class GeneratedCodeArena {
       return this.#funcs[record.firstSlot + ordinal](frame);
     } finally {
       this.#active--;
+      if (this.#active === 0 && this.#retired && !this.#closed) {
+        this.close();
+      }
     }
   }
 
@@ -222,23 +226,50 @@ export class GeneratedCodeArena {
     return true;
   }
 
+  getStats() {
+    return {
+      liveLeases: this.#leases.size,
+      liveBytes: this.#bytes,
+      maxBytes: this.#maxBytes,
+      nextSlot: this.#nextSlot,
+      maxSlots: this.#maxSlots,
+      freeRanges: this.#free.length,
+      tableLength: this.#tableLength,
+      active: this.#active,
+      retired: this.#retired,
+      closed: this.#closed,
+    };
+  }
+
+  retire() {
+    if (this.#retired || this.#closed) return;
+    this.#retired = true;
+    if (this.#active === 0) {
+      this.close();
+    }
+  }
+
   close() {
     if (this.#active !== 0) throw new Error("cannot close generated code arena during invocation");
     if (this.#closed) return;
-    for (const record of this.#leases.values())
-      for (let index = 0; index < record.functionCount; index++)
-        this.#table.set(BigInt(record.firstSlot + index), null);
-    this.#leases.clear();
-    this.#lastLease = null;
-    this.#lastRecord = null;
-    this.#importObject = null;
-    this.#free.length = 0;
-    this.#bytes = 0;
-    this.#memory = null;
-    this.#helpers = null;
-    this.#table = null;
-    this.#funcs = null;
-    this.#codeCache = null;
-    this.#closed = true;
+    this.#retired = true;
+    try {
+      for (const record of this.#leases.values())
+        for (let index = 0; index < record.functionCount; index++)
+          this.#table.set(BigInt(record.firstSlot + index), null);
+    } finally {
+      this.#leases.clear();
+      this.#lastLease = null;
+      this.#lastRecord = null;
+      this.#importObject = null;
+      this.#free.length = 0;
+      this.#bytes = 0;
+      this.#memory = null;
+      this.#helpers = null;
+      this.#table = null;
+      this.#funcs = null;
+      this.#codeCache = null;
+      this.#closed = true;
+    }
   }
 }

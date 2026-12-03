@@ -524,3 +524,52 @@ test('GeneratedCodeImports guards detached memory on publish, supports destroy/r
   assert.throws(() => host.invoke(a2, 0, 0, 41n), TypeError);
   owner.close(); // idempotent after deferred retire cleanup
 });
+
+test('GeneratedCodeArena getStats(), retire() deferred close during invoke, and post-retire publish rejection', () => {
+  const memory = testMemory();
+  let arena;
+  let retiredInsideHelper = false;
+  const mod = generatedModule([[...local0, 0x10, 0]], { helpers: ['helper'] });
+  const leaf = generatedModule([add(5)]);
+
+  arena = new GeneratedCodeArena({
+    memory,
+    maxSlots: 8,
+    maxBytes: 4096,
+    helpers: {
+      helper(frame) {
+        arena.retire();
+        retiredInsideHelper = arena.getStats().retired && !arena.getStats().closed;
+        assert.throws(() => arena.publish(leaf, 1), /closed/);
+        assert.throws(() => arena.close(), /during invocation/);
+        return frame + 10n;
+      },
+    },
+  });
+
+  const s0 = arena.getStats();
+  assert.equal(s0.liveLeases, 0);
+  assert.equal(s0.liveBytes, 0);
+  assert.equal(s0.retired, false);
+  assert.equal(s0.closed, false);
+
+  const lease = arena.publish(mod, 1);
+  const s1 = arena.getStats();
+  assert.equal(s1.liveLeases, 1);
+  assert.equal(s1.liveBytes, mod.byteLength);
+
+  // invoke triggers arena.retire(), which defers close() until invoke() returns
+  assert.equal(arena.invoke(lease, 0, 5n), 15n);
+  assert.equal(retiredInsideHelper, true);
+
+  const s2 = arena.getStats();
+  assert.equal(s2.retired, true);
+  assert.equal(s2.closed, true);
+  assert.equal(s2.liveLeases, 0);
+  assert.equal(s2.liveBytes, 0);
+
+  // Idempotent retire/close and post-close publish rejection
+  arena.retire();
+  arena.close();
+  assert.throws(() => arena.publish(leaf, 1), /closed/);
+});
