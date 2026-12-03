@@ -104,6 +104,8 @@ const OP = {
   IN_BOUNDS_ACCESS_CHAIN: 66,
   DECORATE: 71,
   MEMBER_DECORATE: 72,
+  VECTOR_EXTRACT_DYNAMIC: 77,
+  VECTOR_INSERT_DYNAMIC: 78,
   VECTOR_SHUFFLE: 79,
   COMPOSITE_CONSTRUCT: 80,
   COMPOSITE_EXTRACT: 81,
@@ -128,6 +130,7 @@ const OP = {
   CONVERT_F_TO_S: 110,
   CONVERT_S_TO_F: 111,
   CONVERT_U_TO_F: 112,
+  QUANTIZE_TO_F16: 116,
   BITCAST: 124,
   S_NEGATE: 126,
   F_NEGATE: 127,
@@ -1126,6 +1129,41 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.COPY_OBJECT:
         emitLet(w[1], w[0], getVal(w[2]));
         break;
+      case OP.VECTOR_EXTRACT_DYNAMIC:
+        emitLet(w[1], w[0], `${getVal(w[2])}[${getVal(w[3])}]`);
+        break;
+      case OP.VECTOR_INSERT_DYNAMIC: {
+        const tmpName = sanitizeIdent(names.get(w[1]), `t${tempSeq++}`);
+        lines.push(`  var ${tmpName}: ${formatType(w[0])} = ${getVal(w[2])};`);
+        lines.push(`  ${tmpName}[${getVal(w[4])}] = ${getVal(w[3])};`);
+        exprs.set(w[1], tmpName);
+        exprTypes.set(w[1], w[0]);
+        break;
+      }
+      case OP.QUANTIZE_TO_F16: {
+        const v = getVal(w[2]);
+        const resT = types.get(w[0]);
+        if (resT?.kind === "vec") {
+          if (resT.count === 2) {
+            emitLet(w[1], w[0], `unpack2x16float(pack2x16float(${v}))`);
+          } else if (resT.count === 3) {
+            emitLet(
+              w[1],
+              w[0],
+              `vec3<f32>(unpack2x16float(pack2x16float(${v}.xy)), unpack2x16float(pack2x16float(vec2<f32>(${v}.z, 0.0))).x)`,
+            );
+          } else {
+            emitLet(
+              w[1],
+              w[0],
+              `vec4<f32>(unpack2x16float(pack2x16float(${v}.xy)), unpack2x16float(pack2x16float(${v}.zw)))`,
+            );
+          }
+        } else {
+          emitLet(w[1], w[0], `unpack2x16float(pack2x16float(vec2<f32>(${v}, 0.0))).x`);
+        }
+        break;
+      }
       case OP.TRANSPOSE:
         emitLet(w[1], w[0], `transpose(${getVal(w[2])})`);
         break;
@@ -1474,37 +1512,47 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.I_EQUAL:
       case OP.F_ORD_EQUAL:
       case OP.F_UNORD_EQUAL:
-        emitLet(w[1], w[0], `(${getVal(w[2])} == ${getVal(w[3])})`);
-        break;
       case OP.I_NOT_EQUAL:
       case OP.F_ORD_NOT_EQUAL:
       case OP.F_UNORD_NOT_EQUAL:
-        emitLet(w[1], w[0], `(${getVal(w[2])} != ${getVal(w[3])})`);
-        break;
       case OP.U_GREATER_THAN:
       case OP.S_GREATER_THAN:
       case OP.F_ORD_GREATER_THAN:
       case OP.F_UNORD_GREATER_THAN:
-        emitLet(w[1], w[0], `(${getVal(w[2])} > ${getVal(w[3])})`);
-        break;
       case OP.U_GREATER_THAN_EQUAL:
       case OP.S_GREATER_THAN_EQUAL:
       case OP.F_ORD_GREATER_THAN_EQUAL:
       case OP.F_UNORD_GREATER_THAN_EQUAL:
-        emitLet(w[1], w[0], `(${getVal(w[2])} >= ${getVal(w[3])})`);
-        break;
       case OP.U_LESS_THAN:
       case OP.S_LESS_THAN:
       case OP.F_ORD_LESS_THAN:
       case OP.F_UNORD_LESS_THAN:
-        emitLet(w[1], w[0], `(${getVal(w[2])} < ${getVal(w[3])})`);
-        break;
       case OP.U_LESS_THAN_EQUAL:
       case OP.S_LESS_THAN_EQUAL:
       case OP.F_ORD_LESS_THAN_EQUAL:
-      case OP.F_UNORD_LESS_THAN_EQUAL:
-        emitLet(w[1], w[0], `(${getVal(w[2])} <= ${getVal(w[3])})`);
+      case OP.F_UNORD_LESS_THAN_EQUAL: {
+        const resT = types.get(w[0]);
+        let lhs = getVal(w[2]);
+        let rhs = getVal(w[3]);
+        if (resT?.kind === "vec") {
+          const lTid = constants.get(w[2])?.typeId ?? exprTypes.get(w[2]);
+          const rTid = constants.get(w[3])?.typeId ?? exprTypes.get(w[3]);
+          const lT = lTid !== undefined ? types.get(lTid) : null;
+          const rT = rTid !== undefined ? types.get(rTid) : null;
+          if (lT && lT.kind !== "vec" && rT?.kind === "vec") lhs = `${formatType(rTid)}(${lhs})`;
+          if (rT && rT.kind !== "vec" && lT?.kind === "vec") rhs = `${formatType(lTid)}(${rhs})`;
+        }
+        let cmpOp = "==";
+        if (inst.op === OP.I_NOT_EQUAL || inst.op === OP.F_ORD_NOT_EQUAL || inst.op === OP.F_UNORD_NOT_EQUAL) cmpOp = "!=";
+        else if (inst.op >= OP.U_GREATER_THAN && inst.op <= OP.F_UNORD_GREATER_THAN && inst.op !== OP.U_GREATER_THAN_EQUAL && inst.op !== OP.S_GREATER_THAN_EQUAL) {
+          if (inst.op === OP.U_GREATER_THAN || inst.op === OP.S_GREATER_THAN || inst.op === OP.F_ORD_GREATER_THAN || inst.op === OP.F_UNORD_GREATER_THAN) cmpOp = ">";
+        }
+        if (inst.op === OP.U_GREATER_THAN_EQUAL || inst.op === OP.S_GREATER_THAN_EQUAL || inst.op === OP.F_ORD_GREATER_THAN_EQUAL || inst.op === OP.F_UNORD_GREATER_THAN_EQUAL) cmpOp = ">=";
+        else if (inst.op === OP.U_LESS_THAN || inst.op === OP.S_LESS_THAN || inst.op === OP.F_ORD_LESS_THAN || inst.op === OP.F_UNORD_LESS_THAN) cmpOp = "<";
+        else if (inst.op === OP.U_LESS_THAN_EQUAL || inst.op === OP.S_LESS_THAN_EQUAL || inst.op === OP.F_ORD_LESS_THAN_EQUAL || inst.op === OP.F_UNORD_LESS_THAN_EQUAL) cmpOp = "<=";
+        emitLet(w[1], w[0], `(${lhs} ${cmpOp} ${rhs})`);
         break;
+      }
       case OP.SELECT:
         emitLet(w[1], w[0], `select(${getVal(w[4])}, ${getVal(w[3])}, ${getVal(w[2])})`);
         break;
