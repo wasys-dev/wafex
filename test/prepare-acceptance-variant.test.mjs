@@ -877,17 +877,66 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     const wsWrapperText = debugfsCat(outImg, "/usr/lib/wine/wineserver64").toString("utf8");
     assert.match(debugfsStat(outImg, "/usr/lib/wine/wineserver64"), /Mode:\s*0755/);
     assert.match(wsWrapperText, /^#!\/bin\/sh$/m);
-    assert.match(wsWrapperText, /exec \/usr\/local\/bin\/wineserver-wasm64 -f "\$@"/);
+    assert.match(wsWrapperText, /\/usr\/local\/bin\/wineserver-wasm64/);
+    assert.match(wsWrapperText, /expected_srv="server-\$\{dev_hex\}-\$\{ino_hex\}"/);
+    assert.match(wsWrapperText, /chmod 0700 "\$expected_wine_dir"/);
 
     // Verify wrapper appends -f when absent and avoids duplicate -f when already present
     const testWrapper = path.join(tmpDir, "wineserver64-wrap-test");
+    const mockPrintArgs = path.join(tmpDir, "mock-print-args");
+    fs.writeFileSync(mockPrintArgs, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
+    fs.writeFileSync(testWrapper, wsWrapperText, { mode: 0o755 });
+    assert.equal(
+      execFileSync("/bin/sh", [testWrapper, "-p"], {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          WINESERVER_WASM64_BIN: mockPrintArgs,
+          WINEPREFIX: path.join(tmpDir, "nonexistent-prefix"),
+        },
+      }),
+      "-f\n-p\n",
+    );
+    assert.equal(
+      execFileSync("/bin/sh", [testWrapper, "-f", "-p"], {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          WINESERVER_WASM64_BIN: mockPrintArgs,
+          WINEPREFIX: path.join(tmpDir, "nonexistent-prefix"),
+        },
+      }),
+      "-f\n-p\n",
+    );
+
+    // Verify wrapper bridges mismatched server-<dev>-<ino> (e.g. /tmp/wine-MISMATCH/server-1-999/socket)
+    // to expected /tmp/.wine-<uid>/server-<dev>-<ino>/socket with 0700 permissions
+    const bridgeTmp = path.join(tmpDir, "bridge-tmp");
+    const bridgePrefix = path.join(tmpDir, "bridge-prefix");
+    fs.mkdirSync(bridgeTmp, { recursive: true });
+    fs.mkdirSync(bridgePrefix, { recursive: true });
+    const mockWsMismatch = path.join(tmpDir, "mock-ws-mismatch");
     fs.writeFileSync(
-      testWrapper,
-      wsWrapperText.replace(/exec \/usr\/local\/bin\/wineserver-wasm64/g, "exec /usr/bin/printf '%s\\n'"),
+      mockWsMismatch,
+      `#!/bin/sh\nmkdir -p "${bridgeTmp}/wine-MISMATCH/server-1-999"\ntouch "${bridgeTmp}/wine-MISMATCH/server-1-999/socket"\nexit 0\n`,
       { mode: 0o755 },
     );
-    assert.equal(execFileSync("/bin/sh", [testWrapper, "-p"], { encoding: "utf8" }), "-f\n-p\n");
-    assert.equal(execFileSync("/bin/sh", [testWrapper, "-f", "-p"], { encoding: "utf8" }), "-f\n-p\n");
+    execFileSync("/bin/sh", [testWrapper, "-f", "-p"], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINESERVER_WASM64_BIN: mockWsMismatch,
+        WINEPREFIX: bridgePrefix,
+        WINESERVER_TMP_ROOT: bridgeTmp,
+      },
+    });
+    const uidStr = String(process.getuid());
+    const expectedWineDir = path.join(bridgeTmp, `.wine-${uidStr}`);
+    assert.equal(fs.statSync(expectedWineDir).mode & 0o777, 0o700);
+    const devHex = execFileSync("stat", ["-c", "%D", bridgePrefix], { encoding: "utf8" }).trim();
+    const inoHex = Number(execFileSync("stat", ["-c", "%i", bridgePrefix], { encoding: "utf8" }).trim()).toString(16);
+    const bridgedSock = path.join(expectedWineDir, `server-${devHex}-${inoHex}`, "socket");
+    assert.equal(fs.existsSync(bridgedSock), true);
 
     // Re-running on outImg preserves existing .x86_64.bak instead of overwriting it with wrapper/wasmPayload
     const wasmServer2 = path.join(tmpDir, "wineserver-wasm64-v2");
@@ -1083,7 +1132,7 @@ test("prepare-acceptance-variant.py --fast-boot --wineserver-wasm64 --profile d3
     // Verify all invariants survive second pass cleanly
     assert.equal(debugfsCat(out2, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
     assert.equal(debugfsCat(out2, "/usr/local/bin/wineserver-wasm64").equals(wsV2Bytes), true);
-    assert.match(debugfsCat(out2, "/usr/lib/wine/wineserver64").toString("utf8"), /exec \/usr\/local\/bin\/wineserver-wasm64 -f "\$@"/);
+    assert.match(debugfsCat(out2, "/usr/lib/wine/wineserver64").toString("utf8"), /\/usr\/local\/bin\/wineserver-wasm64/);
     assert.equal(debugfsCat(out2, "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe").equals(cubeV2Bytes), true);
     assert.equal(debugfsCat(out2, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-cube\n");
     assert.match(debugfsCat(out2, "/etc/fonts/fonts.conf").toString("utf8"), /<cachedir>\/tmp\/fontconfig-cache<\/cachedir>/);

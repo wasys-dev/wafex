@@ -67,10 +67,56 @@ WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
 
 WINESERVER_WASM64_WRAPPER = """#!/bin/sh
+has_f=0
 for a in "$@"; do
-  [ "$a" = "-f" ] && exec /usr/local/bin/wineserver-wasm64 "$@"
+  [ "$a" = "-f" ] && has_f=1 && break
 done
-exec /usr/local/bin/wineserver-wasm64 -f "$@"
+if [ "$has_f" -eq 0 ]; then
+  set -- -f "$@"
+fi
+ws_bin="${WINESERVER_WASM64_BIN:-/usr/local/bin/wineserver-wasm64}"
+prefix_dir="${WINEPREFIX:-/tmp/wineprefix}"
+tmp_root="${WINESERVER_TMP_ROOT:-/tmp}"
+uid_val="$(id -u 2>/dev/null || echo 0)"
+expected_wine_dir="$tmp_root/.wine-$uid_val"
+if [ -d "$prefix_dir" ] && command -v stat >/dev/null 2>&1; then
+  "$ws_bin" "$@" &
+  ws_pid=$!
+  dev_hex="$(stat -c '%D' "$prefix_dir" 2>/dev/null || true)"
+  ino_dec="$(stat -c '%i' "$prefix_dir" 2>/dev/null || true)"
+  if [ -n "$dev_hex" ] && [ -n "$ino_dec" ]; then
+    ino_hex="$(printf '%x' "$ino_dec" 2>/dev/null || true)"
+    expected_srv="server-${dev_hex}-${ino_hex}"
+    i=0
+    while [ "$i" -lt 200 ]; do
+      for sock in "$tmp_root"/.wine-*/server-*/socket "$tmp_root"/wine-*/server-*/socket; do
+        if [ -S "$sock" ] || [ -e "$sock" ]; then
+          actual_srv_dir="${sock%/socket}"
+          actual_wine_dir="${actual_srv_dir%/*}"
+          actual_srv_name="${actual_srv_dir##*/}"
+          chmod 0700 "$actual_wine_dir" 2>/dev/null || true
+          if [ "$actual_wine_dir" != "$expected_wine_dir" ]; then
+            mkdir -p "$expected_wine_dir" 2>/dev/null || true
+            chmod 0700 "$expected_wine_dir" 2>/dev/null || true
+            ln -sfn "$actual_srv_dir" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+          elif [ "$actual_srv_name" != "$expected_srv" ]; then
+            ln -sfn "$actual_srv_name" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+          fi
+          wait "$ws_pid"
+          exit $?
+        fi
+      done
+      if ! kill -0 "$ws_pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.05 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+  fi
+  wait "$ws_pid"
+  exit $?
+fi
+exec "$ws_bin" "$@"
 """
 
 FAST_WINE_X11_RUN = """#!/bin/sh
