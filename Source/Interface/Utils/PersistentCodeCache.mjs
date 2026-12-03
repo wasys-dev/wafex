@@ -141,6 +141,7 @@ export function createPersistentCodeCache({
   let idbErrors = 0;
   let idbTransactions = 0;
   let idbCommittedTransactions = 0;
+  let txEpoch = 0;
   const BATCH_FLUSH_THRESHOLD = 64;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
@@ -364,14 +365,17 @@ export function createPersistentCodeCache({
   }
 
   function submitIdbBatch(db, doClear, ops) {
+    const batchEpoch = txEpoch;
     idbTransactions += 1;
     const txPromise = new Promise((resolve) => {
       let settled = false;
       const done = (isError = false) => {
         if (settled) return;
         settled = true;
-        if (isError) idbErrors += 1;
-        else idbCommittedTransactions += 1;
+        if (batchEpoch === txEpoch) {
+          if (isError) idbErrors += 1;
+          else idbCommittedTransactions += 1;
+        }
         resolve();
       };
       try {
@@ -391,6 +395,9 @@ export function createPersistentCodeCache({
             store.put({ hash, abiKey: expectedAbiKey, bytes: item.bytes });
           }
         }
+        if (typeof tx.commit === "function") {
+          tx.commit();
+        }
       } catch {
         done(true);
       }
@@ -405,18 +412,14 @@ export function createPersistentCodeCache({
     const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
     queuedWrites.clear();
     if (!doClear && ops.length === 0) return;
-    const db = await openDb();
+    const db = openedDb ?? (await openDb());
     if (!db) return;
     await submitIdbBatch(db, doClear, ops);
   }
 
   function scheduleBatchFlush() {
     if (openedDb !== null && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
-      const doClear = queuedClear;
-      queuedClear = false;
-      const ops = Array.from(queuedWrites.entries());
-      queuedWrites.clear();
-      void submitIdbBatch(openedDb, doClear, ops);
+      flushRemainingSync();
       return;
     }
     if (flushScheduled) return;
@@ -595,6 +598,7 @@ export function createPersistentCodeCache({
     hydratedEntries = 0;
     totalCompileMs = 0;
     lastCompileMs = 0;
+    txEpoch += 1;
     idbTransactions = 0;
     idbCommittedTransactions = 0;
     if (hasIdb && !closed) {
@@ -702,6 +706,7 @@ export function createPersistentCodeCache({
     set,
     clear,
     flush,
+    flushSync: flushRemainingSync,
     close,
     getStats,
   };

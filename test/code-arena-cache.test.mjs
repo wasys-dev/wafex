@@ -1461,3 +1461,112 @@ test("PersistentCodeCache preserves early bytesSaved across ready hydration and 
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache flushSync() commits via tx.commit() and clear() isolates stale txEpoch completions", async () => {
+  const store = new Map();
+  let commitCalls = 0;
+  let delayedTx = null;
+  let deferFirstWrite = true;
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction(_name, mode) {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              commit() {
+                commitCalls++;
+              },
+            };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (mode === "readwrite" && deferFirstWrite) {
+                deferFirstWrite = false;
+                delayedTx = tx;
+                return;
+              }
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+              clear() {
+                store.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const m1 = makeWasm64Module(111n);
+    const m2 = makeWasm64Module(112n);
+    const c1 = createPersistentCodeCache({ dbName: "w139-flush-sync", maxEntries: 64 });
+    await c1.ready;
+
+    // Submit first batch synchronously via flushSync() with delayed completion, then clear()
+    c1.getOrCompile(m1);
+    c1.flushSync();
+    assert.equal(commitCalls, 1);
+    assert.equal(c1.getStats().idbPendingOps, 0);
+    assert.equal(c1.getStats().idbTransactions, 1);
+    assert.equal(c1.getStats().idbCommittedTransactions, 0);
+
+    // clear() starts a new txEpoch; completing the pre-clear delayedTx must not inflate post-clear stats
+    c1.clear();
+    assert.equal(c1.getStats().idbTransactions, 0);
+    assert.equal(c1.getStats().idbCommittedTransactions, 0);
+    delayedTx?.oncomplete?.();
+    assert.equal(c1.getStats().idbCommittedTransactions, 0);
+
+    // Flush clear() + new entry via flushSync(), then fire-and-forget close() before Round 2 hydrates
+    await c1.flush();
+    assert.equal(c1.getStats().idbTransactions, 1);
+    assert.equal(c1.getStats().idbCommittedTransactions, 1);
+
+    c1.getOrCompile(m2);
+    c1.flushSync();
+    assert.equal(c1.getStats().idbPendingOps, 0);
+    assert.equal(c1.getStats().idbTransactions, 2);
+    assert.equal(store.size, 1);
+    const c1Close = c1.close();
+
+    // Round 2 hydrates m2 cleanly from IDB
+    const c2 = createPersistentCodeCache({ dbName: "w139-flush-sync", maxEntries: 64 });
+    await c2.ready;
+    assert.equal(c2.getStats().hydratedEntries, 1);
+    assert.ok(c2.get(hashWasmBytes(m2)) instanceof WebAssembly.Module);
+    await c2.close();
+    await c1Close;
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
