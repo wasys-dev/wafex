@@ -3552,3 +3552,84 @@ test("build-private-code-arena-runtime.py await_shared_code_cache_ready clears 2
   );
   assert.match(builderPy, /await_shared_code_cache_ready[\s\S]*clearTimeout\(timer\)/);
 });
+
+test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-only syncs VulkanWebGPUExecutor.js and WebAudioPlayer.js into kernel/dist and runtime", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w164-runtime-sync-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    for (const base of [kernelDist, runtimeDir]) {
+      fs.mkdirSync(path.join(base, "private-code-arena"), { recursive: true });
+      fs.mkdirSync(path.join(base, "private-audio"), { recursive: true });
+      fs.mkdirSync(path.join(base, "private-gpu"), { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "// stale", "utf8");
+    fs.writeFileSync(path.join(runtimeDir, "private-audio", "WebAudioPlayer.js"), "// stale", "utf8");
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "c".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+
+    // 1. --update-code-arena-only leaves private-gpu/private-audio untouched
+    const outArenaOnly = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(outArenaOnly.runtimeModulesSynced, 0);
+    assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), "// stale");
+
+    // 2. --update-runtime-only syncs VulkanWebGPUExecutor.js and WebAudioPlayer.js into both kernel/dist and runtime
+    const outRuntime = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-runtime-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(outRuntime.ok, true);
+    assert.ok(outRuntime.runtimeModulesSynced >= 16);
+    const expectedVulkan = fs.readFileSync(path.join(repoRoot, "runtime/private-gpu/VulkanWebGPUExecutor.js"), "utf8");
+    const expectedAudio = fs.readFileSync(path.join(repoRoot, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+    assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
+    assert.equal(fs.readFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
+    assert.equal(fs.readFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
+    assert.equal(fs.readFileSync(path.join(runtimeDir, "private-audio", "WebAudioPlayer.js"), "utf8"), expectedAudio);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
