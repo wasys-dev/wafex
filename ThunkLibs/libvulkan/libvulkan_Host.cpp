@@ -23,6 +23,26 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
   }
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
+
+template <typename T, size_t StackCap>
+const T* ReadGuestArray(const T* guest_ptr, size_t count, T (&stack_buf)[StackCap],
+                        HostBuf<T>& heap_buf) noexcept {
+  if (!guest_ptr || count == 0) {
+    return nullptr;
+  }
+  T* dst = stack_buf;
+  if (count > StackCap) {
+    heap_buf = AllocHostBuf<T>(count);
+    if (!heap_buf) {
+      return nullptr;
+    }
+    dst = heap_buf.get();
+  }
+  if (!FEXWasmReadThunkArguments(dst, reinterpret_cast<uint64_t>(guest_ptr), count * sizeof(T))) {
+    return nullptr;
+  }
+  return dst;
+}
 } // namespace
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateInstance(const VkInstanceCreateInfo* a, const void* b, VkInstance* c) {
@@ -865,22 +885,22 @@ static void fexfn_impl_libvulkan_fex_vkCmdBindDescriptorSets(VkCommandBuffer a, 
   if (!f || e == 0) {
     return;
   }
-  auto local_sets = AllocHostBuf<VkDescriptorSet>(e);
-  if (!local_sets ||
-      !FEXWasmReadThunkArguments(local_sets.get(), reinterpret_cast<uint64_t>(f),
-                                 static_cast<size_t>(e) * sizeof(VkDescriptorSet))) {
+  VkDescriptorSet stack_sets[16];
+  HostBuf<VkDescriptorSet> heap_sets;
+  const VkDescriptorSet* sets_ptr = ReadGuestArray(f, e, stack_sets, heap_sets);
+  if (!sets_ptr) {
     return;
   }
-  HostBuf<uint32_t> local_offsets;
+  uint32_t stack_offsets[16];
+  HostBuf<uint32_t> heap_offsets;
+  const uint32_t* offsets_ptr = nullptr;
   if (g > 0 && h) {
-    local_offsets = AllocHostBuf<uint32_t>(g);
-    if (!local_offsets ||
-        !FEXWasmReadThunkArguments(local_offsets.get(), reinterpret_cast<uint64_t>(h),
-                                   static_cast<size_t>(g) * sizeof(uint32_t))) {
+    offsets_ptr = ReadGuestArray(h, g, stack_offsets, heap_offsets);
+    if (!offsets_ptr) {
       return;
     }
   }
-  ::fex_vkCmdBindDescriptorSets(a, b, c, d, e, local_sets.get(), g, local_offsets ? local_offsets.get() : nullptr);
+  ::fex_vkCmdBindDescriptorSets(a, b, c, d, e, sets_ptr, g, offsets_ptr);
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass(VkCommandBuffer a, const VkRenderPassBeginInfo* b, uint32_t c) {
@@ -891,15 +911,15 @@ static void fexfn_impl_libvulkan_fex_vkCmdBeginRenderPass(VkCommandBuffer a, con
   if (!FEXWasmReadThunkArguments(&local_rp, reinterpret_cast<uint64_t>(b), sizeof(local_rp))) {
     return;
   }
-  HostBuf<VkClearValue> local_clears;
+  VkClearValue stack_clears[16];
+  HostBuf<VkClearValue> heap_clears;
   if (local_rp.clearValueCount > 0 && local_rp.pClearValues) {
-    local_clears = AllocHostBuf<VkClearValue>(local_rp.clearValueCount);
-    if (!local_clears ||
-        !FEXWasmReadThunkArguments(local_clears.get(), reinterpret_cast<uint64_t>(local_rp.pClearValues),
-                                   local_rp.clearValueCount * sizeof(VkClearValue))) {
+    const VkClearValue* clears_ptr =
+        ReadGuestArray(local_rp.pClearValues, local_rp.clearValueCount, stack_clears, heap_clears);
+    if (!clears_ptr) {
       return;
     }
-    local_rp.pClearValues = local_clears.get();
+    local_rp.pClearValues = clears_ptr;
   }
   ::fex_vkCmdBeginRenderPass(a, &local_rp, c);
 }
@@ -908,24 +928,22 @@ static void fexfn_impl_libvulkan_fex_vkCmdBindVertexBuffers(VkCommandBuffer a, u
   if (!d || c == 0) {
     return;
   }
-  auto local_bufs = AllocHostBuf<VkBuffer>(c);
-  if (!local_bufs ||
-      !FEXWasmReadThunkArguments(local_bufs.get(), reinterpret_cast<uint64_t>(d),
-                                 static_cast<size_t>(c) * sizeof(VkBuffer))) {
+  VkBuffer stack_bufs[16];
+  HostBuf<VkBuffer> heap_bufs;
+  const VkBuffer* bufs_ptr = ReadGuestArray(d, c, stack_bufs, heap_bufs);
+  if (!bufs_ptr) {
     return;
   }
-  HostBuf<VkDeviceSize> local_offsets;
+  VkDeviceSize stack_offsets[16];
+  HostBuf<VkDeviceSize> heap_offsets;
   const VkDeviceSize* off_ptr = nullptr;
   if (e) {
-    local_offsets = AllocHostBuf<VkDeviceSize>(c);
-    if (!local_offsets ||
-        !FEXWasmReadThunkArguments(local_offsets.get(), reinterpret_cast<uint64_t>(e),
-                                   static_cast<size_t>(c) * sizeof(VkDeviceSize))) {
+    off_ptr = ReadGuestArray(e, c, stack_offsets, heap_offsets);
+    if (!off_ptr) {
       return;
     }
-    off_ptr = local_offsets.get();
   }
-  ::fex_vkCmdBindVertexBuffers(a, b, c, local_bufs.get(), off_ptr);
+  ::fex_vkCmdBindVertexBuffers(a, b, c, bufs_ptr, off_ptr);
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdBindIndexBuffer(VkCommandBuffer a, VkBuffer b, VkDeviceSize c, uint32_t d) {
