@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestFutexValidation.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -281,14 +282,7 @@ uint64_t ErrorResult(int Error) noexcept {
 }
 
 int ValidateNumericFutexAddress(uint64_t GuestAddress) noexcept {
-  if ((GuestAddress & (alignof(uint32_t) - 1)) != 0) {
-    return EINVAL;
-  }
-  const uint64_t Limit = FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
-  if (GuestAddress > Limit || sizeof(uint32_t) > Limit - GuestAddress) {
-    return EFAULT;
-  }
-  return 0;
+  return FEX::HLE::ValidateGuestFutexAddress(GuestAddress, FEX::HLE::SyscallHandler::TASK_MAX_64BIT);
 }
 
 bool GetAddressSpaceIdentity(FEXCore::Core::CpuStateFrame* Frame, uint64_t& Identity) noexcept {
@@ -1098,7 +1092,7 @@ constexpr int64_t MaximumKtimeSeconds = std::numeric_limits<int64_t>::max() / Na
 constexpr int64_t MaximumKtimeNanoseconds = std::numeric_limits<int64_t>::max() % NanosecondsPerSecond;
 
 bool IsValidTimespec(const KernelTimespec64& Value) noexcept {
-  return Value.Seconds >= 0 && Value.Nanoseconds >= 0 && Value.Nanoseconds < NanosecondsPerSecond;
+  return FEX::HLE::IsValidGuestFutexTimespec(Value.Seconds, Value.Nanoseconds);
 }
 
 int AddRelativeTimeoutToMonotonic(KernelTimespec64& Timeout) noexcept {
@@ -1588,7 +1582,6 @@ uint64_t RunFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, ui
   if (Frame == nullptr || Frame->Thread == nullptr) {
     return ErrorResult(EFAULT);
   }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   const uint32_t Command = Operation & static_cast<uint32_t>(FUTEX_CMD_MASK);
   const bool IsWait = Command == FUTEX_WAIT || Command == FUTEX_WAIT_BITSET;
@@ -1597,23 +1590,43 @@ uint64_t RunFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, ui
   const bool IsWakeOp = Command == FUTEX_WAKE_OP;
   const bool IsPILock = Command == FUTEX_LOCK_PI || Command == FUTEX_TRYLOCK_PI || Command == FUTEX_LOCK_PI2;
   const bool IsPIUnlock = Command == FUTEX_UNLOCK_PI;
+  const bool IsPIOrRequeuePI = IsPILock || IsPIUnlock || Command == FUTEX_WAIT_REQUEUE_PI;
+  if (!IsPIOrRequeuePI && !IsWait && !IsWake && !IsRequeue && !IsWakeOp && Command != FUTEX_CMP_REQUEUE_PI) {
+    return ErrorResult(EOPNOTSUPP);
+  }
+  // Linux rejects CLOCK_REALTIME on commands other than WAIT_BITSET with
+  // ENOSYS before checking private/shared operation flags. WAIT_REQUEUE_PI is
+  // dispatched below because its timeout is absolute and CLOCK_REALTIME is a
+  // supported clock selection for that command.
+  if (!IsPIOrRequeuePI && (Operation & FUTEX_CLOCK_REALTIME) != 0 && Command != FUTEX_WAIT_BITSET) {
+    return ErrorResult(ENOSYS);
+  }
+  if (IsRequeue) {
+    if (const int CountError = FEX::HLE::ValidateGuestFutexRequeueCounts(Value, TimeoutOrValue2); CountError != 0) {
+      return ErrorResult(CountError);
+    }
+    if (const int SourceError = ValidateNumericFutexAddress(GuestAddress); SourceError != 0) {
+      return ErrorResult(SourceError);
+    }
+    if (const int DestError = ValidateNumericFutexAddress(GuestAddress2); DestError != 0) {
+      return ErrorResult(DestError);
+    }
+  } else if (IsWake) {
+    if (Command == FUTEX_WAKE_BITSET && Value3 == 0) {
+      return ErrorResult(EINVAL);
+    }
+    if (const int AddressError = ValidateNumericFutexAddress(GuestAddress); AddressError != 0) {
+      return ErrorResult(AddressError);
+    }
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
   if (IsPILock || IsPIUnlock) {
     return RunPIFutex(Frame, GuestAddress, Operation, Value, TimeoutOrValue2, Value3, TimeoutFormat);
   }
   if (Command == FUTEX_WAIT_REQUEUE_PI) {
     return RunWaitRequeuePI(Frame, GuestAddress, Operation, Value, TimeoutOrValue2, GuestAddress2, TimeoutFormat);
-  }
-  if (!IsWait && !IsWake && !IsRequeue && !IsWakeOp) {
-    if (Command != FUTEX_CMP_REQUEUE_PI) {
-      return ErrorResult(EOPNOTSUPP);
-    }
-  }
-  // Linux rejects CLOCK_REALTIME on commands other than WAIT_BITSET with
-  // ENOSYS before checking private/shared operation flags. WAIT_REQUEUE_PI is
-  // dispatched above because its timeout is absolute and CLOCK_REALTIME is a
-  // supported clock selection for that command.
-  if ((Operation & FUTEX_CLOCK_REALTIME) != 0 && Command != FUTEX_WAIT_BITSET) {
-    return ErrorResult(ENOSYS);
   }
 
   if (Command == FUTEX_CMP_REQUEUE_PI) {

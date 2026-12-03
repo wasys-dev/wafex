@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestFutexValidation.h"
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestIOVectorValidation.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
@@ -199,6 +200,25 @@ int main() {
     assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 1, true, -1, false, 0x1000) == EINVAL);
     assert(FEX::HLE::ValidateGuestVectorIOArgs(64, 1, true, -1, true, 0x1000) == 0);
     assert(FEX::HLE::ValidateGuestVectorIOArgs(16, 1, false, 0, false, 0x1000) == EINVAL);
+  }
+
+  // 12. GuestFutexValidation alignment, timeout, and requeue count checks.
+  {
+    constexpr std::uint64_t kTaskMax = std::uint64_t {1} << 47;
+    assert(FEX::HLE::ValidateGuestFutexAddress(0x1000, kTaskMax) == 0);
+    assert(FEX::HLE::ValidateGuestFutexAddress(0x1002, kTaskMax) == EINVAL);
+    assert(FEX::HLE::ValidateGuestFutexAddress(kTaskMax - 3, kTaskMax) == EINVAL);
+    assert(FEX::HLE::ValidateGuestFutexAddress(kTaskMax, kTaskMax) == EFAULT);
+
+    assert(FEX::HLE::IsValidGuestFutexTimespec(0, 0));
+    assert(FEX::HLE::IsValidGuestFutexTimespec(10, 999'999'999));
+    assert(!FEX::HLE::IsValidGuestFutexTimespec(-1, 0));
+    assert(!FEX::HLE::IsValidGuestFutexTimespec(0, -1));
+    assert(!FEX::HLE::IsValidGuestFutexTimespec(0, 1'000'000'000));
+
+    assert(FEX::HLE::ValidateGuestFutexRequeueCounts(1, 2) == 0);
+    assert(FEX::HLE::ValidateGuestFutexRequeueCounts(static_cast<std::uint32_t>(-1), 0) == EINVAL);
+    assert(FEX::HLE::ValidateGuestFutexRequeueCounts(1, static_cast<std::uint32_t>(-1)) == EINVAL);
   }
 
   return 0;
