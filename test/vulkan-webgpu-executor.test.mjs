@@ -5107,3 +5107,93 @@ test("VulkanWebGPUExecutor handles d3d11-cube --bcn 64x64 BC1_RGBA_UNORM (vkForm
   assert.equal(writeTexCalls[1].layout.bytesPerRow, 256);
   assert.equal(writeTexCalls[1].layout.rowsPerImage, 64);
 });
+
+test("VulkanWebGPUExecutor computes accurate texel strides and 256B copy alignment for r16float/rg16float/rgba16float/rgba32float", () => {
+  const createdTextures = [];
+  const writeTexCalls = [];
+  const copyBufToTexCalls = [];
+  const copyTexToBufCalls = [];
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => {
+      const tex = { ...desc, createView: () => ({}), destroy: () => {} };
+      createdTextures.push(tex);
+      return tex;
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => {
+        writeTexCalls.push({ format: dst.texture.format, dataLen: data.byteLength, layout, size });
+      },
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ format: dst.texture.format, src, size });
+      },
+      copyTextureToBuffer: (src, dst, size) => {
+        copyTexToBufCalls.push({ format: src.texture.format, dst, size });
+      },
+      copyBufferToBuffer: () => {},
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  // 8x4 textures:
+  // - r16float (vkFormat=76, 2B/texel -> 16B/row)
+  // - rg16float (vkFormat=83, 4B/texel -> 32B/row)
+  // - rgba16float (vkFormat=97, 8B/texel -> 64B/row)
+  // - rgba32float (vkFormat=109, 16B/texel -> 128B/row)
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 8, height: 4, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 76, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 8, height: 4, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 83, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 8, height: 4, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 97, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 8, height: 4, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 109, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 1, width: 8, height: 4, mipLevel: 0, flags: 0, data: new Uint8Array(8 * 4 * 2) },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 2, width: 8, height: 4, mipLevel: 0, flags: 0, data: new Uint8Array(8 * 4 * 4) },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 3, width: 8, height: 4, mipLevel: 0, flags: 0, data: new Uint8Array(8 * 4 * 8) },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 4, width: 8, height: 4, mipLevel: 0, flags: 0, data: new Uint8Array(8 * 4 * 16) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 4096, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 3, width: 8, height: 4, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 4, width: 8, height: 4, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 3, dstBufferId: 10, width: 8, height: 4, mipLevel: 0, arrayLayer: 0, dstOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 4, dstBufferId: 10, width: 8, height: 4, mipLevel: 0, arrayLayer: 0, dstOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  assert.equal(writeTexCalls.length, 4);
+  assert.equal(writeTexCalls[0].format, "r16float");
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 16);
+  assert.equal(writeTexCalls[1].format, "rg16float");
+  assert.equal(writeTexCalls[1].layout.bytesPerRow, 32);
+  assert.equal(writeTexCalls[2].format, "rgba16float");
+  assert.equal(writeTexCalls[2].layout.bytesPerRow, 64);
+  assert.equal(writeTexCalls[3].format, "rgba32float");
+  assert.equal(writeTexCalls[3].layout.bytesPerRow, 128);
+
+  assert.equal(copyBufToTexCalls.length, 2);
+  assert.equal(copyBufToTexCalls[0].format, "rgba16float");
+  assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
+  assert.equal(copyBufToTexCalls[1].format, "rgba32float");
+  assert.equal(copyBufToTexCalls[1].src.bytesPerRow, 256);
+
+  assert.equal(copyTexToBufCalls.length, 2);
+  assert.equal(copyTexToBufCalls[0].format, "rgba16float");
+  assert.equal(copyTexToBufCalls[0].dst.bytesPerRow, 256);
+  assert.equal(copyTexToBufCalls[1].format, "rgba32float");
+  assert.equal(copyTexToBufCalls[1].dst.bytesPerRow, 256);
+});

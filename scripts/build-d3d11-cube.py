@@ -59,6 +59,7 @@ def main() -> None:
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
     parser.add_argument("--size", type=int, default=256, help="Square window/swapchain/depth size in pixels (64..4096)")
     parser.add_argument("--bcn", action="store_true", help="Pre-compress 64x64 cube texture to DXGI_FORMAT_BC1_UNORM")
+    parser.add_argument("--dynamic-vb", action="store_true", help="Use D3D11_USAGE_DYNAMIC + Map(D3D11_MAP_WRITE_DISCARD) per frame")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -86,6 +87,7 @@ def main() -> None:
         "D3D11_HOLD_MS": int(args.hold_ms),
         "D3D11_WINDOW_SIZE": int(args.size),
         "D3D11_USE_BCN": 1 if args.bcn else 0,
+        "D3D11_DYNAMIC_VB": 1 if args.dynamic_vb else 0,
     }
 
     if not args.dry_run:
@@ -120,6 +122,7 @@ def main() -> None:
                 f"-DD3D11_HOLD_MS={defines['D3D11_HOLD_MS']}",
                 f"-DD3D11_WINDOW_SIZE={defines['D3D11_WINDOW_SIZE']}",
                 f"-DD3D11_USE_BCN={defines['D3D11_USE_BCN']}",
+                f"-DD3D11_DYNAMIC_VB={defines['D3D11_DYNAMIC_VB']}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -156,6 +159,7 @@ def main() -> None:
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
             "useBcn": bool(args.bcn),
+            "dynamicVb": bool(args.dynamic_vb),
             "textureFormat": "DXGI_FORMAT_BC1_UNORM" if args.bcn else "DXGI_FORMAT_R8G8B8A8_UNORM",
             "defines": defines,
             "clearRgb": [16, 32, 64],

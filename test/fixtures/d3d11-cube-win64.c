@@ -17,6 +17,10 @@
 #define D3D11_USE_BCN 0
 #endif
 
+#ifndef D3D11_DYNAMIC_VB
+#define D3D11_DYNAMIC_VB 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -157,6 +161,12 @@ typedef struct {
   UINT CPUAccessFlags;
   UINT MiscFlags;
 } D3D11_TEXTURE2D_DESC;
+
+typedef struct {
+  void* pData;
+  UINT RowPitch;
+  UINT DepthPitch;
+} D3D11_MAPPED_SUBRESOURCE;
 
 typedef struct {
   const void* pSysMem;
@@ -329,8 +339,8 @@ typedef struct ID3D11DeviceContextVtbl {
   void (*VSSetShader)(ID3D11DeviceContext*, ID3D11VertexShader*, void* const*, UINT); /* 11 */
   void (*DrawIndexed)(ID3D11DeviceContext*, UINT IndexCount, UINT StartIndexLocation, int BaseVertexLocation); /* 12 */
   void (*Draw)(ID3D11DeviceContext*, UINT VertexCount, UINT StartVertexLocation); /* 13 */
-  void* Map;                                                            /* 14 */
-  void* Unmap;                                                          /* 15 */
+  HRESULT (*Map)(ID3D11DeviceContext*, void* pResource, UINT Subresource, UINT MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource); /* 14 */
+  void (*Unmap)(ID3D11DeviceContext*, void* pResource, UINT Subresource); /* 15 */
   void* PSSetConstantBuffers;                                           /* 16 */
   void (*IASetInputLayout)(ID3D11DeviceContext*, ID3D11InputLayout*);   /* 17 */
   void (*IASetVertexBuffers)(ID3D11DeviceContext*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*); /* 18 */
@@ -789,8 +799,14 @@ void mainCRTStartup(void) {
   D3D11_BUFFER_DESC vb_desc;
   memset(&vb_desc, 0, sizeof(vb_desc));
   vb_desc.ByteWidth = sizeof(verts);
+#if D3D11_DYNAMIC_VB
+  vb_desc.Usage = 2; /* D3D11_USAGE_DYNAMIC */
+  vb_desc.BindFlags = 1; /* D3D11_BIND_VERTEX_BUFFER */
+  vb_desc.CPUAccessFlags = 0x10000u; /* D3D11_CPU_ACCESS_WRITE */
+#else
   vb_desc.Usage = 0;
   vb_desc.BindFlags = 1; /* D3D11_BIND_VERTEX_BUFFER */
+#endif
   D3D11_SUBRESOURCE_DATA vb_init = {verts, 0, 0};
   ID3D11Buffer* vb = NULL;
   hr = dev->lpVtbl->CreateBuffer(dev, &vb_desc, &vb_init, &vb);
@@ -916,6 +932,19 @@ void mainCRTStartup(void) {
     float mvp[16];
     build_mvp(mvp, 0.55f + (float)frame * 0.06f, 0.42f);
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, mvp, 0, 0);
+
+#if D3D11_DYNAMIC_VB
+    {
+      D3D11_MAPPED_SUBRESOURCE mapped;
+      memset(&mapped, 0, sizeof(mapped));
+      hr = ctx->lpVtbl->Map(ctx, vb, 0, 4 /* D3D11_MAP_WRITE_DISCARD */, 0, &mapped);
+      if (hr < 0 || !mapped.pData) {
+        fail_hr("PRESENT", hr, 6);
+      }
+      memcpy(mapped.pData, verts, sizeof(verts));
+      ctx->lpVtbl->Unmap(ctx, vb, 0);
+    }
+#endif
 
     ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtv, dsv);
     ctx->lpVtbl->OMSetDepthStencilState(ctx, ds_state, 0);

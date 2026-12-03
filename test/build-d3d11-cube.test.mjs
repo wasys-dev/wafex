@@ -50,8 +50,9 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
     assert.equal(mfDraw.indexCount, 36);
     assert.deepEqual(mfDraw.windowSize, [320, 320]);
     assert.equal(mfDraw.useBcn, false);
+    assert.equal(mfDraw.dynamicVb, false);
     assert.equal(mfDraw.textureFormat, "DXGI_FORMAT_R8G8B8A8_UNORM");
-    assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_USE_BCN: 0 });
+    assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_USE_BCN: 0, D3D11_DYNAMIC_VB: 0 });
     assert.deepEqual(mfDraw.textureSize, [64, 64]);
     assert.equal(mfDraw.depthFormat, "DXGI_FORMAT_D32_FLOAT");
     assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
@@ -187,7 +188,7 @@ test("build-d3d11-cube.py compiles positive and --no-draw Win64 PE32+ executable
     const mfBcn = JSON.parse(fs.readFileSync(bcnMf, "utf8"));
     assert.equal(mfBcn.useBcn, true);
     assert.equal(mfBcn.textureFormat, "DXGI_FORMAT_BC1_UNORM");
-    assert.deepEqual(mfBcn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1 });
+    assert.deepEqual(mfBcn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1, D3D11_DYNAMIC_VB: 0 });
     assert.notEqual(mfPos.sha256, mfBcn.sha256);
 
     const bcnNoDrawExe = path.join(tmpDir, "d3d11_cube_bcn_nodraw.exe");
@@ -202,9 +203,39 @@ test("build-d3d11-cube.py compiles positive and --no-draw Win64 PE32+ executable
     assert.equal(mfBcnNoDraw.noDraw, true);
     assert.equal(mfBcnNoDraw.useBcn, true);
     assert.equal(mfBcnNoDraw.textureFormat, "DXGI_FORMAT_BC1_UNORM");
-    assert.deepEqual(mfBcnNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1 });
+    assert.deepEqual(mfBcnNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1, D3D11_DYNAMIC_VB: 0 });
     assert.notEqual(mfBcnNoDraw.sha256, mfBcn.sha256);
     assert.notEqual(mfBcnNoDraw.sha256, mfNeg.sha256);
+
+    const dynExe = path.join(tmpDir, "d3d11_cube_dynvb.exe");
+    const dynMf = path.join(tmpDir, "dyn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dynExe, "--dynamic-vb", "--manifest-out", dynMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(dynExe);
+    const mfDyn = JSON.parse(fs.readFileSync(dynMf, "utf8"));
+    assert.equal(mfDyn.dynamicVb, true);
+    assert.equal(mfDyn.useBcn, false);
+    assert.deepEqual(mfDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 0, D3D11_DYNAMIC_VB: 1 });
+    assert.notEqual(mfPos.sha256, mfDyn.sha256);
+
+    const bcnDynExe = path.join(tmpDir, "d3d11_cube_bcn_dynvb.exe");
+    const bcnDynMf = path.join(tmpDir, "bcn_dyn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", bcnDynExe, "--bcn", "--dynamic-vb", "--manifest-out", bcnDynMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(bcnDynExe);
+    const mfBcnDyn = JSON.parse(fs.readFileSync(bcnDynMf, "utf8"));
+    assert.equal(mfBcnDyn.dynamicVb, true);
+    assert.equal(mfBcnDyn.useBcn, true);
+    assert.equal(mfBcnDyn.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+    assert.deepEqual(mfBcnDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_USE_BCN: 1, D3D11_DYNAMIC_VB: 1 });
+    assert.notEqual(mfBcnDyn.sha256, mfBcn.sha256);
+    assert.notEqual(mfBcnDyn.sha256, mfDyn.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
