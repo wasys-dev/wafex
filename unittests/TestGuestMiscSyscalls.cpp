@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
 #include "FEXWasm/GuestPollBuffer.h"
+#include "FEXWasm/GuestSocketValidation.h"
 #include "FEXWasm/GuestTimeValidation.h"
 #include "FEXWasm/GuestPathCopy.h"
 
@@ -167,6 +168,21 @@ int main() {
     assert(!FEX::HLE::IsValidTimespecValues(-1, 0));
     assert(!FEX::HLE::IsValidTimespecValues(0, -1));
     assert(!FEX::HLE::IsValidTimespecValues(0, 1'000'000'000));
+  }
+
+  // 10. GuestSocketValidation sockaddr length and I/O clamp checks.
+  {
+    assert(FEX::HLE::IsValidGuestSockaddrLength(0));
+    assert(FEX::HLE::IsValidGuestSockaddrLength(FEX::HLE::kGuestSockaddrStorageSize));
+    assert(!FEX::HLE::IsValidGuestSockaddrLength(FEX::HLE::kGuestSockaddrStorageSize + 1));
+    assert(!FEX::HLE::IsValidGuestSockaddrLength(static_cast<std::uint32_t>(-1)));
+
+    std::size_t Amount = 0;
+    assert(FEX::HLE::ClampGuestSocketIOAmount(0, Amount) && Amount == 0);
+    assert(FEX::HLE::ClampGuestSocketIOAmount(256, Amount) && Amount == 256);
+    assert(FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE, Amount) &&
+           Amount == FEX::HLE::kGuestSocketMaxRWCount);
+    assert(!FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE + 1, Amount));
   }
 
   return 0;

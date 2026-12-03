@@ -2,7 +2,9 @@
 #include "FEXWasm/GuestSocket.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMappingSync.h"
+#include "FEXWasm/GuestSocketValidation.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -19,47 +21,19 @@
 #include <unistd.h>
 
 namespace {
-constexpr uint64_t GuestPageSize = 4096;
-constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
-constexpr uint64_t GuestMaxSSIZE = static_cast<uint64_t>(std::numeric_limits<ssize_t>::max());
-constexpr std::size_t LinuxSockaddrStorageSize = 128;
+constexpr std::size_t LinuxSockaddrStorageSize = FEX::HLE::kGuestSockaddrStorageSize;
 
 static_assert(sizeof(sockaddr_storage) == LinuxSockaddrStorageSize);
 static_assert(sizeof(socklen_t) == sizeof(uint32_t));
 static_assert(sizeof(int) == sizeof(int32_t));
-
-struct FreeBuffer {
-  void operator()(std::byte* Buffer) const noexcept {
-    std::free(Buffer);
-  }
-};
-using MallocBuffer = std::unique_ptr<std::byte, FreeBuffer>;
-
-struct HostPayloadBuffer {
-  std::byte Dummy {};
-  MallocBuffer Allocated {nullptr};
-
-  std::byte* Allocate(std::size_t Size) noexcept {
-    if (Size == 0) {
-      return &Dummy;
-    }
-    Allocated.reset(static_cast<std::byte*>(std::malloc(Size)));
-    return Allocated.get();
-  }
-};
 
 uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
 bool GetGuestIOAmount(uint64_t Length, std::size_t& Amount) noexcept {
-  if (Length > GuestMaxSSIZE) {
-    return false;
-  }
-
   // Linux import_ubuf clamps socket I/O to MAX_RW_COUNT before access checks.
-  Amount = static_cast<std::size_t>(Length > GuestMaxRWCount ? GuestMaxRWCount : Length);
-  return true;
+  return FEX::HLE::ClampGuestSocketIOAmount(Length, Amount);
 }
 
 bool ValidateGuestReadRange(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, std::size_t Size) noexcept {
@@ -168,21 +142,21 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
   if (!Frame) {
     return ErrorResult(EFAULT);
   }
-
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   std::size_t Amount {};
   if (!GetGuestIOAmount(Length, Amount)) {
     return ErrorResult(EINVAL);
   }
+  if (Sockaddr != 0 && !FEX::HLE::IsValidGuestSockaddrLength(Addrlen)) {
+    return ErrorResult(EINVAL);
+  }
+
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   sockaddr_storage HostAddress {};
   const sockaddr* HostAddressPointer = nullptr;
   socklen_t HostAddressLength = 0;
   if (Sockaddr != 0) {
     const int32_t SignedAddressLength = std::bit_cast<int32_t>(Addrlen);
-    if (SignedAddressLength < 0 || static_cast<uint32_t>(SignedAddressLength) > LinuxSockaddrStorageSize) {
-      return ErrorResult(EINVAL);
-    }
     HostAddressPointer = reinterpret_cast<const sockaddr*>(&HostAddress);
     HostAddressLength = static_cast<socklen_t>(SignedAddressLength);
     if (!CopyFromGuest(Frame, &HostAddress, Sockaddr, static_cast<std::size_t>(SignedAddressLength))) {
@@ -190,11 +164,14 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
     }
   }
 
-  if (Amount != 0 && !ValidateGuestReadRange(Frame, Buffer, Amount)) {
+  if (Amount > FEX::HLE::kGuestIOStackBounceSize && !ValidateGuestReadRange(Frame, Buffer, Amount)) {
     return ErrorResult(EFAULT);
   }
-  HostPayloadBuffer Payload;
-  std::byte* HostBuffer = Payload.Allocate(Amount);
+  std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  FEX::HLE::GuestIOBounceBuffer AllocatedBuffer {nullptr};
+  std::byte* HostBuffer =
+    FEX::HLE::SelectGuestIOBounceBuffer(Amount, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!HostBuffer) {
     return ErrorResult(ENOMEM);
   }
@@ -215,21 +192,21 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSendTo(FEXCore::Core::Cpu
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Buffer,
                                                                 uint64_t Length, int32_t Flags, uint64_t Sockaddr, uint64_t AddrlenPointer) {
-  if (!Frame) {
+  if (!Frame || (Sockaddr != 0 && AddrlenPointer == 0)) {
     return ErrorResult(EFAULT);
   }
-
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   std::size_t Amount {};
   if (!GetGuestIOAmount(Length, Amount)) {
     return ErrorResult(EINVAL);
   }
 
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+
   bool HasNegativeAddressCapacity = false;
   std::size_t GuestAddressCapacity = 0;
   if (Sockaddr != 0) {
     uint32_t RawAddressCapacity {};
-    if (AddrlenPointer == 0 || !CopyFromGuest(Frame, &RawAddressCapacity, AddrlenPointer, sizeof(RawAddressCapacity))) {
+    if (!CopyFromGuest(Frame, &RawAddressCapacity, AddrlenPointer, sizeof(RawAddressCapacity))) {
       return ErrorResult(EFAULT);
     }
     const int32_t SignedAddressCapacity = std::bit_cast<int32_t>(RawAddressCapacity);
@@ -245,8 +222,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::C
   if (Amount != 0 && !ValidateGuestWriteRange(Frame, Buffer, Amount)) {
     return ErrorResult(EFAULT);
   }
-  HostPayloadBuffer Payload;
-  std::byte* HostBuffer = Payload.Allocate(Amount);
+  std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  FEX::HLE::GuestIOBounceBuffer AllocatedBuffer {nullptr};
+  std::byte* HostBuffer =
+    FEX::HLE::SelectGuestIOBounceBuffer(Amount, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!HostBuffer) {
     return ErrorResult(ENOMEM);
   }
@@ -357,6 +337,9 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestBind(FEXCore::Core::CpuSt
   if (!Frame) {
     return ErrorResult(EFAULT);
   }
+  if (!FEX::HLE::IsValidGuestSockaddrLength(Addrlen)) {
+    return ErrorResult(EINVAL);
+  }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   sockaddr_storage HostAddress {};
@@ -375,6 +358,9 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestBind(FEXCore::Core::CpuSt
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestConnect(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t Sockaddr, uint32_t Addrlen) {
   if (!Frame) {
     return ErrorResult(EFAULT);
+  }
+  if (!FEX::HLE::IsValidGuestSockaddrLength(Addrlen)) {
+    return ErrorResult(EINVAL);
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
