@@ -24,8 +24,13 @@ function assertValidPe32Plus(exePath) {
   assert.ok(bytes.includes(Buffer.from("WINMM.dll")), "expected WINMM.dll import");
   assert.ok(bytes.includes(Buffer.from("waveOutOpen")), "expected waveOutOpen import");
   assert.ok(bytes.includes(Buffer.from("waveOutWrite")), "expected waveOutWrite import");
+  assert.ok(bytes.includes(Buffer.from("waveOutReset")), "expected waveOutReset import");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_OPEN_OK\n")), "expected AUDIO_PROBE_OPEN_OK");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WRITE_OK\n")), "expected AUDIO_PROBE_WRITE_OK");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=1\n")), "expected AUDIO_PROBE_WHDR_DONE diagnostic");
+  assert.ok(bytes.includes(Buffer.from("UNPREPARE")), "expected UNPREPARE stage string");
+  assert.ok(bytes.includes(Buffer.from("CLOSE")), "expected CLOSE stage string");
+  assert.ok(bytes.includes(Buffer.from("_FAIL=0x")), "expected _FAIL=0x diagnostic");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_OK\n")), "expected AUDIO_PROBE_OK");
 }
 
@@ -73,6 +78,8 @@ test("audio-probe-win64.c uses packed WAVEFORMATEX and waveOut* lifecycle", () =
   assert.match(src, /waveOutOpen\(/);
   assert.match(src, /waveOutPrepareHeader\(/);
   assert.match(src, /waveOutWrite\(/);
+  assert.match(src, /volatile const DWORD\*\)&wh\.dwFlags/);
+  assert.match(src, /waveOutReset\(/);
   assert.match(src, /waveOutUnprepareHeader\(/);
   assert.match(src, /waveOutClose\(/);
 });
@@ -82,10 +89,13 @@ test("build-audio-probe.py compiles valid PE32+ audio_probe.exe", () => {
   try {
     const exePath = path.join(tmpDir, "audio_probe.exe");
     const mfPath = path.join(tmpDir, "manifest.json");
-    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", mfPath], { stdio: "pipe" });
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "250", "--manifest-out", mfPath], {
+      stdio: "pipe",
+    });
     assertValidPe32Plus(exePath);
     const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
     assert.equal(mf.dryRun, false);
+    assert.equal(mf.holdMs, 250);
     assert.ok(mf.sizeBytes > 0);
     assert.ok(mf.sha256);
   } finally {

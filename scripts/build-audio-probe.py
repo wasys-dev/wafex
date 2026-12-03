@@ -14,6 +14,7 @@ EXPORTS
   FlushFileBuffers
   GetCurrentProcess
   GetStdHandle
+  GetTickCount
   Sleep
   TerminateProcess
   WriteFile
@@ -25,6 +26,7 @@ EXPORTS
   waveOutPrepareHeader
   waveOutWrite
   waveOutUnprepareHeader
+  waveOutReset
   waveOutClose
 """
 
