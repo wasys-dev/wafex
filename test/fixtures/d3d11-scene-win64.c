@@ -17,6 +17,14 @@
 #define D3D11_DYNAMIC_VB 0
 #endif
 
+#ifndef D3D11_USE_BCN
+#define D3D11_USE_BCN 0
+#endif
+
+#ifndef D3D11_USE_BC3
+#define D3D11_USE_BC3 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -475,6 +483,81 @@ void mainCRTStartup(void) {
   rtt_tex->lpVtbl->Release(rtt_tex);
   if (hr < 0 || !rtt_srv) fail_hr("RESOURCES", hr, 4);
 
+#if D3D11_USE_BCN || D3D11_USE_BC3
+  static const uint16_t bcn_quad_c0[4] = {
+      0xF8A2u, /* (255, 20, 20) */
+      0x17E2u, /* (20, 255, 20) */
+      0x10BFu, /* (20, 20, 255) */
+      0xFFE2u, /* (255, 255, 20) */
+  };
+  D3D11_TEXTURE2D_DESC bcn_desc;
+  memset(&bcn_desc, 0, sizeof(bcn_desc));
+  bcn_desc.Width = 64;
+  bcn_desc.Height = 64;
+  bcn_desc.MipLevels = 1;
+  bcn_desc.ArraySize = 1;
+  bcn_desc.SampleDesc.Count = 1;
+  bcn_desc.BindFlags = 0x08u; /* D3D11_BIND_SHADER_RESOURCE */
+  D3D11_SUBRESOURCE_DATA bcn_init;
+  memset(&bcn_init, 0, sizeof(bcn_init));
+#if D3D11_USE_BC3
+  static uint8_t bc3_blocks[16 * 16 * 16];
+  for (int by = 0; by < 16; ++by) {
+    for (int bx = 0; bx < 16; ++bx) {
+      int q = ((by >= 8) ? 2 : 0) | ((bx >= 8) ? 1 : 0);
+      uint16_t c0 = bcn_quad_c0[q];
+      size_t off = (size_t)(by * 16 + bx) * 16u;
+      bc3_blocks[off + 0] = 255u;
+      bc3_blocks[off + 1] = 224u;
+      bc3_blocks[off + 2] = 0x49u;
+      bc3_blocks[off + 3] = 0x92u;
+      bc3_blocks[off + 4] = 0x24u;
+      bc3_blocks[off + 5] = 0x49u;
+      bc3_blocks[off + 6] = 0x92u;
+      bc3_blocks[off + 7] = 0x24u;
+      bc3_blocks[off + 8] = (uint8_t)(c0 & 0xFFu);
+      bc3_blocks[off + 9] = (uint8_t)((c0 >> 8) & 0xFFu);
+      bc3_blocks[off + 10] = 0u;
+      bc3_blocks[off + 11] = 0u;
+      bc3_blocks[off + 12] = 0u;
+      bc3_blocks[off + 13] = 0u;
+      bc3_blocks[off + 14] = 0u;
+      bc3_blocks[off + 15] = 0u;
+    }
+  }
+  bcn_desc.Format = 77; /* DXGI_FORMAT_BC3_UNORM */
+  bcn_init.pSysMem = bc3_blocks;
+  bcn_init.SysMemPitch = 16u * 16u;
+#else
+  static uint8_t bc1_blocks[16 * 16 * 8];
+  for (int by = 0; by < 16; ++by) {
+    for (int bx = 0; bx < 16; ++bx) {
+      int q = ((by >= 8) ? 2 : 0) | ((bx >= 8) ? 1 : 0);
+      uint16_t c0 = bcn_quad_c0[q];
+      size_t off = (size_t)(by * 16 + bx) * 8u;
+      bc1_blocks[off + 0] = (uint8_t)(c0 & 0xFFu);
+      bc1_blocks[off + 1] = (uint8_t)((c0 >> 8) & 0xFFu);
+      bc1_blocks[off + 2] = 0u;
+      bc1_blocks[off + 3] = 0u;
+      bc1_blocks[off + 4] = 0u;
+      bc1_blocks[off + 5] = 0u;
+      bc1_blocks[off + 6] = 0u;
+      bc1_blocks[off + 7] = 0u;
+    }
+  }
+  bcn_desc.Format = 71; /* DXGI_FORMAT_BC1_UNORM */
+  bcn_init.pSysMem = bc1_blocks;
+  bcn_init.SysMemPitch = 16u * 8u;
+#endif
+  ID3D11Texture2D* bcn_tex = NULL;
+  hr = dev->lpVtbl->CreateTexture2D(dev, &bcn_desc, &bcn_init, &bcn_tex);
+  if (hr < 0 || !bcn_tex) fail_hr("RESOURCES", hr, 4);
+  ID3D11ShaderResourceView* bcn_srv = NULL;
+  hr = dev->lpVtbl->CreateShaderResourceView(dev, bcn_tex, NULL, &bcn_srv);
+  bcn_tex->lpVtbl->Release(bcn_tex);
+  if (hr < 0 || !bcn_srv) fail_hr("RESOURCES", hr, 4);
+#endif
+
   D3D11_SAMPLER_DESC samp_desc;
   memset(&samp_desc, 0, sizeof(samp_desc));
   samp_desc.Filter = 0;
@@ -666,6 +749,9 @@ void mainCRTStartup(void) {
     ctx->lpVtbl->PSSetConstantBuffers(ctx, 0, 1, &cb);
 
     /* Object 1: Opaque background cube */
+#if D3D11_USE_BCN || D3D11_USE_BC3
+    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &bcn_srv);
+#endif
     build_mvp(cb_data.mvp, 0.55f + (float)frame * 0.05f, 0.35f, -0.35f, 3.2f);
     cb_data.tint[0] = 1.0f; cb_data.tint[1] = 1.0f; cb_data.tint[2] = 1.0f; cb_data.tint[3] = 1.0f;
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, &cb_data, 0, 0);
@@ -675,6 +761,9 @@ void mainCRTStartup(void) {
 #endif
 
     /* Object 2: Alpha-blended foreground cube */
+#if D3D11_USE_BCN || D3D11_USE_BC3
+    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &rtt_srv);
+#endif
     build_mvp(cb_data.mvp, -0.45f - (float)frame * 0.04f, 0.25f, 0.45f, 2.7f);
     cb_data.tint[0] = 1.0f; cb_data.tint[1] = 1.0f; cb_data.tint[2] = 1.0f; cb_data.tint[3] = 0.65f;
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, &cb_data, 0, 0);
