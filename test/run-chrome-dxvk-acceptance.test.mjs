@@ -1101,3 +1101,55 @@ pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(png)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py guards --log-path/--capture-png/--json-out collisions and non-dict rounds in format_acceptance_table", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-out-guards-"));
+  try {
+    const initramfs = path.join(dir, "initramfs.cpio");
+    const evalJson = path.join(dir, "eval.json");
+    const sharedOut = path.join(dir, "shared.out");
+    fs.writeFileSync(initramfs, new Uint8Array(1024));
+    fs.writeFileSync(evalJson, JSON.stringify({ result: "PASS", app_exit: 0 }), "utf8");
+
+    // 1. Live mode fails fast with exit 2 on --log-path == --capture-png before launching Chrome
+    const liveCollide = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--initramfs", initramfs, "--log-path", sharedOut, "--capture-png", sharedOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(liveCollide.status, 2);
+    assert.match(liveCollide.stderr, /--log-path and --capture-png must not point to the same file/);
+
+    // 2. Live mode fails fast with exit 2 when --capture-png is a directory
+    const dirCapture = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--initramfs", initramfs, "--capture-png", dir],
+      { encoding: "utf8" },
+    );
+    assert.equal(dirCapture.status, 2);
+    assert.match(dirCapture.stderr, /--capture-png points to a directory/);
+
+    // 3. --self-test-eval rejects --log-path == --json-out
+    const evalCollide = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--log-path", sharedOut, "--json-out", sharedOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(evalCollide.status, 2);
+    assert.match(evalCollide.stderr, /--log-path and --json-out must not point to the same file/);
+
+    // 4. format_acceptance_table handles rounds containing only non-dict entries gracefully
+    const tableOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util; spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)}); acc = importlib.util.module_from_spec(spec); spec.loader.exec_module(acc); print(acc.format_acceptance_table({"ok": False, "mode": "accept", "profile": "d3d11-triangle", "rounds_count": 1, "rounds": [None], "failures": ["round 1: entry must be an object"]}))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(tableOut, /\(no per-round entries\)/);
+    assert.match(tableOut, /failures: round 1: entry must be an object/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

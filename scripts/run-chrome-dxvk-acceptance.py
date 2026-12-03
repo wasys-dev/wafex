@@ -495,6 +495,12 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             )
         )
 
+    if not rows:
+        lines = [header, "(no per-round entries)"]
+        if failures:
+            lines.append("failures: " + "; ".join(str(f) for f in failures))
+        return "\n".join(lines)
+
     widths = [max(len(cols[i]), *(len(row[i]) for row in rows)) for i in range(len(cols))]
     fmt_row = lambda cells: " | ".join(cells[i].ljust(widths[i]) for i in range(len(cols)))
     sep = "-+-".join("-" * w for w in widths)
@@ -502,6 +508,40 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     if failures:
         lines.append("failures: " + "; ".join(str(f) for f in failures))
     return "\n".join(lines)
+
+
+def validate_output_paths(args: argparse.Namespace) -> None:
+    out_flags: list[tuple[str, Path]] = []
+    for flag, attr in (
+        ("--log-path", "log_path"),
+        ("--capture-png", "capture_png"),
+        ("--json-out", "json_out"),
+    ):
+        val = getattr(args, attr, None)
+        if val is None:
+            continue
+        if val.exists() and val.is_dir():
+            raise ValueError(f"{flag} points to a directory: {val}")
+        out_flags.append((flag, val))
+
+    seen_out: dict[Path, str] = {}
+    for flag, val in out_flags:
+        resolved = val.resolve()
+        if resolved in seen_out:
+            raise ValueError(f"{seen_out[resolved]} and {flag} must not point to the same file")
+        seen_out[resolved] = flag
+
+    for in_flag, in_attr in (
+        ("--self-test-eval", "self_test_eval"),
+        ("--initramfs", "initramfs"),
+        ("--disk-img", "disk_img"),
+    ):
+        in_val = getattr(args, in_attr, None)
+        if in_val is None:
+            continue
+        in_resolved = in_val.resolve()
+        if in_resolved in seen_out:
+            raise ValueError(f"{seen_out[in_resolved]} must not point to the same file as {in_flag}")
 
 
 def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
@@ -1039,8 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.self_test_eval is not None:
         try:
-            if args.json_out is not None and args.json_out.resolve() == args.self_test_eval.resolve():
-                raise ValueError("--json-out must not point to the same file as --self-test-eval")
+            validate_output_paths(args)
             raw = args.self_test_eval.read_text(encoding="utf-8")
             payload = json.loads(raw)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -1078,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         args.initramfs, args.disk_img = resolve_live_paths(args.initramfs, args.disk_img)
+        validate_output_paths(args)
     except ValueError as exc:
         print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
         return 2
