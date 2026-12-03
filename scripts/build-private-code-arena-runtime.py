@@ -1647,10 +1647,38 @@ def sync_runtime_dir(args):
         runner_synced = True
         synced_files.append(str(runner_dst))
 
+    runtime_modules_synced = 0
+    runtime_check_targets = []
+    if not args.update_code_arena_only:
+        runtime_groups = (
+            ("private-display", DISP_SOURCES),
+            ("private-audio", AUDIO_SOURCES),
+            ("private-gpu", GPU_SOURCES),
+        )
+        for subdir, names in runtime_groups:
+            src_dir = PROJECT / "runtime" / subdir
+            for base_dir in (kernel_dist / subdir, resolved / "runtime" / subdir):
+                if not base_dir.is_dir():
+                    continue
+                for name in names:
+                    src_file = src_dir / f"{name}.js"
+                    if not src_file.is_file():
+                        continue
+                    dst_file = base_dir / f"{name}.js"
+                    if not args.dry_run:
+                        dst_file.write_text(src_file.read_text(encoding="utf-8"), encoding="utf-8")
+                        runtime_check_targets.append(dst_file)
+                    synced_files.append(str(dst_file))
+                    runtime_modules_synced += 1
+
     if not args.dry_run:
         node_exe = shutil.which("node")
         if node_exe:
-            check_targets = [worker_js, *(code_arena_dir / f"{name}.js" for name in ARENA_SOURCES)]
+            check_targets = [
+                worker_js,
+                *(code_arena_dir / f"{name}.js" for name in ARENA_SOURCES),
+                *runtime_check_targets,
+            ]
             for target in check_targets:
                 subprocess.run([node_exe, "--check", str(target)], check=True)
         updated_manifest = dict(manifest)
@@ -1668,6 +1696,7 @@ def sync_runtime_dir(args):
                 "distroRevision": manifest["distroRevision"],
                 "workerPatched": worker_patched,
                 "runnerSynced": runner_synced,
+                "runtimeModulesSynced": runtime_modules_synced,
                 "syncedFiles": synced_files,
                 "dryRun": bool(args.dry_run),
             },
@@ -1806,7 +1835,12 @@ def main():
     parser.add_argument(
         "--update-code-arena-only",
         action="store_true",
-        help="Alias/marker for --sync-runtime-dir limiting updates to code-arena + worker + runner.",
+        help="Limit --sync-runtime-dir updates to code-arena + worker + index + runner.",
+    )
+    parser.add_argument(
+        "--update-runtime-only",
+        action="store_true",
+        help="Sync code-arena plus private-display/private-audio/private-gpu JS modules into kernel/dist and runtime.",
     )
     parser.add_argument(
         "--dry-run",

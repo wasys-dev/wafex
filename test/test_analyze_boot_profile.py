@@ -857,6 +857,28 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- audio_probe: `probe_ok=False, whdr_done=False` -> `probe_ok=True, whdr_done=True`", md)
         self.assertIn("- input_probe: `probe_ok=False, cdp_dispatched=False` -> `probe_ok=True, cdp_dispatched=True`", md)
 
+    def test_empty_and_partial_truncated_logs_handled_gracefully(self) -> None:
+        empty_rep = mod.parse_boot_log_text("")
+        self.assertIsNone(empty_rep["stages"]["xwayland_s"])
+        self.assertEqual(empty_rep["slow_sys"]["total_ms"], 0)
+        self.assertIn("### Stage Timings", mod.format_markdown_report(empty_rep))
+
+        partial_log = "\n".join(
+            [
+                "[+  7.50s] DXVK_XWAYLAND_READY=1 elapsed=7.50s",
+                "[+ 12.00s] [fex-slow-sys] tid=1 ms=truncated sys=0 mod=libc.so.6",
+                "[+ 13.00s] [fex-spin-sys] tid=2 syscalls=bad mod=ntdll.so",
+                "[+ 14.00s] [fex-sample] tid=3 dt_ms=NaN mod=win32u.so",
+            ]
+        )
+        partial_rep = mod.parse_boot_log_text(partial_log)
+        self.assertAlmostEqual(partial_rep["stages"]["xwayland_s"], 7.5)
+        self.assertEqual(partial_rep["slow_sys"]["total_ms"], 0)
+        self.assertEqual(partial_rep["spin_sys"]["total_hits"], 1)
+        self.assertEqual(partial_rep["sample"]["total_hits"], 1)
+        comp = mod.compare_reports(empty_rep, partial_rep)
+        self.assertIn("## Boot Profile Comparison:", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
