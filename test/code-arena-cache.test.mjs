@@ -2591,18 +2591,19 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
     assert.equal(store.has("h1"), false);
     assert.equal(store.has("h2"), true);
 
-    // Re-sending h1 succeeds because aborted tx rolled back seen; h2 is deduplicated
-    handleMessage({
-      type: "code_cache_put",
-      batch: {
-        dbName: "w149-host-db",
-        clear: false,
-        ops: [
-          { hash: "h1", op: "put", abiKey: "", bytes: bytesA },
-          { hash: "h2", op: "put", abiKey: "", bytes: bytesB },
-        ],
-      },
-    });
+    // Re-sending h1 succeeds because aborted tx rolled back seen; h2 is deduplicated.
+    // With hostEntry.db already open, submitHostBatch runs synchronously and clears op.bytes/batch.ops.
+    const opH1 = { hash: "h1", op: "put", abiKey: "", bytes: bytesA };
+    const batchH1 = {
+      dbName: "w149-host-db",
+      clear: false,
+      ops: [opH1, { hash: "h2", op: "put", abiKey: "", bytes: bytesB }],
+    };
+    const txCountBefore = txDbs.length;
+    handleMessage({ type: "code_cache_put", batch: batchH1 });
+    assert.equal(txDbs.length, txCountBefore + 1);
+    assert.equal(opH1.bytes, null);
+    assert.equal(batchH1.ops, null);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(openCalls, 1);
     assert.equal(store.has("h1"), true);

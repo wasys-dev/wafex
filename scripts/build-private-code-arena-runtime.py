@@ -1389,7 +1389,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1493,9 +1493,10 @@ def patch_compiled_index_js(index_text):
                                         dbs.set(dbName, entry);
                                         hostEntry = entry;
                                     }
-                                    void hostEntry.promise.then((db) => {
+                                    const submitHostBatch = (db) => {
                                         if (!db) {
                                             rollbackSeen(newlySeen);
+                                            filtered.length = 0;
                                             return;
                                         }
                                         const MAX_HOST_BATCH = 64;
@@ -1517,10 +1518,13 @@ def patch_compiled_index_js(index_text):
                                                     store.clear();
                                                 for (let i = start; i < end; i++) {
                                                     const op = filtered[i];
+                                                    filtered[i] = null;
                                                     if (op.op === "delete")
                                                         store.delete(op.hash);
-                                                    else
+                                                    else {
                                                         store.put({ hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
+                                                        op.bytes = null;
+                                                    }
                                                 }
                                                 if (typeof tx.commit === "function")
                                                     tx.commit();
@@ -1531,7 +1535,13 @@ def patch_compiled_index_js(index_text):
                                                     dbs.delete(dbName);
                                             }
                                         }
-                                    });
+                                        filtered.length = 0;
+                                    };
+                                    batch.ops = null;
+                                    if (hostEntry.db)
+                                        submitHostBatch(hostEntry.db);
+                                    else
+                                        void hostEntry.promise.then(submitHostBatch);
                                 }
                             }
                             break;
