@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""Clone a base ext4 rootfs image and inject Wave 119 acceptance variant files via debugfs."""
+"""Clone a base ext4 rootfs image and inject Wave 119 acceptance variant files via debugfs.
+
+Examples:
+  # D3D9 Negative Test A (--no-draw):
+  python3 scripts/prepare-acceptance-variant.py \\
+    --base /tmp/w99-wine-d3d9.ext4 --output /tmp/w119-wine-d3d9-nodraw.ext4 \\
+    --profile d3d9-triangle --inject /tmp/d3d9-triangle-nodraw.exe --negative
+
+  # D3D11 Negative Test (--no-draw, removing any stale d3d11-triangle.exe):
+  python3 scripts/prepare-acceptance-variant.py \\
+    --base /tmp/w99-wine-d3d9.ext4 --output /tmp/w119-wine-d11-nodraw.ext4 \\
+    --profile d3d11-triangle --inject /tmp/d3d11-triangle-nodraw.exe --negative
+"""
 
 import argparse
 import json
@@ -14,6 +26,11 @@ import tempfile
 PROFILE_DEFAULT_TARGETS = {
     "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
+}
+
+PROFILE_STALE_HYPHEN_PES = {
+    "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9-triangle.exe",
+    "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
 }
 
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
@@ -119,19 +136,31 @@ def remove_and_verify_file(image_path: Path, ext4_path: str) -> dict:
     }
 
 
-def parse_inject_spec(spec: str) -> tuple[Path, str]:
-    if ":" not in spec:
-        raise ValueError(f"--inject must be SRC:EXT4_DST, got: {spec!r}")
-    src_raw, dst_raw = spec.rsplit(":", 1)
+def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]:
+    if ":" in spec:
+        src_raw, dst_raw = spec.rsplit(":", 1)
+        dst_path = normalize_ext4_path(dst_raw)
+    elif profile in PROFILE_DEFAULT_TARGETS:
+        src_raw = spec
+        dst_path = PROFILE_DEFAULT_TARGETS[profile]
+    else:
+        raise ValueError(
+            f"--inject must be SRC:EXT4_DST (or bare SRC when --profile is set), got: {spec!r}"
+        )
     src_path = Path(src_raw).resolve(strict=True)
     if not src_path.is_file():
         raise ValueError(f"--inject source must be a regular file: {src_path}")
-    return src_path, normalize_ext4_path(dst_raw)
+    return src_path, dst_path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs."
+        description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs.",
+        epilog=(
+            "D3D11 negative example: "
+            "--base /tmp/base.ext4 --output /tmp/d11-nodraw.ext4 "
+            "--profile d3d11-triangle --inject /tmp/d3d11-triangle-nodraw.exe --negative"
+        ),
     )
     parser.add_argument("--base", type=Path, required=True, help="Base ext4 image path (never modified).")
     parser.add_argument("--output", type=Path, required=True, help="Output cloned ext4 image path.")
@@ -149,13 +178,18 @@ def main() -> None:
         "--inject",
         action="append",
         default=[],
-        help="Additional SRC:EXT4_DST file injection (repeatable).",
+        help="SRC:EXT4_DST file injection, or bare SRC defaulting to --profile target (repeatable).",
     )
     parser.add_argument(
         "--remove",
         action="append",
         default=[],
         help="Ext4 file path to remove if present (repeatable).",
+    )
+    parser.add_argument(
+        "--negative",
+        action="store_true",
+        help="Mark variant as a negative (--no-draw) test and remove any stale hyphenated PE for --profile.",
     )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
@@ -182,10 +216,13 @@ def main() -> None:
         injections.append((pe_src, pe_dst, "0100755"))
 
     for spec in args.inject:
-        src_p, dst_p = parse_inject_spec(spec)
+        src_p, dst_p = parse_inject_spec(spec, args.profile)
         injections.append((src_p, dst_p, "0100755"))
 
-    removals = [normalize_ext4_path(p) for p in args.remove]
+    removals_raw = [normalize_ext4_path(p) for p in args.remove]
+    if args.negative and args.profile in PROFILE_STALE_HYPHEN_PES:
+        removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
+    removals = list(dict.fromkeys(removals_raw))
 
     if not args.profile and not injections and not removals:
         raise ValueError("Specify at least one of --profile, --inject-pe, --inject, or --remove")
@@ -209,6 +246,7 @@ def main() -> None:
         "base": str(base_path),
         "output": str(out_path),
         "profile": args.profile,
+        "negative": bool(args.negative),
         "removedFiles": removed_entries,
         "verifiedFiles": verified_entries,
     }

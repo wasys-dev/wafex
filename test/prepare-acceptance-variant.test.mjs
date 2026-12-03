@@ -179,3 +179,77 @@ test("prepare-acceptance-variant.py --remove deletes stale files idempotently an
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports D3D11 negative test via --profile d3d11-triangle --inject <nodraw-pe> --negative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d11-neg-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    // Inject a stale hyphenated d3d11-triangle.exe into a seeded base image
+    const staleImg = path.join(tmpDir, "base-with-stale-d11.ext4");
+    const stalePe = path.join(tmpDir, "stale-d11.exe");
+    fs.writeFileSync(stalePe, Buffer.from("MZ-STALE-HYPHEN-D3D11"));
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        staleImg,
+        "--inject",
+        `${stalePe}:/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe`,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const noDrawD11Pe = path.join(tmpDir, "d3d11-triangle-nodraw.exe");
+    const noDrawD11Payload = Buffer.from("MZ-D3D11-NODRAW-PE-PAYLOAD");
+    fs.writeFileSync(noDrawD11Pe, noDrawD11Payload);
+
+    const outImg = path.join(tmpDir, "w119-wine-d11-nodraw.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        staleImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d11-triangle",
+        "--inject",
+        noDrawD11Pe,
+        "--negative",
+      ],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.profile, "d3d11-triangle");
+    assert.equal(summary.negative, true);
+    assert.deepEqual(summary.removedFiles, [
+      {
+        ext4Path: "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
+        removed: true,
+        verifiedAbsent: true,
+      },
+    ]);
+
+    // Stale hyphenated PE is gone, underscore d3d11_triangle.exe has nodraw payload, profile is d3d11-triangle
+    const staleStat = debugfsStat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe");
+    assert.equal(staleStat.includes("Inode:"), false);
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe").equals(noDrawD11Payload),
+      true,
+    );
+    assert.match(debugfsStat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe"), /Mode:\s*0755/);
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-triangle\n");
+
+    // Seeded base still retains stale hyphenated PE untouched
+    assert.equal(
+      debugfsCat(staleImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe").toString("utf8"),
+      "MZ-STALE-HYPHEN-D3D11",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
