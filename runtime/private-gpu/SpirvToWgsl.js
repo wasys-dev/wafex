@@ -100,6 +100,8 @@ const OP = {
   COMPOSITE_CONSTRUCT: 80,
   COMPOSITE_EXTRACT: 81,
   COMPOSITE_INSERT: 82,
+  COPY_OBJECT: 83,
+  TRANSPOSE: 84,
   CONVERT_F_TO_U: 109,
   CONVERT_F_TO_S: 110,
   CONVERT_S_TO_F: 111,
@@ -116,6 +118,9 @@ const OP = {
   U_DIV: 134,
   S_DIV: 135,
   F_DIV: 136,
+  U_MOD: 137,
+  S_REM: 138,
+  S_MOD: 139,
   F_MOD: 141,
   VECTOR_TIMES_SCALAR: 142,
   MATRIX_TIMES_SCALAR: 143,
@@ -123,6 +128,13 @@ const OP = {
   MATRIX_TIMES_VECTOR: 145,
   MATRIX_TIMES_MATRIX: 146,
   DOT: 148,
+  ANY: 154,
+  ALL: 155,
+  LOGICAL_EQUAL: 164,
+  LOGICAL_NOT_EQUAL: 165,
+  LOGICAL_OR: 166,
+  LOGICAL_AND: 167,
+  LOGICAL_NOT: 168,
   SELECT: 169,
   I_EQUAL: 170,
   I_NOT_EQUAL: 171,
@@ -153,6 +165,15 @@ const OP = {
   BITWISE_XOR: 198,
   BITWISE_AND: 199,
   NOT: 200,
+  DPDX: 207,
+  DPDY: 208,
+  FWIDTH: 209,
+  DPDX_FINE: 210,
+  DPDY_FINE: 211,
+  FWIDTH_FINE: 212,
+  DPDX_COARSE: 213,
+  DPDY_COARSE: 214,
+  FWIDTH_COARSE: 215,
   LABEL: 248,
   BRANCH: 249,
   BRANCH_CONDITIONAL: 250,
@@ -194,15 +215,23 @@ const BUILTIN_TO_WGSL = {
 
 const GLSL_STD_450 = {
   1: { fn: "round", args: 1 },
+  2: { fn: "round", args: 1 },
+  3: { fn: "trunc", args: 1 },
   4: { fn: "abs", args: 1 },
   5: { fn: "abs", args: 1 },
   6: { fn: "sign", args: 1 },
   8: { fn: "floor", args: 1 },
   9: { fn: "ceil", args: 1 },
   10: { fn: "fract", args: 1 },
+  11: { fn: "radians", args: 1 },
+  12: { fn: "degrees", args: 1 },
   13: { fn: "sin", args: 1 },
   14: { fn: "cos", args: 1 },
   15: { fn: "tan", args: 1 },
+  16: { fn: "asin", args: 1 },
+  17: { fn: "acos", args: 1 },
+  18: { fn: "atan", args: 1 },
+  25: { fn: "atan2", args: 2 },
   26: { fn: "pow", args: 2 },
   27: { fn: "exp", args: 1 },
   28: { fn: "log", args: 1 },
@@ -220,13 +249,16 @@ const GLSL_STD_450 = {
   44: { fn: "clamp", args: 3 },
   45: { fn: "clamp", args: 3 },
   46: { fn: "mix", args: 3 },
+  48: { fn: "step", args: 2 },
   49: { fn: "smoothstep", args: 3 },
   50: { fn: "fma", args: 3 },
   66: { fn: "length", args: 1 },
   67: { fn: "distance", args: 2 },
   68: { fn: "cross", args: 2 },
   69: { fn: "normalize", args: 1 },
+  70: { fn: "faceforward", args: 3 },
   71: { fn: "reflect", args: 2 },
+  72: { fn: "refract", args: 3 },
 };
 
 const UTF8_DECODER = new TextDecoder();
@@ -823,15 +855,19 @@ export function translateSpirvToWgsl(bytes, _info) {
         const tmpName = sanitizeIdent(names.get(w[1]), `t${tempSeq++}`);
         lines.push(`  var ${tmpName}: ${formatType(w[0])} = ${getVal(w[3])};`);
         let target = tmpName;
-        let curT = types.get(w[0]);
+        let curTypeId = w[0];
+        let curT = types.get(curTypeId);
         for (let i = 4; i < w.length; i++) {
           const idx = w[i];
           if (curT?.kind === "struct") {
-            target = `${target}.field_${idx}`;
-            curT = types.get(curT.members?.[idx]);
+            const mName = sanitizeIdent(memberNames.get(curTypeId)?.get(idx), `m${idx}`);
+            target = `${target}.${mName}`;
+            curTypeId = curT.members?.[idx];
+            curT = curTypeId !== undefined ? types.get(curTypeId) : undefined;
           } else {
             target = idx < 4 && curT?.kind === "vec" ? `${target}.${swizzleChars[idx]}` : `${target}[${idx}]`;
-            curT = curT?.elem !== undefined ? types.get(curT.elem) : curT?.col !== undefined ? types.get(curT.col) : undefined;
+            curTypeId = curT?.elem !== undefined ? curT.elem : curT?.col;
+            curT = curTypeId !== undefined ? types.get(curTypeId) : undefined;
           }
         }
         lines.push(`  ${target} = ${getVal(w[2])};`);
@@ -839,6 +875,12 @@ export function translateSpirvToWgsl(bytes, _info) {
         exprTypes.set(w[1], w[0]);
         break;
       }
+      case OP.COPY_OBJECT:
+        emitLet(w[1], w[0], getVal(w[2]));
+        break;
+      case OP.TRANSPOSE:
+        emitLet(w[1], w[0], `transpose(${getVal(w[2])})`);
+        break;
       case OP.VECTOR_SHUFFLE: {
         const v1 = getVal(w[2]);
         const v2 = getVal(w[3]);
@@ -902,11 +944,35 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.F_DIV:
         emitLet(w[1], w[0], `(${getVal(w[2])} / ${getVal(w[3])})`);
         break;
+      case OP.U_MOD:
+      case OP.S_REM:
+      case OP.S_MOD:
       case OP.F_MOD:
         emitLet(w[1], w[0], `(${getVal(w[2])} % ${getVal(w[3])})`);
         break;
       case OP.DOT:
         emitLet(w[1], w[0], `dot(${getVal(w[2])}, ${getVal(w[3])})`);
+        break;
+      case OP.ANY:
+        emitLet(w[1], w[0], `any(${getVal(w[2])})`);
+        break;
+      case OP.ALL:
+        emitLet(w[1], w[0], `all(${getVal(w[2])})`);
+        break;
+      case OP.LOGICAL_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} == ${getVal(w[3])})`);
+        break;
+      case OP.LOGICAL_NOT_EQUAL:
+        emitLet(w[1], w[0], `(${getVal(w[2])} != ${getVal(w[3])})`);
+        break;
+      case OP.LOGICAL_OR:
+        emitLet(w[1], w[0], `(${getVal(w[2])} || ${getVal(w[3])})`);
+        break;
+      case OP.LOGICAL_AND:
+        emitLet(w[1], w[0], `(${getVal(w[2])} && ${getVal(w[3])})`);
+        break;
+      case OP.LOGICAL_NOT:
+        emitLet(w[1], w[0], `(!${getVal(w[2])})`);
         break;
       case OP.SHIFT_LEFT_LOGICAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} << ${getVal(w[3])})`);
@@ -926,6 +992,33 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       case OP.NOT:
         emitLet(w[1], w[0], `(~${getVal(w[2])})`);
+        break;
+      case OP.DPDX:
+        emitLet(w[1], w[0], `dpdx(${getVal(w[2])})`);
+        break;
+      case OP.DPDY:
+        emitLet(w[1], w[0], `dpdy(${getVal(w[2])})`);
+        break;
+      case OP.FWIDTH:
+        emitLet(w[1], w[0], `fwidth(${getVal(w[2])})`);
+        break;
+      case OP.DPDX_FINE:
+        emitLet(w[1], w[0], `dpdxFine(${getVal(w[2])})`);
+        break;
+      case OP.DPDY_FINE:
+        emitLet(w[1], w[0], `dpdyFine(${getVal(w[2])})`);
+        break;
+      case OP.FWIDTH_FINE:
+        emitLet(w[1], w[0], `fwidthFine(${getVal(w[2])})`);
+        break;
+      case OP.DPDX_COARSE:
+        emitLet(w[1], w[0], `dpdxCoarse(${getVal(w[2])})`);
+        break;
+      case OP.DPDY_COARSE:
+        emitLet(w[1], w[0], `dpdyCoarse(${getVal(w[2])})`);
+        break;
+      case OP.FWIDTH_COARSE:
+        emitLet(w[1], w[0], `fwidthCoarse(${getVal(w[2])})`);
         break;
       case OP.I_EQUAL:
       case OP.F_ORD_EQUAL:
