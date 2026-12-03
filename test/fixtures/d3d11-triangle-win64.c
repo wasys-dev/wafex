@@ -589,16 +589,8 @@ void mainCRTStartup(void) {
   Sleep((DWORD)D3D11_HOLD_MS);
 #endif
 
-  ctx->lpVtbl->OMSetRenderTargets(ctx, 0, NULL, NULL);
-  vb->lpVtbl->Release(vb);
-  input_layout->lpVtbl->Release(input_layout);
-  ps->lpVtbl->Release(ps);
-  vs->lpVtbl->Release(vs);
-  rtv->lpVtbl->Release(rtv);
-  ctx->lpVtbl->Release(ctx);
-  dev->lpVtbl->Release(dev);
-  swapchain->lpVtbl->Release(swapchain);
-  DestroyWindow(hwnd);
+  /* Exit directly via TerminateProcess to avoid Wine LdrShutdownProcess / DXVK worker-thread unwind SIGSEGV. */
+  (void)hwnd;
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }

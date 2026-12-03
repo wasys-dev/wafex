@@ -379,15 +379,8 @@ def build_text(iat_rvas, strings, no_draw: bool = False, hold_ms: int = 0) -> by
     if hold_ms > 0:
         asm.emit(b"\xb9" + struct.pack("<I", hold_ms))
         asm.call_iat(iat_rvas["Sleep"])
-    # Cleanly release DXVK/D3D9 objects and window outside LdrShutdownProcess before process exit
-    # pDevice->Release() (r13, IUnknown slot 2 = 0x10)
-    asm.emit(b"\x4c\x89\xe9\x49\x8b\x45\x00\xff\x50\x10")
-    # pD3D9->Release() (r12, IUnknown slot 2 = 0x10)
-    asm.emit(b"\x4c\x89\xe1\x49\x8b\x04\x24\xff\x50\x10")
-    # DestroyWindow(hwnd) (rbp)
-    asm.emit(b"\x48\x89\xe9")
-    asm.call_iat(iat_rvas["DestroyWindow"])
-    # TerminateProcess(GetCurrentProcess() = -1, 0) avoids Wine DLL_PROCESS_DETACH loader-lock hang
+    # TerminateProcess(GetCurrentProcess() = -1, 0) exits cleanly with status 0 without
+    # triggering Wine LdrShutdownProcess loader-lock hangs or DXVK worker-thread unwind SIGSEGV.
     asm.emit(b"\x48\xc7\xc1\xff\xff\xff\xff\x31\xd2")
     asm.call_iat(iat_rvas["TerminateProcess"])
     asm.emit(b"\x31\xc9")  # ExitProcess(0) fallback
