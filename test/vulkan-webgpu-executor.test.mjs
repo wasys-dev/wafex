@@ -3798,3 +3798,100 @@ test("VulkanWebGPUExecutor hardens MRT (depth-only, multi-format, mismatched dim
   assert.equal(copyCalls.length, 1);
   assert.deepEqual(copyCalls[0].sz, { width: 32, height: 32, depthOrArrayLayers: 1 });
 });
+
+test("VulkanWebGPUExecutor hardens VK_CMD_COPY_IMAGE, VK_CMD_CLEAR_COLOR_IMAGE, storage buffer bindings, and VK_CMD_DISPATCH_INDIRECT bounds", () => {
+  const renderPasses = [];
+  const computePasses = [];
+  const indirectDispatches = [];
+  const copyCalls = [];
+  const createdBindGroups = [];
+  let swapchainTex = null;
+
+  const csWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var<storage, read_write> buf: array<u32>;\n@compute @workgroup_size(1) fn main() { buf[0] = 1u; }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({ desc }), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createComputePipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (s, d, sz) => copyCalls.push({ s, d, sz }),
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      beginComputePass: () => {
+        const cp = {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          dispatchWorkgroups: () => {},
+          dispatchWorkgroupsIndirect: (buf, off) => indirectDispatches.push({ bufSize: buf.size, off }),
+          end: () => {},
+        };
+        computePasses.push(cp);
+        return cp;
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => swapchainTex },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 10: 32x32 rgba8unorm
+    // 11: 32x32 bgra8unorm
+    // 12: 32x32 rgba8unorm MSAA 4x
+    // 13: 32x32 depth24plus-stencil8
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, samples: 4, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x15, flags: 0 },
+
+    // Depth clear via VK_CMD_CLEAR_COLOR_IMAGE skipped; MSAA -> 1x copy skipped; depth24plus copy skipped; bgra -> rgba copy uses blit pass
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 13, r: 1, g: 0, b: 0, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 12, dstImageId: 10, width: 32, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 13, dstImageId: 13, width: 32, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 11, dstImageId: 10, width: 32, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0 },
+
+    // Compute storage buffer (sizeBytes 16) with out-of-bounds offset=32 + VK_WHOLE_SIZE -> clamped to offset=12, size=4
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 20, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 0, flags: 4, bufferId: 1, bufferOffset: 32, range: 0xffffffff },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 20 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 1, setIndex: 0, groupId: 30, flags: 0 },
+    // Out-of-bounds indirect dispatch (offset=8, 8+12=20 > 16) skipped; in-bounds (offset=4, 4+12=16 <= 16) runs
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 1, offset: 8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 1, offset: 4 },
+  ]);
+
+  assert.equal(copyCalls.length, 0);
+  // Only the bgra->rgba blit pass ran (no depth clear pass)
+  assert.equal(renderPasses.length, 1);
+  // createdBindGroups[0] is the blit bind group; [1] is the compute storage bind group
+  assert.equal(createdBindGroups.length, 2);
+  assert.equal(createdBindGroups[1].entries[0].resource.offset, 12);
+  assert.equal(createdBindGroups[1].entries[0].resource.size, 4);
+  assert.deepEqual(indirectDispatches, [{ bufSize: 16, off: 4 }]);
+});

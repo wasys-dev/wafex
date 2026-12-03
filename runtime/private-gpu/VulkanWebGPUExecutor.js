@@ -1772,6 +1772,7 @@ export function createVulkanWebGPUExecutor({
       }
     };
     const clearColorViewSafe = (enc, view, clearValue) => {
+      if (!view) return;
       try {
         const pass = enc.beginRenderPass({
           colorAttachments: [{ view, clearValue, loadOp: "clear", storeOp: "store" }],
@@ -2134,15 +2135,25 @@ export function createVulkanWebGPUExecutor({
       pass.setBindGroup(pushGroup, bg);
     };
     const buildBufferResource = (gpuBuf, e) => {
-      const offset = Math.max(0, e.offset || 0);
+      let offset = Math.max(0, e.offset || 0);
       const rawRange = e.range;
+      const hasSizedBuf = typeof gpuBuf.size === "number" && gpuBuf.size > 0;
+      if (e.isStorage) {
+        offset = offset & ~3;
+        if (hasSizedBuf && offset >= gpuBuf.size) {
+          offset = Math.max(0, (gpuBuf.size - 4) & ~3);
+        }
+      }
       if (rawRange > 0 && rawRange !== 0xffffffff && Number.isSafeInteger(rawRange)) {
-        let size =
-          typeof gpuBuf.size === "number"
-            ? Math.max(0, Math.min(rawRange, gpuBuf.size - offset))
-            : rawRange;
-        if (e.isStorage) size = size & ~3;
+        let size = hasSizedBuf ? Math.max(0, Math.min(rawRange, gpuBuf.size - offset)) : rawRange;
+        if (e.isStorage) {
+          size = size & ~3;
+          if (size === 0 && (!hasSizedBuf || gpuBuf.size - offset >= 4)) size = 4;
+        }
         if (size > 0) return { buffer: gpuBuf, offset, size };
+      } else if (e.isStorage && hasSizedBuf) {
+        const avail = Math.max(0, (gpuBuf.size - offset) & ~3);
+        if (avail > 0) return { buffer: gpuBuf, offset, size: avail };
       }
       return { buffer: gpuBuf, offset };
     };
@@ -4247,11 +4258,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && activeComputePipeline) {
-            const pass = ensureCompute();
-            if (typeof pass.dispatchWorkgroupsIndirect === "function") {
-              pass.dispatchWorkgroupsIndirect(buf, Math.max(0, cmd.offset || 0) & ~3);
+            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            if (bufSize === 0 || bufSize >= baseOff + 12) {
+              const pass = ensureCompute();
+              if (typeof pass.dispatchWorkgroupsIndirect === "function") {
+                pass.dispatchWorkgroupsIndirect(buf, baseOff);
+              }
+              didDrawSincePush = true;
             }
-            didDrawSincePush = true;
           }
           break;
         }
@@ -4393,7 +4408,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = isSwapchainTarget ? null : getImageFast(cmd.imageId);
           if (!isSwapchainTarget && !tex) break;
           const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
-          if (meta?.isCompressed || meta?.format?.startsWith("depth")) break;
+          if (meta?.isCompressed || meta?.format?.startsWith("depth") || meta?.format === "stencil8") break;
           const is3d = tex?.dimension === "3d";
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex && !is3d ? Math.max(1, meta?.depthOrLayers || 1) : 1;
@@ -5144,26 +5159,45 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const scMeta = getSwapchainFast(state.activeSwapchainId);
             const dstMeta = dstIsSwapchain ? scMeta : state.imageMeta.get(cmd.dstImageId);
+            if ((srcMeta?.samples || 1) !== (dstMeta?.samples || 1)) break;
+            const srcFmt = srcMeta?.format;
+            const scFmt = scMeta?.wgpuFormat;
+            const dstFmt = dstIsSwapchain
+              ? (scFmt ?? format)
+              : (dstMeta?.format ?? scFmt ?? format);
+            if (srcFmt?.includes("24plus") || dstFmt?.includes("24plus")) break;
+            const sx = Math.max(0, cmd.srcX || 0);
+            const sy = Math.max(0, cmd.srcY || 0);
+            const dx = Math.max(0, cmd.dstX || 0);
+            const dy = Math.max(0, cmd.dstY || 0);
             let copyW = cmd.width;
             let copyH = cmd.height;
-            if (srcMeta?.width > 0 && srcMeta?.height > 0) {
-              copyW = Math.min(copyW, srcMeta.width - cmd.srcX);
-              copyH = Math.min(copyH, srcMeta.height - cmd.srcY);
+            const srcW = srcMeta?.width || srcTex.width || 0;
+            const srcH = srcMeta?.height || srcTex.height || 0;
+            const dstW = dstMeta?.width || dstTex.width || 0;
+            const dstH = dstMeta?.height || dstTex.height || 0;
+            if (srcW > 0 && srcH > 0) {
+              copyW = Math.min(copyW, srcW - sx);
+              copyH = Math.min(copyH, srcH - sy);
             }
-            if (dstMeta?.width > 0 && dstMeta?.height > 0) {
-              copyW = Math.min(copyW, dstMeta.width - cmd.dstX);
-              copyH = Math.min(copyH, dstMeta.height - cmd.dstY);
+            if (dstW > 0 && dstH > 0) {
+              copyW = Math.min(copyW, dstW - dx);
+              copyH = Math.min(copyH, dstH - dy);
             }
             if (copyW > 0 && copyH > 0) {
-              const srcFmt = srcMeta?.format;
-              const scFmt = scMeta?.wgpuFormat;
-              const dstFmt = dstIsSwapchain
-                ? (scFmt ?? format)
-                : (dstMeta?.format ?? scFmt ?? format);
               const crossBaseFormat =
                 Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
               let copied = false;
-              if (crossBaseFormat) {
+              if (
+                crossBaseFormat &&
+                !srcMeta?.isCompressed &&
+                !dstMeta?.isCompressed &&
+                (srcMeta?.samples || 1) === 1 &&
+                !/(?:uint|sint)$/.test(srcFmt || "") &&
+                !/(?:uint|sint)$/.test(dstFmt || "") &&
+                !srcFmt?.startsWith("depth") &&
+                !dstFmt?.startsWith("depth")
+              ) {
                 const dstView = dstIsSwapchain
                   ? getFrameSwapchainView()
                   : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
@@ -5172,8 +5206,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   srcTex,
                   dstView,
                   dstFmt,
-                  cmd.dstX,
-                  cmd.dstY,
+                  dx,
+                  dy,
                   copyW,
                   copyH,
                   false,
@@ -5181,13 +5215,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               if (!copied) {
                 ensureEncoder().copyTextureToTexture?.(
-                  { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
-                  { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
+                  { texture: srcTex, origin: { x: sx, y: sy, z: 0 } },
+                  { texture: dstTex, origin: { x: dx, y: dy, z: 0 } },
                   { width: copyW, height: copyH, depthOrArrayLayers: 1 },
                 );
                 didRecordEncoderWork = true;
+                copied = true;
               }
-              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+              if (copied && !dstIsSwapchain) markImageWritten(cmd.dstImageId);
             }
           }
           break;
