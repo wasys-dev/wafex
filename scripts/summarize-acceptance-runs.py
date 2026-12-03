@@ -161,6 +161,21 @@ CATEGORY_PROFILES: tuple[tuple[str, set[str]], ...] = (
 )
 
 
+def _build_category_entry(cat_name: str, cat_rows: list[dict[str, object]]) -> dict[str, object]:
+    total = len(cat_rows)
+    passed = sum(1 for r in cat_rows if r.get("ok") is True)
+    failed = total - passed
+    pass_rate = round((passed / total) * 100.0, 1) if total > 0 else None
+    return {
+        "category": cat_name,
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "pass_rate": pass_rate,
+        "profiles": sorted({str(r.get("profile")) for r in cat_rows if r.get("profile")}),
+    }
+
+
 def summarize_categories(rows: list[dict[str, object]]) -> list[dict[str, object]]:
     boot_rows = [
         r
@@ -170,25 +185,11 @@ def summarize_categories(rows: list[dict[str, object]]) -> list[dict[str, object
         or isinstance(r.get("codeCacheStats"), dict)
     ]
     categories: list[dict[str, object]] = [
-        {
-            "category": "Boot / Wineserver / CodeCache",
-            "total": len(boot_rows),
-            "passed": sum(1 for r in boot_rows if r.get("ok") is True),
-            "failed": sum(1 for r in boot_rows if r.get("ok") is not True),
-            "profiles": sorted({str(r.get("profile")) for r in boot_rows if r.get("profile")}),
-        }
+        _build_category_entry("Boot / Wineserver / CodeCache", boot_rows),
     ]
     for cat_name, prof_set in CATEGORY_PROFILES:
         cat_rows = [r for r in rows if r.get("profile") in prof_set]
-        categories.append(
-            {
-                "category": cat_name,
-                "total": len(cat_rows),
-                "passed": sum(1 for r in cat_rows if r.get("ok") is True),
-                "failed": sum(1 for r in cat_rows if r.get("ok") is not True),
-                "profiles": sorted({str(r.get("profile")) for r in cat_rows if r.get("profile")}),
-            }
-        )
+        categories.append(_build_category_entry(cat_name, cat_rows))
     return categories
 
 
@@ -371,14 +372,16 @@ def format_markdown_report(
                 "",
                 "## Category Dashboard",
                 "",
-                "| category | passed | total | failed | profiles |",
-                "| --- | ---: | ---: | ---: | --- |",
+                "| category | passed | total | failed | pass_rate | profiles |",
+                "| --- | ---: | ---: | ---: | ---: | --- |",
             ]
         )
         for cat in dashboard:
             profs = ", ".join(cat["profiles"]) if cat["profiles"] else "-"
+            rate_val = cat.get("pass_rate")
+            rate_str = f"{float(rate_val):.1f}%" if isinstance(rate_val, (int, float)) else "-"
             lines.append(
-                f"| {cat['category']} | {cat['passed']} | {cat['total']} | {cat['failed']} | {profs} |"
+                f"| {cat['category']} | {cat['passed']} | {cat['total']} | {cat['failed']} | {rate_str} | {profs} |"
             )
     return "\n".join(lines) + "\n"
 

@@ -1630,17 +1630,22 @@ test("summarize-acceptance-runs.py --summary-dir & --glob scan latest summaries 
     const byCat = Object.fromEntries(agg.category_dashboard.map((c) => [c.category, c]));
     assert.equal(byCat["Boot / Wineserver / CodeCache"].passed, 1);
     assert.equal(byCat["Boot / Wineserver / CodeCache"].total, 1);
+    assert.equal(byCat["Boot / Wineserver / CodeCache"].pass_rate, 100.0);
     assert.equal(byCat["D3D9 3D"].passed, 1);
+    assert.equal(byCat["D3D9 3D"].pass_rate, 100.0);
     assert.equal(byCat["D3D11 3D"].passed, 1);
+    assert.equal(byCat["D3D11 3D"].pass_rate, 100.0);
     assert.equal(byCat["WoW64 / Input / Audio"].passed, 1);
     assert.equal(byCat["WoW64 / Input / Audio"].failed, 1);
     assert.equal(byCat["WoW64 / Input / Audio"].total, 2);
+    assert.equal(byCat["WoW64 / Input / Audio"].pass_rate, 50.0);
 
     assert.match(md, /## Category Dashboard/);
-    assert.match(md, /\| Boot \/ Wineserver \/ CodeCache \| 1 \| 1 \| 0 \| d3d11-cube \|/);
-    assert.match(md, /\| D3D9 3D \| 1 \| 1 \| 0 \| d3d9-cube \|/);
-    assert.match(md, /\| D3D11 3D \| 1 \| 1 \| 0 \| d3d11-cube \|/);
-    assert.match(md, /\| WoW64 \/ Input \/ Audio \| 1 \| 2 \| 1 \| audio-probe, wow64-probe \|/);
+    assert.match(md, /\| category \| passed \| total \| failed \| pass_rate \| profiles \|/);
+    assert.match(md, /\| Boot \/ Wineserver \/ CodeCache \| 1 \| 1 \| 0 \| 100\.0% \| d3d11-cube \|/);
+    assert.match(md, /\| D3D9 3D \| 1 \| 1 \| 0 \| 100\.0% \| d3d9-cube \|/);
+    assert.match(md, /\| D3D11 3D \| 1 \| 1 \| 0 \| 100\.0% \| d3d11-cube \|/);
+    assert.match(md, /\| WoW64 \/ Input \/ Audio \| 1 \| 2 \| 1 \| 50\.0% \| audio-probe, wow64-probe \|/);
 
     // --glob also matches .json summaries directly
     const globRes = spawnSync(
@@ -1675,6 +1680,8 @@ test("summarize-acceptance-runs.py --summary-dir & --glob scan latest summaries 
     assert.match(sparseRes.stdout, /\| sparse-r1 \| d3d11-triangle \| - \| - \| 1 \| - \| - \| - \| FAIL \|/);
     assert.match(sparseRes.stdout, /\| sparse-r1 \| 1 \| - \| - \| - \| - \| - \|/);
     assert.match(sparseRes.stdout, /- `sparse-r1`: line1 line2 x+\.\.\.\n/);
+    assert.match(sparseRes.stdout, /\| D3D11 3D \| 0 \| 1 \| 1 \| 0\.0% \| d3d11-triangle \|/);
+    assert.match(sparseRes.stdout, /\| D3D9 3D \| 0 \| 0 \| 0 \| - \| - \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
