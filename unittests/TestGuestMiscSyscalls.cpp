@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -45,6 +46,25 @@ int main() {
   assert(FEXWasmGuestMlockall64(&Frame, 0x1000) == Err(EINVAL));
   assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE) == 0);
   assert(FEXWasmGuestMunlockall64(&Frame) == 0);
+
+  // 5. GuestIO stack bounce buffer avoids heap allocation for <= 4 KiB I/O.
+  {
+    std::byte Dummy {};
+    std::byte StackBuf[FEX::HLE::kGuestIOStackBounceSize] {};
+    FEX::HLE::GuestIOBounceBuffer HeapAlloc {nullptr};
+
+    assert(FEX::HLE::SelectGuestIOBounceBuffer(0, &Dummy, StackBuf, sizeof(StackBuf), HeapAlloc) == &Dummy);
+    assert(HeapAlloc == nullptr);
+
+    assert(FEX::HLE::SelectGuestIOBounceBuffer(1, &Dummy, StackBuf, sizeof(StackBuf), HeapAlloc) == StackBuf);
+    assert(HeapAlloc == nullptr);
+
+    assert(FEX::HLE::SelectGuestIOBounceBuffer(sizeof(StackBuf), &Dummy, StackBuf, sizeof(StackBuf), HeapAlloc) == StackBuf);
+    assert(HeapAlloc == nullptr);
+
+    std::byte* Big = FEX::HLE::SelectGuestIOBounceBuffer(sizeof(StackBuf) + 1, &Dummy, StackBuf, sizeof(StackBuf), HeapAlloc);
+    assert(Big != nullptr && Big != StackBuf && HeapAlloc.get() == Big);
+  }
 
   return 0;
 }

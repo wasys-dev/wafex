@@ -147,6 +147,14 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
   }
 
   const bool BorrowOriginalFD = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+  if (!BorrowOriginalFD) {
+    // Fast-path: pipes, sockets, character devices, and FIFOs never have backing
+    // shared-file mappings, so skip F_DUPFD_CLOEXEC + F_GETFL + close on every read().
+    struct stat PreStatus {};
+    if (::fstat(FD, &PreStatus) == 0 && !S_ISREG(PreStatus.st_mode)) {
+      return 0;
+    }
+  }
   int DuplicatedFD = -1;
   int ReadFD = FD;
   if (!BorrowOriginalFD) {

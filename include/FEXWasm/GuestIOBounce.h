@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstddef>
+#include <cstdlib>
+#include <memory>
+
+namespace FEX::HLE {
+
+struct FreeGuestIOBounceBuffer {
+  void operator()(std::byte* Buffer) const noexcept {
+    std::free(Buffer);
+  }
+};
+using GuestIOBounceBuffer = std::unique_ptr<std::byte, FreeGuestIOBounceBuffer>;
+
+inline constexpr std::size_t kGuestIOStackBounceSize = 4096;
+
+/// Selects a stack bounce buffer for small non-direct I/O to avoid per-syscall
+/// malloc/free overhead, falling back to heap allocation for larger transfers.
+inline std::byte* SelectGuestIOBounceBuffer(std::size_t Amount, std::byte* Dummy,
+                                            std::byte* StackBuffer, std::size_t StackCapacity,
+                                            GuestIOBounceBuffer& Allocation) noexcept {
+  if (Amount == 0) {
+    return Dummy;
+  }
+  if (StackBuffer != nullptr && Amount <= StackCapacity) {
+    return StackBuffer;
+  }
+  Allocation.reset(static_cast<std::byte*>(std::malloc(Amount)));
+  return Allocation.get();
+}
+
+} // namespace FEX::HLE

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestIO.h"
+#include "FEXWasm/GuestIOBounce.h"
 
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestExecutionScope.h"
@@ -48,12 +49,7 @@ constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPag
 constexpr uint64_t GuestMaxSSIZE = static_cast<uint64_t>(std::numeric_limits<ssize_t>::max());
 static_assert(sizeof(off_t) == sizeof(int64_t));
 
-struct FreeBuffer {
-  void operator()(std::byte* Buffer) const noexcept {
-    std::free(Buffer);
-  }
-};
-using BounceBuffer = std::unique_ptr<std::byte, FreeBuffer>;
+using BounceBuffer = FEX::HLE::GuestIOBounceBuffer;
 
 struct ScopedHostFD {
   explicit ScopedHostFD(int FD) noexcept
@@ -250,6 +246,7 @@ bool IsDirectIOFile(int FD) noexcept {
 #endif
 
 std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int FD, std::byte* Dummy,
+                                std::byte* StackBuffer, std::size_t StackCapacity,
                                 BounceBuffer& Allocation) noexcept {
   if (Amount == 0) {
     return Dummy;
@@ -283,8 +280,7 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
   }
 #endif
 
-  Allocation.reset(static_cast<std::byte*>(std::malloc(Amount)));
-  return Allocation.get();
+  return FEX::HLE::SelectGuestIOBounceBuffer(Amount, Dummy, StackBuffer, StackCapacity, Allocation);
 }
 
 template<typename HostRead>
@@ -348,8 +344,9 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   // Use the selected stable descriptor for O_DIRECT, after the read sync has
   // established which descriptor will service the operation.
   std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -415,8 +412,9 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   // Use the selected stable descriptor for O_DIRECT, after the read sync has
   // established which descriptor will service the operation.
   std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -498,8 +496,9 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   const int WriteFD = DuplicatedFD >= 0 ? DuplicatedFD : Descriptor;
 
   std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -607,8 +606,9 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   }
 
   std::byte DummyBuffer {};
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
