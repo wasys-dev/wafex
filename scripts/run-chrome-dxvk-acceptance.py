@@ -583,6 +583,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 executable_path="/usr/bin/google-chrome",
                 headless=not use_xvfb,
                 args=chrome_args,
+                ignore_default_args=["--disable-dev-shm-usage", "--enable-unsafe-swiftshader"],
                 env=launch_env,
             )
             print("CHROME_VERSION:", browser.version, flush=True)
