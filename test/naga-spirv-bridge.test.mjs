@@ -659,6 +659,41 @@ test("sanitizeNonFiniteBitcastWgsl rewrites NaN/Inf literal bitcasts and heals c
   }
 });
 
+test("sanitizeNonFiniteBitcastWgsl handles vector NaN/Inf bitcasts, const div/rem by zero, and derivative_uniformity", () => {
+  const input =
+    "fn main(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let v2 = bitcast<vec2<f32>>(vec2<u32>(4294967295u, 0u));\n" +
+    "  let v3 = bitcast<vec3<f32>>(vec3(0x7f800000u));\n" +
+    "  let v4 = bitcast<vec4<f32>>(vec4<i32>(-1, 0, 0, 1065353216));\n" +
+    "  let v4ok = bitcast<vec4<f32>>(vec4<u32>(1065353216u, 0u, 0u, 1065353216u));\n" +
+    "  let fz = 0.0 / 0.0;\n" +
+    "  let uz = 0u / 0u;\n" +
+    "  let iz = 1 - 1 / 0;\n" +
+    "  let rz = 5u % 0u;\n" +
+    "  let okDiv = 1.0 / 0.5;\n" +
+    "  let tex = textureSample(t, s, uv);\n" +
+    "  let dx = dpdx(uv.x);\n" +
+    "  return tex + vec4<f32>(v2.x, v3.x, v4.x, v4ok.x) + vec4<f32>(fz, f32(uz + rz), f32(iz), okDiv + dx);\n" +
+    "}\n";
+
+  const out = sanitizeNonFiniteBitcastWgsl(input);
+  assert.ok(out.startsWith("diagnostic(off, derivative_uniformity);\n"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x2_f32x2(v: vec2<u32>) -> vec2<f32>"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x3_f32x3(v: vec3<u32>) -> vec3<f32>"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x4_f32x4(v: vec4<u32>) -> vec4<f32>"));
+  assert.ok(out.includes("_fex_bitcast_u32x2_f32x2(vec2<u32>(4294967295u, 0u))"));
+  assert.ok(out.includes("_fex_bitcast_u32x3_f32x3(vec3<u32>(2139095040u))"));
+  assert.ok(out.includes("_fex_bitcast_u32x4_f32x4(vec4<u32>(4294967295u, 0u, 0u, 1065353216u))"));
+  assert.ok(out.includes("let v4ok = bitcast<vec4<f32>>(vec4<u32>(1065353216u, 0u, 0u, 1065353216u));"));
+  assert.ok(out.includes("_fex_div_f32(0.0, 0.0)"));
+  assert.ok(out.includes("_fex_div_u32(0u, 0u)"));
+  assert.ok(out.includes("1 - _fex_div_i32(1, 0)"));
+  assert.ok(out.includes("_fex_rem_u32(5u, 0u)"));
+  assert.ok(out.includes("let okDiv = 1.0 / 0.5;"));
+  // Idempotent on second pass
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+});
+
 test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
   // 1. Inline /* fex_push_const */ without // fex_push_group=N (e.g. from SpirvToWgsl)
   const inlineWgsl = `/* fex_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
@@ -1000,4 +1035,39 @@ test("sanitizeNonFiniteBitcastWgsl rewrites NaN/Inf literal bitcasts and heals c
     if (origIdb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = origIdb;
   }
+});
+
+test("sanitizeNonFiniteBitcastWgsl handles vector NaN/Inf bitcasts, const div/rem by zero, and derivative_uniformity", () => {
+  const input =
+    "fn main(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let v2 = bitcast<vec2<f32>>(vec2<u32>(4294967295u, 0u));\n" +
+    "  let v3 = bitcast<vec3<f32>>(vec3(0x7f800000u));\n" +
+    "  let v4 = bitcast<vec4<f32>>(vec4<i32>(-1, 0, 0, 1065353216));\n" +
+    "  let v4ok = bitcast<vec4<f32>>(vec4<u32>(1065353216u, 0u, 0u, 1065353216u));\n" +
+    "  let fz = 0.0 / 0.0;\n" +
+    "  let uz = 0u / 0u;\n" +
+    "  let iz = 1 - 1 / 0;\n" +
+    "  let rz = 5u % 0u;\n" +
+    "  let okDiv = 1.0 / 0.5;\n" +
+    "  let tex = textureSample(t, s, uv);\n" +
+    "  let dx = dpdx(uv.x);\n" +
+    "  return tex + vec4<f32>(v2.x, v3.x, v4.x, v4ok.x) + vec4<f32>(fz, f32(uz + rz), f32(iz), okDiv + dx);\n" +
+    "}\n";
+
+  const out = sanitizeNonFiniteBitcastWgsl(input);
+  assert.ok(out.startsWith("diagnostic(off, derivative_uniformity);\n"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x2_f32x2(v: vec2<u32>) -> vec2<f32>"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x3_f32x3(v: vec3<u32>) -> vec3<f32>"));
+  assert.ok(out.includes("fn _fex_bitcast_u32x4_f32x4(v: vec4<u32>) -> vec4<f32>"));
+  assert.ok(out.includes("_fex_bitcast_u32x2_f32x2(vec2<u32>(4294967295u, 0u))"));
+  assert.ok(out.includes("_fex_bitcast_u32x3_f32x3(vec3<u32>(2139095040u))"));
+  assert.ok(out.includes("_fex_bitcast_u32x4_f32x4(vec4<u32>(4294967295u, 0u, 0u, 1065353216u))"));
+  assert.ok(out.includes("let v4ok = bitcast<vec4<f32>>(vec4<u32>(1065353216u, 0u, 0u, 1065353216u));"));
+  assert.ok(out.includes("_fex_div_f32(0.0, 0.0)"));
+  assert.ok(out.includes("_fex_div_u32(0u, 0u)"));
+  assert.ok(out.includes("1 - _fex_div_i32(1, 0)"));
+  assert.ok(out.includes("_fex_rem_u32(5u, 0u)"));
+  assert.ok(out.includes("let okDiv = 1.0 / 0.5;"));
+  // Idempotent on second pass
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
 });
