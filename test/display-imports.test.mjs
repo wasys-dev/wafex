@@ -1307,6 +1307,92 @@ test("createIndexedDbWgslCache enforces maxEntries LRU eviction across memory an
   }
 });
 
+test("GpuServiceWorker flushes and closes workerWgslCache/IndexedDB before destroying GPU device on shutdown", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origFetch = globalThis.fetch;
+  const origIdb = globalThis.indexedDB;
+  const events = [];
+
+  const scope = {
+    postMessage() {},
+    close() {
+      events.push("worker.close");
+    },
+  };
+  globalThis.self = scope;
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            events.push("idb.close");
+          },
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put() {
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        async requestAdapter() {
+          return {
+            info: { description: "mock-gpu-w137b" },
+            async requestDevice() {
+              return {
+                destroy() {
+                  events.push("device.destroy");
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w137b-order=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 30));
+    await scope.onmessage({ data: { type: "shutdown" } });
+
+    const idbIdx = events.indexOf("idb.close");
+    const devIdx = events.indexOf("device.destroy");
+    const wkIdx = events.indexOf("worker.close");
+    assert.ok(idbIdx >= 0 && devIdx > idbIdx && wkIdx > devIdx, `unexpected order: ${events.join(",")}`);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
+
 test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
   const origSelf = globalThis.self;
   const origNav = globalThis.navigator;

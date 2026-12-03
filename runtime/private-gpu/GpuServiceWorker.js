@@ -181,6 +181,7 @@ async function ensureInitialized() {
           return prewarmedWgslCache.set(hash, wgsl);
         },
         loadAll: (targetMap) => (shuttingDown ? Promise.resolve(0) : prewarmedWgslCache.loadAll(targetMap)),
+        flush: () => prewarmedWgslCache.flush?.(),
         size: () => prewarmedWgslCache.size(),
         getStats: () =>
           typeof prewarmedWgslCache.getStats === "function"
@@ -447,6 +448,12 @@ self.onmessage = async (event) => {
     } catch {}
     gpuBridge = null;
     try {
+      await prewarmedWgslCache.flush?.();
+    } catch {}
+    try {
+      await prewarmedWgslCache.close?.();
+    } catch {}
+    try {
       prewarmedGpuDevice?.removeEventListener?.("uncapturederror", onUncapturedError);
       prewarmedGpuDevice?.destroy?.();
     } catch {}
@@ -455,9 +462,6 @@ self.onmessage = async (event) => {
     prewarmReason = "closed";
     prewarmedAdapterDetail = "";
     prewarmedWgslHydrated = 0;
-    try {
-      await prewarmedWgslCache.close?.();
-    } catch {}
     self.close();
   }
 };
