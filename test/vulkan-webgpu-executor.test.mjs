@@ -8209,3 +8209,61 @@ test("VulkanWebGPUExecutor deduplicates unchanged setViewport and setScissorRect
   assert.equal(scCount, 2);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor skips logGpuTrace string formatting when __fexGpuTrace is disabled", () => {
+  const prevTrace = globalThis.__fexGpuTrace;
+  const prevLog = globalThis.__fexGpuTraceLog;
+  globalThis.__fexGpuTrace = false;
+  globalThis.__fexGpuTraceLog = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  try {
+    const ex = createVulkanWebGPUExecutor({
+      device: fakeDevice,
+      canvas: { width: 64, height: 64 },
+      format: "bgra8unorm",
+    });
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+      { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 1, g: 0, b: 0, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1, width: 64, height: 64 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+      { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+    ]);
+    assert.equal(globalThis.__fexGpuTraceLog.length, 0);
+    ex.destroy();
+  } finally {
+    if (prevTrace === undefined) delete globalThis.__fexGpuTrace;
+    else globalThis.__fexGpuTrace = prevTrace;
+    if (prevLog === undefined) delete globalThis.__fexGpuTraceLog;
+    else globalThis.__fexGpuTraceLog = prevLog;
+  }
+});

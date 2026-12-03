@@ -2098,12 +2098,13 @@ export function createVulkanWebGPUExecutor({
           }
         }
         fn();
-        if (globalThis.__fexGpuTrace) {
+        if (debugTrace || globalThis.__fexGpuTrace) {
           logGpuTrace(
             `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
           );
         }
         if (
+          (debugTrace || globalThis.__fexGpuTrace) &&
           state.stats.swapchainPresents < 1 &&
           !state.dumpedW115Vbo &&
           activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
@@ -2626,7 +2627,7 @@ export function createVulkanWebGPUExecutor({
             if (!hadRttConflict) {
               perSet.set(setIndex, boundObj);
             }
-            if (state.stats.swapchainPresents < 1) {
+            if ((debugTrace || globalThis.__fexGpuTrace) && state.stats.swapchainPresents < 1) {
               logGpuTrace(`bg pipe=${activeEntry?.pipelineId ?? 0} set=${setIndex} sig=${sigParts.join("|")}`);
             }
           }
@@ -4526,9 +4527,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             vsWgsl: finalVsWgsl,
             fsWgsl: finalFsWgsl,
           });
-          logGpuTrace(
-            `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")} specVs=${JSON.stringify(vsConstants ?? null)} specFs=${JSON.stringify(fsConstants ?? null)}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")} specVs=${JSON.stringify(vsConstants ?? null)} specFs=${JSON.stringify(fsConstants ?? null)}`,
+            );
+          }
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
         }
@@ -4636,9 +4639,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (isOffscreen && offscreenView) {
             markImageWritten(cmd.framebufferId);
           }
-          logGpuTrace(
-            `rp fb=${cmd.framebufferId} off=${isOffscreen ? 1 : 0} view=${Boolean(offscreenView)} ${rpWidth}x${rpHeight} load=${loadOp} clr=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `rp fb=${cmd.framebufferId} off=${isOffscreen ? 1 : 0} view=${Boolean(offscreenView)} ${rpWidth}x${rpHeight} load=${loadOp} clr=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)}`,
+            );
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING:
@@ -5389,7 +5394,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           if (tex) markImageWritten(cmd.imageId);
-          logGpuTrace(`clear img=${cmd.imageId} rgba=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)},${clearValue.a.toFixed(2)}`);
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(`clear img=${cmd.imageId} rgba=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)},${clearValue.a.toFixed(2)}`);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE: {
@@ -6081,9 +6088,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (srcMeta?.isSwapchainImage) srcMeta.dirty = false;
             }
           }
-          logGpuTrace(
-            `present sc=${scId} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} fmt=${sc?.wgpuFormat} copyDst=${sc?.supportsCopyDst}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `present sc=${scId} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} fmt=${sc?.wgpuFormat} copyDst=${sc?.supportsCopyDst}`,
+            );
+          }
           flushEncoder();
           state.stats.swapchainPresents++;
           if (sc) {
