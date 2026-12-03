@@ -1754,3 +1754,59 @@ test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-cont
   assert.equal(api.context_destroy(c2), -9);
   assert.equal(api.context_create(3, 1024n, 512, 4096n, 256), -22);
 });
+
+test("GpuImports rolls back failed createContext, guards detached memory on submit, and survives throwing destroyContext in retire()", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const dv = new DataView(memory.buffer);
+  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 12, 256, true);
+  dv.setUint32(1024 + 16, 0, true);
+
+  let failCreate = true;
+  let destroyCtxCalls = 0;
+  let backendDestroyed = false;
+  const mockBackend = {
+    kind: "mock",
+    createContext() {
+      if (failCreate) throw new Error("backend createContext boom");
+    },
+    destroyContext() {
+      destroyCtxCalls += 1;
+      if (destroyCtxCalls === 1) throw new Error("backend destroyContext boom");
+    },
+    executeBatch() {},
+    destroy() {
+      backendDestroyed = true;
+    },
+  };
+
+  const gpu = createGpuImports({ memory, backend: mockBackend });
+  const api = gpu.imports.fex_gpu_v1;
+
+  // 1. Failing backend createContext rolls back cleanly without leaking handle
+  assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
+
+  // 2. Subsequent valid createContext succeeds, and detached memory.buffer on submit returns -EINVAL
+  failCreate = false;
+  const c1 = api.context_create(1, 1024n, 512, 4096n, 256);
+  const c2 = api.context_create(2, 1024n, 512, 4096n, 256);
+  assert.ok(c1 > 0 && c2 > 0);
+
+  const origDescriptor = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
+  let forceDetached = false;
+  Object.defineProperty(memory, "buffer", {
+    get() {
+      return forceDetached ? new ArrayBuffer(0) : origDescriptor.get.call(this);
+    },
+  });
+  forceDetached = true;
+  assert.equal(api.submit(c1, 0, FexGpuSubmitFlags.NONE), -22);
+
+  // 3. retire() cleans up all contexts and calls backend.destroy() even if destroyContext throws
+  gpu.retire();
+  assert.equal(destroyCtxCalls, 2);
+  assert.equal(backendDestroyed, true);
+  assert.equal(api.submit(c2, 0, FexGpuSubmitFlags.NONE), -9);
+});

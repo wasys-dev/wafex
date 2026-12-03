@@ -1756,6 +1756,7 @@ export function createGpuImports({
     const maxEnd = Math.max(ringAddr + ringBytes, stgAddr + stgBytes);
     const buffer = refreshSharedMemory(ctxMemory, maxEnd);
     if (
+      !buffer ||
       ringAddr > buffer.byteLength ||
       ringBytes > buffer.byteLength - ringAddr ||
       stgAddr > buffer.byteLength ||
@@ -1800,7 +1801,18 @@ export function createGpuImports({
       stagingView: new Uint8Array(buffer, stgAddr, stgBytes),
     };
     contexts.set(handle, ctx);
-    activeBackend.createContext(ctx);
+    try {
+      activeBackend.createContext(ctx);
+    } catch (err) {
+      contexts.delete(handle);
+      ctx.cachedBuffer = null;
+      ctx.ringView = null;
+      ctx.ringU32 = null;
+      ctx.stagingView = null;
+      ctx.memory = null;
+      console.warn("[fex-gpu-imports] createContext failed:", err?.message || String(err));
+      return -EINVAL;
+    }
     return handle;
   }
 
@@ -1857,7 +1869,7 @@ export function createGpuImports({
     if (ctx.cachedBuffer !== buffer) {
       const maxEnd = ctx.maxEnd ?? Math.max(ctx.ringAddr + ctx.ringBytes, ctx.stagingAddr + ctx.stagingBytes);
       buffer = refreshSharedMemory(ctxMemory, maxEnd);
-      if (maxEnd > buffer.byteLength) {
+      if (!buffer || maxEnd > buffer.byteLength) {
         return -EINVAL;
       }
       ctx.cachedBuffer = buffer;
