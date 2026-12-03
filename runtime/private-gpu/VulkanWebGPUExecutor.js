@@ -1622,6 +1622,7 @@ export function createVulkanWebGPUExecutor({
     const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
+    const computeBoundDescriptorSets = new Map();
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
@@ -1712,7 +1713,10 @@ export function createVulkanWebGPUExecutor({
         state.didDrawSincePush = false;
         shadowPushLen = 0;
         cmdActiveGraphicsPipelineEntry = null;
+        activeComputePipeline = null;
+        activeComputePipelineEntry = null;
         cmdBoundDescriptorSets.clear();
+        computeBoundDescriptorSets.clear();
         cmdBoundVertexBuffers.clear();
         cmdBoundIndexBuffer.buf = null;
         cmdBoundIndexBuffer.bufferId = 0;
@@ -1932,8 +1936,6 @@ export function createVulkanWebGPUExecutor({
         computePass.end();
         computePass = null;
       }
-      activeComputePipeline = null;
-      activeComputePipelineEntry = null;
     };
     const resolvePendingQueries = () => {
       for (const pool of state.queryPools.values()) {
@@ -2749,11 +2751,31 @@ export function createVulkanWebGPUExecutor({
       }
       return variant;
     };
+    const syncComputePassState = (pass) => {
+      if (!pass || !activeComputePipeline || !activeComputePipelineEntry) return;
+      pass.setPipeline(activeComputePipeline);
+      bindPushConstantsIfNeeded(pass, activeComputePipelineEntry);
+      if (computeBoundDescriptorSets.size > 0) {
+        for (const [setIndex, rec] of computeBoundDescriptorSets.entries()) {
+          applyDescriptorSetToPass(
+            pass,
+            activeComputePipeline,
+            activeComputePipelineEntry,
+            true,
+            setIndex,
+            rec.bg,
+            rec.flags,
+            rec.dynamicOffset,
+          );
+        }
+      }
+    };
     const ensureCompute = () => {
       endRender();
       if (!computePass) {
         computePass = ensureEncoder().beginComputePass();
         didRecordEncoderWork = true;
+        syncComputePassState(computePass);
       }
       return computePass;
     };
@@ -4046,6 +4068,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               cs.wgsl.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""),
             );
           state.pipelines.set(cmd.pipelineId, {
+            pipelineId: cmd.pipelineId,
             kind: "compute",
             pipeline,
             pushConstantGroup: cs?.pushConstantGroup ?? null,
@@ -4278,9 +4301,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (cmd.bindPoint === 1) {
             activeComputePipeline = entry.pipeline;
             activeComputePipelineEntry = entry;
+            const hadPass = Boolean(computePass);
             const pass = ensureCompute();
-            pass.setPipeline(entry.pipeline);
-            bindPushConstantsIfNeeded(pass, entry);
+            if (hadPass) {
+              syncComputePassState(pass);
+            }
           } else {
             cmdActiveGraphicsPipelineEntry = entry;
             if (renderPass) {
@@ -4294,12 +4319,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
           const isCompute = cmd.bindPoint === 1;
-          if (!isCompute) {
-            const rec = {
-              bg,
-              flags: cmd.flags,
-              dynamicOffset: cmd.dynamicOffset,
-            };
+          const rec = {
+            bg,
+            flags: cmd.flags,
+            dynamicOffset: cmd.dynamicOffset,
+          };
+          if (isCompute) {
+            computeBoundDescriptorSets.set(cmd.setIndex, rec);
+          } else {
             cmdBoundDescriptorSets.set(cmd.setIndex, rec);
             if (renderPass) {
               passBoundDescriptorSets.set(cmd.setIndex, rec);
@@ -4529,7 +4556,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && activeComputePipeline) {
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const baseOff = Number.isFinite(cmd.offset) ? (Math.max(0, Math.floor(cmd.offset)) & ~3) : 0;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();

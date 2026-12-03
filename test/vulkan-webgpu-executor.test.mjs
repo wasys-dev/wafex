@@ -5294,3 +5294,91 @@ test("VulkanWebGPUExecutor clamps sampler minLod/maxLod, guards depth-stencil as
   const boundTexEntry = createdBindGroups[0].entries.find((e) => e.binding === 0);
   assert.notEqual(boundTexEntry.resource.__texFmt, "depth24plus-stencil8");
 });
+
+test("VulkanWebGPUExecutor preserves compute pipeline, storageTexture bindGroups, and pushConstants across endCompute() and guards DISPATCH_INDIRECT", () => {
+  const computeEvents = [];
+  const csWgsl = new TextEncoder().encode(
+    `// WGSL\n` +
+      `@group(0) @binding(0) var outTex: texture_storage_2d<rgba8unorm, write>;\n` +
+      `var<push_constant> pc: vec4<f32>;\n` +
+      `@compute @workgroup_size(8, 8, 1) fn main() { textureStore(outTex, vec2<i32>(0, 0), pc); }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => ({ ...(vDesc || {}), __texFmt: desc.format }),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: (desc) => ({ desc }),
+    createComputePipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {
+        computeEvents.push("copyBufferToBuffer");
+      },
+      beginComputePass: () => {
+        computeEvents.push("beginComputePass");
+        return {
+          setPipeline: () => computeEvents.push("setPipeline"),
+          setBindGroup: (idx) => computeEvents.push(`setBindGroup:${idx}`),
+          dispatchWorkgroups: (x, y, z) => computeEvents.push(`dispatch:${x},${y},${z}`),
+          dispatchWorkgroupsIndirect: (_buf, off) => computeEvents.push(`dispatchIndirect:${off}`),
+          end: () => computeEvents.push("endComputePass"),
+        };
+      },
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 10, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x08, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 5, imageId: 5, viewType: 1, vkFormat: 37, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 0, flags: 32, bufferId: 5 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x02 },
+    // Bind compute group BEFORE binding pipeline -> must replay when pipeline binds
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 1, setIndex: 0, groupId: 30, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, stageFlags: 0x20, offset: 0, data: new Uint8Array(16) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 2, groupY: 2, groupZ: 1 },
+    // Copy interrupts computePass via endCompute()
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    // Subsequent indirect dispatch must re-open computePass, re-bind pipeline + pushConstants + set 0, and 4B-align offset
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 6 },
+    // Out-of-bounds indirect dispatch (offset=60, 60+12=72 > 64) must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 60 },
+  ]);
+
+  assert.deepEqual(computeEvents, [
+    "beginComputePass",
+    "setPipeline",
+    "setBindGroup:1",
+    "setBindGroup:0",
+    "dispatch:2,2,1",
+    "endComputePass",
+    "copyBufferToBuffer",
+    "beginComputePass",
+    "setPipeline",
+    "setBindGroup:1",
+    "setBindGroup:0",
+    "dispatchIndirect:4",
+    "endComputePass",
+  ]);
+});
