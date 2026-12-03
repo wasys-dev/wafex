@@ -1798,7 +1798,7 @@ int main() {
       return v;
     };
     CHECK(read_u64(48) == 256ull);     // bufferImageGranularity
-    CHECK(read_u32(84) == 8u);         // maxPerStageDescriptorStorageImages
+    CHECK(read_u32(84) == 64u);        // maxPerStageDescriptorStorageImages
     CHECK(read_u32(88) == 4u);         // maxPerStageDescriptorInputAttachments
     CHECK(read_u32(96) == 64u);        // maxDescriptorSetSamplers
     CHECK(read_u32(136) == 2047u);     // maxVertexInputAttributeOffset
@@ -1806,8 +1806,8 @@ int main() {
     CHECK(read_u32(144) == 64u);       // maxVertexOutputComponents
     CHECK(read_u32(200) == 64u);       // maxFragmentInputComponents
     CHECK(read_u32(204) == 8u);        // maxFragmentOutputAttachments
-    CHECK(read_u32(216) == 16384u);    // maxComputeSharedMemorySize
-    CHECK(read_u32(232) == 256u);      // maxComputeWorkGroupInvocations
+    CHECK(read_u32(216) == 32768u);    // maxComputeSharedMemorySize
+    CHECK(read_u32(232) == 1024u);     // maxComputeWorkGroupInvocations
     CHECK(read_u32(260) == 0xFFFFFFFFu); // maxDrawIndexedIndexValue
     CHECK(read_u32(264) == 65535u);    // maxDrawIndirectCount
     CHECK(read_f32(268) == 16.0f);     // maxSamplerLodBias
@@ -3226,6 +3226,34 @@ int main() {
     fex_vkDestroyImage(dev8, c_img, nullptr);
     fex_vkDestroyImage(dev8, d_img, nullptr);
     fex_vkDestroyDevice(dev8, nullptr);
+  }
+
+  // Wave 119b Sprint #14: DXVK 2.4.1 D3D_FEATURE_LEVEL_10_0 / 11_0 physical device caps
+  {
+    VkPhysicalDeviceProperties props{};
+    fex_vkGetPhysicalDeviceProperties(phys, &props);
+    auto read_u32 = [&](size_t off) {
+      uint32_t v = 0;
+      std::memcpy(&v, props.limits.raw + off, sizeof(v));
+      return v;
+    };
+    CHECK(read_u32(20) >= 134217728u);  // maxTexelBufferElements (1 << 27)
+    CHECK(read_u32(84) >= 64u);         // maxPerStageDescriptorStorageImages
+    CHECK(read_u32(192) >= 1024u);      // maxGeometryOutputVertices
+    CHECK(read_u32(216) >= 32768u);     // maxComputeSharedMemorySize
+    CHECK(read_u32(232) >= 1024u);      // maxComputeWorkGroupInvocations
+    CHECK(read_u32(376) == 0xFu);       // framebufferColorSampleCounts (1|2|4|8)
+    CHECK(read_u32(396) == 0xFu);       // sampledImageColorSampleCounts (1|2|4|8)
+
+    VkPhysicalDeviceFeatures feats{};
+    fex_vkGetPhysicalDeviceFeatures(phys, &feats);
+    CHECK(feats.features[43] == 1u);    // shaderResourceMinLod
+    CHECK(feats.features[53] == 1u);    // variableMultisampleRate
+
+    VkFormatProperties fp{};
+    fex_vkGetPhysicalDeviceFormatProperties(phys, 44u, &fp);
+    CHECK((fp.optimalTilingFeatures & 0xDD83u) == 0xDD83u);
+    CHECK((fp.bufferFeatures & 0x7Fu) == 0x7Fu);
   }
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

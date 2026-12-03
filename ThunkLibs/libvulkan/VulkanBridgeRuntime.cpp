@@ -656,7 +656,7 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(8, 2048u);       // maxImageDimension3D
   put_u32(12, 16384u);     // maxImageDimensionCube
   put_u32(16, 2048u);      // maxImageArrayLayers
-  put_u32(20, 65536u);     // maxTexelBufferElements
+  put_u32(20, 134217728u); // maxTexelBufferElements (D3D10/11 requires >= 1<<27)
   put_u32(24, 65536u);     // maxUniformBufferRange
   put_u32(28, 134217728u); // maxStorageBufferRange
   put_u32(32, 128u);       // maxPushConstantsSize
@@ -668,7 +668,7 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(72, 15u);        // maxPerStageDescriptorUniformBuffers
   put_u32(76, 16u);        // maxPerStageDescriptorStorageBuffers
   put_u32(80, 128u);       // maxPerStageDescriptorSampledImages
-  put_u32(84, 8u);         // maxPerStageDescriptorStorageImages
+  put_u32(84, 64u);        // maxPerStageDescriptorStorageImages
   put_u32(88, 4u);         // maxPerStageDescriptorInputAttachments
   put_u32(92, 256u);       // maxPerStageResources
   put_u32(96, 64u);        // maxDescriptorSetSamplers
@@ -684,17 +684,30 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(136, 2047u);     // maxVertexInputAttributeOffset
   put_u32(140, 2048u);     // maxVertexInputBindingStride
   put_u32(144, 64u);       // maxVertexOutputComponents
+  put_u32(148, 64u);       // maxTessellationGenerationLevel
+  put_u32(152, 32u);       // maxTessellationPatchSize
+  put_u32(156, 128u);      // maxTessellationControlPerVertexInputComponents
+  put_u32(160, 128u);      // maxTessellationControlPerVertexOutputComponents
+  put_u32(164, 120u);      // maxTessellationControlPerPatchOutputComponents
+  put_u32(168, 4096u);     // maxTessellationControlTotalOutputComponents
+  put_u32(172, 128u);      // maxTessellationEvaluationInputComponents
+  put_u32(176, 128u);      // maxTessellationEvaluationOutputComponents
+  put_u32(180, 32u);       // maxGeometryShaderInvocations
+  put_u32(184, 64u);       // maxGeometryInputComponents
+  put_u32(188, 128u);      // maxGeometryOutputComponents
+  put_u32(192, 1024u);     // maxGeometryOutputVertices
+  put_u32(196, 1024u);     // maxGeometryTotalOutputComponents
   put_u32(200, 64u);       // maxFragmentInputComponents
   put_u32(204, 8u);        // maxFragmentOutputAttachments
   put_u32(208, 1u);        // maxFragmentDualSrcAttachments
-  put_u32(212, 16u);       // maxFragmentCombinedOutputResources
-  put_u32(216, 16384u);    // maxComputeSharedMemorySize
+  put_u32(212, 72u);       // maxFragmentCombinedOutputResources
+  put_u32(216, 32768u);    // maxComputeSharedMemorySize (D3D11 CS 5.0 requires 32 KiB)
   put_u32(220, 65535u);    // maxComputeWorkGroupCount[0]
   put_u32(224, 65535u);    // maxComputeWorkGroupCount[1]
   put_u32(228, 65535u);    // maxComputeWorkGroupCount[2]
-  put_u32(232, 256u);      // maxComputeWorkGroupInvocations
-  put_u32(236, 256u);      // maxComputeWorkGroupSize[0]
-  put_u32(240, 256u);      // maxComputeWorkGroupSize[1]
+  put_u32(232, 1024u);     // maxComputeWorkGroupInvocations
+  put_u32(236, 1024u);     // maxComputeWorkGroupSize[0]
+  put_u32(240, 1024u);     // maxComputeWorkGroupSize[1]
   put_u32(244, 64u);       // maxComputeWorkGroupSize[2]
   put_u32(248, 8u);        // subPixelPrecisionBits
   put_u32(252, 8u);        // subTexelPrecisionBits
@@ -715,16 +728,16 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(364, 16384u);    // maxFramebufferWidth
   put_u32(368, 16384u);    // maxFramebufferHeight
   put_u32(372, 2048u);     // maxFramebufferLayers
-  put_u32(376, 0x7u);      // framebufferColorSampleCounts
-  put_u32(380, 0x7u);      // framebufferDepthSampleCounts
-  put_u32(384, 0x7u);      // framebufferStencilSampleCounts
-  put_u32(388, 0x7u);      // framebufferNoAttachmentsSampleCounts
+  put_u32(376, 0xFu);      // framebufferColorSampleCounts (1|2|4|8)
+  put_u32(380, 0xFu);      // framebufferDepthSampleCounts
+  put_u32(384, 0xFu);      // framebufferStencilSampleCounts
+  put_u32(388, 0xFu);      // framebufferNoAttachmentsSampleCounts
   put_u32(392, 8u);        // maxColorAttachments
-  put_u32(396, 0x7u);      // sampledImageColorSampleCounts
-  put_u32(400, 0x7u);      // sampledImageIntegerSampleCounts
-  put_u32(404, 0x7u);      // sampledImageDepthSampleCounts
-  put_u32(408, 0x7u);      // sampledImageStencilSampleCounts
-  put_u32(412, 0x7u);      // storageImageSampleCounts
+  put_u32(396, 0xFu);      // sampledImageColorSampleCounts
+  put_u32(400, 0xFu);      // sampledImageIntegerSampleCounts
+  put_u32(404, 0xFu);      // sampledImageDepthSampleCounts
+  put_u32(408, 0xFu);      // sampledImageStencilSampleCounts
+  put_u32(412, 0xFu);      // storageImageSampleCounts
   put_u32(416, 1u);        // maxSampleMaskWords
   put_u32(420, VK_TRUE);   // timestampComputeAndGraphics
   put_f32(424, 1.0f);      // timestampPeriod
@@ -2373,6 +2386,8 @@ void fex_vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
         39, // shaderFloat64
         40, // shaderInt64
         41, // shaderInt16
+        43, // shaderResourceMinLod
+        53, // variableMultisampleRate
         54, // inheritedQueries
     };
     for (uint32_t idx : kEnabledFeatures) {
@@ -2567,7 +2582,7 @@ void PopulateVulkanPropertiesPNext(void* pNext) {
       p12->maxPerStageDescriptorUpdateAfterBindStorageImages = 1024u;
       p12->maxPerStageUpdateAfterBindResources = 4096u;
       p12->maxTimelineSemaphoreValueDifference = 0xFFFFFFFFull;
-      p12->framebufferIntegerColorSampleCounts = 1u;
+      p12->framebufferIntegerColorSampleCounts = 0xFu;
     } else if (hdr->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES) {
       auto* p13 = static_cast<VkPhysicalDeviceVulkan13Properties*>(cur);
       void* saved_next = p13->pNext;
