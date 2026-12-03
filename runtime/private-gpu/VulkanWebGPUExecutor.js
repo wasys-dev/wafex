@@ -3905,7 +3905,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
             const fmt = meta?.format;
-            if (fmt === "depth24plus" || fmt === "depth32float") {
+            if (fmt === "depth16unorm" || fmt === "depth24plus" || fmt === "depth32float") {
               break;
             }
             let copyAspect;
@@ -4710,7 +4710,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const colorFormats = [];
           const colorAttachments = [];
           const activeIds = [];
-          for (const imgId of rawColorIds) {
+          const resolveIds = isDynamicRendering && cmd.resolveMode !== 0
+            ? (cmd.resolveImageIds || (cmd.resolveImageId ? [cmd.resolveImageId] : null))
+            : null;
+          for (let ci = 0; ci < rawColorIds.length; ci++) {
+            const imgId = rawColorIds[ci];
             const resolved = imgId ? resolveImageView(imgId) : null;
             if (!resolved) {
               if (rawColorIds.length === 1 && !hasDepth) {
@@ -4745,11 +4749,28 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const viewIs3d =
               state.imageViewMeta.get(imgId)?.dimension === "3d" ||
               (!state.imageViews.has(imgId) && getImageFast(imgId)?.dimension === "3d");
+            let resolveTarget;
+            const resolveId = resolveIds?.[ci];
+            if (resolveId && (meta?.samples || 1) > 1) {
+              const rView = resolveImageView(resolveId);
+              const rMeta = state.imageMeta.get(resolveId) ?? state.imageViewMeta.get(resolveId);
+              const rDimOk =
+                !rMeta?.width ||
+                (rMeta.width === activeRenderPassWidth && rMeta.height === activeRenderPassHeight);
+              const rSampleOk = (rMeta?.samples || 1) === 1;
+              const rFmtOk = !rMeta?.format || !meta?.format || rMeta.format === meta.format;
+              if (rView && rDimOk && rSampleOk && rFmtOk) {
+                resolveTarget = rView;
+                markImageWritten(resolveId);
+                activeIds.push(resolveId);
+              }
+            }
             colorAttachments.push({
               view: resolved,
               clearValue,
               loadOp,
               storeOp,
+              ...(resolveTarget ? { resolveTarget } : {}),
               ...(viewIs3d ? { depthSlice: 0 } : {}),
             });
             colorFormats.push(meta?.format ?? sc?.wgpuFormat ?? format);

@@ -8453,3 +8453,84 @@ test("VulkanWebGPUExecutor VK_CMD_CLEAR_COLOR_IMAGE passes depthSlice for 3D mip
   assert.equal(passDescs[6].colorAttachments[0].depthSlice, 0);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards depth16unorm/depth32float buffer copies, dynamic MSAA resolveTarget, and DRAW_INDEXED bounds", () => {
+  const passDescs = [];
+  const b2tCalls = [];
+  const t2bCalls = [];
+  const drawIndexedCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({ texFormat: d.format, samples: d.sampleCount ?? 1 }),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        passDescs.push(desc);
+        return {
+          setIndexBuffer: () => {},
+          drawIndexed: (...args) => { drawIndexedCalls.push(args); },
+          end: () => {},
+        };
+      },
+      copyBufferToTexture: (src, dst, size) => { b2tCalls.push({ src, dst, size }); },
+      copyTextureToBuffer: (src, dst, size) => { t2bCalls.push({ src, dst, size }); },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {}, writeBuffer: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // depth16unorm (vkFormat 124) and depth32float (vkFormat 126)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 124, usage: 0x3, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 126, usage: 0x3, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, size: 1024, usage: 0x3 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 11, size: 2048, usage: 0x3 },
+    // COPY_BUFFER_TO_IMAGE to depth16unorm & depth32float must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 1, width: 16, height: 16, aspectMask: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 2, width: 16, height: 16, aspectMask: 2 },
+    // COPY_IMAGE_TO_BUFFER from depth16unorm & depth32float is valid with depth-only aspect
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 1, dstBufferId: 11, width: 16, height: 16, bytesPerRow: 256, aspectMask: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 2, dstBufferId: 11, width: 16, height: 16, bytesPerRow: 256, aspectMask: 2 },
+    // Dynamic rendering MSAA 4x -> 1x resolveTarget
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 32, height: 32, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 32, height: 32, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    // Index buffer: 12 bytes = 6 uint16 indices
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 12, size: 12, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [3], resolveImageIds: [4], resolveMode: 1, width: 32, height: 32 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 12, indexType: 0, offsetBytes: 0 },
+    // Negative vertexOffset (-2) and negative firstIndex (-5 -> clamped to 0)
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: -5, vertexOffset: -2, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(b2tCalls.length, 0);
+  assert.equal(t2bCalls.length, 2);
+  assert.equal(t2bCalls[0].src.aspect, "depth-only");
+  assert.equal(t2bCalls[1].src.aspect, "depth-only");
+  assert.equal(passDescs.length, 1);
+  assert.ok(passDescs[0].colorAttachments[0].resolveTarget, "expected MSAA resolveTarget");
+  assert.equal(passDescs[0].colorAttachments[0].resolveTarget.samples, 1);
+  assert.equal(drawIndexedCalls.length, 1);
+  assert.deepEqual(drawIndexedCalls[0], [6, 1, 0, -2, 0]);
+  ex.destroy();
+});
