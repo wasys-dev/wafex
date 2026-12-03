@@ -694,6 +694,30 @@ test("sanitizeNonFiniteBitcastWgsl handles vector NaN/Inf bitcasts, const div/re
   assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
 });
 
+test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity) on line 1 before _fex_bitcast_u32_f32", () => {
+  const combined =
+    "fn frag(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let m = bitcast<f32>(4294967295u);\n" +
+    "  return textureSample(t, s, uv) + vec4<f32>(m);\n" +
+    "}\n";
+  const out = sanitizeNonFiniteBitcastWgsl(combined);
+  const lines = out.split("\n");
+  assert.equal(lines[0], "diagnostic(off, derivative_uniformity);");
+  assert.ok(lines[1].startsWith("fn _fex_bitcast_u32_f32("));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(4294967295u)"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+
+  // Also when diagnostic(...) already exists before a later bitcast rewrite: helper must stay after diagnostic(...)
+  const preDiag =
+    "diagnostic(off, derivative_uniformity);\n" +
+    "fn frag2() -> f32 { return bitcast<f32>(4294967295u); }\n";
+  const out2 = sanitizeNonFiniteBitcastWgsl(preDiag);
+  const lines2 = out2.split("\n");
+  assert.equal(lines2[0], "diagnostic(off, derivative_uniformity);");
+  assert.ok(lines2[1].startsWith("fn _fex_bitcast_u32_f32("));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out2), out2);
+});
+
 test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
   // 1. Inline /* fex_push_const */ without // fex_push_group=N (e.g. from SpirvToWgsl)
   const inlineWgsl = `/* fex_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
@@ -1070,4 +1094,28 @@ test("sanitizeNonFiniteBitcastWgsl handles vector NaN/Inf bitcasts, const div/re
   assert.ok(out.includes("let okDiv = 1.0 / 0.5;"));
   // Idempotent on second pass
   assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+});
+
+test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity) on line 1 before _fex_bitcast_u32_f32", () => {
+  const combined =
+    "fn frag(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let m = bitcast<f32>(4294967295u);\n" +
+    "  return textureSample(t, s, uv) + vec4<f32>(m);\n" +
+    "}\n";
+  const out = sanitizeNonFiniteBitcastWgsl(combined);
+  const lines = out.split("\n");
+  assert.equal(lines[0], "diagnostic(off, derivative_uniformity);");
+  assert.ok(lines[1].startsWith("fn _fex_bitcast_u32_f32("));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(4294967295u)"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+
+  // Also when diagnostic(...) already exists before a later bitcast rewrite: helper must stay after diagnostic(...)
+  const preDiag =
+    "diagnostic(off, derivative_uniformity);\n" +
+    "fn frag2() -> f32 { return bitcast<f32>(4294967295u); }\n";
+  const out2 = sanitizeNonFiniteBitcastWgsl(preDiag);
+  const lines2 = out2.split("\n");
+  assert.equal(lines2[0], "diagnostic(off, derivative_uniformity);");
+  assert.ok(lines2[1].startsWith("fn _fex_bitcast_u32_f32("));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out2), out2);
 });

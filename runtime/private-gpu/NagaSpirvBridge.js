@@ -952,16 +952,26 @@ export function sanitizeNonFiniteBitcastWgsl(wgsl) {
     return wgsl;
   }
 
-  let prefix = "";
-  if (needsDerivDiag) {
-    prefix += WGSL_DIAGNOSTIC_DERIV_DIRECTIVE;
-  }
+  let helperPrefix = "";
   for (const [fnName, helperCode] of WGSL_TINT_HELPERS) {
     if (rewritten.includes(`${fnName}(`) && !rewritten.includes(`fn ${fnName}(`)) {
-      prefix += helperCode;
+      helperPrefix += helperCode;
     }
   }
-  return prefix + rewritten;
+  if (needsDerivDiag) {
+    return WGSL_DIAGNOSTIC_DERIV_DIRECTIVE + helperPrefix + rewritten;
+  }
+  if (helperPrefix) {
+    const m = rewritten.match(
+      /^(?:(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(?:diagnostic|enable|requires)\b[^;]*;\s*\n?)+/,
+    );
+    if (m) {
+      const lead = m[0].endsWith("\n") ? m[0] : `${m[0]}\n`;
+      return lead + helperPrefix + rewritten.slice(m[0].length);
+    }
+    return helperPrefix + rewritten;
+  }
+  return rewritten;
 }
 
 /**
