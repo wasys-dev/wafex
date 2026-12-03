@@ -99,3 +99,12 @@ test("dxvk-guest-runner.c tracks DX11_PRESENT_FAIL and DX9_*_FAIL markers and co
   assert.match(src, /setenv\("WINEPREFIX",\s*"\/tmp\/wineprefix",\s*1\)/);
   assert.match(src, /setenv\("DXVK_STATE_CACHE_PATH",\s*"\/tmp\/dxvk-state-cache",\s*0\)/);
 });
+
+test("dxvk-guest-runner.c sets non-clobbering DXVK_LOG_LEVEL, WINEESYNC, and WINEDLLOVERRIDES defaults", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /setenv\("WINEESYNC",\s*"0",\s*0\)/);
+  assert.match(src, /setenv\("WINEDLLOVERRIDES",[\s\S]*?d3d9,d3d10core,d3d11,dxgi=n[\s\S]*?,\s*0\)/);
+  assert.match(src, /setenv\("DXVK_LOG_LEVEL",\s*debug_mode\s*\?\s*"info"\s*:\s*"error",\s*0\)/);
+  assert.match(src, /setenv\("DXVK_CONFIG",\s*"dxvk\.enableStateCache = False; dxvk\.numCompilerThreads = 1",\s*0\)/);
+  assert.match(src, /setenv\("DXVK_CONFIG_FILE",\s*"\/etc\/dxvk\.conf",\s*0\)/);
+});

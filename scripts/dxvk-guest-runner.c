@@ -505,6 +505,11 @@ int main(void) {
   setenv("DXVK_STATE_CACHE_PATH", "/tmp/dxvk-state-cache", 0);
   setenv("WINEARCH", "win64", 1);
   setenv("WINE_DISABLE_BOOT", "1", 1);
+  setenv("WINEESYNC", "0", 0);
+  setenv("WINEDLLOVERRIDES",
+         "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
+         "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,winedbg.exe=",
+         0);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
   setenv("FEX_WL_DEBUG", debug_mode ? "1" : "0", 1);
 
@@ -767,9 +772,9 @@ int main(void) {
     unsetenv("WAYLAND_DISPLAY");
     setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
     setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
-    setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 1);
-    setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 1);
-    setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 1);
+    setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
+    setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
+    setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
     execl("/usr/local/bin/wine-x11-run", "wine-x11-run", target_pe, (char*)NULL);
     _exit(127);
