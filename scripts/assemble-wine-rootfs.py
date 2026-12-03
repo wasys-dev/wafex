@@ -452,11 +452,13 @@ def stage_dxvk(
     dxvk_x64_dst.mkdir(parents=True, exist_ok=True)
 
     staged_dlls = []
+    missing_dlls = []
     for dll_name in DXVK_DLLS:
         matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file() and p.parent.name == "x64")
         if not matches:
             matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file())
         if not matches:
+            missing_dlls.append(dll_name)
             continue
         src_dll = matches[0]
         shutil.copy2(src_dll, dxvk_x64_dst / dll_name)
@@ -465,6 +467,8 @@ def stage_dxvk(
             sys32 = rootfs / prefix_rel / "drive_c/windows/system32"
             sys32.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_dll, sys32 / dll_name)
+    if missing_dlls:
+        raise RuntimeError(f"DXVK tarball {tarball} missing required DLL(s): {', '.join(missing_dlls)}")
     if staged_dlls:
         override_prefixes = preseeded_targets if preseeded_targets else ("root/.wine", "tmp/wineprefix")
         for prefix_rel in override_prefixes:
@@ -1086,6 +1090,11 @@ def main():
         help="Optional Win64 PE64 --no-draw d3d11-triangle executable.",
     )
     parser.add_argument("--dxvk-config", type=Path, help="Optional dxvk.conf file to stage at /etc/dxvk.conf.")
+    parser.add_argument(
+        "--dxvk-runner-profile",
+        choices=("d3d9-triangle", "d3d11-triangle", "d3d11-probe"),
+        help="Optional /etc/dxvk-runner-profile value to stage.",
+    )
     parser.add_argument("--no-desktop", action="store_true", help="Omit Explorer Virtual Desktop keys from user.reg.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
     parser.add_argument("--prune-work-after-ext4", action="store_true", help="Remove debs/ and rootfs/ after mke2fs succeeds.")
@@ -1260,6 +1269,13 @@ def main():
             if not cfg_src.is_file():
                 raise ValueError(f"--dxvk-config must be a regular file: {cfg_src}")
             staged_dxvk_config = stage_file(cfg_src, "etc/dxvk.conf", 0o644)
+        staged_dxvk_runner_profile = None
+        if args.dxvk_runner_profile is not None:
+            prof_dst = rootfs / "etc/dxvk-runner-profile"
+            prof_dst.parent.mkdir(parents=True, exist_ok=True)
+            prof_dst.write_text(f"{args.dxvk_runner_profile}\n", encoding="utf-8")
+            prof_dst.chmod(0o644)
+            staged_dxvk_runner_profile = "etc/dxvk-runner-profile"
 
         if args.output_ext4 is not None:
             out_ext4 = args.output_ext4.resolve()
@@ -1331,6 +1347,9 @@ def main():
             else None
         )
         staged_dxvk_config = "etc/dxvk.conf" if args.dxvk_config is not None else None
+        staged_dxvk_runner_profile = (
+            "etc/dxvk-runner-profile" if args.dxvk_runner_profile is not None else None
+        )
         staged_wow64_files = []
         wine_unix_drivers = []
 
@@ -1370,6 +1389,8 @@ def main():
         "d3d11Triangle": staged_d3d11_triangle,
         "d3d11TriangleNodraw": staged_d3d11_triangle_nodraw,
         "dxvkConfig": staged_dxvk_config,
+        "dxvkRunnerProfile": staged_dxvk_runner_profile,
+        "dxvkRunnerProfileValue": args.dxvk_runner_profile,
         "preseedPrefix": str(preseed_resolved) if preseed_resolved else None,
         "preseededTargets": preseeded_targets,
         "preseededDisabledServices": preseeded_disabled_services,

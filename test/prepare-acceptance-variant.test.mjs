@@ -10,6 +10,7 @@ import test from "node:test";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PREPARE_SCRIPT = path.join(REPO_ROOT, "scripts", "prepare-acceptance-variant.py");
 const BUILD_D3D11_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d11-triangle.py");
+const ASSEMBLE_SCRIPT = path.join(REPO_ROOT, "scripts", "assemble-wine-rootfs.py");
 
 function debugfsCat(imagePath, ext4Path) {
   return execFileSync("debugfs", ["-R", `cat "${ext4Path}"`, imagePath]);
@@ -328,6 +329,94 @@ test("prepare-acceptance-variant.py and build-d3d11-triangle.py reject missing t
         );
       },
       (err) => /lld-link not found/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assemble-wine-rootfs.py enforces d3d11.dll/dxgi.dll/d3d9.dll DXVK staging and /etc/dxvk-runner-profile invariants", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-rootfs-inv-"));
+  try {
+    const preseed = path.join(tmpDir, "preseed");
+    fs.mkdirSync(path.join(preseed, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(preseed, "drive_c/windows/system32/kernel32.dll"), "MZ-K32");
+
+    // 1. Valid DXVK tarball + --dxvk-runner-profile stages all DLLs and profile
+    const dxvkSrc = path.join(tmpDir, "dxvk-full");
+    fs.mkdirSync(path.join(dxvkSrc, "dxvk-2.4.1/x64"), { recursive: true });
+    for (const dll of ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]) {
+      fs.writeFileSync(path.join(dxvkSrc, "dxvk-2.4.1/x64", dll), `MZ-${dll}`);
+    }
+    const fullTar = path.join(tmpDir, "dxvk-full.tar.gz");
+    execFileSync("tar", ["-czf", fullTar, "-C", dxvkSrc, "dxvk-2.4.1"]);
+
+    const workDir = path.join(tmpDir, "work-full");
+    const manifestPath = path.join(tmpDir, "manifest-full.json");
+    execFileSync(
+      "python3",
+      [
+        ASSEMBLE_SCRIPT,
+        "--work-dir",
+        workDir,
+        "--preseed-prefix",
+        preseed,
+        "--dxvk-tarball",
+        fullTar,
+        "--dxvk-runner-profile",
+        "d3d11-triangle",
+        "--manifest-out",
+        manifestPath,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const mf = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(mf.dxvkRunnerProfile, "d3d11-triangle\n".trim() ? "etc/dxvk-runner-profile" : "");
+    assert.equal(mf.dxvkRunnerProfileValue, "d3d11-triangle");
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "rootfs/etc/dxvk-runner-profile"), "utf8"),
+      "d3d11-triangle\n",
+    );
+    for (const dll of ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]) {
+      assert.equal(
+        fs.readFileSync(path.join(workDir, "rootfs/usr/share/dxvk/x64", dll), "utf8"),
+        `MZ-${dll}`,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/drive_c/windows/system32", dll), "utf8"),
+        `MZ-${dll}`,
+      );
+    }
+    const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.match(userReg, /"d3d11"="native,builtin"/);
+    assert.match(userReg, /"dxgi"="native,builtin"/);
+    assert.match(userReg, /"d3d9"="native,builtin"/);
+
+    // 2. Incomplete DXVK tarball missing d3d11.dll/dxgi.dll fails cleanly
+    const dxvkPartial = path.join(tmpDir, "dxvk-partial");
+    fs.mkdirSync(path.join(dxvkPartial, "dxvk-2.4.1/x64"), { recursive: true });
+    fs.writeFileSync(path.join(dxvkPartial, "dxvk-2.4.1/x64/d3d9.dll"), "MZ-d3d9.dll");
+    const partialTar = path.join(tmpDir, "dxvk-partial.tar.gz");
+    execFileSync("tar", ["-czf", partialTar, "-C", dxvkPartial, "dxvk-2.4.1"]);
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            ASSEMBLE_SCRIPT,
+            "--work-dir",
+            path.join(tmpDir, "work-partial"),
+            "--preseed-prefix",
+            preseed,
+            "--dxvk-tarball",
+            partialTar,
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /missing required DLL\(s\).*d3d11\.dll.*dxgi\.dll/i.test(String(err.stderr)),
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
