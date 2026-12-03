@@ -7050,3 +7050,58 @@ test("VulkanWebGPUExecutor guards DISPATCH/DISPATCH_INDIRECT workgroups/offset a
   assert.equal(ex.state.bufferShadow.has(1), false);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards MSAA/depth24plus readback, invalidates shadow on direct COPY_IMAGE_TO_BUFFER, and clears multi-mip/layer depth-stencil", () => {
+  const copyTexToBufCalls = [];
+  const depthClearPasses = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      depthOrArrayLayers: desc.size[2],
+      dimension: desc.dimension || "2d",
+      format: desc.format,
+      createView: (vdesc) => ({ ...vdesc, format: desc.format }),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      copyTextureToBuffer: (src, dst, size) => copyTexToBufCalls.push({ src, dst, size }),
+      beginRenderPass: (desc) => {
+        depthClearPasses.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer: () => {}, submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 4096, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: new Uint8Array(512) },
+    // 1) MSAA color (samples=4) and depth24plus (129) must be skipped by COPY_IMAGE_TO_BUFFER
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x15, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 16, height: 16, depthOrLayers: 2, vkFormat: 129, usage: 0x25, mipLevels: 2, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 1, dstOffset: 0, bytesPerRow: 256, width: 16, height: 16, mipLevel: 0, arrayLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 11, dstBufferId: 1, dstOffset: 0, bytesPerRow: 256, width: 16, height: 16, mipLevel: 0, arrayLayer: 0 },
+    // 2) Direct 256B-aligned COPY_IMAGE_TO_BUFFER on 2D rgba8unorm with rowsPerImage=6 must succeed AND invalidate bufferShadow!
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 8, height: 4, depthOrLayers: 1, vkFormat: 37, usage: 0x05, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 12, dstBufferId: 1, dstOffset: 0, bytesPerRow: 256, rowsPerImage: 6, width: 8, height: 4, mipLevel: 0, arrayLayer: 0 },
+    // 3) Multi-mip/layer depth-stencil clear (2 mips * 2 layers = 4 passes)
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 11, aspectMask: 3, depth: 0.5, stencil: 1, baseMipLevel: 0, levelCount: 0xffffffff, baseArrayLayer: 0, layerCount: 0xffffffff },
+  ]);
+
+  assert.equal(copyTexToBufCalls.length, 1);
+  assert.equal(copyTexToBufCalls[0].dst.bytesPerRow, 256);
+  assert.equal(copyTexToBufCalls[0].dst.rowsPerImage, 6);
+  assert.equal(ex.state.bufferShadow.has(1), false);
+  assert.equal(depthClearPasses.length, 4);
+  ex.destroy();
+});
