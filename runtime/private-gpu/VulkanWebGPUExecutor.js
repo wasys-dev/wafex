@@ -3632,13 +3632,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           let dimension = VIEW_TYPES[cmd.viewType] || "2d";
           if (dimension === "1d-array") dimension = "1d";
           const texMeta = state.imageMeta.get(cmd.imageId);
+          if (texMeta?.dimension === "3d" || tex?.dimension === "3d") {
+            dimension = "3d";
+          } else if (texMeta?.dimension === "1d" || tex?.dimension === "1d") {
+            dimension = "1d";
+          }
           const texFmt = texMeta?.format;
-          const texIsDepth = texFmt?.startsWith("depth");
-          const texHasStencil = texFmt === "depth24plus-stencil8" || texFmt === "depth32float-stencil8";
+          const texIsDepth = Boolean(texFmt?.startsWith("depth"));
+          const texIsStencilOnly = texFmt === "stencil8";
+          const texHasStencil = texIsStencilOnly || texFmt === "depth24plus-stencil8" || texFmt === "depth32float-stencil8";
           let aspect =
             cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
           if (aspect === "stencil-only" && texIsDepth && !texHasStencil) {
             aspect = "depth-only";
+          } else if (aspect === "depth-only" && texIsStencilOnly) {
+            aspect = "stencil-only";
           }
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
           const formatAllowed =
@@ -3895,7 +3903,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   totalRows > 1 ? alignedBpr * (totalRows - 1) + minRowBytes : minRowBytes;
                 const directOob = srcBufSize > 0 && alignedOff + minDirectBytes > srcBufSize;
                 if (
-                  ((isCompressed || copyD > 1) && (rawBpr % 256 !== 0 || directOob)) &&
+                  (directOob || ((isCompressed || copyD > 1) && rawBpr % 256 !== 0)) &&
                   typeof enc.copyBufferToBuffer === "function"
                 ) {
                   const scratchNeeded = alignedBpr * totalRows;

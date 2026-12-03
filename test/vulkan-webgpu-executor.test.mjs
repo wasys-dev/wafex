@@ -7560,3 +7560,66 @@ test("VulkanWebGPUExecutor clamps sampler lodMinClamp <= lodMaxClamp <= 32 and g
   assert.equal(samplerDescs[2].maxAnisotropy, undefined);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards CREATE_IMAGE_VIEW_EXT aspect/3D dimension and routes OOB 2D COPY_BUFFER_TO_IMAGE via uploadScratch", () => {
+  const viewDescs = [];
+  const copyBufToTexCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: (vd) => {
+        viewDescs.push(vd);
+        return vd || {};
+      },
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {},
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ src, dst, size });
+      },
+      beginRenderPass: () => ({ end: () => {} }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {}, writeTexture: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 1: color rgba8unorm 2D, 2: stencil8 2D, 3: 3D rgba8unorm 8x8x4
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 127, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 8, height: 8, depthOrLayers: 4, vkFormat: 37, usage: 0x10, mipLevels: 2, imageType: 2, samples: 1 },
+    // stencil8 with depth aspectMask=2 -> clamped to "stencil-only", and viewType=1 (2d) on 3D texture (-> "3d")
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 12, imageId: 2, viewType: 1, vkFormat: 127, aspectMask: 2, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 13, imageId: 3, viewType: 1, vkFormat: 37, aspectMask: 1, baseMipLevel: 0, levelCount: 2, baseArrayLayer: 0, layerCount: 1 },
+    // Undersized buffer (1024B) for 16x16 rgba8unorm (alignedBpr=256 * 16 = 4096B) -> routed via uploadScratch
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 20, sizeBytes: 1024, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 20, imageId: 1, bufferOffset: 0, bytesPerRow: 256, width: 16, height: 16, mipLevel: 0, arrayLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(viewDescs.length, 2);
+  assert.equal(viewDescs[0].aspect, "stencil-only");
+  assert.equal(viewDescs[1].dimension, "3d");
+  assert.equal(viewDescs[1].baseArrayLayer, undefined);
+  assert.equal(copyBufToTexCalls.length, 1);
+  assert.equal(copyBufToTexCalls[0].src.buffer.size >= 4096, true);
+  ex.destroy();
+});
