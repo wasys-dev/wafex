@@ -4692,18 +4692,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassFormats = colorFormats;
           activeRenderPassSampleCount = passSampleCount;
           activeRenderPassDepthFormat = depthView ? (effectiveDepthMeta?.format ?? "depth24plus") : null;
+          const depthReadOnly = isDynamicRendering && (cmd.flags & 32) !== 0;
+          const stencilReadOnly = isDynamicRendering && (cmd.flags & 64) !== 0;
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
-                depthClearValue,
-                depthLoadOp,
-                depthStoreOp,
+                ...(depthReadOnly
+                  ? { depthReadOnly: true }
+                  : {
+                      depthClearValue,
+                      depthLoadOp,
+                      depthStoreOp,
+                    }),
                 ...(depthHasStencil
-                  ? {
-                      stencilClearValue: 0,
-                      stencilLoadOp: depthLoadOp,
-                      stencilStoreOp: depthStoreOp,
-                    }
+                  ? (stencilReadOnly
+                      ? { stencilReadOnly: true }
+                      : {
+                          stencilClearValue: 0,
+                          stencilLoadOp: depthLoadOp,
+                          stencilStoreOp: depthStoreOp,
+                        })
                   : {}),
               }
             : undefined;
@@ -4714,7 +4722,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(occlusionQuerySet ? { occlusionQuerySet } : {}),
           };
           beginRenderPassSafe(mrtDesc);
-          if (depthView && cmd.depthImageId > 0) {
+          if (depthView && cmd.depthImageId > 0 && (!depthReadOnly || (depthHasStencil && !stencilReadOnly))) {
             activeIds.push(cmd.depthImageId);
           }
           activeRenderPassImageIds = activeIds;
@@ -5405,8 +5413,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     depthStencilAttachment: {
                       ...savedDesc.depthStencilAttachment,
-                      depthLoadOp: "load",
-                      ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                      ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                         ? { stencilLoadOp: "load" }
                         : {}),
                     },
@@ -5881,8 +5889,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? {
                   depthStencilAttachment: {
                     ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "load",
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                    ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                       ? { stencilLoadOp: "load" }
                       : {}),
                   },
