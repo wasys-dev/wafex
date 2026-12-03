@@ -2232,3 +2232,105 @@ pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(b"\\x89PNG\\r\\n\\x1a\\n" 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/d3d9/d3d11) and WOW64_*_PROBE_FAIL", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-wow64-modes-"));
+  try {
+    for (const [mode, marker] of [
+      ["console", "WOW64_PROBE_OK"],
+      ["gui", "WOW64_GUI_PROBE_OK"],
+      ["d3d9", "WOW64_D3D9_PROBE_OK"],
+      ["d3d11", "WOW64_D3D11_PROBE_OK"],
+    ]) {
+      const passJson = path.join(dir, `wow64-${mode}.json`);
+      fs.writeFileSync(
+        passJson,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [marker],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: `${marker}\nDXVK_APP_EXIT=0\n::vm-test::pass\n`,
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      // Default --profile wow64-probe accepts any of the 4 mode markers
+      const autoRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "wow64-probe"],
+        { encoding: "utf8" },
+      );
+      assert.equal(autoRes.status, 0, `${mode} auto stderr=${autoRes.stderr}`);
+
+      // Explicit --wow64-mode strictly enforces that mode's marker
+      const strictRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "wow64-probe", "--wow64-mode", mode],
+        { encoding: "utf8" },
+      );
+      assert.equal(strictRes.status, 0, `${mode} strict stderr=${strictRes.stderr}`);
+    }
+
+    // Mismatched --wow64-mode d3d9 fails on gui marker
+    const guiJson = path.join(dir, "wow64-gui.json");
+    const mismatchRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", guiJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9"],
+      { encoding: "utf8" },
+    );
+    assert.equal(mismatchRes.status, 1);
+    assert.match(mismatchRes.stderr, /missing required marker: WOW64_D3D9_PROBE_OK/);
+
+    // WOW64_D3D9_PROBE_FAIL diagnostic marker fails cleanly
+    const failJson = path.join(dir, "wow64-d3d9-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["WOW64_D3D9_PROBE_FAIL=create9"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_PROBE_FAIL=create9\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): WOW64_D3D9_PROBE_FAIL=create9/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

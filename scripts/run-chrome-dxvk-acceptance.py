@@ -94,8 +94,15 @@ CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe"}
 
+WOW64_MODE_MARKERS: dict[str, str] = {
+    "console": "WOW64_PROBE_OK",
+    "gui": "WOW64_GUI_PROBE_OK",
+    "d3d9": "WOW64_D3D9_PROBE_OK",
+    "d3d11": "WOW64_D3D11_PROBE_OK",
+}
+
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
-_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _DXVK_TIMING_RE = re.compile(
     r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -284,6 +291,19 @@ def format_pixel_failure_detail(pixel_check: dict[str, object]) -> str:
     return ", ".join(parts)
 
 
+def _find_missing_markers(
+    required_markers: list[str],
+    marker_set: set[str],
+    text: str,
+    profile: str,
+) -> list[str]:
+    if profile == "wow64-probe" and required_markers == PROFILE_REQUIRED_MARKERS["wow64-probe"]:
+        if any(m in marker_set or m in text for m in WOW64_MODE_MARKERS.values()):
+            return []
+        return ["WOW64_PROBE_OK"]
+    return [m for m in required_markers if m not in marker_set and m not in text]
+
+
 def _evaluate_single_round(
     r: dict[str, object],
     idx: int,
@@ -314,9 +334,8 @@ def _evaluate_single_round(
         failures.append(f"{prefix}diagnostic failure marker(s): {', '.join(diag_fails)}")
 
     r_markers = set(str(m) for m in (r.get("markers") or []))
-    for marker in required_markers:
-        if marker not in r_markers and marker not in r_console:
-            failures.append(f"{prefix}missing required marker: {marker}")
+    for marker in _find_missing_markers(required_markers, r_markers, r_console, profile):
+        failures.append(f"{prefix}missing required marker: {marker}")
 
     r_presents = r.get("gpu_presents_delta")
     if not isinstance(r_presents, int) or isinstance(r_presents, bool) or r_presents < require_gpu_presents:
@@ -481,9 +500,8 @@ def evaluate_acceptance(
             failures.append(f"diagnostic failure marker(s): {', '.join(diag_fails)}")
 
         marker_set = set(str(m) for m in (payload.get("markers") or []))
-        for marker in required_markers:
-            if marker not in marker_set and marker not in combined_text:
-                failures.append(f"missing required marker: {marker}")
+        for marker in _find_missing_markers(required_markers, marker_set, combined_text, profile):
+            failures.append(f"missing required marker: {marker}")
 
         gpu_status = payload.get("gpu_status")
         gpu_presents = parse_gpu_presents(
@@ -708,6 +726,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
+    )
+    parser.add_argument(
+        "--wow64-mode",
+        choices=sorted(WOW64_MODE_MARKERS.keys()),
+        default=None,
+        help="Optional wow64-probe mode to require a specific WOW64_*_PROBE_OK marker",
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument(
@@ -1360,7 +1384,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.require_gpu_presents is None:
         args.require_gpu_presents = 0 if args.profile in PROBE_PROFILES else 1
-    required_markers = args.require_markers if args.require_markers else list(PROFILE_REQUIRED_MARKERS[args.profile])
+    if args.require_markers:
+        required_markers = args.require_markers
+    elif args.profile == "wow64-probe" and args.wow64_mode:
+        required_markers = [WOW64_MODE_MARKERS[args.wow64_mode]]
+    else:
+        required_markers = list(PROFILE_REQUIRED_MARKERS[args.profile])
 
     if args.self_test_eval is not None:
         try:

@@ -138,6 +138,17 @@ test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () =>
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /\{"wow64-probe",\s*"C:\\\\windows\\\\system32\\\\wow64_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\wow64-probe\.exe",\s*"WOW64_PROBE_OK",\s*"WOW64_PROBE_OK"\}/);
   assert.match(src, /\{"input-probe",\s*"C:\\\\windows\\\\system32\\\\input_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\input-probe\.exe",\s*"INPUT_PROBE_OK",\s*"INPUT_PROBE_OK"\}/);
+  for (const marker of [
+    "WOW64_GUI_PROBE_OK",
+    "WOW64_D3D9_PROBE_OK",
+    "WOW64_D3D11_PROBE_OK",
+    "WOW64_PROBE_FAIL",
+    "WOW64_GUI_PROBE_FAIL",
+    "WOW64_D3D9_PROBE_FAIL",
+    "WOW64_D3D11_PROBE_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing wow64 marker ${marker}`);
+  }
 });
 
 test("dxvk-guest-runner.c registers audio-probe profile and AUDIO_PROBE_*_FAIL markers", () => {

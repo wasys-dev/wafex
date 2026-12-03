@@ -509,6 +509,12 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
     g_last_app_output = time(NULL);
     if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
     if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
+    if (g_done_marker && strcmp(g_done_marker, "WOW64_PROBE_OK") == 0 &&
+        (strstr(line, "WOW64_GUI_PROBE_OK") || strstr(line, "WOW64_D3D9_PROBE_OK") ||
+         strstr(line, "WOW64_D3D11_PROBE_OK"))) {
+      g_saw_swapchain = 1;
+      g_saw_present_frames_ok = 1;
+    }
     if (g_app_fail_marker[0] == '\0') {
       static const char* const k_fail_markers[] = {
           "DX11_CREATEWIN_FAIL",
@@ -553,6 +559,10 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "AUDIO_PROBE_WRITE_FAIL",
           "AUDIO_PROBE_UNPREPARE_FAIL",
           "AUDIO_PROBE_CLOSE_FAIL",
+          "WOW64_PROBE_FAIL",
+          "WOW64_GUI_PROBE_FAIL",
+          "WOW64_D3D9_PROBE_FAIL",
+          "WOW64_D3D11_PROBE_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {
