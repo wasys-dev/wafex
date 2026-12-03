@@ -260,7 +260,15 @@ export function createPersistentCodeCache({
                 : row?.bytes instanceof ArrayBuffer
                   ? new Uint8Array(row.bytes)
                   : null;
-            if (!row?.hash || !rawBytes || rawBytes.byteLength === 0) {
+            if (
+              !row?.hash ||
+              !rawBytes ||
+              rawBytes.byteLength < 8 ||
+              rawBytes[0] !== 0x00 ||
+              rawBytes[1] !== 0x61 ||
+              rawBytes[2] !== 0x73 ||
+              rawBytes[3] !== 0x6d
+            ) {
               if (row?.hash) {
                 compileErrors++;
                 evictions++;
@@ -277,36 +285,32 @@ export function createPersistentCodeCache({
             if (mem.has(key)) {
               continue;
             }
-            try {
-              const mod = compileModule(rawBytes);
-              const entry = {
-                module: mod,
-                abiKey: expectedAbiKey,
-                bytes: null,
-                words: null,
-                byteLength: rawBytes.byteLength,
-              };
-              const prev = mem.get(key);
-              if (prev) {
-                totalBytes -= prev.byteLength;
-                if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
-              }
-              mem.set(key, entry);
-              if (persistedHashes.size < MAX_PERSISTED_HASHES) {
-                persistedHashes.add(key);
-              }
-              totalBytes += entry.byteLength;
-              lastKey = key;
-              lastEntry = entry;
-              lastLen = -1;
-              hydratedEntries++;
-            } catch {
-              compileErrors++;
-              evictions++;
-              if (hasIdb && !closed) {
-                deleteEntry(row.hash);
-              }
+            const wordCount = rawBytes.byteLength >>> 2;
+            const entry = {
+              module: null,
+              lazy: true,
+              abiKey: expectedAbiKey,
+              bytes: rawBytes,
+              words: (rawBytes.byteOffset & 3) === 0 && wordCount > 0
+                ? new Uint32Array(rawBytes.buffer, rawBytes.byteOffset, wordCount)
+                : null,
+              byteLength: rawBytes.byteLength,
+            };
+            const prev = mem.get(key);
+            if (prev) {
+              totalBytes -= prev.byteLength;
+              if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
             }
+            mem.set(key, entry);
+            if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+              persistedHashes.add(key);
+            }
+            totalBytes += entry.byteLength;
+            retainedBytes += entry.byteLength;
+            lastKey = null;
+            lastEntry = null;
+            lastLen = -1;
+            hydratedEntries++;
           }
           if (earlyKeys) {
             for (let i = 0; i < earlyKeys.length; i++) {
@@ -610,6 +614,27 @@ export function createPersistentCodeCache({
     }
   }
 
+  function materializeEntry(key, entry) {
+    if (entry.module !== null) return entry.module;
+    if (!entry.lazy || !entry.bytes) {
+      evictEntry(key, true);
+      return null;
+    }
+    let mod;
+    try {
+      mod = compileModule(entry.bytes);
+    } catch {
+      evictEntry(key, true);
+      return null;
+    }
+    entry.module = mod;
+    entry.lazy = false;
+    entry.bytes = null;
+    entry.words = null;
+    retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+    return mod;
+  }
+
   function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
     if (!(bytes instanceof Uint8Array)) {
       throw new TypeError("getOrCompile requires a Uint8Array");
@@ -624,25 +649,31 @@ export function createPersistentCodeCache({
       lastH2 === h2 &&
       (!lastEntry.bytes || bytesEqual(lastEntry.bytes, bytes, lastEntry.words))
     ) {
-      hits++;
-      bytesSaved += len;
-      return lastEntry.module;
+      const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
+      if (mod !== null) {
+        hits++;
+        bytesSaved += len;
+        return mod;
+      }
     }
     const hash = toCacheKey(formatHashKey(h1, h2, len));
     const existing = mem.get(hash);
     if (existing) {
-      if (existing.module == null || (existing.abiKey ?? "") !== expectedAbiKey) {
+      if ((existing.abiKey ?? "") !== expectedAbiKey || (existing.module == null && !existing.lazy)) {
         evictEntry(hash, existing.module == null);
       } else if (!existing.bytes || bytesEqual(existing.bytes, bytes, existing.words)) {
-        touchLru(hash, existing, true);
-        lastKey = hash;
-        lastEntry = existing;
-        lastH1 = h1;
-        lastH2 = h2;
-        lastLen = len;
-        hits++;
-        bytesSaved += len;
-        return existing.module;
+        const mod = existing.module ?? materializeEntry(hash, existing);
+        if (mod !== null) {
+          touchLru(hash, existing, true);
+          lastKey = hash;
+          lastEntry = existing;
+          lastH1 = h1;
+          lastH2 = h2;
+          lastLen = len;
+          hits++;
+          bytesSaved += len;
+          return mod;
+        }
       }
     }
     misses++;
@@ -692,23 +723,26 @@ export function createPersistentCodeCache({
   function get(hash) {
     const key = toCacheKey(hash);
     if (key === lastKey && lastEntry !== null) {
-      if (lastEntry.module == null || (lastEntry.abiKey ?? "") !== expectedAbiKey) {
+      if ((lastEntry.abiKey ?? "") !== expectedAbiKey || (lastEntry.module == null && !lastEntry.lazy)) {
         evictEntry(key, lastEntry.module == null);
         return undefined;
       }
-      return lastEntry.module;
+      const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
+      return mod === null ? undefined : mod;
     }
     const entry = mem.get(key);
     if (!entry) return undefined;
-    if (entry.module == null || (entry.abiKey ?? "") !== expectedAbiKey) {
+    if ((entry.abiKey ?? "") !== expectedAbiKey || (entry.module == null && !entry.lazy)) {
       evictEntry(key, entry.module == null);
       return undefined;
     }
+    const mod = entry.module ?? materializeEntry(key, entry);
+    if (mod === null) return undefined;
     touchLru(key, entry, true);
     lastKey = key;
     lastEntry = entry;
     lastLen = -1;
-    return entry.module;
+    return mod;
   }
 
   function set(hash, module, bytes = null) {
