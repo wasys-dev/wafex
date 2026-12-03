@@ -192,6 +192,8 @@ const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   140: "bc4-r-snorm",
   141: "bc5-rg-unorm",
   142: "bc5-rg-snorm",
+  143: "bc6h-rgb-ufloat",
+  144: "bc6h-rgb-float",
   145: "bc7-rgba-unorm",
   146: "bc7-rgba-unorm-srgb",
 });
@@ -4575,11 +4577,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const stride = Math.max(16, (Number.isFinite(cmd.stride) ? (cmd.stride || 16) : 16) & ~3);
             const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 16 ? Math.floor((bufSize - baseOff - 16) / stride) + 1 : 0)
-                : Math.trunc(cmd.drawCount);
-            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
+                : reqCount;
+            const count = Math.min(reqCount, maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 for (let i = 0; i < count; i++) {
@@ -4602,11 +4605,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const stride = Math.max(20, (Number.isFinite(cmd.stride) ? (cmd.stride || 20) : 20) & ~3);
             const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 20 ? Math.floor((bufSize - baseOff - 20) / stride) + 1 : 0)
-                : Math.trunc(cmd.drawCount);
-            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
+                : reqCount;
+            const count = Math.min(reqCount, maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 if (
@@ -4691,8 +4695,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               dynamicState.stencilTestEnable = Boolean(cmd.value0);
               break;
             case 7:
-              if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
-              dynamicState.vertexStrides.set(cmd.value0, (cmd.value1 >>> 0) & ~3);
+              if (Number.isFinite(cmd.value0) && cmd.value0 >= 0 && cmd.value0 < 8) {
+                if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
+                const maxStride = device.limits?.maxVertexBufferArrayStride || 2048;
+                const rawStride = Number.isFinite(cmd.value1) ? ((cmd.value1 >>> 0) & ~3) : 0;
+                dynamicState.vertexStrides.set(Math.floor(cmd.value0), Math.min(maxStride, rawStride));
+              }
               break;
             case 8:
               dynamicState.blendEnable = Boolean(cmd.value0);
