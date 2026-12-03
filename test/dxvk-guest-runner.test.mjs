@@ -129,6 +129,9 @@ test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for win
   assert.match(src, /dump_wineserver_tmp_dirs\(/);
   assert.match(src, /DXVK_WINESERVER_TMP/);
   assert.match(src, /DXVK_WINESERVER_READY=1/);
+  assert.match(src, /DXVK_WINESERVER_SOCK=%s/);
+  assert.match(src, /DXVK_WINEPREFIX_STAT/);
+  assert.match(src, /DXVK_WINESERVER_DIR_MISMATCH/);
 });
 
 test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () => {

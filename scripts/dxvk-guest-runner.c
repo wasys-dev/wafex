@@ -224,7 +224,7 @@ static int is_wine_tmp_dir_name(const char* name) {
   return strncmp(name, ".wine-", 6) == 0 || strncmp(name, "wine-", 5) == 0;
 }
 
-static int has_wineserver_socket(void) {
+static int has_wineserver_socket(char* sock_out, size_t sock_out_sz, char* server_dir_out, size_t server_dir_out_sz) {
   DIR* d = opendir("/tmp");
   if (!d) return 0;
   struct dirent* e;
@@ -243,6 +243,12 @@ static int has_wineserver_socket(void) {
       if (sn <= 0 || (size_t)sn >= sizeof(sock_path)) continue;
       struct stat st;
       if (stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode)) {
+        if (sock_out && sock_out_sz > 0) {
+          snprintf(sock_out, sock_out_sz, "%s", sock_path);
+        }
+        if (server_dir_out && server_dir_out_sz > 0) {
+          snprintf(server_dir_out, server_dir_out_sz, "%s", se->d_name);
+        }
         closedir(wd);
         closedir(d);
         return 1;
@@ -709,7 +715,9 @@ int main(void) {
   }
 
   if (ws_pid > 0) {
-    int ws_ready = has_wineserver_socket();
+    char ws_sock_path[1024] = {0};
+    char ws_server_dir[256] = {0};
+    int ws_ready = has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir));
     int ws_exited = 0;
     int ws_i = 0;
     for (; ws_i < 300 && !ws_ready; ++ws_i) {
@@ -722,21 +730,37 @@ int main(void) {
         ws_exited = 1;
         break;
       }
-      if (has_wineserver_socket()) {
+      if (has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir))) {
         ws_ready = 1;
         break;
       }
       usleep(50000);
     }
+    struct stat wp_st;
+    char expected_server_dir[128] = {0};
+    if (stat("/tmp/wineprefix", &wp_st) == 0) {
+      snprintf(expected_server_dir, sizeof(expected_server_dir), "server-%llx-%llx",
+               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino);
+      log_line("DXVK_WINEPREFIX_STAT dev=%llx ino=%llx uid=%u expected=%s",
+               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino,
+               (unsigned)getuid(), expected_server_dir);
+    } else {
+      log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, (unsigned)getuid());
+    }
     if (ws_ready) {
       log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.05);
+      log_line("DXVK_WINESERVER_SOCK=%s", ws_sock_path);
+      if (expected_server_dir[0] != '\0' && ws_server_dir[0] != '\0' &&
+          strcmp(ws_server_dir, expected_server_dir) != 0) {
+        log_line("DXVK_WINESERVER_DIR_MISMATCH matched=%s expected=%s", ws_server_dir, expected_server_dir);
+      }
     } else {
       if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       if (!ws_exited) {
         log_line("DXVK_WINESERVER_READY=0 reason=socket-timeout");
       }
-      dump_wineserver_tmp_dirs();
     }
+    dump_wineserver_tmp_dirs();
   }
 
   int exp_pipe[2];
