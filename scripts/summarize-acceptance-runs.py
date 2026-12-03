@@ -362,8 +362,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         expected_rounds = parse_expected_profile_rounds(args.expect_profile_rounds)
-        if args.out_json is not None and args.markdown_out is not None and args.out_json.resolve() == args.markdown_out.resolve():
-            raise ValueError("--out-json and --markdown-out must not point to the same file")
+        out_specs = [
+            (flag, getattr(args, attr))
+            for flag, attr in (("--out-json", "out_json"), ("--markdown-out", "markdown_out"), ("--out", "out"))
+            if getattr(args, attr) is not None
+        ]
+        seen_out: dict[Path, str] = {}
+        for flag, out_path in out_specs:
+            if out_path.exists() and out_path.is_dir():
+                raise ValueError(f"{flag} points to a directory: {out_path}")
+            resolved = out_path.resolve()
+            if resolved in seen_out:
+                raise ValueError(f"{seen_out[resolved]} and {flag} must not point to the same file")
+            seen_out[resolved] = flag
         specs = [*args.inputs, *expand_log_globs(args.log_glob)]
         if not specs:
             raise ValueError("provide at least one input path or --log-glob pattern")

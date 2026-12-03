@@ -706,3 +706,66 @@ test("summarize-acceptance-runs.py isolates negative runs from positive --expect
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py handles missing input file, empty rounds array, and output directory/collision guards", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-edge-"));
+  try {
+    const emptyRoundsPath = path.join(dir, "empty-rounds.json");
+    const mdOut = path.join(dir, "report.md");
+    const jsonOut = path.join(dir, "report.json");
+    fs.writeFileSync(
+      emptyRoundsPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-probe",
+        ok: true,
+        app_exit: 0,
+        rounds: [],
+        gpu_presents: 4,
+      }),
+      "utf8",
+    );
+
+    // 1. Empty rounds array with --include-round-details --markdown-out --out-json
+    const emptyRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, emptyRoundsPath, "--include-round-details", "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(emptyRes.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.doesNotMatch(md, /## Per-Round Details/);
+    assert.equal(agg.rows[0].rounds, 0);
+    assert.deepEqual(agg.rows[0].round_details, []);
+
+    // 2. Missing input file in input list exits 2 cleanly without traceback
+    const missingRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, emptyRoundsPath, path.join(dir, "does-not-exist.json")],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingRes.status, 2);
+    assert.match(missingRes.stderr, /^summarize-acceptance-runs:/);
+    assert.doesNotMatch(missingRes.stderr, /Traceback/);
+
+    // 3. Directory --out-json and --out == --out-json collision exit 2 cleanly
+    const dirOutRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, emptyRoundsPath, "--out-json", dir],
+      { encoding: "utf8" },
+    );
+    assert.equal(dirOutRes.status, 2);
+    assert.match(dirOutRes.stderr, /--out-json points to a directory/);
+
+    const collideOutRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, emptyRoundsPath, "--out-json", jsonOut, "--out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(collideOutRes.status, 2);
+    assert.match(collideOutRes.stderr, /--out-json and --out must not point to the same file/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
