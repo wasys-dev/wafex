@@ -189,7 +189,9 @@ const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   137: "bc3-rgba-unorm",
   138: "bc3-rgba-unorm-srgb",
   139: "bc4-r-unorm",
+  140: "bc4-r-snorm",
   141: "bc5-rg-unorm",
+  142: "bc5-rg-snorm",
   145: "bc7-rgba-unorm",
   146: "bc7-rgba-unorm-srgb",
 });
@@ -3551,11 +3553,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               origin: { x: 0, y: 0, z: arrayLayer },
             };
             const shadow = state.bufferShadow.get(cmd.bufferId);
-            const neededBytes = rawBpr * rowsPerImage;
+            const bufOff = Math.max(0, cmd.bufferOffset || 0);
+            const neededBytes = rawBpr * rowsPerImage * copyD;
             if (
               rawBpr % 256 !== 0 &&
               shadow &&
-              cmd.bufferOffset + neededBytes <= shadow.byteLength &&
+              bufOff + neededBytes <= shadow.byteLength &&
               typeof device.queue?.writeTexture === "function"
             ) {
               if (didRecordEncoderWork) {
@@ -3563,7 +3566,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               device.queue.writeTexture(
                 dst,
-                copyNonShared(shadow.subarray(cmd.bufferOffset, cmd.bufferOffset + neededBytes)),
+                copyNonShared(shadow.subarray(bufOff, bufOff + neededBytes)),
                 { bytesPerRow: rawBpr, rowsPerImage },
                 copySize,
               );
@@ -3576,7 +3579,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 enc.copyBufferToTexture(
                   {
                     buffer: buf,
-                    offset: Math.max(0, cmd.bufferOffset || 0) & ~3,
+                    offset: bufOff & ~3,
                     bytesPerRow: (rawBpr + 255) & ~255,
                     rowsPerImage,
                   },
@@ -4676,13 +4679,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const is3d = srcTex.dimension === "3d";
             const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
-            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const mipLevel = Math.min(Math.max(0, cmd.mipLevel || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const mipW = srcMeta?.width ? Math.max(1, srcMeta.width >> mipLevel) : cmd.width;
             const mipH = srcMeta?.height ? Math.max(1, srcMeta.height >> mipLevel) : cmd.height;
+            const rawD = srcMeta?.depthOrLayers || 1;
+            const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
             const w = Math.max(1, Math.min(cmd.width, mipW));
             const h = Math.max(1, Math.min(cmd.height, mipH));
-            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const arrayLayer = Math.min(Math.max(0, cmd.arrayLayer || 0), Math.max(0, mipD - 1));
+            const copyD = Math.max(1, Math.min(Math.max(1, cmd.depth || 1), mipD - arrayLayer));
             const blockBytes =
               srcMeta?.format?.startsWith("bc1") || srcMeta?.format?.startsWith("bc4") ? 8 : 16;
             const texelBytes = webGpuTexelBytes(srcMeta?.format);
@@ -4694,8 +4701,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const minRows = isCompressed ? Math.max(1, Math.ceil(h / 4)) : h;
             const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
             const copySize = isCompressed
-              ? [Math.max(4, (w + 3) & ~3), Math.max(4, (h + 3) & ~3), 1]
-              : [w, h, 1];
+              ? [Math.max(4, (w + 3) & ~3), Math.max(4, (h + 3) & ~3), copyD]
+              : [w, h, copyD];
             const dstOffset = Math.max(0, cmd.dstOffset || 0);
             const enc = ensureEncoder();
             const srcCopy = {
@@ -4716,7 +4723,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               );
               didRecordEncoderWork = true;
             } else {
-              const needed = alignedBpr * minRows;
+              const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+              const needed = alignedBpr * totalRows;
               if (!state.readbackScratch || state.readbackScratchSize < needed) {
                 state.readbackScratch?.destroy?.();
                 state.readbackScratch = device.createBuffer({
@@ -4737,20 +4745,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               );
               const dstBufSize = state.bufferSizes.get(cmd.dstBufferId) || Infinity;
               const rowCopyBytes = (rawBpr + 3) & ~3;
-              for (let row = 0; row < minRows; row++) {
-                const dstOff = (dstOffset + row * rawBpr) & ~3;
-                const maxAvail = Number.isFinite(dstBufSize)
-                  ? Math.max(0, (dstBufSize - dstOff) & ~3)
-                  : rowCopyBytes;
-                const copyLen = Math.min(rowCopyBytes, maxAvail);
-                if (copyLen > 0) {
-                  enc.copyBufferToBuffer?.(
-                    state.readbackScratch,
-                    row * alignedBpr,
-                    dstBuf,
-                    dstOff,
-                    copyLen,
-                  );
+              for (let z = 0; z < copyD; z++) {
+                for (let row = 0; row < minRows; row++) {
+                  const linearRow = z * rowsPerImage + row;
+                  const dstOff = (dstOffset + linearRow * rawBpr) & ~3;
+                  const maxAvail = Number.isFinite(dstBufSize)
+                    ? Math.max(0, (dstBufSize - dstOff) & ~3)
+                    : rowCopyBytes;
+                  const copyLen = Math.min(rowCopyBytes, maxAvail);
+                  if (copyLen > 0) {
+                    enc.copyBufferToBuffer?.(
+                      state.readbackScratch,
+                      linearRow * alignedBpr,
+                      dstBuf,
+                      dstOff,
+                      copyLen,
+                    );
+                  }
                 }
               }
               didRecordEncoderWork = true;
