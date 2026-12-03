@@ -7449,3 +7449,71 @@ test("VulkanWebGPUExecutor enforces depthReadOnly/stencilReadOnly and NaN/clamp 
   assert.equal(rpDescs[1].depthStencilAttachment.stencilLoadOp, undefined);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards COPY_IMAGE/BLIT_IMAGE depth/stencil aspectMask mismatches and forwards 3D origin.z/depthOrArrayLayers", () => {
+  const copyTexCalls = [];
+  const fakeDevice = {
+    features: new Set(["depth32float-stencil8"]),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, extent) => {
+        copyTexCalls.push({ src, dst, extent });
+      },
+      beginRenderPass: () => ({ end: () => {} }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 1: color rgba8unorm (37), 2: depth32float (126), 3: depth32float (126), 4: stencil8 (127), 5: stencil8 (127)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 126, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 16, height: 16, depthOrLayers: 1, vkFormat: 126, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 16, height: 16, depthOrLayers: 1, vkFormat: 127, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 16, height: 16, depthOrLayers: 1, vkFormat: 127, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    // 6, 7: 3D rgba8unorm 16x16x8 (mip 1 -> 8x8x4)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 6, width: 16, height: 16, depthOrLayers: 8, vkFormat: 37, usage: 0x10, mipLevels: 2, imageType: 2, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 7, width: 16, height: 16, depthOrLayers: 8, vkFormat: 37, usage: 0x10, mipLevels: 2, imageType: 2, samples: 1 },
+    // Invalid: depth <-> color, stencil aspect on depth32float, depth aspect on stencil8, color aspect on depth32float -> all skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 2, dstImageId: 1, width: 8, height: 8, srcX: 0, srcY: 0, dstX: 0, dstY: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 2, dstImageId: 1, srcX0: 0, srcY0: 0, srcX1: 8, srcY1: 8, dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 2, dstImageId: 3, width: 8, height: 8, srcX: 0, srcY: 0, dstX: 0, dstY: 0, aspectMask: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 4, dstImageId: 5, width: 8, height: 8, srcX: 0, srcY: 0, dstX: 0, dstY: 0, aspectMask: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 2, dstImageId: 3, srcX0: 0, srcY0: 0, srcX1: 8, srcY1: 8, dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8, aspectMask: 1 },
+    // Valid: depth32float -> depth32float (aspectMask=2) and stencil8 -> stencil8 (aspectMask=4)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 2, dstImageId: 3, width: 8, height: 8, srcX: 0, srcY: 0, dstX: 0, dstY: 0, aspectMask: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 4, dstImageId: 5, srcX0: 0, srcY0: 0, srcX1: 8, srcY1: 8, dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8, aspectMask: 4 },
+    // Valid: 3D BLIT_IMAGE with srcZ=1, dstZ=2, depth=3 at mip 1 (max depth=4 -> clamped to 2)
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 6, dstImageId: 7, srcX0: 0, srcY0: 0, srcX1: 8, srcY1: 8, dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8, srcMip: 1, dstMip: 1, srcZ: 1, dstZ: 2, depth: 3 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(copyTexCalls.length, 3);
+  assert.equal(copyTexCalls[0].src.texture.format, "depth32float");
+  assert.equal(copyTexCalls[1].src.texture.format, "stencil8");
+  assert.equal(copyTexCalls[2].src.origin.z, 1);
+  assert.equal(copyTexCalls[2].dst.origin.z, 2);
+  assert.equal(copyTexCalls[2].extent.depthOrArrayLayers, 2);
+  ex.destroy();
+});
