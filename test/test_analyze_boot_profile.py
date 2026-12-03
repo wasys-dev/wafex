@@ -336,6 +336,35 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `ntdll.so` | 1200 | 1 |", md)
         self.assertIn("idbTransactions=`4`, idbCommittedTransactions=`3`, bytesSaved=`524288`", md)
 
+    def test_mmap_eexist_by_module_and_gpu_wgsl_diagnostics(self) -> None:
+        log = "\n".join(
+            [
+                "[+  1.00s] [fex-mmap] tid=76 seq=1 sys=9 ret=0xffffffffffffffef err=-17 mod=/usr/lib/wine/x86_64-unix/ntdll.so+0x10",
+                "[+  2.00s] [fex-mmap] tid=76 seq=2 sys=9 ret=0xffffffffffffffef err=-17 mod=/usr/lib/wine/x86_64-unix/ntdll.so+0x20",
+                "[+  3.00s] [fex-mmap] tid=80 seq=3 sys=9 ret=0xffffffffffffffef err=-17 mod=/usr/lib/libc.so.6+0x30",
+                "[+  4.00s] [vulkan-webgpu] uncapturederror: WebGPU validation error in shader",
+                "[+  5.00s] [fex-gpu-worker] WGSL warning: truncated bitcast",
+                "[+  6.00s] GPU_STATUS: ready=1 presents=14 backend=webgpu",
+            ]
+        )
+        report = mod.parse_boot_log_text(log)
+        self.assertEqual(report["mmap"]["total_eexist_retries"], 3)
+        self.assertEqual(
+            report["mmap"]["eexist_by_module"],
+            [
+                {"module": "ntdll.so", "eexist_retries": 2},
+                {"module": "libc.so.6", "eexist_retries": 1},
+            ],
+        )
+        self.assertEqual(
+            report["gpu"],
+            {"gpu_presents": 14, "uncapturederror_count": 1, "wgsl_gpu_warning_count": 2},
+        )
+        md = mod.format_markdown_report(report)
+        self.assertIn("| `ntdll.so` | 2 |", md)
+        self.assertIn("### GPU / WGSL Diagnostics", md)
+        self.assertIn("gpu_presents=`14`, uncapturederror=`1`, wgsl_gpu_warnings=`2`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,12 @@ RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
 RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
 RE_SAMPLE = re.compile(r"\[fex-sample\]\s+(.*)")
 RE_MMAP = re.compile(r"\[fex-mmap\]\s+(.*)")
+RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
+RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
+RE_WGSL_GPU_WARN = re.compile(
+    r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
+    re.IGNORECASE,
+)
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
 
@@ -67,8 +73,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     spin_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "syscalls": 0})
     sample_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "dt_ms": 0})
     mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
+    mmap_eexist_by_mod: dict[str, int] = defaultdict(int)
     total_mmap_events = 0
     total_mmap_eexist = 0
+    uncaptured_errors = 0
+    wgsl_gpu_warnings = 0
+    gpu_presents: int | None = None
     wineserver_info: dict[str, Any] = {
         "ready": None,
         "elapsed_s": None,
@@ -157,12 +167,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             sample_by_mod[mod]["dt_ms"] += dt_ms
             continue
 
+        if RE_UNCAPTURED_ERROR.search(line):
+            uncaptured_errors += 1
+        if RE_WGSL_GPU_WARN.search(line):
+            wgsl_gpu_warnings += 1
+        if ("GPU_STATUS:" in line or "#gpu-status" in line or "[fex-webgpu]" in line or "[fex-gpu-worker]" in line) and (
+            pm := RE_GPU_PRESENTS.search(line)
+        ):
+            gpu_presents = int(pm.group(1))
+
         if m := RE_MMAP.search(line):
             total_mmap_events += 1
             kv = parse_kv_fields(m.group(1))
             if kv.get("err") == "-17":
                 tid = kv.get("tid", "?")
+                mod = normalize_module(kv.get("mod"))
                 mmap_eexist_by_tid[tid] += 1
+                mmap_eexist_by_mod[mod] += 1
                 total_mmap_eexist += 1
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
@@ -179,6 +200,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     mmap_tid_list = [
         {"tid": tid, "eexist_retries": cnt}
         for tid, cnt in sorted(mmap_eexist_by_tid.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    mmap_mod_list = [
+        {"module": mod, "eexist_retries": cnt}
+        for mod, cnt in sorted(mmap_eexist_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     code_cache_summary: dict[str, Any] | None = None
     if isinstance(code_cache_stats, dict):
@@ -221,6 +246,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "total_events": total_mmap_events,
             "total_eexist_retries": total_mmap_eexist,
             "eexist_by_tid": mmap_tid_list,
+            "eexist_by_module": mmap_mod_list,
+        },
+        "gpu": {
+            "gpu_presents": gpu_presents,
+            "uncapturederror_count": uncaptured_errors,
+            "wgsl_gpu_warning_count": wgsl_gpu_warnings,
         },
         "wineserver": wineserver_info,
         "code_cache_stats": code_cache_stats,
@@ -348,6 +379,26 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| {row['tid']} | {row['eexist_retries']} |")
     if not report["mmap"]["eexist_by_tid"]:
         lines.append("| - | 0 |")
+    if report["mmap"].get("eexist_by_module"):
+        lines += [
+            "",
+            "| module | EEXIST retries |",
+            "| --- | ---: |",
+        ]
+        for row in report["mmap"]["eexist_by_module"][:10]:
+            lines.append(f"| `{row['module']}` | {row['eexist_retries']} |")
+
+    gpu = report.get("gpu") or {}
+    if (
+        gpu.get("gpu_presents") is not None
+        or (gpu.get("uncapturederror_count") or 0) > 0
+        or (gpu.get("wgsl_gpu_warning_count") or 0) > 0
+    ):
+        lines += [
+            "",
+            "### GPU / WGSL Diagnostics",
+            f"- gpu_presents=`{gpu.get('gpu_presents')}`, uncapturederror=`{gpu.get('uncapturederror_count')}`, wgsl_gpu_warnings=`{gpu.get('wgsl_gpu_warning_count')}`",
+        ]
 
     ws = report.get("wineserver") or {}
     if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat")):
