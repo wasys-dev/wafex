@@ -1676,6 +1676,7 @@ def sync_runtime_dir(args):
         if node_exe:
             check_targets = [
                 worker_js,
+                *([index_js] if index_patched else []),
                 *(code_arena_dir / f"{name}.js" for name in ARENA_SOURCES),
                 *runtime_check_targets,
             ]
@@ -1695,6 +1696,7 @@ def sync_runtime_dir(args):
                 "runtimeDir": str(resolved),
                 "distroRevision": manifest["distroRevision"],
                 "workerPatched": worker_patched,
+                "indexPatched": index_patched,
                 "runnerSynced": runner_synced,
                 "runtimeModulesSynced": runtime_modules_synced,
                 "syncedFiles": synced_files,

@@ -3596,6 +3596,19 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
       "utf8",
     );
     fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      [
+        "function handle(message) {",
+        "    switch (message.type) {",
+        '                        case "worker_exit": {',
+        "                            break;",
+        "                        }",
+        "    }",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
     fs.writeFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
     fs.writeFileSync(path.join(runtimeDir, "private-gpu", "VulkanWebGPUExecutor.js"), "// stale", "utf8");
     fs.writeFileSync(path.join(kernelDist, "private-audio", "WebAudioPlayer.js"), "// stale", "utf8");
@@ -3615,14 +3628,19 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
     assert.equal(outArenaOnly.runtimeModulesSynced, 0);
     assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), "// stale");
 
-    // 2. --update-runtime-only syncs VulkanWebGPUExecutor.js and WebAudioPlayer.js into both kernel/dist and runtime
+    // 2. --update-runtime-only syncs VulkanWebGPUExecutor.js, WebAudioPlayer.js, worker.js, index.js, and runner
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html>stale-runner</html>", "utf8");
     const outRuntime = JSON.parse(
       execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-runtime-only"], {
         encoding: "utf8",
       }),
     );
     assert.equal(outRuntime.ok, true);
+    assert.equal(outRuntime.runnerSynced, true);
+    assert.equal(outRuntime.indexPatched, false);
     assert.ok(outRuntime.runtimeModulesSynced >= 16);
+    assert.match(fs.readFileSync(path.join(kernelDist, "index.js"), "utf8"), /case "code_cache_put":/);
+    assert.match(fs.readFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "utf8"), /probeCodeCache/);
     const expectedVulkan = fs.readFileSync(path.join(repoRoot, "runtime/private-gpu/VulkanWebGPUExecutor.js"), "utf8");
     const expectedAudio = fs.readFileSync(path.join(repoRoot, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
     assert.equal(fs.readFileSync(path.join(kernelDist, "private-gpu", "VulkanWebGPUExecutor.js"), "utf8"), expectedVulkan);
