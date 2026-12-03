@@ -10,7 +10,7 @@ import test from "node:test";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-input-probe.py");
 
-function assertValidPe32Plus(exePath) {
+function assertValidPe32Plus(exePath, { expectPostMessage = true } = {}) {
   const bytes = fs.readFileSync(exePath);
   assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
   assert.equal(bytes[0], 0x4d); // 'M'
@@ -22,7 +22,9 @@ function assertValidPe32Plus(exePath) {
   assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
   assert.ok(bytes.includes(Buffer.from("INPUT_PROBE_OK\n")), "expected INPUT_PROBE_OK string");
   assert.ok(bytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
-  assert.ok(bytes.includes(Buffer.from("PostMessageA")), "expected PostMessageA import");
+  if (expectPostMessage) {
+    assert.ok(bytes.includes(Buffer.from("PostMessageA")), "expected PostMessageA import");
+  }
   assert.ok(bytes.includes(Buffer.from("PeekMessageA")), "expected PeekMessageA import");
   assert.ok(bytes.includes(Buffer.from("DispatchMessageA")), "expected DispatchMessageA import");
 }
@@ -40,10 +42,25 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
     assert.equal(mf.format, "PE32+");
     assert.equal(mf.machine, "AMD64");
     assert.equal(mf.marker, "INPUT_PROBE_OK");
+    assert.deepEqual(mf.markers, ["INPUT_KEY_OK", "INPUT_MOUSE_MOVE_OK", "INPUT_MOUSE_CLICK_OK", "INPUT_PROBE_OK"]);
+    assert.equal(mf.external, false);
     assert.equal(mf.holdMs, 50);
-    assert.deepEqual(mf.defines, { INPUT_PROBE_HOLD_MS: 50 });
+    assert.deepEqual(mf.defines, { INPUT_PROBE_HOLD_MS: 50, INPUT_PROBE_SELF_POST: 1, INPUT_PROBE_TIMEOUT_MS: 15000 });
     assert.deepEqual(mf.events, ["WM_KEYDOWN", "WM_MOUSEMOVE", "WM_LBUTTONDOWN"]);
     assert.equal(mf.dryRun, true);
+
+    const extMfPath = path.join(tmpDir, "ext_manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--external", "--timeout-ms", "8000", "--dry-run", "--manifest-out", extMfPath], {
+      stdio: "pipe",
+    });
+    const extMf = JSON.parse(fs.readFileSync(extMfPath, "utf8"));
+    assert.equal(extMf.external, true);
+    assert.equal(extMf.timeoutMs, 8000);
+    assert.equal(extMf.defines.INPUT_PROBE_SELF_POST, 0);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--timeout-ms", "50", "--dry-run"], { stdio: "pipe" });
+    });
 
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
@@ -66,6 +83,11 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
   const src = fs.readFileSync(BUILD_SCRIPT, "utf8");
   assert.match(src, /0x0201u\s*\/\*\s*WM_LBUTTONDOWN\s*\*\//);
   assert.match(src, /#if INPUT_PROBE_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)INPUT_PROBE_HOLD_MS\)/);
+  assert.match(src, /SetForegroundWindow\(hwnd\)/);
+  assert.match(src, /SetFocus\(hwnd\)/);
+  assert.match(src, /INPUT_KEY_OK/);
+  assert.match(src, /INPUT_MOUSE_MOVE_OK/);
+  assert.match(src, /INPUT_MOUSE_CLICK_OK/);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "input-probe-build-"));
   try {
     const exePath = path.join(tmpDir, "input_probe.exe");
@@ -76,6 +98,12 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
     assert.equal(mf.dryRun, false);
     assert.ok(mf.sizeBytes > 0);
     assert.ok(mf.sha256);
+
+    const extExe = path.join(tmpDir, "input_probe_ext.exe");
+    execFileSync("python3", [BUILD_SCRIPT, "--external", "--timeout-ms", "5000", "--output", extExe], { stdio: "pipe" });
+    assertValidPe32Plus(extExe, { expectPostMessage: false });
+    const extBytes = fs.readFileSync(extExe);
+    assert.ok(extBytes.includes(Buffer.from("INPUT_PROBE_READY\n")), "expected INPUT_PROBE_READY string");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
