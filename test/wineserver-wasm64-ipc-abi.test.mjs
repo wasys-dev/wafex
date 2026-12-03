@@ -56,6 +56,8 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /sizeof\(struct cmsghdr\) == 16/);
     assert.match(compatCheck, /CMSG_LEN\(sizeof\(int\)\) == 20/);
     assert.match(compatCheck, /CMSG_SPACE\(sizeof\(int\)\) == 24/);
+    assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
+    assert.match(compatCheck, /#define sysconf\(name\) fex_wasm64_wineserver_sysconf\(name\)/);
 
     // Verify Stage 2 configure receives ac_cv_func_epoll_create=yes
     const wineSrc = path.join(tmpDir, "wine-src");

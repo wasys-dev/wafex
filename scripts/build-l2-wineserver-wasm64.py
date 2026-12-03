@@ -181,6 +181,7 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#undef FEX_WASM64_RESTORE_X86_64\n"
         "#endif\n"
         "#include <sys/socket.h>\n"
+        "#include <unistd.h>\n"
         "_Static_assert(sizeof(dev_t) >= 4, \"dev_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(ino_t) >= 4, \"ino_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(struct epoll_event) == 16, \"wasm64 kernel struct epoll_event must be 16 bytes (unpacked)\");\n"
@@ -196,6 +197,13 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "  errno = ENOSYS;\n"
         "  return -1;\n"
         "}\n"
+        "/* Windows x86_64 PEs use 4 KiB SectionAlignment; returning 64 KiB from sysconf(_SC_PAGESIZE)\n"
+        " * forces IMAGE_FLAGS_ImageMappedFlat in server/mapping.c and c000007b in ntdll. */\n"
+        "static inline long fex_wasm64_wineserver_sysconf(int name) {\n"
+        "  if (name == _SC_PAGESIZE) return 4096L;\n"
+        "  return sysconf(name);\n"
+        "}\n"
+        "#define sysconf(name) fex_wasm64_wineserver_sysconf(name)\n"
         "#endif\n"
         "#endif\n",
         encoding="utf-8",
