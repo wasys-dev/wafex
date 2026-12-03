@@ -4102,3 +4102,70 @@ test("VulkanWebGPUExecutor maps full alpha blend factors/ops, guards RTT self-sa
   assert.equal(drawOps.length, 3);
   assert.deepEqual(drawOps[2], ["drawIdx", 12, 2, 3, 1, 0]);
 });
+
+test("VulkanWebGPUExecutor hardens VK_UPLOAD_STAGING padding/flush/Infinity, VK_CMD_COPY_BUFFER bounds, and dynamic VB/IB Infinity offsets", () => {
+  const timeline = [];
+  const copyBufferCalls = [];
+  const vbCalls = [];
+  const ibCalls = [];
+
+  const mockDev = {
+    queue: {
+      writeBuffer: (_buf, off, data) => timeline.push(`write:${off}:${data.byteLength}`),
+      submit: () => timeline.push("submit"),
+    },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (_s, so, _d, doff, sz) => {
+        timeline.push(`copy:${so}:${doff}:${sz}`);
+        copyBufferCalls.push({ so, doff, sz });
+      },
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setVertexBuffer: (slot, _buf, off) => vbCalls.push({ slot, off }),
+        setIndexBuffer: (_buf, fmt, off) => ibCalls.push({ fmt, off }),
+        drawIndexed: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 12, usage: 0x40 },
+    // Copy 1->2 with unaligned offsets/size (srcOff=2->0, dstOff=6->4, size=10->12 clamped to 12-4=8)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 2, dstOffset: 6, sizeBytes: 10 },
+    // Same-buffer copy and Infinity sizeBytes must be skipped cleanly
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 1, srcOffset: 0, dstOffset: 4, sizeBytes: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: Number.POSITIVE_INFINITY },
+    // VK_UPLOAD_STAGING after recorded copy must flush encoder first, and pad unaligned 2..8 to 0..8
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 2, data: new Uint8Array([1, 2, 3, 4, 5, 6]) },
+    // Out-of-bounds / Infinity dstOffset must be skipped cleanly
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: Number.POSITIVE_INFINITY, data: new Uint8Array([9, 9, 9, 9]) },
+    // Dynamic VB/IB binding with Infinity/NaN offsets clamped to 0, and deduplicated repeated bind
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: Number.POSITIVE_INFINITY },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: Number.NaN, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 4, indexType: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(copyBufferCalls, [{ so: 0, doff: 4, sz: 8 }]);
+  // copy -> submit (flushed before writeBuffer) -> write:0:8 -> submit (batch end)
+  assert.deepEqual(timeline.slice(0, 3), ["copy:0:4:8", "submit", "write:0:8"]);
+  assert.deepEqual(vbCalls, [{ slot: 0, off: 0 }]);
+  assert.deepEqual(ibCalls, [
+    { fmt: "uint16", off: 0 },
+    { fmt: "uint32", off: 4 },
+  ]);
+});

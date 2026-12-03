@@ -3066,7 +3066,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           const buf = state.buffers.get(cmd.bufferId);
           const dataLen = cmd.data?.byteLength || 0;
-          const dstOff = Math.max(0, cmd.dstOffset || 0);
+          const dstOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
           const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
           const bufSize = Math.max(bufLimit, dstOff + dataLen);
           let shadow = state.bufferShadow.get(cmd.bufferId);
@@ -4165,7 +4165,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (slot >= maxVb) break;
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
-            let offset = Math.max(0, cmd.offsetBytes || 0);
+            let offset = Number.isFinite(cmd.offsetBytes) ? Math.max(0, Math.trunc(cmd.offsetBytes)) : 0;
             offset = offset - (offset % 4);
             cmdBoundVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
             if (renderPass) {
@@ -5106,9 +5106,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           endRender();
           const srcBuf = getBufferFast(cmd.srcBufferId);
           const dstBuf = getBufferFast(cmd.dstBufferId);
-          if (srcBuf && dstBuf && cmd.sizeBytes > 0) {
-            const rawSrcOff = Math.max(0, cmd.srcOffset || 0);
-            const rawDstOff = Math.max(0, cmd.dstOffset || 0);
+          if (srcBuf && dstBuf && Number.isFinite(cmd.sizeBytes) && cmd.sizeBytes > 0) {
+            const rawSrcOff = Number.isFinite(cmd.srcOffset) ? Math.max(0, Math.trunc(cmd.srcOffset)) : 0;
+            const rawDstOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
             const srcOff = rawSrcOff - (rawSrcOff % 4);
             const dstOff = rawDstOff - (rawDstOff % 4);
             const srcLimit = state.bufferSizes.get(cmd.srcBufferId);
