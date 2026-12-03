@@ -183,6 +183,10 @@ def _evaluate_single_round(
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                 err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
                 failures.append(f"{prefix}pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+            else:
+                nb_count = pixel_check.get("nonBgCount")
+                if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
+                    failures.append(f"{prefix}pixel_check.nonBgCount={nb_count}, expected > 1")
 
 
 def evaluate_acceptance(
@@ -209,6 +213,7 @@ def evaluate_acceptance(
     if not isinstance(page_errors, list) or len(page_errors) > 0:
         failures.append(f"page_errors must be empty, got {page_errors!r}")
 
+    round_summaries: list[dict[str, object]] = []
     rounds = payload.get("rounds")
     if isinstance(rounds, list) and len(rounds) > 0:
         for idx, r in enumerate(rounds):
@@ -216,6 +221,32 @@ def evaluate_acceptance(
                 failures.append(f"round {idx + 1}: entry must be an object")
                 continue
             _evaluate_single_round(r, idx, required_markers, require_gpu_presents, mode, profile, failures)
+            geom = r.get("geometry_check")
+            px = r.get("pixel_check")
+            non_bg_count = None
+            non_bg_bbox = None
+            if isinstance(px, dict):
+                if isinstance(px.get("nonBgCount"), int) and not isinstance(px.get("nonBgCount"), bool):
+                    non_bg_count = px.get("nonBgCount")
+                if isinstance(px.get("nonBgBBox"), list) or px.get("nonBgBBox") is None:
+                    non_bg_bbox = px.get("nonBgBBox")
+            if non_bg_count is None and isinstance(geom, dict):
+                if isinstance(geom.get("nonBg"), int) and not isinstance(geom.get("nonBg"), bool):
+                    non_bg_count = geom.get("nonBg")
+            round_summaries.append(
+                {
+                    "round": r.get("round", idx + 1),
+                    "result": r.get("result"),
+                    "app_exit": r.get("app_exit"),
+                    "gpu_presents": r.get("gpu_presents_delta"),
+                    "machine_closed": r.get("machine_closed") is True,
+                    "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
+                    "nonBgCount": non_bg_count,
+                    "nonBgBBox": non_bg_bbox,
+                    "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
+                    "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
+                }
+            )
         app_exit = payload.get("app_exit", rounds[-1].get("app_exit") if isinstance(rounds[-1], dict) else None)
         gpu_presents = sum(
             r.get("gpu_presents_delta", 0)
@@ -269,6 +300,7 @@ def evaluate_acceptance(
         "result": result_val,
         "app_exit": app_exit,
         "rounds_count": len(rounds) if isinstance(rounds, list) else 0,
+        "rounds": round_summaries,
         "gpu_presents": gpu_presents,
         "canvas_non_zero": canvas_non_zero,
         "page_errors_count": len(page_errors) if isinstance(page_errors, list) else -1,
@@ -300,8 +332,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
+    parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument("--self-test-eval", type=Path, help="Evaluate a saved acceptance JSON payload and exit")
     return parser
+
+
+def build_runner_url(port: int, args: argparse.Namespace) -> str:
+    disk_q = "&disk=opfs&opfsName=dxvk-accept.img&opfsReset=1" if args.disk_img is not None else ""
+    gpu_trace_q = "&gpuTrace=1" if getattr(args, "gpu_trace", False) else ""
+    return (
+        f"http://127.0.0.1:{port}/"
+        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{disk_q}{gpu_trace_q}"
+    )
 
 
 _CANVAS_STATS_JS = """() => {
@@ -508,11 +550,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    disk_q = "&disk=opfs&opfsName=dxvk-accept.img&opfsReset=1" if args.disk_img is not None else ""
-    url = (
-        f"http://127.0.0.1:{port}/"
-        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{disk_q}"
-    )
+    url = build_runner_url(port, args)
 
     page_errors: list[str] = []
     console_lines: list[str] = []

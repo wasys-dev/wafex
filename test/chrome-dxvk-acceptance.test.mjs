@@ -309,3 +309,84 @@ assert acc.save_round_png_from_entry({"round": 1, "canvas_png_data_url": ""}, pa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py --gpu-trace URL builder, structured per-round summary, and negative-test rejections", () => {
+  const pyCheck = `
+import argparse, importlib.util, pathlib
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+args_off = argparse.Namespace(disk_img=None, rounds=2, runtime_seconds=1200, gpu_trace=False)
+u_off = acc.build_runner_url(8080, args_off)
+assert "gpuTrace=1" not in u_off
+assert "rounds=2" in u_off
+
+args_on = argparse.Namespace(disk_img=pathlib.Path("/tmp/d.img"), rounds=1, runtime_seconds=900, gpu_trace=True)
+u_on = acc.build_runner_url(8080, args_on)
+assert "&gpuTrace=1" in u_on
+assert "&disk=opfs" in u_on
+
+parsed = acc.build_parser().parse_args(["--gpu-trace", "--self-test-eval", "/tmp/x.json"])
+assert parsed.gpu_trace is True
+`;
+  execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
+
+  // Structured per-round summary fields (nonBgCount, nonBgBBox, app_exit, gpu_presents, machine_closed, png_path)
+  const payloadWithSummary = {
+    result: "PASS",
+    timed_out: false,
+    stalled: false,
+    canvas_non_zero: 24000,
+    page_errors: [],
+    rounds: [
+      makeD3d9Round(1, {
+        png_path: "/tmp/cap.round1.png",
+        pixel_check: { ok: true, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216] },
+      }),
+      makeD3d9Round(2, {
+        png_path: "/tmp/cap.round2.png",
+        pixel_check: { ok: true, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216] },
+      }),
+    ],
+  };
+  const okRes = runSelfTestEval(payloadWithSummary, ["--profile", "d3d9-triangle", "--gpu-trace"]);
+  assert.equal(okRes.status, 0, okRes.stderr);
+  const summary = JSON.parse(okRes.stdout);
+  assert.equal(summary.rounds.length, 2);
+  assert.deepEqual(summary.rounds[0], {
+    round: 1,
+    result: "PASS",
+    app_exit: 0,
+    gpu_presents: 12,
+    machine_closed: true,
+    png_path: "/tmp/cap.round1.png",
+    nonBgCount: 15488,
+    nonBgBBox: [40, 40, 216, 216],
+    geometry_ok: true,
+    pixel_ok: true,
+  });
+
+  // Negative cases: machine_closed=false, app_exit=-9, and pixel_check.nonBgCount<=1 must all fail
+  const notClosed = {
+    ...payloadWithSummary,
+    rounds: [makeD3d9Round(1), makeD3d9Round(2, { machine_closed: false })],
+  };
+  assert.notEqual(runSelfTestEval(notClosed, ["--profile", "d3d9-triangle"]).status, 0);
+
+  const killedExit = {
+    ...payloadWithSummary,
+    rounds: [makeD3d9Round(1), makeD3d9Round(2, { app_exit: -9 })],
+  };
+  assert.notEqual(runSelfTestEval(killedExit, ["--profile", "d3d9-triangle"]).status, 0);
+
+  const singlePixelBg = {
+    ...payloadWithSummary,
+    rounds: [
+      makeD3d9Round(1, { pixel_check: { ok: true, nonBgCount: 1, nonBgBBox: [0, 0, 0, 0] } }),
+    ],
+  };
+  const singlePxRes = runSelfTestEval(singlePixelBg, ["--profile", "d3d9-triangle"]);
+  assert.notEqual(singlePxRes.status, 0);
+  assert.match(singlePxRes.stderr, /nonBgCount=1/);
+});
