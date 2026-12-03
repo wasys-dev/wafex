@@ -1396,3 +1396,132 @@ test("prepare-acceptance-variant.py --wow64-deb --dxvk-tarball --include-wow64 -
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --input-probe-external and --profile wow64-probe --include-wow64 --fast-boot", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w133-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+
+    // 1. --input-probe-external builds and injects external input_probe.exe
+    const mockInputBuilder = path.join(tmpDir, "mock-build-input-probe.py");
+    fs.writeFileSync(
+      mockInputBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--external', action='store_true')",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-INPUT-PROBE-EXT')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'external': bool(a.external), 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const inputOut = path.join(tmpDir, "input-ext.ext4");
+    const inputSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", inputOut, "--input-probe-external"],
+        { encoding: "utf8", env: { ...process.env, BUILD_INPUT_PROBE_SCRIPT: mockInputBuilder } },
+      ),
+    );
+    assert.equal(inputSummary.profile, "input-probe");
+    assert.equal(inputSummary.inputProbeExternal, true);
+    assert.equal(inputSummary.builtInputProbeManifest.external, true);
+    assert.equal(debugfsCat(inputOut, "/etc/dxvk-runner-profile").toString("utf8"), "input-probe\n");
+    assert.equal(
+      debugfsCat(inputOut, "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe").toString("utf8"),
+      "MZ-MOCK-INPUT-PROBE-EXT",
+    );
+
+    // Reject --input-probe-external with mismatched --profile
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            path.join(tmpDir, "bad-combo.ext4"),
+            "--profile",
+            "d3d11-cube",
+            "--input-probe-external",
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--input-probe-external requires --profile input-probe/i.test(String(err.stderr)),
+    );
+
+    // 2. --profile wow64-probe + --include-wow64 + --wow64-deb + --dxvk-tarball + --fast-boot + --pre-check
+    const debPkgRoot = path.join(tmpDir, "deb-pkg");
+    const i386WinDir = path.join(debPkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkgRoot, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386WinDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkgRoot, "DEBIAN/control"),
+      "Package: libwine-w133\nVersion: 1.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    fs.writeFileSync(path.join(i386WinDir, "ntdll.dll"), Buffer.from("MZ-WINE32-NTDLL"));
+    const debPath = path.join(tmpDir, "libwine_w133_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkgRoot, debPath], { stdio: "pipe" });
+
+    const tarSrc = path.join(tmpDir, "tar-src");
+    fs.mkdirSync(path.join(tarSrc, "dxvk-2.4.1/x32"), { recursive: true });
+    fs.writeFileSync(path.join(tarSrc, "dxvk-2.4.1/x32/d3d9.dll"), Buffer.from("MZ-DXVK-X32-D3D9"));
+    const tarballPath = path.join(tmpDir, "dxvk-2.4.1.tar.gz");
+    execFileSync("tar", ["-czf", tarballPath, "-C", tarSrc, "dxvk-2.4.1"], { stdio: "pipe" });
+
+    const wow64Pe = path.join(tmpDir, "wow64_probe.exe");
+    fs.writeFileSync(wow64Pe, Buffer.from("MZ-WOW64-PROBE"));
+    const wowOut = path.join(tmpDir, "wow64-fast.ext4");
+    const wowSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          wowOut,
+          "--profile",
+          "wow64-probe",
+          "--inject",
+          wow64Pe,
+          "--include-wow64",
+          "--wow64-deb",
+          debPath,
+          "--dxvk-tarball",
+          tarballPath,
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(wowSummary.profile, "wow64-probe");
+    assert.equal(wowSummary.fastBoot, true);
+    assert.equal(wowSummary.includeWow64, true);
+    assert.equal(wowSummary.preCheck.ok, true);
+    assert.equal(debugfsCat(wowOut, "/etc/dxvk-runner-profile").toString("utf8"), "wow64-probe\n");
+    assert.equal(
+      debugfsCat(wowOut, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").toString("utf8"),
+      "MZ-WOW64-PROBE",
+    );
+    assert.equal(
+      debugfsCat(wowOut, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll").toString("utf8"),
+      "MZ-WINE32-NTDLL",
+    );
+    assert.equal(
+      debugfsCat(wowOut, "/tmp/wineprefix/drive_c/windows/syswow64/d3d9.dll").toString("utf8"),
+      "MZ-DXVK-X32-D3D9",
+    );
+    assert.match(debugfsCat(wowOut, "/etc/fonts/fonts.conf").toString("utf8"), /<cachedir>\/tmp\/fontconfig-cache<\/cachedir>/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

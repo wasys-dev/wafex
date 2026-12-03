@@ -503,6 +503,34 @@ def build_negative_pe(profile: str, work_tmp: Path, dry_run: bool = False) -> tu
     return exe_path, manifest
 
 
+def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+    override = os.environ.get("BUILD_INPUT_PROBE_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-input-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for input-probe not found: {builder}")
+
+    exe_path = work_tmp / "input_probe.exe"
+    manifest_path = work_tmp / "input_probe.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--external",
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, "built input-probe --external PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not manifest.get("external"):
+        raise RuntimeError(f"Builder manifest for input-probe did not confirm external=true: {manifest_path}")
+    return exe_path, manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs.",
@@ -592,6 +620,11 @@ def main() -> None:
         help="Optional DXVK tarball path from which x32/*.dll are extracted into syswow64 when WoW64 is enabled.",
     )
     parser.add_argument(
+        "--input-probe-external",
+        action="store_true",
+        help="Build and inject external-input input_probe.exe (INPUT_PROBE_SELF_POST=0) for Chrome CDP input testing.",
+    )
+    parser.add_argument(
         "--pre-check",
         action="store_true",
         help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
@@ -646,8 +679,14 @@ def main() -> None:
             raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src}")
         validate_wineserver_binary(ws_src)
 
+    if args.input_probe_external:
+        if args.profile is None:
+            args.profile = "input-probe"
+        elif args.profile != "input-probe":
+            raise ValueError("--input-probe-external requires --profile input-probe")
+
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if negative_mode and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -689,6 +728,7 @@ def main() -> None:
         )
 
     built_manifest = None
+    built_input_probe_manifest = None
     removed_entries = []
     verified_entries = []
     pre_check_report = None
@@ -696,6 +736,11 @@ def main() -> None:
     dxvk_x32_staged: list[str] = []
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
         tmp_dir = Path(tmp)
+        if args.input_probe_external and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS["input-probe"] for _, dst_p, _ in injections
+        ):
+            built_input_pe, built_input_probe_manifest = build_external_input_probe(tmp_dir, dry_run=args.dry_run)
+            injections.append((built_input_pe, PROFILE_DEFAULT_TARGETS["input-probe"], "0100755"))
         if include_wow64:
             wow64_stage = tmp_dir / "wow64-stage"
             wow64_stage.mkdir(parents=True, exist_ok=True)
@@ -802,6 +847,8 @@ def main() -> None:
         "wow64StagedCount": wow64_staged_count,
         "dxvkX32Staged": dxvk_x32_staged,
         "preCheck": pre_check_report,
+        "inputProbeExternal": bool(args.input_probe_external),
+        "builtInputProbeManifest": built_input_probe_manifest,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

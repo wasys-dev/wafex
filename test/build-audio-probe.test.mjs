@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-audio-probe.py");
+const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "audio-probe-win64.c");
+
+function assertValidPe32Plus(exePath) {
+  const bytes = fs.readFileSync(exePath);
+  assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
+  assert.equal(bytes[0], 0x4d); // 'M'
+  assert.equal(bytes[1], 0x5a); // 'Z'
+  const peOff = bytes.readUInt32LE(0x3c);
+  assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
+  assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
+  assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
+  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+  assert.ok(bytes.includes(Buffer.from("WINMM.dll")), "expected WINMM.dll import");
+  assert.ok(bytes.includes(Buffer.from("waveOutOpen")), "expected waveOutOpen import");
+  assert.ok(bytes.includes(Buffer.from("waveOutWrite")), "expected waveOutWrite import");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_OPEN_OK\n")), "expected AUDIO_PROBE_OPEN_OK");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WRITE_OK\n")), "expected AUDIO_PROBE_WRITE_OK");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_OK\n")), "expected AUDIO_PROBE_OK");
+}
+
+test("build-audio-probe.py --dry-run emits manifest and rejects invalid options", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-probe-dry-"));
+  try {
+    const exePath = path.join(tmpDir, "audio_probe.exe");
+    const mfPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "25", "--dry-run", "--manifest-out", mfPath],
+      { stdio: "pipe" },
+    );
+    assert.equal(fs.existsSync(exePath), false);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.format, "PE32+");
+    assert.equal(mf.machine, "AMD64");
+    assert.deepEqual(mf.markers, ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"]);
+    assert.equal(mf.sampleRate, 44100);
+    assert.equal(mf.channels, 1);
+    assert.equal(mf.bitsPerSample, 16);
+    assert.equal(mf.holdMs, 25);
+    assert.equal(mf.dryRun, true);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", tmpDir, "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("audio-probe-win64.c uses packed WAVEFORMATEX and waveOut* lifecycle", () => {
+  const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /__attribute__\(\(packed\)\)/);
+  assert.match(src, /waveOutOpen\(/);
+  assert.match(src, /waveOutPrepareHeader\(/);
+  assert.match(src, /waveOutWrite\(/);
+  assert.match(src, /waveOutUnprepareHeader\(/);
+  assert.match(src, /waveOutClose\(/);
+});
+
+test("build-audio-probe.py compiles valid PE32+ audio_probe.exe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-probe-build-"));
+  try {
+    const exePath = path.join(tmpDir, "audio_probe.exe");
+    const mfPath = path.join(tmpDir, "manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", mfPath], { stdio: "pipe" });
+    assertValidPe32Plus(exePath);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.dryRun, false);
+    assert.ok(mf.sizeBytes > 0);
+    assert.ok(mf.sha256);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
