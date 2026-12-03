@@ -8534,3 +8534,78 @@ test("VulkanWebGPUExecutor guards depth16unorm/depth32float buffer copies, dynam
   assert.deepEqual(drawIndexedCalls[0], [6, 1, 0, -2, 0]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor clamps vertexStride to maxVertexBufferArrayStride, guards COPY_IMAGE sRGB/DS, and checks DISPATCH_INDIRECT bounds", () => {
+  const pipelines = [];
+  const copies = [];
+  const indirectDispatches = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: { maxVertexBufferArrayStride: 2048, maxVertexBuffers: 8 },
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc) => {
+      pipelines.push(desc);
+      return {};
+    },
+    createComputePipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        dispatchWorkgroupsIndirect: (buf, off) => {
+          indirectDispatches.push({ size: buf.size, off });
+        },
+        end: () => {},
+      }),
+      copyTextureToTexture: (src, dst, size) => {
+        copies.push({ srcFmt: src.texture.format, dstFmt: dst.texture.format, size });
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n") },
+    // Oversized vertexStride (4099) must clamp to 2048
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0, attribMask: 1, vertexStride: 4099 },
+    // Same-base sRGB copy (rgba8unorm -> rgba8unorm-srgb) is valid via copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x3, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 43, usage: 0x3, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 1, dstImageId: 2, width: 16, height: 16, depth: 1, aspectMask: 1 },
+    // DISPATCH_INDIRECT bounds: buffer size 24, unaligned offset 6 -> 4, OOB offset 16 -> skipped
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode("// WGSL\n@compute @workgroup_size(1) fn main() {}\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, csModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 2, bindPoint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 24, usage: 0x100 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 10, offset: 6 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 10, offset: 16 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(pipelines.length, 1);
+  assert.equal(pipelines[0].vertex.buffers[0].arrayStride, 2048);
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].srcFmt, "rgba8unorm");
+  assert.equal(copies[0].dstFmt, "rgba8unorm-srgb");
+  assert.deepEqual(indirectDispatches, [{ size: 24, off: 4 }]);
+  ex.destroy();
+});

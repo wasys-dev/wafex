@@ -4205,18 +4205,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             return locs;
           };
           let vertexBuffers;
+          const maxStride = device.limits?.maxVertexBufferArrayStride || 2048;
           if (customLayout && customLayout.bindings.length > 0) {
             const vsLocs = parseVsInputLocations(vs?.wgsl);
             const maxVb = device.limits?.maxVertexBuffers || 8;
             const slots = [];
             for (const b of customLayout.bindings) {
               if ((b.binding >>> 0) >= maxVb) continue;
+              const stride = Math.min(maxStride, (b.stride >>> 0) & ~3);
               const attrs = customLayout.attributes.filter(
-                (a) => a.binding === b.binding && (vsLocs.size === 0 || vsLocs.has(a.location)),
+                (a) => {
+                  if (a.binding !== b.binding) return false;
+                  if (vsLocs.size > 0 && !vsLocs.has(a.location)) return false;
+                  const off = a.offset >>> 0;
+                  if (off >= maxStride) return false;
+                  if (stride > 0 && off >= stride) return false;
+                  return true;
+                },
               );
               if (attrs.length === 0) continue;
               slots[b.binding] = {
-                arrayStride: (b.stride >>> 0) & ~3,
+                arrayStride: stride,
                 stepMode: b.inputRate === 1 ? "instance" : "vertex",
                 attributes: attrs.map((a) => ({
                   shaderLocation: a.location,
@@ -4232,10 +4241,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           } else if (separateLoc1 && (mask & 0x1) && (mask & (0x2 | 0x4 | 0x8))) {
             const loc1Fmt = (mask & 0x8) ? "float32x4" : (mask & 0x4) ? "float32x2" : "float32x3";
             const defaultLoc1Stride = (mask & 0x8) ? 16 : (mask & 0x4) ? 8 : 12;
-            const loc1Stride = loc1SameStride ? (cmd.vertexStride || defaultLoc1Stride) : defaultLoc1Stride;
+            const baseStride = Math.min(maxStride, ((cmd.vertexStride || 12) >>> 0) & ~3);
+            const loc1Stride = loc1SameStride
+              ? Math.min(maxStride, ((cmd.vertexStride || defaultLoc1Stride) >>> 0) & ~3)
+              : defaultLoc1Stride;
             vertexBuffers = [
               {
-                arrayStride: cmd.vertexStride || 12,
+                arrayStride: baseStride,
                 stepMode: "vertex",
                 attributes: [{ shaderLocation: 0, format: "float32x3", offset: 0 }],
               },
@@ -4261,11 +4273,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               const loc2Off = (mask & 0x8) ? 28 : (mask & 0x2) ? 24 : (mask & 0x4) ? 20 : 12;
               attributes.push({ shaderLocation: 2, format: "float32x2", offset: loc2Off });
             }
+            const clampedStride = Math.min(maxStride, ((cmd.vertexStride || 12) >>> 0) & ~3);
             vertexBuffers =
               attributes.length > 0
                 ? [
                     {
-                      arrayStride: cmd.vertexStride || 12,
+                      arrayStride: clampedStride,
                       stepMode: "vertex",
                       attributes,
                     },
@@ -6511,8 +6524,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 (srcMeta?.samples || 1) === 1 &&
                 !/(?:uint|sint)$/.test(srcFmt || "") &&
                 !/(?:uint|sint)$/.test(dstFmt || "") &&
-                !srcFmt?.startsWith("depth") &&
-                !dstFmt?.startsWith("depth")
+                !srcIsDS &&
+                !dstIsDS
               ) {
                 const dstView = dstIsSwapchain
                   ? getFrameSwapchainView()
