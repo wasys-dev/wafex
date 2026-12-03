@@ -490,6 +490,49 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["optimized"], 950.0)
             self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["delta"], -1250.0)
 
+    def test_idb_dropped_pending_ops_and_wineserver_mode(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=40.0 app_s=100.0",
+                'CODE_CACHE_STATS: {"hits": 0, "misses": 9938, "idbTransactions": 0, "idbCommittedTransactions": 0, "idbDroppedPendingOps": 6078, "bytesSaved": 0}',
+                "ACCEPTANCE_TABLE:",
+                "ok=True mode=accept profile=d3d11-cube wineserver_mode=x86_64",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=20.0 app_s=50.0",
+                'CODE_CACHE_STATS: {"hits": 9500, "misses": 438, "idbTransactions": 4, "idbCommittedTransactions": 4, "idbDroppedPendingOps": 0, "bytesSaved": 4194304}',
+                'CODE_CACHE_SUMMARY: {"hitRate": 0.9559, "wineserver_mode": "wasm64"}',
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(base_log)
+        o_rep = mod.parse_boot_log_text(opt_log)
+        self.assertEqual(b_rep["wineserver_mode"], "x86_64")
+        self.assertEqual(b_rep["code_cache_summary"]["idbDroppedPendingOps"], 6078)
+        self.assertEqual(o_rep["wineserver_mode"], "wasm64")
+        self.assertEqual(o_rep["code_cache_summary"]["idbDroppedPendingOps"], 0)
+        self.assertIn("idbDroppedPendingOps=`6078`", mod.format_markdown_report(b_rep))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["idb_dropped_pending_ops"]["baseline"], 6078)
+            self.assertEqual(rows["idb_dropped_pending_ops"]["optimized"], 0)
+            self.assertEqual(rows["idb_dropped_pending_ops"]["delta"], -6078)
+            self.assertEqual(comp["wineserver_mode"], {"baseline": "x86_64", "optimized": "wasm64"})
+            self.assertIn("wineserver_mode: `x86_64` -> `wasm64`", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
