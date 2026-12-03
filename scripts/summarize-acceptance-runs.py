@@ -154,6 +154,44 @@ def sort_rows(rows: list[dict[str, object]], sort_by: str) -> list[dict[str, obj
     raise ValueError(f"unsupported sort_by: {sort_by!r}")
 
 
+CATEGORY_PROFILES: tuple[tuple[str, set[str]], ...] = (
+    ("D3D9 3D", {"d3d9-triangle", "d3d9-cube"}),
+    ("D3D11 3D", {"d3d11-probe", "d3d11-triangle", "d3d11-cube", "d3d11-scene"}),
+    ("WoW64 / Input / Audio", {"wow64-probe", "input-probe", "audio-probe"}),
+)
+
+
+def summarize_categories(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    boot_rows = [
+        r
+        for r in rows
+        if isinstance(r.get("timing"), dict)
+        or isinstance(r.get("wineserver"), dict)
+        or isinstance(r.get("codeCacheStats"), dict)
+    ]
+    categories: list[dict[str, object]] = [
+        {
+            "category": "Boot / Wineserver / CodeCache",
+            "total": len(boot_rows),
+            "passed": sum(1 for r in boot_rows if r.get("ok") is True),
+            "failed": sum(1 for r in boot_rows if r.get("ok") is not True),
+            "profiles": sorted({str(r.get("profile")) for r in boot_rows if r.get("profile")}),
+        }
+    ]
+    for cat_name, prof_set in CATEGORY_PROFILES:
+        cat_rows = [r for r in rows if r.get("profile") in prof_set]
+        categories.append(
+            {
+                "category": cat_name,
+                "total": len(cat_rows),
+                "passed": sum(1 for r in cat_rows if r.get("ok") is True),
+                "failed": sum(1 for r in cat_rows if r.get("ok") is not True),
+                "profiles": sorted({str(r.get("profile")) for r in cat_rows if r.get("profile")}),
+            }
+        )
+    return categories
+
+
 def summarize_runs(
     entries: list[tuple[str, dict[str, object]]],
     include_round_details: bool = False,
@@ -171,6 +209,7 @@ def summarize_runs(
         "failed": total - passed,
         "all_ok": total > 0 and passed == total,
         "rows": rows,
+        "category_dashboard": summarize_categories(rows),
     }
 
 
@@ -319,6 +358,22 @@ def format_markdown_report(
         lines.extend(["", "## Failures"])
         for row in failed_rows:
             lines.append(f"- `{row['run']}`: {'; '.join(row['failures'])}")
+    dashboard = agg.get("category_dashboard") or []
+    if dashboard:
+        lines.extend(
+            [
+                "",
+                "## Category Dashboard",
+                "",
+                "| category | passed | total | failed | profiles |",
+                "| --- | ---: | ---: | ---: | --- |",
+            ]
+        )
+        for cat in dashboard:
+            profs = ", ".join(cat["profiles"]) if cat["profiles"] else "-"
+            lines.append(
+                f"| {cat['category']} | {cat['passed']} | {cat['total']} | {cat['failed']} | {profs} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -430,9 +485,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--log-glob",
+        "--glob",
         action="append",
         default=[],
-        help="Glob pattern(s) for saved .log files containing ACCEPTANCE_SUMMARY: lines",
+        help="Glob pattern(s) for saved .log or .json files containing acceptance summaries",
+    )
+    parser.add_argument(
+        "--summary-dir",
+        action="append",
+        type=Path,
+        default=[],
+        help="Directory to scan for *.json acceptance summaries (keeps latest per profile/expect_negative)",
     )
     parser.add_argument("--title", default="DXVK Acceptance Summary", help="Markdown report heading")
     parser.add_argument("--out", type=Path, help="Optional path to write the rendered report")
@@ -489,6 +552,33 @@ def _safe_float(val: object) -> float | None:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return float(val)
     return None
+
+
+def collect_latest_summaries_from_dirs(summary_dirs: list[Path]) -> list[str]:
+    if not summary_dirs:
+        return []
+    latest_by_key: dict[tuple[str, str], tuple[float, str, Path]] = {}
+    for d in summary_dirs:
+        if not d.is_dir():
+            raise ValueError(f"--summary-dir is not a directory: {d}")
+        for p in sorted(d.glob("*.json")):
+            if not p.is_file():
+                continue
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict) or not isinstance(raw.get("profile"), str) or "ok" not in raw:
+                continue
+            key = (str(raw["profile"]), str(raw.get("expect_negative") or "-"))
+            mtime = p.stat().st_mtime
+            prev = latest_by_key.get(key)
+            if prev is None or (mtime, p.name) > (prev[0], prev[1]):
+                latest_by_key[key] = (mtime, p.name, p)
+    if not latest_by_key:
+        joined = ", ".join(str(d) for d in summary_dirs)
+        raise ValueError(f"--summary-dir matched no acceptance summary JSONs: {joined}")
+    return [str(latest_by_key[k][2]) for k in sorted(latest_by_key.keys())]
 
 
 def load_baseline_summary(path: Path) -> dict[str, dict[str, float]]:
@@ -629,9 +719,9 @@ def main(argv: list[str] | None = None) -> int:
             if resolved in seen_out:
                 raise ValueError(f"{seen_out[resolved]} and {flag} must not point to the same file")
             seen_out[resolved] = flag
-        specs = [*args.inputs, *expand_log_globs(args.log_glob)]
+        specs = [*args.inputs, *expand_log_globs(args.log_glob), *collect_latest_summaries_from_dirs(args.summary_dir)]
         if not specs:
-            raise ValueError("provide at least one input path or --log-glob pattern")
+            raise ValueError("provide at least one input path, --summary-dir, or --log-glob/--glob pattern")
         entries = [load_summary_entry(spec) for spec in specs]
         if args.boot_compare:
             boot_compare_data, boot_compare_md = _load_boot_compare(args.boot_compare[0], args.boot_compare[1])
