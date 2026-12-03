@@ -5736,3 +5736,57 @@ test("VulkanWebGPUExecutor handles sRGB MSAA resolve, mip/array blit dstView, de
   assert.equal(blitPasses[0].colorAttachments[0].view.baseMipLevel, 1);
   assert.equal(blitPasses[0].colorAttachments[0].view.baseArrayLayer, 2);
 });
+
+test("VulkanWebGPUExecutor repacks 64x64 BC1 (rawBpr=128) via GPU uploadScratch when bufferShadow is absent", () => {
+  const copyBufToBufCalls = [];
+  const copyBufToTexCalls = [];
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, len) => {
+        copyBufToBufCalls.push({ src, srcOff, dst, dstOff, len });
+      },
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ src, dst, size });
+      },
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  // Buffer 1 has NO bufferShadow (e.g. GPU-written or >64MiB or unshadowed staging), 64x64 BC1 (rawBpr = 128, 16 rows)
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 2048, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 133, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 1, width: 64, height: 64, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  assert.equal(copyBufToBufCalls.length, 16);
+  for (let row = 0; row < 16; row++) {
+    assert.equal(copyBufToBufCalls[row].srcOff, row * 128);
+    assert.equal(copyBufToBufCalls[row].dstOff, row * 256);
+    assert.equal(copyBufToBufCalls[row].len, 128);
+  }
+  assert.equal(copyBufToTexCalls.length, 1);
+  assert.equal(copyBufToTexCalls[0].src.offset, 0);
+  assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
+  assert.equal(copyBufToTexCalls[0].src.rowsPerImage, 16);
+  assert.deepEqual(copyBufToTexCalls[0].size, [64, 64, 1]);
+  ex.destroy();
+});
