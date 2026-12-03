@@ -4090,10 +4090,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const isSwapchainTarget =
             cmd.imageId === state.activeSwapchainId || state.swapchains.has(cmd.imageId);
           const tex = isSwapchainTarget ? null : getImageFast(cmd.imageId);
-          const levels = tex ? Math.max(1, cmd.levelCount || 1) : 1;
-          const layers = tex ? Math.max(1, cmd.layerCount || 1) : 1;
-          const baseMip = cmd.baseMipLevel || 0;
-          const baseLayer = cmd.baseArrayLayer || 0;
+          if (!isSwapchainTarget && !tex) break;
+          const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
+          if (meta?.isCompressed || meta?.format?.startsWith("depth")) break;
+          const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
+          const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
+          const baseMip = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
+          const baseLayer = Math.min(cmd.baseArrayLayer || 0, maxLayers - 1);
+          const rawLevels =
+            cmd.levelCount === 0xffffffff ? maxMips - baseMip : Math.max(1, cmd.levelCount || 1);
+          const rawLayers =
+            cmd.layerCount === 0xffffffff ? maxLayers - baseLayer : Math.max(1, cmd.layerCount || 1);
+          const levels = tex ? Math.max(1, Math.min(rawLevels, maxMips - baseMip)) : 1;
+          const layers = tex ? Math.max(1, Math.min(rawLayers, maxLayers - baseLayer)) : 1;
           const clearValue = sanitizeClearColor(cmd);
           state.stats.lastClearColor = clearValue;
           const enc = ensureEncoder();
@@ -4133,12 +4142,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE: {
           endCompute();
           endRender();
-          const tex = state.images.get(cmd.imageId);
-          const meta = state.imageMeta.get(cmd.imageId);
+          const tex = getImageFast(cmd.imageId);
+          if (cmd.imageId && !tex) break;
+          const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
+          if (meta?.format && !meta.format.startsWith("depth")) break;
           const fmt = meta?.format || "depth24plus";
           const hasStencil = fmt.includes("stencil");
-          const baseMip = cmd.baseMipLevel || 0;
-          const baseLayer = cmd.baseArrayLayer || 0;
+          const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
+          const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
+          const baseMip = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
+          const baseLayer = Math.min(cmd.baseArrayLayer || 0, maxLayers - 1);
+          const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
           const view = tex?.createView
             ? (baseMip === 0 && baseLayer === 0
                 ? (resolveImageView(cmd.imageId) ?? tex.createView())
@@ -4150,24 +4164,28 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     arrayLayerCount: 1,
                   }))
             : ensureDepthView(256, 256);
-          const pass = ensureEncoder().beginRenderPass({
-            colorAttachments: [],
-            depthStencilAttachment: {
-              view,
-              depthClearValue: cmd.depth,
-              depthLoadOp: "clear",
-              depthStoreOp: "store",
-              ...(hasStencil
-                ? {
-                    stencilClearValue: cmd.stencil >>> 0,
-                    stencilLoadOp: "clear",
-                    stencilStoreOp: "store",
-                  }
-                : {}),
-            },
-          });
-          pass.end();
-          didRecordEncoderWork = true;
+          try {
+            const pass = ensureEncoder().beginRenderPass({
+              colorAttachments: [],
+              depthStencilAttachment: {
+                view,
+                depthClearValue: depthVal,
+                depthLoadOp: "clear",
+                depthStoreOp: "store",
+                ...(hasStencil
+                  ? {
+                      stencilClearValue: cmd.stencil >>> 0,
+                      stencilLoadOp: "clear",
+                      stencilStoreOp: "store",
+                    }
+                  : {}),
+              },
+            });
+            pass.end();
+            didRecordEncoderWork = true;
+          } catch {
+            // Ignore invalid depth clear pass.
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS: {
@@ -4272,6 +4290,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const dstMeta = state.imageMeta.get(cmd.dstImageId);
+            if (srcMeta?.format?.startsWith("depth") || dstMeta?.format?.startsWith("depth")) {
+              break;
+            }
             const srcMip = Math.min(cmd.srcMip || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const dstMip = Math.min(cmd.dstMip || 0, Math.max(0, (dstMeta?.mipLevels || 1) - 1));
             const srcLayer = Math.min(cmd.srcLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));

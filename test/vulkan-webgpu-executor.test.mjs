@@ -2752,3 +2752,47 @@ test("VulkanWebGPUExecutor sets stripIndexFormat on dynamic triangle-strip, clip
   assert.equal(stripPipe.primitive.stripIndexFormat, "uint16");
   assert.equal(stripPipe.vertex.buffers[0].arrayStride, 16);
 });
+
+test("VulkanWebGPUExecutor clamps VK_REMAINING_* in VK_CMD_CLEAR_COLOR_IMAGE, clamps depth in VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, and skips depth VK_CMD_RESOLVE_IMAGE", () => {
+  const clearPasses = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: (vd) => ({ desc, vd }), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        clearPasses.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 2, mipLevels: 2, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x15, samples: 4, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x15, samples: 1, flags: 0 },
+    // Unknown imageId=999 must be ignored (no swapchain clear)
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 999, r: 1, g: 0, b: 0, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    // VK_REMAINING_MIP_LEVELS / VK_REMAINING_ARRAY_LAYERS on 2-mip x 2-layer image -> exactly 4 passes (not infinite loop!)
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 0, g: 1, b: 0, a: 1, baseMipLevel: 0, levelCount: 0xffffffff, baseArrayLayer: 0, layerCount: 0xffffffff },
+    // Depth clear with out-of-range depth (-0.5 -> 0.0)
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 12, depth: -0.5, stencil: 0, baseMipLevel: 0, baseArrayLayer: 0 },
+    // Depth MSAA resolve must be skipped cleanly
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 11, dstImageId: 12, width: 32, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+  ]);
+
+  assert.equal(clearPasses.length, 5); // 4 color clear passes + 1 depth clear pass
+  assert.equal(clearPasses[4].depthStencilAttachment.depthClearValue, 0.0);
+});
