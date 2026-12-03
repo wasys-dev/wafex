@@ -390,3 +390,71 @@ assert parsed.gpu_trace is True
   assert.notEqual(singlePxRes.status, 0);
   assert.match(singlePxRes.stderr, /nonBgCount=1/);
 });
+
+test("run-chrome-dxvk-acceptance.py --expect-negative no-draw passes only when pixel/geometry check fails while structural checks pass", () => {
+  // 1. Clear-only no-draw (geometry_check.ok=false, structural checks all pass) -> exit 0
+  const noDrawGeom = {
+    result: "PASS",
+    timed_out: false,
+    stalled: false,
+    canvas_non_zero: 65536,
+    page_errors: [],
+    rounds: [
+      makeD3d9Round(1, {
+        geometry_check: { ok: false, width: 256, height: 256, nonZero: 65536, nonBg: 0, uniq: 1 },
+      }),
+    ],
+  };
+  const resGeom = runSelfTestEval(noDrawGeom, ["--profile", "d3d9-triangle", "--expect-negative", "no-draw"]);
+  assert.equal(resGeom.status, 0, resGeom.stderr);
+  const sumGeom = JSON.parse(resGeom.stdout);
+  assert.equal(sumGeom.ok, true);
+  assert.equal(sumGeom.expect_negative, "no-draw");
+  assert.equal(sumGeom.negative_matched, true);
+
+  // 2. Clear-only PNG (pixel_check.ok=false) -> exit 0
+  const noDrawPixel = {
+    ...noDrawGeom,
+    rounds: [
+      makeD3d9Round(1, {
+        pixel_check: { ok: false, nonBgCount: 0, nonBgBBox: null },
+      }),
+    ],
+  };
+  assert.equal(runSelfTestEval(noDrawPixel, ["--profile", "d3d9-triangle", "--expect-negative", "no-draw"]).status, 0);
+
+  // 3. Valid rendered triangle under --expect-negative no-draw MUST fail
+  const drawnTri = {
+    ...noDrawGeom,
+    rounds: [
+      makeD3d9Round(1, {
+        pixel_check: { ok: true, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216] },
+      }),
+    ],
+  };
+  const resDrawn = runSelfTestEval(drawnTri, ["--profile", "d3d9-triangle", "--expect-negative", "no-draw"]);
+  assert.notEqual(resDrawn.status, 0);
+  assert.match(resDrawn.stderr, /expected no-draw negative test to fail geometry\/pixel check/);
+
+  // 4. Structural failure (app_exit != 0, machine_closed=false, gpu_presents=0, page_errors!=[]) MUST fail even if geometry fails
+  for (const badPatch of [
+    { app_exit: 1 },
+    { machine_closed: false },
+    { gpu_presents_delta: 0 },
+    { page_errors: ["boom"] },
+  ]) {
+    const badStruct = {
+      ...noDrawGeom,
+      rounds: [
+        makeD3d9Round(1, {
+          geometry_check: { ok: false, width: 256, height: 256, nonZero: 65536, nonBg: 0, uniq: 1 },
+          ...badPatch,
+        }),
+      ],
+    };
+    assert.notEqual(
+      runSelfTestEval(badStruct, ["--profile", "d3d9-triangle", "--expect-negative", "no-draw"]).status,
+      0,
+    );
+  }
+});

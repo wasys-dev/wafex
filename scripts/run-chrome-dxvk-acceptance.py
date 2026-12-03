@@ -151,6 +151,7 @@ def _evaluate_single_round(
     mode: str,
     profile: str,
     failures: list[str],
+    geom_failures: list[str] | None = None,
 ) -> None:
     prefix = f"round {r.get('round', idx + 1)}: "
     if r.get("result") != "PASS":
@@ -181,8 +182,9 @@ def _evaluate_single_round(
     if not isinstance(r_page_errors, list) or len(r_page_errors) > 0:
         failures.append(f"{prefix}page_errors must be empty, got {r_page_errors!r}")
 
+    gf = geom_failures if geom_failures is not None else failures
     if profile in TRIANGLE_PROFILES and mode == "accept":
-        _evaluate_geometry_check(r.get("geometry_check"), prefix, failures)
+        _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
         pixel_check = r.get("pixel_check")
         if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
             pixel_check = verify_triangle_png_file(Path(r["png_path"]))
@@ -190,11 +192,11 @@ def _evaluate_single_round(
         if pixel_check is not None:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                 err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
-                failures.append(f"{prefix}pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+                gf.append(f"{prefix}pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
             else:
                 nb_count = pixel_check.get("nonBgCount")
                 if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
-                    failures.append(f"{prefix}pixel_check.nonBgCount={nb_count}, expected > 1")
+                    gf.append(f"{prefix}pixel_check.nonBgCount={nb_count}, expected > 1")
 
 
 def evaluate_acceptance(
@@ -203,8 +205,10 @@ def evaluate_acceptance(
     require_gpu_presents: int,
     mode: str = "accept",
     profile: str = "d3d11-probe",
+    expect_negative: str | None = None,
 ) -> tuple[bool, list[str], dict[str, object]]:
     failures: list[str] = []
+    geom_failures: list[str] = []
 
     result_val = payload.get("result")
     if result_val != "PASS":
@@ -228,7 +232,9 @@ def evaluate_acceptance(
             if not isinstance(r, dict):
                 failures.append(f"round {idx + 1}: entry must be an object")
                 continue
-            _evaluate_single_round(r, idx, required_markers, require_gpu_presents, mode, profile, failures)
+            _evaluate_single_round(
+                r, idx, required_markers, require_gpu_presents, mode, profile, failures, geom_failures
+            )
             geom = r.get("geometry_check")
             px = r.get("pixel_check")
             non_bg_count = None
@@ -291,7 +297,7 @@ def evaluate_acceptance(
             failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
 
         if profile in TRIANGLE_PROFILES and mode == "accept" and "geometry_check" in payload:
-            _evaluate_geometry_check(payload.get("geometry_check"), "", failures)
+            _evaluate_geometry_check(payload.get("geometry_check"), "", geom_failures)
         if profile in TRIANGLE_PROFILES and mode == "accept":
             pixel_check = payload.get("pixel_check")
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
@@ -299,11 +305,22 @@ def evaluate_acceptance(
                 payload["pixel_check"] = pixel_check
             if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
                 err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
-                failures.append(f"pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+                geom_failures.append(f"pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+
+    negative_matched = False
+    if expect_negative == "no-draw":
+        if len(geom_failures) == 0:
+            failures.append("expected no-draw negative test to fail geometry/pixel check, but it passed")
+        elif len(failures) == 0:
+            negative_matched = True
+    else:
+        failures.extend(geom_failures)
 
     summary = {
         "mode": mode,
         "profile": profile,
+        "expect_negative": expect_negative,
+        "negative_matched": negative_matched,
         "ok": len(failures) == 0,
         "result": result_val,
         "app_exit": app_exit,
@@ -341,6 +358,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Runner & marker profile (default: d3d11-probe)",
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
+    parser.add_argument(
+        "--expect-negative",
+        choices=["no-draw"],
+        default=None,
+        help="Expect a specific negative test outcome (e.g. 'no-draw')",
+    )
     parser.add_argument("--self-test-eval", type=Path, help="Evaluate a saved acceptance JSON payload and exit")
     return parser
 
@@ -767,6 +790,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         require_gpu_presents=args.require_gpu_presents,
         mode=args.mode,
         profile=args.profile,
+        expect_negative=args.expect_negative,
     )
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
@@ -795,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
             require_gpu_presents=args.require_gpu_presents,
             mode=args.mode,
             profile=args.profile,
+            expect_negative=args.expect_negative,
         )
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)
