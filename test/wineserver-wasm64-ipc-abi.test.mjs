@@ -48,12 +48,38 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       ],
       { encoding: "utf8" },
     );
+    assert.match(compatCheck, /#ifdef __x86_64__\s+#define FEX_WASM64_RESTORE_X86_64 1\s+#undef __x86_64__/);
+    assert.match(compatCheck, /#include <sys\/epoll\.h>\s+#ifdef FEX_WASM64_RESTORE_X86_64\s+#define __x86_64__ 1/);
     assert.match(compatCheck, /sizeof\(struct epoll_event\) == 16/);
     assert.match(compatCheck, /offsetof\(struct epoll_event, data\) == 8/);
     assert.match(compatCheck, /sizeof\(struct msghdr\) == 56/);
     assert.match(compatCheck, /sizeof\(struct cmsghdr\) == 16/);
     assert.match(compatCheck, /CMSG_LEN\(sizeof\(int\)\) == 20/);
     assert.match(compatCheck, /CMSG_SPACE\(sizeof\(int\)\) == 24/);
+
+    // Verify Stage 2 configure receives ac_cv_func_epoll_create=yes
+    const wineSrc = path.join(tmpDir, "wine-src");
+    fs.mkdirSync(wineSrc, { recursive: true });
+    const configurePath = path.join(wineSrc, "configure");
+    fs.writeFileSync(
+      configurePath,
+      [
+        "#!/bin/sh",
+        'echo "$*" >> configure_args.log',
+        "mkdir -p server",
+        "printf '__tooldeps__:\\n\\ttouch tools_ready\\n' > Makefile",
+        "printf 'wineserver:\\n\\tprintf \"\\\\000asm\\\\001\\\\000\\\\000\\\\000\" > wineserver\\n' > server/Makefile",
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    const buildDir = path.join(tmpDir, "build");
+    execFileSync(
+      "python3",
+      [SCRIPT_PATH, "--sdk-root", sdkRoot, "--wine-source", wineSrc, "--build-dir", buildDir],
+      { encoding: "utf8" },
+    );
+    const stage2Args = fs.readFileSync(path.join(buildDir, "wasm64-server/configure_args.log"), "utf8");
+    assert.match(stage2Args, /\bac_cv_func_epoll_create=yes\b/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
