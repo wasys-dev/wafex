@@ -8084,3 +8084,72 @@ test("VulkanWebGPUExecutor skips redundant VB/IB/compute-bindGroup calls and gua
   assert.equal(computeSetBgCalls.length, 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor sanitizes BEGIN_RENDER_PASS clearValues, clamps PUSH_CONSTANTS & SET_DEPTH_BIAS, and surfaces SHADER_MODULE errors", () => {
+  const rpDescs = [];
+  const writeBufCalls = [];
+  const pipeDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (d) => {
+      pipeDescs.push(d);
+      return d;
+    },
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+    queue: {
+      submit: () => {},
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ off, byteLength: data.byteLength }),
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // Invalid SPIR-V increments shaderModuleErrors and does not crash
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new Uint8Array(8) },
+    // Unaligned push constants -> 4-byte aligned writeBuffer
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 2, data: new Uint8Array([1, 2, 3]) },
+    // NaN / Infinity depth bias -> sanitized to 0, slope=2.5 preserved
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: NaN, clamp: Infinity, slopeFactor: 2.5 },
+    // NaN / Infinity clearColor in VK_CMD_BEGIN_RENDER_PASS -> sanitized to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: NaN, g: Infinity, b: -Infinity, a: 0.75, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(ex.getStats().shaderModuleErrors, 1);
+  assert.equal(writeBufCalls.length, 1);
+  assert.equal(writeBufCalls[0].byteLength, 8);
+  assert.equal(rpDescs.length, 1);
+  assert.deepEqual(rpDescs[0].colorAttachments[0].clearValue, { r: 0, g: 0, b: 0, a: 0.75 });
+  ex.destroy();
+});

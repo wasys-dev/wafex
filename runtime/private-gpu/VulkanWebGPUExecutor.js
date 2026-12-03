@@ -3372,6 +3372,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             state.shaderModuleCache.set(compiled.hash, shaderEntry);
             state.shaders.set(cmd.moduleId, shaderEntry);
           } catch (err) {
+            state.shaders.delete(cmd.moduleId);
             state.stats.shaderModuleErrors++;
             console.warn(
               "[fex-webgpu] shader module compile failed:",
