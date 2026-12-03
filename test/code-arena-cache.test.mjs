@@ -940,6 +940,8 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /void get_shared_code_cache\(\);/);
     assert.match(workerAfter, /codeCache:\s*get_shared_code_cache\(\)/);
     assert.match(workerAfter, /type:\s*"code_cache_stats"/);
+    assert.match(workerAfter, /emit_code_cache_stats/);
+    assert.match(workerAfter, /code_cache_publish_count/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
 
     // 2. Re-running is idempotent (workerPatched: false)

@@ -668,6 +668,11 @@ function setupDisplayBridge(
       compositor?.onSurfaceDestroy(msg);
       presenter?.onSurfaceDestroy(msg);
       status.textContent = `surface #${msg.handle} destroyed (presents=${presentCount})`;
+    } else if (msg.type === "code_cache_stats" && msg.stats) {
+      if (!Array.isArray(globalThis.__fexCodeCacheStats)) {
+        globalThis.__fexCodeCacheStats = [];
+      }
+      globalThis.__fexCodeCacheStats.push({ phase: "live", ...msg.stats });
     } else if (msg.type === "gpu_backend_info") {
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;

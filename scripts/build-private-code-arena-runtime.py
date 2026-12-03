@@ -117,6 +117,15 @@ const get_shared_code_cache = () => {
 };
 // Eagerly start IndexedDB hydration while the kernel boots so Round 1/2 lookups hit immediately.
 void get_shared_code_cache();
+let code_cache_publish_count = 0;
+const emit_code_cache_stats = (cache: ReturnType<typeof createPersistentCodeCache> | undefined) => {
+  if (!cache) return;
+  try {
+    if (typeof postMessage === "function") {
+      postMessage({ type: "code_cache_stats", stats: cache.getStats() });
+    }
+  } catch {}
+};
 const retire_active_generated_code = () => {
   for (const retire of active_generated_code_retires) {
     try {
@@ -127,11 +136,7 @@ const retire_active_generated_code = () => {
   if (shared_code_cache) {
     const cache = shared_code_cache;
     shared_code_cache = undefined;
-    try {
-      if (typeof postMessage === "function") {
-        postMessage({ type: "code_cache_stats", stats: cache.getStats() });
-      }
-    } catch {}
+    emit_code_cache_stats(cache);
     void cache.close().catch(() => {});
   }
 };
@@ -190,8 +195,13 @@ const stop_worker = () => {
         {NAMESPACE}: {{
           create: () => generatedImports().create(),
           destroy: (id: number) => generatedImports().destroy(id),
-          publish: (id: number, generation: number, bytes: bigint, size: bigint, count: number) =>
-            generatedImports().publish(id, generation, bytes, size, count),
+          publish: (id: number, generation: number, bytes: bigint, size: bigint, count: number) => {{
+            const res = generatedImports().publish(id, generation, bytes, size, count);
+            if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {{
+              emit_code_cache_stats(shared_code_cache);
+            }}
+            return res;
+          }},
           release: (id: number, generation: number) => generatedImports().release(id, generation),
           invoke: (id: number, generation: number, ordinal: number, frame: bigint) =>
             generatedImports().invoke(id, generation, ordinal, frame),
@@ -1111,6 +1121,7 @@ def patch_compiled_worker_js(worker_text):
         "createPersistentCodeCache" in worker_text
         and "get_shared_code_cache" in worker_text
         and "codeCache: get_shared_code_cache()" in worker_text
+        and "emit_code_cache_stats" in worker_text
     ):
         return worker_text, False
 
@@ -1152,23 +1163,33 @@ const get_shared_code_cache = () => {
 void get_shared_code_cache();""",
             1,
         )
+    if "emit_code_cache_stats" not in patched:
+        patched = patched.replace(
+            "void get_shared_code_cache();",
+            """void get_shared_code_cache();
+let code_cache_publish_count = 0;
+const emit_code_cache_stats = (cache) => {
+    if (!cache)
+        return;
+    try {
+        if (typeof postMessage === "function") {
+            postMessage({ type: "code_cache_stats", stats: cache.getStats() });
+        }
+    }
+    catch { }
+};""",
+            1,
+        )
 
     retire_clear_anchor = "    active_generated_code_retires.clear();\n};"
-    if retire_clear_anchor not in patched:
-        raise ValueError("worker.js missing active_generated_code_retires.clear() anchor")
-    if "shared_code_cache = undefined;" not in patched:
+    if retire_clear_anchor in patched and "shared_code_cache = undefined;" not in patched:
         patched = patched.replace(
             retire_clear_anchor,
             """    active_generated_code_retires.clear();
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;
-        try {
-            if (typeof postMessage === "function") {
-                postMessage({ type: "code_cache_stats", stats: cache.getStats() });
-            }
-        }
-        catch { }
+        emit_code_cache_stats(cache);
         void cache.close().catch(() => { });
     }
 };""",
@@ -1182,11 +1203,12 @@ void get_shared_code_cache();""",
                     maxBytes: 128 * 1024 * 1024,
                     maxArenas: 4,
                 });"""
-    if create_anchor not in patched:
-        raise ValueError("worker.js missing createGeneratedCodeImports({...}) anchor")
-    patched = patched.replace(
-        create_anchor,
-        """                generatedCode = createGeneratedCodeImports({
+    if "codeCache: get_shared_code_cache()" not in patched:
+        if create_anchor not in patched:
+            raise ValueError("worker.js missing createGeneratedCodeImports({...}) anchor")
+        patched = patched.replace(
+            create_anchor,
+            """                generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
                     helpers,
                     maxSlots: 16384,
@@ -1194,8 +1216,22 @@ void get_shared_code_cache();""",
                     maxArenas: 4,
                     codeCache: get_shared_code_cache(),
                 });""",
-        1,
-    )
+            1,
+        )
+
+    pub_anchor = "                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),"
+    if pub_anchor in patched:
+        patched = patched.replace(
+            pub_anchor,
+            """                    publish: (id, generation, bytes, size, count) => {
+                        const res = generatedImports().publish(id, generation, bytes, size, count);
+                        if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {
+                            emit_code_cache_stats(shared_code_cache);
+                        }
+                        return res;
+                    },""",
+            1,
+        )
     return patched, True
 
 
