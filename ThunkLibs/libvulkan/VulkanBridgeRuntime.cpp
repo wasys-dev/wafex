@@ -853,9 +853,8 @@ void fex_vkDestroyDevice(VkDevice device, const void* pAllocator) {
     std::unique_lock<std::mutex> lk(device->fence_wait_mu);
     device->destroying.store(true, std::memory_order_release);
     device->fence_wait_cv.notify_all();
-    (void)device->fence_wait_cv.wait_for(
-        lk, std::chrono::milliseconds(100),
-        [&] { return device->active_fence_waiters.load(std::memory_order_acquire) == 0u; });
+    device->fence_wait_cv.wait(
+        lk, [&] { return device->active_fence_waiters.load(std::memory_order_acquire) == 0u; });
   }
   if (device->ctx_handle > 0) {
     fex_gpu_context_destroy(device->ctx_handle);
@@ -3391,7 +3390,6 @@ VkResult fex_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSi
 
 VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitInfo,
                               uint64_t timeout) {
-  (void)device;
   if (!pWaitInfo) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -3400,6 +3398,27 @@ VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitI
   }
   if (!pWaitInfo->pSemaphores || !pWaitInfo->pValues) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (device && device->destroying.load(std::memory_order_acquire)) {
+    return -4 /* VK_ERROR_DEVICE_LOST */;
+  }
+  struct ActiveWaiterGuard {
+    VkDevice dev;
+    explicit ActiveWaiterGuard(VkDevice d) : dev(d) {
+      if (dev) {
+        dev->active_fence_waiters.fetch_add(1u, std::memory_order_acq_rel);
+      }
+    }
+    ~ActiveWaiterGuard() {
+      if (dev && dev->active_fence_waiters.fetch_sub(1u, std::memory_order_acq_rel) == 1u &&
+          dev->destroying.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(dev->fence_wait_mu);
+        dev->fence_wait_cv.notify_all();
+      }
+    }
+  } waiter_guard(device);
+  if (device && device->destroying.load(std::memory_order_acquire)) {
+    return -4 /* VK_ERROR_DEVICE_LOST */;
   }
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> ws_entry_count{0};
@@ -3438,6 +3457,9 @@ VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitI
   };
   if (wait_any) {
     for (;;) {
+      if (device && device->destroying.load(std::memory_order_acquire)) {
+        return log_wait_sem(-4 /* VK_ERROR_DEVICE_LOST */);
+      }
       for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; ++i) {
         VkSemaphore sem = pWaitInfo->pSemaphores[i];
         if (!sem || sem->value.load(std::memory_order_acquire) >= pWaitInfo->pValues[i]) {
@@ -3462,18 +3484,21 @@ VkResult fex_vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* pWaitI
       continue;
     }
     const uint64_t target = pWaitInfo->pValues[i];
-    if (sem->value.load(std::memory_order_acquire) >= target) {
-      continue;
-    }
-    if (timeout == 0ull) {
-      return log_wait_sem(VK_TIMEOUT);
-    }
-    std::unique_lock<std::mutex> lk(sem->mu);
-    auto pred = [&] { return sem->value.load(std::memory_order_acquire) >= target; };
-    if (infinite) {
-      sem->cv.wait(lk, pred);
-    } else if (!sem->cv.wait_until(lk, deadline, pred)) {
-      return log_wait_sem(VK_TIMEOUT);
+    for (;;) {
+      if (device && device->destroying.load(std::memory_order_acquire)) {
+        return log_wait_sem(-4 /* VK_ERROR_DEVICE_LOST */);
+      }
+      if (sem->value.load(std::memory_order_acquire) >= target) {
+        break;
+      }
+      if (timeout == 0ull || (!infinite && std::chrono::steady_clock::now() >= deadline)) {
+        return log_wait_sem(VK_TIMEOUT);
+      }
+      const auto slice_end =
+          std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(5));
+      std::unique_lock<std::mutex> lk(sem->mu);
+      (void)sem->cv.wait_until(lk, slice_end,
+                                [&] { return sem->value.load(std::memory_order_acquire) >= target; });
     }
   }
   return log_wait_sem(VK_SUCCESS);

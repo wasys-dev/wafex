@@ -2988,6 +2988,51 @@ int main() {
     fex_vkDestroyDevice(dev5, nullptr);
   }
 
+  {
+    // Wave 117: fex_vkDestroyDevice drains & unblocks both fex_vkWaitSemaphores (wait_all) and fex_vkWaitForFences cleanly
+    VkDevice dev6 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev6) == VK_SUCCESS && dev6 != nullptr);
+
+    VkSemaphoreTypeCreateInfo stci{};
+    stci.sType = 1000207002u; // VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO
+    stci.semaphoreType = 1u;  // VK_SEMAPHORE_TYPE_TIMELINE
+    stci.initialValue = 0ull;
+    VkSemaphoreCreateInfo sci{0, &stci, 0};
+    VkSemaphore sem6 = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev6, &sci, nullptr, &sem6) == VK_SUCCESS && sem6 != nullptr);
+
+    VkFenceCreateInfo fci{};
+    fci.sType = 8;
+    VkFence fence6 = nullptr;
+    CHECK(fex_vkCreateFence(dev6, &fci, nullptr, &fence6) == VK_SUCCESS && fence6 != nullptr);
+
+    VkResult sem_wait_rc = VK_SUCCESS;
+    VkResult fence_wait_rc = VK_SUCCESS;
+    const uint64_t target_val = 1ull;
+    VkSemaphoreWaitInfo swi{0, nullptr, 0u /* wait_all */, 1u, &sem6, &target_val};
+
+    std::thread sem_waiter([&]() {
+      sem_wait_rc = fex_vkWaitSemaphores(dev6, &swi, UINT64_MAX);
+    });
+    std::thread fence_waiter([&]() {
+      fence_wait_rc = fex_vkWaitForFences(dev6, 1u, &fence6, 1u, UINT64_MAX);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const auto t0 = std::chrono::steady_clock::now();
+    fex_vkDestroyDevice(dev6, nullptr);
+    sem_waiter.join();
+    fence_waiter.join();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+    CHECK(sem_wait_rc == -4 /* VK_ERROR_DEVICE_LOST */);
+    CHECK(fence_wait_rc == -4 /* VK_ERROR_DEVICE_LOST */);
+    CHECK(elapsed_ms < 250);
+    fex_vkDestroySemaphore(nullptr, sem6, nullptr);
+    fex_vkDestroyFence(nullptr, fence6, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
