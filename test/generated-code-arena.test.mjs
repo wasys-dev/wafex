@@ -675,3 +675,50 @@ test('GeneratedCodeImports handles memory.grow() view refresh, arena-full rollba
   g2.retire();
   await codeCache.close();
 });
+
+test('GeneratedCodeArena reuses cached beforeCompile options across varying functionCounts and keeps table dense across grows', async () => {
+  const { createPersistentCodeCache } = await import('../Source/Interface/Utils/PersistentCodeCache.mjs');
+  const seenOpts = [];
+  const innerCache = createPersistentCodeCache({ maxEntries: 16 });
+  await innerCache.ready;
+  const wrappedCache = {
+    getOrCompile(bytes, opts) {
+      seenOpts.push(opts);
+      return innerCache.getOrCompile(bytes, opts);
+    },
+    getStats: () => innerCache.getStats(),
+  };
+
+  const memory = testMemory();
+  const arena = new GeneratedCodeArena({
+    memory,
+    maxSlots: 20,
+    maxBytes: 16384,
+    codeCache: wrappedCache,
+  });
+
+  const mod1 = generatedModule([add(1)]);
+  const mod2 = generatedModule([add(2), add(3)]);
+  const mod12 = generatedModule(Array.from({ length: 12 }, (_, i) => add(i + 1)));
+
+  const l1 = arena.publish(mod1, 1);
+  const l2 = arena.publish(mod2, 2);
+  const l12 = arena.publish(mod12, 12);
+
+  // Reused options object reference across all non-shared publishes
+  assert.equal(seenOpts.length, 3);
+  assert.equal(seenOpts[0], seenOpts[1]);
+  assert.equal(seenOpts[1], seenOpts[2]);
+
+  // Mismatched functionCount must fail validation and increment publishFailures without consuming slots
+  assert.throws(() => arena.publish(mod1, 2));
+  assert.equal(arena.getStats().publishFailures, 1);
+  assert.equal(arena.getStats().nextSlot, 16);
+
+  assert.equal(arena.invoke(l1, 0, 5n), 6n);
+  assert.equal(arena.invoke(l2, 1, 5n), 8n);
+  assert.equal(arena.invoke(l12, 11, 5n), 17n);
+
+  arena.close();
+  await innerCache.close();
+});

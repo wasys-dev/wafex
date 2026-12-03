@@ -2,6 +2,8 @@
 import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
 
 const BLOCK_EXPORT_NAMES = Array.from({ length: 32 }, (_, i) => `b${i}`);
+const nowMs = typeof performance?.now === "function" ? () => performance.now() : () => Date.now();
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== "undefined";
 
 /** Own raw generated code separately from the process dynamic-linker table.
  * maxSlots counts callable entries, excluding reserved null slot zero;
@@ -30,6 +32,9 @@ export class GeneratedCodeArena {
   #publishFailures = 0;
   #releaseCount = 0;
   #totalPublishMs = 0;
+  #pendingFunctionCount = 0;
+  #cacheOptsOwned = null;
+  #cacheOptsCopy = null;
 
   constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
     if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
@@ -57,6 +62,11 @@ export class GeneratedCodeArena {
     this.#maxSlots = maxSlots;
     this.#maxBytes = maxBytes;
     this.#codeCache = codeCache ?? null;
+    if (this.#codeCache) {
+      const beforeCompile = (owned) => inspectGeneratedCode(owned, this.#pendingFunctionCount);
+      this.#cacheOptsOwned = { takeOwnership: true, beforeCompile };
+      this.#cacheOptsCopy = { takeOwnership: false, beforeCompile };
+    }
     this.#importObject = Object.freeze({
       env: Object.freeze({
         ...imports,
@@ -90,19 +100,19 @@ export class GeneratedCodeArena {
       throw new RangeError("generated code slot capacity exceeded");
 
     // Neither the caller's view nor an admission-only module is retained.
-    const publishStart = typeof performance?.now === "function" ? performance.now() : Date.now();
-    const isShared =
-      typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
+    const publishStart = nowMs();
+    const isShared = HAS_SHARED_ARRAY_BUFFER && bytes.buffer instanceof SharedArrayBuffer;
     const candidateBytes = isShared ? new Uint8Array(bytes) : bytes;
     const byteLength = candidateBytes.byteLength;
     let lease;
     try {
       let module;
       if (this.#codeCache) {
-        module = this.#codeCache.getOrCompile(candidateBytes, {
-          takeOwnership: isShared,
-          beforeCompile: (owned) => inspectGeneratedCode(owned, functionCount),
-        });
+        this.#pendingFunctionCount = functionCount;
+        module = this.#codeCache.getOrCompile(
+          candidateBytes,
+          isShared ? this.#cacheOptsOwned : this.#cacheOptsCopy,
+        );
       } else {
         const ownedBytes = isShared ? candidateBytes : new Uint8Array(candidateBytes);
         inspectGeneratedCode(ownedBytes, functionCount);
@@ -126,6 +136,9 @@ export class GeneratedCodeArena {
           // Spare entries stay null. Only the slots installed below are leased.
           this.#table.grow(BigInt(capacity - currentLength), null);
           this.#tableLength = capacity;
+          while (this.#funcs.length < capacity) {
+            this.#funcs.push(null);
+          }
         }
         const exports = instance.exports;
         for (; installed < functionCount; installed++) {
@@ -156,9 +169,8 @@ export class GeneratedCodeArena {
         if (range.count === 0) this.#free.splice(freeIndex, 1);
       }
       this.#bytes += byteLength;
-      const publishEnd = typeof performance?.now === "function" ? performance.now() : Date.now();
       this.#publishCount++;
-      this.#totalPublishMs += Math.max(0, publishEnd - publishStart);
+      this.#totalPublishMs += Math.max(0, nowMs() - publishStart);
       return lease;
     } catch (error) {
       this.#publishFailures++;
@@ -290,6 +302,8 @@ export class GeneratedCodeArena {
       this.#table = null;
       this.#funcs = null;
       this.#codeCache = null;
+      this.#cacheOptsOwned = null;
+      this.#cacheOptsCopy = null;
       this.#closed = true;
     }
   }
