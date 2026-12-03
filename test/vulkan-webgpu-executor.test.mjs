@@ -2365,3 +2365,67 @@ test("VulkanWebGPUExecutor handles MSAA/cross-format VK_CMD_RESOLVE_IMAGE, negat
   const colorPassPipe = createdPipelines[createdPipelines.length - 1];
   assert.equal(colorPassPipe.depthStencil, undefined);
 });
+
+test("VulkanWebGPUExecutor guards zero/unpipelined VK_CMD_DISPATCH, aligns VK_CMD_COPY_BUFFER, and clamps VK_CMD_COPY_IMAGE_TO_BUFFER", () => {
+  const dispatches = [];
+  const copyBufCalls = [];
+  const copyTexToBufCalls = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createComputePipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        dispatchWorkgroups: (x, y, z) => dispatches.push({ x, y, z }),
+        end: () => {},
+      }),
+      copyBufferToBuffer: (s, so, d, doff, sz) => copyBufCalls.push({ s, so, d, doff, sz }),
+      copyTextureToBuffer: (src, dst, sz) => copyTexToBufCalls.push({ src, dst, sz }),
+      finish: () => ({}),
+    }),
+  };
+
+  const csWgsl = new TextEncoder().encode(`// WGSL\n@compute @workgroup_size(1) fn main() {}\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 2, mipLevels: 3, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    // Dispatch before pipeline bound must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 4, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 30, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 30 },
+    // Zero-group dispatch must be skipped; valid dispatch runs
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 0, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 2, groupY: 3, groupZ: 1 },
+    // Unaligned VK_CMD_COPY_BUFFER size=6 -> rounded up to 8
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 4, sizeBytes: 6 },
+    // Unaligned row readback (rawBpr=10, 2 rows) -> 4-byte aligned dstOff & size in copyBufferToBuffer
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 2, dstOffset: 0, width: 16, height: 2, bytesPerRow: 10, mipLevel: 5, arrayLayer: 4 },
+  ]);
+
+  assert.deepEqual(dispatches, [{ x: 2, y: 3, z: 1 }]);
+  assert.equal(copyTexToBufCalls.length, 1);
+  assert.equal(copyTexToBufCalls[0].src.mipLevel, 2); // clamped from 5
+  assert.equal(copyTexToBufCalls[0].src.origin.z, 1); // clamped from 4
+  assert.deepEqual(copyTexToBufCalls[0].sz, [4, 2, 1]); // mip 2 width = 16 >> 2 = 4
+
+  // copyBufCalls[0] is VK_CMD_COPY_BUFFER (sz=8), [1..2] are 2 rows of readback
+  assert.equal(copyBufCalls.length, 3);
+  assert.equal(copyBufCalls[0].sz, 8);
+  assert.equal(copyBufCalls[1].doff % 4, 0);
+  assert.equal(copyBufCalls[1].sz % 4, 0);
+  assert.equal(copyBufCalls[2].doff % 4, 0);
+  assert.equal(copyBufCalls[2].sz % 4, 0);
+});

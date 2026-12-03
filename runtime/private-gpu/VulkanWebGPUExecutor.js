@@ -3838,8 +3838,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
-          ensureCompute().dispatchWorkgroups(cmd.groupX, cmd.groupY, cmd.groupZ);
-          didDrawSincePush = true;
+          if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
+            ensureCompute().dispatchWorkgroups(cmd.groupX, cmd.groupY, cmd.groupZ);
+            didDrawSincePush = true;
+          }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
@@ -3867,10 +3869,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (buf) {
+          if (buf && activeComputePipeline) {
             const pass = ensureCompute();
             if (typeof pass.dispatchWorkgroupsIndirect === "function") {
-              pass.dispatchWorkgroupsIndirect(buf, cmd.offset);
+              pass.dispatchWorkgroupsIndirect(buf, (cmd.offset || 0) & ~3);
             }
             didDrawSincePush = true;
           }
@@ -3924,18 +3926,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER: {
           endCompute();
           endRender();
-          const srcTex = state.images.get(cmd.srcImageId);
-          const dstBuf = state.buffers.get(cmd.dstBufferId);
-          if (srcTex && dstBuf) {
-            const w = Math.max(1, cmd.width);
-            const h = Math.max(1, cmd.height);
+          const srcTex = getImageFast(cmd.srcImageId);
+          const dstBuf = getBufferFast(cmd.dstBufferId);
+          if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
+            const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const mipW = srcMeta?.width ? Math.max(1, srcMeta.width >> mipLevel) : cmd.width;
+            const mipH = srcMeta?.height ? Math.max(1, srcMeta.height >> mipLevel) : cmd.height;
+            const w = Math.max(1, Math.min(cmd.width, mipW));
+            const h = Math.max(1, Math.min(cmd.height, mipH));
+            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
             const rawBpr = cmd.bytesPerRow || w * 4;
             const alignedBpr = (rawBpr + 255) & ~255;
             const enc = ensureEncoder();
             const srcCopy = {
               texture: srcTex,
-              mipLevel: cmd.mipLevel || 0,
-              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+              mipLevel,
+              origin: { x: 0, y: 0, z: arrayLayer },
             };
             if (rawBpr % 256 === 0 && cmd.dstOffset % 4 === 0) {
               enc.copyTextureToBuffer?.(
@@ -3969,15 +3976,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 },
                 [w, h, 1],
               );
+              const dstBufSize = state.bufferSizes.get(cmd.dstBufferId) || Infinity;
               const rowCopyBytes = (rawBpr + 3) & ~3;
               for (let row = 0; row < h; row++) {
-                enc.copyBufferToBuffer?.(
-                  state.readbackScratch,
-                  row * alignedBpr,
-                  dstBuf,
-                  cmd.dstOffset + row * rawBpr,
-                  rowCopyBytes,
-                );
+                const dstOff = (cmd.dstOffset + row * rawBpr) & ~3;
+                const maxAvail = Number.isFinite(dstBufSize)
+                  ? Math.max(0, (dstBufSize - dstOff) & ~3)
+                  : rowCopyBytes;
+                const copyLen = Math.min(rowCopyBytes, maxAvail);
+                if (copyLen > 0) {
+                  enc.copyBufferToBuffer?.(
+                    state.readbackScratch,
+                    row * alignedBpr,
+                    dstBuf,
+                    dstOff,
+                    copyLen,
+                  );
+                }
               }
               didRecordEncoderWork = true;
             }
@@ -4479,15 +4494,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER: {
           endCompute();
           endRender();
-          const srcBuf = state.buffers.get(cmd.srcBufferId);
-          const dstBuf = state.buffers.get(cmd.dstBufferId);
+          const srcBuf = getBufferFast(cmd.srcBufferId);
+          const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcBuf && dstBuf && cmd.sizeBytes > 0) {
+            const srcOff = (cmd.srcOffset || 0) & ~3;
+            const dstOff = (cmd.dstOffset || 0) & ~3;
+            const copySize = (cmd.sizeBytes + 3) & ~3;
             ensureEncoder().copyBufferToBuffer?.(
               srcBuf,
-              cmd.srcOffset,
+              srcOff,
               dstBuf,
-              cmd.dstOffset,
-              cmd.sizeBytes,
+              dstOff,
+              copySize,
             );
             didRecordEncoderWork = true;
             const srcShadow = state.bufferShadow.get(cmd.srcBufferId);
