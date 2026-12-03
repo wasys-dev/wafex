@@ -2578,3 +2578,55 @@ test("prepare-acceptance-variant.py auto-grows cloned ext4 and creates missing s
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linux-gnu/wine/i386-windows in WINEDLLPATH and finds worktree-parent dxvk-2.4.1.tar.gz", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-winedllpath-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "wow64-winedllpath.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--include-wow64",
+          "--wow64-mode",
+          "d3d9-draw",
+          "--fast-boot",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.includeWow64, true);
+    assert.deepEqual(summary.dxvkX32Staged.sort(), ["d3d10core.dll", "d3d11.dll", "d3d8.dll", "d3d9.dll", "dxgi.dll"]);
+    assert.ok(summary.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+
+    const outReal = path.join(tmpDir, "wow64-fastboot.ext4");
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outReal,
+        "--fast-wine-x11",
+      ],
+      { encoding: "utf8" },
+    );
+    const wineX11Run = debugfsCat(outReal, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.ok(
+      wineX11Run.includes("/usr/lib/x86_64-linux-gnu/wine/i386-windows"),
+      "expected wine-x11-run WINEDLLPATH to include /usr/lib/x86_64-linux-gnu/wine/i386-windows",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -149,6 +149,7 @@ set -eu
 export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
 unset WAYLAND_DISPLAY
 export DISPLAY="${DISPLAY:-:0}"
+export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/x86_64-linux-gnu/wine/i386-windows:/usr/lib/i386-linux-gnu/wine/i386-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"
 if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then
   if command -v grep >/dev/null 2>&1 && grep -qx '"Graphics"="x11"' "$WINEPREFIX/user.reg" 2>/dev/null; then
     :
@@ -876,9 +877,12 @@ def main() -> None:
         wow64_debs.append(deb_p)
 
     include_wow64 = bool(args.include_wow64 or wow64_debs)
+    repo_root = Path(__file__).resolve().parent.parent
     if include_wow64 and not wow64_debs:
         for cand_dir in (
-            Path(__file__).resolve().parent.parent / ".swarm-tmp/w78-deb-cache/debs",
+            repo_root / ".swarm-tmp/w78-deb-cache/debs",
+            repo_root.parent / "w78-deb-cache/debs",
+            repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
             Path("/tmp/w132c-wow64-debs"),
         ):
             if cand_dir.is_dir():
@@ -892,9 +896,14 @@ def main() -> None:
         if not dxvk_tarball_path.is_file():
             raise ValueError(f"--dxvk-tarball must be a regular file: {dxvk_tarball_path}")
     elif include_wow64:
-        default_dxvk = Path(__file__).resolve().parent.parent / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz"
-        if default_dxvk.is_file():
-            dxvk_tarball_path = default_dxvk
+        for cand_dxvk in (
+            repo_root / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz",
+            repo_root.parent / "w78-deb-cache/dxvk-2.4.1.tar.gz",
+            repo_root.parent / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz",
+        ):
+            if cand_dxvk.is_file():
+                dxvk_tarball_path = cand_dxvk
+                break
 
     if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64:
         raise ValueError(
