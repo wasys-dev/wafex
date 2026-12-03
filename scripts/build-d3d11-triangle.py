@@ -133,6 +133,8 @@ def main() -> None:
         manifest = {
             "format": "PE32+",
             "machine": "AMD64",
+            "subsystem": "WINDOWS_CUI",
+            "entryPoint": "mainCRTStartup",
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),

@@ -25,12 +25,18 @@ test("build-d3d11-triangle.py --dry-run emits consistent noDraw and holdMs manif
     const mfDraw = JSON.parse(fs.readFileSync(drawMf, "utf8"));
     assert.equal(mfDraw.format, "PE32+");
     assert.equal(mfDraw.machine, "AMD64");
+    assert.equal(mfDraw.subsystem, "WINDOWS_CUI");
+    assert.equal(mfDraw.entryPoint, "mainCRTStartup");
     assert.equal(mfDraw.dryRun, true);
     assert.equal(mfDraw.noDraw, false);
     assert.equal(mfDraw.holdMs, 0);
     assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0 });
     assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
-    assert.equal(mfDraw.vertices.length, 3);
+    assert.deepEqual(mfDraw.vertices, [
+      [0.0, 0.6875, 1.0, 0.0, 0.0, 1.0],
+      [0.6875, -0.6875, 0.0, 1.0, 0.0, 1.0],
+      [-0.6875, -0.6875, 0.0, 0.0, 1.0, 1.0],
+    ]);
 
     const noDrawExe = path.join(tmpDir, "d3d11-triangle-nodraw.exe");
     const noDrawMf = path.join(tmpDir, "nodraw.json");
@@ -63,4 +69,38 @@ test("d3d11-triangle-win64.c gates Draw(3, 0) with D3D11_NO_DRAW and Sleep with 
   assert.match(src, /#ifndef D3D11_HOLD_MS/);
   assert.match(src, /#if D3D11_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)D3D11_HOLD_MS\)/);
   assert.match(src, /TerminateProcess\(GetCurrentProcess\(\),\s*0\)/);
+});
+
+test("d3d11-triangle-win64.c COM vtables declare exact D3D11/DXGI slot indices", () => {
+  const src = fs.readFileSync(FIXTURE_C, "utf8");
+  const parseVtblFields = (name) => {
+    const m = src.match(new RegExp(`typedef struct ${name}\\s*\\{([\\s\\S]*?)\\}\\s*${name};`));
+    assert.ok(m, `missing ${name}`);
+    return m[1]
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("/*"));
+  };
+
+  const swapChain = parseVtblFields("IDXGISwapChainVtbl");
+  assert.match(swapChain[8], /\(\*Present\)/);
+  assert.match(swapChain[9], /\(\*GetBuffer\)/);
+
+  const device = parseVtblFields("ID3D11DeviceVtbl");
+  assert.match(device[3], /\(\*CreateBuffer\)/);
+  assert.match(device[9], /\(\*CreateRenderTargetView\)/);
+  assert.match(device[11], /\(\*CreateInputLayout\)/);
+  assert.match(device[12], /\(\*CreateVertexShader\)/);
+  assert.match(device[15], /\(\*CreatePixelShader\)/);
+
+  const ctx = parseVtblFields("ID3D11DeviceContextVtbl");
+  assert.match(ctx[9], /\(\*PSSetShader\)/);
+  assert.match(ctx[11], /\(\*VSSetShader\)/);
+  assert.match(ctx[13], /\(\*Draw\)/);
+  assert.match(ctx[17], /\(\*IASetInputLayout\)/);
+  assert.match(ctx[18], /\(\*IASetVertexBuffers\)/);
+  assert.match(ctx[24], /\(\*IASetPrimitiveTopology\)/);
+  assert.match(ctx[33], /\(\*OMSetRenderTargets\)/);
+  assert.match(ctx[44], /\(\*RSSetViewports\)/);
+  assert.match(ctx[50], /\(\*ClearRenderTargetView\)/);
 });
