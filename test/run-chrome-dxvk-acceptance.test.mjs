@@ -2489,3 +2489,90 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py passes through --bcn and --dynamic-vb metadata into summary.json, ACCEPTANCE_TABLE, and CODE_CACHE_SUMMARY", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-bcn-dynvb-"));
+  try {
+    const jsonPath = path.join(dir, "meta.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_D3D9_DRAW_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: { hits: 10, misses: 90, stores: 90, entries: 90 },
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_D3D9_DRAW_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: { hits: 85, misses: 15, stores: 15, entries: 105 },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        jsonPath,
+        "--profile",
+        "wow64-probe",
+        "--wow64-mode",
+        "d3d9-draw",
+        "--bcn",
+        "--dynamic-vb",
+        "--rounds",
+        "2",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(res.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.bcn, true);
+    assert.equal(summary.dynamicVb, true);
+
+    const pyTableCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
+print(json.dumps({
+    "table": mod.format_acceptance_table(summary),
+    "cc_line": mod.format_code_cache_summary_line(summary["codeCacheSummary"], summary),
+}))
+`;
+    const fmt = JSON.parse(execFileSync("python3", ["-c", pyTableCheck], { encoding: "utf8" }));
+    assert.match(fmt.table, /bcn=true dynamic_vb=true/);
+    assert.match(fmt.cc_line, /"bcn": true/);
+    assert.match(fmt.cc_line, /"dynamicVb": true/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

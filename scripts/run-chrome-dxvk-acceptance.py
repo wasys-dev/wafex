@@ -379,6 +379,8 @@ def evaluate_acceptance(
     gpu_trace: bool = False,
     wow64_mode: str | None = None,
     wineserver_mode: str | None = None,
+    bcn: bool = False,
+    dynamic_vb: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -592,6 +594,10 @@ def evaluate_acceptance(
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode
         summary["wineserver"] = {"mode": eff_ws_mode}
+    if bcn or payload.get("bcn") is True:
+        summary["bcn"] = True
+    if dynamic_vb or payload.get("dynamicVb") is True or payload.get("dynamic_vb") is True:
+        summary["dynamicVb"] = True
     audio_status = payload.get("audio_status")
     if isinstance(audio_status, str) and audio_status.strip():
         summary["audio_status"] = audio_status.strip()
@@ -622,6 +628,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     )
     if summary.get("gpu_trace") is True:
         header += f" gpu_trace={summary.get('gpu_trace_count', 0)}"
+    if summary.get("bcn") is True:
+        header += " bcn=true"
+    if summary.get("dynamicVb") is True:
+        header += " dynamic_vb=true"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -752,6 +762,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "x86_64", "wasm64"],
         default=None,
         help="Optional wineserver mode metadata (e.g. x86_64 or wasm64) recorded in summary JSON",
+    )
+    parser.add_argument(
+        "--bcn",
+        action="store_true",
+        help="Optional metadata flag indicating BCn texture compression is enabled",
+    )
+    parser.add_argument(
+        "--dynamic-vb",
+        action="store_true",
+        help="Optional metadata flag indicating dynamic vertex buffer updates are enabled",
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument(
@@ -1013,10 +1033,19 @@ def summarize_code_cache_stats(
     return out or None
 
 
-def format_code_cache_summary_line(code_cache_summary: object) -> str | None:
+def format_code_cache_summary_line(
+    code_cache_summary: object,
+    summary: dict[str, object] | None = None,
+) -> str | None:
     if not isinstance(code_cache_summary, dict) or not code_cache_summary:
         return None
-    return f"CODE_CACHE_SUMMARY: {json.dumps(code_cache_summary, sort_keys=True)}"
+    payload = dict(code_cache_summary)
+    if isinstance(summary, dict):
+        if summary.get("bcn") is True:
+            payload["bcn"] = True
+        if summary.get("dynamicVb") is True:
+            payload["dynamicVb"] = True
+    return f"CODE_CACHE_SUMMARY: {json.dumps(payload, sort_keys=True)}"
 
 
 def format_code_cache_stats_line(code_cache_stats: object) -> str | None:
@@ -1447,6 +1476,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         gpu_trace=args.gpu_trace,
         wow64_mode=args.wow64_mode,
         wineserver_mode=args.wineserver_mode,
+        bcn=args.bcn,
+        dynamic_vb=args.dynamic_vb,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1457,7 +1488,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
     if cc_line is not None:
         print(cc_line, flush=True)
-    cc_sum_line = format_code_cache_summary_line(summary.get("codeCacheSummary"))
+    cc_sum_line = format_code_cache_summary_line(summary.get("codeCacheSummary"), summary)
     if cc_sum_line is not None:
         print(cc_sum_line, flush=True)
     print("ACCEPTANCE_SUMMARY:", json.dumps(summary), flush=True)
@@ -1505,6 +1536,8 @@ def main(argv: list[str] | None = None) -> int:
             gpu_trace=args.gpu_trace,
             wow64_mode=args.wow64_mode,
             wineserver_mode=args.wineserver_mode,
+            bcn=args.bcn,
+            dynamic_vb=args.dynamic_vb,
         )
         try:
             if args.log_path is not None:
