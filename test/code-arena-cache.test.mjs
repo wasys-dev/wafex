@@ -858,3 +858,16 @@ test("PersistentCodeCache tracks hydratedMs across rounds and fex-browser-runner
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into createGeneratedCodeImports", async () => {
+  const fs = await import("node:fs");
+  const builderPy = fs.readFileSync(
+    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    "utf8",
+  );
+  assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*2048/);
+  assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
+  assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
+  assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
+});

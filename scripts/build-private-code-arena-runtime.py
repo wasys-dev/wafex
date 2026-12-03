@@ -93,13 +93,28 @@ def patch_kernel(source, helpers):
         worker,
         anchor,
         anchor
-        + '\nimport { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        + '\nimport { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";'
+        + '\nimport { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
     )
     anchor = "const stop_worker = () => {\n  try {"
     replace_once(
         worker,
         anchor,
         """const active_generated_code_retires = new Set<() => void>();
+let shared_code_cache: ReturnType<typeof createPersistentCodeCache> | undefined;
+const get_shared_code_cache = () => {
+  if (!shared_code_cache) {
+    try {
+      shared_code_cache = createPersistentCodeCache({
+        dbName: "fex-wasm-code-cache",
+        maxEntries: 2048,
+      });
+    } catch {
+      return null;
+    }
+  }
+  return shared_code_cache;
+};
 const retire_active_generated_code = () => {
   for (const retire of active_generated_code_retires) {
     try {
@@ -107,6 +122,11 @@ const retire_active_generated_code = () => {
     } catch {}
   }
   active_generated_code_retires.clear();
+  if (shared_code_cache) {
+    const cache = shared_code_cache;
+    shared_code_cache = undefined;
+    void cache.close().catch(() => {});
+  }
 };
 
 const stop_worker = () => {
@@ -149,6 +169,7 @@ const stop_worker = () => {
           maxSlots: 16384,
           maxBytes: 128 * 1024 * 1024,
           maxArenas: 4,
+          codeCache: get_shared_code_cache(),
         }});
       }}
       return generatedCode.imports.{NAMESPACE};
@@ -203,6 +224,26 @@ const stop_worker = () => {
 def stage_arena(source, output):
     declarations = source / "private-code-arena"
     declarations.mkdir()
+    (declarations / "PersistentCodeCache.d.ts").write_text(
+        """export function createPersistentCodeCache(options?: {
+  dbName?: string;
+  abiKey?: string;
+  maxEntries?: number;
+  compileModule?: (bytes: Uint8Array) => WebAssembly.Module;
+}): {
+  backend: string;
+  ready: Promise<void>;
+  getOrCompile(bytes: Uint8Array, options?: { takeOwnership?: boolean; beforeCompile?: ((bytes: Uint8Array) => void) | null }): WebAssembly.Module;
+  get(hash: string): WebAssembly.Module | undefined;
+  set(hash: string, module: WebAssembly.Module, bytes?: Uint8Array | null): void;
+  clear(): void;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+  getStats(): Record<string, unknown>;
+};
+""",
+        encoding="utf-8",
+    )
     (declarations / "GeneratedCodeImports.d.ts").write_text(
         f"""export function createGeneratedCodeImports(options: {{
   memory: WebAssembly.Memory;
@@ -210,6 +251,7 @@ def stage_arena(source, output):
   maxSlots: number;
   maxBytes: number;
   maxArenas: number;
+  codeCache?: unknown;
 }}): {{
   imports: {{
     {NAMESPACE}: {{
