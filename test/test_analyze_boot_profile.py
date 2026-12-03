@@ -533,6 +533,52 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(comp["wineserver_mode"], {"baseline": "x86_64", "optimized": "wasm64"})
             self.assertIn("wineserver_mode: `x86_64` -> `wasm64`", mod.format_compare_markdown(comp))
 
+    def test_round1_idb_round2_hydrated_and_chrome_low_mem(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=40.0 app_s=100.0",
+                'CODE_CACHE_SUMMARY: {"hitRate": 0.1, "round1_idb_committed": 0, "round2_hydrated": 0}',
+                "ACCEPTANCE_TABLE:",
+                "ok=True mode=accept profile=d3d11-cube chrome_low_mem=false",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=20.0 app_s=50.0",
+                'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "round1_idb_committed": 166, "round2_hydrated": 2048, "chrome_low_mem": true}',
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(base_log)
+        o_rep = mod.parse_boot_log_text(opt_log)
+        self.assertEqual(b_rep["chrome_low_mem"], False)
+        self.assertEqual(b_rep["code_cache_summary"]["round1_idb_committed"], 0)
+        self.assertEqual(b_rep["code_cache_summary"]["round2_hydrated"], 0)
+        self.assertEqual(o_rep["chrome_low_mem"], True)
+        self.assertEqual(o_rep["code_cache_summary"]["round1_idb_committed"], 166)
+        self.assertEqual(o_rep["code_cache_summary"]["round2_hydrated"], 2048)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["round1_idb_committed"]["baseline"], 0)
+            self.assertEqual(rows["round1_idb_committed"]["optimized"], 166)
+            self.assertEqual(rows["round1_idb_committed"]["delta"], 166)
+            self.assertEqual(rows["round2_hydrated"]["baseline"], 0)
+            self.assertEqual(rows["round2_hydrated"]["optimized"], 2048)
+            self.assertEqual(rows["round2_hydrated"]["delta"], 2048)
+            self.assertEqual(comp["chrome_low_mem"], {"baseline": False, "optimized": True})
+            self.assertIn("chrome_low_mem: `False` -> `True`", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()

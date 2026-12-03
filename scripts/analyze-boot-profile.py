@@ -23,6 +23,7 @@ RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
 RE_CODE_CACHE_SUMMARY = re.compile(r"\bCODE_CACHE_SUMMARY:\s*(\{.*\})")
 RE_ACCEPTANCE_SUMMARY = re.compile(r"\bACCEPTANCE_SUMMARY:\s*(\{.*\})")
 RE_WINESERVER_MODE = re.compile(r"\bwineserver_mode=([A-Za-z0-9_-]+)")
+RE_CHROME_LOW_MEM = re.compile(r"\bchrome_low_mem=(true|false)\b", re.IGNORECASE)
 RE_HOST_MEM = re.compile(r"\bHOST_MEM:?\s+(.*)")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_TIMING = re.compile(
@@ -91,6 +92,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "wineprefix_stat": None,
     }
     code_cache_stats: Any = None
+    chrome_low_mem: bool | None = None
     host_mem_samples: list[dict[str, Any]] = []
 
     for line in text.splitlines():
@@ -132,17 +134,24 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         code_cache_stats = {**code_cache_stats, **parsed_cc_summary}
                     if isinstance(parsed_cc_summary.get("wineserver_mode"), str) and parsed_cc_summary["wineserver_mode"]:
                         wineserver_info["mode"] = parsed_cc_summary["wineserver_mode"]
+                    if isinstance(parsed_cc_summary.get("chrome_low_mem"), bool):
+                        chrome_low_mem = parsed_cc_summary["chrome_low_mem"]
             except json.JSONDecodeError:
                 pass
         if m := RE_ACCEPTANCE_SUMMARY.search(line):
             try:
                 parsed_acc = json.loads(m.group(1))
-                if isinstance(parsed_acc, dict) and isinstance(parsed_acc.get("wineserver_mode"), str) and parsed_acc["wineserver_mode"]:
-                    wineserver_info["mode"] = parsed_acc["wineserver_mode"]
+                if isinstance(parsed_acc, dict):
+                    if isinstance(parsed_acc.get("wineserver_mode"), str) and parsed_acc["wineserver_mode"]:
+                        wineserver_info["mode"] = parsed_acc["wineserver_mode"]
+                    if isinstance(parsed_acc.get("chrome_low_mem"), bool):
+                        chrome_low_mem = parsed_acc["chrome_low_mem"]
             except json.JSONDecodeError:
                 pass
         if m := RE_WINESERVER_MODE.search(line):
             wineserver_info["mode"] = m.group(1)
+        if m := RE_CHROME_LOW_MEM.search(line):
+            chrome_low_mem = m.group(1).lower() == "true"
         if m := RE_HOST_MEM.search(line):
             kv = parse_kv_fields(m.group(1))
             hm_entry: dict[str, Any] = {}
@@ -258,8 +267,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "idbTransactions",
                 "idbCommittedTransactions",
                 "idbDroppedPendingOps",
+                "round1_idb_committed",
+                "round2_hydrated",
                 "bytesSaved",
                 "wineserver_mode",
+                "chrome_low_mem",
             )
             if k in code_cache_stats
         }
@@ -317,6 +329,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         },
         "wineserver": wineserver_info,
         "wineserver_mode": wineserver_mode,
+        "chrome_low_mem": chrome_low_mem,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
         "host_mem": host_mem_summary,
@@ -412,6 +425,24 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "ops",
             )
         )
+    if "round1_idb_committed" in b_cc or "round1_idb_committed" in o_cc:
+        rows.append(
+            metric_row(
+                "round1_idb_committed",
+                b_cc.get("round1_idb_committed"),
+                o_cc.get("round1_idb_committed"),
+                "tx",
+            )
+        )
+    if "round2_hydrated" in b_cc or "round2_hydrated" in o_cc:
+        rows.append(
+            metric_row(
+                "round2_hydrated",
+                b_cc.get("round2_hydrated"),
+                o_cc.get("round2_hydrated"),
+                "entries",
+            )
+        )
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
     if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")):
@@ -427,6 +458,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_ws_mode = optimized.get("wineserver_mode") or (optimized.get("wineserver") or {}).get("mode")
     if b_ws_mode is not None or o_ws_mode is not None:
         comp["wineserver_mode"] = {"baseline": b_ws_mode, "optimized": o_ws_mode}
+    b_lm = baseline.get("chrome_low_mem") if baseline.get("chrome_low_mem") is not None else b_cc.get("chrome_low_mem")
+    o_lm = optimized.get("chrome_low_mem") if optimized.get("chrome_low_mem") is not None else o_cc.get("chrome_low_mem")
+    if b_lm is not None or o_lm is not None:
+        comp["chrome_low_mem"] = {"baseline": b_lm, "optimized": o_lm}
     return comp
 
 
@@ -594,6 +629,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     ws_mode = comp.get("wineserver_mode")
     if isinstance(ws_mode, dict):
         lines.append(f"\n- wineserver_mode: `{ws_mode.get('baseline')}` -> `{ws_mode.get('optimized')}`")
+    lm = comp.get("chrome_low_mem")
+    if isinstance(lm, dict):
+        lines.append(f"- chrome_low_mem: `{lm.get('baseline')}` -> `{lm.get('optimized')}`")
     return "\n".join(lines)
 
 
