@@ -53,9 +53,13 @@ def load_png_rgb(data: bytes):
     bpp_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
     if color_type not in bpp_map or width <= 0 or height <= 0:
         raise ValueError(f"unsupported PNG color_type={color_type} {width}x{height}")
+    if color_type == 3 and not palette:
+        raise ValueError("missing PNG palette")
     bpp = bpp_map[color_type]
     raw = zlib.decompress(bytes(idat))
     stride = width * bpp
+    if len(raw) < height * (1 + stride):
+        raise ValueError("truncated PNG pixel data")
     pixels = bytearray(width * height * 3)
     prev_row = bytearray(stride)
 

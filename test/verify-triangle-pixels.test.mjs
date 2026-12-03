@@ -367,3 +367,126 @@ test("verify-triangle-pixels.py supports --expect-negative no-draw, targetRgb/se
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+function makePngWithColorType(width, height, colorType, pixelBytesFn) {
+  const bpp = colorType === 6 ? 4 : colorType === 0 ? 1 : 3;
+  const raw = Buffer.alloc(height * (1 + width * bpp));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * bpp);
+    raw[rowOff] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = pixelBytesFn(x, y);
+      const pxOff = rowOff + 1 + x * bpp;
+      for (let c = 0; c < bpp; c++) {
+        raw[pxOff + c] = px[c];
+      }
+    }
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, "ascii");
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+    return Buffer.concat([len, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = colorType;
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+test("verify-triangle-pixels.py handles RGBA PNG, grayscale PNG, portrait 256x512 aspect ratio, and truncated IDAT", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-fmt-"));
+  const verifyPy = path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py");
+  try {
+    const triColor = (x, y, w, h) => {
+      const ax = Math.round((128 * w) / 256);
+      const ay = Math.round((40 * h) / 256);
+      const bx = Math.round((216 * w) / 256);
+      const by = Math.round((216 * h) / 256);
+      const cx = Math.round((40 * w) / 256);
+      const cy = Math.round((216 * h) / 256);
+      if (!pointInTri(x, y, ax, ay, bx, by, cx, cy)) {
+        return [16, 32, 64];
+      }
+      const denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+      const w0 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / denom;
+      const w1 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / denom;
+      const w2 = 1 - w0 - w1;
+      return [
+        Math.max(0, Math.min(255, Math.round(w0 * 255))),
+        Math.max(0, Math.min(255, Math.round(w1 * 255))),
+        Math.max(0, Math.min(255, Math.round(w2 * 255))),
+      ];
+    };
+
+    // 1. RGBA PNG (color_type=6)
+    const rgbaPng = path.join(tmpDir, "rgba.png");
+    fs.writeFileSync(
+      rgbaPng,
+      makePngWithColorType(256, 256, 6, (x, y) => [...triColor(x, y, 256, 256), 255]),
+    );
+    const rgbaRes = spawnSync("python3", [verifyPy, rgbaPng], { encoding: "utf8" });
+    assert.equal(rgbaRes.status, 0);
+    assert.equal(JSON.parse(rgbaRes.stdout).ok, true);
+
+    // 2. Portrait 256x512 RGB PNG
+    const portraitPng = path.join(tmpDir, "portrait.png");
+    fs.writeFileSync(
+      portraitPng,
+      makePngWithColorType(256, 512, 2, (x, y) => triColor(x, y, 256, 512)),
+    );
+    const portraitRes = spawnSync("python3", [verifyPy, portraitPng], { encoding: "utf8" });
+    assert.equal(portraitRes.status, 0);
+    const portraitReport = JSON.parse(portraitRes.stdout);
+    assert.equal(portraitReport.ok, true);
+    assert.deepEqual(portraitReport.nonBgBBox, [40, 80, 216, 432]);
+
+    // 3. Grayscale PNG (color_type=0) fails vertex color check cleanly
+    const grayPng = path.join(tmpDir, "gray.png");
+    fs.writeFileSync(
+      grayPng,
+      makePngWithColorType(256, 256, 0, (x, y) => [pointInTri(x, y, 128, 40, 216, 216, 40, 216) ? 200 : 32]),
+    );
+    const grayRes = spawnSync("python3", [verifyPy, grayPng], { encoding: "utf8" });
+    assert.equal(grayRes.status, 1);
+    const grayReport = JSON.parse(grayRes.stdout);
+    assert.equal(grayReport.ok, false);
+    assert.equal(grayReport.verticesOk, false);
+
+    // 4. Truncated IDAT PNG exits 2 cleanly without traceback
+    const truncPng = path.join(tmpDir, "trunc.png");
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(256, 0);
+    ihdr.writeUInt32BE(256, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const mkChunk = (t, d) => {
+      const l = Buffer.alloc(4);
+      l.writeUInt32BE(d.length, 0);
+      const tb = Buffer.from(t, "ascii");
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(zlib.crc32(Buffer.concat([tb, d])) >>> 0, 0);
+      return Buffer.concat([l, tb, d, c]);
+    };
+    fs.writeFileSync(
+      truncPng,
+      Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        mkChunk("IHDR", ihdr),
+        mkChunk("IDAT", zlib.deflateSync(Buffer.from([0, 1, 2, 3]))),
+        mkChunk("IEND", Buffer.alloc(0)),
+      ]),
+    );
+    const truncRes = spawnSync("python3", [verifyPy, truncPng], { encoding: "utf8" });
+    assert.equal(truncRes.status, 2);
+    assert.match(truncRes.stderr, /^verify-triangle-pixels: truncated PNG pixel data/);
+    assert.doesNotMatch(truncRes.stderr, /Traceback/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
