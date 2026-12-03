@@ -358,10 +358,51 @@ def run_debugfs_write(image_path: Path, commands: list[str]) -> None:
         text=True,
         check=False,
     )
-    if res.returncode != 0:
+    err_lines = [
+        line.strip()
+        for line in res.stderr.splitlines()
+        if line.strip() and not line.strip().startswith("debugfs ")
+    ]
+    fatal_tokens = (
+        "could not allocate block",
+        "ext2_et_",
+        "no space left",
+        "file not found",
+        "file exists",
+        "permission denied",
+        "directory block",
+        "usage:",
+    )
+    fatal_errs = [line for line in err_lines if any(tok in line.lower() for tok in fatal_tokens)]
+    if res.returncode != 0 or fatal_errs:
+        detail = "; ".join(fatal_errs) if fatal_errs else (res.stderr.strip() or res.stdout.strip())
+        raise RuntimeError(f"debugfs -w failed (rc={res.returncode}): {detail}")
+
+
+def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
+    """Grow a cloned ext4 image with resize2fs if free blocks cannot fit required_bytes."""
+    if required_bytes <= 0:
+        return
+    stats = inspect_ext4_free_space(image_path)
+    free_inside = int(stats["freeBytesInsideImage"])
+    if free_inside >= required_bytes:
+        return
+    resize2fs = shutil.which("resize2fs") or "/usr/sbin/resize2fs"
+    e2fsck = shutil.which("e2fsck") or "/usr/sbin/e2fsck"
+    if not (Path(resize2fs).is_file() and Path(e2fsck).is_file()):
         raise RuntimeError(
-            f"debugfs -w failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
+            f"Insufficient free space inside ext4 image {image_path}: "
+            f"need {required_bytes} bytes, only {free_inside} bytes free (and resize2fs/e2fsck not found)"
         )
+    cur_bytes = image_path.stat().st_size
+    headroom = 64 * 1024 * 1024
+    target_bytes = cur_bytes + (required_bytes - free_inside) + headroom
+    align = 4 * 1024 * 1024
+    target_mb = ((target_bytes + align - 1) // align) * 4
+    fsck_res = subprocess.run([e2fsck, "-f", "-p", str(image_path)], capture_output=True, text=True, check=False)
+    if fsck_res.returncode not in (0, 1):
+        raise RuntimeError(f"e2fsck failed (rc={fsck_res.returncode}): {fsck_res.stderr.strip() or fsck_res.stdout.strip()}")
+    subprocess.run([resize2fs, str(image_path), f"{target_mb}M"], check=True, capture_output=True, text=True)
 
 
 def ext4_path_exists(image_path: Path, ext4_path: str) -> bool:
@@ -978,6 +1019,10 @@ def main() -> None:
         if not args.dry_run:
             subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
             os.chmod(out_path, 0o644)
+            total_inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections if src_p.is_file())
+            if ws_src is not None and ws_src.is_file():
+                total_inj_bytes += ws_src.stat().st_size
+            ensure_ext4_capacity(out_path, total_inj_bytes)
 
             removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
             if args.profile:
