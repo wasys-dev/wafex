@@ -259,6 +259,7 @@ int snd_pcm_reset(snd_pcm_t* pcm) {
 int snd_pcm_recover(snd_pcm_t* pcm, int err, int silent) {
   (void)silent;
   if (!pcm) return -EINVAL;
+  if (err == -EINTR) return 0;
   if (err == -EPIPE || err == -ESTRPIPE) {
     return snd_pcm_prepare(pcm);
   }
