@@ -564,6 +564,33 @@ def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict
     return exe_path, manifest
 
 
+def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False) -> tuple[Path, dict]:
+    override = os.environ.get("BUILD_WOW64_PROBE_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-wow64-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for wow64-probe not found: {builder}")
+
+    exe_path = work_tmp / "wow64_probe.exe"
+    manifest_path = work_tmp / "wow64_probe.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if mode in ("gui", "d3d9", "d3d11"):
+        cmd.append(f"--{mode}")
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, f"built wow64-probe ({mode}) PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return exe_path, manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs.",
@@ -645,7 +672,13 @@ def main() -> None:
     parser.add_argument(
         "--include-wow64",
         action="store_true",
-        help="Enable WoW64 32-bit DLL injection (auto-detects dxvk-2.4.1.tar.gz x32/*.dll if --dxvk-tarball is omitted).",
+        help="Enable WoW64 32-bit DLL injection (auto-detects libwine_*_i386.deb and dxvk-2.4.1.tar.gz x32/*.dll if omitted).",
+    )
+    parser.add_argument(
+        "--wow64-mode",
+        choices=("console", "gui", "d3d9", "d3d11"),
+        default="d3d11",
+        help="Mode for auto-built wow64_probe.exe when --profile wow64-probe is used without --inject (default: d3d11).",
     )
     parser.add_argument(
         "--dxvk-tarball",
@@ -719,7 +752,7 @@ def main() -> None:
             raise ValueError("--input-probe-external requires --profile input-probe")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external or args.profile == "audio-probe") and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.profile in ("audio-probe", "wow64-probe")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -734,6 +767,16 @@ def main() -> None:
         wow64_debs.append(deb_p)
 
     include_wow64 = bool(args.include_wow64 or wow64_debs)
+    if include_wow64 and not wow64_debs:
+        for cand_dir in (
+            Path(__file__).resolve().parent.parent / ".swarm-tmp/w78-deb-cache/debs",
+            Path("/tmp/w132c-wow64-debs"),
+        ):
+            if cand_dir.is_dir():
+                found_debs = sorted(p for p in cand_dir.glob("libwine_*_i386.deb") if p.is_file())
+                if found_debs:
+                    wow64_debs.extend(found_debs)
+                    break
     dxvk_tarball_path: Path | None = None
     if args.dxvk_tarball is not None:
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True)
@@ -763,6 +806,7 @@ def main() -> None:
     built_manifest = None
     built_input_probe_manifest = None
     built_audio_probe_manifest = None
+    built_wow64_probe_manifest = None
     removed_entries = []
     verified_entries = []
     pre_check_report = None
@@ -780,6 +824,15 @@ def main() -> None:
         ):
             built_audio_pe, built_audio_probe_manifest = build_audio_probe(tmp_dir, dry_run=args.dry_run)
             injections.append((built_audio_pe, PROFILE_DEFAULT_TARGETS["audio-probe"], "0100755"))
+        if args.profile == "wow64-probe" and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS["wow64-probe"] for _, dst_p, _ in injections
+        ):
+            built_wow64_pe, built_wow64_probe_manifest = build_wow64_probe(
+                tmp_dir,
+                mode=args.wow64_mode,
+                dry_run=args.dry_run,
+            )
+            injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
         if include_wow64:
             wow64_stage = tmp_dir / "wow64-stage"
             wow64_stage.mkdir(parents=True, exist_ok=True)
@@ -887,8 +940,10 @@ def main() -> None:
         "dxvkX32Staged": dxvk_x32_staged,
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
+        "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
+        "builtWow64ProbeManifest": built_wow64_probe_manifest,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

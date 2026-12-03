@@ -1583,3 +1583,77 @@ test("prepare-acceptance-variant.py supports --profile audio-probe with --dry-ru
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mode d3d9 with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-autobuild-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockWow64Builder = path.join(tmpDir, "mock-build-wow64-probe.py");
+    fs.writeFileSync(
+      mockWow64Builder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--gui', action='store_true')",
+        "p.add_argument('--d3d9', action='store_true')",
+        "p.add_argument('--d3d11', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-WOW64-D3D9')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'d3d9': bool(a.d3d9), 'format': 'PE32'}))",
+      ].join("\n") + "\n",
+    );
+
+    const dryOut = path.join(tmpDir, "wow64-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          dryOut,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d9",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "wow64-probe");
+    assert.equal(drySummary.wow64Mode, "d3d9");
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtWow64ProbeManifest.d3d9, true);
+    assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe"]);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
+    ]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    const outImg = path.join(tmpDir, "wow64-real.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "wow64-probe", "--wow64-mode", "d3d9", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "d3d9");
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "wow64-probe\n");
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").toString("utf8"),
+      "MZ-MOCK-WOW64-D3D9",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
