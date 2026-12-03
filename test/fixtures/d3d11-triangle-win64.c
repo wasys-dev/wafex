@@ -293,12 +293,14 @@ struct ID3D11DeviceContext {
 /* Kernel32 & User32 imports */
 __declspec(dllimport) void ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
+__declspec(dllimport) HANDLE GetCurrentProcess(void);
 __declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) HMODULE LoadLibraryA(LPCSTR lpLibFileName);
 __declspec(dllimport) void* GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HMODULE GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void Sleep(DWORD dwMilliseconds);
+__declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 
 __declspec(dllimport) WORD RegisterClassExA(const WNDCLASSEXA* lpwcx);
 __declspec(dllimport) HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, void* lpParam);
@@ -366,6 +368,7 @@ static void fail_hr(const char* stage, HRESULT hr, UINT exit_code) {
   buf[pos++] = '\n';
   buf[pos] = '\0';
   print_str(buf);
+  TerminateProcess(GetCurrentProcess(), exit_code);
   ExitProcess(exit_code);
 }
 
@@ -596,5 +599,6 @@ void mainCRTStartup(void) {
   dev->lpVtbl->Release(dev);
   swapchain->lpVtbl->Release(swapchain);
   DestroyWindow(hwnd);
+  TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }

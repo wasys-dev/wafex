@@ -11,12 +11,14 @@ KERNEL32_DEF = """LIBRARY KERNEL32.dll
 EXPORTS
   ExitProcess
   FlushFileBuffers
+  GetCurrentProcess
   GetStdHandle
   WriteFile
   LoadLibraryA
   GetProcAddress
   GetModuleHandleA
   Sleep
+  TerminateProcess
 """
 
 USER32_DEF = """LIBRARY USER32.dll
@@ -48,6 +50,8 @@ def main() -> None:
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    if args.hold_ms < 0:
+        parser.error("--hold-ms must be >= 0")
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src_path = repo_root / "test" / "fixtures" / "d3d11-triangle-win64.c"

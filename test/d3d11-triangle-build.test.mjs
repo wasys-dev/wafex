@@ -51,6 +51,8 @@ test('build-d3d11-triangle.py produces valid normal and --no-draw Win64 PE32+ bi
     assert.match(objdumpDraw, /DLL Name:\s*USER32\.dll/i);
     assert.match(objdumpDraw, /CreateWindowExA/);
     assert.match(objdumpDraw, /FlushFileBuffers/);
+    assert.match(objdumpDraw, /GetCurrentProcess/);
+    assert.match(objdumpDraw, /TerminateProcess/);
     assert.match(objdumpDraw, /LoadLibraryA/);
     assert.match(objdumpDraw, /GetProcAddress/);
     assert.match(objdumpDraw, /SizeOfStackReserve\s+0000000000400000/i);
