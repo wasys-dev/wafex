@@ -200,8 +200,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     const IR::IROp_CodeBlock* Header;
   };
   fextl::vector<CompileBlock> Blocks;
+  Blocks.reserve(ExpectedBlockCount);
   fextl::unordered_map<uint32_t, uint32_t> BlockIndexByNode;
+  BlockIndexByNode.reserve(ExpectedBlockCount);
   fextl::vector<uint64_t> GuestEntries;
+  GuestEntries.reserve(ExpectedBlockCount);
   uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
@@ -232,6 +235,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const uint64_t GuestEntry = Entry;
 
   fextl::vector<CodeEmitter::ValType> Locals;
+  Locals.reserve(WasmGPRLocalCount + GuestFixedRegisterCount + WasmScratchLocalCount +
+                 WasmFPRLocalCount + Wasm64FixedFPRCount + 3u + WasmFPRHighLocalCount);
   for (uint32_t Index = 0; Index < WasmGPRLocalCount + GuestFixedRegisterCount + WasmScratchLocalCount; ++Index) {
     Locals.push_back(CodeEmitter::ValType::I64);
   }
