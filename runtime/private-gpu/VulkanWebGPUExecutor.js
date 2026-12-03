@@ -1676,10 +1676,16 @@ export function createVulkanWebGPUExecutor({
       if (!pass || !sc || typeof pass.setScissorRect !== "function") return;
       const maxW = Math.max(1, activeRenderPassWidth);
       const maxH = Math.max(1, activeRenderPassHeight);
-      const sx = Math.max(0, Math.min(sc.x | 0, maxW - 1));
-      const sy = Math.max(0, Math.min(sc.y | 0, maxH - 1));
-      const sw = Math.max(1, Math.min(sc.width >>> 0, maxW - sx));
-      const sh = Math.max(1, Math.min(sc.height >>> 0, maxH - sy));
+      const rawX = sc.x | 0;
+      const rawY = sc.y | 0;
+      const rawW = sc.width >>> 0;
+      const rawH = sc.height >>> 0;
+      const sx = Math.max(0, Math.min(rawX, maxW - 1));
+      const sy = Math.max(0, Math.min(rawY, maxH - 1));
+      const adjW = rawX < 0 ? Math.max(0, rawW + rawX) : rawW;
+      const adjH = rawY < 0 ? Math.max(0, rawH + rawY) : rawH;
+      const sw = Math.max(1, Math.min(adjW, maxW - sx));
+      const sh = Math.max(1, Math.min(adjH, maxH - sy));
       pass.setScissorRect(sx, sy, sw, sh);
     };
     const resetRenderPassCache = () => {
@@ -2411,7 +2417,10 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
+      const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
+      const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2421,6 +2430,11 @@ export function createVulkanWebGPUExecutor({
         if (dynamicState.cullMode !== null) prim.cullMode = dynamicState.cullMode;
         if (dynamicState.frontFace !== null) prim.frontFace = dynamicState.frontFace;
         if (dynamicState.topology !== null) prim.topology = dynamicState.topology;
+        if (stripIndexFmt) {
+          prim.stripIndexFormat = stripIndexFmt;
+        } else {
+          delete prim.stripIndexFormat;
+        }
         let depthStencil = base.depthStencil ? { ...base.depthStencil } : undefined;
         if (stripDepthForColorPass || dynamicState.depthTestEnable === false) {
           depthStencil = undefined;
@@ -3987,7 +4001,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               break;
             case 7:
               if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
-              dynamicState.vertexStrides.set(cmd.value0, cmd.value1);
+              dynamicState.vertexStrides.set(cmd.value0, (cmd.value1 >>> 0) & ~3);
               break;
             default:
               break;

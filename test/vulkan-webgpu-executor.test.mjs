@@ -2688,3 +2688,67 @@ test("VulkanWebGPUExecutor tracks sRGB view format on offscreen render passes, a
   assert.equal(copyCalls.length, 1); // depth32float fell back to copyTextureToTexture
   assert.equal(createdPipelines.some((p) => p.fragment?.targets?.[0]?.format === "bgra8unorm-srgb"), true);
 });
+
+test("VulkanWebGPUExecutor sets stripIndexFormat on dynamic triangle-strip, clips negative-origin scissor, and 4B-aligns dynamic stride", () => {
+  const createdPipelines = [];
+  const scissors = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: (x, y, w, h) => scissors.push({ x, y, w, h }),
+        setVertexBuffer: () => {},
+        setIndexBuffer: () => {},
+        drawIndexed: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, attribMask: 1, vertexStride: 12 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 64, flags: 0, loadOp: 0 },
+    // Negative-origin scissor (-10, 5, 30, 20) -> clipped to (0, 5, 20, 20)
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -10, y: 5, width: 30, height: 20 },
+    // Dynamic triangle-strip (value0=4) + dynamic vertex stride (18 -> 16) + uint16 index buffer
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 2, value0: 4, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 7, value0: 0, value1: 18 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 4, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(scissors[0], { x: 0, y: 5, w: 20, h: 20 });
+  const stripPipe = createdPipelines[createdPipelines.length - 1];
+  assert.equal(stripPipe.primitive.topology, "triangle-strip");
+  assert.equal(stripPipe.primitive.stripIndexFormat, "uint16");
+  assert.equal(stripPipe.vertex.buffers[0].arrayStride, 16);
+});
