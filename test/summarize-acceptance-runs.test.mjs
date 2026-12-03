@@ -1978,3 +1978,60 @@ test("summarize-acceptance-runs.py renders host_mem (rss/swap) column and ignore
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py warns on Round 2+ warm-cache hydration timeout", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-hydrate-warn-"));
+  try {
+    const warnJson = path.join(dir, "w164a-r2.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      warnJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 18,
+        rounds: [
+          {
+            round: 1,
+            nonBgCount: 36323,
+            codeCacheStats: [
+              { round: 1, phase: "prewarm", hydratedEntries: 0 },
+              { round: 1, phase: "live", hydratedEntries: 0 },
+              { round: 1, phase: "post-round", hydratedEntries: 0 },
+            ],
+          },
+          {
+            round: 2,
+            nonBgCount: 36323,
+            codeCacheStats: [
+              { round: 2, phase: "prewarm", hydratedEntries: 0, hydratedMs: 25.0 },
+              { round: 2, phase: "live", hydratedEntries: 0, misses: 6144 },
+              { round: 2, phase: "live", hydratedEntries: 0, misses: 9935 },
+              { round: 2, phase: "post-round", hydratedEntries: 24576, hydratedMs: 15971.4 },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, warnJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].code_cache_warning.hydration_timeout, true);
+    assert.equal(agg.rows[0].code_cache_warning.live_workers_zero_hydrated, 2);
+    assert.equal(agg.rows[0].code_cache_warning.post_round_hydrated_entries, 24576);
+    assert.equal(agg.warnings.length, 1);
+    assert.match(md, /## Warnings\n- `w164a-r2\.summary`: warm-cache hydration timeout: 2 live worker\(s\) had hydratedEntries=0 while post-round hydrated 24576 entries in 15971\.4ms/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

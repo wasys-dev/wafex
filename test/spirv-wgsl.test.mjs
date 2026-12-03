@@ -773,3 +773,44 @@ test("SpirvToWgsl translates OpImageSampleProjExplicitLod, OpImageQuerySamples, 
   assert.match(wgsl, /\(3i << u32\(3i\)\)/);
   assert.match(wgsl, /\(vec2<u32>\(255u, 255u\) >> vec2<u32>\(3i\)\)/);
 });
+
+test("SpirvToWgsl translates VectorExtractDynamic/InsertDynamic, QuantizeToF16, and vector-scalar comparisons", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1),
+    ...op(14, 0, 1),
+    ...op(15, 5, 1, 0x6e69616d, 0), // GLCompute %1 "main"
+    ...op(16, 1, 17, 1, 1, 1),
+    ...op(19, 2), // void
+    ...op(33, 3, 2), // fn() -> void
+    ...op(20, 4), // bool
+    ...op(21, 5, 32, 0), // u32
+    ...op(22, 6, 32), // f32
+    ...op(23, 7, 6, 4), // vec4<f32>
+    ...op(23, 8, 4, 4), // vec4<bool>
+    ...op(43, 5, 9, 2), // 2u
+    ...op(43, 6, 10, floatBits(1.5)), // 1.5
+    ...op(44, 7, 11, 10, 10, 10, 10), // vec4<f32>(1.5...)
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 12),
+    ...op(77, 6, 13, 11, 9), // OpVectorExtractDynamic
+    ...op(78, 7, 14, 11, 10, 9), // OpVectorInsertDynamic
+    ...op(116, 6, 15, 13), // OpQuantizeToF16 scalar
+    ...op(116, 7, 16, 14), // OpQuantizeToF16 vec4
+    ...op(180, 8, 17, 14, 10), // OpFOrdEqual vec4 == scalar -> splat
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /vec4<f32>\(.*\)\[2u\]/);
+  assert.match(wgsl, /\[2u\] = 1\.5;/);
+  assert.match(wgsl, /unpack2x16float\(pack2x16float\(vec2<f32>\(/);
+  assert.match(wgsl, /vec4<f32>\(unpack2x16float\(pack2x16float\(.*\.xy\)\), unpack2x16float\(pack2x16float\(.*\.zw\)\)\)/);
+  assert.match(wgsl, /== vec4<f32>\(1\.5\)\)/);
+});
