@@ -2169,3 +2169,57 @@ test("VulkanWebGPUExecutor clamps VK_CMD_CLEAR_ATTACHMENTS depth/aspectMask=0 an
   assert.equal(passDescs[0].depthStencilAttachment.depthClearValue, 1.0);
   assert.deepEqual(ex.getStats().lastClearColor, { r: 0.25, g: 0.5, b: 0.75, a: 1.0 });
 });
+
+test("VulkanWebGPUExecutor caches GPUShaderModule and renderPipeline across identical shader hashes with new moduleIds", () => {
+  let nagaCalls = 0;
+  let shaderModuleCreates = 0;
+  let pipelineCreates = 0;
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => {
+      shaderModuleCreates++;
+      return { code: desc.code };
+    },
+    createRenderPipeline: (desc) => {
+      pipelineCreates++;
+      return { ...desc, getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }), finish: () => ({}) }),
+  };
+
+  // Valid minimal SPIR-V header (magic + version + generator + bound + schema + 2 words)
+  const spvWords = new Uint32Array([0x07230203, 0x00010000, 0, 1, 0, 0x00030011, 1]);
+  const spvBytes = new Uint8Array(spvWords.buffer);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    nagaCompile: () => {
+      nagaCalls++;
+      return `@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }`;
+    },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: spvBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    // Recreate same SPIR-V/WGSL under new moduleIds (11, 12) and new pipelineId (20)
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 11, code: spvBytes },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 12, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 20, vsModuleId: 11, fsModuleId: 12 },
+  ]);
+
+  assert.equal(nagaCalls, 1);
+  assert.equal(shaderModuleCreates, 2);
+  assert.equal(pipelineCreates, 1);
+  const stats = ex.getStats();
+  assert.equal(stats.shaderModuleCacheHits, 2);
+  assert.equal(stats.pipelineCacheHits, 1);
+});

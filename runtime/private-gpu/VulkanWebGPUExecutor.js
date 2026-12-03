@@ -1189,6 +1189,7 @@ export function createVulkanWebGPUExecutor({
     pipelineLayoutCache: new Map(),
     bindGroups: new Map(),
     bindGroupCache: new Map(),
+    shaderModuleCache: new Map(),
     remappedShaderModules: new Map(),
     pipelineObjIds: new WeakMap(),
     nextPipelineObjId: 1,
@@ -1215,6 +1216,7 @@ export function createVulkanWebGPUExecutor({
     stats: {
       pipelineCacheHits: 0,
       bindGroupCacheHits: 0,
+      shaderModuleCacheHits: 0,
       pipelineLayoutCacheHits: 0,
       pipelineLayoutCacheMisses: 0,
       mruPipelineHits: 0,
@@ -2770,6 +2772,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE: {
           try {
+            const hash = hashSpirvWords(cmd.code);
+            const cachedShader = state.shaderModuleCache.get(hash);
+            if (cachedShader) {
+              state.stats.shaderModuleCacheHits++;
+              state.shaders.set(cmd.moduleId, cachedShader);
+              break;
+            }
             const compiled = compileSpirvToWgsl(cmd.code, {
               stageHint: cmd.stageHint,
               cache: wgslCache,
@@ -2778,12 +2787,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               nagaCompile,
             });
             const module = device.createShaderModule({ code: compiled.wgsl });
-            state.shaders.set(cmd.moduleId, {
+            const shaderEntry = {
               module,
               wgsl: compiled.wgsl,
               hash: compiled.hash,
               pushConstantGroup: compiled.pushConstantGroup ?? null,
-            });
+            };
+            state.shaderModuleCache.set(compiled.hash, shaderEntry);
+            state.shaders.set(cmd.moduleId, shaderEntry);
           } catch (err) {
             state.stats.shaderModuleErrors++;
             console.warn(
@@ -3449,8 +3460,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               : {}),
           };
           const pipeCacheKey = JSON.stringify({
-            vsId: cmd.vsModuleId,
-            fsId: cmd.fsModuleId,
+            vsHash: vs?.hash ?? vsId,
+            fsHash: fs?.hash ?? fsId,
             layoutId: cmd.layoutId,
             resolvedPushGroup,
             vsConstants: vsConstants ?? null,
@@ -4591,6 +4602,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.imageMeta.clear();
     state.bindGroups.clear();
     state.bindGroupCache.clear();
+    state.shaderModuleCache.clear();
     state.remappedShaderModules.clear();
     state.pipelines.clear();
     state.renderPipelineCache.clear();
@@ -4616,6 +4628,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     return {
       pipelineCacheHits: state.stats.pipelineCacheHits,
       bindGroupCacheHits: state.stats.bindGroupCacheHits,
+      shaderModuleCacheHits: state.stats.shaderModuleCacheHits,
       pipelineLayoutCacheHits: state.stats.pipelineLayoutCacheHits,
       pipelineLayoutCacheMisses: state.stats.pipelineLayoutCacheMisses,
       mruPipelineHits: state.stats.mruPipelineHits,
