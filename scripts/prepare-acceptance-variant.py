@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -45,9 +46,31 @@ def normalize_ext4_path(raw: str) -> str:
     return "/" + "/".join(parts)
 
 
+def find_debugfs() -> str:
+    override = os.environ.get("DEBUGFS", "").strip()
+    if override:
+        if Path(override).is_file() and os.access(override, os.X_OK):
+            return override
+        raise RuntimeError(f"debugfs not found or not executable: {override}")
+    for candidate in (shutil.which("debugfs"), "/usr/sbin/debugfs", "/sbin/debugfs"):
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    raise RuntimeError("debugfs not found in PATH or /usr/sbin/debugfs (install e2fsprogs)")
+
+
+def validate_pe_file(pe_path: Path, label: str) -> None:
+    size = pe_path.stat().st_size
+    if size == 0:
+        raise ValueError(f"{label} is empty (0 bytes): {pe_path}")
+    with pe_path.open("rb") as f:
+        magic = f.read(2)
+    if magic != b"MZ":
+        raise ValueError(f"{label} is corrupted or not a valid PE file (missing MZ header): {pe_path}")
+
+
 def run_debugfs_read(image_path: Path, command: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["debugfs", "-R", command, str(image_path)],
+        [find_debugfs(), "-R", command, str(image_path)],
         capture_output=True,
         text=True,
         check=False,
@@ -57,7 +80,7 @@ def run_debugfs_read(image_path: Path, command: str) -> subprocess.CompletedProc
 def run_debugfs_write(image_path: Path, commands: list[str]) -> None:
     script = "\n".join(commands) + "\n"
     res = subprocess.run(
-        ["debugfs", "-w", "-f", "-", str(image_path)],
+        [find_debugfs(), "-w", "-f", "-", str(image_path)],
         input=script,
         capture_output=True,
         text=True,
@@ -197,6 +220,8 @@ def main() -> None:
     base_path = args.base.resolve(strict=True)
     if not base_path.is_file():
         raise ValueError(f"--base must be a regular file: {base_path}")
+    if base_path.stat().st_size == 0:
+        raise ValueError(f"--base ext4 image is empty (0 bytes): {base_path}")
     out_path = args.output.resolve()
     if out_path == base_path:
         raise ValueError("--output must differ from --base to keep the base image immutable")
@@ -207,6 +232,7 @@ def main() -> None:
         pe_src = args.inject_pe.resolve(strict=True)
         if not pe_src.is_file():
             raise ValueError(f"--inject-pe must be a regular file: {pe_src}")
+        validate_pe_file(pe_src, "--inject-pe")
         if args.target_path:
             pe_dst = normalize_ext4_path(args.target_path)
         elif args.profile in PROFILE_DEFAULT_TARGETS:
@@ -217,6 +243,8 @@ def main() -> None:
 
     for spec in args.inject:
         src_p, dst_p = parse_inject_spec(spec, args.profile)
+        if dst_p.lower().endswith((".exe", ".dll")):
+            validate_pe_file(src_p, f"--inject ({dst_p})")
         injections.append((src_p, dst_p, "0100755"))
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
@@ -226,6 +254,9 @@ def main() -> None:
 
     if not args.profile and not injections and not removals:
         raise ValueError("Specify at least one of --profile, --inject-pe, --inject, or --remove")
+
+    # Fail fast before cloning if debugfs is unavailable.
+    find_debugfs()
 
     subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
     os.chmod(out_path, 0o644)

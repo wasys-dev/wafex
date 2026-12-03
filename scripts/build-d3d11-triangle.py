@@ -36,12 +36,21 @@ EXPORTS
 """
 
 
-def find_dlltool() -> str:
-    for name in ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"):
+def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (), env_var: str = "") -> str:
+    if env_var:
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            if pathlib.Path(override).is_file() and os.access(override, os.X_OK):
+                return override
+            raise RuntimeError(f"{label} not found or not executable: {override}")
+    for name in names:
         p = shutil.which(name)
         if p:
             return p
-    raise RuntimeError("llvm-dlltool not found")
+    for fb in fallbacks:
+        if pathlib.Path(fb).is_file() and os.access(fb, os.X_OK):
+            return fb
+    raise RuntimeError(f"{label} not found (tried {', '.join(names)})")
 
 
 def main() -> None:
@@ -61,9 +70,9 @@ def main() -> None:
     out_path = pathlib.Path(args.output).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    clang = shutil.which("clang") or "/usr/bin/clang"
-    lld_link = shutil.which("lld-link") or "/usr/bin/lld-link"
-    dlltool = find_dlltool()
+    clang = find_tool("clang", ("clang",), ("/usr/bin/clang",), env_var="CLANG")
+    lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
+    dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
 
     with tempfile.TemporaryDirectory(prefix="d3d11-tri-") as tmp:
         tmp_dir = pathlib.Path(tmp)

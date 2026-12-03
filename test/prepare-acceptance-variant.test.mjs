@@ -9,6 +9,7 @@ import test from "node:test";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PREPARE_SCRIPT = path.join(REPO_ROOT, "scripts", "prepare-acceptance-variant.py");
+const BUILD_D3D11_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d11-triangle.py");
 
 function debugfsCat(imagePath, ext4Path) {
   return execFileSync("debugfs", ["-R", `cat "${ext4Path}"`, imagePath]);
@@ -248,6 +249,85 @@ test("prepare-acceptance-variant.py supports D3D11 negative test via --profile d
     assert.equal(
       debugfsCat(staleImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe").toString("utf8"),
       "MZ-STALE-HYPHEN-D3D11",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py and build-d3d11-triangle.py reject missing tools and empty/corrupted PE inputs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-err-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const emptyPe = path.join(tmpDir, "empty.exe");
+    const badPe = path.join(tmpDir, "corrupt.exe");
+    const validPe = path.join(tmpDir, "valid.exe");
+    fs.writeFileSync(emptyPe, Buffer.alloc(0));
+    fs.writeFileSync(badPe, Buffer.from("NOT-A-PE-HEADER"));
+    fs.writeFileSync(validPe, Buffer.from("MZ-VALID-PE"));
+
+    // 1. Empty PE rejected before cloning
+    const outEmpty = path.join(tmpDir, "out-empty.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outEmpty, "--profile", "d3d11-triangle", "--inject", emptyPe],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /empty/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outEmpty), false);
+
+    // 2. Non-MZ PE rejected before cloning
+    const outBad = path.join(tmpDir, "out-bad.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outBad, "--profile", "d3d11-triangle", "--inject-pe", badPe],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /missing MZ header/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outBad), false);
+
+    // 3. Missing debugfs fails fast before cloning
+    const outNoDebugfs = path.join(tmpDir, "out-nodebugfs.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outNoDebugfs, "--profile", "d3d11-triangle", "--inject", validPe],
+          { stdio: "pipe", env: { ...process.env, DEBUGFS: "/nonexistent/debugfs" } },
+        );
+      },
+      (err) => /debugfs not found/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outNoDebugfs), false);
+
+    // 4. Missing clang / lld-link fails fast in build-d3d11-triangle.py
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [BUILD_D3D11_SCRIPT, "--output", path.join(tmpDir, "a.exe")],
+          { stdio: "pipe", env: { ...process.env, CLANG: "/nonexistent/clang" } },
+        );
+      },
+      (err) => /clang not found/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [BUILD_D3D11_SCRIPT, "--output", path.join(tmpDir, "b.exe")],
+          { stdio: "pipe", env: { ...process.env, LLD_LINK: "/nonexistent/lld-link" } },
+        );
+      },
+      (err) => /lld-link not found/i.test(String(err.stderr)),
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
