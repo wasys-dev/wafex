@@ -286,7 +286,9 @@ static void stream_pipe(int fd, const char* prefix, int* saw_work_area, int* saw
     while (line && *line) {
       char* nl = strchr(line, '\n');
       if (nl) *nl = 0;
-      if (saw_work_area && strstr(line, "get_work_area")) *saw_work_area = 1;
+      if (saw_work_area &&
+          (strstr(line, "get_work_area") || strstr(line, "manage_desktop") ||
+           strstr(line, "load_graphics_driver"))) *saw_work_area = 1;
       if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
       if (is_app) {
         g_last_app_output = time(NULL);
@@ -439,7 +441,7 @@ int main(void) {
       exp_next_proc += 30;
       dump_procs(e, 0);
     }
-    if (saw_work_area) {
+    if (saw_work_area || saw_rpcss) {
       if (saw_rpcss) {
         usleep(200000);
         stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
