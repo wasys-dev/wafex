@@ -3188,3 +3188,99 @@ test("PersistentCodeCache releases retainedBytes when dropping pending puts unde
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 24576 / 192 MiB defaults", async () => {
+  const totalRows = 24600;
+  const blocks = Array.from({ length: totalRows }, (_, i) =>
+    new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
+  );
+  const store = new Map(
+    blocks.map((b) => {
+      const h = hashWasmBytes(b);
+      return [h, { hash: h, abiKey: "", bytes: b }];
+    }),
+  );
+  let putCount = 0;
+  let deleteCount = 0;
+  const onPersist = (batch) => {
+    for (const op of batch.ops) {
+      if (op.op === "delete") {
+        deleteCount++;
+        store.delete(op.hash);
+      } else if (op.op === "put") {
+        putCount++;
+        store.set(op.hash, { hash: op.hash, abiKey: op.abiKey ?? "", bytes: op.bytes });
+      }
+    }
+  };
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 24576 rows cleanly
+    const prewarm = createPersistentCodeCache({
+      dbName: "w156-24k-scale",
+      maxTotalBytes: 192 * 1024 * 1024,
+      onPersist,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await prewarm.ready;
+    await prewarm.close();
+    assert.equal(prewarm.getStats().maxEntries, 24576);
+    assert.equal(prewarm.getStats().hydratedEntries, 24576);
+    assert.equal(prewarm.getStats().evictions, totalRows - 24576);
+    assert.equal(deleteCount, totalRows - 24576);
+    assert.equal(store.size, 24576);
+
+    // 2. Live worker hydrates 24576 entries lazily with 0 duplicate puts and 0 upfront compiles
+    const live = createPersistentCodeCache({
+      dbName: "w156-24k-scale",
+      maxTotalBytes: 192 * 1024 * 1024,
+      onPersist,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await live.ready;
+    const sBefore = live.getStats();
+    assert.equal(sBefore.hydratedEntries, 24576);
+    assert.equal(sBefore.lazyMaterializations, 0);
+    assert.equal(sBefore.retainedBytes, 24576 * 10);
+
+    // Hit newest block -> lazyMaterializations === 1, zero duplicate put
+    assert.deepEqual(live.getOrCompile(blocks[totalRows - 1]), { len: 10 });
+    live.flushSync();
+    const sAfter = live.getStats();
+    assert.equal(sAfter.hits, 1);
+    assert.equal(sAfter.misses, 0);
+    assert.equal(sAfter.lazyMaterializations, 1);
+    assert.equal(sAfter.retainedBytes, 24575 * 10);
+    assert.equal(putCount, 0);
+    await live.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
