@@ -428,3 +428,38 @@ test('GeneratedCodeArena multi-growth stress and publish rollback preserve slots
   }
   arena.close();
 });
+
+test('GeneratedCodeImports + GeneratedCodeArena multi-round teardown releases leases and blocks post-retire ops', () => {
+  const mod = generatedModule([add(11)]);
+  for (let round = 0; round < 3; round++) {
+    const memory = testMemory();
+    const owner = createGeneratedCodeImports({
+      memory,
+      maxArenas: 2,
+      maxSlots: 8,
+      maxBytes: 4096,
+      helpers: {},
+    });
+    const host = owner.imports.fex_jit_v1;
+    const a1 = host.create();
+    const a2 = host.create();
+    assert.ok(a1 > 0 && a2 > 0);
+    new Uint8Array(memory.buffer).set(mod, 256);
+    assert.ok(host.publish(a1, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+    assert.ok(host.publish(a2, 0, 256n, BigInt(mod.byteLength), 1) > 0n);
+    assert.equal(host.invoke(a1, 0, 0, 5n), 16n);
+    assert.equal(host.invoke(a2, 0, 0, 6n), 17n);
+
+    assert.equal(host.destroy(a1), 1);
+    assert.equal(host.destroy(a1), 0);
+    assert.throws(() => host.invoke(a1, 0, 0, 5n), TypeError);
+
+    owner.retire();
+    owner.close(); // idempotent
+    assert.equal(host.create(), 0);
+    assert.equal(host.publish(a2, 1, 256n, BigInt(mod.byteLength), 1), 0n);
+    assert.equal(host.release(a2, 0), 0);
+    assert.equal(host.destroy(a2), 0);
+    assert.throws(() => host.invoke(a2, 0, 0, 6n), TypeError);
+  }
+});

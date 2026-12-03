@@ -65,6 +65,9 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     const record = getArenaFast(id);
     if (!record || record.active !== 0) return 0;
     record.arena.close();
+    record.generations.clear();
+    record.lastGenKey = -1;
+    record.lastGenLease = null;
     arenas.delete(id);
     if (id === lastArenaId) {
       lastArenaId = -1;
@@ -151,7 +154,12 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   }
 
   function closeArenas() {
-    for (const record of arenas.values()) record.arena.close();
+    for (const record of arenas.values()) {
+      record.arena.close();
+      record.generations.clear();
+      record.lastGenKey = -1;
+      record.lastGenLease = null;
+    }
     arenas.clear();
     lastArenaId = -1;
     lastArena = null;
