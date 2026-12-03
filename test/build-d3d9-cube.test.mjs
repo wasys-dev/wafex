@@ -108,6 +108,7 @@ test("build-d3d9-cube.py compiles positive and --no-draw Win64 PE32+ executables
     const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
     assert.equal(mfNeg.noDraw, true);
     assert.equal(mfNeg.holdMs, 50);
+    assert.deepEqual(mfNeg.defines, { D3D9_NO_DRAW: 1, D3D9_HOLD_MS: 50, D3D9_WINDOW_SIZE: 256 });
     assert.notEqual(mfPos.sha256, mfNeg.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
