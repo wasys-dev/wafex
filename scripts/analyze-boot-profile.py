@@ -229,9 +229,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             stages["app_exit_code"] = int(m.group(1))
             stages["app_s"] = float(m.group(2))
         if m := RE_DXVK_TIMING.search(line):
-            stages["xwayland_s"] = float(m.group(1))
-            stages["explorer_s"] = float(m.group(2))
-            stages["app_s"] = float(m.group(3))
+            xw_t = float(m.group(1))
+            exp_t = float(m.group(2))
+            app_t = float(m.group(3))
+            stages["xwayland_s"] = xw_t
+            stages["explorer_s"] = exp_t
+            stages["app_s"] = app_t
+            stages.setdefault("rounds_timing", []).append(
+                {"xwayland_s": xw_t, "explorer_s": exp_t, "app_s": app_t}
+            )
 
         if m := RE_MILESTONE.search(line):
             name = m.group(1)
@@ -452,6 +458,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if chrome_rsss:
             host_mem_summary["peak_chrome_rss_mib"] = max(chrome_rsss)
             host_mem_summary["last_chrome_rss_mib"] = chrome_rsss[-1]
+
+    rounds_timing = stages.get("rounds_timing")
+    if isinstance(rounds_timing, list) and len(rounds_timing) >= 2:
+        r1 = rounds_timing[0]
+        r2 = rounds_timing[-1]
+        exp_sp = round(r1["explorer_s"] / r2["explorer_s"], 2) if r2["explorer_s"] > 0 else None
+        app_sp = round(r1["app_s"] / r2["app_s"], 2) if r2["app_s"] > 0 else None
+        stages["round1_vs_round2"] = {
+            "r1_explorer_s": r1["explorer_s"],
+            "r2_explorer_s": r2["explorer_s"],
+            "explorer_s_speedup": exp_sp,
+            "r1_app_s": r1["app_s"],
+            "r2_app_s": r2["app_s"],
+            "app_s_speedup": app_sp,
+        }
 
     return {
         "stages": stages,
@@ -693,6 +714,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         f"| Explorer Ready | {st['explorer_s']}s |" if st["explorer_s"] is not None else "| Explorer Ready | - |",
         f"| Wine Ready TS | {st['wine_ready_ts_s']}s |" if st["wine_ready_ts_s"] is not None else "| Wine Ready TS | - |",
         f"| App Exit (rc={st['app_exit_code']}) | {st['app_s']}s |" if st["app_s"] is not None else "| App Exit | - |",
+    ]
+    r1_r2 = st.get("round1_vs_round2")
+    if isinstance(r1_r2, dict):
+        exp_sp_s = f" ({r1_r2['explorer_s_speedup']}x)" if r1_r2.get("explorer_s_speedup") is not None else ""
+        app_sp_s = f" ({r1_r2['app_s_speedup']}x)" if r1_r2.get("app_s_speedup") is not None else ""
+        lines.append(
+            f"\n- Round 1 -> Round 2: explorer `{r1_r2['r1_explorer_s']}s -> {r1_r2['r2_explorer_s']}s`{exp_sp_s}, "
+            f"app `{r1_r2['r1_app_s']}s -> {r1_r2['r2_app_s']}s`{app_sp_s}"
+        )
+    lines += [
         "",
         f"### Milestones ({len(report['milestones'])})",
     ]

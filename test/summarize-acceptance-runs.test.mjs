@@ -1893,3 +1893,49 @@ test("summarize-acceptance-runs.py aggregates 2-round d3d11-scene with audio-pro
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py renders r2_speedup and lazy_mat columns for 2-round warm-boot summaries", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-r2-lazy-"));
+  try {
+    const r2Json = path.join(dir, "d3d11-scene-r2.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      r2Json,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 12,
+        bc3: true,
+        dynamicVb: true,
+        timing: { xwayland_s: 6.0, explorer_s: 80.0, app_s: 200.0 },
+        timing_delta: { explorer_s_delta: -160.0, explorer_s_speedup: 3.0, app_s_delta: -400.0, app_s_speedup: 3.0 },
+        codeCacheStats: { hits: 4000, misses: 100, stores: 100, entries: 4100 },
+        codeCacheSummary: { lazyMaterializations: 3800, lazyMaterializeMs: 420.2 },
+        rounds: [
+          { round: 1, nonBgCount: 37102 },
+          { round: 2, nonBgCount: 37102 },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, r2Json, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].timing_delta.app_s_speedup, 3.0);
+    assert.equal(agg.rows[0].codeCacheSummary.lazyMaterializations, 3800);
+    assert.match(md, /\| r2_speedup \(exp\/app\) \| code_cache \(h\/m\/s\/e\) \| lazy_mat \| ok \|/);
+    assert.match(md, /\| 3\.00x\/3\.00x \| 4000\/100\/100\/4100 \| 3800 \(420ms\) \| PASS \|/);
+    assert.match(md, /`d3d11-scene:PASS\(presents=12,nonBg=37102,37102,bc3,dynamicVb,r2=3\.00x\)`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

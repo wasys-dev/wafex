@@ -241,6 +241,12 @@ def extract_run_row(
     timing = summary.get("timing")
     if isinstance(timing, dict):
         row["timing"] = timing
+    timing_delta = summary.get("timing_delta")
+    if isinstance(timing_delta, dict):
+        row["timing_delta"] = dict(timing_delta)
+    cc_summary = summary.get("codeCacheSummary")
+    if isinstance(cc_summary, dict):
+        row["codeCacheSummary"] = dict(cc_summary)
     cc_stats = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
     if not isinstance(cc_stats, dict) and isinstance(rounds, list):
         for r in reversed(rounds):
@@ -346,6 +352,9 @@ def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, objec
                 details.append("bcn")
             if latest.get("dynamicVb") is True:
                 details.append("dynamicVb")
+            td = latest.get("timing_delta")
+            if isinstance(td, dict) and isinstance(td.get("app_s_speedup"), (int, float)) and not isinstance(td.get("app_s_speedup"), bool):
+                details.append(f"r2={float(td['app_s_speedup']):.2f}x")
         elif prof == "audio-probe":
             ap_cell = _format_audio_probe_cell(latest.get("audio_probe"))
             if ap_cell != "-":
@@ -482,6 +491,28 @@ def _format_wineserver_cell(ws: object) -> str:
     return "-"
 
 
+def _format_timing_delta_cell(td: object) -> str:
+    if not isinstance(td, dict):
+        return "-"
+    exp_sp = td.get("explorer_s_speedup")
+    app_sp = td.get("app_s_speedup")
+    if exp_sp is None and app_sp is None:
+        return "-"
+    exp_str = f"{float(exp_sp):.2f}x" if isinstance(exp_sp, (int, float)) and not isinstance(exp_sp, bool) else "-"
+    app_str = f"{float(app_sp):.2f}x" if isinstance(app_sp, (int, float)) and not isinstance(app_sp, bool) else "-"
+    return f"{exp_str}/{app_str}"
+
+
+def _format_lazy_mat_cell(cc_sum: object) -> str:
+    if not isinstance(cc_sum, dict) or cc_sum.get("lazyMaterializations") is None:
+        return "-"
+    lm = cc_sum["lazyMaterializations"]
+    ms = cc_sum.get("lazyMaterializeMs")
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+        return f"{lm} ({float(ms):.0f}ms)"
+    return str(lm)
+
+
 def _format_audio_probe_cell(audio: object) -> str:
     if not isinstance(audio, dict):
         return "-"
@@ -514,7 +545,12 @@ def format_markdown_report(
     agg = summarize_runs(entries, include_round_details=include_round_details, sort_by=sort_by)
     rows = agg["rows"]
     has_timing = any(isinstance(row.get("timing"), dict) for row in rows)
+    has_timing_delta = any(isinstance(row.get("timing_delta"), dict) for row in rows)
     has_code_cache = any(isinstance(row.get("codeCacheStats"), dict) for row in rows)
+    has_lazy_mat = any(
+        isinstance(row.get("codeCacheSummary"), dict) and row["codeCacheSummary"].get("lazyMaterializations") is not None
+        for row in rows
+    )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
 
@@ -523,9 +559,15 @@ def format_markdown_report(
     if has_timing:
         headers.append("timing_s (xw/exp/app)")
         aligns.append("---")
+    if has_timing_delta:
+        headers.append("r2_speedup (exp/app)")
+        aligns.append("---")
     if has_code_cache:
         headers.append("code_cache (h/m/s/e)")
         aligns.append("---")
+    if has_lazy_mat:
+        headers.append("lazy_mat")
+        aligns.append("---:")
     if has_wineserver:
         headers.append("wineserver")
         aligns.append("---")
@@ -555,8 +597,12 @@ def format_markdown_report(
         ]
         if has_timing:
             cells.append(_format_timing_cell(row.get("timing")))
+        if has_timing_delta:
+            cells.append(_format_timing_delta_cell(row.get("timing_delta")))
         if has_code_cache:
             cells.append(_format_code_cache_cell(row.get("codeCacheStats")))
+        if has_lazy_mat:
+            cells.append(_format_lazy_mat_cell(row.get("codeCacheSummary")))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
         if has_audio_probe:

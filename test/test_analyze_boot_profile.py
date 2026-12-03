@@ -900,6 +900,20 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- `at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)`", md)
         self.assertIn("- `at wasm://wasm/daaefef6:wasm-function[1]:0x4f`", md)
 
+    def test_multi_round_dxvk_timing_round1_vs_round2_summary(self) -> None:
+        log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=7.0 explorer_s=240.0 app_s=600.0",
+                "DXVK_TIMING xwayland_s=5.0 explorer_s=60.0 app_s=150.0",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        r1_r2 = rep["stages"]["round1_vs_round2"]
+        self.assertAlmostEqual(r1_r2["explorer_s_speedup"], 4.0)
+        self.assertAlmostEqual(r1_r2["app_s_speedup"], 4.0)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- Round 1 -> Round 2: explorer `240.0s -> 60.0s` (4.0x), app `600.0s -> 150.0s` (4.0x)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

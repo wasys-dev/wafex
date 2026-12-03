@@ -77,6 +77,9 @@ const OP = {
   TYPE_FLOAT: 22,
   TYPE_VECTOR: 23,
   TYPE_MATRIX: 24,
+  TYPE_IMAGE: 25,
+  TYPE_SAMPLER: 26,
+  TYPE_SAMPLED_IMAGE: 27,
   TYPE_ARRAY: 28,
   TYPE_RUNTIME_ARRAY: 29,
   TYPE_STRUCT: 30,
@@ -102,6 +105,15 @@ const OP = {
   COMPOSITE_INSERT: 82,
   COPY_OBJECT: 83,
   TRANSPOSE: 84,
+  SAMPLED_IMAGE: 86,
+  IMAGE_SAMPLE_IMPLICIT_LOD: 87,
+  IMAGE_SAMPLE_EXPLICIT_LOD: 88,
+  IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: 91,
+  IMAGE_FETCH: 95,
+  IMAGE: 100,
+  IMAGE_QUERY_SIZE_LOD: 103,
+  IMAGE_QUERY_SIZE: 104,
+  IMAGE_QUERY_LEVELS: 106,
   CONVERT_F_TO_U: 109,
   CONVERT_F_TO_S: 110,
   CONVERT_S_TO_F: 111,
@@ -174,6 +186,22 @@ const OP = {
   DPDX_COARSE: 213,
   DPDY_COARSE: 214,
   FWIDTH_COARSE: 215,
+  CONTROL_BARRIER: 224,
+  ATOMIC_LOAD: 227,
+  ATOMIC_STORE: 228,
+  ATOMIC_EXCHANGE: 229,
+  ATOMIC_COMPARE_EXCHANGE: 230,
+  ATOMIC_I_INCREMENT: 232,
+  ATOMIC_I_DECREMENT: 233,
+  ATOMIC_I_ADD: 234,
+  ATOMIC_I_SUB: 235,
+  ATOMIC_S_MIN: 236,
+  ATOMIC_U_MIN: 237,
+  ATOMIC_S_MAX: 238,
+  ATOMIC_U_MAX: 239,
+  ATOMIC_AND: 240,
+  ATOMIC_OR: 241,
+  ATOMIC_XOR: 242,
   LABEL: 248,
   BRANCH: 249,
   BRANCH_CONDITIONAL: 250,
@@ -187,6 +215,7 @@ const STORAGE_CLASS = {
   INPUT: 1,
   UNIFORM: 2,
   OUTPUT: 3,
+  WORKGROUP: 4,
   FUNCTION: 7,
   PUSH_CONSTANT: 9,
   STORAGE_BUFFER: 12,
@@ -459,6 +488,23 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.TYPE_MATRIX:
         types.set(words[pos + 1], { kind: "mat", col: words[pos + 2], cols: words[pos + 3] });
         break;
+      case OP.TYPE_IMAGE:
+        types.set(words[pos + 1], {
+          kind: "image",
+          sampledType: words[pos + 2],
+          dim: words[pos + 3],
+          depth: words[pos + 4],
+          arrayed: words[pos + 5],
+          ms: words[pos + 6],
+          sampled: words[pos + 7],
+        });
+        break;
+      case OP.TYPE_SAMPLER:
+        types.set(words[pos + 1], { kind: "sampler" });
+        break;
+      case OP.TYPE_SAMPLED_IMAGE:
+        types.set(words[pos + 1], { kind: "sampled_image", imageType: words[pos + 2] });
+        break;
       case OP.TYPE_ARRAY:
         types.set(words[pos + 1], { kind: "array", elem: words[pos + 2], lenId: words[pos + 3] });
         break;
@@ -549,6 +595,23 @@ export function translateSpirvToWgsl(bytes, _info) {
       case "rarray": return `array<${formatType(t.elem)}>`;
       case "struct": return getStructName(tid);
       case "ptr": return formatType(t.pointee);
+      case "sampler": return "sampler";
+      case "sampled_image": return formatType(t.imageType);
+      case "image": {
+        const elem = formatType(t.sampledType);
+        if (t.depth === 1) {
+          if (t.dim === 1) return t.arrayed ? "texture_depth_2d_array" : "texture_depth_2d";
+          if (t.dim === 3) return t.arrayed ? "texture_depth_cube_array" : "texture_depth_cube";
+        }
+        if (t.dim === 0) return "texture_1d";
+        if (t.dim === 1) {
+          if (t.ms) return "texture_multisampled_2d<" + elem + ">";
+          return t.arrayed ? `texture_2d_array<${elem}>` : `texture_2d<${elem}>`;
+        }
+        if (t.dim === 2) return `texture_3d<${elem}>`;
+        if (t.dim === 3) return t.arrayed ? `texture_cube_array<${elem}>` : `texture_cube<${elem}>`;
+        return `texture_2d<${elem}>`;
+      }
       default: throw new Error(`SpirvToWgsl: unsupported type kind ${t.kind}`);
     }
   };
@@ -599,15 +662,66 @@ export function translateSpirvToWgsl(bytes, _info) {
     }
   }
 
+  const atomicAccessChainIds = new Set();
+  const atomicVarIds = new Set();
+  const atomicStructMembers = new Map();
+  for (const fn of functions) {
+    const fnChains = new Map();
+    for (const inst of fn.insts) {
+      const iw = inst.words;
+      if (inst.op === OP.ACCESS_CHAIN || inst.op === OP.IN_BOUNDS_ACCESS_CHAIN) {
+        fnChains.set(iw[1], { baseId: iw[2], idxId: iw[3] });
+      } else if (
+        inst.op === OP.ATOMIC_STORE ||
+        (inst.op >= OP.ATOMIC_LOAD && inst.op <= OP.ATOMIC_XOR)
+      ) {
+        const ptrId = inst.op === OP.ATOMIC_STORE ? iw[0] : iw[2];
+        atomicAccessChainIds.add(ptrId);
+        let cur = ptrId;
+        const visited = new Set();
+        while (fnChains.has(cur) && !visited.has(cur)) {
+          visited.add(cur);
+          const ch = fnChains.get(cur);
+          const v = vars.get(ch.baseId);
+          if (v) {
+            const pt = types.get(types.get(v.ptrTypeId)?.pointee);
+            if (pt?.kind === "struct") {
+              const idxConst = constants.get(ch.idxId);
+              const mIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;
+              const sid = types.get(v.ptrTypeId).pointee;
+              if (!atomicStructMembers.has(sid)) atomicStructMembers.set(sid, new Set());
+              atomicStructMembers.get(sid).add(mIdx);
+            } else {
+              atomicVarIds.add(v.id);
+            }
+          }
+          cur = ch.baseId;
+        }
+        if (vars.has(cur)) atomicVarIds.add(cur);
+      }
+    }
+  }
+
+  const formatStorageElem = (tid, isAtomic) => {
+    const base = formatType(tid);
+    if (!isAtomic) return base;
+    if (base === "u32" || base === "i32") return `atomic<${base}>`;
+    const t = types.get(tid);
+    if (t?.kind === "array") return `array<atomic<${formatType(t.elem)}>, ${formatConst(t.lenId)}>`;
+    if (t?.kind === "rarray") return `array<atomic<${formatType(t.elem)}>>`;
+    return base;
+  };
+
   const emitStructIfNeeded = (pointeeTid, pointeeT) => {
     if (pointeeT.kind === "struct" && !emittedStructs.has(pointeeTid)) {
       emittedStructs.add(pointeeTid);
       const sName = getStructName(pointeeTid);
       lines.push(`struct ${sName} {`);
       const mNames = memberNames.get(pointeeTid);
+      const atomicSet = atomicStructMembers.get(pointeeTid);
       pointeeT.members.forEach((mTid, idx) => {
         const mName = sanitizeIdent(mNames?.get(idx), `m${idx}`);
-        lines.push(`  ${mName}: ${formatType(mTid)},`);
+        lines.push(`  ${mName}: ${formatStorageElem(mTid, Boolean(atomicSet?.has(idx)))},`);
       });
       lines.push(`};`);
     }
@@ -634,6 +748,24 @@ export function translateSpirvToWgsl(bytes, _info) {
       }
       const addrSpace = isStorage ? (isNonWritable ? "storage, read" : "storage, read_write") : "uniform";
       lines.push(`@group(${set}) @binding(${binding}) var<${addrSpace}> ${varName}: ${formatType(pointeeTid)};`);
+    } else if (v.storageClass === STORAGE_CLASS.UNIFORM_CONSTANT) {
+      const set = deco.set ?? 0;
+      const binding = deco.binding ?? 0;
+      const varName = sanitizeIdent(names.get(v.id), `tex_${v.id}`);
+      v.wgslName = varName;
+      v.isUniformConstant = true;
+      if (pointeeT.kind === "sampled_image") {
+        lines.push(`@group(${set}) @binding(${binding}) var ${varName}: ${formatType(pointeeT.imageType)};`);
+        lines.push(`@group(${set}) @binding(${binding}) var ${varName}_sampler: sampler;`);
+        v.pairedSamplerName = `${varName}_sampler`;
+      } else {
+        lines.push(`@group(${set}) @binding(${binding}) var ${varName}: ${formatType(pointeeTid)};`);
+      }
+    } else if (v.storageClass === STORAGE_CLASS.WORKGROUP) {
+      emitStructIfNeeded(pointeeTid, pointeeT);
+      const varName = sanitizeIdent(names.get(v.id), `wg_${v.id}`);
+      v.wgslName = varName;
+      lines.push(`var<workgroup> ${varName}: ${formatStorageElem(pointeeTid, atomicVarIds.has(v.id))};`);
     } else if (v.storageClass === STORAGE_CLASS.PUSH_CONSTANT) {
       emitStructIfNeeded(pointeeTid, pointeeT);
       let pushGroup = 0;
@@ -737,12 +869,20 @@ export function translateSpirvToWgsl(bytes, _info) {
   }
 
   const exprs = new Map();
+  const sampledImageExprs = new Map();
   const ptrChains = new Map();
   for (const cId of constants.keys()) {
     exprs.set(cId, formatConst(cId));
   }
   for (const v of vars.values()) {
-    if (v.wgslName) ptrChains.set(v.id, { kind: "global", expr: v.wgslName, typeId: types.get(v.ptrTypeId).pointee });
+    if (v.wgslName) {
+      ptrChains.set(v.id, {
+        kind: "global",
+        expr: v.wgslName,
+        typeId: types.get(v.ptrTypeId).pointee,
+        pairedSamplerName: v.pairedSamplerName,
+      });
+    }
   }
   for (const lv of mainFn.locals) {
     ptrChains.set(lv.id, { kind: "local", expr: lv.wgslName, typeId: types.get(lv.ptrTypeId).pointee });
@@ -828,6 +968,16 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       }
       case OP.LOAD: {
+        const ptrChain = ptrChains.get(w[2]);
+        const pt = ptrChain ? types.get(ptrChain.typeId) : null;
+        if (pt && (pt.kind === "image" || pt.kind === "sampler" || pt.kind === "sampled_image")) {
+          exprs.set(w[1], ptrChain.expr);
+          exprTypes.set(w[1], w[0]);
+          if (ptrChain.pairedSamplerName) {
+            sampledImageExprs.set(w[1], { tex: ptrChain.expr, samp: ptrChain.pairedSamplerName });
+          }
+          break;
+        }
         let loaded = resolvePtrExpr(w[2]);
         const ioIn = inputVarMap.get(w[2]);
         if (ioIn?.u32BuiltIn && formatType(w[0]) === "i32") {
@@ -881,6 +1031,77 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.TRANSPOSE:
         emitLet(w[1], w[0], `transpose(${getVal(w[2])})`);
         break;
+      case OP.SAMPLED_IMAGE:
+        sampledImageExprs.set(w[1], { tex: getVal(w[2]), samp: getVal(w[3]) });
+        exprs.set(w[1], getVal(w[2]));
+        exprTypes.set(w[1], w[0]);
+        break;
+      case OP.IMAGE: {
+        const si = sampledImageExprs.get(w[2]);
+        exprs.set(w[1], si ? si.tex : getVal(w[2]));
+        exprTypes.set(w[1], w[0]);
+        break;
+      }
+      case OP.IMAGE_SAMPLE_IMPLICIT_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const samp = si ? si.samp : `${tex}_sampler`;
+        emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${getVal(w[3])})`);
+        break;
+      }
+      case OP.IMAGE_SAMPLE_EXPLICIT_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const samp = si ? si.samp : `${tex}_sampler`;
+        const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0.0";
+        emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod})`);
+        break;
+      }
+      case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const samp = si ? si.samp : `${tex}_sampler`;
+        const cExpr = getVal(w[3]);
+        const cTypeId = constants.get(w[3])?.typeId ?? exprTypes.get(w[3]);
+        const cType = cTypeId !== undefined ? types.get(cTypeId) : null;
+        const projCoord =
+          cType?.count === 3
+            ? `(${cExpr}.xy / ${cExpr}.z)`
+            : `(${cExpr}.xy / ${cExpr}.w)`;
+        emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${projCoord})`);
+        break;
+      }
+      case OP.IMAGE_FETCH: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0";
+        emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lod})`);
+        break;
+      }
+      case OP.IMAGE_QUERY_SIZE_LOD: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const resWgsl = formatType(w[0]);
+        const call = `textureDimensions(${tex}, ${getVal(w[3])})`;
+        emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        break;
+      }
+      case OP.IMAGE_QUERY_SIZE: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const resWgsl = formatType(w[0]);
+        const call = `textureDimensions(${tex})`;
+        emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        break;
+      }
+      case OP.IMAGE_QUERY_LEVELS: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const resWgsl = formatType(w[0]);
+        const call = `textureNumLevels(${tex})`;
+        emitLet(w[1], w[0], resWgsl === "i32" ? `i32(${call})` : call);
+        break;
+      }
       case OP.VECTOR_SHUFFLE: {
         const v1 = getVal(w[2]);
         const v2 = getVal(w[3]);
@@ -1019,6 +1240,54 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       case OP.FWIDTH_COARSE:
         emitLet(w[1], w[0], `fwidthCoarse(${getVal(w[2])})`);
+        break;
+      case OP.CONTROL_BARRIER:
+        lines.push("  workgroupBarrier();");
+        break;
+      case OP.ATOMIC_LOAD:
+        emitLet(w[1], w[0], `atomicLoad(&${resolvePtrExpr(w[2])})`);
+        break;
+      case OP.ATOMIC_STORE:
+        lines.push(`  atomicStore(&${resolvePtrExpr(w[0])}, ${getVal(w[3])});`);
+        break;
+      case OP.ATOMIC_EXCHANGE:
+        emitLet(w[1], w[0], `atomicExchange(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_COMPARE_EXCHANGE:
+        emitLet(
+          w[1],
+          w[0],
+          `atomicCompareExchangeWeak(&${resolvePtrExpr(w[2])}, ${getVal(w[6])}, ${getVal(w[5])}).old_value`,
+        );
+        break;
+      case OP.ATOMIC_I_INCREMENT:
+        emitLet(w[1], w[0], `atomicAdd(&${resolvePtrExpr(w[2])}, ${formatType(w[0])}(1))`);
+        break;
+      case OP.ATOMIC_I_DECREMENT:
+        emitLet(w[1], w[0], `atomicSub(&${resolvePtrExpr(w[2])}, ${formatType(w[0])}(1))`);
+        break;
+      case OP.ATOMIC_I_ADD:
+        emitLet(w[1], w[0], `atomicAdd(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_I_SUB:
+        emitLet(w[1], w[0], `atomicSub(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_S_MIN:
+      case OP.ATOMIC_U_MIN:
+        emitLet(w[1], w[0], `atomicMin(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_S_MAX:
+      case OP.ATOMIC_U_MAX:
+        emitLet(w[1], w[0], `atomicMax(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_AND:
+        emitLet(w[1], w[0], `atomicAnd(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_OR:
+        emitLet(w[1], w[0], `atomicOr(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
+        break;
+      case OP.ATOMIC_XOR:
+        emitLet(w[1], w[0], `atomicXor(&${resolvePtrExpr(w[2])}, ${getVal(w[5])})`);
         break;
       case OP.I_EQUAL:
       case OP.F_ORD_EQUAL:

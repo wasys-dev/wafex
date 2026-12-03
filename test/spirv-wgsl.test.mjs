@@ -443,3 +443,85 @@ test("SpirvToWgsl translates derivatives, logical ops, CopyObject, and GLSL step
   assert.match(wgsl, /trunc\(/);
   assert.match(wgsl, /atan2\(/);
 });
+
+test("SpirvToWgsl translates ImageSampleProjImplicitLod, ImageQueryLevels/Size, and workgroup/storage atomics", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  // Fragment shader with sampled_image -> ImageSampleProjImplicitLod, ImageQueryLevels, ImageQuerySize
+  const fsWords = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 4, 1, 0x6e69616d, 0), // OpEntryPoint Fragment %1 "main"
+    ...op(16, 1, 7), // OpExecutionMode %1 OriginUpperLeft
+    ...op(71, 20, 34, 0), // OpDecorate %20 DescriptorSet 0
+    ...op(71, 20, 33, 0), // OpDecorate %20 Binding 0
+    ...op(19, 2), // %2 = void
+    ...op(33, 3, 2), // %3 = fn() -> void
+    ...op(22, 4, 32), // %4 = f32
+    ...op(21, 5, 32, 1), // %5 = i32
+    ...op(23, 6, 4, 4), // %6 = vec4<f32>
+    ...op(23, 7, 5, 2), // %7 = vec2<i32>
+    ...op(25, 8, 4, 1, 0, 0, 0, 1, 0), // %8 = OpTypeImage f32 2D
+    ...op(27, 9, 8), // %9 = OpTypeSampledImage %8
+    ...op(32, 10, 0, 9), // %10 = ptr UniformConstant %9
+    ...op(59, 10, 20, 0), // %20 = OpVariable %10 UniformConstant
+    ...op(43, 4, 11, floatBits(1.0)), // %11 = 1.0
+    ...op(44, 6, 12, 11, 11, 11, 11), // %12 = vec4<f32>(1,1,1,1)
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 13),
+    ...op(61, 9, 14, 20), // %14 = OpLoad %9 %20
+    ...op(91, 6, 15, 14, 12), // %15 = OpImageSampleProjImplicitLod %6 %14 %12
+    ...op(100, 8, 16, 14), // %16 = OpImage %8 %14
+    ...op(106, 5, 17, 16), // %17 = OpImageQueryLevels %5 %16
+    ...op(104, 7, 18, 16), // %18 = OpImageQuerySize %7 %16
+    ...op(253),
+    ...op(56),
+  ];
+  const fsWgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(fsWords).buffer));
+  assert.match(fsWgsl, /textureSample\(tex_20, tex_20_sampler, \(.*vec4<f32>\(.*\)\.xy \/ .*\.w\)\)/);
+  assert.match(fsWgsl, /i32\(textureNumLevels\(tex_20\)\)/);
+  assert.match(fsWgsl, /vec2<i32>\(textureDimensions\(tex_20\)\)/);
+
+  // Compute shader with workgroup atomicAdd and storage buffer atomicExchange
+  const csWords = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1),
+    ...op(14, 0, 1),
+    ...op(15, 5, 1, 0x6e69616d, 0), // OpEntryPoint GLCompute %1 "main"
+    ...op(16, 1, 17, 1, 1, 1),
+    ...op(71, 10, 2), // Block
+    ...op(72, 10, 0, 35, 0), // Offset 0
+    ...op(71, 21, 34, 0), // DescriptorSet 0
+    ...op(71, 21, 33, 0), // Binding 0
+    ...op(19, 2),
+    ...op(33, 3, 2),
+    ...op(21, 4, 32, 0), // %4 = u32
+    ...op(43, 4, 5, 1), // %5 = 1u
+    ...op(43, 4, 6, 0), // %6 = 0u
+    ...op(30, 10, 4), // %10 = struct { u32 }
+    ...op(32, 11, 12, 10), // ptr StorageBuffer %10
+    ...op(32, 12, 12, 4), // ptr StorageBuffer u32
+    ...op(32, 13, 4, 4), // ptr Workgroup u32
+    ...op(59, 11, 21, 12), // %21 = storage buffer var
+    ...op(59, 13, 22, 4), // %22 = workgroup var
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 14),
+    ...op(234, 4, 15, 22, 5, 6, 5), // OpAtomicIAdd on workgroup var %22
+    ...op(224, 5, 5, 6), // OpControlBarrier -> workgroupBarrier()
+    ...op(65, 12, 16, 21, 6), // OpAccessChain into storage struct member 0
+    ...op(229, 4, 17, 16, 5, 6, 5), // OpAtomicExchange on storage member
+    ...op(253),
+    ...op(56),
+  ];
+  const csWgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(csWords).buffer));
+  assert.match(csWgsl, /var<workgroup> wg_22: atomic<u32>;/);
+  assert.match(csWgsl, /m0: atomic<u32>,/);
+  assert.match(csWgsl, /atomicAdd\(&wg_22, 1u\)/);
+  assert.match(csWgsl, /workgroupBarrier\(\);/);
+  assert.match(csWgsl, /atomicExchange\(&buf_21\.m0, 1u\)/);
+});
