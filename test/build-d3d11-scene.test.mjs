@@ -49,6 +49,14 @@ test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options"
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--size", "32", "--dry-run"], { stdio: "pipe" });
     });

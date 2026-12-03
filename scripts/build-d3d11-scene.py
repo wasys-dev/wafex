@@ -75,8 +75,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.bcn and args.bc3:
         parser.error("--bcn and --bc3 are mutually exclusive")
-    if args.hold_ms < 0:
-        parser.error("--hold-ms must be >= 0")
+    if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
+        parser.error("--hold-ms must be between 0 and 4294967295")
     if args.size < 64 or args.size > 4096:
         parser.error("--size must be in [64, 4096]")
 
