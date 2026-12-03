@@ -591,7 +591,7 @@ def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False
         "--manifest-out",
         str(manifest_path),
     ]
-    if mode in ("gui", "d3d9", "d3d11"):
+    if mode in ("gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"):
         cmd.append(f"--{mode}")
     if dry_run:
         cmd.append("--dry-run")
@@ -687,7 +687,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--wow64-mode",
-        choices=("console", "gui", "d3d9", "d3d11"),
+        choices=("console", "gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"),
         default="d3d11",
         help="Mode for auto-built wow64_probe.exe when --profile wow64-probe is used without --inject (default: d3d11).",
     )

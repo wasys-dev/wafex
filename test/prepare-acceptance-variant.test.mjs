@@ -1599,10 +1599,12 @@ test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mo
         "p.add_argument('--gui', action='store_true')",
         "p.add_argument('--d3d9', action='store_true')",
         "p.add_argument('--d3d11', action='store_true')",
+        "p.add_argument('--d3d9-draw', action='store_true')",
+        "p.add_argument('--d3d11-draw', action='store_true')",
         "p.add_argument('--dry-run', action='store_true')",
         "a = p.parse_args()",
         "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-WOW64-D3D9')",
-        "pathlib.Path(a.manifest_out).write_text(json.dumps({'d3d9': bool(a.d3d9), 'format': 'PE32'}))",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'d3d9': bool(a.d3d9), 'd3d9Draw': bool(a.d3d9_draw), 'd3d11Draw': bool(a.d3d11_draw), 'format': 'PE32'}))",
       ].join("\n") + "\n",
     );
 
@@ -1653,6 +1655,29 @@ test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mo
       debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").toString("utf8"),
       "MZ-MOCK-WOW64-D3D9",
     );
+
+    const d11DrawSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "wow64-d11draw-dry.ext4"),
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d11-draw",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(d11DrawSummary.wow64Mode, "d3d11-draw");
+    assert.equal(d11DrawSummary.builtWow64ProbeManifest.d3d11Draw, true);
+    assert.equal(d11DrawSummary.preCheck.ok, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
