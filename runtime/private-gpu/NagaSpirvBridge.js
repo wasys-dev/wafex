@@ -840,10 +840,10 @@ function readU32LE(bytes, byteOffset) {
   );
 }
 
-function hashSpirv53BitKey(bytes, alignedU32, len) {
+function hashSpirv53BitKey(bytes, alignedU32, len, stageTag = -1) {
   const wordCount = len >>> 2;
-  let h1 = FNV_OFFSET_32 | 0;
-  let h2 = (FNV_OFFSET_32 ^ len) | 0;
+  let h1 = (FNV_OFFSET_32 ^ stageTag) | 0;
+  let h2 = (FNV_OFFSET_32 ^ len ^ Math.imul(stageTag, 0x9e3779b9)) | 0;
   if (alignedU32 !== null) {
     for (let i = 0; i < wordCount; i++) {
       const w = alignedU32[i];
@@ -865,7 +865,8 @@ function hashSpirv53BitKey(bytes, alignedU32, len) {
   return (h1 & 0x1fffff) * 0x100000000 + (h2 >>> 0);
 }
 
-function spirvMatchesEntry(entry, bytes, alignedU32, byteLength) {
+function spirvMatchesEntry(entry, bytes, alignedU32, byteLength, stageTag = -1) {
+  if ((entry.stageTag ?? -1) !== stageTag) return false;
   if (entry.bytes.byteLength !== byteLength) return false;
   if (alignedU32 !== null && entry.words !== null) {
     const cachedWords = entry.words;
@@ -934,7 +935,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     }
   }
 
-  function nagaCompile(spvBytes, _info) {
+  function nagaCompile(spvBytes, info) {
     let spv = null;
     let alignedU32 = null;
     let byteLength = 0;
@@ -969,18 +970,25 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       throw new RangeError("nagaCompile: empty SPIR-V input");
     }
 
-    const cacheKey = hashSpirv53BitKey(spv, alignedU32, byteLength);
+    const stageTag =
+      typeof info === "number"
+        ? info | 0
+        : info && typeof info === "object"
+          ? (info.stageHint ?? info.executionModel ?? -1) | 0
+          : -1;
+
+    const cacheKey = hashSpirv53BitKey(spv, alignedU32, byteLength, stageTag);
     if (
       cacheKey === lastKey &&
       lastEntry !== null &&
-      spirvMatchesEntry(lastEntry, spv, alignedU32, byteLength)
+      spirvMatchesEntry(lastEntry, spv, alignedU32, byteLength, stageTag)
     ) {
       hits++;
       syncGlobalStats();
       return lastEntry.wgsl;
     }
     const cached = lruCache.get(cacheKey);
-    if (cached && spirvMatchesEntry(cached, spv, alignedU32, byteLength)) {
+    if (cached && spirvMatchesEntry(cached, spv, alignedU32, byteLength, stageTag)) {
       lruCache.delete(cacheKey);
       lruCache.set(cacheKey, cached);
       lastKey = cacheKey;
@@ -1058,7 +1066,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       throw new Error(text || `naga spv_to_wgsl failed with code ${rc}`);
     }
     const wgsl = lowerPushConstantsWgsl(text).wgsl;
-    const newEntry = { wgsl, bytes: origBytes, words: origWords };
+    const newEntry = { wgsl, bytes: origBytes, words: origWords, stageTag };
     lruCache.set(cacheKey, newEntry);
     lastKey = cacheKey;
     lastEntry = newEntry;

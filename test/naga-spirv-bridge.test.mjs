@@ -715,6 +715,37 @@ void main() {
   assert.deepEqual(outUnaligned, outAligned);
 });
 
+test("createNagaSpirvCompiler isolates cache keys by stageHint/executionModel and same-length SPIR-V content", async () => {
+  const { getCacheStats } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
+  const nagaPath = findNagaWasmPath();
+  assert.ok(nagaPath, "naga_spv_wgsl.wasm must exist for test");
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(nagaPath));
+
+  const vs1 = compileGlslToSpirv(`#version 450
+layout(location = 0) in vec3 p;
+void main() { gl_Position = vec4(p, 1.0); }
+`, "vert");
+  const vs2 = compileGlslToSpirv(`#version 450
+layout(location = 0) in vec3 p;
+void main() { gl_Position = vec4(p, 2.0); }
+`, "vert");
+  assert.equal(vs1.byteLength, vs2.byteLength);
+
+  // Distinct stageHint values must not alias in the cache
+  compiler(vs1, { stageHint: 0 });
+  assert.equal(getCacheStats().misses, 1);
+  compiler(vs1, { stageHint: 4 });
+  assert.equal(getCacheStats().misses, 2);
+  compiler(vs1, { stageHint: 0 });
+  assert.equal(getCacheStats().hits, 1);
+
+  // Same-length, different-content SPIR-V with same stageHint must miss and compile separately
+  const wgsl1 = compiler(vs1, { stageHint: 0 });
+  const wgsl2 = compiler(vs2, { stageHint: 0 });
+  assert.equal(getCacheStats().misses, 3);
+  assert.notEqual(wgsl1, wgsl2);
+});
+
 test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, and persists across rounds", async () => {
   const { createIndexedDbWgslCache } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
 
