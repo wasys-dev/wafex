@@ -81,3 +81,21 @@ test("dxvk-guest-runner.c tracks DX11 failure markers, flushes app_reader, and c
   assert.match(src, /waitpid\(exp_pid,\s*&st,\s*WNOHANG\)/);
   assert.match(src, /waitpid\(xw_pid,\s*&st,\s*WNOHANG\)/);
 });
+
+test("dxvk-guest-runner.c tracks DX11_PRESENT_FAIL and DX9_*_FAIL markers and configures WINEPREFIX/DXVK_STATE_CACHE_PATH", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  for (const marker of [
+    "DX11_PRESENT_FAIL",
+    "DX9_DEVICE_FAIL",
+    "DX9_CLEAR_FAIL",
+    "DX9_BEGINSCENE_FAIL",
+    "DX9_SETFVF_FAIL",
+    "DX9_DRAW_FAIL",
+    "DX9_ENDSCENE_FAIL",
+    "DX9_PRESENT_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+  assert.match(src, /setenv\("WINEPREFIX",\s*"\/tmp\/wineprefix",\s*1\)/);
+  assert.match(src, /setenv\("DXVK_STATE_CACHE_PATH",\s*"\/tmp\/dxvk-state-cache",\s*0\)/);
+});

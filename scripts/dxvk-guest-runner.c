@@ -389,6 +389,7 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX11_SWAPCHAIN_FAIL",
           "DX11_SHADERS_FAIL",
           "DX11_FRAME0_FAIL",
+          "DX11_PRESENT_FAIL",
           "DX9_DEVICE_FAIL",
           "DX9_CLEAR_FAIL",
           "DX9_BEGINSCENE_FAIL",
@@ -501,6 +502,7 @@ int main(void) {
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
   setenv("HOME", "/root", 1);
   setenv("WINEPREFIX", "/tmp/wineprefix", 1);
+  setenv("DXVK_STATE_CACHE_PATH", "/tmp/dxvk-state-cache", 0);
   setenv("WINEARCH", "win64", 1);
   setenv("WINE_DISABLE_BOOT", "1", 1);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
