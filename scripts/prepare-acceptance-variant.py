@@ -106,6 +106,19 @@ def write_and_verify_file(image_path: Path, local_src: Path, ext4_dst: str, mode
     }
 
 
+def remove_and_verify_file(image_path: Path, ext4_path: str) -> dict:
+    existed = ext4_path_exists(image_path, ext4_path)
+    if existed:
+        run_debugfs_write(image_path, [f'rm "{ext4_path}"'])
+        if ext4_path_exists(image_path, ext4_path):
+            raise RuntimeError(f"Verification failed: {ext4_path} still exists after rm")
+    return {
+        "ext4Path": ext4_path,
+        "removed": existed,
+        "verifiedAbsent": True,
+    }
+
+
 def parse_inject_spec(spec: str) -> tuple[Path, str]:
     if ":" not in spec:
         raise ValueError(f"--inject must be SRC:EXT4_DST, got: {spec!r}")
@@ -138,6 +151,12 @@ def main() -> None:
         default=[],
         help="Additional SRC:EXT4_DST file injection (repeatable).",
     )
+    parser.add_argument(
+        "--remove",
+        action="append",
+        default=[],
+        help="Ext4 file path to remove if present (repeatable).",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
 
@@ -166,12 +185,15 @@ def main() -> None:
         src_p, dst_p = parse_inject_spec(spec)
         injections.append((src_p, dst_p, "0100755"))
 
-    if not args.profile and not injections:
-        raise ValueError("Specify at least one of --profile, --inject-pe, or --inject")
+    removals = [normalize_ext4_path(p) for p in args.remove]
+
+    if not args.profile and not injections and not removals:
+        raise ValueError("Specify at least one of --profile, --inject-pe, --inject, or --remove")
 
     subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
     os.chmod(out_path, 0o644)
 
+    removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
     verified_entries = []
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
         if args.profile:
@@ -187,6 +209,7 @@ def main() -> None:
         "base": str(base_path),
         "output": str(out_path),
         "profile": args.profile,
+        "removedFiles": removed_entries,
         "verifiedFiles": verified_entries,
     }
     if args.json_out is not None:

@@ -132,3 +132,50 @@ test("prepare-acceptance-variant.py prepares d3d11-triangle variant and enforces
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --remove deletes stale files idempotently and verifies absence", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-remove-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "w119-removed.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--remove",
+        "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
+        "--remove",
+        "/tmp/wineprefix/drive_c/windows/system32/nonexistent.exe",
+      ],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.removedFiles.length, 2);
+    assert.deepEqual(summary.removedFiles[0], {
+      ext4Path: "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
+      removed: true,
+      verifiedAbsent: true,
+    });
+    assert.deepEqual(summary.removedFiles[1], {
+      ext4Path: "/tmp/wineprefix/drive_c/windows/system32/nonexistent.exe",
+      removed: false,
+      verifiedAbsent: true,
+    });
+
+    // Removed file is absent in outImg (debugfs stat does not report Inode:)
+    const statOut = debugfsStat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe");
+    assert.equal(statOut.includes("Inode:"), false);
+
+    // Base image still retains original file
+    assert.equal(
+      debugfsCat(baseImg, "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe").toString("utf8"),
+      "MZ-ORIGINAL-D3D9-DRAW",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
