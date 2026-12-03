@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
-import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+import { createPersistentCodeCache, hashWasmBytes } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
 const memoryMaximum = 2;
 const i64 = 0x7e;
@@ -230,4 +230,91 @@ test("GeneratedCodeImports shares PersistentCodeCache across arenas and handles 
   assert.throws(() => host.invoke(a1, 0, 0, 6n), TypeError);
   assert.equal(host.invoke(a2, 0, 0, 7n), 18n);
   owner.close();
+});
+
+test("GeneratedCodeImports recovers from corrupt lazy hydrated PersistentCodeCache entry and defers multi-arena retire across active invoke", async () => {
+  const corruptBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff]);
+  const corruptHash = hashWasmBytes(corruptBytes);
+  const deleted = [];
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = {
+                  result: [{ hash: corruptHash, abiKey: "", bytes: corruptBytes }],
+                  onsuccess: null,
+                  onerror: null,
+                };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put() {},
+              delete(k) {
+                deleted.push(k);
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const codeCache = createPersistentCodeCache({ dbName: "w162i-corrupt-retire", maxEntries: 16 });
+    await codeCache.ready;
+    assert.equal(codeCache.getStats().hydratedEntries, 1);
+
+    // Corrupt lazy hydrated entry fails materializeEntry(), auto-evicts, and deletes from IDB
+    assert.equal(codeCache.get(corruptHash), undefined);
+    assert.equal(codeCache.getStats().compileErrors, 1);
+    assert.equal(codeCache.getStats().evictions, 1);
+
+    const memory = testMemory();
+    let owner;
+    owner = createGeneratedCodeImports({
+      memory,
+      helpers: {
+        retireBoth: (x) => {
+          owner.retire();
+          return x + 7n;
+        },
+      },
+      maxSlots: 4,
+      maxBytes: 4096,
+      maxArenas: 2,
+      codeCache,
+    });
+    const host = owner.imports.fex_jit_v1;
+    const a1 = host.create();
+    const a2 = host.create();
+
+    const callerMod = makeModule([[0x20, 0, 0x10, 0]], { helpers: ["retireBoth"] });
+    const leafMod = makeModule([addConst(3)]);
+    new Uint8Array(memory.buffer).set(callerMod, 256);
+    new Uint8Array(memory.buffer).set(leafMod, 1024);
+    assert.ok(host.publish(a1, 0, 256n, BigInt(callerMod.byteLength), 1) > 0n);
+    assert.ok(host.publish(a2, 0, 1024n, BigInt(leafMod.byteLength), 1) > 0n);
+
+    // invoke on a1 triggers retire() mid-call; a1 completes, then both a1 and a2 close on unwind
+    assert.equal(host.invoke(a1, 0, 0, 10n), 17n);
+    assert.throws(() => host.invoke(a2, 0, 0, 10n), TypeError);
+    assert.equal(host.create(), 0);
+    await codeCache.close();
+    assert.deepEqual(deleted, [corruptHash]);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
 });
