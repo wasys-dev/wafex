@@ -222,6 +222,7 @@ export function createPersistentCodeCache({
             return;
           }
           const rows = Array.isArray(req.result) ? req.result : [];
+          const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
           for (const row of rows.slice(-cap)) {
             if (closed) break;
             const rowAbiKey = row?.abiKey ? String(row.abiKey) : "";
@@ -280,6 +281,18 @@ export function createPersistentCodeCache({
               evictions++;
               if (hasIdb && !closed) {
                 deleteEntry(row.hash);
+              }
+            }
+          }
+          if (earlyKeys) {
+            for (let i = 0; i < earlyKeys.length; i++) {
+              const ek = earlyKeys[i];
+              const ev = mem.get(ek);
+              if (ev) {
+                touchLru(ek, ev, true);
+                lastKey = ek;
+                lastEntry = ev;
+                lastLen = -1;
               }
             }
           }
@@ -652,11 +665,13 @@ export function createPersistentCodeCache({
 
   function getStats() {
     const lookups = hits + misses;
+    const hitRate = lookups > 0 ? Math.min(1, Math.max(0, hits / lookups)) : 0;
+    const committedTx = Math.min(idbCommittedTransactions, idbTransactions);
     return {
       hits,
       misses,
       stores,
-      hitRate: lookups > 0 ? hits / lookups : 0,
+      hitRate,
       entries: mem.size,
       maxEntries: cap,
       totalBytes,
@@ -672,7 +687,7 @@ export function createPersistentCodeCache({
       lastCompileMs,
       idbErrors,
       idbTransactions,
-      idbCommittedTransactions,
+      idbCommittedTransactions: committedTx,
       idbPendingOps: queuedWrites.size,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,

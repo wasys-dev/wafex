@@ -1373,3 +1373,91 @@ test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled ke
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache preserves early bytesSaved across ready hydration and trims excess hydrated bytes by LRU", async () => {
+  const m1 = makeWasm64Module(101n);
+  const m2 = makeWasm64Module(102n);
+  const m3 = makeWasm64Module(103n);
+  const modBytes = m1.byteLength;
+  const store = new Map([
+    [hashWasmBytes(m1), { hash: hashWasmBytes(m1), abiKey: "", bytes: m1 }],
+    [hashWasmBytes(m2), { hash: hashWasmBytes(m2), abiKey: "", bytes: m2 }],
+    [hashWasmBytes(m3), { hash: hashWasmBytes(m3), abiKey: "", bytes: m3 }],
+  ]);
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    // Budget allows 2 modules (m1 + m3), 3rd must be trimmed by LRU
+    const cache = createPersistentCodeCache({
+      dbName: "w138-hydrate-budget",
+      maxEntries: 16,
+      maxTotalBytes: modBytes * 2,
+    });
+
+    // Early compile + hit of m1 BEFORE ready hydration finishes
+    cache.getOrCompile(m1);
+    cache.getOrCompile(m1);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().bytesSaved, modBytes);
+
+    await cache.ready;
+    await cache.flush();
+
+    const s = cache.getStats();
+    assert.equal(s.bytesSaved, modBytes); // preserved across ready hydration
+    assert.equal(s.entries, 2);
+    assert.ok(s.totalBytes <= modBytes * 2);
+    assert.equal(s.evictions, 1); // m2 (oldest hydrated) trimmed, m1 (early MRU) + m3 kept
+    assert.equal(s.hitRate, 1 / 2);
+    assert.equal(s.idbPendingOps, 0);
+    assert.ok(s.idbCommittedTransactions <= s.idbTransactions);
+    assert.ok(cache.get(hashWasmBytes(m1)) instanceof WebAssembly.Module);
+    assert.equal(cache.get(hashWasmBytes(m2)), undefined);
+    assert.ok(cache.get(hashWasmBytes(m3)) instanceof WebAssembly.Module);
+
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
