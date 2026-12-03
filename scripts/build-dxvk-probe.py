@@ -1009,13 +1009,22 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Build in memory and emit manifest without writing output exe.")
     args = parser.parse_args()
 
+    out_path = args.output.resolve()
+    if not args.dry_run and out_path.exists() and out_path.is_dir():
+        parser.error(f"--output must not be a directory: {out_path}")
+    m_path = args.manifest_out.resolve() if args.manifest_out is not None else None
+    if m_path is not None:
+        if m_path.exists() and m_path.is_dir():
+            parser.error(f"--manifest-out must not be a directory: {m_path}")
+        if not args.dry_run and m_path == out_path:
+            parser.error(f"--manifest-out must differ from --output: {m_path}")
+
     subsystem_id = 2 if args.subsystem == "gui" else 3
     subsystem_name = "WINDOWS_GUI" if args.subsystem == "gui" else "WINDOWS_CUI"
     expected_machine = 0x014C if args.mode == "pe32-console" else 0x8664
     pe_bytes = build_pe32_console(subsystem=subsystem_id) if args.mode == "pe32-console" else build_pe64(mode=args.mode, subsystem=subsystem_id)
     validate_pe_image(pe_bytes, expected_machine, subsystem_id)
     if not args.dry_run:
-        out_path = args.output.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(pe_bytes)
 
@@ -1046,8 +1055,7 @@ def main():
         "probes": probes,
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
-    if args.manifest_out is not None:
-        m_path = args.manifest_out.resolve()
+    if m_path is not None:
         m_path.parent.mkdir(parents=True, exist_ok=True)
         m_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 

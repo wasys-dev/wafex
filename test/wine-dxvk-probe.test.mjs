@@ -138,3 +138,43 @@ test("build-dxvk-probe.py --dry-run validates PE and emits consistent manifest a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-dxvk-probe.py rejects --output == --manifest-out collisions and directory targets", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-probe-err-"));
+  try {
+    const script = path.join(REPO_ROOT, "scripts/build-dxvk-probe.py");
+    const collidePath = path.join(tmpDir, "collide.exe");
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [script, "--output", collidePath, "--manifest-out", collidePath],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--manifest-out must differ from --output/.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(collidePath), false);
+
+    assert.throws(
+      () => {
+        execFileSync("python3", [script, "--output", tmpDir], { stdio: "pipe" });
+      },
+      (err) => /--output must not be a directory/.test(String(err.stderr)),
+    );
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [script, "--output", collidePath, "--manifest-out", tmpDir, "--dry-run"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--manifest-out must not be a directory/.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
