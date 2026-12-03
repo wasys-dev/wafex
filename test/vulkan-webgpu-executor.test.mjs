@@ -1096,3 +1096,87 @@ test("handles sparse/unused vertex layout, BGRA8 format, dynamic stride (kind=7)
   assert.deepEqual(vb0, ["setVertexBuffer", 0, 1024, 64]);
   assert.deepEqual(vb1, ["setVertexBuffer", 1, 4096, 0]);
 });
+
+test("replays pre-pass viewport/scissor, preserves state across CLEAR_ATTACHMENTS, and uploads 1D identity LUT", () => {
+  const passOps = [];
+  const writtenTextures = [];
+  const canvasTex = { createView: () => ({ __view: "canvas" }) };
+  const mockDevice = {
+    queue: {
+      writeTexture: (dst, data, layout, size) => {
+        writtenTextures.push({ tex: dst.texture, bytes: data.byteLength, size, r0: data[0], r255: data[255 * 4] });
+      },
+      submit: () => {},
+    },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ __buf: true, desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ __view: "tex", desc }) }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({
+      desc,
+      getBindGroupLayout: (idx) => ({ __set: idx }),
+    }),
+    createBindGroup: (desc) => ({ desc }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (rpDesc) => ({
+        setPipeline: () => passOps.push(["setPipeline"]),
+        setBindGroup: (idx) => passOps.push(["setBindGroup", idx]),
+        setVertexBuffer: (slot) => passOps.push(["setVertexBuffer", slot]),
+        setViewport: (x, y, w, h) => passOps.push(["setViewport", x, y, w, h]),
+        setScissorRect: (x, y, w, h) => passOps.push(["setScissorRect", x, y, w, h]),
+        draw: () => passOps.push(["draw"]),
+        end: () => passOps.push(["end", rpDesc.colorAttachments?.[0]?.loadOp]),
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl = "// WGSL\n@vertex fn main(@location(0) p: vec4<f32>) -> @builtin(position) vec4<f32> { return p; }\n";
+  const fsWgsl =
+    "// WGSL\n@group(0) @binding(0) var s_gamma: texture_1d<f32>;\n" +
+    "@group(0) @binding(16) var smp: sampler;\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return textureSample(s_gamma, smp, 0.5); }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, attribMask: 1, vertexStride: 16 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 5, layoutId: 1, binding: 0, bufferId: 0, bufferOffset: 0, flags: 1 },
+    // Set viewport & scissor BEFORE beginRenderPass
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 256, width: 256, height: -256, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 0, y: 0, width: 256, height: 256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bindingCount: 1, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 2, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    // ClearAttachments mid-pass -> must reopen pass and restore pipeline, bind group, vbo, viewport, scissor!
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: 0, r: 0.06, g: 0.12, b: 0.25, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(writtenTextures.length, 1);
+  assert.deepEqual(writtenTextures[0].size, [256, 1, 1]);
+  assert.equal(writtenTextures[0].r0, 0);
+  assert.equal(writtenTextures[0].r255, 255);
+
+  const drawIdx = passOps.findIndex((op) => op[0] === "draw");
+  assert.ok(drawIdx > 0);
+  const afterClear = passOps.slice(0, drawIdx);
+  const lastEnd = afterClear.map((op) => op[0]).lastIndexOf("end");
+  const reopenedOps = afterClear.slice(lastEnd + 1);
+  assert.ok(reopenedOps.some((op) => op[0] === "setPipeline"), "pipeline must be restored after CLEAR_ATTACHMENTS");
+  assert.ok(reopenedOps.some((op) => op[0] === "setBindGroup" && op[1] === 0), "bindGroup 0 must be restored after CLEAR_ATTACHMENTS");
+  assert.ok(reopenedOps.some((op) => op[0] === "setVertexBuffer" && op[1] === 0), "VBO 0 must be restored after CLEAR_ATTACHMENTS");
+  assert.ok(reopenedOps.some((op) => op[0] === "setViewport" && op[3] === 256 && op[4] === 256), "viewport must be restored after CLEAR_ATTACHMENTS");
+  assert.ok(reopenedOps.some((op) => op[0] === "setScissorRect" && op[3] === 256 && op[4] === 256), "scissor must be restored after CLEAR_ATTACHMENTS");
+});

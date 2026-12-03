@@ -4882,6 +4882,16 @@ void fex_vkCmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBi
   fex_vkCmdBindVertexBuffers(commandBuffer, firstBinding, bindingCount, pBuffers, pOffsets);
 }
 
+void fex_vkCmdSetViewportWithCount(VkCommandBuffer commandBuffer, uint32_t viewportCount,
+                                   const VkViewport* pViewports) {
+  fex_vkCmdSetViewport(commandBuffer, 0u, viewportCount, pViewports);
+}
+
+void fex_vkCmdSetScissorWithCount(VkCommandBuffer commandBuffer, uint32_t scissorCount,
+                                  const VkRect2D* pScissors) {
+  fex_vkCmdSetScissor(commandBuffer, 0u, scissorCount, pScissors);
+}
+
 void fex_vkCmdSetPatchControlPointsEXT(VkCommandBuffer commandBuffer, uint32_t patchControlPoints) {
   (void)commandBuffer;
   (void)patchControlPoints;
@@ -5087,6 +5097,8 @@ PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   if (name == "vkCreateSamplerYcbcrConversion" || name == "vkCreateSamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCreateSamplerYcbcrConversion);
   if (name == "vkDestroySamplerYcbcrConversion" || name == "vkDestroySamplerYcbcrConversionKHR") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkDestroySamplerYcbcrConversion);
   if (name == "vkCmdBindVertexBuffers2" || name == "vkCmdBindVertexBuffers2EXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdBindVertexBuffers2);
+  if (name == "vkCmdSetViewportWithCount" || name == "vkCmdSetViewportWithCountEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetViewportWithCount);
+  if (name == "vkCmdSetScissorWithCount" || name == "vkCmdSetScissorWithCountEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetScissorWithCount);
   if (name == "vkCmdSetPatchControlPointsEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetPatchControlPointsEXT);
   if (name == "vkCmdSetRasterizerDiscardEnable" || name == "vkCmdSetRasterizerDiscardEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetRasterizerDiscardEnable);
   if (name == "vkCmdSetDepthBiasEnable" || name == "vkCmdSetDepthBiasEnableEXT") return reinterpret_cast<PFN_vkVoidFunction>(&fex_vkCmdSetDepthBiasEnable);
