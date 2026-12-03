@@ -40,3 +40,28 @@ test("build-dxvk-probe.py d3d11-present zeroes DXGI_SWAP_CHAIN_DESC at positive 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-dxvk-probe.py produces byte-for-byte deterministic executables across modes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-probe-det-"));
+  const script = path.join(REPO_ROOT, "scripts/build-dxvk-probe.py");
+  try {
+    for (const mode of ["probe", "d3d11-present", "pe32-console"]) {
+      const exeA = path.join(tmpDir, `${mode}-a.exe`);
+      const exeB = path.join(tmpDir, `${mode}-b.exe`);
+      const mfA = path.join(tmpDir, `${mode}-a.json`);
+      const mfB = path.join(tmpDir, `${mode}-b.json`);
+      execFileSync("python3", [script, "--mode", mode, "--output", exeA, "--manifest-out", mfA], { encoding: "utf8" });
+      execFileSync("python3", [script, "--mode", mode, "--output", exeB, "--manifest-out", mfB], { encoding: "utf8" });
+      assert.equal(
+        fs.readFileSync(exeA).equals(fs.readFileSync(exeB)),
+        true,
+        `consecutive ${mode} builds should be byte-for-byte deterministic`,
+      );
+      const a = JSON.parse(fs.readFileSync(mfA, "utf8"));
+      const b = JSON.parse(fs.readFileSync(mfB, "utf8"));
+      assert.equal(a.sha256, b.sha256);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

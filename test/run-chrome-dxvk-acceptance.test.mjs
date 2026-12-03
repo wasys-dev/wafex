@@ -3027,3 +3027,60 @@ print(json.dumps({"default_cmd": default_cmd, "low_cmd": low_cmd, "table": table
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extracts DXVK_WINESERVER_EXITED, c000007b, and wineserver-wasm64 timeout into diag_failures", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-ws-diag-"));
+  try {
+    const diagJson = path.join(dir, "ws-diag.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      diagJson,
+      JSON.stringify({
+        result: "FAIL",
+        timed_out: true,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "FAIL",
+            app_exit: 123,
+            markers: [],
+            gpu_presents_delta: 0,
+            machine_closed: false,
+            timed_out: true,
+            stalled: false,
+            page_errors: [],
+            console_text: [
+              "DXVK_WINESERVER_READY=0 reason=timeout mode=wineserver-wasm64",
+              "[EXPLORER] wine: failed to load start.exe: c000007b",
+              "DXVK_WINESERVER_EXITED status=123 phase=explorer",
+              "DXVK_APP_EXIT=123",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", diagJson, "--profile", "d3d11-cube", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.deepEqual(summary.rounds[0].diag_failures, [
+      "DXVK_WINESERVER_EXITED(status=123,phase=explorer)",
+      "c000007b",
+      "WINESERVER_WASM64_TIMEOUT",
+    ]);
+    assert.deepEqual(summary.diag_failures, [
+      "DXVK_WINESERVER_EXITED(status=123,phase=explorer)",
+      "c000007b",
+      "WINESERVER_WASM64_TIMEOUT",
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

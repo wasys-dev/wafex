@@ -135,6 +135,11 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_SET_DEPTH_BIAS: 0x133,
   VK_CMD_QUERY_OP: 0x134,
   VK_CMD_SET_SPEC_CONSTANTS: 0x135,
+  VK_CMD_BEGIN_RENDERING: 0x136,
+  VK_CMD_END_RENDERING: 0x137,
+  VK_CMD_SET_VIEWPORT_WITH_COUNT: 0x138,
+  VK_CMD_SET_SCISSOR_WITH_COUNT: 0x139,
+  VK_CMD_PIPELINE_BARRIER2: 0x13a,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -913,6 +918,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         dstX1: view.getInt32(offset + 40, true),
         dstY1: view.getInt32(offset + 44, true),
       };
+    case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING:
     case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
       const colorCount = Math.min(4, view.getUint32(offset + 8, true));
       const colorImageIds = [
@@ -933,6 +939,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         g: view.getFloat32(offset + 44, true),
         b: view.getFloat32(offset + 48, true),
         a: view.getFloat32(offset + 52, true),
+        depthClear: sizeBytes >= 60 ? view.getFloat32(offset + 56, true) : 1.0,
       };
     }
     case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT:
@@ -1120,6 +1127,45 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
       }
       return { type, flags, pipelineId, stagingOffset, entryCount, dataBytes, entries };
     }
+    case FexGpuVulkanOpcode.VK_CMD_END_RENDERING:
+      return { type, flags };
+    case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT: {
+      const count = view.getUint32(offset + 8, true);
+      const hasFirst = count > 0 && sizeBytes >= 28;
+      return {
+        type,
+        flags,
+        count,
+        x: hasFirst ? view.getFloat32(offset + 12, true) : 0,
+        y: hasFirst ? view.getFloat32(offset + 16, true) : 0,
+        width: hasFirst ? view.getFloat32(offset + 20, true) : 0,
+        height: hasFirst ? view.getFloat32(offset + 24, true) : 0,
+        minDepth: count > 0 && sizeBytes >= 32 ? view.getFloat32(offset + 28, true) : 0,
+        maxDepth: count > 0 && sizeBytes >= 36 ? view.getFloat32(offset + 32, true) : 1,
+      };
+    }
+    case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT: {
+      const count = view.getUint32(offset + 8, true);
+      const hasFirst = count > 0 && sizeBytes >= 28;
+      return {
+        type,
+        flags,
+        count,
+        x: hasFirst ? view.getInt32(offset + 12, true) : 0,
+        y: hasFirst ? view.getInt32(offset + 16, true) : 0,
+        width: hasFirst ? view.getUint32(offset + 20, true) : 0,
+        height: hasFirst ? view.getUint32(offset + 24, true) : 0,
+      };
+    }
+    case FexGpuVulkanOpcode.VK_CMD_PIPELINE_BARRIER2:
+      return {
+        type,
+        flags,
+        dependencyFlags: sizeBytes >= 12 ? view.getUint32(offset + 8, true) : 0,
+        memoryBarrierCount: sizeBytes >= 16 ? view.getUint32(offset + 12, true) : 0,
+        bufferBarrierCount: sizeBytes >= 20 ? view.getUint32(offset + 16, true) : 0,
+        imageBarrierCount: sizeBytes >= 24 ? view.getUint32(offset + 20, true) : 0,
+      };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
   }
@@ -1471,8 +1517,10 @@ export function createVulkanWebGPUExecutor({
         const next = commands[j];
         if (
           next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDERING ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_SUBMIT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_PRESENT
         ) {
@@ -1588,6 +1636,7 @@ export function createVulkanWebGPUExecutor({
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS:
+        case FexGpuVulkanOpcode.VK_CMD_END_RENDERING:
           state.inRenderPass = false;
           break;
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
@@ -2857,8 +2906,10 @@ export function createVulkanWebGPUExecutor({
         const next = commands[j];
         if (
           next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDERING ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS ||
           next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_SUBMIT ||
           next.type === FexGpuVulkanOpcode.VK_QUEUE_PRESENT
         ) {
@@ -4277,11 +4328,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           );
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING:
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT: {
           endCompute();
           endRender();
+          const isDynamicRendering = cmd.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING;
           const loadOp = (cmd.flags & 1) !== 0 ? "load" : "clear";
+          const storeOp = isDynamicRendering && (cmd.flags & 8) !== 0 ? "discard" : "store";
           const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
+          const depthLoadOp = isDynamicRendering && (cmd.flags & 4) !== 0 ? "load" : "clear";
+          const depthStoreOp = isDynamicRendering && (cmd.flags & 16) !== 0 ? "discard" : "store";
+          const depthClearValue =
+            isDynamicRendering && Number.isFinite(cmd.depthClear)
+              ? Math.max(0, Math.min(1, cmd.depthClear))
+              : 1.0;
           const sc = state.swapchains.get(state.activeSwapchainId);
           const rawColorIds = cmd.colorImageIds || [];
           const depthViewMeta = cmd.depthImageId ? state.imageViewMeta.get(cmd.depthImageId) : null;
@@ -4331,7 +4391,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     view: scView,
                     clearValue,
                     loadOp,
-                    storeOp: "store",
+                    storeOp,
                   });
                   colorFormats.push(sc?.wgpuFormat ?? format);
                   continue;
@@ -4357,7 +4417,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               view: resolved,
               clearValue,
               loadOp,
-              storeOp: "store",
+              storeOp,
             });
             colorFormats.push(meta?.format ?? sc?.wgpuFormat ?? format);
           }
@@ -4368,7 +4428,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               view: scView,
               clearValue,
               loadOp,
-              storeOp: "store",
+              storeOp,
             });
             colorFormats.push(sc?.wgpuFormat ?? format);
             passSampleCount = 1;
@@ -4381,7 +4441,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               view: scView,
               clearValue,
               loadOp,
-              storeOp: "store",
+              storeOp,
             });
             colorFormats.push(sc?.wgpuFormat ?? format);
             passSampleCount = 1;
@@ -4408,14 +4468,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
-                depthClearValue: 1.0,
-                depthLoadOp: "clear",
-                depthStoreOp: "store",
+                depthClearValue,
+                depthLoadOp,
+                depthStoreOp,
                 ...(depthHasStencil
                   ? {
                       stencilClearValue: 0,
-                      stencilLoadOp: "clear",
-                      stencilStoreOp: "store",
+                      stencilLoadOp: depthLoadOp,
+                      stencilStoreOp: depthStoreOp,
                     }
                   : {}),
               }
@@ -4601,6 +4661,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
+        case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT:
+          if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT && cmd.count === 0) {
+            break;
+          }
           cmdViewport = {
             x: cmd.x,
             y: cmd.y,
@@ -4612,6 +4676,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyViewportToPass(renderPass, cmdViewport);
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR:
+        case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT:
+          if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT && cmd.count === 0) {
+            break;
+          }
           cmdScissor = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
@@ -5369,7 +5437,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS:
+        case FexGpuVulkanOpcode.VK_CMD_END_RENDERING:
           endRender();
+          break;
+        case FexGpuVulkanOpcode.VK_CMD_PIPELINE_BARRIER2:
+          if (computePass) {
+            endCompute();
+          }
+          if ((cmd.flags & 2) !== 0 && renderPass) {
+            endRender();
+          }
           break;
         case FexGpuVulkanOpcode.VK_QUEUE_SUBMIT:
           flushEncoder();

@@ -106,6 +106,14 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_WINESERVER_EXITED_RE = re.compile(
+    r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
+)
+_C000007B_RE = re.compile(r"\bc000007b\b", re.IGNORECASE)
+_WINESERVER_TIMEOUT_RE = re.compile(
+    r"\b(?:DXVK_WINESERVER_READY=0[^\r\n]*timeout|wineserver-wasm64[^\r\n]*timeout|timed?\s*out[^\r\n]*wineserver-wasm64)",
+    re.IGNORECASE,
+)
 _DXVK_TIMING_RE = re.compile(
     r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -133,10 +141,31 @@ def extract_diag_fail_markers(text: str, markers: object = None) -> list[str]:
             if match not in seen:
                 seen.add(match)
                 found.append(match)
+        for m in _WINESERVER_EXITED_RE.finditer(src):
+            status, phase, eq_val = m.groups()
+            if status is not None and phase is not None:
+                tok = f"DXVK_WINESERVER_EXITED(status={status},phase={phase})"
+            elif status is not None:
+                tok = f"DXVK_WINESERVER_EXITED(status={status})"
+            elif eq_val is not None:
+                tok = f"DXVK_WINESERVER_EXITED={eq_val}"
+            else:
+                tok = "DXVK_WINESERVER_EXITED"
+            if tok not in seen:
+                seen.add(tok)
+                found.append(tok)
+        if _C000007B_RE.search(src) and "c000007b" not in seen:
+            seen.add("c000007b")
+            found.append("c000007b")
+        if _WINESERVER_TIMEOUT_RE.search(src) and "WINESERVER_WASM64_TIMEOUT" not in seen:
+            seen.add("WINESERVER_WASM64_TIMEOUT")
+            found.append("WINESERVER_WASM64_TIMEOUT")
     return found
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
+    "DXVK_WINESERVER_EXITED",
+    "c000007b",
     "WINE_READY_OK",
     "DX9_",
     "DX11_",
@@ -704,6 +733,19 @@ def evaluate_acceptance(
     host_mem = payload.get("host_mem") if isinstance(payload.get("host_mem"), dict) else payload.get("hostMem")
     if isinstance(host_mem, dict) and host_mem:
         summary["host_mem"] = host_mem
+    all_diag_fails: list[str] = []
+    seen_diag: set[str] = set()
+    for rs in round_summaries:
+        for df in rs.get("diag_failures") or []:
+            if df not in seen_diag:
+                seen_diag.add(df)
+                all_diag_fails.append(df)
+    for df in extract_diag_fail_markers(str(payload.get("console_text") or "")):
+        if df not in seen_diag:
+            seen_diag.add(df)
+            all_diag_fails.append(df)
+    if all_diag_fails:
+        summary["diag_failures"] = all_diag_fails
     return len(failures) == 0, failures, summary
 
 

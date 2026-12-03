@@ -139,6 +139,18 @@ test("build-d3d9-cube.py compiles positive and --no-draw Win64 PE32+ executables
     assert.deepEqual(mfDynNoDraw.defines, { D3D9_NO_DRAW: 1, D3D9_HOLD_MS: 0, D3D9_WINDOW_SIZE: 256, D3D9_DYNAMIC_VB: 1 });
     assert.notEqual(mfDynNoDraw.sha256, mfDyn.sha256);
     assert.notEqual(mfDynNoDraw.sha256, mfNeg.sha256);
+
+    const dynNoDrawExe2 = path.join(tmpDir, "d3d9_cube_dynvb_nodraw_2.exe");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dynNoDrawExe2, "--dynamic-vb", "--no-draw"],
+      { stdio: "pipe" },
+    );
+    assert.equal(
+      fs.readFileSync(dynNoDrawExe).equals(fs.readFileSync(dynNoDrawExe2)),
+      true,
+      "consecutive --dynamic-vb --no-draw builds should be byte-for-byte deterministic",
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

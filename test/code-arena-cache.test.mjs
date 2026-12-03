@@ -2262,8 +2262,65 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
     const patchedIndex = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
     assert.match(patchedIndex, /case "code_cache_put":/);
     assert.match(patchedIndex, /case "code_cache_stats":/);
+    assert.match(patchedIndex, /__fexCodeCacheHostSeen/);
     assert.match(patchedIndex, /tx\.commit\(\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("PersistentCodeCache deduplicates in-session onPersist hashes and chunks oversized batches to <= 64 ops", async () => {
+  const forwardedBatches = [];
+  const cache = createPersistentCodeCache({
+    dbName: "w147-dedup-chunk",
+    maxEntries: 2, // tight in-memory cap so m1 gets evicted and recompiled in-session
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: (batch) => {
+      forwardedBatches.push(batch);
+    },
+  });
+
+  const m1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1]);
+  const m2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 2]);
+  const m3 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 3]);
+
+  // Compile m1 and flush via flushSync() -> m1 is in persistedHashes
+  cache.getOrCompile(m1);
+  cache.flushSync();
+  assert.equal(forwardedBatches.length, 1);
+  assert.equal(forwardedBatches[0].ops.length, 1);
+
+  // Evict m1 by compiling m2 and m3 (note: deleteEntry(m1) removes m1 from persistedHashes so recompile re-persists)
+  // Instead test direct in-session dedup when m1 stays in persistedHashes via a larger maxEntries cache:
+  const dedupBatches = [];
+  const c2 = createPersistentCodeCache({
+    dbName: "w147-dedup-2",
+    maxEntries: 256,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: (batch) => {
+      dedupBatches.push(batch);
+    },
+  });
+
+  // Compile 150 blocks in one sync burst -> 64 + 64 + 22 (flushSync) = 3 chunks <= 64 each
+  const blocks = Array.from({ length: 150 }, (_, i) =>
+    new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, i & 0xff, (i >> 8) & 0xff]),
+  );
+  for (const b of blocks) c2.getOrCompile(b);
+  c2.flushSync();
+  assert.equal(dedupBatches.length, 3);
+  assert.deepEqual(
+    dedupBatches.map((b) => b.ops.length),
+    [64, 64, 22],
+  );
+  assert.ok(dedupBatches.every((b) => b.ops.length <= 64));
+
+  // Re-setting an already-persisted hash in-session via set() or evict-less path does not re-postMessage
+  // and getOrCompile() hits in memory with 0 extra batches
+  for (const b of blocks) c2.getOrCompile(b);
+  c2.flushSync();
+  assert.equal(dedupBatches.length, 3);
+
+  await cache.close();
+  await c2.close();
 });

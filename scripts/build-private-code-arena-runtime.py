@@ -1333,56 +1333,89 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and 'case "code_cache_put":' in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostSeen" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
                             if (batch && typeof indexedDB !== "undefined" && typeof indexedDB.open === "function") {
-                                if (!globalThis.__fexCodeCacheHostDbPromise) {
-                                    globalThis.__fexCodeCacheHostDbPromise = new Promise((resolve) => {
-                                        try {
-                                            const req = indexedDB.open(batch.dbName || "fex-wasm-code-cache", 1);
-                                            req.onupgradeneeded = () => {
-                                                const db = req.result;
-                                                if (!db.objectStoreNames.contains("modules")) {
-                                                    db.createObjectStore("modules", { keyPath: "hash" });
+                                if (!globalThis.__fexCodeCacheHostSeen) {
+                                    globalThis.__fexCodeCacheHostSeen = new Set();
+                                }
+                                const seen = globalThis.__fexCodeCacheHostSeen;
+                                if (batch.clear)
+                                    seen.clear();
+                                const rawOps = Array.isArray(batch.ops) ? batch.ops : [];
+                                const filtered = [];
+                                for (let i = 0; i < rawOps.length; i++) {
+                                    const op = rawOps[i];
+                                    if (!op || !op.hash)
+                                        continue;
+                                    if (op.op === "delete") {
+                                        seen.delete(op.hash);
+                                        filtered.push(op);
+                                    }
+                                    else if (!seen.has(op.hash)) {
+                                        if (seen.size < 32768)
+                                            seen.add(op.hash);
+                                        filtered.push(op);
+                                    }
+                                }
+                                if (batch.clear || filtered.length > 0) {
+                                    if (!globalThis.__fexCodeCacheHostDbPromise) {
+                                        globalThis.__fexCodeCacheHostDbPromise = new Promise((resolve) => {
+                                            try {
+                                                const req = indexedDB.open(batch.dbName || "fex-wasm-code-cache", 1);
+                                                req.onupgradeneeded = () => {
+                                                    const db = req.result;
+                                                    if (!db.objectStoreNames.contains("modules")) {
+                                                        db.createObjectStore("modules", { keyPath: "hash" });
+                                                    }
+                                                };
+                                                req.onsuccess = () => resolve(req.result);
+                                                req.onerror = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
+                                                req.onblocked = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
+                                            }
+                                            catch {
+                                                globalThis.__fexCodeCacheHostDbPromise = null;
+                                                resolve(null);
+                                            }
+                                        });
+                                    }
+                                    void globalThis.__fexCodeCacheHostDbPromise.then((db) => {
+                                        if (!db)
+                                            return;
+                                        const MAX_HOST_BATCH = 64;
+                                        const chunks = filtered.length === 0 ? 1 : Math.ceil(filtered.length / MAX_HOST_BATCH);
+                                        for (let c = 0; c < chunks; c++) {
+                                            const start = c * MAX_HOST_BATCH;
+                                            const end = Math.min(filtered.length, start + MAX_HOST_BATCH);
+                                            try {
+                                                const tx = db.transaction("modules", "readwrite");
+                                                const store = tx.objectStore("modules");
+                                                if (c === 0 && batch.clear)
+                                                    store.clear();
+                                                for (let i = start; i < end; i++) {
+                                                    const op = filtered[i];
+                                                    if (op.op === "delete")
+                                                        store.delete(op.hash);
+                                                    else
+                                                        store.put({ hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
                                                 }
-                                            };
-                                            req.onsuccess = () => resolve(req.result);
-                                            req.onerror = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
-                                            req.onblocked = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
-                                        }
-                                        catch {
-                                            globalThis.__fexCodeCacheHostDbPromise = null;
-                                            resolve(null);
+                                                if (typeof tx.commit === "function")
+                                                    tx.commit();
+                                            }
+                                            catch { }
                                         }
                                     });
                                 }
-                                void globalThis.__fexCodeCacheHostDbPromise.then((db) => {
-                                    if (!db)
-                                        return;
-                                    try {
-                                        const tx = db.transaction("modules", "readwrite");
-                                        const store = tx.objectStore("modules");
-                                        if (batch.clear)
-                                            store.clear();
-                                        const ops = Array.isArray(batch.ops) ? batch.ops : [];
-                                        for (let i = 0; i < ops.length; i++) {
-                                            const op = ops[i];
-                                            if (op.op === "delete")
-                                                store.delete(op.hash);
-                                            else
-                                                store.put({ hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
-                                        }
-                                        if (typeof tx.commit === "function")
-                                            tx.commit();
-                                    }
-                                    catch { }
-                                });
                             }
                             break;
                         }
 """
+    if 'case "code_cache_put":' in index_text:
+        old_start = index_text.index('                        case "code_cache_put": {')
+        stats_idx = index_text.index('                        case "code_cache_stats": {', old_start)
+        return index_text[:old_start] + code_cache_put_case + index_text[stats_idx:], True
     if 'case "code_cache_stats":' in index_text:
         stats_anchor = '                        case "code_cache_stats": {'
         return index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1), True
