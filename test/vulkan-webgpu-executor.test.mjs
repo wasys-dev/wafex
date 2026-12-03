@@ -5670,3 +5670,69 @@ test("VulkanWebGPUExecutor handles mipmapped cubemap/array BC4 (139/140) and BC5
   assert.equal(copyTexToBufCalls[0].dst.rowsPerImage, 2);
   assert.deepEqual(copyTexToBufCalls[0].size, [8, 8, 2]);
 });
+
+test("VulkanWebGPUExecutor handles sRGB MSAA resolve, mip/array blit dstView, depth blit guard, and sRGB cross-format COPY_IMAGE", () => {
+  const resolvePasses = [];
+  const blitPasses = [];
+  const copyTexCalls = [];
+  const dstViewDescs = [];
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => {
+        if (vDesc) dstViewDescs.push({ fmt: desc.format, vDesc });
+        return { ...(vDesc || {}), __texFmt: desc.format };
+      },
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copyTexCalls.push({ src, dst, size }),
+      beginRenderPass: (desc) => {
+        if (desc.colorAttachments?.[0]?.resolveTarget) resolvePasses.push(desc);
+        else blitPasses.push(desc);
+        return { setPipeline: () => {}, setBindGroup: () => {}, draw: () => {}, end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 1) MSAA 4x bgra8unorm-srgb (50) -> 1x bgra8unorm (44) resolve must pass format: "bgra8unorm-srgb" on dstView
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 50, samples: 4, usage: 0x14, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, samples: 1, usage: 0x14, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 1, dstImageId: 2, width: 32, height: 32, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    // 2) depth32float (126) scaled blit must be skipped (never rendered as color attachment)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 3, dstImageId: 4, srcX0: 32, srcY0: 0, srcX1: 0, srcY1: 32, dstX0: 0, dstY0: 0, dstX1: 16, dstY1: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0, flags: 0 },
+    // 3) COPY_IMAGE rgba8unorm (37) -> bgra8unorm (44) mip 1 layer 2 must blit via 2d single-mip/layer dstView instead of copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 32, height: 32, depthOrLayers: 4, mipLevels: 3, imageType: 1, vkFormat: 37, usage: 0x05, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 6, width: 32, height: 32, depthOrLayers: 4, mipLevels: 3, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 5, dstImageId: 6, srcX: 0, srcY: 0, srcZ: 0, dstX: 0, dstY: 0, dstZ: 2, width: 16, height: 16, srcMip: 1, dstMip: 1, depth: 1 },
+  ]);
+
+  assert.equal(resolvePasses.length, 1);
+  assert.equal(resolvePasses[0].colorAttachments[0].resolveTarget.format, "bgra8unorm-srgb");
+
+  // Depth scaled blit skipped; COPY_IMAGE sRGB mismatch used blitPasses[0] instead of copyTextureToTexture
+  assert.equal(copyTexCalls.length, 0);
+  assert.equal(blitPasses.length, 1);
+  assert.equal(blitPasses[0].colorAttachments[0].view.baseMipLevel, 1);
+  assert.equal(blitPasses[0].colorAttachments[0].view.baseArrayLayer, 2);
+});

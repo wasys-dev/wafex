@@ -5020,7 +5020,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const dstMipH = dstBaseH > 0 ? Math.max(1, dstBaseH >> dstMip) : 0;
             if ((srcMeta?.samples || 1) > 1) {
               const dstSamplesOk = (dstMeta?.samples || 1) === 1;
-              const formatOk = !srcFmt || !dstFmt || srcFmt === dstFmt;
+              const srgbPairOk =
+                Boolean(srcFmt && dstFmt) &&
+                srcFmt.replace(/-srgb$/, "") === dstFmt.replace(/-srgb$/, "");
+              const formatOk = !srcFmt || !dstFmt || srcFmt === dstFmt || srgbPairOk;
               const sizeOk = !(srcMipW > 0 && dstMipW > 0) || (srcMipW === dstMipW && srcMipH === dstMipH);
               if (
                 dstSamplesOk &&
@@ -5037,10 +5040,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     baseArrayLayer: srcLayer,
                     arrayLayerCount: 1,
                   });
+                  const needDstViewFmt = Boolean(srcFmt && dstFmt && srcFmt !== dstFmt && srgbPairOk);
                   const dstView = dstIsSwapchain
-                    ? getFrameSwapchainView()
+                    ? (needDstViewFmt && typeof dstTex.createView === "function"
+                        ? dstTex.createView({ format: srcFmt })
+                        : getFrameSwapchainView())
                     : dstTex.createView({
                         dimension: "2d",
+                        ...(needDstViewFmt ? { format: srcFmt } : {}),
                         baseMipLevel: dstMip,
                         mipLevelCount: 1,
                         baseArrayLayer: dstLayer,
@@ -5497,11 +5504,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               clampedSrcW === dstW &&
               clampedSrcH === dstH;
             const linear = (cmd.flags & 1) !== 0;
+            const isDepthBlit = Boolean(srcFmt?.startsWith("depth") || dstFmt?.startsWith("depth"));
             const dstView = dstIsSwapchain
               ? getFrameSwapchainView()
-              : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+              : (dstMip === 0 && dstLayer === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
+                  ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
+                  : dstTex.createView?.({
+                      dimension: "2d",
+                      baseMipLevel: dstMip,
+                      mipLevelCount: 1,
+                      baseArrayLayer: dstLayer,
+                      arrayLayerCount: 1,
+                    }));
             let uvRect = null;
-            if (!sameSize) {
+            if (!sameSize && !isDepthBlit) {
               const uvSrcW = Math.max(1, srcTexW || Math.max(cmd.srcX0, cmd.srcX1));
               const uvSrcH = Math.max(1, srcTexH || Math.max(cmd.srcY0, cmd.srcY1));
               let u0 = cmd.srcX0 / uvSrcW;
@@ -5520,7 +5536,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               uvRect = { u0, v0, u1, v1 };
             }
-            if (!sameSize && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
+            if (!sameSize && !isDepthBlit && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             } else if (formatMatches && !flipX && !flipY) {
               ensureEncoder().copyTextureToTexture?.(
@@ -5601,7 +5617,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ) {
                 const dstView = dstIsSwapchain
                   ? getFrameSwapchainView()
-                  : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+                  : (dstMip === 0 && dz === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
+                      ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
+                      : dstTex.createView?.({
+                          dimension: "2d",
+                          baseMipLevel: dstMip,
+                          mipLevelCount: 1,
+                          baseArrayLayer: dz,
+                          arrayLayerCount: 1,
+                        }));
                 copied = blitTextureToTarget(
                   cmd.srcImageId,
                   srcTex,
