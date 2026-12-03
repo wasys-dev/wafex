@@ -3822,6 +3822,55 @@ void fex_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice, u
   }
   fex_vkGetPhysicalDeviceFormatProperties(physicalDevice, format,
                                           &pFormatProperties->formatProperties);
+
+  static constexpr uint32_t kVkStructureTypeFormatProperties3 = 1000360000u;
+  static constexpr uint64_t kStorageReadWithoutFormatBit = 1ull << 31;
+  static constexpr uint64_t kStorageWriteWithoutFormatBit = 1ull << 32;
+  static constexpr uint64_t kSampledImageDepthComparisonBit = 1ull << 33;
+
+  struct BaseOut {
+    uint32_t sType;
+    void* pNext;
+  };
+  struct FormatProperties3Out {
+    uint32_t sType;
+    void* pNext;
+    uint64_t linearTilingFeatures;
+    uint64_t optimalTilingFeatures;
+    uint64_t bufferFeatures;
+  };
+
+  const VkFormatProperties& fp = pFormatProperties->formatProperties;
+  const bool is_depth = (format == 124u || format == 126u || format == 129u || format == 130u);
+
+  void* cur = pFormatProperties->pNext;
+  for (uint32_t steps = 0; cur && steps < 64u; ++steps) {
+    auto* hdr = reinterpret_cast<BaseOut*>(cur);
+    if (hdr->sType == kVkStructureTypeFormatProperties3) {
+      auto* out = reinterpret_cast<FormatProperties3Out*>(cur);
+      uint64_t linear = static_cast<uint64_t>(fp.linearTilingFeatures);
+      uint64_t optimal = static_cast<uint64_t>(fp.optimalTilingFeatures);
+      uint64_t buffer = static_cast<uint64_t>(fp.bufferFeatures);
+      if (is_depth) {
+        optimal |= kSampledImageDepthComparisonBit;
+      } else {
+        const uint64_t rw_bits = kStorageReadWithoutFormatBit | kStorageWriteWithoutFormatBit;
+        if ((linear & 0x2ull) != 0ull) {
+          linear |= rw_bits;
+        }
+        if ((optimal & 0x2ull) != 0ull) {
+          optimal |= rw_bits;
+        }
+        if ((buffer & 0x10ull) != 0ull) {
+          buffer |= rw_bits;
+        }
+      }
+      out->linearTilingFeatures = linear;
+      out->optimalTilingFeatures = optimal;
+      out->bufferFeatures = buffer;
+    }
+    cur = hdr->pNext;
+  }
 }
 
 VkBool32 fex_vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice physicalDevice,

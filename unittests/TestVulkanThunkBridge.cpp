@@ -3284,6 +3284,43 @@ int main() {
     CHECK(fex_vkGetPhysicalDeviceImageFormatProperties2(phys, &ifi, &ifp) == VK_SUCCESS);
     CHECK(ifp.imageFormatProperties.sampleCounts == 0xFu);
     CHECK(ifp.imageFormatProperties.maxExtent.width >= 16384u);
+
+    struct TestFormatProperties3 {
+      uint32_t sType;
+      void* pNext;
+      uint64_t linearTilingFeatures;
+      uint64_t optimalTilingFeatures;
+      uint64_t bufferFeatures;
+    };
+    auto query_fp3 = [&](uint32_t fmt) {
+      TestFormatProperties3 fp3{};
+      fp3.sType = 1000360000u;
+      VkFormatProperties2 fp2{};
+      fp2.sType = 1000059002u;
+      fp2.pNext = &fp3;
+      fex_vkGetPhysicalDeviceFormatProperties2(phys, fmt, &fp2);
+      return fp3;
+    };
+    const auto rgba8_fp3 = query_fp3(37u);  // VK_FORMAT_R8G8B8A8_UNORM
+    CHECK((rgba8_fp3.optimalTilingFeatures & 0x80ull) == 0x80ull);
+    CHECK((rgba8_fp3.optimalTilingFeatures & 0x100ull) == 0x100ull);
+    CHECK((rgba8_fp3.optimalTilingFeatures & (1ull << 31)) != 0ull);
+    CHECK((rgba8_fp3.optimalTilingFeatures & (1ull << 32)) != 0ull);
+    CHECK((rgba8_fp3.bufferFeatures & 0x7Full) == 0x7Full);
+
+    const auto bgra8_fp3 = query_fp3(44u);  // VK_FORMAT_B8G8R8A8_UNORM
+    CHECK((bgra8_fp3.optimalTilingFeatures & 0x80ull) == 0x80ull);
+
+    const auto d32_fp3 = query_fp3(126u);  // VK_FORMAT_D32_SFLOAT
+    CHECK(d32_fp3.linearTilingFeatures == 0ull);
+    CHECK(d32_fp3.bufferFeatures == 0ull);
+    CHECK((d32_fp3.optimalTilingFeatures & 0x200ull) == 0x200ull);
+    CHECK((d32_fp3.optimalTilingFeatures & (1ull << 33)) != 0ull);
+
+    const auto bc1_fp3 = query_fp3(133u);  // VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+    CHECK((bc1_fp3.optimalTilingFeatures & 0x1ull) == 0x1ull);
+    CHECK((bc1_fp3.optimalTilingFeatures & 0x80ull) == 0ull);
+    CHECK((bc1_fp3.optimalTilingFeatures & (1ull << 31)) == 0ull);
   }
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

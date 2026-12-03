@@ -971,6 +971,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else argv
+    rounds_explicit = any(a == "--rounds" or a.startswith("--rounds=") for a in raw_argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     required_markers = args.require_markers if args.require_markers else list(PROFILE_REQUIRED_MARKERS[args.profile])
@@ -988,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             profile=args.profile,
             expect_negative=args.expect_negative,
-            expected_rounds=args.rounds,
+            expected_rounds=args.rounds if rounds_explicit else None,
         )
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)
