@@ -95,12 +95,15 @@ if [ -d "$prefix_dir" ] && command -v stat >/dev/null 2>&1; then
           actual_wine_dir="${actual_srv_dir%/*}"
           actual_srv_name="${actual_srv_dir##*/}"
           chmod 0700 "$actual_wine_dir" 2>/dev/null || true
-          if [ "$actual_wine_dir" != "$expected_wine_dir" ]; then
-            mkdir -p "$expected_wine_dir" 2>/dev/null || true
-            chmod 0700 "$expected_wine_dir" 2>/dev/null || true
-            ln -sfn "$actual_srv_dir" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
-          elif [ "$actual_srv_name" != "$expected_srv" ]; then
-            ln -sfn "$actual_srv_name" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+          if [ "$actual_wine_dir" != "$expected_wine_dir" ] || [ "$actual_srv_name" != "$expected_srv" ]; then
+            mkdir -p "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+            chmod 0700 "$expected_wine_dir" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+            ln -f "$sock" "$expected_wine_dir/$expected_srv/socket" 2>/dev/null || \
+              ln -sf "$sock" "$expected_wine_dir/$expected_srv/socket" 2>/dev/null || true
+            if [ -e "$actual_srv_dir/lock" ]; then
+              ln -f "$actual_srv_dir/lock" "$expected_wine_dir/$expected_srv/lock" 2>/dev/null || \
+                ln -sf "$actual_srv_dir/lock" "$expected_wine_dir/$expected_srv/lock" 2>/dev/null || true
+            fi
           fi
           wait "$ws_pid"
           exit $?

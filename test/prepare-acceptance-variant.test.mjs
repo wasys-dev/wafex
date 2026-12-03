@@ -879,7 +879,8 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     assert.match(wsWrapperText, /^#!\/bin\/sh$/m);
     assert.match(wsWrapperText, /\/usr\/local\/bin\/wineserver-wasm64/);
     assert.match(wsWrapperText, /expected_srv="server-\$\{dev_hex\}-\$\{ino_hex\}"/);
-    assert.match(wsWrapperText, /chmod 0700 "\$expected_wine_dir"/);
+    assert.match(wsWrapperText, /chmod 0700 "\$expected_wine_dir" "\$expected_wine_dir\/\$expected_srv"/);
+    assert.match(wsWrapperText, /ln -f "\$sock" "\$expected_wine_dir\/\$expected_srv\/socket"/);
 
     // Verify wrapper appends -f when absent and avoids duplicate -f when already present
     const testWrapper = path.join(tmpDir, "wineserver64-wrap-test");
@@ -918,7 +919,7 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     const mockWsMismatch = path.join(tmpDir, "mock-ws-mismatch");
     fs.writeFileSync(
       mockWsMismatch,
-      `#!/bin/sh\nmkdir -p "${bridgeTmp}/wine-MISMATCH/server-1-999"\ntouch "${bridgeTmp}/wine-MISMATCH/server-1-999/socket"\nexit 0\n`,
+      `#!/bin/sh\nmkdir -p "${bridgeTmp}/wine-MISMATCH/server-1-999"\ntouch "${bridgeTmp}/wine-MISMATCH/server-1-999/socket" "${bridgeTmp}/wine-MISMATCH/server-1-999/lock"\nexit 0\n`,
       { mode: 0o755 },
     );
     execFileSync("/bin/sh", [testWrapper, "-f", "-p"], {
@@ -935,8 +936,15 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     assert.equal(fs.statSync(expectedWineDir).mode & 0o777, 0o700);
     const devHex = execFileSync("stat", ["-c", "%D", bridgePrefix], { encoding: "utf8" }).trim();
     const inoHex = Number(execFileSync("stat", ["-c", "%i", bridgePrefix], { encoding: "utf8" }).trim()).toString(16);
-    const bridgedSock = path.join(expectedWineDir, `server-${devHex}-${inoHex}`, "socket");
+    const expectedSrvDir = path.join(expectedWineDir, `server-${devHex}-${inoHex}`);
+    assert.equal(fs.lstatSync(expectedSrvDir).isDirectory(), true);
+    assert.equal(fs.statSync(expectedSrvDir).mode & 0o777, 0o700);
+    const bridgedSock = path.join(expectedSrvDir, "socket");
+    const bridgedLock = path.join(expectedSrvDir, "lock");
     assert.equal(fs.existsSync(bridgedSock), true);
+    assert.equal(fs.existsSync(bridgedLock), true);
+    assert.equal(fs.statSync(bridgedSock).ino, fs.statSync(path.join(bridgeTmp, "wine-MISMATCH/server-1-999/socket")).ino);
+    assert.equal(fs.statSync(bridgedLock).ino, fs.statSync(path.join(bridgeTmp, "wine-MISMATCH/server-1-999/lock")).ino);
 
     // Re-running on outImg preserves existing .x86_64.bak instead of overwriting it with wrapper/wasmPayload
     const wasmServer2 = path.join(tmpDir, "wineserver-wasm64-v2");
