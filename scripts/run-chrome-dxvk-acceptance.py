@@ -99,6 +99,8 @@ WOW64_MODE_MARKERS: dict[str, str] = {
     "gui": "WOW64_GUI_PROBE_OK",
     "d3d9": "WOW64_D3D9_PROBE_OK",
     "d3d11": "WOW64_D3D11_PROBE_OK",
+    "d3d9-draw": "WOW64_D3D9_DRAW_OK",
+    "d3d11-draw": "WOW64_D3D11_DRAW_OK",
 }
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")

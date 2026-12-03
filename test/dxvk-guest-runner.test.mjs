@@ -142,10 +142,14 @@ test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () =>
     "WOW64_GUI_PROBE_OK",
     "WOW64_D3D9_PROBE_OK",
     "WOW64_D3D11_PROBE_OK",
+    "WOW64_D3D9_DRAW_OK",
+    "WOW64_D3D11_DRAW_OK",
     "WOW64_PROBE_FAIL",
     "WOW64_GUI_PROBE_FAIL",
     "WOW64_D3D9_PROBE_FAIL",
     "WOW64_D3D11_PROBE_FAIL",
+    "WOW64_D3D9_DRAW_FAIL",
+    "WOW64_D3D11_DRAW_FAIL",
   ]) {
     assert.ok(src.includes(marker), `missing wow64 marker ${marker}`);
   }

@@ -2241,6 +2241,8 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
       ["gui", "WOW64_GUI_PROBE_OK"],
       ["d3d9", "WOW64_D3D9_PROBE_OK"],
       ["d3d11", "WOW64_D3D11_PROBE_OK"],
+      ["d3d9-draw", "WOW64_D3D9_DRAW_OK"],
+      ["d3d11-draw", "WOW64_D3D11_DRAW_OK"],
     ]) {
       const passJson = path.join(dir, `wow64-${mode}.json`);
       fs.writeFileSync(
@@ -2330,6 +2332,42 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
     );
     assert.equal(failRes.status, 1);
     assert.match(failRes.stderr, /diagnostic failure marker\(s\): WOW64_D3D9_PROBE_FAIL=create9/);
+
+    // WOW64_D3D9_DRAW_FAIL=pixel diagnostic marker fails cleanly
+    const drawFailJson = path.join(dir, "wow64-d3d9-draw-fail.json");
+    fs.writeFileSync(
+      drawFailJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["WOW64_D3D9_DRAW_FAIL=pixel"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_FAIL=pixel\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const drawFailRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", drawFailJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(drawFailRes.status, 1);
+    assert.match(drawFailRes.stderr, /diagnostic failure marker\(s\): WOW64_D3D9_DRAW_FAIL=pixel/);
+    assert.match(drawFailRes.stderr, /missing required marker: WOW64_D3D9_DRAW_OK/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -511,7 +511,8 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
     if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
     if (g_done_marker && strcmp(g_done_marker, "WOW64_PROBE_OK") == 0 &&
         (strstr(line, "WOW64_GUI_PROBE_OK") || strstr(line, "WOW64_D3D9_PROBE_OK") ||
-         strstr(line, "WOW64_D3D11_PROBE_OK"))) {
+         strstr(line, "WOW64_D3D11_PROBE_OK") || strstr(line, "WOW64_D3D9_DRAW_OK") ||
+         strstr(line, "WOW64_D3D11_DRAW_OK"))) {
       g_saw_swapchain = 1;
       g_saw_present_frames_ok = 1;
     }
@@ -563,6 +564,8 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "WOW64_GUI_PROBE_FAIL",
           "WOW64_D3D9_PROBE_FAIL",
           "WOW64_D3D11_PROBE_FAIL",
+          "WOW64_D3D9_DRAW_FAIL",
+          "WOW64_D3D11_DRAW_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {
