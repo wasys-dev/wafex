@@ -317,6 +317,16 @@ def compute_multi_round_timing_delta(round_summaries: list[dict[str, object]]) -
     return out or None
 
 
+def _parse_status_kv(status_str: str) -> dict[str, object]:
+    """Parse space-separated key=value tokens into a typed dict."""
+    kv: dict[str, object] = {}
+    for tok in status_str.split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            kv[k] = int(v) if v.isdigit() else v
+    return kv
+
+
 def validate_audio_status(
     payload: dict[str, object],
     profile: str,
@@ -327,14 +337,7 @@ def validate_audio_status(
     if raw_status is None:
         return None, None
     status_str = str(raw_status).strip()
-    kv: dict[str, object] = {}
-    for tok in status_str.split():
-        if "=" in tok:
-            k, v = tok.split("=", 1)
-            if v.isdigit():
-                kv[k] = int(v)
-            else:
-                kv[k] = v
+    kv = _parse_status_kv(status_str)
     if profile == "audio-probe" and mode == "accept":
         if not status_str:
             failures.append("audio_status is empty")
@@ -344,6 +347,31 @@ def validate_audio_status(
                 failures.append(f"audio_status unhealthy: {status_str!r}")
             elif isinstance(kv.get("frames"), int) and kv["frames"] <= 0:
                 failures.append(f"audio_status frames={kv['frames']}, expected > 0")
+    return (status_str or None), (kv or None)
+
+
+def validate_input_status(
+    payload: dict[str, object],
+    profile: str,
+    mode: str,
+    failures: list[str],
+) -> tuple[str | None, dict[str, object] | None]:
+    raw_status = payload.get("input_status")
+    if raw_status is None:
+        return None, None
+    status_str = str(raw_status).strip()
+    kv = _parse_status_kv(status_str)
+    if profile == "input-probe" and mode == "accept":
+        if not status_str:
+            failures.append("input_status is empty")
+        else:
+            state_val = str(kv.get("state") or "").lower()
+            if state_val in ("error", "closed", "disabled") or "error=" in status_str.lower():
+                failures.append(f"input_status unhealthy: {status_str!r}")
+            elif isinstance(kv.get("events"), int) and kv["events"] <= 0:
+                failures.append(f"input_status events={kv['events']}, expected > 0")
+            elif isinstance(kv.get("keys"), int) and isinstance(kv.get("mouse"), int) and kv["keys"] <= 0 and kv["mouse"] <= 0:
+                failures.append("input_status keys=0 mouse=0, expected > 0")
     return (status_str or None), (kv or None)
 
 
@@ -614,6 +642,7 @@ def evaluate_acceptance(
         failures.extend(geom_failures)
 
     audio_status_str, audio_summary = validate_audio_status(payload, profile, mode, failures)
+    input_status_str, input_summary = validate_input_status(payload, profile, mode, failures)
     timing_delta = compute_multi_round_timing_delta(round_summaries)
 
     summary = {
@@ -664,6 +693,10 @@ def evaluate_acceptance(
         summary["audio_status"] = audio_status_str
     if audio_summary is not None:
         summary["audio_summary"] = audio_summary
+    if input_status_str is not None:
+        summary["input_status"] = input_status_str
+    if input_summary is not None:
+        summary["input_summary"] = input_summary
     return len(failures) == 0, failures, summary
 
 
@@ -697,6 +730,9 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += " bc3=true"
     if summary.get("dynamicVb") is True:
         header += " dynamic_vb=true"
+    ws_mode = summary.get("wineserver_mode")
+    if isinstance(ws_mode, str) and ws_mode:
+        header += f" wineserver_mode={ws_mode}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
@@ -924,15 +960,17 @@ _CANVAS_STATS_JS = """() => {
   const ds = document.querySelector('#display-status')?.textContent || '';
   const gs = document.querySelector('#gpu-status')?.textContent || '';
   const as = document.querySelector('#audio-status')?.textContent || '';
+  const inEl = document.querySelector('#input-status');
+  const ins = inEl ? (inEl.textContent || '') : null;
   const res = document.querySelector('#result')?.textContent || '';
   const m = ds.match(/presents=(\\d+)/);
   const presents = m ? Number(m[1]) : 0;
   if (!c || c.width === 0 || c.height === 0) {
-    return { width: 0, height: 0, nonZero: 0, sum: 0, uniq: 0, hash: '', presents, ds, gs, as, res };
+    return { width: 0, height: 0, nonZero: 0, sum: 0, uniq: 0, hash: '', presents, ds, gs, as, ins, res };
   }
   const ctx = c.getContext('2d');
   if (!ctx) {
-    return { width: c.width, height: c.height, nonZero: -1, sum: 0, uniq: 0, hash: 'no2d', presents, ds, gs, as, res };
+    return { width: c.width, height: c.height, nonZero: -1, sum: 0, uniq: 0, hash: 'no2d', presents, ds, gs, as, ins, res };
   }
   const img = ctx.getImageData(0, 0, c.width, c.height);
   const d = img.data;
@@ -952,7 +990,7 @@ _CANVAS_STATS_JS = """() => {
   }
   return {
     width: c.width, height: c.height, nonZero, sum, uniq: uniqSet.size,
-    hash: h.toString(16).padStart(8, '0'), presents, ds, gs, as, res
+    hash: h.toString(16).padStart(8, '0'), presents, ds, gs, as, ins, res
   };
 }"""
 
@@ -1122,6 +1160,9 @@ def format_code_cache_summary_line(
             payload["bc3"] = True
         if summary.get("dynamicVb") is True:
             payload["dynamicVb"] = True
+        ws_mode = summary.get("wineserver_mode")
+        if isinstance(ws_mode, str) and ws_mode:
+            payload["wineserver_mode"] = ws_mode
     return f"CODE_CACHE_SUMMARY: {json.dumps(payload, sort_keys=True)}"
 
 
@@ -1542,6 +1583,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         "rounds": rounds_data if isinstance(rounds_data, list) else [],
         "codeCacheStats": page_code_cache_stats,
     }
+    if st.get("ins") is not None:
+        payload["input_status"] = st.get("ins") or ""
     ok, failures, summary = evaluate_acceptance(
         payload,
         required_markers=required_markers,
@@ -1562,6 +1605,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
     if args.profile == "audio-probe" or (st.get("as") or "").strip():
         print("AUDIO_STATUS:", st.get("as") or "", flush=True)
+    if args.profile == "input-probe" or (st.get("ins") or "").strip():
+        print("INPUT_STATUS:", st.get("ins") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
     cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
     if cc_line is not None:

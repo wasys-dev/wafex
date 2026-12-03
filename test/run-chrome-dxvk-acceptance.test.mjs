@@ -2474,8 +2474,11 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
 print(json.dumps({
     "line": mod.format_code_cache_summary_line({"hitRate": 0.9, "round1HitRate": 0.2, "round2HitRate": 0.9, "hitRateDelta": 0.7}),
+    "line_with_summary": mod.format_code_cache_summary_line(summary["codeCacheSummary"], summary),
+    "table": mod.format_acceptance_table(summary),
     "empty": mod.format_code_cache_summary_line(None),
 }))
 `;
@@ -2484,6 +2487,8 @@ print(json.dumps({
       sumLineRes.line,
       'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "hitRateDelta": 0.7, "round1HitRate": 0.2, "round2HitRate": 0.9}',
     );
+    assert.match(sumLineRes.line_with_summary, /"wineserver_mode": "wasm64"/);
+    assert.match(sumLineRes.table, /wineserver_mode=wasm64/);
     assert.equal(sumLineRes.empty, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2695,6 +2700,96 @@ test("run-chrome-dxvk-acceptance.py validates #audio-status for audio-probe and 
       { encoding: "utf8" },
     );
     assert.match(tableOut, /app_delta=-75(?:\.0)?s app_speedup=4(?:\.0)?x/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py validates #input-status for input-probe", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-input-status-"));
+  try {
+    const passPath = path.join(dir, "input-pass.json");
+    fs.writeFileSync(
+      passPath,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        input_status: "state=active events=5 keys=3 mouse=2",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["INPUT_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "INPUT_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passPath, "--profile", "input-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.input_status, "state=active events=5 keys=3 mouse=2");
+    assert.deepEqual(passSummary.input_summary, { state: "active", events: 5, keys: 3, mouse: 2 });
+
+    for (const [label, badStatus, expectedErr] of [
+      ["zero-events", "state=active events=0", /input_status events=0, expected > 0/],
+      ["zero-keys-mouse", "state=active keys=0 mouse=0", /input_status keys=0 mouse=0, expected > 0/],
+      ["error-state", "state=error events=2", /input_status unhealthy/],
+      ["empty", "", /input_status is empty/],
+    ]) {
+      const badPath = path.join(dir, `input-${label}.json`);
+      fs.writeFileSync(
+        badPath,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          input_status: badStatus,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: ["INPUT_PROBE_OK"],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: "INPUT_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const res = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", badPath, "--profile", "input-probe", "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 1, `${label} should fail`);
+      assert.match(res.stderr, expectedErr);
+    }
+
+    const scriptSrc = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+    assert.match(scriptSrc, /#input-status/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
