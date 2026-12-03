@@ -175,7 +175,12 @@ def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]
         raise ValueError(
             f"--inject must be SRC:EXT4_DST (or bare SRC when --profile is set), got: {spec!r}"
         )
-    src_path = Path(src_raw).resolve(strict=True)
+    if not src_raw.strip():
+        raise ValueError(f"--inject source path must not be empty: {spec!r}")
+    raw_path = Path(src_raw)
+    if not raw_path.exists():
+        raise FileNotFoundError(f"--inject source not found: {src_raw}")
+    src_path = raw_path.resolve(strict=True)
     if not src_path.is_file():
         raise ValueError(f"--inject source must be a regular file: {src_path}")
     return src_path, dst_path

@@ -729,3 +729,68 @@ test("prepare-acceptance-variant.py supports --profile d3d11-triangle --no-draw 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py rejects --inject non-existent, directory, empty, and non-MZ PE/DLL inputs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-inject-err-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "out.ext4");
+    const missingSrc = path.join(tmpDir, "missing.exe");
+    const emptyExe = path.join(tmpDir, "empty.exe");
+    const badDll = path.join(tmpDir, "bad.dll");
+    fs.writeFileSync(emptyExe, Buffer.alloc(0));
+    fs.writeFileSync(badDll, Buffer.from("NOT-MZ-DLL"));
+
+    // 1. Non-existent --inject source
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--inject", `${missingSrc}:/tmp/a.exe`],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--inject source not found/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outImg), false);
+
+    // 2. Directory --inject source
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--inject", `${tmpDir}:/tmp/a.exe`],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--inject source must be a regular file/i.test(String(err.stderr)),
+    );
+
+    // 3. Empty 0-byte --inject .exe target
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--inject", `${emptyExe}:/tmp/a.exe`],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /empty \(0 bytes\)/i.test(String(err.stderr)),
+    );
+
+    // 4. Non-MZ --inject .dll target
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--inject", `${badDll}:/tmp/d3d11.dll`],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /missing MZ header/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outImg), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
