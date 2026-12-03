@@ -1775,6 +1775,7 @@ export function createVulkanWebGPUExecutor({
     let cmdActiveGraphicsPipelineEntry = null;
     let passLastPipeline = null;
     const passLastBindGroups = new Map();
+    const computeLastBindGroups = new Map();
     const passBoundDescriptorSets = new Map();
     const cmdBoundDescriptorSets = new Map();
     const passLastVertexBuffers = new Map();
@@ -2104,6 +2105,7 @@ export function createVulkanWebGPUExecutor({
       if (computePass) {
         computePass.end();
         computePass = null;
+        computeLastBindGroups.clear();
         resolvePendingQueries();
       }
     };
@@ -2621,8 +2623,9 @@ export function createVulkanWebGPUExecutor({
         const clamped = Number.isFinite(maxDyn) ? Math.min(rawDyn, maxDyn) : rawDyn;
         dynOff = Math.floor(clamped / align) * align;
       }
-      if (targetPass === renderPass) {
-        const cached = passLastBindGroups.get(setIndex);
+      if (targetPass === renderPass || targetPass === computePass) {
+        const bgMap = targetPass === renderPass ? passLastBindGroups : computeLastBindGroups;
+        const cached = bgMap.get(setIndex);
         if (cached) {
           if (cached.obj === boundObj && cached.dynOff === dynOff) {
             return;
@@ -2630,7 +2633,7 @@ export function createVulkanWebGPUExecutor({
           cached.obj = boundObj;
           cached.dynOff = dynOff;
         } else {
-          passLastBindGroups.set(setIndex, { obj: boundObj, dynOff });
+          bgMap.set(setIndex, { obj: boundObj, dynOff });
         }
       }
       if (hasDyn) {

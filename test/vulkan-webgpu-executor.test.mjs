@@ -7993,3 +7993,94 @@ test("VulkanWebGPUExecutor handles >65536B and unaligned VK_CMD_UPDATE_BUFFER an
   assert.equal(clearPasses.length, 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor skips redundant VB/IB/compute-bindGroup calls and guards VK_CREATE_COMPUTE_PIPELINE errors", () => {
+  const setVbCalls = [];
+  const setIbCalls = [];
+  const computeSetBgCalls = [];
+  let computeCreateCalls = 0;
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createComputePipeline: () => {
+      computeCreateCalls++;
+      if (computeCreateCalls === 1) throw new Error("mock compute fail");
+      return { getBindGroupLayout: () => ({}) };
+    },
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setVertexBuffer: (slot, buf, off) => setVbCalls.push({ slot, off }),
+        setIndexBuffer: (buf, fmt, off) => setIbCalls.push({ fmt, off }),
+        drawIndexed: () => {},
+        end: () => {},
+      }),
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (idx) => computeSetBgCalls.push(idx),
+        dispatchWorkgroups: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x08 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode("// WGSL\n@group(0) @binding(0) var<uniform> u: vec4<f32>;\n@compute @workgroup_size(1) fn main() {}\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0 },
+    // First compute pipeline throws (guarded), second succeeds
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, csModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 3, csModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, entries: [{ binding: 0, kind: "buffer", bufferId: 2, offset: 0, range: 64 }] },
+    // Graphics pass: repeated VB/IB binds skipped; offset change re-binds
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 0, colorImageIds: [], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, offsetBytes: 16, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    // Compute pass: repeated bind group skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 3, bindPoint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, bindPoint: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, bindPoint: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(setVbCalls.length, 2);
+  assert.equal(setVbCalls[0].off, 0);
+  assert.equal(setVbCalls[1].off, 16);
+  assert.equal(setIbCalls.length, 2);
+  assert.equal(setIbCalls[0].off, 0);
+  assert.equal(setIbCalls[1].off, 16);
+  assert.equal(computeSetBgCalls.length, 1);
+  ex.destroy();
+});
