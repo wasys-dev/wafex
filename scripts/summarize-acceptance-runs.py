@@ -48,19 +48,35 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
         colors_ok_raw = r.get("colorsOk", px_dict.get("colorsOk"))
         present_colors_raw = r.get("presentColors", px_dict.get("presentColors"))
         present_colors = [str(c) for c in present_colors_raw] if isinstance(present_colors_raw, list) else None
-        details.append(
-            {
-                "round": r.get("round", idx + 1),
-                "gpu_presents": _fmt_val(r.get("gpu_presents")),
-                "app_exit": _fmt_val(r.get("app_exit")),
-                "nonBgCount": _fmt_val(r.get("nonBgCount")),
-                "nonBgBBox": json.dumps(bbox) if isinstance(bbox, list) else "-",
-                "pixel_ok": "PASS" if px_ok is True else ("FAIL" if px_ok is False else "-"),
-                "colorsOk": "PASS" if colors_ok_raw is True else ("FAIL" if colors_ok_raw is False else "-"),
-                "presentColors": present_colors,
-            }
-        )
+        detail: dict[str, object] = {
+            "round": r.get("round", idx + 1),
+            "gpu_presents": _fmt_val(r.get("gpu_presents")),
+            "app_exit": _fmt_val(r.get("app_exit")),
+            "nonBgCount": _fmt_val(r.get("nonBgCount")),
+            "nonBgBBox": json.dumps(bbox) if isinstance(bbox, list) else "-",
+            "pixel_ok": "PASS" if px_ok is True else ("FAIL" if px_ok is False else "-"),
+            "colorsOk": "PASS" if colors_ok_raw is True else ("FAIL" if colors_ok_raw is False else "-"),
+            "presentColors": present_colors,
+        }
+        cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+        if isinstance(cc_stats, dict):
+            detail["codeCacheStats"] = cc_stats
+        details.append(detail)
     return details
+
+
+def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | None:
+    ws = summary.get("wineserver")
+    info: dict[str, object] = dict(ws) if isinstance(ws, dict) else {}
+    for src_key, dst_key in (
+        ("wineserver_mode", "mode"),
+        ("wineserverMode", "mode"),
+        ("wineserver_ready", "ready"),
+        ("wineserver_elapsed_s", "elapsed_s"),
+    ):
+        if dst_key not in info and summary.get(src_key) is not None:
+            info[dst_key] = summary[src_key]
+    return info if any(info.get(k) is not None for k in ("mode", "ready", "elapsed_s", "sock", "reason")) else None
 
 
 def extract_run_row(
@@ -92,6 +108,19 @@ def extract_run_row(
     timing = summary.get("timing")
     if isinstance(timing, dict):
         row["timing"] = timing
+    cc_stats = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
+    if not isinstance(cc_stats, dict) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict):
+                r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+                if isinstance(r_cc, dict):
+                    cc_stats = r_cc
+                    break
+    if isinstance(cc_stats, dict):
+        row["codeCacheStats"] = cc_stats
+    ws_info = _extract_wineserver_info(summary)
+    if ws_info is not None:
+        row["wineserver"] = ws_info
     return row
 
 
@@ -157,6 +186,35 @@ def _format_timing_cell(timing: object) -> str:
     return f"{xw:.2f}/{exp:.2f}/{app:.2f}"
 
 
+def _format_code_cache_cell(cc: object) -> str:
+    if not isinstance(cc, dict):
+        return "-"
+    parts = [
+        str(cc[k]) if cc.get(k) is not None else "-"
+        for k in ("hits", "misses", "stores", "entries")
+    ]
+    return "/".join(parts)
+
+
+def _format_wineserver_cell(ws: object) -> str:
+    if not isinstance(ws, dict):
+        return "-"
+    mode = ws.get("mode")
+    ready = ws.get("ready")
+    elapsed = ws.get("elapsed_s")
+    elapsed_str: str | None = None
+    if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
+        elapsed_str = f"{float(elapsed):.2f}s"
+    prefix = str(mode) if mode is not None else ("ready" if ready is True else ("fail" if ready is False else None))
+    if prefix is not None and elapsed_str is not None:
+        return f"{prefix}/{elapsed_str}"
+    if prefix is not None:
+        return prefix
+    if elapsed_str is not None:
+        return elapsed_str
+    return "-"
+
+
 def format_markdown_report(
     entries: list[tuple[str, dict[str, object]]],
     title: str = "DXVK Acceptance Summary",
@@ -166,33 +224,49 @@ def format_markdown_report(
     agg = summarize_runs(entries, include_round_details=include_round_details, sort_by=sort_by)
     rows = agg["rows"]
     has_timing = any(isinstance(row.get("timing"), dict) for row in rows)
+    has_code_cache = any(isinstance(row.get("codeCacheStats"), dict) for row in rows)
+    has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
+
+    headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
+    aligns = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
     if has_timing:
-        lines = [
-            f"# {title}",
-            "",
-            "| run | profile | mode | expect_negative | rounds | app_exit | gpu_presents | nonBgCount | timing_s (xw/exp/app) | ok |",
-            "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |",
+        headers.append("timing_s (xw/exp/app)")
+        aligns.append("---")
+    if has_code_cache:
+        headers.append("code_cache (h/m/s/e)")
+        aligns.append("---")
+    if has_wineserver:
+        headers.append("wineserver")
+        aligns.append("---")
+    headers.append("ok")
+    aligns.append("---")
+
+    lines = [
+        f"# {title}",
+        "",
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join(aligns) + " |",
+    ]
+    for row in rows:
+        ok_str = "PASS" if row["ok"] else "FAIL"
+        cells = [
+            str(row["run"]),
+            str(row["profile"]),
+            str(row["mode"]),
+            str(row["expect_negative"]),
+            str(row["rounds"]),
+            str(row["app_exit"]),
+            str(row["gpu_presents"]),
+            str(row["nonBgCount"]),
         ]
-        for row in rows:
-            ok_str = "PASS" if row["ok"] else "FAIL"
-            lines.append(
-                f"| {row['run']} | {row['profile']} | {row['mode']} | {row['expect_negative']} "
-                f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} "
-                f"| {_format_timing_cell(row.get('timing'))} | {ok_str} |"
-            )
-    else:
-        lines = [
-            f"# {title}",
-            "",
-            "| run | profile | mode | expect_negative | rounds | app_exit | gpu_presents | nonBgCount | ok |",
-            "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
-        ]
-        for row in rows:
-            ok_str = "PASS" if row["ok"] else "FAIL"
-            lines.append(
-                f"| {row['run']} | {row['profile']} | {row['mode']} | {row['expect_negative']} "
-                f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} | {ok_str} |"
-            )
+        if has_timing:
+            cells.append(_format_timing_cell(row.get("timing")))
+        if has_code_cache:
+            cells.append(_format_code_cache_cell(row.get("codeCacheStats")))
+        if has_wineserver:
+            cells.append(_format_wineserver_cell(row.get("wineserver")))
+        cells.append(ok_str)
+        lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])
     if include_round_details:
         detail_rows = [(row["run"], d) for row in rows for d in (row.get("round_details") or [])]
@@ -201,42 +275,45 @@ def format_markdown_report(
                 d.get("colorsOk") in ("PASS", "FAIL") or isinstance(d.get("presentColors"), list)
                 for _, d in detail_rows
             )
+            has_round_cc = any(isinstance(d.get("codeCacheStats"), dict) for _, d in detail_rows)
+            d_headers = ["run", "round", "gpu_presents", "app_exit", "nonBgCount", "nonBgBBox", "pixel_ok"]
+            d_aligns = ["---", "---:", "---:", "---:", "---:", "---", "---"]
             if has_cube_colors:
-                lines.extend(
-                    [
-                        "",
-                        "## Per-Round Details",
-                        "",
-                        "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok | colors |",
-                        "| --- | ---: | ---: | ---: | ---: | --- | --- | --- |",
-                    ]
-                )
-                for run_label, d in detail_rows:
+                d_headers.append("colors")
+                d_aligns.append("---")
+            if has_round_cc:
+                d_headers.append("code_cache (h/m/s/e)")
+                d_aligns.append("---")
+            lines.extend(
+                [
+                    "",
+                    "## Per-Round Details",
+                    "",
+                    "| " + " | ".join(d_headers) + " |",
+                    "| " + " | ".join(d_aligns) + " |",
+                ]
+            )
+            for run_label, d in detail_rows:
+                d_cells = [
+                    str(run_label),
+                    str(d["round"]),
+                    str(d["gpu_presents"]),
+                    str(d["app_exit"]),
+                    str(d["nonBgCount"]),
+                    str(d["nonBgBBox"]),
+                    str(d["pixel_ok"]),
+                ]
+                if has_cube_colors:
                     c_ok = d.get("colorsOk", "-")
                     c_list = d.get("presentColors")
                     if isinstance(c_list, list):
                         c_str = f"{c_ok}({','.join(c_list)})" if c_ok in ("PASS", "FAIL") else ",".join(c_list)
                     else:
                         c_str = str(c_ok)
-                    lines.append(
-                        f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
-                        f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} | {c_str} |"
-                    )
-            else:
-                lines.extend(
-                    [
-                        "",
-                        "## Per-Round Details",
-                        "",
-                        "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok |",
-                        "| --- | ---: | ---: | ---: | ---: | --- | --- |",
-                    ]
-                )
-                for run_label, d in detail_rows:
-                    lines.append(
-                        f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
-                        f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} |"
-                    )
+                    d_cells.append(c_str)
+                if has_round_cc:
+                    d_cells.append(_format_code_cache_cell(d.get("codeCacheStats")))
+                lines.append("| " + " | ".join(d_cells) + " |")
     failed_rows = [row for row in rows if not row["ok"] and row["failures"]]
     if failed_rows:
         lines.extend(["", "## Failures"])

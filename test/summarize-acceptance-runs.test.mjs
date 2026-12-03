@@ -1325,3 +1325,141 @@ test("summarize-acceptance-runs.py aggregates all profiles including wow64-probe
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py aggregates codeCacheStats, wineserver mode/elapsed, and audio-probe profile", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-w133-"));
+  try {
+    const baseRun = path.join(dir, "d11-cube-r1.json");
+    const warmRun = path.join(dir, "d11-cube-r2-wasm64.json");
+    const audioRun = path.join(dir, "audio-probe.json");
+    const mdOut = path.join(dir, "w133.md");
+    const jsonOut = path.join(dir, "w133.json");
+
+    fs.writeFileSync(
+      baseRun,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 36269,
+            nonBgBBox: [20, 20, 236, 236],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+            codeCacheStats: { hits: 5, misses: 95, stores: 95, entries: 95 },
+          },
+        ],
+        gpu_presents: 10,
+        timing: { xwayland_s: 1.5, explorer_s: 12.0, app_s: 80.0 },
+        wineserver: { mode: "x86_64", ready: true, elapsed_s: 0.45 },
+      }),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      warmRun,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 36269,
+            nonBgBBox: [20, 20, 236, 236],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+            codeCacheStats: { hits: 10, misses: 90, stores: 90, entries: 90 },
+          },
+          {
+            round: 2,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 36269,
+            nonBgBBox: [20, 20, 236, 236],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+            codeCacheStats: { hits: 88, misses: 12, stores: 12, entries: 102 },
+          },
+        ],
+        gpu_presents: 20,
+        timing: { xwayland_s: 1.2, explorer_s: 4.5, app_s: 28.5 },
+        codeCacheStats: { hits: 88, misses: 12, stores: 12, entries: 102 },
+        wineserver: { mode: "wasm64", ready: true, elapsed_s: 0.01 },
+      }),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      audioRun,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0, nonBgCount: null, nonBgBBox: null, pixel_ok: null }],
+        gpu_presents: 0,
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        baseRun,
+        warmRun,
+        audioRun,
+        "--include-round-details",
+        "--expect-profile-rounds",
+        "d3d11-cube=2",
+        "--expect-profile-rounds",
+        "audio-probe=1",
+        "--require-all-ok",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.total, 3);
+    assert.deepEqual(agg.rows[0].codeCacheStats, { hits: 5, misses: 95, stores: 95, entries: 95 });
+    assert.deepEqual(agg.rows[1].codeCacheStats, { hits: 88, misses: 12, stores: 12, entries: 102 });
+    assert.deepEqual(agg.rows[1].wineserver, { mode: "wasm64", ready: true, elapsed_s: 0.01 });
+    assert.equal(agg.rows[2].profile, "audio-probe");
+    assert.equal(agg.rows[2].gpu_presents, "0");
+
+    assert.match(
+      md,
+      /\| run \| profile \| mode \| expect_negative \| rounds \| app_exit \| gpu_presents \| nonBgCount \| timing_s \(xw\/exp\/app\) \| code_cache \(h\/m\/s\/e\) \| wineserver \| ok \|/,
+    );
+    assert.match(md, /\| d11-cube-r1 \| d3d11-cube \| accept \| - \| 1 \| 0 \| 10 \| 36269 \| 1\.50\/12\.00\/80\.00 \| 5\/95\/95\/95 \| x86_64\/0\.45s \| PASS \|/);
+    assert.match(md, /\| d11-cube-r2-wasm64 \| d3d11-cube \| accept \| - \| 2 \| 0 \| 20 \| 36269,36269 \| 1\.20\/4\.50\/28\.50 \| 88\/12\/12\/102 \| wasm64\/0\.01s \| PASS \|/);
+    assert.match(md, /\| audio-probe \| audio-probe \| accept \| - \| 1 \| 0 \| 0 \| - \| - \| - \| - \| PASS \|/);
+    assert.match(md, /\| d11-cube-r2-wasm64 \| 2 \| 10 \| 0 \| 36269 \| \[20, 20, 236, 236\] \| PASS \| PASS\(red,green,blue,yellow\) \| 88\/12\/12\/102 \|/);
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d11-cube>=2, audio-probe>=1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
