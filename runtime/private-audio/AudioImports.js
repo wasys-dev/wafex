@@ -377,7 +377,7 @@ export function createAudioImports(options) {
       } else {
         const dataView = stream.dataView || (stream.dataView = new DataView(buffer));
         for (let i = 0; i < sampleCount; i += 1) {
-          const pos = readPos + i * bps;
+          const pos = (readPos + i * bps) >>> 0;
           const byteOff = stream.isPow2Cap ? (pos & stream.capMask) : ((pos % stream.capacityBytes) >>> 0);
           const absOff = dataBase + byteOff;
           if (stream.format === FexAudioFormat.S16LE) {
