@@ -211,16 +211,25 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.equal(parsedNodrawMf.noDraw, true);
     assert.equal(parsedNodrawMf.holdMs, 100);
 
-    // --d3d11-draw --no-draw --dry-run records noDraw=true
+    // --d3d11-draw --no-draw builds clear-only PE32 with noDraw=true
+    const d3d11NodrawExe = path.join(tmpDir, "wow64_d3d11_nodraw.exe");
     const d3d11NodrawMf = path.join(tmpDir, "d3d11_nodraw_manifest.json");
     execFileSync(
       "python3",
-      [BUILD_SCRIPT, "--d3d11-draw", "--no-draw", "--dry-run", "--output", path.join(tmpDir, "unused.exe"), "--manifest-out", d3d11NodrawMf],
+      [BUILD_SCRIPT, "--d3d11-draw", "--no-draw", "--hold-ms", "100", "--output", d3d11NodrawExe, "--manifest-out", d3d11NodrawMf],
       { stdio: "pipe" },
     );
+    const d3d11NodrawBytes = fs.readFileSync(d3d11NodrawExe);
+    const d3d11NodrawPeOff = d3d11NodrawBytes.readUInt32LE(0x3c);
+    assert.equal(d3d11NodrawBytes.readUInt16LE(d3d11NodrawPeOff + 4), 0x014c);
+    assert.equal(d3d11NodrawBytes.readUInt16LE(d3d11NodrawPeOff + 24), 0x10b);
+    assert.ok(d3d11NodrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_OK\n")));
+    assert.ok(d3d11NodrawBytes.includes(Buffer.from("Sleep")));
     const parsedD11NodrawMf = JSON.parse(fs.readFileSync(d3d11NodrawMf, "utf8"));
     assert.equal(parsedD11NodrawMf.d3d11Draw, true);
     assert.equal(parsedD11NodrawMf.noDraw, true);
+    assert.equal(parsedD11NodrawMf.holdMs, 100);
+    assert.notEqual(parsedD11NodrawMf.sha256, parsedD3d11DrawMf.sha256);
 
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--no-draw", "--dry-run", "--output", path.join(tmpDir, "bad.exe")], {
