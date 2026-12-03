@@ -802,7 +802,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 header += f" {key}={hm[key]}"
     cc_sum = summary.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
-        for key in ("round1_idb_committed", "round2_hydrated"):
+        for key in ("round1_idb_committed", "round2_hydrated", "lazyMaterializations", "lazyMaterializeMs"):
             if cc_sum.get(key) is not None:
                 header += f" {key}={cc_sum[key]}"
     rounds = summary.get("rounds")
@@ -1203,6 +1203,8 @@ def summarize_code_cache_stats(
         "idbCommittedTransactions",
         "idbDroppedPendingOps",
         "hydratedEntries",
+        "lazyMaterializations",
+        "lazyMaterializeMs",
         "bytesSaved",
         "hitRate",
     ):

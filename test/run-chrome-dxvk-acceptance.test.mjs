@@ -2424,6 +2424,8 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
               stores: 10,
               entries: 90,
               hydratedEntries: 80,
+              lazyMaterializations: 75,
+              lazyMaterializeMs: 123.5,
               idbTransactions: 3,
               idbCommittedTransactions: 3,
               bytesSaved: 524288,
@@ -2470,6 +2472,8 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
     assert.equal(summary.codeCacheSummary.hitRateDelta, 0.7);
     assert.equal(summary.codeCacheSummary.round1_idb_committed, 2);
     assert.equal(summary.codeCacheSummary.round2_hydrated, 80);
+    assert.equal(summary.codeCacheSummary.lazyMaterializations, 75);
+    assert.equal(summary.codeCacheSummary.lazyMaterializeMs, 123.5);
     assert.deepEqual(summary.codeCacheSummary.roundHitRates, { round1: 0.2, round2: 0.9 });
 
     const pySummaryLineCheck = `
@@ -2493,8 +2497,10 @@ print(json.dumps({
     assert.match(sumLineRes.line_with_summary, /"wineserver_mode": "wasm64"/);
     assert.match(sumLineRes.line_with_summary, /"round1_idb_committed": 2/);
     assert.match(sumLineRes.line_with_summary, /"round2_hydrated": 80/);
+    assert.match(sumLineRes.line_with_summary, /"lazyMaterializations": 75/);
+    assert.match(sumLineRes.line_with_summary, /"lazyMaterializeMs": 123\.5/);
     assert.match(sumLineRes.table, /wineserver_mode=wasm64/);
-    assert.match(sumLineRes.table, /round1_idb_committed=2 round2_hydrated=80/);
+    assert.match(sumLineRes.table, /round1_idb_committed=2 round2_hydrated=80 lazyMaterializations=75 lazyMaterializeMs=123\.5/);
     assert.equal(sumLineRes.empty, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
