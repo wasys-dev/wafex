@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
+import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
 
 function makeMockWebGL2Context({ failCompile = false } = {}) {
   const calls = [];
@@ -247,4 +248,48 @@ test("GpuDisplayPresenter handles WebGL2 context loss/restore, multi-round resiz
   assert.equal(gl.calls.filter((c) => c[0] === "deleteProgram").length, 1);
   assert.equal(presenter.disp_surface_create(3, 8, 8), false);
   assert.equal(presenter.disp_surface_present(1, 0, 0, 32, 24, new Uint8Array(32 * 24 * 4)), false);
+});
+
+test("GpuDisplayPresenter + MultiWindowCompositor reject null/0x0/NaN resizes and clean up across multi-round resets", () => {
+  const created = [];
+  const destroyed = [];
+  const compositor = createMultiWindowCompositor({
+    createPresenter: ({ canvas, handle }) => {
+      created.push(handle);
+      const p = createGpuDisplayPresenter({ canvas });
+      const origDestroy = p.destroy;
+      return {
+        ...p,
+        destroy() {
+          destroyed.push(handle);
+          origDestroy();
+        },
+      };
+    },
+  });
+
+  // Null / 0x0 / NaN / negative create must be rejected cleanly
+  assert.equal(compositor.onSurfaceCreate(null), false);
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 0, height: 0 }), false);
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: Number.NaN, height: 10 }), false);
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: -4, height: 16 }), false);
+  assert.equal(compositor.getWindowCount(), 0);
+
+  // Round 1: create, reject undersized/0x0 presents, accept valid present, then destroy
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 16, height: 16 }), true);
+  assert.equal(compositor.onSurfacePresent(null), false);
+  assert.equal(compositor.onSurfacePresent({ handle: 1, width: 0, height: 0, pixels: new Uint8Array(0) }), false);
+  assert.equal(compositor.onSurfacePresent({ handle: 1, width: 16, height: 16, pixels: new Uint8Array(8) }), false);
+  assert.equal(compositor.onSurfacePresent({ handle: 1, width: 16, height: 16, pixels: new Uint8Array(16 * 16 * 4).fill(7) }), true);
+  compositor.destroy();
+  assert.equal(compositor.getWindowCount(), 0);
+  assert.deepEqual(destroyed, [1]);
+
+  // Round 2: recreate same handle with new size and destroy cleanly
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 32, height: 32 }), true);
+  assert.equal(compositor.readPixels(1).byteLength, 32 * 32 * 4);
+  compositor.destroy();
+  assert.deepEqual(created, [1, 1]);
+  assert.deepEqual(destroyed, [1, 1]);
+  assert.equal(compositor.getWindowCount(), 0);
 });

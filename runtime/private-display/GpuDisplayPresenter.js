@@ -158,7 +158,7 @@ export function createGpuDisplayPresenter(options = {}) {
   };
 
   const onContextRestored = () => {
-    if (destroyed || !gl) return;
+    if (destroyed || !gl || gl.isContextLost?.()) return;
     try {
       program = createFullscreenProgram(gl);
       uTexLoc = gl.getUniformLocation(program, "uTex");
@@ -200,7 +200,15 @@ export function createGpuDisplayPresenter(options = {}) {
   }
 
   function disp_surface_create(handle, width, height) {
-    if (destroyed || !Number.isInteger(handle) || handle <= 0 || width <= 0 || height <= 0) {
+    if (
+      destroyed ||
+      !Number.isInteger(handle) ||
+      handle <= 0 ||
+      !Number.isInteger(width) ||
+      width <= 0 ||
+      !Number.isInteger(height) ||
+      height <= 0
+    ) {
       return false;
     }
     if (surfaces.has(handle)) {
