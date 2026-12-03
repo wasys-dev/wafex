@@ -6843,3 +6843,64 @@ test("VulkanWebGPUExecutor attaches occlusionQuerySet, auto-closes unclosed quer
   ]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards DRAW_INDIRECT/DRAW_INDEXED_INDIRECT stride/offset and 4B-aligns + grows PUSH_CONSTANTS", () => {
+  const drawIndirectCalls = [];
+  const drawIndexedIndirectCalls = [];
+  const writeBufCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setIndexBuffer: () => {},
+        drawIndirect: (buf, off) => drawIndirectCalls.push(off),
+        drawIndexedIndirect: (buf, off) => drawIndexedIndirectCalls.push(off),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ off, byteLength: data.byteLength }),
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 128, usage: 0x10 }, // indirect buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x02 },  // index buffer
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 0, indexType: 0 },
+    // Unaligned offset (10 -> 8) & unaligned stride (22 -> 20): bufSize=128 allows floor((128-8-16)/20)+1 = 6 draws
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, bufferId: 1, offset: 10, stride: 22, drawCount: 10 },
+    // Indexed indirect with stride=0 (defaults to 20) & offset=6 (aligned to 4): floor((128-4-20)/20)+1 = 6 draws
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 1, offset: 6, stride: 0, drawCount: 10 },
+    // Unaligned 6B push constants -> writeBuffer must receive 4B-aligned 8B write; large dstOffset (>256B) grows shadowPushData without TypeError
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, dataBytes: 6, data: new Uint8Array([1, 2, 3, 4, 5, 6]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 510, dataBytes: 5, data: new Uint8Array([7, 8, 9, 10, 11]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.deepEqual(drawIndirectCalls, [8, 28, 48, 68, 88, 108]);
+  assert.deepEqual(drawIndexedIndirectCalls, [4, 24, 44, 64, 84, 104]);
+  assert.equal(writeBufCalls[0].byteLength % 4, 0);
+  assert.equal(writeBufCalls[0].byteLength, 8);
+  assert.equal(writeBufCalls[1].byteLength % 4, 0);
+  assert.equal(writeBufCalls[1].byteLength, 516);
+  ex.destroy();
+});

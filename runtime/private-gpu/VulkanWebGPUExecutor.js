@@ -1786,7 +1786,7 @@ export function createVulkanWebGPUExecutor({
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
-    const shadowPushData = state.shadowPushData;
+    let shadowPushData = state.shadowPushData;
     let shadowPushLen = 0;
     const resetDynamicState = () => ({
       cullMode: null,
@@ -4915,9 +4915,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && Number.isFinite(cmd.drawCount) && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
-            const stride = Math.max(16, (Number.isFinite(cmd.stride) ? (cmd.stride || 16) : 16) & ~3);
-            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawStride = Number.isFinite(cmd.stride) && cmd.stride > 0 ? Math.trunc(cmd.stride) : 16;
+            const stride = Math.max(16, rawStride - (rawStride % 4));
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
@@ -4943,9 +4945,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
-            const stride = Math.max(20, (Number.isFinite(cmd.stride) ? (cmd.stride || 20) : 20) & ~3);
-            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawStride = Number.isFinite(cmd.stride) && cmd.stride > 0 ? Math.trunc(cmd.stride) : 20;
+            const stride = Math.max(20, rawStride - (rawStride % 4));
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
@@ -5898,21 +5902,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             didDrawSincePush = false;
             state.didDrawSincePush = false;
           }
-          const endByte = cmd.dstOffset + cmd.dataBytes;
-          if (endByte > shadowPushData.byteLength) {
-            const grown = new Uint8Array(Math.max(endByte, shadowPushData.byteLength * 2));
+          const dstOffset = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+          const rawDataLen = cmd.data?.byteLength ?? (Number.isFinite(cmd.dataBytes) ? Math.max(0, Math.trunc(cmd.dataBytes)) : 0);
+          const endByte = Math.min(65536, dstOffset + rawDataLen);
+          const copyLen = Math.max(0, endByte - dstOffset);
+          const alignedEnd = (endByte + 3) & ~3;
+          if (alignedEnd > shadowPushData.byteLength) {
+            const grown = new Uint8Array(Math.max(alignedEnd, shadowPushData.byteLength * 2));
             grown.set(shadowPushData.subarray(0, shadowPushLen));
             shadowPushData = grown;
+            state.shadowPushData = grown;
           }
-          if (cmd.data.byteLength > 0) {
-            shadowPushData.set(cmd.data, cmd.dstOffset);
+          if (copyLen > 0 && cmd.data) {
+            shadowPushData.set(cmd.data.subarray(0, copyLen), dstOffset);
           }
           if (endByte > shadowPushLen) {
             shadowPushLen = endByte;
           }
-          const buf = getPushBuffer(pushSlotIndex, shadowPushLen || endByte);
-          if (buf && shadowPushLen > 0) {
-            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, shadowPushLen)));
+          const alignedWriteLen = (shadowPushLen + 3) & ~3;
+          const buf = getPushBuffer(pushSlotIndex, alignedWriteLen || alignedEnd);
+          if (buf && alignedWriteLen > 0) {
+            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, alignedWriteLen)));
           }
           if (renderPass && activeGraphicsPipelineEntry) {
             bindPushConstantsIfNeeded(renderPass, activeGraphicsPipelineEntry);
