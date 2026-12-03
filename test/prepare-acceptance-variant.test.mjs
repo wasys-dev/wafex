@@ -901,3 +901,50 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --fast-boot injects fast wine-x11-run, fonts.conf, and pre-sets Graphics=x11 in user.reg", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-fast-boot-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const prefixDir = path.join(seedDir, "tmp/wineprefix");
+    fs.mkdirSync(prefixDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(prefixDir, "user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n',
+    );
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "4M"],
+      { stdio: "pipe" },
+    );
+
+    const outImg = path.join(tmpDir, "fast-boot.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--fast-boot"],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.fastFontconfig, true);
+    assert.equal(summary.fastWineX11, true);
+
+    const fontsConf = debugfsCat(outImg, "/etc/fonts/fonts.conf").toString("utf8");
+    assert.match(fontsConf, /<fontconfig>/);
+
+    const x11Run = debugfsCat(outImg, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.match(debugfsStat(outImg, "/usr/local/bin/wine-x11-run"), /Mode:\s*0755/);
+    assert.match(x11Run, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
+    assert.match(x11Run, /command -v awk >\/dev\/null 2>&1/);
+    assert.doesNotMatch(x11Run, /while\s+IFS=\s*read\b/);
+
+    const userReg = debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(userReg, /^"Graphics"="x11"$/m);
+    assert.doesNotMatch(userReg, /wayland,x11/);
+    assert.match(debugfsStat(outImg, "/tmp/wineprefix/user.reg"), /Mode:\s*0644/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

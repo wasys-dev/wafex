@@ -131,63 +131,44 @@ def _build_graphics_driver_reg_sh(driver: str) -> str:
         'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
         f'  if command -v grep >/dev/null 2>&1 && grep -qx \'"Graphics"="{driver}"\' "$WINEPREFIX/user.reg" 2>/dev/null; then\n'
         "    :\n"
-        "  else\n"
+        "  elif command -v awk >/dev/null 2>&1; then\n"
         '    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
-        "    found_drv=0\n"
-        "    in_drv=0\n"
-        "    replaced=0\n"
-        "    already_set=0\n"
-        '    : > "$tmp_reg"\n'
-        '    while IFS= read -r reg_line || [ -n "$reg_line" ]; do\n'
-        '      case "$reg_line" in\n'
-        '        "[Software\\\\\\\\Wine\\\\\\\\Drivers]"*)\n'
-        "          found_drv=1\n"
-        "          in_drv=1\n"
-        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "          ;;\n"
-        '        "["*)\n'
-        '          if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        f'            printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
-        "            replaced=1\n"
-        "          fi\n"
-        "          in_drv=0\n"
-        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "          ;;\n"
-        f'        \'"Graphics"="{driver}"\')\n'
-        '          if [ "$in_drv" -eq 1 ]; then\n'
-        "            already_set=1\n"
-        "            replaced=1\n"
-        "          fi\n"
-        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "          ;;\n"
-        '        \'"Graphics"=\'*)\n'
-        '          if [ "$in_drv" -eq 1 ]; then\n'
-        f'            printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
-        "            replaced=1\n"
-        "          else\n"
-        '            printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "          fi\n"
-        "          ;;\n"
-        "        *)\n"
-        '          printf \'%s\\n\' "$reg_line" >> "$tmp_reg"\n'
-        "          ;;\n"
-        "      esac\n"
-        '    done < "$WINEPREFIX/user.reg"\n'
-        '    if [ "$already_set" -eq 1 ]; then\n'
-        '      : > "$tmp_reg"\n'
-        "    else\n"
-        '      if [ "$in_drv" -eq 1 ] && [ "$replaced" -eq 0 ]; then\n'
-        f'        printf \'"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
-        "      fi\n"
-        '      if [ "$found_drv" -eq 0 ]; then\n'
-        f'        printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="{driver}"\\n\' >> "$tmp_reg"\n'
-        "      fi\n"
-        '      : > "$WINEPREFIX/user.reg"\n'
-        '      while IFS= read -r l || [ -n "$l" ]; do\n'
-        '        printf \'%s\\n\' "$l"\n'
-        '      done < "$tmp_reg" >> "$WINEPREFIX/user.reg"\n'
-        '      : > "$tmp_reg"\n'
-        "    fi\n"
+        f"    awk -v drv='{driver}' '\n"
+        "      BEGIN { found_drv = 0; in_drv = 0; replaced = 0 }\n"
+        '      index($0, "[Software\\\\\\\\Wine\\\\\\\\Drivers]") == 1 {\n'
+        "        found_drv = 1; in_drv = 1; print; next\n"
+        "      }\n"
+        "      /^\\[/ {\n"
+        "        if (in_drv && !replaced) {\n"
+        '          printf "\\"Graphics\\"=\\"%s\\"\\n", drv\n'
+        "          replaced = 1\n"
+        "        }\n"
+        "        in_drv = 0; print; next\n"
+        "      }\n"
+        '      /^"Graphics"=/ {\n'
+        "        if (in_drv) {\n"
+        '          printf "\\"Graphics\\"=\\"%s\\"\\n", drv\n'
+        "          replaced = 1\n"
+        "          next\n"
+        "        }\n"
+        "      }\n"
+        "      { print }\n"
+        "      END {\n"
+        "        if (in_drv && !replaced) {\n"
+        '          printf "\\"Graphics\\"=\\"%s\\"\\n", drv\n'
+        "        }\n"
+        "        if (!found_drv) {\n"
+        '          printf "\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n\\"Graphics\\"=\\"%s\\"\\n", drv\n'
+        "        }\n"
+        "      }\n"
+        '\' "$WINEPREFIX/user.reg" > "$tmp_reg"\n'
+        '    mv -f "$tmp_reg" "$WINEPREFIX/user.reg"\n'
+        "  elif command -v sed >/dev/null 2>&1; then\n"
+        '    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"\n'
+        f'    sed \'s/^"Graphics"=.*/"Graphics"="{driver}"/\' "$WINEPREFIX/user.reg" > "$tmp_reg"\n'
+        '    mv -f "$tmp_reg" "$WINEPREFIX/user.reg"\n'
+        "  else\n"
+        f'    printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="%s"\\n\' \'{driver}\' >> "$WINEPREFIX/user.reg"\n'
         "  fi\n"
         "fi\n"
     )

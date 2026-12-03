@@ -52,6 +52,97 @@ FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
 
 WINESERVER_TARGET = "/usr/lib/wine/wineserver64"
 WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
+WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
+WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
+
+FAST_WINE_X11_RUN = """#!/bin/sh
+set -eu
+export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
+unset WAYLAND_DISPLAY
+export DISPLAY="${DISPLAY:-:0}"
+if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then
+  if command -v grep >/dev/null 2>&1 && grep -qx '"Graphics"="x11"' "$WINEPREFIX/user.reg" 2>/dev/null; then
+    :
+  elif command -v awk >/dev/null 2>&1; then
+    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"
+    awk -v drv='x11' '
+      BEGIN { found_drv = 0; in_drv = 0; replaced = 0 }
+      index($0, "[Software\\\\\\\\Wine\\\\\\\\Drivers]") == 1 {
+        found_drv = 1; in_drv = 1; print; next
+      }
+      /^\\[/ {
+        if (in_drv && !replaced) {
+          printf "\\"Graphics\\"=\\"%s\\"\\n", drv
+          replaced = 1
+        }
+        in_drv = 0; print; next
+      }
+      /^"Graphics"=/ {
+        if (in_drv) {
+          printf "\\"Graphics\\"=\\"%s\\"\\n", drv
+          replaced = 1
+          next
+        }
+      }
+      { print }
+      END {
+        if (in_drv && !replaced) {
+          printf "\\"Graphics\\"=\\"%s\\"\\n", drv
+        }
+        if (!found_drv) {
+          printf "\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n\\"Graphics\\"=\\"%s\\"\\n", drv
+        }
+      }
+    ' "$WINEPREFIX/user.reg" > "$tmp_reg"
+    mv -f "$tmp_reg" "$WINEPREFIX/user.reg"
+  elif command -v sed >/dev/null 2>&1; then
+    tmp_reg="$WINEPREFIX/user.reg.tmp.$$"
+    sed 's/^"Graphics"=.*/"Graphics"="x11"/' "$WINEPREFIX/user.reg" > "$tmp_reg"
+    mv -f "$tmp_reg" "$WINEPREFIX/user.reg"
+  else
+    printf '\\n[Software\\Wine\\Drivers]\\n"Graphics"="%s"\\n' 'x11' >> "$WINEPREFIX/user.reg"
+  fi
+fi
+exec /usr/local/bin/wine-fast-run "$@"
+"""
+
+
+def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
+    """Ensure [Software\\\\Wine\\\\Drivers] has "Graphics"="<driver>" in user.reg."""
+    target_line = f'"Graphics"="{driver}"'
+    lines = reg_text.splitlines()
+    if target_line in lines:
+        return reg_text
+
+    out: list[str] = []
+    found_drv = False
+    in_drv = False
+    replaced = False
+    for line in lines:
+        if line.startswith("[Software\\\\Wine\\\\Drivers]"):
+            found_drv = True
+            in_drv = True
+            out.append(line)
+        elif line.startswith("["):
+            if in_drv and not replaced:
+                out.append(target_line)
+                replaced = True
+            in_drv = False
+            out.append(line)
+        elif in_drv and line.startswith('"Graphics"='):
+            out.append(target_line)
+            replaced = True
+        else:
+            out.append(line)
+
+    if in_drv and not replaced:
+        out.append(target_line)
+    if not found_drv:
+        if out and out[-1] != "":
+            out.append("")
+        out.append("[Software\\\\Wine\\\\Drivers]")
+        out.append(target_line)
+    return "\n".join(out) + "\n"
 
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
@@ -306,6 +397,16 @@ def main() -> None:
         help="Write minimal /etc/fonts/fonts.conf to eliminate per-process fontconfig XML scan overhead.",
     )
     parser.add_argument(
+        "--fast-wine-x11",
+        action="store_true",
+        help="Inject optimized /usr/local/bin/wine-x11-run (no 1-byte read() spin) and pre-set Graphics=x11 in /tmp/wineprefix/user.reg.",
+    )
+    parser.add_argument(
+        "--fast-boot",
+        action="store_true",
+        help="Enable both --fast-fontconfig and --fast-wine-x11 for fast Wine/X11 startup.",
+    )
+    parser.add_argument(
         "--wineserver-wasm64",
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
@@ -365,9 +466,12 @@ def main() -> None:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
-    if not args.profile and not injections and not removals and not args.fast_fontconfig and ws_src is None:
+    fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
+    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot)
+
+    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None:
         raise ValueError(
-            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, or --wineserver-wasm64"
+            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, or --wineserver-wasm64"
         )
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
@@ -405,12 +509,29 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
                 )
-            if args.fast_fontconfig:
+            if fast_fontconfig:
                 fc_file = tmp_dir / "fonts.conf"
                 fc_file.write_text(FAST_FONTCONFIG_XML, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, fc_file, "/etc/fonts/fonts.conf", "0100644")
                 )
+            if fast_wine_x11:
+                x11_file = tmp_dir / "wine-x11-run"
+                x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")
+                )
+                if ext4_path_exists(out_path, WINE_USER_REG_TARGET):
+                    reg_host = tmp_dir / "user.reg"
+                    dump_ext4_file(out_path, WINE_USER_REG_TARGET, reg_host)
+                    updated_reg = set_user_reg_graphics_driver(
+                        reg_host.read_text(encoding="utf-8", errors="replace"),
+                        "x11",
+                    )
+                    reg_host.write_text(updated_reg, encoding="utf-8")
+                    verified_entries.append(
+                        write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
+                    )
             if ws_src is not None:
                 if ext4_path_exists(out_path, WINESERVER_TARGET) and not ext4_path_exists(out_path, WINESERVER_BACKUP):
                     bak_host = tmp_dir / "wineserver64.x86_64.bak"
@@ -426,7 +547,8 @@ def main() -> None:
 
     planned_writes = (
         (["/etc/dxvk-runner-profile"] if args.profile else [])
-        + (["/etc/fonts/fonts.conf"] if args.fast_fontconfig else [])
+        + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
+        + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
         + ([WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
     )
@@ -437,7 +559,9 @@ def main() -> None:
         "profile": args.profile,
         "negative": bool(negative_mode),
         "negativeMode": negative_mode,
-        "fastFontconfig": bool(args.fast_fontconfig),
+        "fastFontconfig": fast_fontconfig,
+        "fastWineX11": fast_wine_x11,
+        "fastBoot": bool(args.fast_boot),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,

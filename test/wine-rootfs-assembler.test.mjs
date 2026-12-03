@@ -1611,7 +1611,8 @@ test("assemble-wine-rootfs stages executable wine-desktop-warm helper and record
     assert.match(x11Text, /export DISPLAY="\$\{DISPLAY:-:0\}"/);
     assert.match(x11Text, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
     assert.match(x11Text, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
-    assert.doesNotMatch(x11Text, /\b(mv|cp|rm|cat|sed|awk)\b/);
+    assert.match(x11Text, /command -v awk >\/dev\/null 2>&1/);
+    assert.doesNotMatch(x11Text, /while\s+IFS=\s*read\b/);
     const wrappedX11 = path.join(tmpDir, "wine-x11-run-test");
     fs.writeFileSync(
       wrappedX11,
@@ -1894,7 +1895,8 @@ test("assemble-wine-rootfs stages wine-wayland-run, preserves Wayland env when D
     assert.match(waylandText, /unset DISPLAY/);
     assert.match(waylandText, /exec \/usr\/local\/bin\/wine-fast-run "\$@"/);
     assert.match(waylandText, /command -v grep >\/dev\/null 2>&1 && grep -qx/);
-    assert.doesNotMatch(waylandText, /\b(mv|cp|rm|cat|sed|awk)\b/);
+    assert.match(waylandText, /command -v awk >\/dev\/null 2>&1/);
+    assert.doesNotMatch(waylandText, /while\s+IFS=\s*read\b/);
 
     const testPrefix = path.join(tmpDir, "test-prefix");
     fs.mkdirSync(testPrefix, { recursive: true });
