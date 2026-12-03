@@ -1769,3 +1769,219 @@ test("prepare-acceptance-variant.py auto-builds --profile d3d11-scene and --prof
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile d3d11-cube --bcn forwards --bcn with --dry-run, --pre-check, and --no-draw", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-cube-bcn-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockCubeBuilder = path.join(tmpDir, "mock-build-d3d11-cube.py");
+    fs.writeFileSync(
+      mockCubeBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--bcn', action='store_true')",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-CUBE' + (b'-BCN' if a.bcn else b'') + (b'-NODRAW' if a.no_draw else b''))",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'useBcn': bool(a.bcn), 'noDraw': bool(a.no_draw), 'textureFormat': 'DXGI_FORMAT_BC1_UNORM' if a.bcn else 'DXGI_FORMAT_R8G8B8A8_UNORM'}))",
+      ].join("\n") + "\n",
+    );
+
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "cube-bcn-dry.ext4"),
+          "--profile",
+          "d3d11-cube",
+          "--bcn",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_CUBE_SCRIPT: mockCubeBuilder } },
+      ),
+    );
+    assert.equal(drySummary.bcn, true);
+    assert.equal(drySummary.builtProfileManifest.useBcn, true);
+    assert.equal(drySummary.builtProfileManifest.textureFormat, "DXGI_FORMAT_BC1_UNORM");
+    assert.equal(drySummary.preCheck.ok, true);
+
+    const outImg = path.join(tmpDir, "cube-bcn.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "d3d11-cube", "--bcn", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_CUBE_SCRIPT: mockCubeBuilder } },
+      ),
+    );
+    assert.equal(realSummary.bcn, true);
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe").toString("utf8"),
+      "MZ-MOCK-CUBE-BCN",
+    );
+
+    const nodrawSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "cube-bcn-nodraw-dry.ext4"),
+          "--profile",
+          "d3d11-cube",
+          "--bcn",
+          "--no-draw",
+          "--dry-run",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_CUBE_SCRIPT: mockCubeBuilder } },
+      ),
+    );
+    assert.equal(nodrawSummary.bcn, true);
+    assert.equal(nodrawSummary.builtNegativeManifest.useBcn, true);
+    assert.equal(nodrawSummary.builtNegativeManifest.noDraw, true);
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            path.join(tmpDir, "bad-bcn.ext4"),
+            "--profile",
+            "d3d9-triangle",
+            "--bcn",
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--bcn requires --profile d3d11-cube/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py --dynamic-vb forwards --dynamic-vb for d3d11-scene and d3d9-cube with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-dynamic-vb-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockDynamicBuilder = path.join(tmpDir, "mock-build-dynamic-vb.py");
+    fs.writeFileSync(
+      mockDynamicBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dynamic-vb', action='store_true')",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK' + (b'-DYNVB' if a.dynamic_vb else b'') + (b'-NODRAW' if a.no_draw else b''))",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'dynamicVb': bool(a.dynamic_vb), 'noDraw': bool(a.no_draw)}))",
+      ].join("\n") + "\n",
+    );
+
+    const sceneDry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "scene-dynvb-dry.ext4"),
+          "--profile",
+          "d3d11-scene",
+          "--dynamic-vb",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_SCENE_SCRIPT: mockDynamicBuilder } },
+      ),
+    );
+    assert.equal(sceneDry.dynamicVb, true);
+    assert.equal(sceneDry.builtProfileManifest.dynamicVb, true);
+    assert.equal(sceneDry.preCheck.ok, true);
+
+    const d9Out = path.join(tmpDir, "d9-dynvb.ext4");
+    const d9Summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          d9Out,
+          "--profile",
+          "d3d9-cube",
+          "--dynamic-vb",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D9_CUBE_SCRIPT: mockDynamicBuilder } },
+      ),
+    );
+    assert.equal(d9Summary.dynamicVb, true);
+    assert.equal(d9Summary.builtProfileManifest.dynamicVb, true);
+    assert.equal(
+      debugfsCat(d9Out, "/tmp/wineprefix/drive_c/windows/system32/d3d9_cube.exe").toString("utf8"),
+      "MZ-MOCK-DYNVB",
+    );
+
+    // Default without --dynamic-vb records dynamicVb: false
+    const defaultSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "d9-default-dry.ext4"),
+          "--profile",
+          "d3d9-cube",
+          "--dry-run",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D9_CUBE_SCRIPT: mockDynamicBuilder } },
+      ),
+    );
+    assert.equal(defaultSummary.dynamicVb, false);
+    assert.equal(defaultSummary.builtProfileManifest.dynamicVb, false);
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            path.join(tmpDir, "bad-dynvb.ext4"),
+            "--profile",
+            "d3d11-cube",
+            "--dynamic-vb",
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--dynamic-vb requires --profile d3d11-scene or d3d9-cube/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

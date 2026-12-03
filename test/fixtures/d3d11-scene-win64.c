@@ -13,6 +13,10 @@
 #define D3D11_WINDOW_SIZE 256
 #endif
 
+#ifndef D3D11_DYNAMIC_VB
+#define D3D11_DYNAMIC_VB 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -88,6 +92,7 @@ typedef struct {
   UINT Width; UINT Height; UINT MipLevels; UINT ArraySize; UINT Format;
   DXGI_SAMPLE_DESC SampleDesc; UINT Usage; UINT BindFlags; UINT CPUAccessFlags; UINT MiscFlags;
 } D3D11_TEXTURE2D_DESC;
+typedef struct { void* pData; UINT RowPitch; UINT DepthPitch; } D3D11_MAPPED_SUBRESOURCE;
 typedef struct { const void* pSysMem; UINT SysMemPitch; UINT SysMemSlicePitch; } D3D11_SUBRESOURCE_DATA;
 typedef struct { UINT StencilFailOp; UINT StencilDepthFailOp; UINT StencilPassOp; UINT StencilFunc; } D3D11_DEPTH_STENCILOP_DESC;
 typedef struct {
@@ -229,7 +234,8 @@ typedef struct ID3D11DeviceContextVtbl {
   void (*VSSetShader)(ID3D11DeviceContext*, ID3D11VertexShader*, void* const*, UINT); /* 11 */
   void (*DrawIndexed)(ID3D11DeviceContext*, UINT IndexCount, UINT StartIndexLocation, int BaseVertexLocation); /* 12 */
   void (*Draw)(ID3D11DeviceContext*, UINT VertexCount, UINT StartVertexLocation); /* 13 */
-  void* Map; void* Unmap;                                               /* 14..15 */
+  HRESULT (*Map)(ID3D11DeviceContext*, void* pResource, UINT Subresource, UINT MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource);
+  void (*Unmap)(ID3D11DeviceContext*, void* pResource, UINT Subresource); /* 14..15 */
   void (*PSSetConstantBuffers)(ID3D11DeviceContext*, UINT, UINT, ID3D11Buffer* const*); /* 16 */
   void (*IASetInputLayout)(ID3D11DeviceContext*, ID3D11InputLayout*);   /* 17 */
   void (*IASetVertexBuffers)(ID3D11DeviceContext*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*); /* 18 */
@@ -503,8 +509,13 @@ void mainCRTStartup(void) {
       16, 17, 18,  16, 18, 19,  20, 21, 22,  20, 22, 23,
   };
 
+#if D3D11_DYNAMIC_VB
+  D3D11_BUFFER_DESC vb_desc = {sizeof(cube_verts), 2 /* D3D11_USAGE_DYNAMIC */, 1, 0x10000u /* D3D11_CPU_ACCESS_WRITE */, 0, 0};
+  D3D11_SUBRESOURCE_DATA vb_init = {cube_verts, 0, 0};
+#else
   D3D11_BUFFER_DESC vb_desc = {sizeof(cube_verts), 0, 1, 0, 0, 0};
   D3D11_SUBRESOURCE_DATA vb_init = {cube_verts, 0, 0};
+#endif
   ID3D11Buffer* vb = NULL;
   hr = dev->lpVtbl->CreateBuffer(dev, &vb_desc, &vb_init, &vb);
   if (hr < 0 || !vb) fail_hr("RESOURCES", hr, 4);
@@ -606,6 +617,17 @@ void mainCRTStartup(void) {
 
     SceneCB cb_data;
     cb_data.lightDir[0] = 0.4f; cb_data.lightDir[1] = 0.6f; cb_data.lightDir[2] = -0.8f; cb_data.lightDir[3] = 0.0f;
+
+#if D3D11_DYNAMIC_VB
+    {
+      D3D11_MAPPED_SUBRESOURCE mapped;
+      memset(&mapped, 0, sizeof(mapped));
+      hr = ctx->lpVtbl->Map(ctx, vb, 0, 4 /* D3D11_MAP_WRITE_DISCARD */, 0, &mapped);
+      if (hr < 0 || !mapped.pData) fail_hr("FRAME", hr, 7);
+      memcpy(mapped.pData, cube_verts, sizeof(cube_verts));
+      ctx->lpVtbl->Unmap(ctx, vb, 0);
+    }
+#endif
 
     /* Pass 1: Render into 64x64 offscreen RTT (map [-0.7, 0.7] front face to full [-1, 1] NDC) */
     const float rtt_mvp[16] = {

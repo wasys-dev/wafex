@@ -42,7 +42,8 @@ test("build-d3d9-cube.py --dry-run emits consistent manifests and rejects invali
     assert.equal(mf.machine, "AMD64");
     assert.equal(mf.depthFormat, "D3DFMT_D24S8");
     assert.deepEqual(mf.windowSize, [320, 320]);
-    assert.deepEqual(mf.defines, { D3D9_NO_DRAW: 0, D3D9_HOLD_MS: 0, D3D9_WINDOW_SIZE: 320 });
+    assert.equal(mf.dynamicVb, false);
+    assert.deepEqual(mf.defines, { D3D9_NO_DRAW: 0, D3D9_HOLD_MS: 0, D3D9_WINDOW_SIZE: 320, D3D9_DYNAMIC_VB: 0 });
 
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
@@ -108,8 +109,21 @@ test("build-d3d9-cube.py compiles positive and --no-draw Win64 PE32+ executables
     const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
     assert.equal(mfNeg.noDraw, true);
     assert.equal(mfNeg.holdMs, 50);
-    assert.deepEqual(mfNeg.defines, { D3D9_NO_DRAW: 1, D3D9_HOLD_MS: 50, D3D9_WINDOW_SIZE: 256 });
+    assert.deepEqual(mfNeg.defines, { D3D9_NO_DRAW: 1, D3D9_HOLD_MS: 50, D3D9_WINDOW_SIZE: 256, D3D9_DYNAMIC_VB: 0 });
     assert.notEqual(mfPos.sha256, mfNeg.sha256);
+
+    const dynExe = path.join(tmpDir, "d3d9_cube_dynvb.exe");
+    const dynMf = path.join(tmpDir, "dyn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dynExe, "--dynamic-vb", "--manifest-out", dynMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(dynExe);
+    const mfDyn = JSON.parse(fs.readFileSync(dynMf, "utf8"));
+    assert.equal(mfDyn.dynamicVb, true);
+    assert.deepEqual(mfDyn.defines, { D3D9_NO_DRAW: 0, D3D9_HOLD_MS: 0, D3D9_WINDOW_SIZE: 256, D3D9_DYNAMIC_VB: 1 });
+    assert.notEqual(mfPos.sha256, mfDyn.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

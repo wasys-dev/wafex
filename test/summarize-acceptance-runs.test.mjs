@@ -1559,3 +1559,123 @@ test("summarize-acceptance-runs.py --baseline-summary computes explorer_s/app_s 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --summary-dir & --glob scan latest summaries and render Category Dashboard", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-dir-"));
+  try {
+    const scanDir = path.join(dir, "summaries");
+    fs.mkdirSync(scanDir, { recursive: true });
+
+    // Unrelated JSON in scanDir should be ignored cleanly
+    fs.writeFileSync(path.join(scanDir, "unrelated.json"), JSON.stringify({ hello: "world" }), "utf8");
+
+    // Older failing d3d11-cube vs newer passing d3d11-cube (latest mtime wins)
+    const oldCube = path.join(scanDir, "01-d3d11-cube-old.json");
+    const newCube = path.join(scanDir, "02-d3d11-cube-new.json");
+    fs.writeFileSync(
+      oldCube,
+      JSON.stringify({ mode: "accept", profile: "d3d11-cube", ok: false, app_exit: 1, rounds_count: 1, gpu_presents: 0 }),
+      "utf8",
+    );
+    fs.utimesSync(oldCube, new Date(1700000000000), new Date(1700000000000));
+
+    fs.writeFileSync(
+      newCube,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 20,
+        timing: { xwayland_s: 1.0, explorer_s: 4.0, app_s: 20.0 },
+        codeCacheStats: { hits: 80, misses: 20, stores: 20, entries: 100 },
+        wineserver: { mode: "wasm64", ready: true, elapsed_s: 0.01 },
+      }),
+      "utf8",
+    );
+    fs.utimesSync(newCube, new Date(1700000100000), new Date(1700000100000));
+
+    fs.writeFileSync(
+      path.join(scanDir, "d3d9-cube.json"),
+      JSON.stringify({ mode: "accept", profile: "d3d9-cube", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 10 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(scanDir, "wow64-probe.json"),
+      JSON.stringify({ mode: "accept", profile: "wow64-probe", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 0 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(scanDir, "audio-probe.json"),
+      JSON.stringify({ mode: "accept", profile: "audio-probe", ok: false, app_exit: 1, rounds_count: 1, gpu_presents: 0, failures: ["AUDIO_PROBE_OPEN_FAIL=0x2"] }),
+      "utf8",
+    );
+
+    const mdOut = path.join(dir, "dashboard.md");
+    const jsonOut = path.join(dir, "dashboard.json");
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--summary-dir", scanDir, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.total, 4);
+    assert.equal(agg.passed, 3);
+    assert.equal(agg.failed, 1);
+
+    const byCat = Object.fromEntries(agg.category_dashboard.map((c) => [c.category, c]));
+    assert.equal(byCat["Boot / Wineserver / CodeCache"].passed, 1);
+    assert.equal(byCat["Boot / Wineserver / CodeCache"].total, 1);
+    assert.equal(byCat["D3D9 3D"].passed, 1);
+    assert.equal(byCat["D3D11 3D"].passed, 1);
+    assert.equal(byCat["WoW64 / Input / Audio"].passed, 1);
+    assert.equal(byCat["WoW64 / Input / Audio"].failed, 1);
+    assert.equal(byCat["WoW64 / Input / Audio"].total, 2);
+
+    assert.match(md, /## Category Dashboard/);
+    assert.match(md, /\| Boot \/ Wineserver \/ CodeCache \| 1 \| 1 \| 0 \| d3d11-cube \|/);
+    assert.match(md, /\| D3D9 3D \| 1 \| 1 \| 0 \| d3d9-cube \|/);
+    assert.match(md, /\| D3D11 3D \| 1 \| 1 \| 0 \| d3d11-cube \|/);
+    assert.match(md, /\| WoW64 \/ Input \/ Audio \| 1 \| 2 \| 1 \| audio-probe, wow64-probe \|/);
+
+    // --glob also matches .json summaries directly
+    const globRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--glob", path.join(scanDir, "d3d9-*.json"), "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(globRes.status, 0, globRes.stderr);
+    const globAgg = JSON.parse(globRes.stdout);
+    assert.equal(globAgg.total, 1);
+    assert.equal(globAgg.rows[0].profile, "d3d9-cube");
+
+    // Sparse round1 defaults + multiline failure string in --summary-dir
+    const sparseDir = path.join(dir, "sparse");
+    fs.mkdirSync(sparseDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sparseDir, "sparse-r1.json"),
+      JSON.stringify({
+        profile: "d3d11-triangle",
+        ok: false,
+        rounds: [{}],
+        failures: ["line1\nline2\n" + "x".repeat(300)],
+      }),
+      "utf8",
+    );
+    const sparseRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--summary-dir", sparseDir, "--include-round-details"],
+      { encoding: "utf8" },
+    );
+    assert.equal(sparseRes.status, 0, sparseRes.stderr);
+    assert.match(sparseRes.stdout, /\| sparse-r1 \| d3d11-triangle \| - \| - \| 1 \| - \| - \| - \| FAIL \|/);
+    assert.match(sparseRes.stdout, /\| sparse-r1 \| 1 \| - \| - \| - \| - \| - \|/);
+    assert.match(sparseRes.stdout, /- `sparse-r1`: line1 line2 x+\.\.\.\n/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -38,6 +38,8 @@ test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options"
     assert.equal(mf.format, "PE32+");
     assert.equal(mf.machine, "AMD64");
     assert.deepEqual(mf.windowSize, [320, 320]);
+    assert.equal(mf.dynamicVb, false);
+    assert.deepEqual(mf.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320, D3D11_DYNAMIC_VB: 0 });
     assert.deepEqual(mf.rttSize, [64, 64]);
     assert.deepEqual(mf.features, ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw"]);
 
@@ -97,8 +99,21 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
     assert.equal(mfNeg.noDraw, true);
     assert.equal(mfNeg.holdMs, 50);
-    assert.deepEqual(mfNeg.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 50, D3D11_WINDOW_SIZE: 256 });
+    assert.deepEqual(mfNeg.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 50, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 0 });
     assert.notEqual(mfPos.sha256, mfNeg.sha256);
+
+    const dynExe = path.join(tmpDir, "d3d11_scene_dynvb.exe");
+    const dynMf = path.join(tmpDir, "dyn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dynExe, "--dynamic-vb", "--manifest-out", dynMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(dynExe);
+    const mfDyn = JSON.parse(fs.readFileSync(dynMf, "utf8"));
+    assert.equal(mfDyn.dynamicVb, true);
+    assert.deepEqual(mfDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1 });
+    assert.notEqual(mfPos.sha256, mfDyn.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

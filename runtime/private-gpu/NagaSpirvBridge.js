@@ -813,44 +813,165 @@ export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
   return patched;
 }
 
-const FEX_BITCAST_U32_F32_HELPER =
-  "fn _fex_bitcast_u32_f32(v: u32) -> f32 { var t: u32 = v; return bitcast<f32>(t); }\n";
+const WGSL_DIAGNOSTIC_DERIV_DIRECTIVE = "diagnostic(off, derivative_uniformity);\n";
+const WGSL_DIAGNOSTIC_DERIV_RE = /\bdiagnostic\s*\(\s*off\s*,\s*derivative_uniformity\s*\)/;
+const WGSL_DERIVATIVE_CALL_RE =
+  /\b(?:textureSample(?:Bias|Compare)?|dpdx(?:Coarse|Fine)?|dpdy(?:Coarse|Fine)?|fwidth(?:Coarse|Fine)?)\s*\(/;
+
+const WGSL_TINT_HELPERS = [
+  [
+    "_fex_bitcast_u32_f32",
+    "fn _fex_bitcast_u32_f32(v: u32) -> f32 { var t: u32 = v; return bitcast<f32>(t); }\n",
+  ],
+  [
+    "_fex_bitcast_u32x2_f32x2",
+    "fn _fex_bitcast_u32x2_f32x2(v: vec2<u32>) -> vec2<f32> { var t: vec2<u32> = v; return bitcast<vec2<f32>>(t); }\n",
+  ],
+  [
+    "_fex_bitcast_u32x3_f32x3",
+    "fn _fex_bitcast_u32x3_f32x3(v: vec3<u32>) -> vec3<f32> { var t: vec3<u32> = v; return bitcast<vec3<f32>>(t); }\n",
+  ],
+  [
+    "_fex_bitcast_u32x4_f32x4",
+    "fn _fex_bitcast_u32x4_f32x4(v: vec4<u32>) -> vec4<f32> { var t: vec4<u32> = v; return bitcast<vec4<f32>>(t); }\n",
+  ],
+  ["_fex_div_f32", "fn _fex_div_f32(a: f32, b: f32) -> f32 { var t: f32 = b; return a / t; }\n"],
+  ["_fex_rem_f32", "fn _fex_rem_f32(a: f32, b: f32) -> f32 { var t: f32 = b; return a % t; }\n"],
+  ["_fex_div_u32", "fn _fex_div_u32(a: u32, b: u32) -> u32 { var t: u32 = b; return a / t; }\n"],
+  ["_fex_rem_u32", "fn _fex_rem_u32(a: u32, b: u32) -> u32 { var t: u32 = b; return a % t; }\n"],
+  ["_fex_div_i32", "fn _fex_div_i32(a: i32, b: i32) -> i32 { var t: i32 = b; return a / t; }\n"],
+  ["_fex_rem_i32", "fn _fex_rem_i32(a: i32, b: i32) -> i32 { var t: i32 = b; return a % t; }\n"],
+];
+
+function parseWgslIntLiteralToU32(lit) {
+  const stripped = lit.endsWith("u") || lit.endsWith("i") ? lit.slice(0, -1) : lit;
+  const num =
+    stripped.startsWith("0x") || stripped.startsWith("0X")
+      ? Number.parseInt(stripped.slice(2), 16)
+      : Number.parseInt(stripped, 10);
+  if (!Number.isFinite(num)) return null;
+  return num >>> 0;
+}
 
 /**
- * Rewrite constant `bitcast<f32>(<literal>)` expressions whose IEEE-754 bit
- * pattern is NaN or +/-Inf (exponent bits `0x7f800000` all 1s) into a runtime
- * function call so Chrome/Tint WGSL const-eval does not reject `0xFFFFFFFFu`
- * DXVK undef/mask constants while preserving the exact bit pattern.
+ * Rewrite Tint/WGSL strict const-eval and uniformity traps into valid runtime
+ * equivalents:
+ * - Scalar/vector `bitcast<f32|vecN<f32>>(...)` with NaN/Inf bit patterns
+ * - Constant division/modulo by zero (`0.0 / 0.0`, `0u / 0u`, `0 / 0`, etc.)
+ * - `diagnostic(off, derivative_uniformity);` when `textureSample`/derivatives
+ *   are used (e.g. DXVK pixel shaders with non-uniform control flow / discard).
  *
  * @param {string} wgsl
  * @returns {string}
  */
 export function sanitizeNonFiniteBitcastWgsl(wgsl) {
-  if (typeof wgsl !== "string" || !wgsl.includes("bitcast<f32>(")) {
+  if (typeof wgsl !== "string") {
     return wgsl;
   }
-  let changed = false;
-  const rewritten = wgsl.replace(
-    /\bbitcast<f32>\(\s*(0x[0-9a-fA-F]+u?|-?\d+u?)\s*\)/g,
-    (full, lit) => {
-      const stripped = lit.endsWith("u") ? lit.slice(0, -1) : lit;
-      const num = stripped.startsWith("0x") || stripped.startsWith("0X")
-        ? Number.parseInt(stripped.slice(2), 16)
-        : Number.parseInt(stripped, 10);
-      if (!Number.isFinite(num)) return full;
-      const u32 = num >>> 0;
-      if ((u32 & 0x7f800000) !== 0x7f800000) {
-        return full;
-      }
-      changed = true;
-      return `_fex_bitcast_u32_f32(${u32}u)`;
-    },
-  );
-  if (!changed) return wgsl;
-  if (rewritten.includes("fn _fex_bitcast_u32_f32(")) {
-    return rewritten;
+  const hasBitcast = wgsl.includes("bitcast<");
+  const hasDivOrRem = wgsl.includes("/") || wgsl.includes("%");
+  const needsDerivDiag =
+    WGSL_DERIVATIVE_CALL_RE.test(wgsl) && !WGSL_DIAGNOSTIC_DERIV_RE.test(wgsl);
+  if (!hasBitcast && !hasDivOrRem && !needsDerivDiag) {
+    return wgsl;
   }
-  return FEX_BITCAST_U32_F32_HELPER + rewritten;
+
+  let rewritten = wgsl;
+  let changed = false;
+
+  if (hasBitcast) {
+    rewritten = rewritten.replace(
+      /\bbitcast<f32>\(\s*(0x[0-9a-fA-F]+[ui]?|-?\d+[ui]?)\s*\)/g,
+      (full, lit) => {
+        const u32 = parseWgslIntLiteralToU32(lit);
+        if (u32 === null || (u32 & 0x7f800000) !== 0x7f800000) {
+          return full;
+        }
+        changed = true;
+        return `_fex_bitcast_u32_f32(${u32}u)`;
+      },
+    );
+
+    rewritten = rewritten.replace(
+      /\bbitcast<vec([234])<f32>>\(\s*vec\1(?:<(?:u32|i32)>)?\(\s*([^()]+)\s*\)\s*\)/g,
+      (full, dimsStr, argsStr) => {
+        const dims = Number(dimsStr);
+        const parts = argsStr.split(",").map((s) => s.trim());
+        if (parts.length !== 1 && parts.length !== dims) {
+          return full;
+        }
+        const u32s = [];
+        let hasNonFinite = false;
+        for (const p of parts) {
+          if (!/^(?:0x[0-9a-fA-F]+[ui]?|-?\d+[ui]?)$/.test(p)) {
+            return full;
+          }
+          const u32 = parseWgslIntLiteralToU32(p);
+          if (u32 === null) return full;
+          if ((u32 & 0x7f800000) === 0x7f800000) {
+            hasNonFinite = true;
+          }
+          u32s.push(u32);
+        }
+        if (!hasNonFinite) {
+          return full;
+        }
+        changed = true;
+        return `_fex_bitcast_u32x${dims}_f32x${dims}(vec${dims}<u32>(${u32s.map((u) => `${u}u`).join(", ")}))`;
+      },
+    );
+  }
+
+  if (hasDivOrRem) {
+    rewritten = rewritten.replace(
+      /(?<![\w.])(0x[0-9a-fA-F]+[ui]?|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?[fhui]?|\.\d+(?:[eE][+-]?\d+)?[fh]?)\s*([/%])\s*(-?(?:0x0+|0+(?:\.0*)?(?:[eE][+-]?\d+)?)[fhui]?)(?![\w.])/g,
+      (full, lhs, op, rhs) => {
+        const isFloat =
+          lhs.includes(".") ||
+          rhs.includes(".") ||
+          /[fh]$/.test(lhs) ||
+          /[fh]$/.test(rhs) ||
+          (!lhs.startsWith("0x") && !lhs.startsWith("0X") && /[eE]/.test(lhs)) ||
+          (!rhs.startsWith("0x") && !rhs.startsWith("0X") && /[eE]/.test(rhs));
+        const fnOp = op === "/" ? "div" : "rem";
+        if (isFloat) {
+          changed = true;
+          return `_fex_${fnOp}_f32(${lhs}, ${rhs})`;
+        }
+        const isUnsigned = lhs.endsWith("u") || rhs.endsWith("u");
+        const suffix = isUnsigned ? "u32" : "i32";
+        const lhsArg = isUnsigned && !lhs.endsWith("u") ? `${lhs.replace(/i$/, "")}u` : lhs;
+        const rhsArg = isUnsigned && !rhs.endsWith("u") ? `${rhs.replace(/i$/, "")}u` : rhs;
+        changed = true;
+        return `_fex_${fnOp}_${suffix}(${lhsArg}, ${rhsArg})`;
+      },
+    );
+  }
+
+  if (!changed && !needsDerivDiag) {
+    return wgsl;
+  }
+
+  let helperPrefix = "";
+  for (const [fnName, helperCode] of WGSL_TINT_HELPERS) {
+    if (rewritten.includes(`${fnName}(`) && !rewritten.includes(`fn ${fnName}(`)) {
+      helperPrefix += helperCode;
+    }
+  }
+  if (needsDerivDiag) {
+    return WGSL_DIAGNOSTIC_DERIV_DIRECTIVE + helperPrefix + rewritten;
+  }
+  if (helperPrefix) {
+    const m = rewritten.match(
+      /^(?:(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(?:diagnostic|enable|requires)\b[^;]*;\s*\n?)+/,
+    );
+    if (m) {
+      const lead = m[0].endsWith("\n") ? m[0] : `${m[0]}\n`;
+      return lead + helperPrefix + rewritten.slice(m[0].length);
+    }
+    return helperPrefix + rewritten;
+  }
+  return rewritten;
 }
 
 /**
