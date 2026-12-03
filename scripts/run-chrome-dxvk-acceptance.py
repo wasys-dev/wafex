@@ -13,11 +13,19 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
     "d3d11-probe": [
@@ -577,17 +585,44 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
 
     timed_out = False
+    cdp_port = _pick_free_port()
+    user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
+    chrome_cmd = [
+        "/usr/bin/google-chrome",
+        f"--remote-debugging-port={cdp_port}",
+        f"--user-data-dir={user_data_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        *chrome_args,
+    ]
+    chrome_proc = subprocess.Popen(
+        chrome_cmd,
+        env=launch_env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                executable_path="/usr/bin/google-chrome",
-                headless=not use_xvfb,
-                args=chrome_args,
-                ignore_default_args=["--disable-dev-shm-usage", "--enable-unsafe-swiftshader"],
-                env=launch_env,
-            )
+            browser = None
+            for _ in range(60):
+                if chrome_proc.poll() is not None:
+                    raise RuntimeError(f"Chrome exited before CDP ready: rc={chrome_proc.returncode}")
+                try:
+                    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+                    break
+                except Exception:
+                    time.sleep(0.25)
+            if browser is None:
+                raise RuntimeError("Timed out connecting to Chrome over CDP")
             print("CHROME_VERSION:", browser.version, flush=True)
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            ctx = (
+                browser.contexts[0]
+                if browser.contexts
+                else browser.new_context(viewport={"width": 1280, "height": 800})
+            )
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.set_viewport_size({"width": 1280, "height": 800})
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on("crash", lambda: print("CHROME_PAGE_CRASHED", file=sys.stderr, flush=True))
             browser.on("disconnected", lambda: print("CHROME_BROWSER_DISCONNECTED", file=sys.stderr, flush=True))
@@ -674,8 +709,19 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             if args.profile in TRIANGLE_PROFILES:
                                 r_entry["pixel_check"] = verify_triangle_png_file(r_path)
                 capture_canvas_png(args.capture_png)
-            browser.close()
+            try:
+                browser.close()
+            except Exception:
+                pass
     finally:
+        if chrome_proc.poll() is None:
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+                chrome_proc.wait()
+        shutil.rmtree(user_data_dir, ignore_errors=True)
         if xvfb_proc is not None:
             xvfb_proc.terminate()
             try:
