@@ -5289,7 +5289,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = isSwapchainTarget ? null : getImageFast(cmd.imageId);
           if (!isSwapchainTarget && !tex) break;
           const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
-          if (meta?.isCompressed || meta?.format?.startsWith("depth") || meta?.format === "stencil8") break;
+          if (
+            meta?.isCompressed ||
+            meta?.format?.startsWith("depth") ||
+            meta?.format === "stencil8" ||
+            meta?.format?.endsWith("snorm") ||
+            meta?.format === "rgb9e5ufloat"
+          ) {
+            break;
+          }
           const is3d = tex?.dimension === "3d";
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex && !is3d ? Math.max(1, meta?.depthOrLayers || 1) : 1;
