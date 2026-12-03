@@ -205,6 +205,15 @@ static void scrub_stale_tmp_sockets(void) {
   log_line("DXVK_TMP_SCRUBBED removed=%d", removed);
 }
 
+static void bridge_wineserver_file(const char* src, const char* dst) {
+  struct stat st;
+  if (stat(src, &st) != 0) return;
+  (void)unlink(dst);
+  if (link(src, dst) != 0) {
+    (void)!symlink(src, dst);
+  }
+}
+
 static void setup_wineserver_run_user_bind(const char* server_dir_name) {
   struct stat wine0_st;
   if (stat("/tmp/.wine-0", &wine0_st) != 0 || !S_ISDIR(wine0_st.st_mode)) {
@@ -221,20 +230,38 @@ static void setup_wineserver_run_user_bind(const char* server_dir_name) {
   mkdir("/run/user/0/wine", 0700);
   (void)!chown("/run/user/0/wine", 0, 0);
   chmod("/run/user/0/wine", 0700);
+  const char* srv = (server_dir_name && server_dir_name[0] != '\0') ? server_dir_name : "server-fe00-b8";
   if (mount("/tmp/.wine-0", "/run/user/0/wine", NULL, MS_BIND, NULL) == 0) {
     chmod("/run/user/0/wine", 0700);
     log_line("DXVK_WINESERVER_BIND_MOUNT=1");
-    const char* srv = (server_dir_name && server_dir_name[0] != '\0') ? server_dir_name : "server-fe00-b8";
-    char run_sock[512];
-    int rn = snprintf(run_sock, sizeof(run_sock), "/run/user/0/wine/%s/socket", srv);
-    struct stat run_st;
-    if (rn > 0 && (size_t)rn < sizeof(run_sock) && stat(run_sock, &run_st) == 0 && S_ISSOCK(run_st.st_mode)) {
-      log_line("DXVK_WINESERVER_RUN_SOCK_OK=1 path=%s", run_sock);
-    } else {
-      log_line("DXVK_WINESERVER_RUN_SOCK_OK=0 path=%s errno=%d", run_sock, errno);
-    }
   } else {
     log_line("DXVK_WINESERVER_BIND_MOUNT=0 errno=%d", errno);
+    char run_srv_dir[512];
+    int dn = snprintf(run_srv_dir, sizeof(run_srv_dir), "/run/user/0/wine/%s", srv);
+    if (dn > 0 && (size_t)dn < sizeof(run_srv_dir)) {
+      mkdir(run_srv_dir, 0700);
+      (void)!chown(run_srv_dir, 0, 0);
+      chmod(run_srv_dir, 0700);
+      char src_sock[512], dst_sock[512], src_lock[512], dst_lock[512];
+      int s1 = snprintf(src_sock, sizeof(src_sock), "/tmp/.wine-0/%s/socket", srv);
+      int s2 = snprintf(dst_sock, sizeof(dst_sock), "%s/socket", run_srv_dir);
+      if (s1 > 0 && (size_t)s1 < sizeof(src_sock) && s2 > 0 && (size_t)s2 < sizeof(dst_sock)) {
+        bridge_wineserver_file(src_sock, dst_sock);
+      }
+      int l1 = snprintf(src_lock, sizeof(src_lock), "/tmp/.wine-0/%s/lock", srv);
+      int l2 = snprintf(dst_lock, sizeof(dst_lock), "%s/lock", run_srv_dir);
+      if (l1 > 0 && (size_t)l1 < sizeof(src_lock) && l2 > 0 && (size_t)l2 < sizeof(dst_lock)) {
+        bridge_wineserver_file(src_lock, dst_lock);
+      }
+    }
+  }
+  char run_sock[512];
+  int rn = snprintf(run_sock, sizeof(run_sock), "/run/user/0/wine/%s/socket", srv);
+  struct stat run_st;
+  if (rn > 0 && (size_t)rn < sizeof(run_sock) && stat(run_sock, &run_st) == 0 && S_ISSOCK(run_st.st_mode)) {
+    log_line("DXVK_WINESERVER_RUN_SOCK_OK=1 path=%s", run_sock);
+  } else {
+    log_line("DXVK_WINESERVER_RUN_SOCK_OK=0 path=%s errno=%d", run_sock, errno);
   }
 }
 
