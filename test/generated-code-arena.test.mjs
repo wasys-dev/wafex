@@ -758,3 +758,97 @@ test('GeneratedCodeImports recovers cleanly when codeCache.getOrCompile throws a
   assert.equal(h.invoke(a, 1, 0, 5n), 9n);
   g.retire();
 });
+
+test('GeneratedCodeImports + GeneratedCodeArena preserve prewarm bytesSaved and hitRate consistency across codeCache evictions', async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import('../Source/Interface/Utils/PersistentCodeCache.mjs');
+  const mod1 = generatedModule([add(10)]);
+  const mod2 = generatedModule([add(20)]);
+  const mod3 = generatedModule([add(30)]);
+  const store = new Map([
+    [hashWasmBytes(mod1), { hash: hashWasmBytes(mod1), abiKey: '', bytes: mod1 }],
+  ]);
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const codeCache = createPersistentCodeCache({ dbName: 'w141c-prewarm-evict', maxEntries: 2 });
+    await codeCache.ready;
+    assert.equal(codeCache.getStats().hydratedEntries, 1);
+
+    const memory = testMemory();
+    const arena = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 4096, codeCache });
+
+    // Prewarm hit on mod1
+    const l1 = arena.publish(mod1, 1);
+    let cs = arena.getStats().codeCacheStats;
+    assert.equal(cs.hits, 1);
+    assert.equal(cs.misses, 0);
+    assert.equal(cs.hitRate, 1);
+    assert.equal(cs.bytesSaved, mod1.byteLength);
+
+    // Misses on mod2 and mod3 trigger 1 LRU eviction (maxEntries=2) without losing bytesSaved
+    arena.publish(mod2, 1);
+    const l3 = arena.publish(mod3, 1);
+    cs = arena.getStats().codeCacheStats;
+    assert.equal(cs.hits, 1);
+    assert.equal(cs.misses, 2);
+    assert.equal(cs.evictions, 1);
+    assert.equal(cs.hitRate, 1 / 3);
+    assert.equal(cs.bytesSaved, mod1.byteLength);
+
+    // Hit on mod3 updates hits, hitRate, and bytesSaved
+    arena.publish(mod3, 1);
+    cs = arena.getStats().codeCacheStats;
+    assert.equal(cs.hits, 2);
+    assert.equal(cs.misses, 2);
+    assert.equal(cs.hitRate, 0.5);
+    assert.equal(cs.bytesSaved, mod1.byteLength + mod3.byteLength);
+
+    assert.equal(arena.invoke(l1, 0, 1n), 11n);
+    assert.equal(arena.invoke(l3, 0, 1n), 31n);
+    arena.close();
+    await codeCache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
