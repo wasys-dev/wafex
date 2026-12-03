@@ -794,6 +794,11 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         for key in ("peak_chrome_rss_mib", "peak_swap_used_mib", "min_mem_available_mib"):
             if hm.get(key) is not None:
                 header += f" {key}={hm[key]}"
+    cc_sum = summary.get("codeCacheSummary")
+    if isinstance(cc_sum, dict):
+        for key in ("round1_idb_committed", "round2_hydrated"):
+            if cc_sum.get(key) is not None:
+                header += f" {key}={cc_sum[key]}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -1190,6 +1195,8 @@ def summarize_code_cache_stats(
         "entries",
         "idbTransactions",
         "idbCommittedTransactions",
+        "idbDroppedPendingOps",
+        "hydratedEntries",
         "bytesSaved",
         "hitRate",
     ):
@@ -1199,6 +1206,20 @@ def summarize_code_cache_stats(
         hr = _compute_hit_rate(out)
         if hr is not None:
             out["hitRate"] = hr
+    if isinstance(round_summaries, list):
+        for idx, rs in enumerate(round_summaries):
+            if not isinstance(rs, dict):
+                continue
+            r_cc = rs.get("codeCacheStats")
+            if not isinstance(r_cc, dict):
+                continue
+            r_num = rs.get("round", idx + 1)
+            if r_num == 1 and r_cc.get("idbCommittedTransactions") is not None:
+                out["round1_idb_committed"] = r_cc["idbCommittedTransactions"]
+            if r_num == 2:
+                hyd = r_cc.get("hydratedEntries") if "hydratedEntries" in r_cc else r_cc.get("hydrated")
+                if hyd is not None:
+                    out["round2_hydrated"] = hyd
     if isinstance(round_summaries, list) and len(round_summaries) >= 2:
         round_rates: dict[str, float] = {}
         ordered_rates: list[float] = []

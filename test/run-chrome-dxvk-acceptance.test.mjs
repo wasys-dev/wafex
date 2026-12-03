@@ -2423,6 +2423,7 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
               misses: 10,
               stores: 10,
               entries: 90,
+              hydratedEntries: 80,
               idbTransactions: 3,
               idbCommittedTransactions: 3,
               bytesSaved: 524288,
@@ -2467,6 +2468,8 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
     assert.equal(summary.codeCacheSummary.round1HitRate, 0.2);
     assert.equal(summary.codeCacheSummary.round2HitRate, 0.9);
     assert.equal(summary.codeCacheSummary.hitRateDelta, 0.7);
+    assert.equal(summary.codeCacheSummary.round1_idb_committed, 2);
+    assert.equal(summary.codeCacheSummary.round2_hydrated, 80);
     assert.deepEqual(summary.codeCacheSummary.roundHitRates, { round1: 0.2, round2: 0.9 });
 
     const pySummaryLineCheck = `
@@ -2488,7 +2491,10 @@ print(json.dumps({
       'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "hitRateDelta": 0.7, "round1HitRate": 0.2, "round2HitRate": 0.9}',
     );
     assert.match(sumLineRes.line_with_summary, /"wineserver_mode": "wasm64"/);
+    assert.match(sumLineRes.line_with_summary, /"round1_idb_committed": 2/);
+    assert.match(sumLineRes.line_with_summary, /"round2_hydrated": 80/);
     assert.match(sumLineRes.table, /wineserver_mode=wasm64/);
+    assert.match(sumLineRes.table, /round1_idb_committed=2 round2_hydrated=80/);
     assert.equal(sumLineRes.empty, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

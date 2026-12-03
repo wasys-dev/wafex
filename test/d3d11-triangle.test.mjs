@@ -64,6 +64,7 @@ test("build-d3d11-triangle.py --dry-run emits consistent noDraw and holdMs manif
 
 test("d3d11-triangle-win64.c gates Draw(3, 0) with D3D11_NO_DRAW and Sleep with D3D11_HOLD_MS", () => {
   const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*256,\s*256/);
   assert.match(src, /#ifndef D3D11_NO_DRAW/);
   assert.match(src, /#if !D3D11_NO_DRAW[\s\S]*?Draw\(ctx,\s*3,\s*0\)/);
   assert.match(src, /#ifndef D3D11_HOLD_MS/);
