@@ -3282,13 +3282,17 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-lines = mod.extract_milestone_lines("INPUT_PROBE_CREATEWIN_OK\\nAUDIO_PROBE_OPEN_OK\\nnoise\\n", 1.25)
+lines = mod.extract_milestone_lines("INPUT_PROBE_CREATEWIN_OK\\nINPUT_PROBE_CDP_DISPATCHED round=1\\nINPUT_KEY_OK\\nINPUT_MOUSE_MOVE_OK\\nINPUT_MOUSE_CLICK_OK\\nAUDIO_PROBE_OPEN_OK\\nnoise\\n", 1.25)
 print(json.dumps(lines))
 `;
     const milestones = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
-    assert.equal(milestones.length, 2);
+    assert.equal(milestones.length, 6);
     assert.match(milestones[0], /INPUT_PROBE_CREATEWIN_OK/);
-    assert.match(milestones[1], /AUDIO_PROBE_OPEN_OK/);
+    assert.match(milestones[1], /INPUT_PROBE_CDP_DISPATCHED/);
+    assert.match(milestones[2], /INPUT_KEY_OK/);
+    assert.match(milestones[3], /INPUT_MOUSE_MOVE_OK/);
+    assert.match(milestones[4], /INPUT_MOUSE_CLICK_OK/);
+    assert.match(milestones[5], /AUDIO_PROBE_OPEN_OK/);
 
     const inpJson = path.join(dir, "inp.json");
     fs.writeFileSync(

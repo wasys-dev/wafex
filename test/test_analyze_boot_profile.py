@@ -717,6 +717,110 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("### Top-3 `[fex-slow-sys]` Syscalls", md)
             self.assertIn("| `0` | 8000ms (2x) | 2000ms (1x) | -6000ms |", md)
 
+    def test_audio_probe_and_wineserver_wasm64_telemetry(self) -> None:
+        log = "\n".join(
+            [
+                "[+  0.05s] [DXVK] wineserver=/usr/local/bin/wineserver-wasm64 wineserver_mode=wasm64",
+                "[+  0.06s] [DXVK] DXVK_WINESERVER_PID=42",
+                "[+  0.08s] [DXVK] DXVK_WINESERVER_READY=1 elapsed=0.02s",
+                "[+  0.09s] [DXVK] DXVK_WINESERVER_SOCK=/tmp/wine-1000/server-1-2/socket",
+                "[+  1.10s] [APP] AUDIO_PROBE_OPEN_OK",
+                "[+  1.20s] [APP] AUDIO_PROBE_WRITE_OK",
+                "[+  1.30s] [APP] AUDIO_PROBE_WHDR_DONE=1",
+                "[+  1.40s] [APP] AUDIO_PROBE_OK",
+                "[+  1.45s] AUDIO_STATUS: state=running frames=256 rate=48000",
+                "[+  1.50s] [DXVK] DXVK_WINESERVER_EXITED status=0 phase=app",
+                "DXVK_APP_EXIT=0 elapsed=1.50s",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        ws = rep["wineserver"]
+        self.assertTrue(ws["ready"])
+        self.assertAlmostEqual(ws["elapsed_s"], 0.02)
+        self.assertEqual(ws["mode"], "wasm64")
+        self.assertTrue(ws["wasm64"])
+        self.assertEqual(ws["pid"], 42)
+        self.assertEqual(ws["exited"], {"status": 0, "phase": "app"})
+
+        ap = rep["audio_probe"]
+        self.assertIsNotNone(ap)
+        self.assertTrue(ap["open_ok"])
+        self.assertTrue(ap["write_ok"])
+        self.assertTrue(ap["whdr_done"])
+        self.assertTrue(ap["probe_ok"])
+        self.assertEqual(ap["audio_status"], "state=running frames=256 rate=48000")
+        self.assertEqual(ap["audio_status_kv"]["frames"], "256")
+        self.assertEqual(ap["fail_markers"], [])
+        self.assertEqual(
+            [m["name"] for m in rep["milestones"]],
+            ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+        )
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Wineserver Diagnostics", md)
+        self.assertIn("pid: `42`, wasm64: `True`", md)
+        self.assertIn("### Audio Probe Telemetry", md)
+        self.assertIn("- open_ok: `True`, write_ok: `True`, whdr_done: `True`, probe_ok: `True`", md)
+        self.assertIn("- audio_status: `state=running frames=256 rate=48000`", md)
+
+    def test_input_probe_external_telemetry_and_compare(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=120.0 app_s=300.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=8000 sys=0 mod=libc.so.6+0x1",
+                'CODE_CACHE_STATS: {"hits": 100, "misses": 900, "lazyMaterializations": 0}',
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=40.0 app_s=100.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=2000 sys=0 mod=libc.so.6+0x1",
+                'CODE_CACHE_STATS: {"hits": 950, "misses": 50, "lazyMaterializations": 900}',
+                "[+  2.00s] [APP] INPUT_PROBE_CREATEWIN_OK",
+                "[+  2.50s] INPUT_PROBE_CDP_DISPATCHED round=1 pushCount=4 hasWayland=True",
+                "[+  2.60s] [APP] INPUT_KEY_OK",
+                "[+  2.70s] [APP] INPUT_MOUSE_MOVE_OK",
+                "[+  2.80s] [APP] INPUT_MOUSE_CLICK_OK",
+                "[+  2.90s] [APP] INPUT_PROBE_OK",
+                "[+  2.95s] INPUT_STATUS: events=4 state=ok",
+            ]
+        )
+        rep = mod.parse_boot_log_text(opt_log)
+        ip = rep["input_probe"]
+        self.assertIsNotNone(ip)
+        self.assertTrue(ip["createwin_ok"])
+        self.assertTrue(ip["cdp_dispatched"])
+        self.assertEqual(ip["cdp_kv"], {"round": "1", "pushCount": "4", "hasWayland": "True"})
+        self.assertTrue(ip["key_ok"])
+        self.assertTrue(ip["mouse_move_ok"])
+        self.assertTrue(ip["mouse_click_ok"])
+        self.assertTrue(ip["probe_ok"])
+        self.assertEqual(ip["input_status"], "events=4 state=ok")
+        self.assertEqual(ip["input_status_kv"], {"events": "4", "state": "ok"})
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Input Probe Telemetry", md)
+        self.assertIn("createwin_ok: `True`, cdp_dispatched: `True`, key_ok: `True`, mouse_move_ok: `True`, mouse_click_ok: `True`, probe_ok: `True`", md)
+        self.assertIn("- input_status: `events=4 state=ok`", md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertAlmostEqual(rows["explorer_s"]["delta"], -80.0)
+            self.assertAlmostEqual(rows["app_s"]["delta"], -200.0)
+            self.assertEqual(rows["lazy_materializations"]["delta"], 900)
+            self.assertEqual(rows["slow_sys_ms"]["delta"], -6000)
+            self.assertEqual(rows["slow_sys_0_ms"]["delta"], -6000)
+
 
 if __name__ == "__main__":
     unittest.main()

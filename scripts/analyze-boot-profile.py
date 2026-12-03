@@ -18,6 +18,10 @@ RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
 RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
 RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
+RE_WINESERVER_PID = re.compile(r"\bDXVK_WINESERVER_PID=(-?\d+)\b")
+RE_WINESERVER_EXITED = re.compile(r"\bDXVK_WINESERVER_EXITED\b(.*)$")
+RE_WINESERVER_DIR_MISMATCH = re.compile(r"\bDXVK_WINESERVER_DIR_MISMATCH\b(.*)$")
+RE_WINESERVER_WASM64 = re.compile(r"\bwineserver-wasm64\b")
 RE_WINEPREFIX_STAT = re.compile(r"\bDXVK_WINEPREFIX_STAT\s+(.*)")
 RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
 RE_CODE_CACHE_SUMMARY = re.compile(r"\bCODE_CACHE_SUMMARY:\s*(\{.*\})")
@@ -29,7 +33,13 @@ RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
-RE_MILESTONE = re.compile(r"\b((?:DX11|DX9)_[A-Z0-9_]+(?:_OK|_FAIL))(?:=([^\s]+))?")
+RE_MILESTONE = re.compile(
+    r"\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
+)
+RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
+RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
+RE_INPUT_PROBE_CDP = re.compile(r"\bINPUT_PROBE_CDP_DISPATCHED\b(.*)$")
+RE_INPUT_STATUS = re.compile(r"\bINPUT_STATUS:\s*(.*)")
 
 RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
 RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
@@ -94,6 +104,25 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     code_cache_stats: Any = None
     chrome_low_mem: bool | None = None
     host_mem_samples: list[dict[str, Any]] = []
+    audio_open_ok = False
+    audio_write_ok = False
+    audio_probe_ok = False
+    audio_whdr_done: bool | None = None
+    audio_status_str: str | None = None
+    audio_status_kv: dict[str, str] | None = None
+    audio_fail_markers: list[str] = []
+    seen_audio_telemetry = False
+    input_createwin_ok = False
+    input_cdp_dispatched = False
+    input_cdp_kv: dict[str, str] = {}
+    input_key_ok = False
+    input_mouse_move_ok = False
+    input_mouse_click_ok = False
+    input_probe_ok = False
+    input_status_str: str | None = None
+    input_status_kv: dict[str, str] | None = None
+    input_fail_markers: list[str] = []
+    seen_input_telemetry = False
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -117,6 +146,24 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 wineserver_info["reason"] = kv["reason"]
         if m := RE_WINESERVER_SOCK.search(line):
             wineserver_info["sock"] = m.group(1)
+        if m := RE_WINESERVER_PID.search(line):
+            wineserver_info["pid"] = int(m.group(1))
+        if m := RE_WINESERVER_EXITED.search(line):
+            kv = parse_kv_fields(m.group(1))
+            exited_info: dict[str, Any] = {}
+            if "status" in kv:
+                try:
+                    exited_info["status"] = int(kv["status"])
+                except ValueError:
+                    exited_info["status"] = kv["status"]
+            if "phase" in kv:
+                exited_info["phase"] = kv["phase"]
+            wineserver_info["exited"] = exited_info or {"raw": m.group(1).strip()}
+        if m := RE_WINESERVER_DIR_MISMATCH.search(line):
+            kv = parse_kv_fields(m.group(1))
+            wineserver_info["dir_mismatch"] = kv or {"raw": m.group(1).strip()}
+        if RE_WINESERVER_WASM64.search(line):
+            wineserver_info["wasm64"] = True
         if m := RE_WINEPREFIX_STAT.search(line):
             wineserver_info["wineprefix_stat"] = parse_kv_fields(m.group(1))
         if m := RE_CODE_CACHE_STATS.search(line):
@@ -180,6 +227,67 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if name not in seen_milestones:
                 seen_milestones.add(name)
                 milestones.append({"name": name, "value": val, "ts_s": ts_s})
+            if name == "AUDIO_PROBE_OPEN_OK":
+                audio_open_ok = True
+                seen_audio_telemetry = True
+            elif name == "AUDIO_PROBE_WRITE_OK":
+                audio_write_ok = True
+                seen_audio_telemetry = True
+            elif name == "AUDIO_PROBE_OK":
+                audio_probe_ok = True
+                seen_audio_telemetry = True
+            elif name.startswith("AUDIO_PROBE_") and name.endswith("_FAIL"):
+                tok = f"{name}={val}" if val is not None else name
+                if tok not in audio_fail_markers:
+                    audio_fail_markers.append(tok)
+                seen_audio_telemetry = True
+            elif name == "INPUT_PROBE_CREATEWIN_OK":
+                input_createwin_ok = True
+                seen_input_telemetry = True
+            elif name == "INPUT_KEY_OK":
+                input_key_ok = True
+                seen_input_telemetry = True
+            elif name == "INPUT_MOUSE_MOVE_OK":
+                input_mouse_move_ok = True
+                seen_input_telemetry = True
+            elif name == "INPUT_MOUSE_CLICK_OK":
+                input_mouse_click_ok = True
+                seen_input_telemetry = True
+            elif name == "INPUT_PROBE_OK":
+                input_probe_ok = True
+                seen_input_telemetry = True
+            elif (name.startswith("INPUT_PROBE_") or name.startswith("INPUT_KEY_") or name.startswith("INPUT_MOUSE_")) and name.endswith("_FAIL"):
+                tok = f"{name}={val}" if val is not None else name
+                if tok not in input_fail_markers:
+                    input_fail_markers.append(tok)
+                seen_input_telemetry = True
+        if m := RE_INPUT_PROBE_CDP.search(line):
+            input_cdp_dispatched = True
+            input_cdp_kv = parse_kv_fields(m.group(1))
+            seen_input_telemetry = True
+        if m := RE_INPUT_STATUS.search(line):
+            raw_ins = m.group(1).strip()
+            if raw_ins:
+                input_status_str = raw_ins
+                parsed_ins = parse_kv_fields(raw_ins)
+                input_status_kv = parsed_ins or None
+            else:
+                input_status_str = ""
+                input_status_kv = None
+            seen_input_telemetry = True
+        if m := RE_AUDIO_WHDR_DONE.search(line):
+            audio_whdr_done = m.group(1) == "1"
+            seen_audio_telemetry = True
+        if m := RE_AUDIO_STATUS.search(line):
+            raw_as = m.group(1).strip()
+            if raw_as:
+                audio_status_str = raw_as
+                parsed_as = parse_kv_fields(raw_as)
+                audio_status_kv = parsed_as or None
+            else:
+                audio_status_str = ""
+                audio_status_kv = None
+            seen_audio_telemetry = True
 
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
@@ -279,7 +387,36 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         }
     if not wineserver_info.get("mode") and wineserver_info.get("reason") in ("wasm64", "x86_64", "auto"):
         wineserver_info["mode"] = wineserver_info["reason"]
+    if wineserver_info.get("mode") == "wasm64":
+        wineserver_info["wasm64"] = True
     wineserver_mode = wineserver_info.get("mode")
+
+    audio_probe_summary: dict[str, Any] | None = None
+    if seen_audio_telemetry:
+        audio_probe_summary = {
+            "open_ok": audio_open_ok,
+            "write_ok": audio_write_ok,
+            "whdr_done": audio_whdr_done,
+            "probe_ok": audio_probe_ok,
+            "audio_status": audio_status_str,
+            "audio_status_kv": audio_status_kv,
+            "fail_markers": audio_fail_markers,
+        }
+
+    input_probe_summary: dict[str, Any] | None = None
+    if seen_input_telemetry:
+        input_probe_summary = {
+            "createwin_ok": input_createwin_ok,
+            "cdp_dispatched": input_cdp_dispatched,
+            "cdp_kv": input_cdp_kv or None,
+            "key_ok": input_key_ok,
+            "mouse_move_ok": input_mouse_move_ok,
+            "mouse_click_ok": input_mouse_click_ok,
+            "probe_ok": input_probe_ok,
+            "input_status": input_status_str,
+            "input_status_kv": input_status_kv,
+            "fail_markers": input_fail_markers,
+        }
 
     host_mem_summary: dict[str, Any] | None = None
     if host_mem_samples:
@@ -335,6 +472,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
         "host_mem": host_mem_summary,
+        "audio_probe": audio_probe_summary,
+        "input_probe": input_probe_summary,
     }
 
 
@@ -618,7 +757,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
 
     ws = report.get("wineserver") or {}
-    if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat", "mode")):
+    if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat", "mode", "pid", "exited", "wasm64", "dir_mismatch")):
         lines += [
             "",
             "### Wineserver Diagnostics",
@@ -626,6 +765,36 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- sock: `{ws.get('sock')}`",
             f"- wineprefix_stat: `{json.dumps(ws.get('wineprefix_stat'), sort_keys=True)}`",
         ]
+        if ws.get("pid") is not None or ws.get("wasm64") is not None:
+            lines.append(f"- pid: `{ws.get('pid')}`, wasm64: `{ws.get('wasm64')}`")
+        if ws.get("exited") is not None:
+            lines.append(f"- exited: `{json.dumps(ws.get('exited'), sort_keys=True)}`")
+        if ws.get("dir_mismatch") is not None:
+            lines.append(f"- dir_mismatch: `{json.dumps(ws.get('dir_mismatch'), sort_keys=True)}`")
+    if report.get("audio_probe"):
+        ap = report["audio_probe"]
+        lines += [
+            "",
+            "### Audio Probe Telemetry",
+            f"- open_ok: `{ap.get('open_ok')}`, write_ok: `{ap.get('write_ok')}`, whdr_done: `{ap.get('whdr_done')}`, probe_ok: `{ap.get('probe_ok')}`",
+        ]
+        if ap.get("audio_status") is not None:
+            lines.append(f"- audio_status: `{ap.get('audio_status')}`")
+        if ap.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(ap['fail_markers'])}`")
+    if report.get("input_probe"):
+        ip = report["input_probe"]
+        lines += [
+            "",
+            "### Input Probe Telemetry",
+            f"- createwin_ok: `{ip.get('createwin_ok')}`, cdp_dispatched: `{ip.get('cdp_dispatched')}`, key_ok: `{ip.get('key_ok')}`, mouse_move_ok: `{ip.get('mouse_move_ok')}`, mouse_click_ok: `{ip.get('mouse_click_ok')}`, probe_ok: `{ip.get('probe_ok')}`",
+        ]
+        if ip.get("cdp_kv"):
+            lines.append(f"- cdp_kv: `{json.dumps(ip['cdp_kv'], sort_keys=True)}`")
+        if ip.get("input_status") is not None:
+            lines.append(f"- input_status: `{ip.get('input_status')}`")
+        if ip.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
     if report.get("code_cache_stats") is not None:
         cc = report["code_cache_stats"]
         lines += [

@@ -1687,3 +1687,61 @@ test("summarize-acceptance-runs.py --summary-dir & --glob scan latest summaries 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts audio-probe telemetry and wineserver-wasm64 fields", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-audio-ws-"));
+  try {
+    const audioWsJson = path.join(dir, "audio-wasm64.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      audioWsJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        wineserver_mode: "wasm64",
+        wineserver_pid: 42,
+        wineserver_ready: true,
+        wineserver_elapsed_s: 0.04,
+        audio_status: "state=running frames=128",
+        audio_summary: { state: "running", frames: 128 },
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_WHDR_DONE=1\nAUDIO_PROBE_OK\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, audioWsJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.wineserver.mode, "wasm64");
+    assert.equal(row.wineserver.pid, 42);
+    assert.equal(row.wineserver.elapsed_s, 0.04);
+    assert.equal(row.audio_probe.open_ok, true);
+    assert.equal(row.audio_probe.write_ok, true);
+    assert.equal(row.audio_probe.whdr_done, true);
+    assert.equal(row.audio_probe.probe_ok, true);
+    assert.equal(row.audio_probe.audio_status, "state=running frames=128");
+    assert.match(md, /\| audio_probe \| ok \|/);
+    assert.match(md, /\| audio-wasm64\.summary \| audio-probe \| accept \| - \| 1 \| 0 \| 0 \| - \| wasm64\/0\.04s \| open\/write\/whdr=1\/ok\/frames=128 \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

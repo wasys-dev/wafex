@@ -168,6 +168,8 @@ MILESTONE_SUBSTRINGS = (
     "c000007b",
     "WINE_READY_OK",
     "INPUT_PROBE_",
+    "INPUT_KEY_",
+    "INPUT_MOUSE_",
     "AUDIO_PROBE_",
     "DX9_",
     "DX11_",
