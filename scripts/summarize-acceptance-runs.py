@@ -43,6 +43,10 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
             continue
         bbox = r.get("nonBgBBox")
         px_ok = r.get("pixel_ok")
+        px_dict = r.get("pixel_check") if isinstance(r.get("pixel_check"), dict) else {}
+        colors_ok_raw = r.get("colorsOk", px_dict.get("colorsOk"))
+        present_colors_raw = r.get("presentColors", px_dict.get("presentColors"))
+        present_colors = [str(c) for c in present_colors_raw] if isinstance(present_colors_raw, list) else None
         details.append(
             {
                 "round": r.get("round", idx + 1),
@@ -51,6 +55,8 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
                 "nonBgCount": _fmt_val(r.get("nonBgCount")),
                 "nonBgBBox": json.dumps(bbox) if isinstance(bbox, list) else "-",
                 "pixel_ok": "PASS" if px_ok is True else ("FAIL" if px_ok is False else "-"),
+                "colorsOk": "PASS" if colors_ok_raw is True else ("FAIL" if colors_ok_raw is False else "-"),
+                "presentColors": present_colors,
             }
         )
     return details
@@ -159,20 +165,46 @@ def format_markdown_report(
     if include_round_details:
         detail_rows = [(row["run"], d) for row in rows for d in (row.get("round_details") or [])]
         if detail_rows:
-            lines.extend(
-                [
-                    "",
-                    "## Per-Round Details",
-                    "",
-                    "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok |",
-                    "| --- | ---: | ---: | ---: | ---: | --- | --- |",
-                ]
+            has_cube_colors = any(
+                d.get("colorsOk") in ("PASS", "FAIL") or isinstance(d.get("presentColors"), list)
+                for _, d in detail_rows
             )
-            for run_label, d in detail_rows:
-                lines.append(
-                    f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
-                    f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} |"
+            if has_cube_colors:
+                lines.extend(
+                    [
+                        "",
+                        "## Per-Round Details",
+                        "",
+                        "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok | colors |",
+                        "| --- | ---: | ---: | ---: | ---: | --- | --- | --- |",
+                    ]
                 )
+                for run_label, d in detail_rows:
+                    c_ok = d.get("colorsOk", "-")
+                    c_list = d.get("presentColors")
+                    if isinstance(c_list, list):
+                        c_str = f"{c_ok}({','.join(c_list)})" if c_ok in ("PASS", "FAIL") else ",".join(c_list)
+                    else:
+                        c_str = str(c_ok)
+                    lines.append(
+                        f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
+                        f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} | {c_str} |"
+                    )
+            else:
+                lines.extend(
+                    [
+                        "",
+                        "## Per-Round Details",
+                        "",
+                        "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok |",
+                        "| --- | ---: | ---: | ---: | ---: | --- | --- |",
+                    ]
+                )
+                for run_label, d in detail_rows:
+                    lines.append(
+                        f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
+                        f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} |"
+                    )
     failed_rows = [row for row in rows if not row["ok"] and row["failures"]]
     if failed_rows:
         lines.extend(["", "## Failures"])

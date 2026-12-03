@@ -769,3 +769,110 @@ test("summarize-acceptance-runs.py handles missing input file, empty rounds arra
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py aggregates d3d9-triangle, d3d11-triangle, and d3d11-cube (with colorsOk/presentColors)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-multi-profile-"));
+  try {
+    const d9Path = path.join(dir, "d3d9.json");
+    const d11TriPath = path.join(dir, "d3d11-tri.json");
+    const d11CubePath = path.join(dir, "d3d11-cube.json");
+    const mdOut = path.join(dir, "multi.md");
+    const jsonOut = path.join(dir, "multi.json");
+
+    fs.writeFileSync(
+      d9Path,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-triangle",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+          { round: 2, app_exit: 0, gpu_presents: 12, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+        ],
+        gpu_presents: 22,
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d11TriPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-triangle",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 14, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+        ],
+        gpu_presents: 14,
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d11CubePath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 36269,
+            nonBgBBox: [20, 20, 236, 236],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+          },
+        ],
+        gpu_presents: 10,
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d9Path,
+        d11TriPath,
+        d11CubePath,
+        "--include-round-details",
+        "--sort-by",
+        "profile",
+        "--expect-profile-rounds",
+        "d3d9-triangle=2",
+        "--expect-profile-rounds",
+        "d3d11-triangle=1",
+        "--expect-profile-rounds",
+        "d3d11-cube=1",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.total, 3);
+    assert.deepEqual(
+      agg.rows.map((r) => r.profile),
+      ["d3d11-cube", "d3d11-triangle", "d3d9-triangle"],
+    );
+    assert.equal(agg.rows[0].round_details[0].colorsOk, "PASS");
+    assert.deepEqual(agg.rows[0].round_details[0].presentColors, ["red", "green", "blue", "yellow"]);
+    assert.match(md, /\| run \| round \| gpu_presents \| app_exit \| nonBgCount \| nonBgBBox \| pixel_ok \| colors \|/);
+    assert.match(md, /\| d3d11-cube \| 1 \| 10 \| 0 \| 36269 \| \[20, 20, 236, 236\] \| PASS \| PASS\(red,green,blue,yellow\) \|/);
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d9-triangle>=2, d3d11-triangle>=1, d3d11-cube>=1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
