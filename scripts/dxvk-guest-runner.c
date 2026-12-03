@@ -165,6 +165,7 @@ static int remove_tree_no_follow(const char* path) {
 }
 
 static void scrub_stale_tmp_sockets(void) {
+  (void)umount2("/run/user/0/wine", MNT_DETACH);
   int removed = 0;
   DIR* d = opendir("/tmp");
   if (d) {
@@ -205,9 +206,12 @@ static void scrub_stale_tmp_sockets(void) {
 }
 
 static void setup_wineserver_run_user_bind(void) {
+  struct stat wine0_st;
+  if (stat("/tmp/.wine-0", &wine0_st) != 0 || !S_ISDIR(wine0_st.st_mode)) {
+    log_line("DXVK_WINESERVER_BIND_MOUNT=0 reason=no_tmp_wine0");
+    return;
+  }
   (void)umount2("/run/user/0/wine", MNT_DETACH);
-  mkdir("/tmp/.wine-0", 0700);
-  (void)!chown("/tmp/.wine-0", 0, 0);
   chmod("/tmp/.wine-0", 0700);
   mkdir("/run", 0755);
   mkdir("/run/user", 0755);
@@ -666,7 +670,6 @@ int main(void) {
   chmod("/tmp", 01777);
   (void)!chown("/tmp/wineprefix", 0, 0);
   scrub_stale_tmp_sockets();
-  setup_wineserver_run_user_bind();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
   const int app_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
@@ -803,6 +806,7 @@ int main(void) {
           strcmp(ws_server_dir, expected_server_dir) != 0) {
         log_line("DXVK_WINESERVER_DIR_MISMATCH matched=%s expected=%s", ws_server_dir, expected_server_dir);
       }
+      setup_wineserver_run_user_bind();
     } else {
       if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       if (!ws_exited) {
