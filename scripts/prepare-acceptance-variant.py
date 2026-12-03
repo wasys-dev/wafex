@@ -52,8 +52,16 @@ FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
 
 WINESERVER_TARGET = "/usr/lib/wine/wineserver64"
 WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
+WINESERVER_WASM64_TARGET = "/usr/local/bin/wineserver-wasm64"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
+
+WINESERVER_WASM64_WRAPPER = """#!/bin/sh
+for a in "$@"; do
+  [ "$a" = "-f" ] && exec /usr/local/bin/wineserver-wasm64 "$@"
+done
+exec /usr/local/bin/wineserver-wasm64 -f "$@"
+"""
 
 FAST_WINE_X11_RUN = """#!/bin/sh
 set -eu
@@ -540,7 +548,12 @@ def main() -> None:
                         write_and_verify_file(out_path, bak_host, WINESERVER_BACKUP, "0100755")
                     )
                 verified_entries.append(
-                    write_and_verify_file(out_path, ws_src, WINESERVER_TARGET, "0100755")
+                    write_and_verify_file(out_path, ws_src, WINESERVER_WASM64_TARGET, "0100755")
+                )
+                ws_wrapper = tmp_dir / "wineserver64-wrapper"
+                ws_wrapper.write_text(WINESERVER_WASM64_WRAPPER, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, ws_wrapper, WINESERVER_TARGET, "0100755")
                 )
             for src_p, dst_p, mode_octal in injections:
                 verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
@@ -549,7 +562,7 @@ def main() -> None:
         (["/etc/dxvk-runner-profile"] if args.profile else [])
         + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
-        + ([WINESERVER_TARGET] if ws_src is not None else [])
+        + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
     )
     summary = {

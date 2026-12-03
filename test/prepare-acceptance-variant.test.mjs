@@ -865,13 +865,27 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     assert.match(fontsConf, /\/tmp\/fontconfig-cache/);
     assert.match(debugfsStat(outImg, "/etc/fonts/fonts.conf"), /Mode:\s*0644/);
 
-    // --wineserver-wasm64 backup + injection
+    // --wineserver-wasm64 backup + /usr/local/bin/wineserver-wasm64 + /usr/lib/wine/wineserver64 -f wrapper
     assert.equal(debugfsCat(outImg, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
     assert.match(debugfsStat(outImg, "/usr/lib/wine/wineserver64.x86_64.bak"), /Mode:\s*0755/);
-    assert.equal(debugfsCat(outImg, "/usr/lib/wine/wineserver64").equals(wasmPayload), true);
+    assert.equal(debugfsCat(outImg, "/usr/local/bin/wineserver-wasm64").equals(wasmPayload), true);
+    assert.match(debugfsStat(outImg, "/usr/local/bin/wineserver-wasm64"), /Mode:\s*0755/);
+    const wsWrapperText = debugfsCat(outImg, "/usr/lib/wine/wineserver64").toString("utf8");
     assert.match(debugfsStat(outImg, "/usr/lib/wine/wineserver64"), /Mode:\s*0755/);
+    assert.match(wsWrapperText, /^#!\/bin\/sh$/m);
+    assert.match(wsWrapperText, /exec \/usr\/local\/bin\/wineserver-wasm64 -f "\$@"/);
 
-    // Re-running on outImg preserves existing .x86_64.bak instead of overwriting it with wasmPayload
+    // Verify wrapper appends -f when absent and avoids duplicate -f when already present
+    const testWrapper = path.join(tmpDir, "wineserver64-wrap-test");
+    fs.writeFileSync(
+      testWrapper,
+      wsWrapperText.replace(/exec \/usr\/local\/bin\/wineserver-wasm64/g, "exec /usr/bin/printf '%s\\n'"),
+      { mode: 0o755 },
+    );
+    assert.equal(execFileSync("/bin/sh", [testWrapper, "-p"], { encoding: "utf8" }), "-f\n-p\n");
+    assert.equal(execFileSync("/bin/sh", [testWrapper, "-f", "-p"], { encoding: "utf8" }), "-f\n-p\n");
+
+    // Re-running on outImg preserves existing .x86_64.bak instead of overwriting it with wrapper/wasmPayload
     const wasmServer2 = path.join(tmpDir, "wineserver-wasm64-v2");
     const wasmPayload2 = Buffer.from("\x00asm\x01\x00\x00\x00WASM-WINESERVER-V2");
     fs.writeFileSync(wasmServer2, wasmPayload2);
@@ -882,7 +896,7 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
       { stdio: "pipe" },
     );
     assert.equal(debugfsCat(outImg2, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
-    assert.equal(debugfsCat(outImg2, "/usr/lib/wine/wineserver64").equals(wasmPayload2), true);
+    assert.equal(debugfsCat(outImg2, "/usr/local/bin/wineserver-wasm64").equals(wasmPayload2), true);
 
     // Invalid wineserver magic rejected before cloning
     const badWs = path.join(tmpDir, "bad-ws");
