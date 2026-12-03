@@ -103,6 +103,62 @@ def _extract_wasm_traps(summary: dict[str, object]) -> list[str]:
     return frames
 
 
+def _check_cc_stats_list_timeout(entries: list[object]) -> dict[str, object] | None:
+    dicts = [e for e in entries if isinstance(e, dict)]
+    if not dicts:
+        return None
+    r2_start = None
+    for idx, e in enumerate(dicts):
+        rnd = e.get("round")
+        if isinstance(rnd, int) and not isinstance(rnd, bool) and rnd >= 2:
+            r2_start = idx
+            break
+    scoped = dicts[r2_start:] if r2_start is not None else dicts
+    live_entries = [e for e in scoped if e.get("phase") == "live"]
+    post_entries = [e for e in scoped if e.get("phase") == "post-round"]
+    if not live_entries or not post_entries:
+        return None
+    max_post_hydrated = max((int(e.get("hydratedEntries") or 0) for e in post_entries), default=0)
+    if max_post_hydrated <= 0:
+        return None
+    if all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
+        max_post_ms = max((float(e.get("hydratedMs") or 0.0) for e in post_entries), default=0.0)
+        return {
+            "hydration_timeout": True,
+            "live_workers_zero_hydrated": len(live_entries),
+            "post_round_hydrated_entries": max_post_hydrated,
+            "post_round_hydrated_ms": round(max_post_ms, 1),
+            "message": (
+                f"warm-cache hydration timeout: {len(live_entries)} live worker(s) had hydratedEntries=0 "
+                f"while post-round hydrated {max_post_hydrated} entries in {round(max_post_ms, 1)}ms"
+            ),
+        }
+    return None
+
+
+def _detect_warm_cache_hydration_timeout(summary: dict[str, object]) -> dict[str, object] | None:
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list) and len(rounds) >= 2:
+        for r in rounds[1:]:
+            if isinstance(r, dict):
+                r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+                if isinstance(r_cc, list):
+                    found = _check_cc_stats_list_timeout(r_cc)
+                    if found is not None:
+                        return found
+    top_cc = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
+    if isinstance(top_cc, list):
+        has_r2_marker = any(
+            isinstance(e, dict) and isinstance(e.get("round"), int) and not isinstance(e.get("round"), bool) and e["round"] >= 2
+            for e in top_cc
+        )
+        rounds_count = summary.get("rounds_count")
+        is_multi_round = has_r2_marker or (isinstance(rounds_count, int) and rounds_count >= 2) or (isinstance(rounds, list) and len(rounds) >= 2)
+        if is_multi_round:
+            return _check_cc_stats_list_timeout(top_cc)
+    return None
+
+
 def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | None:
     ws = summary.get("wineserver")
     info: dict[str, object] = dict(ws) if isinstance(ws, dict) else {}
@@ -262,6 +318,9 @@ def extract_run_row(
                     break
     if isinstance(cc_stats, dict):
         row["codeCacheStats"] = cc_stats
+    cc_warn = _detect_warm_cache_hydration_timeout(summary)
+    if cc_warn is not None:
+        row["code_cache_warning"] = cc_warn
     ws_info = _extract_wineserver_info(summary)
     if ws_info is not None:
         row["wineserver"] = ws_info
@@ -434,7 +493,12 @@ def summarize_runs(
     )
     passed = sum(1 for row in rows if row["ok"])
     total = len(rows)
-    return {
+    warnings = [
+        f"{row['run']}: {row['code_cache_warning']['message']}"
+        for row in rows
+        if isinstance(row.get("code_cache_warning"), dict) and row["code_cache_warning"].get("message")
+    ]
+    out: dict[str, object] = {
         "total": total,
         "passed": passed,
         "failed": total - passed,
@@ -443,6 +507,9 @@ def summarize_runs(
         "category_dashboard": summarize_categories(rows),
         "profile_badges": _build_profile_badges(rows),
     }
+    if warnings:
+        out["warnings"] = warnings
+    return out
 
 
 def _format_timing_cell(timing: object) -> str:
@@ -698,6 +765,11 @@ def format_markdown_report(
                 lines.append(f"- `{row['run']}`: failed")
             for trap in row.get("wasm_traps") or []:
                 lines.append(f"  - wasm_trap: `{trap}`")
+    warn_rows = [row for row in rows if isinstance(row.get("code_cache_warning"), dict)]
+    if warn_rows:
+        lines.extend(["", "## Warnings"])
+        for row in warn_rows:
+            lines.append(f"- `{row['run']}`: {row['code_cache_warning']['message']}")
     dashboard = agg.get("category_dashboard") or []
     if dashboard:
         lines.extend(
