@@ -829,3 +829,47 @@ test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory
   assert.equal(api.clipboard_set(4096n, 4), -9);
   assert.equal(api.clipboard_get(8192n, 4), -9);
 });
+
+test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and onSurfaceCreate throw rollback", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  let failCreate = true;
+  const disp = createDisplayImports({
+    memory,
+    maxSurfaces: 1,
+    onSurfaceCreate: () => {
+      if (failCreate) throw new Error("onSurfaceCreate boom");
+    },
+  });
+  const api = disp.imports.fex_disp_v1;
+
+  // 1. Zero / huge / invalid stride dimensions return -22 (-EINVAL)
+  assert.equal(api.surface_create(0, 8, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
+  assert.equal(api.surface_create(8, 0, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
+  assert.equal(api.surface_create(99999, 8, FexDispPixelFormat.ARGB8888, 0n, 400000), -22);
+  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 16), -22);
+
+  // 2. Throwing onSurfaceCreate rolls back maxSurfaces slot so subsequent create succeeds
+  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 32), -22);
+  failCreate = false;
+  const h = api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 0n, 32);
+  assert.ok(h > 0);
+  // maxSurfaces=1 enforced now that slot is occupied
+  assert.equal(api.surface_create(8, 8, FexDispPixelFormat.ARGB8888, 512n, 32), -12); // -ENOMEM
+
+  // 3. Detached/empty memory.buffer returns -22 (-EINVAL) on surface_present and surface_create
+  const origDesc = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
+  let detached = false;
+  Object.defineProperty(memory, "buffer", {
+    get() {
+      return detached ? new ArrayBuffer(0) : origDesc.get.call(this);
+    },
+  });
+  detached = true;
+  assert.equal(api.surface_present(h, 0, 0, 8, 8, 0), -22);
+  detached = false;
+
+  assert.equal(api.surface_destroy(h), 0);
+  assert.equal(api.surface_destroy(h), -9);
+  assert.equal(api.surface_present(h, 0, 0, 8, 8, 0), -9);
+  disp.retire();
+});

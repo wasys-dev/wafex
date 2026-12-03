@@ -552,7 +552,7 @@ export function createDisplayImports({
       return -EINVAL;
     }
     const buffer = refreshSharedMemory(memory, addr + byteLength);
-    if (addr > buffer.byteLength || byteLength > buffer.byteLength - addr) {
+    if (!buffer || addr > buffer.byteLength || byteLength > buffer.byteLength - addr) {
       return -EINVAL;
     }
     const handle = nextHandle++;
@@ -586,14 +586,25 @@ export function createDisplayImports({
     surfaces.set(handle, surface);
     lastSurfaceId = handle;
     lastSurface = surface;
-    onSurfaceCreate?.({
-      handle,
-      width: w,
-      height: h,
-      format: fmt,
-      strideBytes: stride,
-      sharedInputRing,
-    });
+    try {
+      onSurfaceCreate?.({
+        handle,
+        width: w,
+        height: h,
+        format: fmt,
+        strideBytes: stride,
+        sharedInputRing,
+      });
+    } catch {
+      surfaces.delete(handle);
+      surface.rgbaBuffer = null;
+      surface.rgbaU32 = null;
+      if (lastSurfaceId === handle) {
+        lastSurfaceId = -1;
+        lastSurface = null;
+      }
+      return -EINVAL;
+    }
     return handle;
   }
 
@@ -661,7 +672,7 @@ export function createDisplayImports({
     }
 
     const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
-    if (surface.shmAddr + surface.byteLength > buffer.byteLength) {
+    if (!buffer || surface.shmAddr + surface.byteLength > buffer.byteLength) {
       return -EINVAL;
     }
     ensureSurfaceViews(surface, buffer);
@@ -917,7 +928,7 @@ export function createDisplayImports({
       return -EINVAL;
     }
     const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
-    if (surface.shmAddr + surface.byteLength > buffer.byteLength) {
+    if (!buffer || surface.shmAddr + surface.byteLength > buffer.byteLength) {
       return -EINVAL;
     }
     ensureSurfaceViews(surface, buffer);
