@@ -852,3 +852,139 @@ write_png(${JSON.stringify(clearPng)}, False)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py handles --rounds 2 + d3d11-triangle + --gpu-trace + --json-out edge cases", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-2round-trace-"));
+  try {
+    const triPng = path.join(dir, "d3d11.tri.png");
+    const genScript = `
+import pathlib, struct, zlib
+w = h = 256
+rows = []
+for y in range(h):
+    row = bytearray([0])
+    for x in range(w):
+        r, g, b = 16, 32, 64
+        if 40 <= y <= 216:
+            t = (y - 40) / 176.0
+            x_left = 128 - 88 * t
+            x_right = 128 + 88 * t
+            if x_left <= x <= x_right:
+                span = max(1.0, x_right - x_left)
+                u = (x - x_left) / span
+                r = int(round((1.0 - t) * 255))
+                g = int(round((t * u) * 255))
+                b = int(round((t * (1.0 - u)) * 255))
+        row.extend((r, g, b))
+    rows.append(bytes(row))
+raw = b"".join(rows)
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+pathlib.Path(${JSON.stringify(triPng)}).write_bytes(png)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const markers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+    const makeRound = (round, presents) => ({
+      round,
+      result: "PASS",
+      app_exit: 0,
+      markers,
+      gpu_presents_delta: presents,
+      gpu_trace: [`r${round}_submit0`, `r${round}_submit1`],
+      geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 15488, uniq: 42 },
+      png_path: triPng,
+      machine_closed: true,
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+    });
+
+    const evalJson = path.join(dir, "d3d11-2round-trace.json");
+    const jsonOut = path.join(dir, "out", "summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, 10), makeRound(2, 12)],
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        evalJson,
+        "--profile",
+        "d3d11-triangle",
+        "--rounds",
+        "2",
+        "--gpu-trace",
+        "--json-out",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, true);
+    assert.equal(summary.gpu_trace, true);
+    assert.equal(summary.gpu_trace_count, 4);
+    assert.equal(summary.rounds_count, 2);
+
+    // format_acceptance_table surfaces gpu_trace=4 in header when gpu_trace is True
+    const tableOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util, json, pathlib; spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)}); acc = importlib.util.module_from_spec(spec); spec.loader.exec_module(acc); s = json.loads(pathlib.Path(${JSON.stringify(jsonOut)}).read_text()); print(acc.format_acceptance_table(s))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(tableOut, /gpu_trace=4/);
+
+    // Clean exit 2 on --json-out pointing to directory or colliding with --self-test-eval
+    const dirOutRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--json-out", dir],
+      { encoding: "utf8" },
+    );
+    assert.equal(dirOutRes.status, 2);
+    assert.match(dirOutRes.stderr, /--json-out points to a directory/);
+
+    const collideRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--json-out", evalJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(collideRes.status, 2);
+    assert.match(collideRes.stderr, /must not point to the same file/);
+
+    const missingEvalRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", path.join(dir, "missing.json")],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingEvalRes.status, 2);
+    assert.match(missingEvalRes.stderr, /^run-chrome-dxvk-acceptance:/);
+    assert.doesNotMatch(missingEvalRes.stderr, /Traceback/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

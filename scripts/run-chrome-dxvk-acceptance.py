@@ -455,6 +455,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         f"rounds={summary.get('rounds_count')} presents={summary.get('gpu_presents')} "
         f"failures={len(failures)}"
     )
+    if summary.get("gpu_trace") is True:
+        header += f" gpu_trace={summary.get('gpu_trace_count', 0)}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -499,6 +501,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
 def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
     if path is None:
         return
+    if path.exists() and path.is_dir():
+        raise ValueError(f"--json-out points to a directory: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
@@ -1028,8 +1032,14 @@ def main(argv: list[str] | None = None) -> int:
     required_markers = args.require_markers if args.require_markers else list(PROFILE_REQUIRED_MARKERS[args.profile])
 
     if args.self_test_eval is not None:
-        raw = args.self_test_eval.read_text(encoding="utf-8")
-        payload = json.loads(raw)
+        try:
+            if args.json_out is not None and args.json_out.resolve() == args.self_test_eval.resolve():
+                raise ValueError("--json-out must not point to the same file as --self-test-eval")
+            raw = args.self_test_eval.read_text(encoding="utf-8")
+            payload = json.loads(raw)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
+            return 2
         if not isinstance(payload, dict):
             print("run-chrome-dxvk-acceptance: self-test-eval JSON must be an object", file=sys.stderr)
             return 2
@@ -1043,10 +1053,14 @@ def main(argv: list[str] | None = None) -> int:
             expected_rounds=args.rounds if rounds_explicit else None,
             gpu_trace=args.gpu_trace,
         )
-        if args.log_path is not None:
-            args.log_path.parent.mkdir(parents=True, exist_ok=True)
-            args.log_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        write_json_summary(args.json_out, summary)
+        try:
+            if args.log_path is not None:
+                args.log_path.parent.mkdir(parents=True, exist_ok=True)
+                args.log_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            write_json_summary(args.json_out, summary)
+        except (OSError, ValueError) as exc:
+            print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(summary))
         if not ok:
             print("FAIL: " + "; ".join(failures), file=sys.stderr)
