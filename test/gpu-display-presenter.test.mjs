@@ -189,3 +189,62 @@ test("GpuDisplayPresenter degrades safely to backend='none' when no context is a
   assert.equal(presenter.getStats().presentCount, 0);
   presenter.destroy();
 });
+
+test("GpuDisplayPresenter handles WebGL2 context loss/restore, multi-round resize, bounds checks, and idempotent post-destroy guards", () => {
+  const gl = makeMockWebGL2Context();
+  let lost = false;
+  gl.isContextLost = () => lost;
+  const listeners = new Map();
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (kind) => (kind === "webgl2" ? gl : null),
+    addEventListener: (ev, fn) => listeners.set(ev, fn),
+    removeEventListener: (ev, fn) => {
+      if (listeners.get(ev) === fn) listeners.delete(ev);
+    },
+  };
+
+  const presenter = createGpuDisplayPresenter({ canvas });
+  assert.equal(presenter.disp_surface_create(1, 16, 16), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 16, 16, new Uint8Array(16 * 16 * 4)), true);
+
+  // Out-of-bounds or undersized pixels rejected without presenting
+  assert.equal(presenter.disp_surface_present(1, -1, 0, 4, 4, new Uint8Array(64)), false);
+  assert.equal(presenter.disp_surface_present(1, 14, 0, 4, 4, new Uint8Array(64)), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, new Uint8Array(12)), false);
+  assert.equal(presenter.getStats().presentCount, 1);
+
+  // Simulate WebGL2 context loss -> preventDefault called, presents return false
+  let prevented = false;
+  lost = true;
+  listeners.get("webglcontextlost")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(presenter.getStats().contextLost, true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 16, 16, new Uint8Array(16 * 16 * 4)), false);
+  assert.equal(presenter.disp_surface_create(2, 8, 8), false);
+
+  // Simulate WebGL2 context restore -> reallocates texture/program and resumes presents + multi-round resize
+  lost = false;
+  listeners.get("webglcontextrestored")();
+  assert.equal(presenter.getStats().contextLost, false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 16, 16, new Uint8Array(16 * 16 * 4)), true);
+  assert.equal(presenter.disp_surface_create(1, 32, 24), true);
+  assert.equal(canvas.width, 32);
+  assert.equal(canvas.height, 24);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 32, 24, new Uint8Array(32 * 24 * 4)), true);
+  assert.equal(presenter.getStats().presentCount, 3);
+
+  // Idempotent destroy removes listeners and blocks subsequent creates/presents
+  presenter.destroy();
+  presenter.destroy();
+  assert.equal(listeners.size, 0);
+  assert.equal(presenter.getStats().destroyed, true);
+  assert.equal(gl.calls.filter((c) => c[0] === "deleteProgram").length, 1);
+  assert.equal(presenter.disp_surface_create(3, 8, 8), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 32, 24, new Uint8Array(32 * 24 * 4)), false);
+});
