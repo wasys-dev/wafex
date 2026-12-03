@@ -55,8 +55,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
-    if args.hold_ms < 0:
-        parser.error("--hold-ms must be >= 0")
+    if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
+        parser.error("--hold-ms must be between 0 and 4294967295")
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src_path = repo_root / "test" / "fixtures" / "audio-probe-win64.c"

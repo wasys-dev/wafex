@@ -1786,7 +1786,7 @@ export function createVulkanWebGPUExecutor({
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
-    const shadowPushData = state.shadowPushData;
+    let shadowPushData = state.shadowPushData;
     let shadowPushLen = 0;
     const resetDynamicState = () => ({
       cullMode: null,
@@ -4915,9 +4915,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && Number.isFinite(cmd.drawCount) && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
-            const stride = Math.max(16, (Number.isFinite(cmd.stride) ? (cmd.stride || 16) : 16) & ~3);
-            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawStride = Number.isFinite(cmd.stride) && cmd.stride > 0 ? Math.trunc(cmd.stride) : 16;
+            const stride = Math.max(16, rawStride - (rawStride % 4));
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
@@ -4943,9 +4945,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
-            const stride = Math.max(20, (Number.isFinite(cmd.stride) ? (cmd.stride || 20) : 20) & ~3);
-            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawStride = Number.isFinite(cmd.stride) && cmd.stride > 0 ? Math.trunc(cmd.stride) : 20;
+            const stride = Math.max(20, rawStride - (rawStride % 4));
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             const reqCount = Math.min(65536, Math.trunc(cmd.drawCount));
             const maxDraws =
               bufSize > 0
@@ -5426,7 +5430,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const dstMeta = state.imageMeta.get(cmd.dstImageId);
-            if (srcMeta?.format?.startsWith("depth") || dstMeta?.format?.startsWith("depth")) {
+            if (
+              srcMeta?.format?.startsWith("depth") ||
+              dstMeta?.format?.startsWith("depth") ||
+              srcMeta?.format === "stencil8" ||
+              dstMeta?.format === "stencil8" ||
+              srcTex.dimension === "3d" ||
+              (!dstIsSwapchain && dstTex.dimension === "3d")
+            ) {
               break;
             }
             const srcMip = Math.min(cmd.srcMip || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
@@ -5898,21 +5909,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             didDrawSincePush = false;
             state.didDrawSincePush = false;
           }
-          const endByte = cmd.dstOffset + cmd.dataBytes;
-          if (endByte > shadowPushData.byteLength) {
-            const grown = new Uint8Array(Math.max(endByte, shadowPushData.byteLength * 2));
+          const dstOffset = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+          const rawDataLen = cmd.data?.byteLength ?? (Number.isFinite(cmd.dataBytes) ? Math.max(0, Math.trunc(cmd.dataBytes)) : 0);
+          const endByte = Math.min(65536, dstOffset + rawDataLen);
+          const copyLen = Math.max(0, endByte - dstOffset);
+          const alignedEnd = (endByte + 3) & ~3;
+          if (alignedEnd > shadowPushData.byteLength) {
+            const grown = new Uint8Array(Math.max(alignedEnd, shadowPushData.byteLength * 2));
             grown.set(shadowPushData.subarray(0, shadowPushLen));
             shadowPushData = grown;
+            state.shadowPushData = grown;
           }
-          if (cmd.data.byteLength > 0) {
-            shadowPushData.set(cmd.data, cmd.dstOffset);
+          if (copyLen > 0 && cmd.data) {
+            shadowPushData.set(cmd.data.subarray(0, copyLen), dstOffset);
           }
           if (endByte > shadowPushLen) {
             shadowPushLen = endByte;
           }
-          const buf = getPushBuffer(pushSlotIndex, shadowPushLen || endByte);
-          if (buf && shadowPushLen > 0) {
-            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, shadowPushLen)));
+          const alignedWriteLen = (shadowPushLen + 3) & ~3;
+          const buf = getPushBuffer(pushSlotIndex, alignedWriteLen || alignedEnd);
+          if (buf && alignedWriteLen > 0) {
+            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, alignedWriteLen)));
           }
           if (renderPass && activeGraphicsPipelineEntry) {
             bindPushConstantsIfNeeded(renderPass, activeGraphicsPipelineEntry);
@@ -6019,8 +6036,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             const srcMip = Math.min(Math.max(0, cmd.srcMip || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const dstMip = Math.min(Math.max(0, cmd.dstMip || 0), Math.max(0, (dstMeta?.mipLevels || 1) - 1));
-            const srcLayer = Math.min(Math.max(0, cmd.srcLayer || 0), Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
-            const dstLayer = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstLayer || 0), Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
+            const srcIs3d = srcTex.dimension === "3d";
+            const dstIs3d = !dstIsSwapchain && dstTex.dimension === "3d";
+            const rawSrcD = srcMeta?.depthOrLayers || 1;
+            const rawDstD = dstIsSwapchain ? 1 : (dstMeta?.depthOrLayers || 1);
+            const maxSrcD = srcIs3d ? Math.max(1, rawSrcD >> srcMip) : rawSrcD;
+            const maxDstD = dstIs3d ? Math.max(1, rawDstD >> dstMip) : rawDstD;
+            const srcLayer = Math.min(Math.max(0, cmd.srcLayer || 0), Math.max(0, maxSrcD - 1));
+            const dstLayer = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstLayer || 0), Math.max(0, maxDstD - 1));
             const rawSrcW = srcMeta?.width || srcTex.width || 0;
             const rawSrcH = srcMeta?.height || srcTex.height || 0;
             const rawDstW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
@@ -6057,17 +6080,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const isDepthBlit = Boolean(srcFmt?.startsWith("depth") || dstFmt?.startsWith("depth"));
             const dstView = dstIsSwapchain
               ? getFrameSwapchainView()
-              : (dstMip === 0 && dstLayer === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
-                  ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
-                  : dstTex.createView?.({
-                      dimension: "2d",
-                      baseMipLevel: dstMip,
-                      mipLevelCount: 1,
-                      baseArrayLayer: dstLayer,
-                      arrayLayerCount: 1,
-                    }));
+              : (dstIs3d
+                  ? null
+                  : (dstMip === 0 && dstLayer === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
+                      ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
+                      : dstTex.createView?.({
+                          dimension: "2d",
+                          baseMipLevel: dstMip,
+                          mipLevelCount: 1,
+                          baseArrayLayer: dstLayer,
+                          arrayLayerCount: 1,
+                        })));
             let uvRect = null;
-            if (!sameSize && !isDepthBlit) {
+            if (!sameSize && !isDepthBlit && !srcIs3d && !dstIs3d) {
               const uvSrcW = Math.max(1, srcTexW || Math.max(cmd.srcX0, cmd.srcX1));
               const uvSrcH = Math.max(1, srcTexH || Math.max(cmd.srcY0, cmd.srcY1));
               let u0 = cmd.srcX0 / uvSrcW;
@@ -6086,7 +6111,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               uvRect = { u0, v0, u1, v1 };
             }
-            if (!sameSize && !isDepthBlit && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
+            if (!sameSize && !isDepthBlit && !srcIs3d && !dstIs3d && dstView && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             } else if (formatMatches && !flipX && !flipY) {
               ensureEncoder().copyTextureToTexture?.(
@@ -6157,6 +6182,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               let copied = false;
               if (
                 crossBaseFormat &&
+                !srcIs3d &&
+                !dstIs3d &&
                 !srcMeta?.isCompressed &&
                 !dstMeta?.isCompressed &&
                 (srcMeta?.samples || 1) === 1 &&
@@ -6188,7 +6215,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   false,
                 );
               }
-              if (!copied) {
+              if (!copied && !((srcIs3d || dstIs3d) && crossBaseFormat)) {
                 ensureEncoder().copyTextureToTexture?.(
                   { texture: srcTex, mipLevel: srcMip, origin: { x: sx, y: sy, z: sz } },
                   { texture: dstTex, mipLevel: dstMip, origin: { x: dx, y: dy, z: dz } },

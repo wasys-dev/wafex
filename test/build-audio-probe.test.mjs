@@ -65,6 +65,14 @@ test("build-audio-probe.py --dry-run emits manifest and rejects invalid options"
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
     });
@@ -82,6 +90,16 @@ test("build-audio-probe.py --dry-run emits manifest and rejects invalid options"
 test("audio-probe-win64.c uses packed WAVEFORMATEX and waveOut* lifecycle", () => {
   const src = fs.readFileSync(FIXTURE_C, "utf8");
   assert.match(src, /__attribute__\(\(packed\)\)/);
+  assert.match(src, /wfx\.wFormatTag\s*=\s*1;/);
+  assert.match(src, /wfx\.nChannels\s*=\s*1;/);
+  assert.match(src, /wfx\.nSamplesPerSec\s*=\s*44100;/);
+  assert.match(src, /wfx\.wBitsPerSample\s*=\s*16;/);
+  assert.match(src, /wfx\.nBlockAlign\s*=\s*2;/);
+  assert.match(src, /wfx\.nAvgBytesPerSec\s*=\s*88200;/);
+  assert.match(src, /int16_t pcm\[4410\];/);
+  assert.match(src, /AUDIO_PROBE_WHDR_DONE=1\\n/);
+  assert.match(src, /AUDIO_PROBE_WHDR_DONE=0\\n/);
+  assert.match(src, /AUDIO_PROBE_OK\\n/);
   assert.match(src, /waveOutOpen\(/);
   assert.match(src, /waveOutPrepareHeader\(/);
   assert.match(src, /waveOutWrite\(/);

@@ -210,10 +210,11 @@ test("build-d3d11-scene.py consecutive --bcn and --bc3 --dynamic-vb builds are d
   try {
     const combos = [
       { name: "bcn", flags: ["--bcn"], tex: "DXGI_FORMAT_BC1_UNORM" },
+      { name: "bcn_hold2000", flags: ["--bcn", "--hold-ms", "2000"], tex: "DXGI_FORMAT_BC1_UNORM", holdMs: 2000 },
       { name: "bcn_dyn", flags: ["--bcn", "--dynamic-vb"], tex: "DXGI_FORMAT_BC1_UNORM" },
       { name: "bc3", flags: ["--bc3"], tex: "DXGI_FORMAT_BC3_UNORM" },
       { name: "bc3_dyn", flags: ["--bc3", "--dynamic-vb"], tex: "DXGI_FORMAT_BC3_UNORM" },
-      { name: "bc3_dyn_hold2000", flags: ["--bc3", "--dynamic-vb", "--hold-ms", "2000"], tex: "DXGI_FORMAT_BC3_UNORM" },
+      { name: "bc3_dyn_hold2000", flags: ["--bc3", "--dynamic-vb", "--hold-ms", "2000"], tex: "DXGI_FORMAT_BC3_UNORM", holdMs: 2000 },
       { name: "bcn_nodraw", flags: ["--bcn", "--no-draw"], tex: "DXGI_FORMAT_BC1_UNORM" },
       { name: "bc3_dyn_nodraw", flags: ["--bc3", "--dynamic-vb", "--no-draw"], tex: "DXGI_FORMAT_BC3_UNORM" },
     ];
@@ -234,6 +235,8 @@ test("build-d3d11-scene.py consecutive --bcn and --bc3 --dynamic-vb builds are d
       const a = JSON.parse(fs.readFileSync(mfA, "utf8"));
       const b = JSON.parse(fs.readFileSync(mfB, "utf8"));
       assert.equal(a.textureFormat, combo.tex);
+      assert.equal(a.holdMs, combo.holdMs ?? 0);
+      assert.equal(a.defines.D3D11_HOLD_MS, combo.holdMs ?? 0);
       assert.equal(a.sha256, b.sha256);
       assert.equal(seenHashes.has(a.sha256), false, `expected distinct sha256 for ${combo.name}`);
       seenHashes.add(a.sha256);

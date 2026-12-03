@@ -954,6 +954,8 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /maxEntries:\s*16384/);
     assert.match(workerAfter, /maxTotalBytes:\s*64 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
+    assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
+    assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 16384);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 64 * 1024 * 1024);
@@ -2608,6 +2610,18 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
     // Page reset/close closes DB and clears seen; next round opens a fresh DB connection
     globalThis.__fexCloseHostCodeCache();
     assert.equal(dbCloses, 1);
+
+    // code_cache_stats forwards lazyMaterializations & lazyMaterializeMs intact to __fexCodeCacheSink
+    const receivedStats = [];
+    globalThis.__fexCodeCacheSink = (msg) => receivedStats.push(msg);
+    handleMessage({
+      type: "code_cache_stats",
+      stats: { hydratedEntries: 10, lazyMaterializations: 7, lazyMaterializeMs: 12.5, bytesSaved: 4096 },
+    });
+    delete globalThis.__fexCodeCacheSink;
+    assert.equal(receivedStats.length, 1);
+    assert.equal(receivedStats[0].stats.lazyMaterializations, 7);
+    assert.equal(receivedStats[0].stats.lazyMaterializeMs, 12.5);
     handleMessage({
       type: "code_cache_put",
       batch: { dbName: "w149-host-db", clear: false, ops: [{ hash: "h2", op: "put", abiKey: "", bytes: bytesB }] },
@@ -2826,6 +2840,97 @@ test("PersistentCodeCache lazy hydration tracks hits, bytesSaved, retainedBytes,
     cache.clear();
     assert.equal(cache.getStats().lazyMaterializations, 0);
     assert.equal(cache.getStats().lazyMaterializeMs, 0);
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
+test("PersistentCodeCache recompile after maxTotalBytes eviction of lazy hydrated entry preserves lazyMaterializeMs, onPersist, and bytesSaved", async () => {
+  const m1 = makeWasm64Module(1n);
+  const m2 = makeWasm64Module(2n);
+  const m3 = makeWasm64Module(3n);
+  const modBytes = m1.byteLength;
+  const hostStore = new Map([
+    [hashWasmBytes(m1), { hash: hashWasmBytes(m1), abiKey: "", bytes: m1 }],
+    [hashWasmBytes(m2), { hash: hashWasmBytes(m2), abiKey: "", bytes: m2 }],
+    [hashWasmBytes(m3), { hash: hashWasmBytes(m3), abiKey: "", bytes: m3 }],
+  ]);
+  const forwardedBatches = [];
+  const onPersist = (batch) => {
+    forwardedBatches.push(batch);
+    if (batch.clear) hostStore.clear();
+    for (const op of batch.ops) {
+      if (op.op === "delete") hostStore.delete(op.hash);
+      else hostStore.set(op.hash, { hash: op.hash, abiKey: op.abiKey, bytes: new Uint8Array(op.bytes) });
+    }
+  };
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...hostStore.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w153b-lazy-repersist",
+      maxEntries: 16,
+      maxTotalBytes: modBytes * 2,
+      onPersist,
+      compileModule: (bytes) => new WebAssembly.Module(bytes),
+    });
+    await cache.ready;
+    // m1 was evicted during ready by maxTotalBytes; m2 & m3 remain lazy
+    assert.equal(cache.getStats().evictions, 1);
+
+    // Hit m2 -> lazy materialize
+    assert.ok(cache.getOrCompile(m2) instanceof WebAssembly.Module);
+    const msAfterLazy = cache.getStats().lazyMaterializeMs;
+    assert.equal(cache.getStats().lazyMaterializations, 1);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().bytesSaved, modBytes);
+
+    // Miss/recompile m1 (was evicted from mem & persistedHashes) -> evicts m3, re-persists m1 via onPersist
+    assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(cache.getStats().misses, 1);
+    assert.equal(cache.getStats().compileCount, 1);
+    assert.equal(cache.getStats().lazyMaterializations, 1);
+    assert.equal(cache.getStats().lazyMaterializeMs, msAfterLazy);
+    assert.equal(cache.getStats().bytesSaved, modBytes);
+
+    cache.flushSync();
+    assert.ok(forwardedBatches.length >= 1);
+    assert.equal(hostStore.has(hashWasmBytes(m1)), true);
+    assert.equal(hostStore.has(hashWasmBytes(m2)), true);
+    assert.equal(hostStore.has(hashWasmBytes(m3)), false);
+
+    // Subsequent hit on recompiled m1 increments hits & bytesSaved without touching lazyMaterializations
+    assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(cache.getStats().hits, 2);
+    assert.equal(cache.getStats().bytesSaved, modBytes * 2);
+    assert.equal(cache.getStats().lazyMaterializations, 1);
     await cache.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
