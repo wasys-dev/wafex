@@ -868,7 +868,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*2048/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*2048,\s*maxTotalBytes:\s*64 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -942,7 +942,10 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /type:\s*"code_cache_stats"/);
     assert.match(workerAfter, /emit_code_cache_stats/);
     assert.match(workerAfter, /code_cache_publish_count/);
+    assert.match(workerAfter, /maxTotalBytes:\s*64 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 64 * 1024 * 1024);
 
     // 2. Re-running is idempotent (workerPatched: false)
     const out2 = JSON.parse(
@@ -950,6 +953,19 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     );
     assert.equal(out2.ok, true);
     assert.equal(out2.workerPatched, false);
+
+    // 2b. Older patched worker.js missing maxTotalBytes upgrades idempotently
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      workerAfter.replace(/\n\s*maxTotalBytes:\s*64 \* 1024 \* 1024,/, ""),
+      "utf8",
+    );
+    const outUpgrade = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { encoding: "utf8" }),
+    );
+    assert.equal(outUpgrade.ok, true);
+    assert.equal(outUpgrade.workerPatched, true);
+    assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*64 \* 1024 \* 1024/);
 
     // 3. Mismatched helpers in private-code-arena-build.json must fail cleanly
     fs.writeFileSync(

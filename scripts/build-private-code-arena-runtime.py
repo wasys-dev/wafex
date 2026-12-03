@@ -108,6 +108,7 @@ const get_shared_code_cache = () => {
       shared_code_cache = createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
         maxEntries: 2048,
+        maxTotalBytes: 64 * 1024 * 1024,
       });
     } catch {
       return null;
@@ -246,6 +247,7 @@ def stage_arena(source, output):
   dbName?: string;
   abiKey?: string;
   maxEntries?: number;
+  maxTotalBytes?: number;
   compileModule?: (bytes: Uint8Array) => WebAssembly.Module;
 }): {
   backend: string;
@@ -1122,6 +1124,7 @@ def patch_compiled_worker_js(worker_text):
         and "get_shared_code_cache" in worker_text
         and "codeCache: get_shared_code_cache()" in worker_text
         and "emit_code_cache_stats" in worker_text
+        and "maxTotalBytes" in worker_text
     ):
         return worker_text, False
 
@@ -1151,6 +1154,7 @@ const get_shared_code_cache = () => {
             shared_code_cache = createPersistentCodeCache({
                 dbName: "fex-wasm-code-cache",
                 maxEntries: 2048,
+                maxTotalBytes: 64 * 1024 * 1024,
             });
         }
         catch {
@@ -1218,6 +1222,15 @@ const emit_code_cache_stats = (cache) => {
                 });""",
             1,
         )
+
+    if "maxTotalBytes" not in patched:
+        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 2048,'
+        if budget_anchor in patched:
+            patched = patched.replace(
+                budget_anchor,
+                'dbName: "fex-wasm-code-cache",\n                maxEntries: 2048,\n                maxTotalBytes: 64 * 1024 * 1024,',
+                1,
+            )
 
     pub_anchor = "                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),"
     if pub_anchor in patched:
@@ -1334,6 +1347,7 @@ def sync_runtime_dir(args):
         updated_manifest["codeCacheSynced"] = True
         updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
         updated_manifest["codeCacheMaxEntries"] = 2048
+        updated_manifest["codeCacheMaxTotalBytes"] = 64 * 1024 * 1024
         manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
 
     print(
