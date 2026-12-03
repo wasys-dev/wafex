@@ -89,12 +89,17 @@ const OP = {
   CONSTANT_FALSE: 42,
   CONSTANT: 43,
   CONSTANT_COMPOSITE: 44,
+  SPEC_CONSTANT_TRUE: 48,
+  SPEC_CONSTANT_FALSE: 49,
+  SPEC_CONSTANT: 50,
+  SPEC_CONSTANT_COMPOSITE: 51,
   FUNCTION: 54,
   FUNCTION_PARAMETER: 55,
   FUNCTION_END: 56,
   VARIABLE: 59,
   LOAD: 61,
   STORE: 62,
+  COPY_MEMORY: 63,
   ACCESS_CHAIN: 65,
   IN_BOUNDS_ACCESS_CHAIN: 66,
   DECORATE: 71,
@@ -216,6 +221,7 @@ const OP = {
   KILL: 252,
   RETURN: 253,
   RETURN_VALUE: 254,
+  ARRAY_LENGTH: 268,
 };
 
 const STORAGE_CLASS = {
@@ -230,6 +236,7 @@ const STORAGE_CLASS = {
 };
 
 const DECORATION = {
+  SPEC_ID: 1,
   BLOCK: 2,
   BUFFER_BLOCK: 3,
   BUILTIN: 11,
@@ -463,7 +470,8 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.DECORATE: {
         const d = getDeco(words[pos + 1]);
         const kind = words[pos + 2];
-        if (kind === DECORATION.BLOCK) d.block = true;
+        if (kind === DECORATION.SPEC_ID) d.specId = words[pos + 3];
+        else if (kind === DECORATION.BLOCK) d.block = true;
         else if (kind === DECORATION.BUFFER_BLOCK) d.bufferBlock = true;
         else if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
         else if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 3];
@@ -536,16 +544,36 @@ export function translateSpirvToWgsl(bytes, _info) {
         types.set(words[pos + 1], { kind: "fn", ret: words[pos + 2] });
         break;
       case OP.CONSTANT_TRUE:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], value: true });
+      case OP.SPEC_CONSTANT_TRUE:
+        constants.set(words[pos + 2], {
+          typeId: words[pos + 1],
+          value: true,
+          isSpec: op === OP.SPEC_CONSTANT_TRUE,
+        });
         break;
       case OP.CONSTANT_FALSE:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], value: false });
+      case OP.SPEC_CONSTANT_FALSE:
+        constants.set(words[pos + 2], {
+          typeId: words[pos + 1],
+          value: false,
+          isSpec: op === OP.SPEC_CONSTANT_FALSE,
+        });
         break;
       case OP.CONSTANT:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], rawWords: words.subarray(pos + 3, nextPos) });
+      case OP.SPEC_CONSTANT:
+        constants.set(words[pos + 2], {
+          typeId: words[pos + 1],
+          rawWords: words.subarray(pos + 3, nextPos),
+          isSpec: op === OP.SPEC_CONSTANT,
+        });
         break;
       case OP.CONSTANT_COMPOSITE:
-        constants.set(words[pos + 2], { typeId: words[pos + 1], composite: words.subarray(pos + 3, nextPos) });
+      case OP.SPEC_CONSTANT_COMPOSITE:
+        constants.set(words[pos + 2], {
+          typeId: words[pos + 1],
+          composite: words.subarray(pos + 3, nextPos),
+          isSpec: op === OP.SPEC_CONSTANT_COMPOSITE,
+        });
         break;
       case OP.VARIABLE: {
         const v = { ptrTypeId: words[pos + 1], id: words[pos + 2], storageClass: words[pos + 3] };
@@ -915,8 +943,15 @@ export function translateSpirvToWgsl(bytes, _info) {
   const exprs = new Map();
   const sampledImageExprs = new Map();
   const ptrChains = new Map();
-  for (const cId of constants.keys()) {
-    exprs.set(cId, formatConst(cId));
+  for (const [cId, c] of constants.entries()) {
+    const deco = getDeco(cId);
+    if (c.isSpec && deco.specId !== undefined) {
+      const sName = sanitizeIdent(names.get(cId), `spec_${deco.specId}_${cId}`);
+      lines.unshift(`@id(${deco.specId}) override ${sName}: ${formatType(c.typeId)} = ${formatConst(cId)};`);
+      exprs.set(cId, sName);
+    } else {
+      exprs.set(cId, formatConst(cId));
+    }
   }
   for (const v of vars.values()) {
     if (v.wgslName) {
@@ -1033,6 +1068,19 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.STORE:
         lines.push(`  ${resolvePtrExpr(w[0])} = ${getVal(w[1])};`);
         break;
+      case OP.COPY_MEMORY:
+        lines.push(`  ${resolvePtrExpr(w[0])} = ${resolvePtrExpr(w[1])};`);
+        break;
+      case OP.ARRAY_LENGTH: {
+        const basePtr = ptrChains.get(w[2]);
+        if (!basePtr) throw new Error(`SpirvToWgsl: ArrayLength on unknown pointer %${w[2]}`);
+        const mIdx = w[3] >>> 0;
+        const mName = sanitizeIdent(memberNames.get(basePtr.typeId)?.get(mIdx), `m${mIdx}`);
+        const call = `arrayLength(&${basePtr.expr}.${mName})`;
+        const resWgsl = formatType(w[0]);
+        emitLet(w[1], w[0], resWgsl === "i32" ? `i32(${call})` : call);
+        break;
+      }
       case OP.COMPOSITE_CONSTRUCT:
         emitLet(w[1], w[0], `${formatType(w[0])}(${Array.from(w.slice(2)).map(getVal).join(", ")})`);
         break;

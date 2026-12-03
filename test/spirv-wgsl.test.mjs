@@ -613,3 +613,62 @@ test("SpirvToWgsl translates Dref shadow sampling, OpImageWrite storage textures
   assert.match(csWgsl, /firstTrailingBit\(/);
   assert.match(csWgsl, /firstLeadingBit\(/);
 });
+
+test("SpirvToWgsl translates SpecConstants, OpArrayLength on SSBO, OpCopyMemory, and Matrix/Vector multiplies", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 40, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 5, 1, 0x6e69616d, 0), // OpEntryPoint GLCompute %1 "main"
+    ...op(16, 1, 17, 1, 1, 1),
+    ...op(71, 20, 1, 0), // OpDecorate %20 SpecId 0
+    ...op(71, 21, 1, 1), // OpDecorate %21 SpecId 1
+    ...op(71, 11, 2), // Block
+    ...op(72, 11, 0, 35, 0), // Offset 0
+    ...op(71, 22, 34, 0), // DescriptorSet 0
+    ...op(71, 22, 33, 0), // Binding 0
+    ...op(19, 2), // void
+    ...op(33, 3, 2), // fn() -> void
+    ...op(20, 4), // bool
+    ...op(21, 5, 32, 0), // u32
+    ...op(22, 6, 32), // f32
+    ...op(23, 7, 6, 4), // vec4<f32>
+    ...op(24, 8, 7, 4), // mat4x4<f32>
+    ...op(29, 10, 5), // runtime array<u32>
+    ...op(30, 11, 10), // struct { array<u32> }
+    ...op(32, 12, 12, 11), // ptr StorageBuffer %11
+    ...op(32, 13, 7, 5), // ptr Function u32
+    ...op(59, 12, 22, 12), // %22 = SSBO var
+    ...op(48, 4, 20), // %20 = OpSpecConstantTrue
+    ...op(50, 5, 21, 42), // %21 = OpSpecConstant u32 42
+    ...op(43, 6, 23, floatBits(1.0)), // 1.0
+    ...op(44, 7, 24, 23, 23, 23, 23), // vec4<f32>(1,1,1,1)
+    ...op(44, 8, 25, 24, 24, 24, 24), // mat4x4<f32>
+    ...op(54, 2, 1, 0, 3),
+    ...op(59, 13, 26, 7), // local var %26: u32
+    ...op(59, 13, 27, 7), // local var %27: u32
+    ...op(248, 28),
+    ...op(62, 26, 21), // OpStore %26 %21 (spec constant)
+    ...op(63, 27, 26), // OpCopyMemory %27 %26
+    ...op(268, 5, 29, 22, 0), // OpArrayLength %5 %29 %22 0
+    ...op(144, 7, 30, 24, 25), // OpVectorTimesMatrix
+    ...op(145, 7, 31, 25, 24), // OpMatrixTimesVector
+    ...op(146, 8, 32, 25, 25), // OpMatrixTimesMatrix
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /@id\(0\) override \w+: bool = true;/);
+  assert.match(wgsl, /@id\(1\) override \w+: u32 = 42u;/);
+  assert.match(wgsl, /arrayLength\(&buf_22\.m0\)/);
+  assert.match(wgsl, /loc_27 = loc_26;/);
+  assert.match(wgsl, /\(vec4<f32>\(.*\) \* mat4x4<f32>\(/);
+  assert.match(wgsl, /\(mat4x4<f32>\(.*\) \* vec4<f32>\(/);
+  assert.match(wgsl, /\(mat4x4<f32>\(.*\) \* mat4x4<f32>\(/);
+});
