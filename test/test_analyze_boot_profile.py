@@ -274,6 +274,32 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Code Cache Stats", md)
         self.assertIn('"hits": 95', md)
 
+    def test_slow_sys_by_nr_and_top5_markdown(self) -> None:
+        log = "\n".join(
+            [
+                "[+  1.00s] [fex-slow-sys] tid=10 ms=100 sys=202 mod=libc.so.6+0x1",
+                "[+  2.00s] [fex-slow-sys] tid=10 ms=400 sys=202 mod=ntdll.so+0x2",
+                "[+  3.00s] [fex-slow-sys] tid=11 ms=900 sys=0 mod=libc.so.6+0x3",
+                "[+  4.00s] [fex-slow-sys] tid=12 ms=300 sys=232 mod=libX11.so+0x4",
+                "[+  5.00s] [fex-slow-sys] tid=13 ms=50 sys=1 mod=libc.so.6+0x5",
+                "[+  6.00s] [fex-slow-sys] tid=14 ms=20 sys=3 mod=libc.so.6+0x6",
+                "[+  7.00s] [fex-slow-sys] tid=15 ms=10 sys=257 mod=libc.so.6+0x7",
+            ]
+        )
+        report = mod.parse_boot_log_text(log)
+        by_nr = report["slow_sys_by_nr"]
+        self.assertEqual([r["sys"] for r in by_nr], ["0", "202", "232", "1", "3", "257"])
+        self.assertEqual(by_nr[0], {"sys": "0", "ms": 900, "count": 1, "max_ms": 900})
+        self.assertEqual(by_nr[1], {"sys": "202", "ms": 500, "count": 2, "max_ms": 400})
+        self.assertEqual(report["slow_sys"]["by_nr"], by_nr)
+
+        md = mod.format_markdown_report(report)
+        self.assertIn("### `[fex-slow-sys]` Top-5 Syscalls", md)
+        self.assertIn("| 0 | 900 | 1 | 900 |", md)
+        self.assertIn("| 202 | 500 | 2 | 400 |", md)
+        self.assertIn("| 232 | 300 | 1 | 300 |", md)
+        self.assertNotIn("| 257 | 10 | 1 | 10 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

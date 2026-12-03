@@ -59,6 +59,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_milestones: set[str] = set()
 
     slow_by_sys_mod: dict[tuple[str, str], dict[str, Any]] = {}
+    slow_by_nr: dict[str, dict[str, Any]] = {}
     slow_by_sys: dict[str, int] = defaultdict(int)
     slow_by_mod: dict[str, int] = defaultdict(int)
     total_slow_sys_ms = 0
@@ -133,6 +134,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             entry = slow_by_sys_mod.setdefault(key, {"sys": sys_num, "module": mod, "ms": 0, "count": 0})
             entry["ms"] += ms
             entry["count"] += 1
+            nr_entry = slow_by_nr.setdefault(sys_num, {"sys": sys_num, "ms": 0, "count": 0, "max_ms": 0})
+            nr_entry["ms"] += ms
+            nr_entry["count"] += 1
+            if ms > nr_entry["max_ms"]:
+                nr_entry["max_ms"] = ms
             continue
 
         if m := RE_SPIN_SYS.search(line):
@@ -160,6 +166,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 total_mmap_eexist += 1
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
+    slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
     spin_list = [
         {"module": mod, "hits": v["hits"], "syscalls": v["syscalls"]}
         for mod, v in sorted(spin_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
@@ -179,9 +186,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "slow_sys": {
             "total_ms": total_slow_sys_ms,
             "by_sys_module": slow_sys_list,
+            "by_nr": slow_sys_by_nr_list,
             "by_sys": dict(sorted(slow_by_sys.items(), key=lambda kv: (-kv[1], kv[0]))),
             "by_module": dict(sorted(slow_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))),
         },
+        "slow_sys_by_nr": slow_sys_by_nr_list,
         "spin_sys": {
             "total_hits": sum(v["hits"] for v in spin_list),
             "by_module": spin_list,
@@ -276,6 +285,17 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| {row['sys']} | `{row['module']}` | {row['ms']} | {row['count']} |")
     if not report["slow_sys"]["by_sys_module"]:
         lines.append("| - | (none) | 0 | 0 |")
+
+    lines += [
+        "",
+        "### `[fex-slow-sys]` Top-5 Syscalls",
+        "| sys | ms | count | max_ms |",
+        "| ---: | ---: | ---: | ---: |",
+    ]
+    for row in report.get("slow_sys_by_nr", [])[:5]:
+        lines.append(f"| {row['sys']} | {row['ms']} | {row['count']} | {row['max_ms']} |")
+    if not report.get("slow_sys_by_nr"):
+        lines.append("| - | 0 | 0 | 0 |")
 
     lines += [
         "",
