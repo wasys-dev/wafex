@@ -1482,3 +1482,62 @@ test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrate
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("DisplayImports poll_events(0, ...) drains browser input-probe sequence from sharedInputRing for Xwayland", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const disp = createDisplayImports({ memory });
+  const ring = disp.sharedInputRing;
+  assert.ok(ring, "expected sharedInputRing");
+
+  const words = new Int32Array(ring);
+  const view = new DataView(ring);
+  const capacity = words[2] >>> 0;
+  assert.ok(capacity >= 16);
+
+  const pushDomEvent = (ev) => {
+    const head = Atomics.load(words, 0) >>> 0;
+    const tail = Atomics.load(words, 1) >>> 0;
+    assert.ok(((tail - head) >>> 0) < capacity);
+    const off = 16 + ((tail % capacity) >>> 0) * 32;
+    view.setUint32(off + 0, ev.type >>> 0, true);
+    view.setUint32(off + 4, (ev.timestampMs ?? 0) >>> 0, true);
+    view.setInt32(off + 8, (ev.keyOrButton ?? 0) | 0, true);
+    view.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
+    view.setInt32(off + 16, (ev.x ?? 0) | 0, true);
+    view.setInt32(off + 20, (ev.y ?? 0) | 0, true);
+    view.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
+    view.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
+    Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
+  };
+
+  pushDomEvent({ type: FexDispEventType.MOUSE_MOTION, timestampMs: 10, x: 128, y: 128 });
+  pushDomEvent({ type: FexDispEventType.MOUSE_BUTTON_DOWN, timestampMs: 11, keyOrButton: 1, x: 128, y: 128 });
+  pushDomEvent({ type: FexDispEventType.MOUSE_BUTTON_UP, timestampMs: 12, keyOrButton: 1, x: 128, y: 128 });
+  pushDomEvent({ type: FexDispEventType.KEY_DOWN, timestampMs: 13, keyOrButton: 30 });
+  pushDomEvent({ type: FexDispEventType.KEY_UP, timestampMs: 14, keyOrButton: 30 });
+
+  const guestRingPtr = 4096;
+  const guestView = new DataView(memory.buffer, guestRingPtr);
+  guestView.setUint32(0, 0, true);
+  guestView.setUint32(4, 0, true);
+  guestView.setUint32(8, 64, true);
+
+  const count = disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 64);
+  assert.equal(count, 5);
+
+  const readEv = (i) => {
+    const off = 16 + i * 32;
+    return {
+      type: guestView.getUint32(off + 0, true),
+      keyOrButton: guestView.getInt32(off + 8, true),
+      x: guestView.getInt32(off + 16, true),
+      y: guestView.getInt32(off + 20, true),
+    };
+  };
+  assert.deepEqual(readEv(0), { type: FexDispEventType.MOUSE_MOTION, keyOrButton: 0, x: 128, y: 128 });
+  assert.deepEqual(readEv(1), { type: FexDispEventType.MOUSE_BUTTON_DOWN, keyOrButton: 1, x: 128, y: 128 });
+  assert.deepEqual(readEv(2), { type: FexDispEventType.MOUSE_BUTTON_UP, keyOrButton: 1, x: 128, y: 128 });
+  assert.deepEqual(readEv(3), { type: FexDispEventType.KEY_DOWN, keyOrButton: 30, x: 0, y: 0 });
+  assert.deepEqual(readEv(4), { type: FexDispEventType.KEY_UP, keyOrButton: 30, x: 0, y: 0 });
+  disp.retire();
+});
