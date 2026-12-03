@@ -157,10 +157,13 @@ export function createPersistentCodeCache({
   let idbTransactions = 0;
   let idbCommittedTransactions = 0;
   let idbDroppedPendingOps = 0;
+  let idbDeduplicatedPuts = 0;
   let txEpoch = 0;
   const BATCH_FLUSH_THRESHOLD = 64;
+  const MAX_PERSISTED_HASHES = 32768;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
+  const persistedHashes = new Set();
   let queuedBytes = 0;
   let queuedClear = false;
   let flushScheduled = false;
@@ -289,6 +292,9 @@ export function createPersistentCodeCache({
                 if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
               }
               mem.set(key, entry);
+              if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+                persistedHashes.add(key);
+              }
               totalBytes += entry.byteLength;
               lastKey = key;
               lastEntry = entry;
@@ -397,16 +403,24 @@ export function createPersistentCodeCache({
             idbErrors += 1;
           } else {
             idbCommittedTransactions += 1;
+            if (doClear) persistedHashes.clear();
             for (let i = 0; i < ops.length; i++) {
               const [hash, item] = ops[i];
-              if (item.op === "put" && item.bytes) {
-                const entry = mem.get(hash);
-                if (entry && entry.bytes === item.bytes) {
-                  entry.bytes = null;
-                  entry.words = null;
-                  retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+              if (item.op === "delete") {
+                persistedHashes.delete(hash);
+              } else if (item.op === "put") {
+                if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+                  persistedHashes.add(hash);
                 }
-                item.bytes = null;
+                if (item.bytes) {
+                  const entry = mem.get(hash);
+                  if (entry && entry.bytes === item.bytes) {
+                    entry.bytes = null;
+                    entry.words = null;
+                    retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+                  }
+                  item.bytes = null;
+                }
               }
             }
           }
@@ -442,35 +456,50 @@ export function createPersistentCodeCache({
 
   function forwardPersistBatch(doClear, ops) {
     if (typeof onPersist !== "function") return false;
-    idbTransactions += 1;
-    try {
-      const payloadOps = new Array(ops.length);
-      for (let i = 0; i < ops.length; i++) {
-        const [hash, item] = ops[i];
-        payloadOps[i] =
-          item.op === "delete"
-            ? { hash, op: "delete" }
-            : { hash, op: "put", abiKey: expectedAbiKey, bytes: item.bytes };
-      }
-      onPersist({ dbName, clear: doClear, ops: payloadOps });
-      idbCommittedTransactions += 1;
-      for (let i = 0; i < ops.length; i++) {
-        const [hash, item] = ops[i];
-        if (item.op === "put" && item.bytes) {
-          const entry = mem.get(hash);
-          if (entry && entry.bytes === item.bytes) {
-            entry.bytes = null;
-            entry.words = null;
-            retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
-          }
-          item.bytes = null;
+    if (!doClear && ops.length === 0) return true;
+    const totalChunks = ops.length === 0 ? 1 : Math.ceil(ops.length / BATCH_FLUSH_THRESHOLD);
+    for (let c = 0; c < totalChunks; c++) {
+      const start = c * BATCH_FLUSH_THRESHOLD;
+      const end = Math.min(ops.length, start + BATCH_FLUSH_THRESHOLD);
+      const chunkClear = c === 0 && doClear;
+      idbTransactions += 1;
+      try {
+        const payloadOps = new Array(end - start);
+        for (let i = start; i < end; i++) {
+          const [hash, item] = ops[i];
+          payloadOps[i - start] =
+            item.op === "delete"
+              ? { hash, op: "delete" }
+              : { hash, op: "put", abiKey: expectedAbiKey, bytes: item.bytes };
         }
+        onPersist({ dbName, clear: chunkClear, ops: payloadOps });
+        idbCommittedTransactions += 1;
+        if (chunkClear) persistedHashes.clear();
+        for (let i = start; i < end; i++) {
+          const [hash, item] = ops[i];
+          if (item.op === "delete") {
+            persistedHashes.delete(hash);
+          } else if (item.op === "put") {
+            if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+              persistedHashes.add(hash);
+            }
+            if (item.bytes) {
+              const entry = mem.get(hash);
+              if (entry && entry.bytes === item.bytes) {
+                entry.bytes = null;
+                entry.words = null;
+                retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+              }
+              item.bytes = null;
+            }
+          }
+        }
+      } catch {
+        idbErrors += 1;
+        return false;
       }
-      return true;
-    } catch {
-      idbErrors += 1;
-      return false;
     }
+    return true;
   }
 
   async function drainQueuedWrites() {
@@ -534,11 +563,13 @@ export function createPersistentCodeCache({
   }
 
   function deleteEntry(hash) {
+    persistedHashes.delete(hash);
     setQueuedOp(hash, { op: "delete" });
     scheduleBatchFlush();
   }
 
   function clearIdbStore() {
+    persistedHashes.clear();
     queuedWrites.clear();
     queuedBytes = 0;
     queuedClear = true;
@@ -546,6 +577,16 @@ export function createPersistentCodeCache({
   }
 
   function persistEntry(hash, bytes) {
+    if (persistedHashes.has(hash)) {
+      idbDeduplicatedPuts += 1;
+      const entry = mem.get(hash);
+      if (entry && entry.bytes === bytes) {
+        entry.bytes = null;
+        entry.words = null;
+        retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+      }
+      return;
+    }
     setQueuedOp(hash, { op: "put", bytes });
     scheduleBatchFlush();
   }
@@ -710,6 +751,8 @@ export function createPersistentCodeCache({
     idbTransactions = 0;
     idbCommittedTransactions = 0;
     idbDroppedPendingOps = 0;
+    idbDeduplicatedPuts = 0;
+    persistedHashes.clear();
     if (canPersist && !closed) {
       clearIdbStore();
     }
@@ -765,6 +808,7 @@ export function createPersistentCodeCache({
       await flush();
       closed = true;
       mem.clear();
+      persistedHashes.clear();
       totalBytes = 0;
       retainedBytes = 0;
       lastKey = null;
@@ -816,6 +860,7 @@ export function createPersistentCodeCache({
       idbCommittedTransactions: committedTx,
       idbPendingOps: queuedWrites.size,
       idbDroppedPendingOps,
+      idbDeduplicatedPuts,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };
