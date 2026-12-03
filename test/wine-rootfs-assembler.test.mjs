@@ -2163,3 +2163,66 @@ test("assemble-wine-rootfs.py --dxvk-config stages /etc/dxvk.conf and sets DXVK_
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("disable_heavy_autostart_services strips winemenubuilder from user.reg and disables extended services", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-userreg-autostart-"));
+  try {
+    const preseed = path.join(tmpDir, "preseed");
+    fs.mkdirSync(path.join(preseed, "drive_c/windows/system32"), { recursive: true });
+    fs.writeFileSync(path.join(preseed, "drive_c/windows/system32/kernel32.dll"), "PE");
+    fs.writeFileSync(
+      path.join(preseed, "system.reg"),
+      [
+        "WINE REGISTRY Version 2",
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\BITS] 1700000000",
+        '"Start"=dword:00000002',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\fontcache] 1700000000",
+        '"Start"=dword:00000002',
+        "",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(preseed, "user.reg"),
+      [
+        "WINE REGISTRY Version 2",
+        "",
+        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run] 1700000000",
+        '"winemenubuilder.exe"="C:\\\\windows\\\\system32\\\\winemenubuilder.exe -a -r"',
+        '"KeepApp"="C:\\\\windows\\\\system32\\\\keep.exe"',
+        "",
+      ].join("\n"),
+    );
+
+    const workDir = path.join(tmpDir, "work");
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--preseed-prefix",
+      preseed,
+    ]);
+
+    const sysReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/system.reg"), "utf8");
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\BITS\] 1700000000\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\fontcache\] 1700000000\n"Start"=dword:00000004/);
+
+    const userReg = fs.readFileSync(path.join(workDir, "rootfs/tmp/wineprefix/user.reg"), "utf8");
+    assert.doesNotMatch(userReg, /winemenubuilder/i);
+    assert.match(userReg, /"KeepApp"="C:\\\\windows\\\\system32\\\\keep\.exe"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prestart, and 3s explorer sleep readiness", () => {
+  const runnerSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/dxvk-guest-runner.c"), "utf8");
+  assert.match(runnerSrc, /DXVK_RUNNER_DEBUG/);
+  assert.match(runnerSrc, /setenv\("FEX_WL_DEBUG", debug_mode \? "1" : "0", 1\)/);
+  assert.match(runnerSrc, /setenv\("FEX_WASM_TRACE_SPIN", debug_mode \? "1" : "0", 1\)/);
+  assert.match(runnerSrc, /setenv\("FEX_VK_DEBUG", debug_mode \? "1" : "0", 1\)/);
+  assert.match(runnerSrc, /"-all,trace\+explorer"/);
+  assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-p"/);
+  assert.match(runnerSrc, /reason=sleep3/);
+});

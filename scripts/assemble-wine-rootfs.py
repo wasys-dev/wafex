@@ -657,6 +657,11 @@ HEAVY_AUTOSTART_SERVICES = {
     "winmgmt",
     "termsrv",
     "wuauserv",
+    "bits",
+    "cryptsvc",
+    "fontcache",
+    "msiserver",
+    "stisvc",
 }
 
 _SERVICE_SECTION_RE = re.compile(
@@ -674,36 +679,61 @@ _WINEMENUBUILDER_VAL_RE = re.compile(
 )
 
 
-def disable_heavy_autostart_services(prefix_dir: Path) -> int:
-    sys_reg = prefix_dir / "system.reg"
-    if not sys_reg.is_file():
+def _strip_autorun_winemenubuilder(reg_path: Path) -> int:
+    if not reg_path.is_file():
         return 0
-    lines = sys_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = reg_path.read_text(encoding="utf-8", errors="replace").splitlines()
     out_lines = []
-    in_target_service = False
     in_autorun_section = False
-    rewritten = 0
+    removed = 0
     for line in lines:
         if line.startswith("["):
-            match = _SERVICE_SECTION_RE.match(line)
-            in_target_service = bool(match and match.group(1).lower() in HEAVY_AUTOSTART_SERVICES)
             in_autorun_section = bool(_AUTORUN_SECTION_RE.match(line))
             out_lines.append(line)
             continue
-        if in_target_service:
-            start_match = _START_AUTO_RE.match(line)
-            if start_match:
-                out_lines.append(f"{start_match.group(1)}00000004{start_match.group(2)}")
-                rewritten += 1
-                continue
         if in_autorun_section and (
             _WINEMENUBUILDER_VAL_RE.match(line) or "winemenubuilder.exe" in line.lower()
         ):
-            rewritten += 1
+            removed += 1
             continue
         out_lines.append(line)
-    if rewritten > 0:
-        sys_reg.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    if removed > 0:
+        reg_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return removed
+
+
+def disable_heavy_autostart_services(prefix_dir: Path) -> int:
+    rewritten = 0
+    sys_reg = prefix_dir / "system.reg"
+    if sys_reg.is_file():
+        lines = sys_reg.read_text(encoding="utf-8", errors="replace").splitlines()
+        out_lines = []
+        in_target_service = False
+        in_autorun_section = False
+        sys_rewritten = 0
+        for line in lines:
+            if line.startswith("["):
+                match = _SERVICE_SECTION_RE.match(line)
+                in_target_service = bool(match and match.group(1).lower() in HEAVY_AUTOSTART_SERVICES)
+                in_autorun_section = bool(_AUTORUN_SECTION_RE.match(line))
+                out_lines.append(line)
+                continue
+            if in_target_service:
+                start_match = _START_AUTO_RE.match(line)
+                if start_match:
+                    out_lines.append(f"{start_match.group(1)}00000004{start_match.group(2)}")
+                    sys_rewritten += 1
+                    continue
+            if in_autorun_section and (
+                _WINEMENUBUILDER_VAL_RE.match(line) or "winemenubuilder.exe" in line.lower()
+            ):
+                sys_rewritten += 1
+                continue
+            out_lines.append(line)
+        if sys_rewritten > 0:
+            sys_reg.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        rewritten += sys_rewritten
+    rewritten += _strip_autorun_winemenubuilder(prefix_dir / "user.reg")
     return rewritten
 
 

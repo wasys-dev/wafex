@@ -96,6 +96,11 @@ static void log_line(const char* fmt, ...) {
   }
 }
 
+static int env_flag_enabled(const char* name) {
+  const char* v = getenv(name);
+  return v && strcmp(v, "1") == 0;
+}
+
 static int has_x0(void) {
   struct stat st;
   return stat("/tmp/.X11-unix/X0", &st) == 0;
@@ -327,13 +332,14 @@ int main(void) {
   chmod("/tmp", 01777);
   (void)!chown("/tmp/wineprefix", 0, 0);
 
+  const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG");
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
   setenv("HOME", "/root", 1);
   setenv("WINEPREFIX", "/tmp/wineprefix", 1);
   setenv("WINEARCH", "win64", 1);
   setenv("WINE_DISABLE_BOOT", "1", 1);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
-  setenv("FEX_WL_DEBUG", "1", 1);
+  setenv("FEX_WL_DEBUG", debug_mode ? "1" : "0", 1);
 
   int xw_pipe[2];
   if (pipe2(xw_pipe, O_NONBLOCK) != 0) {
@@ -354,6 +360,23 @@ int main(void) {
   }
   close(xw_pipe[1]);
   log_line("DXVK_XWAYLAND_PID=%d", xw_pid);
+
+  /* Pre-launch persistent wineserver64 in parallel with Xwayland startup */
+  if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") && access("/usr/lib/wine/wineserver64", X_OK) == 0) {
+    pid_t ws_pid = fork();
+    if (ws_pid == 0) {
+      if (!debug_mode) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+          dup2(devnull, STDOUT_FILENO);
+          dup2(devnull, STDERR_FILENO);
+          close(devnull);
+        }
+      }
+      execl("/usr/lib/wine/wineserver64", "wineserver64", "-p", (char*)NULL);
+      _exit(127);
+    }
+  }
 
   int xw_ready = 0;
   for (int i = 0; i < 600; ++i) {
@@ -385,7 +408,7 @@ int main(void) {
     close(exp_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
-    setenv("WINEDEBUG", "err+all,warn+x11drv,trace+explorer", 1);
+    setenv("WINEDEBUG", debug_mode ? "err+all,warn+x11drv,trace+explorer" : "-all,trace+explorer", 1);
     execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
           "C:\\windows\\system32\\explorer.exe", "/desktop", (char*)NULL);
     _exit(127);
@@ -397,7 +420,8 @@ int main(void) {
   clock_gettime(CLOCK_MONOTONIC, &exp_t0);
   int saw_work_area = 0;
   int saw_rpcss = 0;
-  int exp_sleep_streak = 0;
+  int sleep_started = 0;
+  time_t sleep_start_sec = 0;
   int exp_next_proc = 30;
   int explorer_ready = 0;
   for (;;) {
@@ -417,29 +441,31 @@ int main(void) {
     }
     if (saw_work_area) {
       if (saw_rpcss) {
-        sleep(2);
+        usleep(200000);
         stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
         stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
-        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e + 2);
+        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e);
         explorer_ready = 1;
         break;
       }
       if (explorer_is_sleeping()) {
-        exp_sleep_streak++;
-        if (exp_sleep_streak >= 10) {
-          log_line("DXVK_EXPLORER_READY=1 reason=sleep10 elapsed=%ds", e);
+        if (!sleep_started) {
+          sleep_started = 1;
+          sleep_start_sec = now.tv_sec;
+        } else if ((int)(now.tv_sec - sleep_start_sec) >= 3) {
+          log_line("DXVK_EXPLORER_READY=1 reason=sleep3 elapsed=%ds", e);
           explorer_ready = 1;
           break;
         }
       } else {
-        exp_sleep_streak = 0;
+        sleep_started = 0;
       }
     }
     if (e >= 720) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
-    sleep(1);
+    usleep(200000);
   }
 
   /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
@@ -508,20 +534,22 @@ int main(void) {
       close(probe_pipe[0]);
     }
   } else if (explorer_ready && has_x0()) {
-    struct timespec dt0, dnow;
-    clock_gettime(CLOCK_MONOTONIC, &dt0);
-    while (!saw_rpcss) {
-      stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-      stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
-      if (saw_rpcss) break;
-      clock_gettime(CLOCK_MONOTONIC, &dnow);
-      if ((int)(dnow.tv_sec - dt0.tv_sec) >= 90) break;
-      if (explorer_is_sleeping()) {
-        usleep(200000);
+    if (!saw_rpcss) {
+      struct timespec dt0, dnow;
+      clock_gettime(CLOCK_MONOTONIC, &dt0);
+      while (!saw_rpcss) {
+        stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
         stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
-        break;
+        if (saw_rpcss) break;
+        clock_gettime(CLOCK_MONOTONIC, &dnow);
+        if ((int)(dnow.tv_sec - dt0.tv_sec) >= 5) break;
+        if (explorer_is_sleeping()) {
+          usleep(200000);
+          stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
+          break;
+        }
+        usleep(100000);
       }
-      usleep(100000);
     }
     wine_ready = 1;
   }
@@ -554,12 +582,12 @@ int main(void) {
     close(app_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
-    setenv("FEX_WASM_TRACE_SPIN", "1", 1);
-    setenv("FEX_VK_DEBUG", "1", 1);
-    setenv("DXVK_LOG_LEVEL", "info", 1);
+    setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
+    setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
+    setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 1);
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 1);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 1);
-    setenv("WINEDEBUG", "err+all,warn+vulkan", 1);
+    setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
     execl("/usr/local/bin/wine-x11-run", "wine-x11-run", target_pe, (char*)NULL);
     _exit(127);
   }
