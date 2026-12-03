@@ -1318,3 +1318,81 @@ test("prepare-acceptance-variant.py --pre-check validates ext4 free blocks/inode
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --wow64-deb --dxvk-tarball --include-wow64 --pre-check stages i386-windows and syswow64 DLLs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-deb-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+
+    // Build a minimal .deb containing usr/lib/i386-linux-gnu/wine/i386-windows/{ntdll.dll,d3d9.dll}
+    const debPkgRoot = path.join(tmpDir, "deb-pkg");
+    const i386WinDir = path.join(debPkgRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkgRoot, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386WinDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkgRoot, "DEBIAN/control"),
+      "Package: libwine-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    const ntdllBytes = Buffer.from("MZ-WINE32-NTDLL");
+    const builtinD3d9Bytes = Buffer.from("MZ-WINE32-BUILTIN-D3D9");
+    fs.writeFileSync(path.join(i386WinDir, "ntdll.dll"), ntdllBytes);
+    fs.writeFileSync(path.join(i386WinDir, "d3d9.dll"), builtinD3d9Bytes);
+    const debPath = path.join(tmpDir, "libwine_test_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkgRoot, debPath], { stdio: "pipe" });
+
+    // Build a minimal dxvk .tar.gz containing dxvk-2.4.1/x32/{d3d9.dll,d3d11.dll}
+    const tarSrc = path.join(tmpDir, "tar-src");
+    const x32Dir = path.join(tarSrc, "dxvk-2.4.1/x32");
+    fs.mkdirSync(x32Dir, { recursive: true });
+    const dxvkD3d9Bytes = Buffer.from("MZ-DXVK-X32-D3D9");
+    const dxvkD3d11Bytes = Buffer.from("MZ-DXVK-X32-D3D11");
+    fs.writeFileSync(path.join(x32Dir, "d3d9.dll"), dxvkD3d9Bytes);
+    fs.writeFileSync(path.join(x32Dir, "d3d11.dll"), dxvkD3d11Bytes);
+    const tarballPath = path.join(tmpDir, "dxvk-2.4.1.tar.gz");
+    execFileSync("tar", ["-czf", tarballPath, "-C", tarSrc, "dxvk-2.4.1"], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "wow64-out.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--include-wow64",
+        "--wow64-deb",
+        debPath,
+        "--dxvk-tarball",
+        tarballPath,
+        "--pre-check",
+      ],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.wow64StagedCount, 4);
+    assert.deepEqual(summary.dxvkX32Staged.sort(), ["d3d11.dll", "d3d9.dll"]);
+    assert.equal(summary.preCheck.ok, true);
+
+    assert.equal(
+      debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll").equals(ntdllBytes),
+      true,
+    );
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll").equals(ntdllBytes),
+      true,
+    );
+    // DXVK x32 d3d9.dll overrides Wine builtin d3d9.dll in syswow64
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/d3d9.dll").equals(dxvkD3d9Bytes),
+      true,
+    );
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/d3d11.dll").equals(dxvkD3d11Bytes),
+      true,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
