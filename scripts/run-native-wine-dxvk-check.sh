@@ -180,10 +180,10 @@ if [ -n "$ROOTFS_DIR" ]; then
       WINE_PID=$!
       captured=0
       for _i in $(seq 1 80); do
-        if grep -qE "DX9_FRAME0_OK|DX11_FRAME0_OK|DX11_CUBE_FRAME0_OK|DXVK_PRESENT_FRAME0_OK|DX9_FRAMES_OK|DX11_FRAMES_OK|DX11_CUBE_FRAMES_OK" "$WINE_OUT_LOG" 2>/dev/null; then
+        if grep -qE "DX9_FRAME0_OK|DX9_CUBE_FRAME0_OK|DX11_FRAME0_OK|DX11_CUBE_FRAME0_OK|DX11_SCENE_FRAME0_OK|DXVK_PRESENT_FRAME0_OK|DX9_FRAMES_OK|DX9_CUBE_FRAMES_OK|DX11_FRAMES_OK|DX11_CUBE_FRAMES_OK|DX11_SCENE_FRAMES_OK" "$WINE_OUT_LOG" 2>/dev/null; then
           sleep 0.4
           WIN_CAP_OK=0
-          for wtitle in "FEX D3D9 Triangle" "FEX D3D11 Triangle" "FEX D3D11 Cube"; do
+          for wtitle in "FEX D3D9 Triangle" "FEX D3D9 Cube" "FEX D3D11 Triangle" "FEX D3D11 Cube" "FEX D3D11 Scene"; do
             if xwd -name "$wtitle" -silent 2>/dev/null | convert xwd:- -depth 8 -type TrueColor "PNG24:$CAPTURE_OUT" >/dev/null 2>&1; then
               WIN_CAP_OK=1
               break

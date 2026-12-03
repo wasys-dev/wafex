@@ -67,6 +67,15 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "DX11_CUBE_FRAME0_OK",
         "DX11_CUBE_FRAMES_OK",
     ],
+    "d3d11-scene": [
+        "DX11_SCENE_CREATEWIN_OK",
+        "DX11_SCENE_DEVICE_OK",
+        "DX11_SCENE_SWAPCHAIN_OK",
+        "DX11_SCENE_RESOURCES_OK",
+        "DX11_SCENE_SHADERS_OK",
+        "DX11_SCENE_FRAME0_OK",
+        "DX11_SCENE_FRAMES_OK",
+    ],
     "wow64-probe": [
         "WOW64_PROBE_OK",
     ],
@@ -76,7 +85,7 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
-CUBE_PROFILES = {"d3d9-cube", "d3d11-cube"}
+CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 PROBE_PROFILES = {"wow64-probe", "input-probe"}
 
@@ -678,7 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-probe", "wow64-probe", "input-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
