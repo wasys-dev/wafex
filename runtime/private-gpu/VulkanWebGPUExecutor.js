@@ -3870,14 +3870,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
-          if (renderPass) {
+          if (renderPass && cmd.vertexCount > 0 && cmd.instanceCount > 0) {
             runDrawSafe(() => {
               renderPass.draw(cmd.vertexCount, cmd.instanceCount, cmd.firstVertex, cmd.firstInstance);
             });
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
-          if (renderPass && typeof renderPass.drawIndexed === "function") {
+          if (
+            renderPass &&
+            cmd.indexCount > 0 &&
+            cmd.instanceCount > 0 &&
+            cmdBoundIndexBuffer.buf &&
+            typeof renderPass.drawIndexed === "function"
+          ) {
             runDrawSafe(() => {
               if (
                 cmdBoundIndexBuffer.buf &&
@@ -3921,7 +3927,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
-          if (cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
+          if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
             ensureCompute().dispatchWorkgroups(cmd.groupX, cmd.groupY, cmd.groupZ);
             didDrawSincePush = true;
           }
@@ -3929,13 +3935,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
-            runDrawSafe(() => {
-              const stride = Math.max(16, (cmd.stride || 16) & ~3);
-              const baseOff = cmd.offset || 0;
-              for (let i = 0; i < cmd.drawCount; i++) {
-                renderPass.drawIndirect(buf, (baseOff + i * stride) & ~3);
-              }
-            });
+            const stride = Math.max(16, (cmd.stride || 16) & ~3);
+            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const maxDraws =
+              bufSize > 0
+                ? (bufSize >= baseOff + 16 ? Math.floor((bufSize - baseOff - 16) / stride) + 1 : 0)
+                : cmd.drawCount;
+            const count = Math.min(cmd.drawCount, maxDraws);
+            if (count > 0) {
+              runDrawSafe(() => {
+                for (let i = 0; i < count; i++) {
+                  renderPass.drawIndirect(buf, baseOff + i * stride);
+                }
+              });
+            }
           }
           break;
         }
@@ -3944,31 +3958,39 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (
             buf &&
             cmd.drawCount > 0 &&
+            cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
-            runDrawSafe(() => {
-              if (
-                cmdBoundIndexBuffer.buf &&
-                typeof renderPass.setIndexBuffer === "function" &&
-                (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
-                  passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
-                  passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
-              ) {
-                passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
-                passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
-                passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
-                renderPass.setIndexBuffer(
-                  cmdBoundIndexBuffer.buf,
-                  cmdBoundIndexBuffer.indexFormat,
-                  cmdBoundIndexBuffer.offset,
-                );
-              }
-              const stride = Math.max(20, (cmd.stride || 20) & ~3);
-              const baseOff = cmd.offset || 0;
-              for (let i = 0; i < cmd.drawCount; i++) {
-                renderPass.drawIndexedIndirect(buf, (baseOff + i * stride) & ~3);
-              }
-            });
+            const stride = Math.max(20, (cmd.stride || 20) & ~3);
+            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const maxDraws =
+              bufSize > 0
+                ? (bufSize >= baseOff + 20 ? Math.floor((bufSize - baseOff - 20) / stride) + 1 : 0)
+                : cmd.drawCount;
+            const count = Math.min(cmd.drawCount, maxDraws);
+            if (count > 0) {
+              runDrawSafe(() => {
+                if (
+                  typeof renderPass.setIndexBuffer === "function" &&
+                  (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
+                    passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
+                    passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
+                ) {
+                  passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
+                  passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
+                  passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
+                  renderPass.setIndexBuffer(
+                    cmdBoundIndexBuffer.buf,
+                    cmdBoundIndexBuffer.indexFormat,
+                    cmdBoundIndexBuffer.offset,
+                  );
+                }
+                for (let i = 0; i < count; i++) {
+                  renderPass.drawIndexedIndirect(buf, baseOff + i * stride);
+                }
+              });
+            }
           }
           break;
         }
@@ -3977,7 +3999,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (buf && activeComputePipeline) {
             const pass = ensureCompute();
             if (typeof pass.dispatchWorkgroupsIndirect === "function") {
-              pass.dispatchWorkgroupsIndirect(buf, (cmd.offset || 0) & ~3);
+              pass.dispatchWorkgroupsIndirect(buf, Math.max(0, cmd.offset || 0) & ~3);
             }
             didDrawSincePush = true;
           }
