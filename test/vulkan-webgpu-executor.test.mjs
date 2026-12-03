@@ -7686,3 +7686,63 @@ test("VulkanWebGPUExecutor guards depth-stencil aspect in COPY_BUFFER_TO_IMAGE a
   assert.equal(t2bCalls[1].src.aspect, "stencil-only");
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor omits depthLoadOp/depthStoreOp on stencil8 VK_CMD_BEGIN_RENDERING and skips empty render pass", () => {
+  const rpDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 32, height: 32, depthOrLayers: 1, vkFormat: 127, usage: 0x20, mipLevels: 1, imageType: 1, samples: 1 }, // stencil8
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING,
+      flags: 2,
+      colorCount: 1,
+      colorImageIds: [10],
+      depthImageId: 11,
+      width: 32,
+      height: 32,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(rpDescs.length, 1);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthLoadOp, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthStoreOp, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthClearValue, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.stencilLoadOp, "clear");
+  assert.equal(rpDescs[0].depthStencilAttachment.stencilStoreOp, "store");
+  ex.destroy();
+});

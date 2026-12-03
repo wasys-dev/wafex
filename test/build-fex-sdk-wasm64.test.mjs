@@ -62,6 +62,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
   try {
     const { sdkRoot, fexSrc, muslSrc, mockBin, cmakeLog } = setupFixtures(tmpDir);
     const helpOut = execFileSync("bash", [SCRIPT_PATH, "--help"], { encoding: "utf8" });
+    assert.match(helpOut, /--install-prefix PATH/);
     assert.match(helpOut, /--private-gui-bridge ON\|OFF/);
     assert.match(helpOut, /--shared-guest-vfork ON\|OFF/);
     assert.match(helpOut, /--borrowed-fork-musl-source PATH/);
@@ -96,12 +97,36 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     );
 
     const logText = fs.readFileSync(cmakeLog, "utf8");
+    assert.match(logText, /-DCMAKE_INSTALL_PREFIX:PATH=\/usr\/local\b/);
     assert.match(logText, /-DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL=ON\b/);
     assert.match(logText, /-DFEX_WASM_SHARED_GUEST_VFORK:BOOL=ON\b/);
     assert.match(
       logText,
       new RegExp(`-DFEX_WASM_BORROWED_FORK_MUSL_SOURCE:PATH=${fs.realpathSync(muslSrc).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
     );
+
+    execFileSync(
+      "bash",
+      [
+        SCRIPT_PATH,
+        "--sdk-root",
+        sdkRoot,
+        "--source-dir",
+        fexSrc,
+        "--build-dir",
+        buildDir,
+        "--install-prefix",
+        "/opt/fex-emu",
+        "--build-thunks",
+        "OFF",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+      },
+    );
+    const updatedLogText = fs.readFileSync(cmakeLog, "utf8");
+    assert.match(updatedLogText, /-DCMAKE_INSTALL_PREFIX:PATH=\/opt\/fex-emu\b/);
 
     const missingMusl = spawnSync(
       "bash",

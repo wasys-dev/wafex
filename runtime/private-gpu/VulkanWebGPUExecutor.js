@@ -4706,6 +4706,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 : ensureDepthView(activeRenderPassWidth, activeRenderPassHeight, passSampleCount))
             : null;
           const effectiveDepthMeta = depthMatchesPass ? depthMeta : null;
+          const depthHasDepth = effectiveDepthMeta?.format !== "stencil8";
           const depthHasStencil =
             depthViewMeta?.aspect === "depth-only"
               ? false
@@ -4719,13 +4720,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
-                ...(depthReadOnly
-                  ? { depthReadOnly: true }
-                  : {
-                      depthClearValue,
-                      depthLoadOp,
-                      depthStoreOp,
-                    }),
+                ...(depthHasDepth
+                  ? (depthReadOnly
+                      ? { depthReadOnly: true }
+                      : {
+                          depthClearValue,
+                          depthLoadOp,
+                          depthStoreOp,
+                        })
+                  : {}),
                 ...(depthHasStencil
                   ? (stencilReadOnly
                       ? { stencilReadOnly: true }
@@ -4737,6 +4740,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   : {}),
               }
             : undefined;
+          if (!depthStencilAttachment && colorAttachments.every((a) => a === null)) {
+            break;
+          }
           const occlusionQuerySet = renderPassOcclusionQuerySet(cmdIndex);
           const mrtDesc = {
             colorAttachments,

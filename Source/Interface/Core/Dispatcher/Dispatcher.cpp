@@ -7,6 +7,7 @@
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestProcMaps.h"
+#include "FEXWasm/GuestThreadSegments.h"
 #include "FEXWasm/TailCache.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
@@ -248,8 +249,10 @@ namespace {
             (void)FEX::HLE::TryResolveGuestRIPMapping(
               Frame, Frame->State.rip, ModName, sizeof(ModName), &ModOff);
             const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+            const bool SampleIs64Bit =
+              FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
             const uint64_t SysNum =
-              CTX->Config.Is64BitMode ? RawSys : static_cast<uint32_t>(RawSys);
+              SampleIs64Bit ? RawSys : static_cast<uint32_t>(RawSys);
             char Buf[320];
             const int Len = std::snprintf(
               Buf, sizeof(Buf),
@@ -271,9 +274,11 @@ namespace {
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
         BlocksSinceSyscall = 0;
+        const bool Is64BitMode =
+          FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
         const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
         const uint64_t SyscallNumber =
-          CTX->Config.Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
+          Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
         if (TraceSpin) {
           if ((SyscallCount == 50000 || SyscallCount == 250000 || SyscallCount == 1000000) && SysSpinReports < 4) {
             ++SysSpinReports;
@@ -289,29 +294,29 @@ namespace {
           }
         }
         const bool IsSignalReturnSyscall =
-          CTX->Config.Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
+          Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
         if (IsSignalReturnSyscall) {
           if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
               Frame->WasmSyscallDepth == SyscallDepth) {
-            if (CTX->Config.Is64BitMode) {
+            if (Is64BitMode) {
               return static_cast<uint64_t>(WasmExitReason::SignalReturn);
             }
             return static_cast<uint64_t>(SyscallNumber == 173 ? WasmExitReason::SignalReturn
                                                               : WasmExitReason::LegacySignalReturn);
           }
           if (const auto Handler = FEX::HLE::FlattenedSignalReturnHandler.load(std::memory_order_acquire);
-              Handler != nullptr && Handler(Frame, CTX->Config.Is64BitMode, SyscallNumber)) {
+              Handler != nullptr && Handler(Frame, Is64BitMode, SyscallNumber)) {
             continue;
           }
         }
 
-        const uint64_t ExitSyscallNumber = CTX->Config.Is64BitMode ? 60 : 1;
+        const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
         if (Mode == DispatchMode::SignalHandler && SyscallNumber == ExitSyscallNumber) {
           // Defer SYS_exit from a nested kernel signal callback (e.g. SIGCANCEL
           // during blocking nanosleep/futex) until the outer dispatcher unwinds
           // cleanly past noexcept scopes and the Wasm kernel signal trampoline.
-          const uint64_t Status = Frame->State.gregs[CTX->Config.Is64BitMode ? FEXCore::X86State::REG_RDI
-                                                                            : FEXCore::X86State::REG_RBX];
+          const uint64_t Status = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
+                                                                 : FEXCore::X86State::REG_RBX];
           DeferredWasmSignalExit = {.Active = true, .Frame = Frame, .Status = Status};
           return static_cast<uint64_t>(WasmExitReason::Stop);
         }
@@ -422,7 +427,7 @@ namespace {
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
         if (FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
           auto& RIP = Frame->State.rip;
-          if (CTX->Config.Is64BitMode) {
+          if (Is64BitMode) {
             RIP += 2;
           } else {
             RIP = static_cast<uint32_t>(RIP + 2);
@@ -439,8 +444,8 @@ namespace {
           const uint64_t Status = DeferredWasmSignalExit.Status;
           DeferredWasmSignalExit = {};
           Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExitSyscallNumber;
-          Frame->State.gregs[CTX->Config.Is64BitMode ? FEXCore::X86State::REG_RDI
-                                                     : FEXCore::X86State::REG_RBX] = Status;
+          Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
+                                         : FEXCore::X86State::REG_RBX] = Status;
           CTX->SyscallHandler->HandleSyscall(Frame);
         }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
@@ -568,7 +573,8 @@ void Dispatcher::ExecuteJITCallback(Core::CpuStateFrame* Frame, uint64_t RIP) {
     ERROR_AND_DIE_FMT("Wasm callback frame does not belong to the active thread");
   }
 
-  const bool Is64BitMode = CTX->Config.Is64BitMode;
+  const bool Is64BitMode =
+    FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
   const uint64_t CallbackReturnAddress = Frame->Pointers.ThunkCallbackRet;
   const uint64_t OriginalRIP = Frame->State.rip;
   const uint64_t OriginalRSP = Frame->State.gregs[FEXCore::X86State::REG_RSP];
