@@ -3097,3 +3097,119 @@ test("run-chrome-dxvk-acceptance.py extracts DXVK_WINESERVER_EXITED, c000007b, a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py formats --chrome-low-mem --expect-negative no-draw with verify-cube-pixels negative match", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-lowmem-neg-"));
+  try {
+    const clearPng = path.join(dir, "clear.png");
+    const genClearPy = `
+import pathlib, struct, zlib
+w = h = 256
+row = bytes([0] + [16, 32, 64] * w)
+raw = row * h
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(png)
+`;
+    execFileSync("python3", ["-c", genClearPy], { stdio: "pipe" });
+
+    const verifyCubePy = path.resolve(path.dirname(ACCEPTANCE_PY), "verify-cube-pixels.py");
+    const vcpRes = spawnSync(
+      "python3",
+      [verifyCubePy, clearPng, "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(vcpRes.status, 0, vcpRes.stderr);
+    const vcpOut = JSON.parse(vcpRes.stdout);
+    assert.equal(vcpOut.negativeMatched, true);
+    assert.equal(vcpOut.nonBgCount, 0);
+    assert.equal(vcpOut.cornersOk, true);
+    assert.equal(vcpOut.colorsOk, false);
+
+    const markers = [
+      "DX9_CUBE_CREATEWIN_OK",
+      "DX9_CUBE_CREATE9_OK",
+      "DX9_CUBE_DEVICE_OK",
+      "DX9_CUBE_RESOURCES_OK",
+      "DX9_CUBE_FRAME0_OK",
+      "DX9_CUBE_FRAMES_OK",
+    ];
+    const negJson = path.join(dir, "neg.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      negJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        codeCacheStats: { hits: 10, misses: 90, stores: 90, entries: 100, hitRate: 0.1 },
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers,
+            gpu_presents_delta: 10,
+            geometry_check: { ok: false, width: 256, height: 256, nonZero: 0, nonBg: 0, uniq: 1 },
+            png_path: clearPng,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        negJson,
+        "--profile",
+        "d3d9-cube",
+        "--expect-negative",
+        "no-draw",
+        "--chrome-low-mem",
+        "--json-out",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, true);
+    assert.equal(summary.expect_negative, "no-draw");
+    assert.equal(summary.negative_matched, true);
+    assert.equal(summary.chrome_low_mem, true);
+    assert.equal(summary.rounds[0].pixel_ok, false);
+    assert.equal(summary.rounds[0].colorsOk, false);
+    assert.equal(summary.rounds[0].nonBgCount, 0);
+
+    const fmtCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
+print(json.dumps({
+    "table": mod.format_acceptance_table(summary),
+    "cc_line": mod.format_code_cache_summary_line(summary["codeCacheSummary"], summary),
+}))
+`;
+    const fmt = JSON.parse(execFileSync("python3", ["-c", fmtCheck], { encoding: "utf8" }));
+    assert.match(fmt.table, /ok=True mode=accept profile=d3d9-cube expect_negative=no-draw negative_matched=True .* chrome_low_mem=true/);
+    assert.match(fmt.table, /FAIL\(center-is-bg,insufficient-non-bg-pixels,insufficient-cube-colors\)/);
+    const ccPayload = JSON.parse(fmt.cc_line.replace(/^CODE_CACHE_SUMMARY:\s*/, ""));
+    assert.equal(ccPayload.chrome_low_mem, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
