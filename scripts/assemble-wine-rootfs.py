@@ -1074,6 +1074,11 @@ def main():
     parser.add_argument("--dxvk-probe", type=Path, help="Optional Win64 PE64 DXVK probe executable.")
     parser.add_argument("--dxvk-present", type=Path, help="Optional Win64 PE64 d3d11-present executable.")
     parser.add_argument("--d3d11-triangle", type=Path, help="Optional Win64 PE64 d3d11-triangle executable.")
+    parser.add_argument(
+        "--d3d11-triangle-nodraw",
+        type=Path,
+        help="Optional Win64 PE64 --no-draw d3d11-triangle executable.",
+    )
     parser.add_argument("--dxvk-config", type=Path, help="Optional dxvk.conf file to stage at /etc/dxvk.conf.")
     parser.add_argument("--no-desktop", action="store_true", help="Omit Explorer Virtual Desktop keys from user.reg.")
     parser.add_argument("--manifest-out", type=Path, help="Manifest JSON output path.")
@@ -1208,6 +1213,7 @@ def main():
         staged_dxvk_probe = None
         staged_dxvk_present = None
         staged_d3d11_triangle = None
+        staged_d3d11_triangle_nodraw = None
         staged_dxvk_config = None
         if args.dxvk_probe is not None:
             probe_src = args.dxvk_probe.resolve(strict=True)
@@ -1223,8 +1229,17 @@ def main():
             )
         if args.d3d11_triangle is not None:
             tri_src = args.d3d11_triangle.resolve(strict=True)
+            if not tri_src.is_file():
+                raise ValueError(f"--d3d11-triangle must be a regular file: {tri_src}")
             staged_d3d11_triangle = stage_file(
                 tri_src, "tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe", 0o755
+            )
+        if args.d3d11_triangle_nodraw is not None:
+            tri_nodraw_src = args.d3d11_triangle_nodraw.resolve(strict=True)
+            if not tri_nodraw_src.is_file():
+                raise ValueError(f"--d3d11-triangle-nodraw must be a regular file: {tri_nodraw_src}")
+            staged_d3d11_triangle_nodraw = stage_file(
+                tri_nodraw_src, "tmp/wineprefix/drive_c/windows/system32/d3d11_triangle_nodraw.exe", 0o755
             )
         if args.dxvk_config is not None:
             cfg_src = args.dxvk_config.resolve(strict=True)
@@ -1286,6 +1301,11 @@ def main():
             if args.d3d11_triangle is not None
             else None
         )
+        staged_d3d11_triangle_nodraw = (
+            "tmp/wineprefix/drive_c/windows/system32/d3d11_triangle_nodraw.exe"
+            if args.d3d11_triangle_nodraw is not None
+            else None
+        )
         staged_dxvk_config = "etc/dxvk.conf" if args.dxvk_config is not None else None
         staged_wow64_files = []
         wine_unix_drivers = []
@@ -1322,6 +1342,7 @@ def main():
         "dxvkProbe": staged_dxvk_probe,
         "dxvkPresent": staged_dxvk_present,
         "d3d11Triangle": staged_d3d11_triangle,
+        "d3d11TriangleNodraw": staged_d3d11_triangle_nodraw,
         "dxvkConfig": staged_dxvk_config,
         "preseedPrefix": str(preseed_resolved) if preseed_resolved else None,
         "preseededTargets": preseeded_targets,

@@ -55,11 +55,13 @@ def main() -> None:
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src_path = repo_root / "test" / "fixtures" / "d3d11-triangle-win64.c"
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing D3D11 triangle source fixture: {src_path}")
     out_path = pathlib.Path(args.output).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    clang = "/usr/bin/clang"
-    lld_link = "/usr/bin/lld-link"
+    clang = shutil.which("clang") or "/usr/bin/clang"
+    lld_link = shutil.which("lld-link") or "/usr/bin/lld-link"
     dlltool = find_dlltool()
 
     with tempfile.TemporaryDirectory(prefix="d3d11-tri-") as tmp:
