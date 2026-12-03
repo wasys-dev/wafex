@@ -237,10 +237,25 @@ void TestCompat32WoW64SegmentTracking() {
   CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, false));
 
   // Simulate wow64cpu.dll switching CS to 0x23 (32-bit compatibility mode).
-  Frame.State.cs_idx = 0x23;
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x1'0040'1234ULL));
+  CHECK(Frame.State.cs_idx == 0x23);
+  CHECK(Frame.State.cs_cached == 0);
+  CHECK(Frame.State.rip == 0x0040'1234ULL);
   CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
 
+  // Null selector must be rejected without mutating cs_idx or rip.
+  CHECK(!FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x0, 0xdeadbeefULL));
+  CHECK(Frame.State.cs_idx == 0x23);
+  CHECK(Frame.State.rip == 0x0040'1234ULL);
+
+  // Far return back to 64-bit mode (CS=0x33) preserves full 64-bit RIP.
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7fff'1234'5678ULL));
+  CHECK(Frame.State.cs_idx == 0x33);
+  CHECK(Frame.State.rip == 0x7fff'1234'5678ULL);
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+
   // 64-bit signal entry restores CS=0x33.
+  Frame.State.cs_idx = 0x23;
   FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(nullptr, true));

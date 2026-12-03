@@ -515,6 +515,12 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   }
 
   auto* Thread = Frame->Thread;
+  // Bypass the RIP-only tail cache while executing in WoW64 compat32 mode
+  // (CS=0x23) inside a 64-bit process so blocks cannot alias across modes.
+  if (Thread->CTX->Config.Is64BitMode &&
+      !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Thread->CTX->Config.Is64BitMode)) {
+    return 0;
+  }
   const auto RIP = Frame->State.rip;
   const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
   const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
