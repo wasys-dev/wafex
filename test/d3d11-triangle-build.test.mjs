@@ -46,12 +46,17 @@ test('build-d3d11-triangle.py produces valid normal and --no-draw Win64 PE32+ bi
     assert.equal(mfNoDraw.noDraw, true);
     assert.equal(mfNoDraw.holdMs, 50);
 
-    const objdumpDraw = execFileSync('objdump', ['-p', '-d', drawExe], { encoding: 'utf8' });
+    const objdumpDraw = execFileSync('objdump', ['-p', '-h', '-d', drawExe], { encoding: 'utf8' });
     assert.match(objdumpDraw, /DLL Name:\s*KERNEL32\.dll/i);
     assert.match(objdumpDraw, /DLL Name:\s*USER32\.dll/i);
     assert.match(objdumpDraw, /CreateWindowExA/);
+    assert.match(objdumpDraw, /FlushFileBuffers/);
     assert.match(objdumpDraw, /LoadLibraryA/);
     assert.match(objdumpDraw, /GetProcAddress/);
+    assert.match(objdumpDraw, /SizeOfStackReserve\s+0000000000400000/i);
+    assert.match(objdumpDraw, /SizeOfStackCommit\s+0000000000040000/i);
+    assert.match(objdumpDraw, /\.pdata/);
+    assert.match(objdumpDraw, /Entry 3\s+[0-9a-f]+\s+[0-9a-f]+\s+Exception Directory \[\.pdata\]/i);
 
     const rawDraw = fs.readFileSync(drawExe);
     for (const marker of [

@@ -292,6 +292,7 @@ struct ID3D11DeviceContext {
 
 /* Kernel32 & User32 imports */
 __declspec(dllimport) void ExitProcess(UINT uExitCode);
+__declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) HMODULE LoadLibraryA(LPCSTR lpLibFileName);
@@ -346,6 +347,7 @@ static void print_str(const char* s) {
   HANDLE h = GetStdHandle((DWORD)-11);
   DWORD written = 0;
   WriteFile(h, s, (DWORD)cstr_len(s), &written, NULL);
+  FlushFileBuffers(h);
 }
 
 static void fail_hr(const char* stage, HRESULT hr, UINT exit_code) {
@@ -584,6 +586,7 @@ void mainCRTStartup(void) {
   Sleep((DWORD)D3D11_HOLD_MS);
 #endif
 
+  ctx->lpVtbl->OMSetRenderTargets(ctx, 0, NULL, NULL);
   vb->lpVtbl->Release(vb);
   input_layout->lpVtbl->Release(input_layout);
   ps->lpVtbl->Release(ps);

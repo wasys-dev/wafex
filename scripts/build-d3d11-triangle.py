@@ -10,6 +10,7 @@ import tempfile
 KERNEL32_DEF = """LIBRARY KERNEL32.dll
 EXPORTS
   ExitProcess
+  FlushFileBuffers
   GetStdHandle
   WriteFile
   LoadLibraryA
@@ -76,6 +77,7 @@ def main() -> None:
             "--target=x86_64-pc-windows-msvc",
             "-O2",
             "-ffreestanding",
+            "-funwind-tables",
             "-fno-stack-protector",
             "-mno-stack-arg-probe",
             f"-DD3D11_NO_DRAW={1 if args.no_draw else 0}",
@@ -92,7 +94,7 @@ def main() -> None:
             "/subsystem:console",
             "/entry:mainCRTStartup",
             "/nodefaultlib",
-            "/stack:0x400000",
+            "/stack:0x400000,0x40000",
             f"/out:{out_path}",
             str(obj_path),
             str(k32_lib),
