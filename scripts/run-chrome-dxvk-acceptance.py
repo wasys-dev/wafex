@@ -263,9 +263,11 @@ def evaluate_acceptance(
     profile: str = "d3d11-probe",
     expect_negative: str | None = None,
     expected_rounds: int | None = None,
+    gpu_trace: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     failures: list[str] = []
     geom_failures: list[str] = []
+    rounds_missing_geom_failure: list[int] = []
 
     result_val = payload.get("result")
     if result_val != "PASS":
@@ -293,9 +295,13 @@ def evaluate_acceptance(
             if not isinstance(r, dict):
                 failures.append(f"round {idx + 1}: entry must be an object")
                 continue
+            round_geom_failures: list[str] = []
             _evaluate_single_round(
-                r, idx, required_markers, require_gpu_presents, mode, profile, failures, geom_failures
+                r, idx, required_markers, require_gpu_presents, mode, profile, failures, round_geom_failures
             )
+            geom_failures.extend(round_geom_failures)
+            if len(round_geom_failures) == 0:
+                rounds_missing_geom_failure.append(int(r.get("round", idx + 1)))
             geom = r.get("geometry_check")
             px = r.get("pixel_check")
             non_bg_count = None
@@ -341,6 +347,7 @@ def evaluate_acceptance(
             if isinstance(r, dict) and isinstance(r.get("gpu_presents_delta"), int) and not isinstance(r.get("gpu_presents_delta"), bool)
         )
         canvas_non_zero = payload.get("canvas_non_zero")
+        total_gpu_trace_count = sum(int(rs.get("gpu_trace_count") or 0) for rs in round_summaries)
     else:
         app_exit = payload.get("app_exit")
         if app_exit != 0:
@@ -386,11 +393,21 @@ def evaluate_acceptance(
                     else "invalid pixel_check"
                 )
                 geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
+        p_gpu_trace = payload.get("gpu_trace")
+        total_gpu_trace_count = (
+            len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
+        )
 
     negative_matched = False
     if expect_negative == "no-draw":
-        if len(geom_failures) == 0:
+        if profile not in TRIANGLE_PROFILES or mode != "accept":
+            failures.append(f"expect_negative=no-draw requires triangle profile and accept mode (got profile={profile}, mode={mode})")
+        elif len(geom_failures) == 0:
             failures.append("expected no-draw negative test to fail geometry/pixel check, but it passed")
+        elif len(rounds_missing_geom_failure) > 0:
+            failures.append(
+                f"expected no-draw negative test to fail geometry/pixel check in every round, but passed in round(s) {rounds_missing_geom_failure}"
+            )
         elif len(failures) == 0:
             negative_matched = True
     else:
@@ -407,6 +424,8 @@ def evaluate_acceptance(
         "rounds_count": len(rounds) if isinstance(rounds, list) else 0,
         "rounds": round_summaries,
         "gpu_presents": gpu_presents,
+        "gpu_trace": bool(gpu_trace),
+        "gpu_trace_count": total_gpu_trace_count,
         "canvas_non_zero": canvas_non_zero,
         "page_errors_count": len(page_errors) if isinstance(page_errors, list) else -1,
         "failures": failures,
@@ -986,6 +1005,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         profile=args.profile,
         expect_negative=args.expect_negative,
         expected_rounds=args.rounds,
+        gpu_trace=args.gpu_trace,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1021,6 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
             profile=args.profile,
             expect_negative=args.expect_negative,
             expected_rounds=args.rounds if rounds_explicit else None,
+            gpu_trace=args.gpu_trace,
         )
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)

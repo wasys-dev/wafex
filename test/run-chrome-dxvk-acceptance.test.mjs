@@ -725,3 +725,130 @@ assert "DX11_PRESENT_FAIL=0x887a0005" in table
 `;
   execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
 });
+
+test("run-chrome-dxvk-acceptance.py aggregates --gpu-trace summary fields and enforces --expect-negative across all rounds", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-trace-neg-"));
+  try {
+    const triPng = path.join(dir, "tri.png");
+    const clearPng = path.join(dir, "clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+def write_png(path, draw_tri):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if draw_tri and 40 <= y <= 216:
+                t = (y - 40) / 176.0
+                x_left = 128 - 88 * t
+                x_right = 128 + 88 * t
+                if x_left <= x <= x_right:
+                    span = max(1.0, x_right - x_left)
+                    u = (x - x_left) / span
+                    r = int(round((1.0 - t) * 255))
+                    g = int(round((t * u) * 255))
+                    b = int(round((t * (1.0 - u)) * 255))
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+write_png(${JSON.stringify(triPng)}, True)
+write_png(${JSON.stringify(clearPng)}, False)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const markers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+
+    const mixedJson = path.join(dir, "mixed-2round.json");
+    fs.writeFileSync(
+      mixedJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers,
+            gpu_presents_delta: 6,
+            gpu_trace: ["t1", "t2"],
+            geometry_check: { ok: false, reason: "uniform-background", nonZero: 0, nonBg: 0, uniq: 1 },
+            png_path: clearPng,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...markers, "[fex-gpu-trace] r1", "DXVK_APP_EXIT=0"].join("\n"),
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers,
+            gpu_presents_delta: 8,
+            geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 15488, uniq: 42 },
+            png_path: triPng,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...markers, "[fex-gpu-trace] r2a", "[fex-gpu-trace] r2b", "DXVK_APP_EXIT=0"].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const mixedRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        mixedJson,
+        "--profile",
+        "d3d11-triangle",
+        "--rounds",
+        "2",
+        "--gpu-trace",
+        "--expect-negative",
+        "no-draw",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(mixedRes.status, 1);
+    const mixedSummary = JSON.parse(mixedRes.stdout);
+    assert.equal(mixedSummary.gpu_trace, true);
+    assert.equal(mixedSummary.gpu_trace_count, 4);
+    assert.equal(mixedSummary.negative_matched, false);
+    assert.match(mixedSummary.failures.join("; "), /passed in round\(s\) \[2\]/);
+
+    // Rejects --expect-negative no-draw when --mode diag or non-triangle profile is used
+    const diagRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", mixedJson, "--profile", "d3d11-triangle", "--mode", "diag", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(diagRes.status, 1);
+    const diagSummary = JSON.parse(diagRes.stdout);
+    assert.match(diagSummary.failures.join("; "), /requires triangle profile and accept mode/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
