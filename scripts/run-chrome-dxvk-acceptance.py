@@ -67,6 +67,21 @@ PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DXVK_TIMING_RE = re.compile(
+    r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
+)
+
+
+def parse_dxvk_timing(text: str) -> dict[str, float] | None:
+    matches = _DXVK_TIMING_RE.findall(text)
+    if not matches:
+        return None
+    xw_s, exp_s, app_s = matches[-1]
+    return {
+        "xwayland_s": float(xw_s),
+        "explorer_s": float(exp_s),
+        "app_s": float(app_s),
+    }
 
 
 def extract_diag_fail_markers(text: str, markers: object = None) -> list[str]:
@@ -87,6 +102,7 @@ MILESTONE_SUBSTRINGS = (
     "DX9_",
     "DX11_",
     "DXVK_APP_EXIT",
+    "DXVK_TIMING",
     "DXVK_RUNNER_",
     "D3D11InternalCreateDevice",
     "[fex-gpu-trace]",
@@ -369,30 +385,32 @@ def evaluate_acceptance(
                     non_bg_count = geom.get("nonBg")
             r_console_str = str(r.get("console_text") or "")
             r_diag_fails = extract_diag_fail_markers(r_console_str, r.get("markers"))
+            r_timing = parse_dxvk_timing(r_console_str)
             r_gpu_trace = r.get("gpu_trace")
             r_trace_count = (
                 len(r_gpu_trace)
                 if isinstance(r_gpu_trace, list)
                 else r_console_str.count("[fex-gpu-trace]")
             )
-            round_summaries.append(
-                {
-                    "round": r.get("round", idx + 1),
-                    "result": r.get("result"),
-                    "app_exit": r.get("app_exit"),
-                    "gpu_presents": r.get("gpu_presents_delta"),
-                    "gpu_trace_count": r_trace_count,
-                    "machine_closed": r.get("machine_closed") is True,
-                    "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
-                    "nonBgCount": non_bg_count,
-                    "nonBgBBox": non_bg_bbox,
-                    "vertices": px.get("vertices") if isinstance(px, dict) and isinstance(px.get("vertices"), list) else None,
-                    "pixel_failures": px.get("failureReasons") if isinstance(px, dict) and isinstance(px.get("failureReasons"), list) else None,
-                    "diag_failures": r_diag_fails or None,
-                    "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
-                    "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
-                }
-            )
+            r_entry_summary: dict[str, object] = {
+                "round": r.get("round", idx + 1),
+                "result": r.get("result"),
+                "app_exit": r.get("app_exit"),
+                "gpu_presents": r.get("gpu_presents_delta"),
+                "gpu_trace_count": r_trace_count,
+                "machine_closed": r.get("machine_closed") is True,
+                "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
+                "nonBgCount": non_bg_count,
+                "nonBgBBox": non_bg_bbox,
+                "vertices": px.get("vertices") if isinstance(px, dict) and isinstance(px.get("vertices"), list) else None,
+                "pixel_failures": px.get("failureReasons") if isinstance(px, dict) and isinstance(px.get("failureReasons"), list) else None,
+                "diag_failures": r_diag_fails or None,
+                "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
+                "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
+            }
+            if r_timing is not None:
+                r_entry_summary["timing"] = r_timing
+            round_summaries.append(r_entry_summary)
         app_exit = payload.get("app_exit", rounds[-1].get("app_exit") if isinstance(rounds[-1], dict) else None)
         gpu_presents = sum(
             r.get("gpu_presents_delta", 0)
@@ -401,6 +419,15 @@ def evaluate_acceptance(
         )
         canvas_non_zero = payload.get("canvas_non_zero")
         total_gpu_trace_count = sum(int(rs.get("gpu_trace_count") or 0) for rs in round_summaries)
+        round_timings = [rs["timing"] for rs in round_summaries if isinstance(rs.get("timing"), dict)]
+        if round_timings:
+            top_timing = {
+                "xwayland_s": round(sum(float(t["xwayland_s"]) for t in round_timings), 3),
+                "explorer_s": round(sum(float(t["explorer_s"]) for t in round_timings), 3),
+                "app_s": round(sum(float(t["app_s"]) for t in round_timings), 3),
+            }
+        else:
+            top_timing = parse_dxvk_timing(f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}")
     else:
         app_exit = payload.get("app_exit")
         if app_exit != 0:
@@ -450,6 +477,7 @@ def evaluate_acceptance(
         total_gpu_trace_count = (
             len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
         )
+        top_timing = parse_dxvk_timing(combined_text)
 
     negative_matched = False
     if expect_negative == "no-draw":
@@ -483,6 +511,8 @@ def evaluate_acceptance(
         "page_errors_count": len(page_errors) if isinstance(page_errors, list) else -1,
         "failures": failures,
     }
+    if top_timing is not None:
+        summary["timing"] = top_timing
     return len(failures) == 0, failures, summary
 
 

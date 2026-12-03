@@ -876,3 +876,54 @@ test("summarize-acceptance-runs.py aggregates d3d9-triangle, d3d11-triangle, and
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py displays timing_s (xw/exp/app) in Markdown and JSON when summary.timing is present", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-timing-"));
+  try {
+    const withTimingPath = path.join(dir, "with-timing.json");
+    const noTimingPath = path.join(dir, "no-timing.json");
+    const mdOut = path.join(dir, "timing.md");
+    const jsonOut = path.join(dir, "timing.json");
+
+    fs.writeFileSync(
+      withTimingPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 10,
+        timing: { xwayland_s: 1.25, explorer_s: 4.5, app_s: 8.75 },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      noTimingPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-triangle",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 22,
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, withTimingPath, noTimingPath, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.match(md, /\| run \| profile \| mode \| expect_negative \| rounds \| app_exit \| gpu_presents \| nonBgCount \| timing_s \(xw\/exp\/app\) \| ok \|/);
+    assert.match(md, /\| with-timing \| d3d11-cube \| accept \| - \| 1 \| 0 \| 10 \| - \| 1\.25\/4\.50\/8\.75 \| PASS \|/);
+    assert.match(md, /\| no-timing \| d3d9-triangle \| accept \| - \| 2 \| 0 \| 22 \| - \| - \| PASS \|/);
+    assert.deepEqual(agg.rows[0].timing, { xwayland_s: 1.25, explorer_s: 4.5, app_s: 8.75 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

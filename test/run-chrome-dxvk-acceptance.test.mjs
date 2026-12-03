@@ -1264,3 +1264,105 @@ write_png(${JSON.stringify(monoPng)}, "mono")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extracts DXVK_TIMING into summary.timing for single and multi-round runs", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-timing-"));
+  try {
+    const singleJson = path.join(dir, "single.json");
+    fs.writeFileSync(
+      singleJson,
+      JSON.stringify({
+        result: "PASS",
+        app_exit: 0,
+        timed_out: false,
+        stalled: false,
+        gpu_presents: 4,
+        canvas_non_zero: 1024,
+        page_errors: [],
+        console_text: [
+          "DXVK_CREATEWIN_OK",
+          "DXVK_D3D11_DEVICE_OK",
+          "DXVK_D3D11_SWAPCHAIN_OK",
+          "DXVK_PRESENT_FRAME0_OK",
+          "DXVK_PRESENT_FRAMES_OK",
+          "DXVK_TIMING xwayland_s=1.250 explorer_s=4.500 app_s=8.750",
+          "DXVK_APP_EXIT=0",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+
+    const singleRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", singleJson, "--profile", "d3d11-probe"],
+      { encoding: "utf8" },
+    );
+    assert.equal(singleRes.status, 0);
+    const singleSummary = JSON.parse(singleRes.stdout);
+    assert.deepEqual(singleSummary.timing, { xwayland_s: 1.25, explorer_s: 4.5, app_s: 8.75 });
+
+    const twoRoundJson = path.join(dir, "two-round.json");
+    fs.writeFileSync(
+      twoRoundJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1024,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            gpu_presents_delta: 4,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [
+              "DXVK_CREATEWIN_OK",
+              "DXVK_D3D11_DEVICE_OK",
+              "DXVK_D3D11_SWAPCHAIN_OK",
+              "DXVK_PRESENT_FRAME0_OK",
+              "DXVK_PRESENT_FRAMES_OK",
+              "DXVK_TIMING xwayland_s=1.000 explorer_s=4.000 app_s=10.000",
+            ].join("\n"),
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            gpu_presents_delta: 4,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [
+              "DXVK_CREATEWIN_OK",
+              "DXVK_D3D11_DEVICE_OK",
+              "DXVK_D3D11_SWAPCHAIN_OK",
+              "DXVK_PRESENT_FRAME0_OK",
+              "DXVK_PRESENT_FRAMES_OK",
+              "DXVK_TIMING xwayland_s=0.500 explorer_s=2.000 app_s=6.250",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const twoRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", twoRoundJson, "--profile", "d3d11-probe", "--rounds", "2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(twoRes.status, 0);
+    const twoSummary = JSON.parse(twoRes.stdout);
+    assert.deepEqual(twoSummary.rounds[0].timing, { xwayland_s: 1, explorer_s: 4, app_s: 10 });
+    assert.deepEqual(twoSummary.rounds[1].timing, { xwayland_s: 0.5, explorer_s: 2, app_s: 6.25 });
+    assert.deepEqual(twoSummary.timing, { xwayland_s: 1.5, explorer_s: 6, app_s: 16.25 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

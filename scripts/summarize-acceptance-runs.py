@@ -88,6 +88,9 @@ def extract_run_row(
     }
     if include_round_details:
         row["round_details"] = _extract_round_details(summary)
+    timing = summary.get("timing")
+    if isinstance(timing, dict):
+        row["timing"] = timing
     return row
 
 
@@ -141,6 +144,18 @@ def summarize_runs(
     }
 
 
+def _format_timing_cell(timing: object) -> str:
+    if not isinstance(timing, dict):
+        return "-"
+    try:
+        xw = float(timing["xwayland_s"])
+        exp = float(timing["explorer_s"])
+        app = float(timing["app_s"])
+    except (KeyError, TypeError, ValueError):
+        return "-"
+    return f"{xw:.2f}/{exp:.2f}/{app:.2f}"
+
+
 def format_markdown_report(
     entries: list[tuple[str, dict[str, object]]],
     title: str = "DXVK Acceptance Summary",
@@ -149,18 +164,34 @@ def format_markdown_report(
 ) -> str:
     agg = summarize_runs(entries, include_round_details=include_round_details, sort_by=sort_by)
     rows = agg["rows"]
-    lines = [
-        f"# {title}",
-        "",
-        "| run | profile | mode | expect_negative | rounds | app_exit | gpu_presents | nonBgCount | ok |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
-    ]
-    for row in rows:
-        ok_str = "PASS" if row["ok"] else "FAIL"
-        lines.append(
-            f"| {row['run']} | {row['profile']} | {row['mode']} | {row['expect_negative']} "
-            f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} | {ok_str} |"
-        )
+    has_timing = any(isinstance(row.get("timing"), dict) for row in rows)
+    if has_timing:
+        lines = [
+            f"# {title}",
+            "",
+            "| run | profile | mode | expect_negative | rounds | app_exit | gpu_presents | nonBgCount | timing_s (xw/exp/app) | ok |",
+            "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |",
+        ]
+        for row in rows:
+            ok_str = "PASS" if row["ok"] else "FAIL"
+            lines.append(
+                f"| {row['run']} | {row['profile']} | {row['mode']} | {row['expect_negative']} "
+                f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} "
+                f"| {_format_timing_cell(row.get('timing'))} | {ok_str} |"
+            )
+    else:
+        lines = [
+            f"# {title}",
+            "",
+            "| run | profile | mode | expect_negative | rounds | app_exit | gpu_presents | nonBgCount | ok |",
+            "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+        ]
+        for row in rows:
+            ok_str = "PASS" if row["ok"] else "FAIL"
+            lines.append(
+                f"| {row['run']} | {row['profile']} | {row['mode']} | {row['expect_negative']} "
+                f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} | {ok_str} |"
+            )
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])
     if include_round_details:
         detail_rows = [(row["run"], d) for row in rows for d in (row.get("round_details") or [])]
