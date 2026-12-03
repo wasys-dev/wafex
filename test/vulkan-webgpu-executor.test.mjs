@@ -7105,3 +7105,105 @@ test("VulkanWebGPUExecutor guards MSAA/depth24plus readback, invalidates shadow 
   assert.equal(depthClearPasses.length, 4);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles d3d11-scene --bc3 --dynamic-vb multi-frame alpha-blended draws and BC3 256B repack", () => {
+  const copyBufToBufCalls = [];
+  const copyBufToTexCalls = [];
+  const writeBufCalls = [];
+  const drawIndexedCalls = [];
+  let submitCalls = 0;
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      depthOrArrayLayers: desc.size[2],
+      dimension: desc.dimension || "2d",
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => copyBufToBufCalls.push({ srcOff, dstOff, size }),
+      copyBufferToTexture: (src, dst, size) => copyBufToTexCalls.push({ src, dst, size }),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        setIndexBuffer: () => {},
+        drawIndexed: (ic, inst, fi, vo, finst) => drawIndexedCalls.push({ ic, inst, fi, vo, finst }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ off, byteLength: data.byteLength }),
+      writeTexture: () => {},
+      submit: () => submitCalls++,
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 256, height: 256 },
+    format: "bgra8unorm",
+    nagaCompile: () => ({
+      wgsl: "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); } @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }",
+    }),
+  });
+
+  const validSpv = new Uint8Array(20);
+  new DataView(validSpv.buffer).setUint32(0, 0x07230203, true);
+  new DataView(validSpv.buffer).setUint32(4, 0x00010000, true);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: validSpv, stageHint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: validSpv, stageHint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 1, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, blendEnable: 1, depthEnable: 1 },
+    // 32x32 bc3-rgba-unorm (137) -> 8x8 blocks * 16B = 1024B, rawBpr=128 -> repacks to 256B via uploadScratch when shadow absent
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 1, vkFormat: 137, usage: 0x04, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x05 }, // GPU-only BC3 staging (no shadow)
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 512, usage: 0x02 },  // dynamic VB
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 128, usage: 0x02 },  // IB
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 32, height: 32, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 128, rowsPerImage: 8 },
+    // Frame 1: dynamic VB update -> draw object 1 & object 2 -> present
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(128) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.06, g: 0.12, b: 0.25, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 36, vertexOffset: 24, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+    // Frame 2: dynamic VB update mid-batch -> flushes prior work if any, updates VB at offset 0, draws 2 objects again
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(128).fill(1) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.06, g: 0.12, b: 0.25, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 36, vertexOffset: 24, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 1 },
+  ]);
+
+  assert.equal(copyBufToBufCalls.length, 8); // 8 block rows of BC3 32x32 repacked to 256B stride
+  assert.equal(copyBufToTexCalls.length, 1);
+  assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
+  assert.equal(writeBufCalls.length, 2); // Frame 1 + Frame 2 dynamic VB writeBuffer
+  assert.equal(drawIndexedCalls.length, 4);
+  assert.equal(submitCalls, 3); // 1 flush before Frame 1 dynamic VB writeBuffer + Frame 1 & 2 submits
+  ex.destroy();
+});
