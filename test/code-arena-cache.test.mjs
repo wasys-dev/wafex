@@ -789,3 +789,72 @@ test("PersistentCodeCache get() refreshes LRU order and evicts oldest entry from
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache tracks hydratedMs across rounds and fex-browser-runner exposes __fexCodeCacheStats prewarm hook", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /__fexCodeCacheStats/);
+  assert.match(runnerHtml, /PersistentCodeCache\.js/);
+
+  const m1 = makeWasm64Module(61n);
+  const store = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+              delete(key) {
+                store.delete(key);
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+              clear() {
+                store.clear();
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const c1 = createPersistentCodeCache({ dbName: "w130-prewarm-test", maxEntries: 8 });
+    await c1.ready;
+    assert.ok(c1.getOrCompile(m1) instanceof WebAssembly.Module);
+    await c1.flush();
+    await c1.close();
+
+    const c2 = createPersistentCodeCache({ dbName: "w130-prewarm-test", maxEntries: 8 });
+    await c2.ready;
+    const s2 = c2.getStats();
+    assert.equal(s2.hydratedEntries, 1);
+    assert.ok(s2.hydratedMs >= 0);
+    assert.equal(s2.compileCount, 0);
+    assert.ok(c2.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().hits, 1);
+    assert.equal(c2.getStats().hitRate, 1);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

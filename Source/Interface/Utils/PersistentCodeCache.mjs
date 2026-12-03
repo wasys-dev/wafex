@@ -107,6 +107,7 @@ export function createPersistentCodeCache({
   let compileCount = 0;
   let compileErrors = 0;
   let hydratedEntries = 0;
+  let hydratedMs = 0;
   let totalCompileMs = 0;
   let lastCompileMs = 0;
   let lastKey = null;
@@ -189,6 +190,7 @@ export function createPersistentCodeCache({
   }
 
   const ready = (async () => {
+    const hydrateStart = nowMs();
     const db = await openDb();
     if (!db) return;
     await new Promise((resolve) => {
@@ -276,6 +278,7 @@ export function createPersistentCodeCache({
         resolve();
       }
     });
+    hydratedMs = Math.max(0, nowMs() - hydrateStart);
   })();
 
   function touchLru(hash, entry) {
@@ -541,6 +544,7 @@ export function createPersistentCodeCache({
       compileCount,
       compileErrors,
       hydratedEntries,
+      hydratedMs,
       totalCompileMs,
       avgCompileMs: compileCount > 0 ? totalCompileMs / compileCount : 0,
       lastCompileMs,

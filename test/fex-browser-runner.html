@@ -952,10 +952,26 @@ try {
       });
     };
   }
+  globalThis.__fexCodeCacheStats = [];
+  const probeCodeCache = async (round, phase) => {
+    try {
+      const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");
+      if (typeof mod?.createPersistentCodeCache !== "function") return;
+      const cache = mod.createPersistentCodeCache({ dbName: "fex-code-cache-v1" });
+      await cache.ready;
+      globalThis.__fexCodeCacheStats.push({ round, phase, ...cache.getStats() });
+      await cache.close();
+    } catch {
+      // Ignore if PersistentCodeCache or IndexedDB is unavailable in this environment.
+    }
+  };
+  await probeCodeCache(1, "prewarm");
   await runRound(kernel, archive, 1, createDisk);
+  await probeCodeCache(1, "post-round");
   if (rounds >= 2) {
     globalThis.__fexResetRoundFps?.();
     await runRound(kernel, archive, 2, createDisk);
+    await probeCodeCache(2, "post-round");
   }
   result.textContent = "PASS";
 } catch (error) {
