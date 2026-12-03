@@ -304,3 +304,69 @@ assert "FAIL(no-non-background-pixels)" in table_neg
 `;
   execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
 });
+
+test("run-chrome-dxvk-acceptance.py writes structured JSON summary to --json-out on pass and fail", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-json-out-"));
+  try {
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOutPass = path.join(dir, "nested", "pass-summary.json");
+    const jsonOutFail = path.join(dir, "nested", "fail-summary.json");
+
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        result: "PASS",
+        app_exit: 0,
+        timed_out: false,
+        stalled: false,
+        gpu_presents: 4,
+        canvas_non_zero: 1024,
+        page_errors: [],
+        console_text: [
+          "DXVK_CREATEWIN_OK",
+          "DXVK_D3D11_DEVICE_OK",
+          "DXVK_D3D11_SWAPCHAIN_OK",
+          "DXVK_PRESENT_FRAME0_OK",
+          "DXVK_PRESENT_FRAMES_OK",
+          "DXVK_APP_EXIT=0",
+          "::vm-test::pass",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "d3d11-probe", "--json-out", jsonOutPass],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const parsedOutPass = JSON.parse(fs.readFileSync(jsonOutPass, "utf8"));
+    assert.deepEqual(parsedOutPass, JSON.parse(passRes.stdout));
+    assert.equal(parsedOutPass.ok, true);
+    assert.equal(parsedOutPass.profile, "d3d11-probe");
+
+    const failRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        evalJson,
+        "--profile",
+        "d3d11-probe",
+        "--require-gpu-presents",
+        "99",
+        "--json-out",
+        jsonOutFail,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    const parsedOutFail = JSON.parse(fs.readFileSync(jsonOutFail, "utf8"));
+    assert.deepEqual(parsedOutFail, JSON.parse(failRes.stdout));
+    assert.equal(parsedOutFail.ok, false);
+    assert.match(parsedOutFail.failures[0], /gpu_presents=4 < required 99/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

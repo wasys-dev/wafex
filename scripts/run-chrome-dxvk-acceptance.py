@@ -430,11 +430,19 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--initramfs", type=Path, help="Path to initramfs.cpio")
     parser.add_argument("--disk-img", type=Path, help="Path to rootfs/disk image")
     parser.add_argument("--log-path", type=Path, help="Optional path to write acceptance JSON/log summary")
+    parser.add_argument("--json-out", type=Path, help="Optional path to write structured acceptance JSON summary")
     parser.add_argument("--capture-png", type=Path, help="Optional path to save #fex-display screenshot PNG")
     parser.add_argument("--rounds", type=int, choices=[1, 2], default=1, help="Runner rounds (default: 1)")
     parser.add_argument("--runtime-seconds", type=int, default=1500, help="Guest runtimeSeconds budget (default: 1500)")
@@ -932,6 +940,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         profile=args.profile,
         expect_negative=args.expect_negative,
     )
+    write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
@@ -966,6 +975,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)
             args.log_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        write_json_summary(args.json_out, summary)
         print(json.dumps(summary))
         if not ok:
             print("FAIL: " + "; ".join(failures), file=sys.stderr)
