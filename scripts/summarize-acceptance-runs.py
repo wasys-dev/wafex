@@ -224,6 +224,15 @@ def extract_run_row(
     audio_info = _extract_audio_probe_info(summary)
     if audio_info is not None:
         row["audio_probe"] = audio_info
+    wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
+    if isinstance(wow64_mode, str) and wow64_mode.strip():
+        row["wow64_mode"] = wow64_mode.strip()
+    input_status = summary.get("input_status")
+    input_summary = summary.get("input_summary")
+    if isinstance(input_status, str) and input_status.strip():
+        row["input_status"] = input_status.strip()
+    if isinstance(input_summary, dict) and input_summary:
+        row["input_summary"] = dict(input_summary)
     return row
 
 
@@ -264,6 +273,57 @@ CATEGORY_PROFILES: tuple[tuple[str, set[str]], ...] = (
 )
 
 
+def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    by_profile: dict[str, list[dict[str, object]]] = {}
+    for r in rows:
+        prof = str(r.get("profile") or "-")
+        if prof == "-":
+            continue
+        by_profile.setdefault(prof, []).append(r)
+    badges: list[dict[str, object]] = []
+    for prof in sorted(by_profile):
+        p_rows = by_profile[prof]
+        total = len(p_rows)
+        passed = sum(1 for r in p_rows if r.get("ok") is True)
+        failed = total - passed
+        status = "PASS" if failed == 0 else ("FAIL" if passed == 0 else "PARTIAL")
+        latest = p_rows[-1]
+        details: list[str] = []
+        if prof in ("d3d11-scene", "d3d11-cube", "d3d11-triangle", "d3d9-cube", "d3d9-triangle"):
+            gp = latest.get("gpu_presents")
+            if gp not in (None, "-"):
+                details.append(f"presents={gp}")
+            nb = latest.get("nonBgCount")
+            if nb not in (None, "-"):
+                details.append(f"nonBg={nb}")
+        elif prof == "audio-probe":
+            ap_cell = _format_audio_probe_cell(latest.get("audio_probe"))
+            if ap_cell != "-":
+                details.append(ap_cell)
+        elif prof == "input-probe":
+            ins = latest.get("input_summary")
+            if isinstance(ins, dict) and "events" in ins:
+                details.append(f"events={ins['events']}")
+            elif isinstance(latest.get("input_status"), str) and latest["input_status"]:
+                details.append(latest["input_status"])
+        elif prof == "wow64-probe":
+            wm = latest.get("wow64_mode")
+            if isinstance(wm, str) and wm:
+                details.append(f"mode={wm}")
+        badge = f"{prof}:{status}" + (f"({','.join(details)})" if details else "")
+        badges.append(
+            {
+                "profile": prof,
+                "passed": passed,
+                "total": total,
+                "failed": failed,
+                "status": status,
+                "badge": badge,
+            }
+        )
+    return badges
+
+
 def _build_category_entry(cat_name: str, cat_rows: list[dict[str, object]]) -> dict[str, object]:
     total = len(cat_rows)
     passed = sum(1 for r in cat_rows if r.get("ok") is True)
@@ -276,6 +336,7 @@ def _build_category_entry(cat_name: str, cat_rows: list[dict[str, object]]) -> d
         "failed": failed,
         "pass_rate": pass_rate,
         "profiles": sorted({str(r.get("profile")) for r in cat_rows if r.get("profile")}),
+        "profile_badges": [b["badge"] for b in _build_profile_badges(cat_rows)],
     }
 
 
@@ -314,6 +375,7 @@ def summarize_runs(
         "all_ok": total > 0 and passed == total,
         "rows": rows,
         "category_dashboard": summarize_categories(rows),
+        "profile_badges": _build_profile_badges(rows),
     }
 
 
@@ -525,6 +587,15 @@ def format_markdown_report(
             lines.append(
                 f"| {cat['category']} | {cat['passed']} | {cat['total']} | {cat['failed']} | {rate_str} | {profs} |"
             )
+    badges = agg.get("profile_badges") or []
+    if badges:
+        lines.extend(
+            [
+                "",
+                "### Profile Badges",
+                "- " + " | ".join(f"`{b['badge']}`" for b in badges),
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
