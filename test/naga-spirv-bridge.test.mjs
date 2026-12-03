@@ -483,3 +483,102 @@ test("lowerPushConstantsWgsl avoids colliding with D3D11 @group(0)/@group(1) bin
   assert.match(remapped, /\/\* fex_push_const \*\/ @group\(3\) @binding\(0\)/);
   assert.match(remapped, /\/\/ fex_push_group=3/);
 });
+
+test("createNagaSpirvCompiler handles large SPIR-V memory.grow, invalid SPIR-V recovery, and multi-round IndexedDB cache", async () => {
+  const wasmBytes = fs.readFileSync(findNagaWasmPath());
+  const compiler = createNagaSpirvCompiler(wasmBytes, { maxCacheEntries: 4 });
+
+  // 1. Compile a valid large (>128 KiB) GLSL vertex shader to exercise Wasm buffer growth
+  const lines = ["#version 450", "void main() {", "  vec4 v = vec4(0.0);"];
+  for (let i = 0; i < 3000; i++) {
+    lines.push(`  v += vec4(0.0001);`);
+  }
+  lines.push("  gl_Position = v;", "}");
+  const largeWords = compileGlslToSpirv(lines.join("\n"), "vert");
+  assert.ok(largeWords.byteLength > 128 * 1024);
+
+  const largeWgsl = compiler(largeWords);
+  assert.match(largeWgsl, /@vertex/);
+  assert.equal(compiler.getCacheStats().misses, 1);
+
+  // 2. Invalid SPIR-V throws cleanly without poisoning LRU cache; valid compile still succeeds after
+  const badSpv = new Uint32Array([0x07230203, 0x00010000, 0, 10, 0, (4 << 16) | 9999]);
+  assert.throws(() => compiler(badSpv));
+  const largeWgslHit = compiler(largeWords);
+  assert.equal(largeWgslHit, largeWgsl);
+  assert.equal(compiler.getCacheStats().hits, 1);
+
+  // 3. IndexedDB cache recovers from transient open failure, persists across close/reopen rounds, and ignores non-string writes
+  const origIdb = globalThis.indexedDB;
+  const backing = new Map();
+  let openAttempts = 0;
+  let dbCloseCalls = 0;
+  globalThis.indexedDB = {
+    open() {
+      openAttempts += 1;
+      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        if (openAttempts === 1) {
+          req.error = new Error("transient IDB open failure");
+          req.onerror?.();
+          return;
+        }
+        const db = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            dbCloseCalls += 1;
+          },
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              objectStore() {
+                return {
+                  put(row) {
+                    backing.set(row.hash, row.wgsl);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  get(key) {
+                    const gReq = { result: backing.has(key) ? { hash: key, wgsl: backing.get(key) } : undefined, onsuccess: null, onerror: null };
+                    queueMicrotask(() => gReq.onsuccess?.());
+                    return gReq;
+                  },
+                  getAll() {
+                    const rows = [...backing.entries()].map(([hash, wgsl]) => ({ hash, wgsl }));
+                    const aReq = { result: rows, onsuccess: null, onerror: null };
+                    queueMicrotask(() => aReq.onsuccess?.());
+                    return aReq;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.result = db;
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache1 = createIndexedDbWgslCache("test-multi-round");
+    assert.equal(await cache1.get("missing"), undefined); // triggers transient open failure #1
+    await cache1.set("h1", largeWgsl); // retries open #2 and persists
+    await cache1.set(123, "bad-key"); // ignored safely
+    assert.equal(cache1.size(), 1);
+    await cache1.close();
+    assert.equal(dbCloseCalls, 1);
+
+    const cache2 = createIndexedDbWgslCache("test-multi-round");
+    const loaded = new Map();
+    const count = await cache2.loadAll(loaded);
+    assert.equal(count, 1);
+    assert.equal(loaded.get("h1"), largeWgsl);
+    await cache2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

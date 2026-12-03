@@ -856,6 +856,9 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     let outLen = 0;
     try {
       ensureMemoryViews();
+      if (inPtr + spv.byteLength > cachedMemU8.byteLength) {
+        throw new RangeError("nagaCompile: SPIR-V input exceeds Wasm memory bounds");
+      }
       cachedMemU8.set(spv, inPtr);
       rc = spv_to_wgsl(inPtr, spv.byteLength, scratchPtr, (scratchPtr + 4) >>> 0);
       ensureMemoryViews();
@@ -867,6 +870,9 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
         outPtr = cachedMemView.getUint32(scratchPtr, true);
         outLen = cachedMemView.getUint32(scratchPtr + 4, true);
       }
+    } catch (err) {
+      syncGlobalStats();
+      throw err;
     } finally {
       dealloc(inPtr, spv.byteLength);
     }
@@ -875,6 +881,9 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     if (outPtr !== 0 && outLen > 0) {
       try {
         ensureMemoryViews();
+        if (outPtr + outLen > cachedMemU8.byteLength) {
+          throw new RangeError("nagaCompile: WGSL output exceeds Wasm memory bounds");
+        }
         text = decoder.decode(cachedMemU8.subarray(outPtr, outPtr + outLen));
       } finally {
         dealloc(outPtr, outLen);
@@ -922,6 +931,7 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
         return mem.get(hash);
       },
       async set(hash, wgsl) {
+        if (typeof hash !== "string" || typeof wgsl !== "string") return;
         mem.set(hash, wgsl);
       },
       async loadAll(targetMap) {
@@ -938,23 +948,52 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
         return mem.size;
       },
       async flush() {},
+      async close() {},
     };
   }
 
   let dbPromise = null;
+  let openedDb = null;
   const pendingWrites = new Set();
   const openDb = () => {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = idb.open(dbName, 1);
+        let req;
+        try {
+          req = idb.open(dbName, 1);
+        } catch (err) {
+          dbPromise = null;
+          reject(err);
+          return;
+        }
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains("wgsl")) {
             db.createObjectStore("wgsl", { keyPath: "hash" });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          openedDb = db;
+          db.onclose = () => {
+            if (openedDb === db) openedDb = null;
+            dbPromise = null;
+          };
+          db.onversionchange = () => {
+            try {
+              db.close();
+            } catch {
+              // ignore
+            }
+            if (openedDb === db) openedDb = null;
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          dbPromise = null;
+          reject(req.error || new Error("IndexedDB open failed"));
+        };
       });
     }
     return dbPromise;
@@ -963,6 +1002,7 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
   return {
     backend: "indexeddb",
     async get(hash) {
+      if (typeof hash !== "string") return undefined;
       if (mem.has(hash)) return mem.get(hash);
       try {
         const db = await openDb();
@@ -981,6 +1021,7 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
       }
     },
     async set(hash, wgsl) {
+      if (typeof hash !== "string" || typeof wgsl !== "string") return;
       mem.set(hash, wgsl);
       const writePromise = (async () => {
         try {
@@ -1008,6 +1049,23 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
     async flush() {
       while (pendingWrites.size > 0) {
         await Promise.allSettled([...pendingWrites]);
+      }
+    },
+    async close() {
+      while (pendingWrites.size > 0) {
+        await Promise.allSettled([...pendingWrites]);
+      }
+      if (openedDb) {
+        const db = openedDb;
+        openedDb = null;
+        dbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      } else {
+        dbPromise = null;
       }
     },
     async loadAll(targetMap) {
