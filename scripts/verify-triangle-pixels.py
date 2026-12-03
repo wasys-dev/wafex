@@ -185,11 +185,39 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
     vertices = [v_top, v_right, v_left]
     vertices_ok = all(v["ok"] for v in vertices)
 
+    non_bg_count = 0
+    min_x = width
+    min_y = height
+    max_x = -1
+    max_y = -1
+    bg_r, bg_g, bg_b = BG_COLOR
+    for y in range(height):
+        row_off = y * width * 3
+        for x in range(width):
+            off = row_off + x * 3
+            if (
+                abs(rgb[off] - bg_r) > 20
+                or abs(rgb[off + 1] - bg_g) > 20
+                or abs(rgb[off + 2] - bg_b) > 20
+            ):
+                non_bg_count += 1
+                if x < min_x:
+                    min_x = x
+                if y < min_y:
+                    min_y = y
+                if x > max_x:
+                    max_x = x
+                if y > max_y:
+                    max_y = y
+    non_bg_bbox = [min_x, min_y, max_x, max_y] if non_bg_count > 0 else None
+
     ok = bool(corners_ok and center_non_bg and vertices_ok)
     return {
         "ok": ok,
         "width": width,
         "height": height,
+        "nonBgCount": non_bg_count,
+        "nonBgBBox": non_bg_bbox,
         "cornersOk": corners_ok,
         "corners": corners,
         "centerOk": center_non_bg,

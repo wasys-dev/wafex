@@ -2226,3 +2226,32 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-p"/);
   assert.match(runnerSrc, /reason=sleep3/);
 });
+
+test("assemble-wine-rootfs stages --d3d11-triangle into system32/d3d11_triangle.exe and records d3d11Triangle in manifest", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wine-rootfs-d3d11-tri-"));
+  try {
+    const triExe = path.join(tmpDir, "d3d11-tri.exe");
+    const triBytes = Buffer.from("MZ-d3d11-triangle-pe");
+    fs.writeFileSync(triExe, triBytes);
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+
+    execFileSync("python3", [
+      path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+      "--work-dir",
+      workDir,
+      "--d3d11-triangle",
+      triExe,
+      "--manifest-out",
+      manifestPath,
+    ]);
+
+    const staged = path.join(workDir, "rootfs/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe");
+    assert.equal(fs.existsSync(staged), true);
+    assert.deepEqual(fs.readFileSync(staged), triBytes);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.d3d11Triangle, "tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
