@@ -1191,3 +1191,73 @@ test("prepare-acceptance-variant.py supports --profile wow64-probe and --profile
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --pre-check validates ext4 free blocks/inodes with --profile d3d11-scene --fast-boot", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-precheck-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const scenePe = path.join(tmpDir, "d3d11_scene.exe");
+    const sceneBytes = Buffer.from("MZ-D3D11-SCENE-PE");
+    fs.writeFileSync(scenePe, sceneBytes);
+
+    const outImg = path.join(tmpDir, "scene-fast.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d11-scene",
+        "--inject",
+        scenePe,
+        "--fast-boot",
+        "--pre-check",
+      ],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.profile, "d3d11-scene");
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.preCheck.ok, true);
+    assert.ok(summary.preCheck.freeBlocks > 0);
+    assert.ok(summary.preCheck.freeInodes > 0);
+    assert.ok(summary.preCheck.freeBytesInsideImage >= sceneBytes.length);
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe").equals(sceneBytes),
+      true,
+    );
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-scene\n");
+
+    // Oversized injection fails fast in --pre-check before cloning output image
+    const hugePe = path.join(tmpDir, "huge.exe");
+    fs.writeFileSync(hugePe, Buffer.concat([Buffer.from("MZ"), Buffer.alloc(10 * 1024 * 1024)]));
+    const hugeOut = path.join(tmpDir, "huge-out.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            hugeOut,
+            "--profile",
+            "d3d11-scene",
+            "--inject",
+            hugePe,
+            "--pre-check",
+          ],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /Insufficient free space inside ext4 image/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(hugeOut), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
