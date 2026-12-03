@@ -3151,6 +3151,83 @@ int main() {
     fex_vkDestroyDevice(dev7, nullptr);
   }
 
+  {
+    // Wave 119b: dynamic rendering 1-color + depth routes through BEGIN_RENDER_PASS_MRT, plus timeline semaphore ops
+    VkDevice dev8 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev8) == VK_SUCCESS && dev8 != nullptr);
+    VkQueue q8 = nullptr;
+    fex_vkGetDeviceQueue(dev8, 0u, 0u, &q8);
+
+    VkImageCreateInfo ici_c{0, nullptr, 0, 1, 37, {64, 64, 1}, 1, 1, 1, 0, 0x10u, 0, 0, nullptr, 0};
+    VkImageCreateInfo ici_d{0, nullptr, 0, 1, 126, {64, 64, 1}, 1, 1, 1, 0, 0x20u, 0, 0, nullptr, 0};
+    VkImage c_img = nullptr, d_img = nullptr;
+    CHECK(fex_vkCreateImage(dev8, &ici_c, nullptr, &c_img) == VK_SUCCESS);
+    CHECK(fex_vkCreateImage(dev8, &ici_d, nullptr, &d_img) == VK_SUCCESS);
+
+    VkImageViewCreateInfo ivci_c{0, nullptr, 0, c_img, 1, 37, {}, {0x1u, 0, 1, 0, 1}};
+    VkImageViewCreateInfo ivci_d{0, nullptr, 0, d_img, 1, 126, {}, {0x2u, 0, 1, 0, 1}};
+    VkImageView c_view = nullptr, d_view = nullptr;
+    CHECK(fex_vkCreateImageView(dev8, &ivci_c, nullptr, &c_view) == VK_SUCCESS);
+    CHECK(fex_vkCreateImageView(dev8, &ivci_d, nullptr, &d_view) == VK_SUCCESS);
+
+    VkCommandPool pool8 = nullptr;
+    VkCommandPoolCreateInfo cpci8{0, nullptr, 0, 0};
+    CHECK(fex_vkCreateCommandPool(dev8, &cpci8, nullptr, &pool8) == VK_SUCCESS);
+    VkCommandBuffer cmd8 = nullptr;
+    VkCommandBufferAllocateInfo cbai8{0, nullptr, pool8, 0, 1};
+    CHECK(fex_vkAllocateCommandBuffers(dev8, &cbai8, &cmd8) == VK_SUCCESS);
+
+    mock.decoded.clear();
+    VkCommandBufferBeginInfo cbbi8{0, nullptr, 0, nullptr};
+    CHECK(fex_vkBeginCommandBuffer(cmd8, &cbbi8) == VK_SUCCESS);
+    VkRenderingAttachmentInfo color_att8{};
+    color_att8.imageView = c_view;
+    color_att8.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    VkRenderingAttachmentInfo depth_att8{};
+    depth_att8.imageView = d_view;
+    depth_att8.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    VkRenderingInfo ri8{0, nullptr, 0, {{0, 0}, {64, 64}}, 1u, 0u, 1u, &color_att8, &depth_att8, nullptr};
+    fex_vkCmdBeginRendering(cmd8, &ri8);
+    fex_vkCmdEndRendering(cmd8);
+    CHECK(fex_vkEndCommandBuffer(cmd8) == VK_SUCCESS);
+    VkSubmitInfo sub8{0, nullptr, 0, nullptr, nullptr, 1, &cmd8, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(q8, 1u, &sub8, nullptr) == VK_SUCCESS);
+
+    bool saw_mrt_depth = false;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT &&
+          (c.flags & FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH) != 0u) {
+        saw_mrt_depth = true;
+      }
+    }
+    CHECK(saw_mrt_depth);
+
+    VkSemaphoreTypeCreateInfo stci8{1000207002u, nullptr, 1u, 5ull};
+    VkSemaphoreCreateInfo sci8{0, &stci8, 0};
+    VkSemaphore sem8 = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev8, &sci8, nullptr, &sem8) == VK_SUCCESS);
+    uint64_t val8 = 0ull;
+    CHECK(fex_vkGetSemaphoreCounterValue(dev8, sem8, &val8) == VK_SUCCESS && val8 == 5ull);
+    VkSemaphoreSignalInfo ssi8{0, nullptr, sem8, 3ull}; // lower value ignored
+    CHECK(fex_vkSignalSemaphore(dev8, &ssi8) == VK_SUCCESS);
+    CHECK(fex_vkGetSemaphoreCounterValue(dev8, sem8, &val8) == VK_SUCCESS && val8 == 5ull);
+    ssi8.value = 9ull;
+    CHECK(fex_vkSignalSemaphore(dev8, &ssi8) == VK_SUCCESS);
+    CHECK(fex_vkGetSemaphoreCounterValue(dev8, sem8, &val8) == VK_SUCCESS && val8 == 9ull);
+    const uint64_t wait_val8 = 9ull;
+    VkSemaphoreWaitInfo swi8{0, nullptr, 1u /* WAIT_ANY */, 1u, &sem8, &wait_val8};
+    CHECK(fex_vkWaitSemaphores(dev8, &swi8, 0ull) == VK_SUCCESS);
+
+    fex_vkDestroySemaphore(dev8, sem8, nullptr);
+    fex_vkFreeCommandBuffers(dev8, pool8, 1u, &cmd8);
+    fex_vkDestroyCommandPool(dev8, pool8, nullptr);
+    fex_vkDestroyImageView(dev8, c_view, nullptr);
+    fex_vkDestroyImageView(dev8, d_view, nullptr);
+    fex_vkDestroyImage(dev8, c_img, nullptr);
+    fex_vkDestroyImage(dev8, d_img, nullptr);
+    fex_vkDestroyDevice(dev8, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

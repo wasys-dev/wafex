@@ -3948,7 +3948,7 @@ void fex_vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInf
        pRenderingInfo->pDepthAttachment->imageView->image)
           ? pRenderingInfo->pDepthAttachment->imageView->image->id
           : 0u;
-  if (color_count > 1u) {
+  if (color_count > 1u || depth_image_id != 0u) {
     FexGpuVkCmdBeginRenderPassMrt pkt{};
     pkt.color_count = color_count;
     for (uint32_t i = 0; i < color_count; ++i) {
