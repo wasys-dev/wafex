@@ -97,6 +97,8 @@ export function createPersistentCodeCache({
   abiKey = "",
   maxEntries = 256,
   maxTotalBytes = Infinity,
+  maxPendingWrites = undefined,
+  maxPendingBytes = undefined,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
 } = {}) {
   const cap = Math.max(1, maxEntries | 0);
@@ -104,6 +106,16 @@ export function createPersistentCodeCache({
     Number.isFinite(maxTotalBytes) && maxTotalBytes > 0
       ? Math.floor(maxTotalBytes)
       : Infinity;
+  const pendingWritesCap =
+    Number.isFinite(maxPendingWrites) && maxPendingWrites > 0
+      ? Math.floor(maxPendingWrites)
+      : Math.max(256, cap);
+  const pendingBytesCap =
+    Number.isFinite(maxPendingBytes) && maxPendingBytes > 0
+      ? Math.floor(maxPendingBytes)
+      : Number.isFinite(byteCap)
+        ? byteCap
+        : 64 * 1024 * 1024;
   const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
 
@@ -141,10 +153,12 @@ export function createPersistentCodeCache({
   let idbErrors = 0;
   let idbTransactions = 0;
   let idbCommittedTransactions = 0;
+  let idbDroppedPendingOps = 0;
   let txEpoch = 0;
   const BATCH_FLUSH_THRESHOLD = 64;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
+  let queuedBytes = 0;
   let queuedClear = false;
   let flushScheduled = false;
 
@@ -406,14 +420,19 @@ export function createPersistentCodeCache({
   }
 
   async function drainQueuedWrites() {
+    const db = openedDb ?? (await openDb());
     flushScheduled = false;
     const doClear = queuedClear;
     queuedClear = false;
+    if (!db) {
+      queuedWrites.clear();
+      queuedBytes = 0;
+      return;
+    }
     const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
     queuedWrites.clear();
+    queuedBytes = 0;
     if (!doClear && ops.length === 0) return;
-    const db = openedDb ?? (await openDb());
-    if (!db) return;
     await submitIdbBatch(db, doClear, ops);
   }
 
@@ -428,19 +447,41 @@ export function createPersistentCodeCache({
     void trackIdbOp(p);
   }
 
+  function setQueuedOp(hash, item) {
+    const prev = queuedWrites.get(hash);
+    if (prev?.op === "put") {
+      queuedBytes = Math.max(0, queuedBytes - prev.bytes.byteLength);
+      queuedWrites.delete(hash);
+    }
+    queuedWrites.set(hash, item);
+    if (item.op === "put") {
+      queuedBytes += item.bytes.byteLength;
+      if (queuedWrites.size > pendingWritesCap || queuedBytes > pendingBytesCap) {
+        for (const [k, v] of queuedWrites) {
+          if (queuedWrites.size <= pendingWritesCap && queuedBytes <= pendingBytesCap) break;
+          if (k === hash || v.op !== "put") continue;
+          queuedWrites.delete(k);
+          queuedBytes = Math.max(0, queuedBytes - v.bytes.byteLength);
+          idbDroppedPendingOps += 1;
+        }
+      }
+    }
+  }
+
   function deleteEntry(hash) {
-    queuedWrites.set(hash, { op: "delete" });
+    setQueuedOp(hash, { op: "delete" });
     scheduleBatchFlush();
   }
 
   function clearIdbStore() {
     queuedWrites.clear();
+    queuedBytes = 0;
     queuedClear = true;
     scheduleBatchFlush();
   }
 
   function persistEntry(hash, bytes) {
-    queuedWrites.set(hash, { op: "put", bytes });
+    setQueuedOp(hash, { op: "put", bytes });
     scheduleBatchFlush();
   }
 
@@ -601,6 +642,7 @@ export function createPersistentCodeCache({
     txEpoch += 1;
     idbTransactions = 0;
     idbCommittedTransactions = 0;
+    idbDroppedPendingOps = 0;
     if (hasIdb && !closed) {
       clearIdbStore();
     }
@@ -612,6 +654,7 @@ export function createPersistentCodeCache({
       queuedClear = false;
       const ops = Array.from(queuedWrites.entries());
       queuedWrites.clear();
+      queuedBytes = 0;
       void submitIdbBatch(openedDb, doClear, ops);
     }
   }
@@ -693,6 +736,7 @@ export function createPersistentCodeCache({
       idbTransactions,
       idbCommittedTransactions: committedTx,
       idbPendingOps: queuedWrites.size,
+      idbDroppedPendingOps,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };
