@@ -5504,3 +5504,88 @@ test("VulkanWebGPUExecutor guards Query begin/end/writeTimestamp bounds & encode
   assert.equal(copyTexToBufCalls[1].dst.bytesPerRow, 256);
   assert.equal(copyTexToBufCalls[1].dst.rowsPerImage, 4);
 });
+
+test("VulkanWebGPUExecutor handles stencil-only VK_CMD_CLEAR_ATTACHMENTS, empty rect/NaN clamping, and pipeline stencilOp/depthCompareOp", () => {
+  const renderPasses = [];
+  const createdPipelines = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { desc, getBindGroupLayout: () => ({}) };
+    },
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return { setPipeline: () => {}, draw: () => {}, end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 1,
+      vsModuleId: 1,
+      fsModuleId: 2,
+      depthEnable: 1,
+      depthWriteEnable: 0,
+      depthCompareOp: 4, // greater
+      stencilTestEnable: 1,
+      stencilFront: { compareOp: 2, failOp: 0, depthFailOp: 2, passOp: 3 }, // equal, keep, replace, increment-clamp
+      stencilReadMask: 0xff,
+      stencilWriteMask: 0x0f,
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x20, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorCount: 1, colorImageIds: [10], depthImageId: 11, width: 64, height: 64, flags: 2 },
+    // Stencil-only clear (aspectMask=4) must clear stencil without clearing depth
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 4, stencil: 0x2a, depth: Number.NaN },
+    // Empty rect clear must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: Number.NaN, rect: { width: 0, height: 10 }, clearR: 1, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines[0].depthStencil.format, "depth24plus-stencil8");
+  assert.equal(createdPipelines[0].depthStencil.depthWriteEnabled, false);
+  assert.equal(createdPipelines[0].depthStencil.depthCompare, "greater");
+  assert.deepEqual(createdPipelines[0].depthStencil.stencilFront, {
+    compare: "equal",
+    failOp: "keep",
+    depthFailOp: "replace",
+    passOp: "increment-clamp",
+  });
+  assert.equal(createdPipelines[0].depthStencil.stencilReadMask, 0xff);
+  assert.equal(createdPipelines[0].depthStencil.stencilWriteMask, 0x0f);
+
+  // renderPasses[0]: initial MRT pass; [1]: stencil-only clearPass; [2]: reopened pass (empty rect skipped -> no [3])
+  assert.equal(renderPasses.length, 3);
+  assert.equal(renderPasses[1].depthStencilAttachment.depthLoadOp, "load");
+  assert.equal(renderPasses[1].depthStencilAttachment.stencilLoadOp, "clear");
+  assert.equal(renderPasses[1].depthStencilAttachment.stencilClearValue, 0x2a);
+});

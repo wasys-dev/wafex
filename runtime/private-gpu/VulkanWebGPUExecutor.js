@@ -14,6 +14,17 @@ const VK_COMPARE_OPS = Object.freeze([
   "greater-equal",
   "always",
 ]);
+
+const VK_STENCIL_OPS = Object.freeze([
+  "keep",
+  "zero",
+  "replace",
+  "increment-clamp",
+  "decrement-clamp",
+  "invert",
+  "increment-wrap",
+  "decrement-wrap",
+]);
 const VK_TOPOLOGIES = Object.freeze([
   "point-list",
   "line-list",
@@ -2626,6 +2637,12 @@ export function createVulkanWebGPUExecutor({
           };
           if (needsDepthFormatOverride) {
             depthStencil.format = activeRenderPassDepthFormat;
+            if (!depthStencil.format.endsWith("-stencil8") && depthStencil.format !== "stencil8") {
+              delete depthStencil.stencilFront;
+              delete depthStencil.stencilBack;
+              delete depthStencil.stencilReadMask;
+              delete depthStencil.stencilWriteMask;
+            }
           }
           if (dynamicState.depthWriteEnable !== null) {
             depthStencil.depthWriteEnabled = dynamicState.depthWriteEnable;
@@ -3944,20 +3961,45 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   },
                 }
               : {}),
-            ...(depthEnable
+            ...(depthEnable || cmd.stencilTestEnable || cmd.stencilFront || cmd.stencilBack
               ? {
-                  depthStencil: {
-                    format: "depth24plus",
-                    depthWriteEnabled: true,
-                    depthCompare: "less-equal",
-                    ...(state.depthBias
-                      ? {
-                          depthBias: Math.round(state.depthBias.constant),
-                          depthBiasClamp: state.depthBias.clamp,
-                          depthBiasSlopeScale: state.depthBias.slope,
-                        }
-                      : {}),
-                  },
+                  depthStencil: (() => {
+                    const hasStencil = Boolean(cmd.stencilTestEnable || cmd.stencilFront || cmd.stencilBack);
+                    const mapStencilFace = (face) => ({
+                      compare: VK_COMPARE_OPS[face?.compareOp] || "always",
+                      failOp: VK_STENCIL_OPS[face?.failOp] || "keep",
+                      depthFailOp: VK_STENCIL_OPS[face?.depthFailOp] || "keep",
+                      passOp: VK_STENCIL_OPS[face?.passOp] || "keep",
+                    });
+                    return {
+                      format: hasStencil ? "depth24plus-stencil8" : "depth24plus",
+                      depthWriteEnabled: depthEnable
+                        ? (cmd.depthWriteEnable !== undefined ? Boolean(cmd.depthWriteEnable) : true)
+                        : false,
+                      depthCompare: depthEnable
+                        ? (VK_COMPARE_OPS[cmd.depthCompareOp] || "less-equal")
+                        : "always",
+                      ...(hasStencil
+                        ? {
+                            stencilFront: mapStencilFace(cmd.stencilFront),
+                            stencilBack: mapStencilFace(cmd.stencilBack || cmd.stencilFront),
+                            ...(cmd.stencilReadMask !== undefined
+                              ? { stencilReadMask: cmd.stencilReadMask & 0xff }
+                              : {}),
+                            ...(cmd.stencilWriteMask !== undefined
+                              ? { stencilWriteMask: cmd.stencilWriteMask & 0xff }
+                              : {}),
+                          }
+                        : {}),
+                      ...(state.depthBias
+                        ? {
+                            depthBias: Math.round(state.depthBias.constant),
+                            depthBiasClamp: state.depthBias.clamp,
+                            depthBiasSlopeScale: state.depthBias.slope,
+                          }
+                        : {}),
+                    };
+                  })(),
                 }
               : {}),
             ...(() => {
@@ -4823,7 +4865,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS: {
           const clearColor = (cmd.aspectMask & 1) !== 0;
           const clearDepth = (cmd.aspectMask & 2) !== 0;
-          if (!clearColor && !clearDepth) break;
+          const clearStencil = (cmd.aspectMask & 4) !== 0;
+          if (!clearColor && !clearDepth && !clearStencil) break;
+          if (cmd.rect && (cmd.rect.width <= 0 || cmd.rect.height <= 0)) break;
+          const colorAttIdx = Number.isFinite(cmd.colorAttachment)
+            ? Math.max(0, Math.floor(cmd.colorAttachment))
+            : 0;
           const savedDesc = activeRenderPassDesc;
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
@@ -4836,7 +4883,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           endRender();
           const sanitizedClear = sanitizeClearColor(cmd);
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
-          if (clearColor && (cmd.colorAttachment || 0) === 0) {
+          const stencilVal = Number.isFinite(cmd.stencil) ? (cmd.stencil >>> 0) & 0xff : 0;
+          if (clearColor && colorAttIdx === 0) {
             state.stats.lastClearColor = sanitizedClear;
           }
           const enc = ensureEncoder();
@@ -4844,7 +4892,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const colorAttachments = (savedDesc.colorAttachments || []).map((att, idx) =>
               !att
                 ? null
-                : clearColor && idx === (cmd.colorAttachment || 0)
+                : clearColor && idx === colorAttIdx
                   ? {
                       ...att,
                       loadOp: "clear",
@@ -4853,32 +4901,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   : { ...att, loadOp: "load" },
             );
             const depthStencilAttachment = savedDesc.depthStencilAttachment
-              ? clearDepth
-                ? {
-                    ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "clear",
-                    depthClearValue: depthVal,
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? {
-                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
-                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
-                            ? { stencilClearValue: cmd.stencil >>> 0 }
-                            : {}),
-                        }
-                      : {}),
-                  }
-                : {
-                    ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "load",
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? {
-                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
-                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
-                            ? { stencilClearValue: cmd.stencil >>> 0 }
-                            : {}),
-                        }
-                      : {}),
-                  }
+              ? {
+                  ...savedDesc.depthStencilAttachment,
+                  depthLoadOp: clearDepth ? "clear" : "load",
+                  ...(clearDepth ? { depthClearValue: depthVal } : {}),
+                  ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                    ? {
+                        stencilLoadOp: clearStencil ? "clear" : "load",
+                        ...(clearStencil && cmd.stencil !== undefined
+                          ? { stencilClearValue: stencilVal }
+                          : {}),
+                      }
+                    : {}),
+                }
               : undefined;
             const clearPass = enc.beginRenderPass({
               colorAttachments,
