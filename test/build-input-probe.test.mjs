@@ -81,6 +81,7 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
 
 test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/WM_MOUSEMOVE loop", () => {
   const src = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*256,\s*256/);
   assert.match(src, /0x0201u\s*\/\*\s*WM_LBUTTONDOWN\s*\*\//);
   assert.match(src, /#if INPUT_PROBE_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)INPUT_PROBE_HOLD_MS\)/);
   assert.match(src, /SetForegroundWindow\(hwnd\)/);
@@ -116,6 +117,16 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
     assert.equal(parsedExtMf.external, true);
     assert.equal(parsedExtMf.timeoutMs, 5000);
     assert.equal(parsedExtMf.defines.INPUT_PROBE_SELF_POST, 0);
+
+    const extExe2 = path.join(tmpDir, "input_probe_ext_2.exe");
+    const extBuildMf2 = path.join(tmpDir, "ext_build_manifest_2.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--external", "--timeout-ms", "5000", "--output", extExe2, "--manifest-out", extBuildMf2],
+      { stdio: "pipe" },
+    );
+    assert.equal(extBytes.equals(fs.readFileSync(extExe2)), true, "consecutive --external builds must be deterministic");
+    assert.equal(JSON.parse(fs.readFileSync(extBuildMf2, "utf8")).sha256, parsedExtMf.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
