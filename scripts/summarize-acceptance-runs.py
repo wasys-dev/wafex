@@ -345,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         expected_rounds = parse_expected_profile_rounds(args.expect_profile_rounds)
+        if args.out_json is not None and args.markdown_out is not None and args.out_json.resolve() == args.markdown_out.resolve():
+            raise ValueError("--out-json and --markdown-out must not point to the same file")
         specs = [*args.inputs, *expand_log_globs(args.log_glob)]
         if not specs:
             raise ValueError("provide at least one input path or --log-glob pattern")

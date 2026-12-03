@@ -477,3 +477,89 @@ test("summarize-acceptance-runs.py supports --out-json and --fail-on-any togethe
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py combines --include-round-details, --markdown-out, and --out-json cleanly", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-combo-"));
+  try {
+    const d9Path = path.join(dir, "d3d9.json");
+    const d11Path = path.join(dir, "d3d11.json");
+    const mdOut = path.join(dir, "artifacts", "summary.md");
+    const jsonOut = path.join(dir, "artifacts", "summary.json");
+
+    fs.writeFileSync(
+      d9Path,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-triangle",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+          { round: 2, app_exit: 0, gpu_presents: 12, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+        ],
+        gpu_presents: 22,
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d11Path,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-triangle",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        rounds: [
+          { round: 1, app_exit: 1, gpu_presents: 0, nonBgCount: 0, nonBgBBox: null, pixel_ok: false },
+        ],
+        gpu_presents: 0,
+        failures: ["round 1: DX11_DEVICE_FAIL=0x80004005"],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d9Path,
+        d11Path,
+        "--include-round-details",
+        "--sort-by",
+        "ok",
+        "--expect-profile-rounds",
+        "d3d9-triangle=2",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(res.stdout, md);
+    assert.match(md, /## Per-Round Details/);
+    assert.match(md, /\| d3d11 \| 1 \| 0 \| 1 \| 0 \| - \| FAIL \|/);
+    assert.match(md, /\| d3d9 \| 2 \| 12 \| 0 \| 15488 \| \[40, 40, 216, 216\] \| PASS \|/);
+    assert.match(md, /## Failures/);
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d9-triangle>=2\)/);
+    assert.equal(agg.rows[0].run, "d3d11");
+    assert.equal(agg.rows[0].round_details[0].pixel_ok, "FAIL");
+    assert.equal(agg.rows[1].round_details.length, 2);
+
+    // Rejects colliding --out-json and --markdown-out path
+    const samePath = path.join(dir, "same.out");
+    const collideRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, d9Path, "--out-json", samePath, "--markdown-out", samePath],
+      { encoding: "utf8" },
+    );
+    assert.equal(collideRes.status, 2);
+    assert.match(collideRes.stderr, /must not point to the same file/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
