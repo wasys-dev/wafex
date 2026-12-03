@@ -330,6 +330,9 @@ export function createPersistentCodeCache({
       beforeCompile(owned);
     }
     const module = compileModule(owned);
+    if (closed) {
+      return module;
+    }
     const wordCount = owned.byteLength >>> 2;
     const entry = {
       module,
@@ -366,6 +369,7 @@ export function createPersistentCodeCache({
   }
 
   function set(hash, module, bytes = null) {
+    if (closed) return;
     const owned = bytes instanceof Uint8Array ? new Uint8Array(bytes) : null;
     const wordCount = owned ? (owned.byteLength >>> 2) : 0;
     const entry = {

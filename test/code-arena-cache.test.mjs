@@ -472,3 +472,29 @@ test("PersistentCodeCache settles flush/concurrent close on IDB tx.onabort/Quota
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("hashWasmBytes handles empty/unaligned/tail lengths and PersistentCodeCache guards post-close getOrCompile/set", async () => {
+  // Empty and 1/2/3-byte tail lengths + unaligned view must produce identical hashes to aligned copies
+  assert.equal(hashWasmBytes(new Uint8Array(0)), "811c9dc5811c9dc5-0");
+  for (const len of [1, 2, 3, 5, 7]) {
+    const raw = new Uint8Array(len + 1);
+    for (let i = 0; i < len; i++) raw[i + 1] = (i * 37 + 13) & 0xff;
+    const unaligned = raw.subarray(1);
+    const aligned = new Uint8Array(unaligned);
+    assert.equal(hashWasmBytes(unaligned), hashWasmBytes(aligned));
+  }
+
+  const m1 = makeWasm64Module(21n);
+  const m2 = makeWasm64Module(22n);
+  const cache = createPersistentCodeCache({ maxEntries: 2 });
+  await cache.ready;
+  assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+  await cache.close();
+
+  // Post-close getOrCompile still compiles without retaining entries; post-close set is a no-op
+  const modAfterClose = cache.getOrCompile(m2);
+  assert.ok(modAfterClose instanceof WebAssembly.Module);
+  cache.set("k", modAfterClose, m2);
+  assert.equal(cache.getStats().entries, 0);
+  assert.equal(cache.get("k"), undefined);
+});
