@@ -3442,3 +3442,104 @@ test("PersistentCodeCache monomorphic entries with words:null handle 20000+ cold
   assert.equal(cache.getStats().bytesSaved, 32);
   await cache.close();
 });
+
+test("PersistentCodeCache mixed selective get(), getOrCompile() hit/miss, set(), and flush() preserves lazyMaterializations and retainedBytes", async () => {
+  const hostStore = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...hostStore.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                hostStore.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                hostStore.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const mods = [1n, 2n, 3n, 4n, 5n].map((n) => makeWasm64Module(n));
+    const modBytes = mods[0].byteLength;
+
+    // Round 1: persist mods[0..3]
+    const c1 = createPersistentCodeCache({ dbName: "w161d-mixed", maxEntries: 64 });
+    await c1.ready;
+    for (let i = 0; i < 4; i++) c1.getOrCompile(mods[i]);
+    await c1.flush();
+    assert.equal(c1.getStats().retainedBytes, 0);
+    assert.equal(c1.getStats().lazyMaterializations, 0);
+    await c1.close();
+
+    // Round 2: lazy hydrate mods[0..3], then mix get(), getOrCompile() hit/miss, set(), and flush()
+    const c2 = createPersistentCodeCache({ dbName: "w161d-mixed", maxEntries: 64 });
+    await c2.ready;
+    assert.equal(c2.getStats().hydratedEntries, 4);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 4);
+
+    // 1. Selective get() on mods[0]
+    assert.ok(c2.get(hashWasmBytes(mods[0])) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 1);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 3);
+
+    // 2. getOrCompile() hit on lazy mods[1]
+    assert.ok(c2.getOrCompile(mods[1]) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 2);
+    assert.equal(c2.getStats().hits, 1);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 2);
+
+    // 3. getOrCompile() miss on new mods[4]
+    assert.ok(c2.getOrCompile(mods[4]) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().misses, 1);
+    assert.equal(c2.getStats().stores, 1);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 3);
+
+    // 4. set() custom key (0 bytes) and overwrite lazy mods[2] -> releases mods[2] retainedBytes
+    const customMod = new WebAssembly.Module(mods[0]);
+    c2.set("custom-key", customMod, null);
+    c2.set(hashWasmBytes(mods[2]), customMod, null);
+    assert.equal(c2.getStats().lazyMaterializations, 2);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 2);
+
+    // 5. flush() commits mods[4] and releases its bytes -> only unmaterialized mods[3] retained
+    await c2.flush();
+    assert.equal(c2.getStats().retainedBytes, modBytes);
+
+    // 6. Selective get() on remaining mods[3] -> retainedBytes drops to 0
+    assert.ok(c2.get(hashWasmBytes(mods[3])) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 3);
+    assert.equal(c2.getStats().retainedBytes, 0);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
