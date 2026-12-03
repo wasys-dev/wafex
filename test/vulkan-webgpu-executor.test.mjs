@@ -7517,3 +7517,46 @@ test("VulkanWebGPUExecutor guards COPY_IMAGE/BLIT_IMAGE depth/stencil aspectMask
   assert.equal(copyTexCalls[2].extent.depthOrArrayLayers, 2);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor clamps sampler lodMinClamp <= lodMaxClamp <= 32 and guards maxAnisotropy with compare/unfilterable/unnormalized", () => {
+  const samplerDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({ width: d.size.width, height: d.size.height, createView: () => ({}), destroy: () => {} }),
+    createSampler: (d) => {
+      samplerDescs.push(d);
+      return d;
+    },
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end: () => {} }), finish: () => ({}) }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // minLod=1000 (VK_LOD_CLAMP_NONE) must clamp to 32 so lodMinClamp <= lodMaxClamp
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 3, minLod: 1000, maxLod: 1000, maxAnisotropy: 32 },
+    // compareEnable or unnormalizedCoordinates must suppress maxAnisotropy
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 1, minFilter: 1, mipmapMode: 1, compareEnable: true, compareOp: 1, maxAnisotropy: 8 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 3, magFilter: 1, minFilter: 1, mipmapMode: 1, unnormalizedCoordinates: true, maxAnisotropy: 8 },
+  ]);
+
+  assert.equal(samplerDescs.length, 3);
+  assert.equal(samplerDescs[0].lodMinClamp, 32);
+  assert.equal(samplerDescs[0].lodMaxClamp, 32);
+  assert.equal(samplerDescs[0].addressModeU, "clamp-to-edge");
+  assert.equal(samplerDescs[0].maxAnisotropy, 16);
+  assert.equal(samplerDescs[1].compare, "less");
+  assert.equal(samplerDescs[1].maxAnisotropy, undefined);
+  assert.equal(samplerDescs[2].maxAnisotropy, undefined);
+  ex.destroy();
+});

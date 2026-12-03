@@ -3723,6 +3723,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_SAMPLER: {
+          const unnormalized = Boolean(cmd.unnormalizedCoordinates) || (cmd.flags & 1) !== 0;
           const unfilterable = Boolean(cmd.unfilterable) || (cmd.flags & 4) !== 0;
           const compareEnable = Boolean(cmd.compareEnable) || (cmd.flags & 2) !== 0;
           const magFilter = unfilterable || cmd.magFilter === 0 ? "nearest" : "linear";
@@ -3736,12 +3737,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const allLinear = magFilter === "linear" && minFilter === "linear" && mipmapFilter === "linear";
           const rawAniso = Number.isFinite(cmd.maxAnisotropy) ? cmd.maxAnisotropy : 1;
           const maxAnisotropy =
-            !compareEnable && !unfilterable && allLinear && rawAniso > 1
+            !compareEnable && !unfilterable && !unnormalized && allLinear && rawAniso > 1
               ? Math.min(16, Math.max(1, Math.round(rawAniso)))
               : 1;
           const compareOp = compareEnable ? (VK_COMPARE_OPS[cmd.compareOp] || "less-equal") : null;
           const hasLodClamp = cmd.minLod !== undefined || cmd.maxLod !== undefined;
-          const lodMinClamp = Number.isFinite(cmd.minLod) ? Math.max(0, cmd.minLod) : 0;
+          const lodMinClamp = Number.isFinite(cmd.minLod) ? Math.min(32, Math.max(0, cmd.minLod)) : 0;
           const lodMaxClamp = Number.isFinite(cmd.maxLod)
             ? Math.min(32, Math.max(lodMinClamp, cmd.maxLod))
             : 32;
@@ -3762,7 +3763,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           } else {
             state.comparisonSamplers.delete(cmd.samplerId);
           }
-          if ((cmd.flags & 1) !== 0) {
+          if (unnormalized) {
             state.unnormalizedSamplers.add(cmd.samplerId);
           } else {
             state.unnormalizedSamplers.delete(cmd.samplerId);
