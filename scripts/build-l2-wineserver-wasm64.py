@@ -188,6 +188,8 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#include <sys/time.h>\n"
         "#include <sys/uio.h>\n"
         "#include <signal.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <sys/mman.h>\n"
         "#include <fcntl.h>\n"
         "#include <time.h>\n"
         "#include <unistd.h>\n"
@@ -230,6 +232,41 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "  return sysconf(name);\n"
         "}\n"
         "#define sysconf(name) fex_wasm64_wineserver_sysconf(name)\n"
+        "/* Under !MMU linux-wasm, KUSER_SHARED_DATA MAP_SHARED in wineserver is not coherent across\n"
+        " * worker linear memories (and fails with -EINVAL/-ENODEV if mmap(MAP_SHARED) is refused).\n"
+        " * Track the KUSER_SHARED_DATA mapping fd/buffer and pwrite updates before epoll_wait/poll. */\n"
+        "__attribute__((weak)) int fex_wasm64_user_shared_data_fd = -1;\n"
+        "__attribute__((weak)) void *fex_wasm64_user_shared_data_ptr = NULL;\n"
+        "__attribute__((weak)) size_t fex_wasm64_user_shared_data_size = 0;\n"
+        "static inline void *fex_wasm64_wineserver_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {\n"
+        "  void *ptr = mmap(addr, length, prot, flags, fd, offset);\n"
+        "  if (addr == NULL && prot == PROT_WRITE && (flags & MAP_SHARED) && offset == 0 && fd >= 0 && length > 0 && length <= 65536) {\n"
+        "    if (ptr == MAP_FAILED) {\n"
+        "      ptr = calloc(1, length);\n"
+        "      if (!ptr) return MAP_FAILED;\n"
+        "    }\n"
+        "    fex_wasm64_user_shared_data_fd = fd;\n"
+        "    fex_wasm64_user_shared_data_ptr = ptr;\n"
+        "    fex_wasm64_user_shared_data_size = length;\n"
+        "  }\n"
+        "  return ptr;\n"
+        "}\n"
+        "static inline void fex_wasm64_sync_user_shared_data(void) {\n"
+        "  if (fex_wasm64_user_shared_data_fd >= 0 && fex_wasm64_user_shared_data_ptr != NULL && fex_wasm64_user_shared_data_size > 0) {\n"
+        "    (void)pwrite(fex_wasm64_user_shared_data_fd, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size, 0);\n"
+        "  }\n"
+        "}\n"
+        "static inline int fex_wasm64_wineserver_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout) {\n"
+        "  fex_wasm64_sync_user_shared_data();\n"
+        "  return epoll_wait(epfd, events, maxevents, timeout);\n"
+        "}\n"
+        "static inline int fex_wasm64_wineserver_poll(struct pollfd *fds, nfds_t nfds, int timeout) {\n"
+        "  fex_wasm64_sync_user_shared_data();\n"
+        "  return poll(fds, nfds, timeout);\n"
+        "}\n"
+        "#define mmap(addr, length, prot, flags, fd, offset) fex_wasm64_wineserver_mmap(addr, length, prot, flags, fd, offset)\n"
+        "#define epoll_wait(epfd, events, maxevents, timeout) fex_wasm64_wineserver_epoll_wait(epfd, events, maxevents, timeout)\n"
+        "#define poll(fds, nfds, timeout) fex_wasm64_wineserver_poll(fds, nfds, timeout)\n"
         "#endif\n"
         "#endif\n",
         encoding="utf-8",
@@ -345,6 +382,7 @@ def main():
             "serverMapping": "MAP_SHARED on server dir tmpmap-XXXXXXXX",
             "nommuCrossWorkerCoherent": False,
             "sharedUserDataTimeoutMs": 16,
+            "writebackBridge": "pwrite(user_shared_data_fd) before epoll_wait/poll + calloc fallback on MAP_FAILED",
             "fallbackWhenMmapFails": "user_shared_data=NULL (TickCount/SystemTime frozen)",
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
