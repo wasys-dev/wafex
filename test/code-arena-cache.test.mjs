@@ -2136,3 +2136,134 @@ test("PersistentCodeCache releases raw Wasm bytes/words after IDB commit and dur
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache onPersist forwards batches synchronously during sync Wasm and build-private-code-arena-runtime wires await_shared_code_cache_ready + code_cache_put", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  // 1. Verify onPersist forwards 64-block batch + flushSync tail synchronously without worker IDB open
+  const hostStore = new Map();
+  const forwardedBatches = [];
+  const c1 = createPersistentCodeCache({
+    dbName: "w146-on-persist",
+    maxEntries: 16384,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: (batch) => {
+      forwardedBatches.push(batch);
+      if (batch.clear) hostStore.clear();
+      for (const op of batch.ops) {
+        if (op.op === "delete") hostStore.delete(op.hash);
+        else hostStore.set(op.hash, { hash: op.hash, abiKey: op.abiKey, bytes: new Uint8Array(op.bytes) });
+      }
+    },
+  });
+
+  const blocks = Array.from({ length: 70 }, (_, i) =>
+    new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
+  );
+  for (const b of blocks) c1.getOrCompile(b);
+  assert.equal(forwardedBatches.length, 1);
+  assert.equal(forwardedBatches[0].ops.length, 64);
+  assert.equal(c1.getStats().idbTransactions, 1);
+  assert.equal(c1.getStats().idbCommittedTransactions, 1);
+  assert.equal(c1.getStats().retainedBytes, 6 * 10);
+
+  c1.flushSync();
+  assert.equal(forwardedBatches.length, 2);
+  assert.equal(forwardedBatches[1].ops.length, 6);
+  assert.equal(c1.getStats().idbTransactions, 2);
+  assert.equal(c1.getStats().idbCommittedTransactions, 2);
+  assert.equal(c1.getStats().retainedBytes, 0);
+  assert.equal(hostStore.size, 70);
+  await c1.close();
+
+  // 2. Verify build-private-code-arena-runtime.py patches worker.js (await_shared_code_cache_ready + code_cache_put) & index.js (case "code_cache_put")
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w146-sync-runtime-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+
+    const workerSrc = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      "const active_generated_code_retires = new Set();",
+      "const retire_active_generated_code = () => {",
+      "    for (const retire of active_generated_code_retires) { try { retire(); } catch {} }",
+      "    active_generated_code_retires.clear();",
+      "};",
+      "function init(context, helpers) {",
+      "    let generatedCode;",
+      "    const generatedImports = () => {",
+      "        if (!generatedCode) {",
+      "                generatedCode = createGeneratedCodeImports({",
+      "                    memory: context.memory,",
+      "                    helpers,",
+      "                    maxSlots: 16384,",
+      "                    maxBytes: 128 * 1024 * 1024,",
+      "                    maxArenas: 4,",
+      "                });",
+      "        }",
+      "        return generatedCode;",
+      "    };",
+      "    return generatedImports;",
+      "}",
+      "listen_endpoint(endpoint, {",
+      "    message(raw) {",
+      "        const message = raw;",
+      '        if (message.type === "forwarded_init") {',
+      "            message.port.onmessage = ({ data }) => {",
+      "                start_with_shared_ack({ ...data });",
+      "            };",
+      "            return;",
+      "        }",
+      "        start_with_shared_ack(message);",
+      "    },",
+      "});",
+    ].join("\n");
+    const indexSrc = [
+      "switch (message.type) {",
+      '                        case "worker_exit": {',
+      "                            break;",
+      "                        }",
+      "}",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), workerSrc, "utf8");
+    fs.writeFileSync(path.join(kernelDist, "index.js"), indexSrc, "utf8");
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "b".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+
+    const out = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { encoding: "utf8" }),
+    );
+    assert.equal(out.ok, true);
+    assert.equal(out.workerPatched, true);
+    assert.ok(out.syncedFiles.some((f) => f.endsWith("index.js")));
+
+    const patchedWorker = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(patchedWorker, /type:\s*"code_cache_put"/);
+    assert.match(patchedWorker, /await_shared_code_cache_ready/);
+    assert.match(patchedWorker, /Promise\.race\(\[\s*cache\.ready,/);
+    assert.match(patchedWorker, /async message\(raw\)/);
+    assert.match(patchedWorker, /await await_shared_code_cache_ready\(\);\s*start_with_shared_ack\(message\);/);
+
+    const patchedIndex = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    assert.match(patchedIndex, /case "code_cache_put":/);
+    assert.match(patchedIndex, /case "code_cache_stats":/);
+    assert.match(patchedIndex, /tx\.commit\(\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
