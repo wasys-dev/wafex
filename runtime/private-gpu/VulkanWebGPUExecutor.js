@@ -2421,7 +2421,10 @@ export function createVulkanWebGPUExecutor({
       const hasDyn = (flags & 2) !== 0;
       let dynOff = null;
       if (hasDyn) {
-        const rawDyn = Number.isFinite(dynamicOffset) ? (dynamicOffset >>> 0) : 0;
+        const rawDyn =
+          Number.isFinite(dynamicOffset) && dynamicOffset >= 0
+            ? (Math.floor(dynamicOffset) >>> 0)
+            : 0;
         let align = 4;
         let maxDyn = Infinity;
         if (bg.entriesByBinding instanceof Map) {
@@ -2430,7 +2433,7 @@ export function createVulkanWebGPUExecutor({
             const limitAlign = e.isStorage
               ? device.limits?.minStorageBufferOffsetAlignment
               : device.limits?.minUniformBufferOffsetAlignment;
-            if (limitAlign > align) align = limitAlign;
+            if (Number.isFinite(limitAlign) && limitAlign > align) align = limitAlign;
             const bufSize = state.bufferSizes.get(e.bufferId) || 0;
             if (bufSize > 0) {
               const baseOff = Math.max(0, e.offset || 0);
@@ -4237,10 +4240,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
           const sc = state.swapchains.get(state.activeSwapchainId);
           const rawColorIds = cmd.colorImageIds || [];
-          const resolvedDepthView = cmd.depthImageId ? resolveImageView(cmd.depthImageId) : null;
+          const depthViewMeta = cmd.depthImageId ? state.imageViewMeta.get(cmd.depthImageId) : null;
+          const depthViewIsStencilOnly = depthViewMeta?.aspect === "stencil-only";
+          const resolvedDepthView =
+            cmd.depthImageId && !depthViewIsStencilOnly ? resolveImageView(cmd.depthImageId) : null;
           const depthMeta =
             hasDepth && resolvedDepthView
-              ? (state.imageMeta.get(cmd.depthImageId) ?? state.imageViewMeta.get(cmd.depthImageId))
+              ? ((state.imageViews.has(cmd.depthImageId) ? depthViewMeta : null) ??
+                  state.imageMeta.get(cmd.depthImageId) ??
+                  depthViewMeta)
               : null;
           let firstValidMeta = null;
           for (const imgId of rawColorIds) {
@@ -4345,7 +4353,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 : ensureDepthView(activeRenderPassWidth, activeRenderPassHeight, passSampleCount))
             : null;
           const effectiveDepthMeta = depthMatchesPass ? depthMeta : null;
-          const depthHasStencil = Boolean(effectiveDepthMeta?.format?.includes("stencil"));
+          const depthHasStencil =
+            depthViewMeta?.aspect === "depth-only"
+              ? false
+              : Boolean(effectiveDepthMeta?.format?.includes("stencil"));
           activeRenderPassFormat = colorFormats.find((f) => Boolean(f)) ?? null;
           activeRenderPassFormats = colorFormats;
           activeRenderPassSampleCount = passSampleCount;
