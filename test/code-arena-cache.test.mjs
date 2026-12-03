@@ -566,7 +566,7 @@ test("PersistentCodeCache tracks hitRate, compile timing, evictions, hydration e
     assert.equal(sInit.hydratedEntries, 1);
     assert.equal(sInit.compileErrors, 1);
     assert.equal(sInit.compileCount, 0);
-    assert.equal(sInit.evictions, 0);
+    assert.equal(sInit.evictions, 1);
 
     // Hit on hydrated m1
     assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
@@ -585,7 +585,7 @@ test("PersistentCodeCache tracks hitRate, compile timing, evictions, hydration e
     assert.equal(sMid.hitRate, 2 / 5);
     assert.equal(sMid.compileCount, 2);
     assert.equal(sMid.compileErrors, 2);
-    assert.equal(sMid.evictions, 1);
+    assert.equal(sMid.evictions, 2);
     assert.equal(sMid.entries, 2);
     assert.ok(sMid.totalCompileMs >= 0);
     assert.ok(sMid.avgCompileMs >= 0);
@@ -603,6 +603,101 @@ test("PersistentCodeCache tracks hitRate, compile timing, evictions, hydration e
     assert.equal(sCleared.totalCompileMs, 0);
     assert.equal(sCleared.avgCompileMs, 0);
     assert.equal(sCleared.lastCompileMs, 0);
+
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
+test("PersistentCodeCache isolates abiKey and auto-evicts version-mismatched and corrupt entries", async () => {
+  const m1 = makeWasm64Module(41n);
+  const m2 = makeWasm64Module(42n);
+  const deletedKeys = [];
+  const storedRows = [
+    { hash: `v1:${hashWasmBytes(m1)}`, abiKey: "v1", bytes: m1 },
+    { hash: hashWasmBytes(m1), bytes: m1 }, // unversioned legacy row
+    { hash: `v2:${hashWasmBytes(m2)}`, abiKey: "v2", bytes: m2 },
+    { hash: `v2:corrupt-empty`, abiKey: "v2", bytes: new Uint8Array(0) },
+    { hash: `v2:corrupt-wasm`, abiKey: "v2", bytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]) },
+  ];
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = { result: storedRows, onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  delete(key) {
+                    deletedKeys.push(key);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  clear() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({ dbName: "w126b-abikey-test", abiKey: "v2", maxEntries: 8 });
+    await cache.ready;
+    await cache.flush();
+
+    const s0 = cache.getStats();
+    assert.equal(s0.hydratedEntries, 1);
+    assert.equal(s0.compileErrors, 2);
+    assert.equal(s0.evictions, 4); // 2 abiKey mismatches + 2 corrupt entries
+    assert.equal(s0.entries, 1);
+    assert.deepEqual(deletedKeys.sort(), [
+      hashWasmBytes(m1),
+      `v1:${hashWasmBytes(m1)}`,
+      "v2:corrupt-empty",
+      "v2:corrupt-wasm",
+    ].sort());
+
+    // m2 hits hydrated v2 entry; m1 misses and compiles cleanly into v2 namespace
+    assert.ok(cache.getOrCompile(m2) instanceof WebAssembly.Module);
+    assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().misses, 1);
+
+    // Corrupt null-module entry set via set() is auto-evicted on get()
+    cache.set("bad-key", null, m1);
+    assert.equal(cache.get("bad-key"), undefined);
+    assert.equal(cache.getStats().compileErrors, 3);
+    assert.equal(cache.getStats().evictions, 5);
 
     await cache.close();
   } finally {

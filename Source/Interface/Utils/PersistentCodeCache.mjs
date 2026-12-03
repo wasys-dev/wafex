@@ -89,11 +89,17 @@ function bytesEqual(a, b, aWords = null) {
  */
 export function createPersistentCodeCache({
   dbName = "fex-code-cache-v1",
+  abiKey = "",
   maxEntries = 256,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
 } = {}) {
   const cap = Math.max(1, maxEntries | 0);
+  const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
+
+  function toCacheKey(hash) {
+    return expectedAbiKey ? `${expectedAbiKey}:${hash}` : hash;
+  }
   let hits = 0;
   let misses = 0;
   let bytesSaved = 0;
@@ -198,31 +204,56 @@ export function createPersistentCodeCache({
           const rows = Array.isArray(req.result) ? req.result : [];
           for (const row of rows.slice(-cap)) {
             if (closed) break;
+            const rowAbiKey = row?.abiKey ? String(row.abiKey) : "";
+            if (row?.hash && rowAbiKey !== expectedAbiKey) {
+              evictions++;
+              if (hasIdb && !closed) {
+                void trackIdbOp(deleteEntry(row.hash));
+              }
+              continue;
+            }
             const rawBytes =
               row?.bytes instanceof Uint8Array
                 ? row.bytes
                 : row?.bytes instanceof ArrayBuffer
                   ? new Uint8Array(row.bytes)
                   : null;
-            if (row?.hash && rawBytes) {
-              try {
-                const mod = compileModule(rawBytes);
-                const wordCount = rawBytes.byteLength >>> 2;
-                const entry = {
-                  module: mod,
-                  bytes: rawBytes,
-                  words: (rawBytes.byteOffset & 3) === 0 && wordCount > 0
-                    ? new Uint32Array(rawBytes.buffer, rawBytes.byteOffset, wordCount)
-                    : null,
-                  byteLength: rawBytes.byteLength,
-                };
-                mem.set(row.hash, entry);
-                lastKey = row.hash;
-                lastEntry = entry;
-                lastLen = -1;
-                hydratedEntries++;
-              } catch {
+            if (!row?.hash || !rawBytes || rawBytes.byteLength === 0) {
+              if (row?.hash) {
                 compileErrors++;
+                evictions++;
+                if (hasIdb && !closed) {
+                  void trackIdbOp(deleteEntry(row.hash));
+                }
+              }
+              continue;
+            }
+            const key =
+              expectedAbiKey && !String(row.hash).startsWith(`${expectedAbiKey}:`)
+                ? toCacheKey(row.hash)
+                : row.hash;
+            try {
+              const mod = compileModule(rawBytes);
+              const wordCount = rawBytes.byteLength >>> 2;
+              const entry = {
+                module: mod,
+                abiKey: expectedAbiKey,
+                bytes: rawBytes,
+                words: (rawBytes.byteOffset & 3) === 0 && wordCount > 0
+                  ? new Uint32Array(rawBytes.buffer, rawBytes.byteOffset, wordCount)
+                  : null,
+                byteLength: rawBytes.byteLength,
+              };
+              mem.set(key, entry);
+              lastKey = key;
+              lastEntry = entry;
+              lastLen = -1;
+              hydratedEntries++;
+            } catch {
+              compileErrors++;
+              evictions++;
+              if (hasIdb && !closed) {
+                void trackIdbOp(deleteEntry(row.hash));
               }
             }
           }
@@ -309,7 +340,21 @@ export function createPersistentCodeCache({
   }
 
   function persistEntry(hash, bytes) {
-    return runIdbWrite((store) => store.put({ hash, bytes }));
+    return runIdbWrite((store) => store.put({ hash, abiKey: expectedAbiKey, bytes }));
+  }
+
+  function evictEntry(key, isCompileError = false) {
+    mem.delete(key);
+    evictions++;
+    if (isCompileError) compileErrors++;
+    if (key === lastKey) {
+      lastKey = null;
+      lastEntry = null;
+      lastLen = -1;
+    }
+    if (hasIdb && !closed) {
+      void trackIdbOp(deleteEntry(key));
+    }
   }
 
   function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
@@ -328,18 +373,22 @@ export function createPersistentCodeCache({
       bytesSaved += len;
       return lastEntry.module;
     }
-    const hash = formatHashKey(h1, h2, len);
+    const hash = toCacheKey(formatHashKey(h1, h2, len));
     const existing = mem.get(hash);
-    if (existing && (!existing.bytes || bytesEqual(existing.bytes, bytes, existing.words))) {
-      touchLru(hash, existing);
-      lastKey = hash;
-      lastEntry = existing;
-      lastH1 = h1;
-      lastH2 = h2;
-      lastLen = len;
-      hits++;
-      bytesSaved += len;
-      return existing.module;
+    if (existing) {
+      if (existing.module == null || (existing.abiKey ?? "") !== expectedAbiKey) {
+        evictEntry(hash, existing.module == null);
+      } else if (!existing.bytes || bytesEqual(existing.bytes, bytes, existing.words)) {
+        touchLru(hash, existing);
+        lastKey = hash;
+        lastEntry = existing;
+        lastH1 = h1;
+        lastH2 = h2;
+        lastLen = len;
+        hits++;
+        bytesSaved += len;
+        return existing.module;
+      }
     }
     misses++;
     const owned = takeOwnership ? bytes : new Uint8Array(bytes);
@@ -364,6 +413,7 @@ export function createPersistentCodeCache({
     const wordCount = owned.byteLength >>> 2;
     const entry = {
       module,
+      abiKey: expectedAbiKey,
       bytes: owned,
       words: (owned.byteOffset & 3) === 0 && wordCount > 0
         ? new Uint32Array(owned.buffer, owned.byteOffset, wordCount)
@@ -384,13 +434,22 @@ export function createPersistentCodeCache({
   }
 
   function get(hash) {
-    if (hash === lastKey && lastEntry !== null) {
+    const key = toCacheKey(hash);
+    if (key === lastKey && lastEntry !== null) {
+      if (lastEntry.module == null || (lastEntry.abiKey ?? "") !== expectedAbiKey) {
+        evictEntry(key, lastEntry.module == null);
+        return undefined;
+      }
       return lastEntry.module;
     }
-    const entry = mem.get(hash);
+    const entry = mem.get(key);
     if (!entry) return undefined;
-    touchLru(hash, entry);
-    lastKey = hash;
+    if (entry.module == null || (entry.abiKey ?? "") !== expectedAbiKey) {
+      evictEntry(key, entry.module == null);
+      return undefined;
+    }
+    touchLru(key, entry);
+    lastKey = key;
     lastEntry = entry;
     lastLen = -1;
     return entry.module;
@@ -398,16 +457,18 @@ export function createPersistentCodeCache({
 
   function set(hash, module, bytes = null) {
     if (closed) return;
+    const key = toCacheKey(hash);
     const owned = bytes instanceof Uint8Array ? new Uint8Array(bytes) : null;
     const wordCount = owned ? (owned.byteLength >>> 2) : 0;
     const entry = {
       module,
+      abiKey: expectedAbiKey,
       bytes: owned,
       words: owned && wordCount > 0 ? new Uint32Array(owned.buffer, 0, wordCount) : null,
       byteLength: owned ? owned.byteLength : 0,
     };
-    touchLru(hash, entry);
-    lastKey = hash;
+    touchLru(key, entry);
+    lastKey = key;
     lastEntry = entry;
     lastLen = -1;
     evictIfNeeded();
