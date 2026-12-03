@@ -3009,7 +3009,8 @@ VkResult fex_vkCreateSampler(VkDevice device, const VkSamplerCreateInfo* pCreate
   pkt.mipmap_mode = pCreateInfo->mipmapMode;
   pkt.address_u = pCreateInfo->addressModeU;
   pkt.address_v = pCreateInfo->addressModeV;
-  device->Enqueue(FEX_GPU_VK_CMD_CREATE_SAMPLER, pkt);
+  const uint16_t sampler_flags = pCreateInfo->unnormalizedCoordinates ? 1u : 0u;
+  device->Enqueue(FEX_GPU_VK_CMD_CREATE_SAMPLER, pkt, sampler_flags);
   *pSampler = smp;
   return VK_SUCCESS;
 }

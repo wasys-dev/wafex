@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   FexGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
+  normalizeUnnormalizedSamplersWgsl,
   unflipVertexPositionY,
   vkFormatToWebGpu,
   vkVertexFormatToWebGpu,
@@ -1561,4 +1562,102 @@ test("unflipVertexPositionY handles Naga out_Position0_ patterns and applyViewpo
   assert.equal(createdPipelines.length, 2);
   assert.match(createdPipelines[0].vertex.module.code, /out\.out_Position0_\.y = -\(_e18\);/);
   assert.match(createdPipelines[1].vertex.module.code, /out\.out_Position0_\.y = \(_e18\);/);
+});
+
+test("normalizeUnnormalizedSamplersWgsl rewrites unnormalized 2D/1D/3D textureSample* calls cleanly", () => {
+  const wgsl = `
+@group(0) @binding(0) var s_tex2d: texture_2d<f32>;
+@group(0) @binding(16) var smp_unnorm: sampler;
+@binding(17) @group(0) var smp_norm: sampler;
+@group(0) @binding(1) var s_tex1d: texture_1d<f32>;
+@group(0) @binding(2) var s_tex3d: texture_3d<f32>;
+
+@fragment
+fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let c0 = textureSample(s_tex2d, smp_unnorm, (pos.xy + vec2<f32>(0.5, 0.5)));
+  let c1 = textureSampleLevel(s_tex1d, smp_unnorm, pos.x, 0.0);
+  let c2 = textureSampleGrad(s_tex3d, smp_unnorm, vec3<f32>(pos.xy, 1.0), vec3<f32>(1.0), vec3<f32>(1.0));
+  let c3 = textureSample(s_tex2d, smp_norm, vec2<f32>(0.5, 0.5));
+  return c0 + c1 + c2 + c3;
+}
+`;
+  const patched = normalizeUnnormalizedSamplersWgsl(wgsl, new Set(["0:16"]));
+  assert.ok(patched);
+  assert.match(
+    patched,
+    /textureSample\(s_tex2d, smp_unnorm, \(\(\(pos\.xy \+ vec2<f32>\(0\.5, 0\.5\)\)\) \/ vec2<f32>\(textureDimensions\(s_tex2d\)\)\)\);/,
+  );
+  assert.match(
+    patched,
+    /textureSampleLevel\(s_tex1d, smp_unnorm, \(\(pos\.x\) \/ f32\(textureDimensions\(s_tex1d\)\)\), 0\.0\);/,
+  );
+  assert.match(
+    patched,
+    /textureSampleGrad\(s_tex3d, smp_unnorm, \(\(vec3<f32>\(pos\.xy, 1\.0\)\) \/ vec3<f32>\(textureDimensions\(s_tex3d\)\)\), vec3<f32>\(1\.0\), vec3<f32>\(1\.0\)\);/,
+  );
+  // Normalized sampler at 0:17 must remain untouched when only 0:16 is unnormalized
+  assert.match(patched, /textureSample\(s_tex2d, smp_norm, vec2<f32>\(0\.5, 0\.5\)\);/);
+  assert.equal(normalizeUnnormalizedSamplersWgsl(wgsl, new Set(["0:99"])), null);
+});
+
+test("VulkanWebGPUExecutor normalizes WGSL sampler coordinates when bound sampler has unnormalized flag", () => {
+  const createdPipelines = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createShaderModule: (d) => d,
+    createBuffer: (d) => ({ d }),
+    createTexture: (d) => ({ d, createView: () => ({}) }),
+    createSampler: (d) => ({ d }),
+    createBindGroupLayout: (d) => ({ d }),
+    createPipelineLayout: (d) => ({ d }),
+    createBindGroup: (d) => ({ d }),
+    createRenderPipeline: (d) => {
+      createdPipelines.push(d);
+      return { d, getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`;
+  const fsWgsl = `// WGSL
+@group(0) @binding(0) var s0_: texture_2d<f32>;
+@group(0) @binding(16) var smp_: sampler;
+@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  return textureSample(s0_, smp_, pos.xy);
+}
+`;
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 248, height: 222, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 256, height: 256, format: 37, usage: 0x15 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 11, imageId: 10, format: 37, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 45, flags: 1, magFilter: 0, minFilter: 0, addressModeU: 2, addressModeV: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 0, bufferId: 11, bufferOffset: 45, flags: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 98, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 248, height: 222, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 98 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 2);
+  assert.match(
+    createdPipelines[1].fragment.module.code,
+    /textureSample\(s0_, smp_, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(s0_\)\)\)\);/,
+  );
 });

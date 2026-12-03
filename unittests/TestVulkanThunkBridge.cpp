@@ -2801,6 +2801,39 @@ int main() {
     fex_vkDestroyFence(nullptr, f_hang, nullptr);
   }
 
+  {
+    // Wave 116: fex_vkCreateSampler forwards unnormalizedCoordinates in hdr.flags bit 0
+    VkDevice dev3 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev3) == VK_SUCCESS && dev3 != nullptr);
+    mock.decoded.clear();
+    VkSamplerCreateInfo sci{};
+    sci.sType = 31;
+    sci.magFilter = 0;
+    sci.minFilter = 0;
+    sci.addressModeU = 2;
+    sci.addressModeV = 2;
+    sci.unnormalizedCoordinates = 1;
+    VkSampler smp_unnorm = nullptr;
+    CHECK(fex_vkCreateSampler(dev3, &sci, nullptr, &smp_unnorm) == VK_SUCCESS && smp_unnorm != nullptr);
+    sci.unnormalizedCoordinates = 0;
+    VkSampler smp_norm = nullptr;
+    CHECK(fex_vkCreateSampler(dev3, &sci, nullptr, &smp_norm) == VK_SUCCESS && smp_norm != nullptr);
+    CHECK(fex_vkDeviceWaitIdle(dev3) == VK_SUCCESS);
+
+    std::vector<uint16_t> sampler_flags;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_SAMPLER) {
+        sampler_flags.push_back(c.flags);
+      }
+    }
+    CHECK(sampler_flags.size() == 2u);
+    CHECK(sampler_flags[0] == 1u);
+    CHECK(sampler_flags[1] == 0u);
+    fex_vkDestroySampler(dev3, smp_unnorm, nullptr);
+    fex_vkDestroySampler(dev3, smp_norm, nullptr);
+    fex_vkDestroyDevice(dev3, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

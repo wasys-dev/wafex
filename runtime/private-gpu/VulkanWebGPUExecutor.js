@@ -1042,6 +1042,81 @@ export function unflipVertexPositionY(wgsl) {
   return head + replaced;
 }
 
+export function normalizeUnnormalizedSamplersWgsl(wgsl, unnormSetBindings) {
+  if (typeof wgsl !== "string" || !wgsl || !unnormSetBindings) return null;
+  const unnormSet =
+    unnormSetBindings instanceof Set ? unnormSetBindings : new Set(unnormSetBindings);
+  if (unnormSet.size === 0) return null;
+
+  const unnormSmpNames = new Set();
+  const smpRe =
+    /@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)\s*var\s+(\w+)\s*:\s*sampler\b|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\)\s*var\s+(\w+)\s*:\s*sampler\b/g;
+  let m;
+  while ((m = smpRe.exec(wgsl)) !== null) {
+    const g = m[1] !== undefined ? m[1] : m[5];
+    const b = m[2] !== undefined ? m[2] : m[4];
+    const name = m[3] !== undefined ? m[3] : m[6];
+    if (unnormSet.has(`${g}:${b}`)) {
+      unnormSmpNames.add(name);
+    }
+  }
+  if (unnormSmpNames.size === 0) return null;
+
+  const texDims = new Map();
+  const texRe = /var\s+(\w+)\s*:\s*texture_(1d|2d|3d|2d_array)\b/g;
+  while ((m = texRe.exec(wgsl)) !== null) {
+    texDims.set(m[1], m[2]);
+  }
+
+  const callRe = /\b(textureSample(?:Level|Bias|Grad)?)\s*\(/g;
+  let out = "";
+  let cursor = 0;
+  let changed = false;
+  while ((m = callRe.exec(wgsl)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 1;
+    let i = openIdx + 1;
+    const commas = [];
+    while (i < wgsl.length && depth > 0) {
+      const ch = wgsl[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      else if (ch === "," && depth === 1) commas.push(i);
+      i++;
+    }
+    if (depth !== 0) continue;
+    const closeIdx = i - 1;
+    const bounds = [openIdx + 1, ...commas, closeIdx];
+    const args = [];
+    for (let k = 0; k + 1 < bounds.length; k++) {
+      const start = k === 0 ? bounds[k] : bounds[k] + 1;
+      args.push(wgsl.slice(start, bounds[k + 1]));
+    }
+    if (args.length >= 3) {
+      const texName = args[0].trim();
+      const smpName = args[1].trim();
+      if (unnormSmpNames.has(smpName)) {
+        const coord = args[2].trim();
+        const dim = texDims.get(texName) || "2d";
+        const scaleExpr =
+          dim === "1d"
+            ? `f32(textureDimensions(${texName}))`
+            : dim === "3d"
+              ? `vec3<f32>(textureDimensions(${texName}))`
+              : `vec2<f32>(textureDimensions(${texName}))`;
+        args[2] = ` ((${coord}) / ${scaleExpr})`;
+        out += wgsl.slice(cursor, m.index) + `${m[1]}(${args.join(",")})`;
+        cursor = closeIdx + 1;
+        changed = true;
+        callRe.lastIndex = cursor;
+      }
+    }
+  }
+  if (!changed) return null;
+  out += wgsl.slice(cursor);
+  return out;
+}
+
 /**
  * Direct VkCommandBuffer -> WebGPU executor (with deterministic software
  * raster/clear/present fallback onto `display` when `device` is absent).
@@ -1098,6 +1173,7 @@ export function createVulkanWebGPUExecutor({
     imageMeta: new Map(),
     imageViews: new Map(),
     samplers: new Map(),
+    unnormalizedSamplers: new Set(),
     setLayouts: new Map(),
     bindGroupLayoutCache: new Map(),
     vertexLayouts: new Map(),
@@ -2232,10 +2308,25 @@ export function createVulkanWebGPUExecutor({
           entry.pipelineDesc.vertex?.buffers?.length > 0,
       );
       const negViewportY = Boolean(cmdViewport && cmdViewport.height < 0 && entry.vsWgsl);
+      const unnormSetBindings = new Set();
+      if (state.unnormalizedSamplers.size > 0 && passBoundDescriptorSets.size > 0) {
+        for (const [setIndex, rec] of passBoundDescriptorSets.entries()) {
+          const entries = rec.bg?.entriesByBinding;
+          if (!entries) continue;
+          for (const e of entries.values()) {
+            if (e.kind === "sampler" && state.unnormalizedSamplers.has(e.samplerId)) {
+              unnormSetBindings.add(`${setIndex}:${e.binding}`);
+            }
+          }
+        }
+      }
+      const unnormKey =
+        unnormSetBindings.size > 0 ? [...unnormSetBindings].sort().join(",") : "";
       const hasOverride =
         needsFormatOverride ||
         hasDynamicStrides ||
         negViewportY ||
+        unnormSetBindings.size > 0 ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
         dynamicState.topology !== null ||
@@ -2259,7 +2350,7 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2290,7 +2381,7 @@ export function createVulkanWebGPUExecutor({
             depthStencil.depthCompare = dynamicState.depthCompare;
           }
         }
-        const fragment =
+        let fragment =
           needsFormatOverride && base.fragment?.targets
             ? {
                 ...base.fragment,
@@ -2308,15 +2399,41 @@ export function createVulkanWebGPUExecutor({
                 ),
               }
             : base.vertex;
+        let activeVsWgsl = entry.vsWgsl;
         if (negViewportY && vertex) {
           const unflipped = unflipVertexPositionY(entry.vsWgsl);
           if (unflipped && typeof device.createShaderModule === "function") {
+            activeVsWgsl = unflipped;
             let unflippedMod = state.remappedShaderModules.get(unflipped);
             if (!unflippedMod) {
               unflippedMod = device.createShaderModule({ code: unflipped });
               state.remappedShaderModules.set(unflipped, unflippedMod);
             }
             vertex = { ...vertex, module: unflippedMod };
+          }
+        }
+        if (unnormSetBindings.size > 0 && typeof device.createShaderModule === "function") {
+          if (fragment && entry.fsWgsl) {
+            const patchedFs = normalizeUnnormalizedSamplersWgsl(entry.fsWgsl, unnormSetBindings);
+            if (patchedFs) {
+              let patchedFsMod = state.remappedShaderModules.get(patchedFs);
+              if (!patchedFsMod) {
+                patchedFsMod = device.createShaderModule({ code: patchedFs });
+                state.remappedShaderModules.set(patchedFs, patchedFsMod);
+              }
+              fragment = { ...fragment, module: patchedFsMod };
+            }
+          }
+          if (vertex && activeVsWgsl) {
+            const patchedVs = normalizeUnnormalizedSamplersWgsl(activeVsWgsl, unnormSetBindings);
+            if (patchedVs) {
+              let patchedVsMod = state.remappedShaderModules.get(patchedVs);
+              if (!patchedVsMod) {
+                patchedVsMod = device.createShaderModule({ code: patchedVs });
+                state.remappedShaderModules.set(patchedVs, patchedVsMod);
+              }
+              vertex = { ...vertex, module: patchedVsMod };
+            }
           }
         }
         const variantDesc = {
@@ -2818,6 +2935,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             addressModeW: addressModeU,
           }) ?? {};
           state.samplers.set(cmd.samplerId, sampler);
+          if ((cmd.flags & 1) !== 0) {
+            state.unnormalizedSamplers.add(cmd.samplerId);
+          } else {
+            state.unnormalizedSamplers.delete(cmd.samplerId);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING: {
@@ -4306,6 +4428,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.dummyBuffer?.destroy?.();
     state.dummyBuffer = null;
     state.dummySampler = null;
+    state.samplers.clear();
+    state.unnormalizedSamplers.clear();
     for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();
     state.pushConstantSlots = [];
     state.pushConstantBuffer = null;
