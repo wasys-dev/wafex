@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   WL_SHM_FORMAT_ABGR8888,
   WL_SHM_FORMAT_ARGB8888,
+  attachDisplayInput,
   createWaylandCompositor,
 } from "../runtime/private-wayland/WaylandCompositor.js";
 import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
@@ -683,4 +684,84 @@ test("WaylandCompositor clamps negative configure sizes, rejects cyclic subsurfa
   compositor.destroy();
   compositor.destroy();
   assert.equal(compositor.surfaces.size, 0);
+});
+
+test("attachDisplayInput wires DOM key/mouse events on #fex-display to WaylandCompositor wl_keyboard/wl_pointer with auto-enter and coordinate scaling", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const ringEvents = [];
+  const compositor = createWaylandCompositor({
+    memory,
+    display: {
+      surface_create: () => 1,
+      surface_present: () => 0,
+      surface_destroy: () => 0,
+    },
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  // Create + commit a toplevel surface so keyboardFocus and pointerFocus auto-enter
+  const sid = compositor.createSurface();
+  const xdg = compositor.getXdgSurface(sid);
+  compositor.getToplevel(xdg);
+  const pool = compositor.createShmPool(0n, 4096);
+  const buf = compositor.createShmBuffer(pool, 0, 16, 16, 64, WL_SHM_FORMAT_ARGB8888);
+  compositor.attach(sid, buf, 0, 0);
+  compositor.commit(sid);
+
+  const canvasListeners = new Map();
+  const winListeners = new Map();
+  let focused = false;
+  const mockCanvas = {
+    width: 256,
+    height: 256,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 512, height: 512 }),
+    focus: () => { focused = true; },
+    addEventListener: (t, fn) => canvasListeners.set(t, fn),
+    removeEventListener: (t) => canvasListeners.delete(t),
+  };
+  const mockWindow = {
+    addEventListener: (t, fn) => winListeners.set(t, fn),
+    removeEventListener: (t) => winListeners.delete(t),
+  };
+
+  const bridge = attachDisplayInput(mockCanvas, {
+    compositor,
+    windowTarget: mockWindow,
+    pushToRing: (ev) => ringEvents.push(ev),
+  });
+
+  // Mouse move at (10+128, 20+256) in 512x512 CSS -> (64, 128) in 256x256 canvas
+  canvasListeners.get("mousemove")({ clientX: 138, clientY: 276, movementX: 4, movementY: 8 });
+  canvasListeners.get("mousedown")({ clientX: 138, clientY: 276, button: 0 });
+  canvasListeners.get("mouseup")({ clientX: 138, clientY: 276, button: 0 });
+  winListeners.get("keydown")({ code: "KeyA", shiftKey: true });
+  winListeners.get("keyup")({ code: "KeyA", shiftKey: false });
+
+  assert.equal(focused, true);
+  assert.equal(ringEvents.length, 5);
+  assert.deepEqual(
+    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y]),
+    [
+      ["enter", sid, 0, 0],
+      ["motion", sid, 64, 128],
+      ["button", sid, 64, 128],
+      ["button", sid, 64, 128],
+    ],
+  );
+  assert.deepEqual(
+    kbdEvents.map((e) => [e.kind, e.surfaceId, e.key, e.state]),
+    [
+      ["enter", sid, undefined, undefined],
+      ["key", sid, 30, 1],
+      ["key", sid, 30, 0],
+    ],
+  );
+
+  bridge.detach();
+  assert.equal(canvasListeners.size, 0);
+  assert.equal(winListeners.size, 0);
+  compositor.destroy();
 });

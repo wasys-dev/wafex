@@ -48,6 +48,14 @@ test("build-d3d9-cube.py --dry-run emits consistent manifests and rejects invali
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
     for (const badSize of ["32", "8192"]) {
       assert.throws(() => {
         execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--size", badSize, "--dry-run"], { stdio: "pipe" });

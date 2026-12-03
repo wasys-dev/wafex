@@ -284,10 +284,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.timeout_ms is None:
         args.timeout_ms = 45000 if args.external else 15000
-    if args.hold_ms < 0:
-        parser.error("--hold-ms must be >= 0")
-    if args.timeout_ms < 100:
-        parser.error("--timeout-ms must be >= 100")
+    if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
+        parser.error("--hold-ms must be between 0 and 4294967295")
+    if args.timeout_ms < 100 or args.timeout_ms > 0xFFFFFFFF:
+        parser.error("--timeout-ms must be between 100 and 4294967295")
 
     out_path = pathlib.Path(args.output).resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():

@@ -5,6 +5,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFutexValidation.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -1198,6 +1199,7 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
   // passed through.
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {
       return 0;
@@ -1837,6 +1839,7 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
 
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {
       return Group.SelectedIndex;

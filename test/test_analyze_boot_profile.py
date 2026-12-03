@@ -666,6 +666,57 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md = mod.format_compare_markdown(comp)
             self.assertIn("| `round2_hydrated` | - | 2048entries | - | - |", md)
 
+    def test_compare_top3_slow_sys_and_mmap_eexist_retries(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=5.0 explorer_s=200.0 app_s=600.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=5000 sys=0 mod=libc.so.6+0x1",
+                "[+  2.00s] [fex-slow-sys] tid=1 ms=3000 sys=0 mod=ntdll.so+0x2",
+                "[+  3.00s] [fex-slow-sys] tid=2 ms=4000 sys=202 mod=ntdll.so+0x3",
+                "[+  4.00s] [fex-slow-sys] tid=3 ms=500 sys=435 mod=libc.so.6+0x4",
+                "[+  5.00s] [fex-slow-sys] tid=4 ms=100 sys=3 mod=libc.so.6+0x5",
+                "[+  6.00s] [fex-mmap] tid=75 seq=1 sys=9 ret=0xffffffffffffffef err=-17 mod=libc.so.6+0x6",
+                "[+  7.00s] [fex-mmap] tid=75 seq=2 sys=9 ret=0xffffffffffffffef err=-17 mod=ntdll.so+0x7",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=3.0 explorer_s=80.0 app_s=200.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=2000 sys=0 mod=libc.so.6+0x1",
+                "[+  2.00s] [fex-slow-sys] tid=2 ms=1000 sys=202 mod=ntdll.so+0x3",
+                "[+  3.00s] [fex-mmap] tid=75 seq=1 sys=9 ret=0xffffffffffffffef err=-17 mod=libc.so.6+0x6",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["slow_sys_0_ms"]["baseline"], 8000)
+            self.assertEqual(rows["slow_sys_0_ms"]["optimized"], 2000)
+            self.assertEqual(rows["slow_sys_0_ms"]["delta"], -6000)
+            self.assertEqual(rows["slow_sys_202_ms"]["baseline"], 4000)
+            self.assertEqual(rows["slow_sys_202_ms"]["optimized"], 1000)
+            self.assertEqual(rows["slow_sys_435_ms"]["baseline"], 500)
+            self.assertEqual(rows["slow_sys_435_ms"]["optimized"], 0)
+            self.assertNotIn("slow_sys_3_ms", rows)
+            self.assertEqual(rows["mmap_eexist_retries"]["baseline"], 2)
+            self.assertEqual(rows["mmap_eexist_retries"]["optimized"], 1)
+            self.assertEqual(rows["mmap_eexist_retries"]["delta"], -1)
+            self.assertEqual(comp["mmap_eexist_retries"], {"baseline": 2, "optimized": 1, "delta": -1})
+            self.assertEqual([e["sys"] for e in comp["slow_sys_top3"]], ["0", "202", "435"])
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("### Top-3 `[fex-slow-sys]` Syscalls", md)
+            self.assertIn("| `0` | 8000ms (2x) | 2000ms (1x) | -6000ms |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

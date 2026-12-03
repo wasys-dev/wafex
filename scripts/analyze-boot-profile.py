@@ -482,6 +482,39 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_lm = optimized.get("chrome_low_mem") if optimized.get("chrome_low_mem") is not None else o_cc.get("chrome_low_mem")
     if b_lm is not None or o_lm is not None:
         comp["chrome_low_mem"] = {"baseline": b_lm, "optimized": o_lm}
+    b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
+    o_by_sys = (optimized.get("slow_sys") or {}).get("by_sys") or {}
+    if b_by_sys or o_by_sys:
+        b_cnt = {r["sys"]: r["count"] for r in (baseline.get("slow_sys_by_nr") or []) if isinstance(r, dict)}
+        o_cnt = {r["sys"]: r["count"] for r in (optimized.get("slow_sys_by_nr") or []) if isinstance(r, dict)}
+        top3_sys = sorted(
+            set(b_by_sys) | set(o_by_sys),
+            key=lambda s: (-max(int(b_by_sys.get(s, 0)), int(o_by_sys.get(s, 0))), s),
+        )[:3]
+        slow_sys_top3: list[dict[str, Any]] = []
+        for s in top3_sys:
+            b_ms = int(b_by_sys.get(s, 0))
+            o_ms = int(o_by_sys.get(s, 0))
+            rows.append(metric_row(f"slow_sys_{s}_ms", b_ms, o_ms, "ms"))
+            slow_sys_top3.append(
+                {
+                    "sys": s,
+                    "baseline_ms": b_ms,
+                    "optimized_ms": o_ms,
+                    "delta_ms": o_ms - b_ms,
+                    "baseline_count": int(b_cnt.get(s, 0)),
+                    "optimized_count": int(o_cnt.get(s, 0)),
+                }
+            )
+        comp["slow_sys_top3"] = slow_sys_top3
+    b_eexist = int((baseline.get("mmap") or {}).get("total_eexist_retries") or 0)
+    o_eexist = int((optimized.get("mmap") or {}).get("total_eexist_retries") or 0)
+    if b_eexist > 0 or o_eexist > 0:
+        comp["mmap_eexist_retries"] = {
+            "baseline": b_eexist,
+            "optimized": o_eexist,
+            "delta": o_eexist - b_eexist,
+        }
     return comp
 
 
@@ -656,6 +689,19 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     lm = comp.get("chrome_low_mem")
     if isinstance(lm, dict):
         lines.append(f"- chrome_low_mem: `{lm.get('baseline')}` -> `{lm.get('optimized')}`")
+    top3 = comp.get("slow_sys_top3")
+    if isinstance(top3, list) and top3:
+        lines += [
+            "",
+            "### Top-3 `[fex-slow-sys]` Syscalls",
+            "| sys | Baseline | Optimized | Delta |",
+            "| ---: | ---: | ---: | ---: |",
+        ]
+        for entry in top3:
+            lines.append(
+                f"| `{entry['sys']}` | {entry['baseline_ms']}ms ({entry['baseline_count']}x) | "
+                f"{entry['optimized_ms']}ms ({entry['optimized_count']}x) | {entry['delta_ms']:+d}ms |"
+            )
     return "\n".join(lines)
 
 

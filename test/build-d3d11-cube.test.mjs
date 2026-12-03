@@ -63,6 +63,14 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
         stdio: "pipe",
       });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--hold-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
 
     for (const badSize of ["32", "8192"]) {
       assert.throws(() => {

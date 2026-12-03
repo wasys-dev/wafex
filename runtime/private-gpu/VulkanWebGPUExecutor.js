@@ -4692,18 +4692,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassFormats = colorFormats;
           activeRenderPassSampleCount = passSampleCount;
           activeRenderPassDepthFormat = depthView ? (effectiveDepthMeta?.format ?? "depth24plus") : null;
+          const depthReadOnly = isDynamicRendering && (cmd.flags & 32) !== 0;
+          const stencilReadOnly = isDynamicRendering && (cmd.flags & 64) !== 0;
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
-                depthClearValue,
-                depthLoadOp,
-                depthStoreOp,
+                ...(depthReadOnly
+                  ? { depthReadOnly: true }
+                  : {
+                      depthClearValue,
+                      depthLoadOp,
+                      depthStoreOp,
+                    }),
                 ...(depthHasStencil
-                  ? {
-                      stencilClearValue: 0,
-                      stencilLoadOp: depthLoadOp,
-                      stencilStoreOp: depthStoreOp,
-                    }
+                  ? (stencilReadOnly
+                      ? { stencilReadOnly: true }
+                      : {
+                          stencilClearValue: 0,
+                          stencilLoadOp: depthLoadOp,
+                          stencilStoreOp: depthStoreOp,
+                        })
                   : {}),
               }
             : undefined;
@@ -4714,7 +4722,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(occlusionQuerySet ? { occlusionQuerySet } : {}),
           };
           beginRenderPassSafe(mrtDesc);
-          if (depthView && cmd.depthImageId > 0) {
+          if (depthView && cmd.depthImageId > 0 && (!depthReadOnly || (depthHasStencil && !stencilReadOnly))) {
             activeIds.push(cmd.depthImageId);
           }
           activeRenderPassImageIds = activeIds;
@@ -5405,13 +5413,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     depthStencilAttachment: {
                       ...savedDesc.depthStencilAttachment,
-                      depthLoadOp: "load",
-                      ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                      ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                         ? { stencilLoadOp: "load" }
                         : {}),
                     },
                   }
                 : {}),
+              ...(savedDesc.occlusionQuerySet ? { occlusionQuerySet: savedDesc.occlusionQuerySet } : {}),
             };
             beginRenderPassSafe(reopenDesc);
             activeRenderPassFormat = savedRpFormat;
@@ -5446,13 +5455,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   depthStoreOp: "store",
                 }
               : undefined;
-            const clearPass = enc.beginRenderPass({
-              colorAttachments,
-              ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
-            });
-            clearPass.end();
+            if (colorAttachments.length > 0 || depthStencilAttachment) {
+              const clearPass = enc.beginRenderPass({
+                colorAttachments,
+                ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
+              });
+              clearPass.end();
+              didRecordEncoderWork = true;
+            }
           }
-          didRecordEncoderWork = true;
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE: {
@@ -5475,10 +5486,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ) {
               break;
             }
-            const srcMip = Math.min(cmd.srcMip || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
-            const dstMip = Math.min(cmd.dstMip || 0, Math.max(0, (dstMeta?.mipLevels || 1) - 1));
-            const srcLayer = Math.min(cmd.srcLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
-            const dstLayer = Math.min(cmd.dstLayer || 0, Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
+            const srcMip = Math.min(Number.isFinite(cmd.srcMip) ? Math.max(0, Math.trunc(cmd.srcMip)) : 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const dstMip = Math.min(Number.isFinite(cmd.dstMip) ? Math.max(0, Math.trunc(cmd.dstMip)) : 0, Math.max(0, (dstMeta?.mipLevels || 1) - 1));
+            const srcLayer = Math.min(Number.isFinite(cmd.srcLayer) ? Math.max(0, Math.trunc(cmd.srcLayer)) : 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const dstLayer = Math.min(Number.isFinite(cmd.dstLayer) ? Math.max(0, Math.trunc(cmd.dstLayer)) : 0, Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
             const sc = getSwapchainFast(state.activeSwapchainId);
             const srcFmt = srcMeta?.format;
             const scFmt = sc?.wgpuFormat;
@@ -5802,18 +5813,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (qFirst < pool.count) {
                 const qCount = Math.min(Math.floor(rawCount) >>> 0, pool.count - qFirst);
                 const rawOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
-                const dstOff = rawOff & ~3;
-                const dstLimit = state.bufferSizes.get(cmd.dstBufferId) || 0;
+                const dstOff = rawOff - (rawOff % 4);
+                const dstLimit = state.bufferSizes.get(cmd.dstBufferId) || dstBuf?.size || 0;
                 const rawStride = Number.isFinite(cmd.stride) ? Math.max(0, Math.trunc(cmd.stride)) : 8;
-                const stride = rawStride === 0 ? 8 : Math.max(8, rawStride & ~3);
+                const stride = rawStride === 0 ? 8 : Math.max(8, rawStride - (rawStride % 4));
                 endCompute();
                 endRender();
+                if (dstLimit > 0 && dstOff >= dstLimit) break;
+                const availDst = dstLimit > 0 ? Math.max(0, (dstLimit - dstOff) - ((dstLimit - dstOff) % 4)) : 0;
                 if (pool.querySet && pool.resolveBuffer && typeof ensureEncoder().copyBufferToBuffer === "function") {
                   const srcBase = Math.max(0, (qFirst - (pool.resolvedFirstQuery || 0)) * 8);
                   const enc = ensureEncoder();
                   if (stride === 8) {
                     const copyBytes = dstLimit > 0
-                      ? Math.max(0, Math.min(qCount * 8, (dstLimit - dstOff) & ~3))
+                      ? Math.min(qCount * 8, availDst)
                       : qCount * 8;
                     if (copyBytes > 0 && srcBase + copyBytes <= pool.resolveBufferBytes) {
                       enc.copyBufferToBuffer(pool.resolveBuffer, srcBase, dstBuf, dstOff, copyBytes);
@@ -5834,7 +5847,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   const slice = pool.values.subarray(qFirst, qFirst + qCount);
                   if (stride === 8) {
                     const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
-                    const writeLen = dstLimit > 0 ? Math.max(0, Math.min(bytes.byteLength, (dstLimit - dstOff) & ~3)) : bytes.byteLength;
+                    const writeLen = dstLimit > 0 ? Math.min(bytes.byteLength, availDst) : bytes.byteLength;
                     if (writeLen > 0) {
                       device.queue.writeBuffer(dstBuf, dstOff, copyNonShared(bytes.subarray(0, writeLen)));
                     }
@@ -5876,8 +5889,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? {
                   depthStencilAttachment: {
                     ...savedDesc.depthStencilAttachment,
-                    depthLoadOp: "load",
-                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                    ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                       ? { stencilLoadOp: "load" }
                       : {}),
                   },

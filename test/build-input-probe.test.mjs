@@ -61,10 +61,26 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--timeout-ms", "50", "--dry-run"], { stdio: "pipe" });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--timeout-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
 
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
     });
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "4294967296", "--dry-run"], {
+          stdio: "pipe",
+        });
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
     });

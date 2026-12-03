@@ -2544,3 +2544,37 @@ test("prepare-acceptance-variant.py Wave 151-153 image combos pass --pre-check w
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py auto-grows cloned ext4 and creates missing syswow64 parent for large injections", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-autogrow-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir); // 4 MiB ext4 without syswow64
+    const bigPe = path.join(tmpDir, "big_dxdiag.exe");
+    fs.writeFileSync(bigPe, Buffer.concat([Buffer.from("MZ"), Buffer.alloc(6 * 1024 * 1024 - 2, 0x41)]));
+    const outImg = path.join(tmpDir, "grown.ext4");
+
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--inject",
+          `${bigPe}:/tmp/wineprefix/drive_c/windows/syswow64/dxdiag.exe`,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.ok(fs.statSync(outImg).size > fs.statSync(baseImg).size, "expected cloned ext4 image to auto-grow");
+    const entry = summary.verifiedFiles.find(
+      (e) => (e.ext4Path || e.path) === "/tmp/wineprefix/drive_c/windows/syswow64/dxdiag.exe",
+    );
+    assert.ok(entry, "expected verified entry for dxdiag.exe");
+    assert.equal(entry.sizeBytes, 6 * 1024 * 1024);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

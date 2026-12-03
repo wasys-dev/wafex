@@ -361,6 +361,28 @@ int main() {
     CHECK(Map32Bit.has_value());
     CHECK((Map32Bit->GuestBase & 4095ULL) == 0);
     CHECK(Map32Bit->GuestBase + Map32Bit->Length <= (1ULL << 32));
+
+    // Wave 155: O(log N) MAP_FIXED_NOREPLACE (-EEXIST) overlap checks against prev/next neighbors.
+    constexpr uint64_t NoReplaceBase = 0x30000000ULL;
+    auto LeftMap = FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase, 8192ULL, 0, false, true, false);
+    CHECK(LeftMap.has_value());
+    CHECK(AddressSpace.PublishMappings(std::move(LeftMap->Prepared)) == 0);
+
+    auto RightMap = FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase + 16384ULL, 8192ULL, 0, false, true, false);
+    CHECK(RightMap.has_value());
+    CHECK(AddressSpace.PublishMappings(std::move(RightMap->Prepared)) == 0);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase + 4096ULL, 8192ULL, 0, false, true, false).has_value());
+    CHECK(errno == EEXIST);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase + 12288ULL, 8192ULL, 0, false, true, false).has_value());
+    CHECK(errno == EEXIST);
+
+    auto GapMap = FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase + 8192ULL, 8192ULL, 0, false, true, false);
+    CHECK(GapMap.has_value());
+    CHECK(AddressSpace.PublishMappings(std::move(GapMap->Prepared)) == 0);
   }
 
   return 0;

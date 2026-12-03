@@ -7312,3 +7312,140 @@ test("VulkanWebGPUExecutor handles VK_CMD_NEXT_SUBPASS preserving loadOp=load, b
   assert.deepEqual(stencilCalls, [0x42, 0x42]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor preserves occlusionQuerySet across CLEAR_ATTACHMENTS reopen, skips empty outside-pass stencil clear, and clamps negative RESOLVE_IMAGE mip/layer", () => {
+  const rpDescs = [];
+  const createViewCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createQuerySet: (desc) => ({ type: desc.type, count: desc.count, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: (vdesc) => {
+        createViewCalls.push(vdesc || null);
+        return { _vdesc: vdesc || null };
+      },
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return {
+          beginOcclusionQuery: () => {},
+          endOcclusionQuery: () => {},
+          end: () => {},
+        };
+      },
+      resolveQuerySet: () => {},
+      copyBufferToBuffer: () => {},
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer: () => {}, submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 1, queryType: 0, queryCount: 2 },
+    // Outside-pass stencil-only CLEAR_ATTACHMENTS must NOT call beginRenderPass({ colorAttachments: [] })!
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 4, stencil: 1 },
+    // Render pass with occlusion query + mid-pass CLEAR_ATTACHMENTS -> reopened pass must preserve occlusionQuerySet
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: 0, r: 1, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, poolId: 1, firstQuery: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_QUERY, poolId: 1, firstQuery: 0, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // COPY_QUERY_POOL_RESULTS with dstOffset >= bufSize must skip cleanly
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS, poolId: 1, firstQuery: 0, queryCount: 1, dstBufferId: 1, dstOffset: 128, stride: 8 },
+    // RESOLVE_IMAGE with negative mip/layer -> clamped to 0 (never negative)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 1, vkFormat: 44, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 16, height: 16, depthOrLayers: 1, vkFormat: 44, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 10, dstImageId: 11, width: 16, height: 16, srcMip: -2, dstMip: -1, srcLayer: -3, dstLayer: -1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // 4 passes: initial, clearPass, reopenedPass, resolvePass (outside-pass stencil-only skipped!)
+  assert.equal(rpDescs.length, 4);
+  assert.equal(rpDescs[2].occlusionQuerySet?.type, "occlusion");
+  // Resolve view mip/layer clamped to 0
+  assert.equal(createViewCalls[0].baseMipLevel, 0);
+  assert.equal(createViewCalls[0].baseArrayLayer, 0);
+  assert.equal(createViewCalls[1].baseMipLevel, 0);
+  assert.equal(createViewCalls[1].baseArrayLayer, 0);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor enforces depthReadOnly/stencilReadOnly and NaN/clamp clearValue in VK_CMD_BEGIN_RENDERING and pass reopen", () => {
+  const rpDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 37, usage: 0x14, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, vkFormat: 129, usage: 0x24, mipLevels: 1, imageType: 1, samples: 1 }, // depth24plus-stencil8
+    // Dynamic rendering with depthReadOnly (32) + stencilReadOnly (64) + hasDepth (2) + NaN clear color & out-of-range depthClear
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING,
+      flags: 2 | 32 | 64,
+      colorCount: 1,
+      colorImageIds: [10],
+      depthImageId: 11,
+      width: 64,
+      height: 64,
+      r: NaN,
+      g: Infinity,
+      b: -Infinity,
+      a: 0.5,
+      depthClear: -0.25,
+    },
+    // Reopen via NEXT_SUBPASS -> must NOT inject depthLoadOp/stencilLoadOp into read-only depthStencilAttachment!
+    { type: FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS, contents: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(rpDescs.length, 2);
+  assert.deepEqual(rpDescs[0].colorAttachments[0].clearValue, { r: 0, g: 0, b: 0, a: 0.5 });
+  assert.equal(rpDescs[0].depthStencilAttachment.depthReadOnly, true);
+  assert.equal(rpDescs[0].depthStencilAttachment.stencilReadOnly, true);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthLoadOp, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthStoreOp, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.depthClearValue, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.stencilLoadOp, undefined);
+  assert.equal(rpDescs[0].depthStencilAttachment.stencilStoreOp, undefined);
+  // Reopened pass preserves read-only without depthLoadOp/stencilLoadOp
+  assert.equal(rpDescs[1].depthStencilAttachment.depthReadOnly, true);
+  assert.equal(rpDescs[1].depthStencilAttachment.depthLoadOp, undefined);
+  assert.equal(rpDescs[1].depthStencilAttachment.stencilLoadOp, undefined);
+  ex.destroy();
+});
