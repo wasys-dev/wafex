@@ -4,6 +4,21 @@ import { lowerPushConstantsWgsl, remapPushConstantGroupWgsl } from "./NagaSpirvB
 import { clearRgbaBuffer, drawTrianglesToRgbaBuffer } from "./SoftwareRasterizer.js";
 import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 
+const MAX_BIND_GROUP_CACHE = 4096;
+const MAX_RENDER_PIPELINE_CACHE = 1024;
+const MAX_SHADER_CACHE = 1024;
+const MAX_REMAPPED_SHADER_CACHE = 512;
+
+function cacheSetBounded(map, key, value, maxSize) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 const VK_COMPARE_OPS = Object.freeze([
   "never",
   "less",
@@ -2396,7 +2411,7 @@ export function createVulkanWebGPUExecutor({
             } else {
               try {
                 boundObj = device.createBindGroup({ layout, entries });
-                state.bindGroupCache.set(bgSig, boundObj);
+                cacheSetBounded(state.bindGroupCache, bgSig, boundObj, MAX_BIND_GROUP_CACHE);
               } catch (err) {
                 console.warn("[fex-webgpu] createBindGroup failed:", err?.message || String(err));
                 return;
@@ -2721,7 +2736,7 @@ export function createVulkanWebGPUExecutor({
             let unflippedMod = state.remappedShaderModules.get(unflipped);
             if (!unflippedMod) {
               unflippedMod = device.createShaderModule({ code: unflipped });
-              state.remappedShaderModules.set(unflipped, unflippedMod);
+              cacheSetBounded(state.remappedShaderModules, unflipped, unflippedMod, MAX_REMAPPED_SHADER_CACHE);
             }
             vertex = { ...vertex, module: unflippedMod };
           }
@@ -4087,7 +4102,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           } else {
             try {
               pipeline = device.createRenderPipeline(pipelineDesc);
-              state.renderPipelineCache.set(pipeCacheKey, pipeline);
+              cacheSetBounded(state.renderPipelineCache, pipeCacheKey, pipeline, MAX_RENDER_PIPELINE_CACHE);
             } catch (err) {
               console.warn("[fex-webgpu] createRenderPipeline failed:", cmd.pipelineId, err?.message || String(err));
               break;
@@ -5715,9 +5730,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
   function destroy() {
     for (const buf of state.buffers.values()) buf?.destroy?.();
     for (const tex of state.images.values()) tex?.destroy?.();
-    state.readbackScratch?.destroy?.();
-    state.readbackScratch = null;
-    state.readbackScratchSize = 0;
+    for (const sc of state.swapchains.values()) {
+      sc?.offscreenTex?.destroy?.();
+      sc?.presentCopyTex?.destroy?.();
+      sc?.depthTex?.destroy?.();
+    }
+    state.swapchains.clear();
     for (const pool of state.queryPools.values()) {
       pool?.querySet?.destroy?.();
       pool?.resolveBuffer?.destroy?.();
@@ -5725,6 +5743,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.queryPools.clear();
     state.depthTexture?.destroy?.();
     state.depthTexture = null;
+    state.depthTextureView = null;
+    state.depthWidth = 0;
+    state.depthHeight = 0;
+    state.depthSampleCount = 1;
     if (state.dummyTextures) {
       for (const tex of state.dummyTextures) tex?.destroy?.();
       state.dummyTextures = [];
@@ -5741,6 +5763,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.pushConstantSlots = [];
     state.pushConstantBuffer = null;
     state.pushConstantSize = 0;
+    state.pushConstantBindGroups = new WeakMap();
     state.buffers.clear();
     state.bufferSizes.clear();
     state.bufferShadow.clear();
@@ -5762,8 +5785,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.renderPipelineCache.clear();
     state.shaders.clear();
     state.vertexLayouts.clear();
+    state.specConstants?.clear?.();
+    state.setLayouts?.clear?.();
     state.bindGroupLayoutCache.clear();
     state.pipelineLayoutCache.clear();
+    state.blitPipelines?.clear?.();
+    state.blitShaderModules?.clear?.();
+    state.blitShaderModule = null;
+    state.blitSamplers?.clear?.();
+    state.blitBindGroupLayouts?.clear?.();
+    state.instances?.clear?.();
+    state.devices?.clear?.();
     state.mruBufferId = -1;
     state.mruBuffer = null;
     state.mruPipelineId = -1;

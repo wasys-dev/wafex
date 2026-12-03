@@ -5953,3 +5953,83 @@ test("VulkanWebGPUExecutor guards negative dynamicOffset on unsized buffers and 
   assert.notEqual(renderPasses[1].depthStencilAttachment.view.aspect, "stencil-only");
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor destroy() releases swapchain/scratch/blit/pipeline/bindGroup caches without leaks", () => {
+  let destroyedBuffers = 0;
+  let destroyedTextures = 0;
+  let destroyedQueries = 0;
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var<uniform> u: vec4<f32>;\n@fragment fn main() -> @location(0) vec4<f32> { return u; }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => { destroyedBuffers++; } }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: () => ({}),
+      destroy: () => { destroyedTextures++; },
+    }),
+    createQuerySet: ({ type, count }) => ({ type, count, destroy: () => { destroyedQueries++; } }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {},
+      copyBufferToTexture: () => {},
+      copyTextureToTexture: () => {},
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 133, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 1, width: 64, height: 64, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 1, queryType: 0, queryCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, layoutId: 0, binding: 0, flags: 0, bufferId: 1, bufferOffset: 0, range: 256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1 },
+  ]);
+
+  ex.destroy();
+  assert.ok(destroyedBuffers >= 1);
+  assert.ok(destroyedTextures >= 2);
+  assert.equal(destroyedQueries, 1);
+  assert.equal(ex.state.swapchains.size, 0);
+  assert.equal(ex.state.renderPipelineCache.size, 0);
+  assert.equal(ex.state.bindGroupCache.size, 0);
+  assert.equal(ex.state.shaderModuleCache.size, 0);
+  assert.equal(ex.state.remappedShaderModules.size, 0);
+  assert.equal(ex.state.blitBindGroupLayouts.size, 0);
+  assert.equal(ex.state.uploadScratch, null);
+  assert.equal(ex.state.readbackScratch, null);
+  assert.equal(ex.state.depthTextureView, null);
+});
