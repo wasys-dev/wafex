@@ -610,6 +610,9 @@ function setupDisplayBridge(
     dispFirstPresentMs = 0;
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
+    activeInputRings.clear();
+    activeClipboardBuffer = null;
+    updateInputStatus();
     if (displayEnabled && !presenter) {
       const c2d = ensureCtx2d();
       if (c2d && canvas.width > 0 && canvas.height > 0) {
@@ -1004,6 +1007,7 @@ try {
   await probeCodeCache(1, "post-round");
   if (rounds >= 2) {
     globalThis.__fexResetRoundFps?.();
+    globalThis.__fexCloseHostCodeCache?.();
     await probeCodeCache(2, "prewarm");
     await runRound(kernel, archive, 2, createDisk);
     await probeCodeCache(2, "post-round");

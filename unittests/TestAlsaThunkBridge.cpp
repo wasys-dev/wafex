@@ -4,6 +4,7 @@
 
 #undef NDEBUG
 #include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -282,6 +283,33 @@ void TestPodStructSizesAndGuestValueCopyMarshaling() {
   assert(snd_ctl_close(ctl) == 0);
 }
 
+void TestAvailClampedToBufferSizeAndRecover() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock;
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = MockNotify,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  // Request small buffer_size (1024 frames) while ring_capacity is 65536 bytes (16384 frames).
+  snd_pcm_hw_params_t hw{};
+  assert(snd_pcm_hw_params_any(pcm, &hw) == 0);
+  snd_pcm_uframes_t buf_frames = 1024;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, &hw, &buf_frames) == 0);
+  assert(snd_pcm_hw_params(pcm, &hw) == 0);
+
+  assert(snd_pcm_recover(pcm, -EINTR, 1) == 0);
+  assert(snd_pcm_recover(pcm, -EPIPE, 1) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -290,5 +318,6 @@ int main() {
   TestCardEnumerationAndWineAlsaHelpers();
   TestOversizedWriteiClampsToRingCapacityAndDrains();
   TestPodStructSizesAndGuestValueCopyMarshaling();
+  TestAvailClampedToBufferSizeAndRecover();
   return 0;
 }

@@ -914,6 +914,33 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_markdown_report(rep)
         self.assertIn("- Round 1 -> Round 2: explorer `240.0s -> 60.0s` (4.0x), app `600.0s -> 150.0s` (4.0x)", md)
 
+    def test_ab_compare_wasm64_wineserver_and_trap_resolution(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=280.0 app_s=620.0",
+                "DXVK_WINESERVER_READY=1 elapsed=0.30s",
+                "wineserver_mode=x86_64",
+                "    at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+                "AUDIO_PROBE_OPEN_OK",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=6.0 explorer_s=90.0 app_s=210.0",
+                "DXVK_WINESERVER_READY=1 elapsed=0.03s",
+                "wineserver_mode=wasm64",
+                "AUDIO_PROBE_OPEN_OK",
+                "AUDIO_PROBE_WRITE_OK",
+                "AUDIO_PROBE_WHDR_DONE=1",
+                "AUDIO_PROBE_OK",
+            ]
+        )
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), mod.parse_boot_log_text(opt_log))
+        self.assertEqual(comp["wasm_traps"], {"baseline": 1, "optimized": 0, "delta": -1})
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
+        self.assertIn("- wasm_traps: `1` -> `0` (delta `-1`)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

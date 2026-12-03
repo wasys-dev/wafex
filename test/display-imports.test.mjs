@@ -1541,3 +1541,16 @@ test("DisplayImports poll_events(0, ...) drains browser input-probe sequence fro
   assert.deepEqual(readEv(4), { type: FexDispEventType.KEY_UP, keyOrButton: 30, x: 0, y: 0 });
   disp.retire();
 });
+
+test("fex-browser-runner clears activeInputRings, activeClipboardBuffer, and host code cache between rounds", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(
+    runnerHtml,
+    /globalThis\.__fexResetRoundFps = \(\) => \{[\s\S]{0,200}?activeInputRings\.clear\(\);[\s\S]{0,120}?activeClipboardBuffer = null;/,
+  );
+  assert.match(
+    runnerHtml,
+    /if \(rounds >= 2\) \{\s*globalThis\.__fexResetRoundFps\?\.\(\);\s*globalThis\.__fexCloseHostCodeCache\?\.\(\);/,
+  );
+});
