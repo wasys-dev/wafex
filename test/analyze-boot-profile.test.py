@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/analyze-boot-profile.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "analyze-boot-profile.py"
+
+spec = importlib.util.spec_from_file_location("analyze_boot_profile", SCRIPT)
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+SAMPLE_BASELINE = """\
+[+  0.50s] Round 1: DXVK_XWAYLAND_READY=1 elapsed=6.85s
+[+ 470.00s] Round 1: DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=464s
+[+ 470.10s] Round 1: WINE_READY_OK=1 reason=explorer-desktop
+[+ 500.00s] Round 1: [APP] [fex-slow-sys] tid=76 ms=1000 sys=0 rip=0x1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x10
+[+ 510.00s] Round 1: [APP] [fex-slow-sys] tid=80 ms=2500 sys=262 rip=0x2 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so+0x20
+[+ 511.00s] Round 1: [APP] [fex-spin-sys] tid=76 syscalls=50000 sys=0 rip=0x3 mod=/usr/lib/x86_64-linux-gnu/libfontconfig.so.1+0x30
+[+ 512.00s] Round 1: [APP] [fex-sample] tid=76 dt_ms=2000 steps=100 cont=50 sys_cnt=50 reason=1 sys=0 rip=0x4 mod=/usr/lib/x86_64-linux-gnu/libexpat.so.1+0x40
+[+ 513.00s] Round 1: [APP] [fex-sample] tid=76 dt_ms=2000 steps=100 cont=50 sys_cnt=50 reason=1 sys=0 rip=0x5 mod=/usr/lib/x86_64-linux-gnu/libexpat.so.1+0x44
+[+ 514.00s] Round 1: [APP] [fex-mmap] tid=76 seq=1 sys=9 ret=0xffffffffffffffef err=-17 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so+0x50
+[+ 515.00s] Round 1: [APP] [fex-mmap] tid=76 seq=2 sys=9 ret=0x7ffffe000000 err=0 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x60
+[+ 516.00s] Round 1: [APP] [fex-mmap] tid=80 seq=3 sys=9 ret=0xffffffffffffffef err=-17 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so+0x50
+[+ 600.00s] Round 1: [APP] DX11_CREATEWIN_OK
+[+ 610.00s] Round 1: [APP] DX11_DEVICE_OK
+[+ 620.00s] Round 1: [APP] DX11_FRAMES_OK
+[+ 810.00s] Round 1: DXVK_APP_EXIT=0 elapsed=807s
+"""
+
+SAMPLE_OPTIMIZED = """\
+Round 1: DXVK_TIMING xwayland_s=5.00 explorer_s=120.0 app_s=200.0
+Round 1: [APP] [fex-slow-sys] tid=76 ms=500 sys=0 rip=0x1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x10
+Round 1: [APP] [fex-sample] tid=76 dt_ms=1000 steps=100 cont=50 sys_cnt=50 reason=1 sys=0 rip=0x4 mod=/usr/lib/x86_64-linux-gnu/libexpat.so.1+0x40
+Round 1: [APP] DX11_FRAMES_OK
+Round 1: DXVK_APP_EXIT=0 elapsed=200s
+"""
+
+
+class AnalyzeBootProfileTests(unittest.TestCase):
+    def test_parse_stages_milestones_and_hotspots(self) -> None:
+        report = mod.parse_boot_log_text(SAMPLE_BASELINE)
+        self.assertEqual(report["stages"]["xwayland_s"], 6.85)
+        self.assertEqual(report["stages"]["explorer_s"], 464.0)
+        self.assertEqual(report["stages"]["wine_ready_ts_s"], 470.1)
+        self.assertEqual(report["stages"]["app_s"], 807.0)
+        self.assertEqual(report["stages"]["app_exit_code"], 0)
+        self.assertEqual([m["name"] for m in report["milestones"]], ["DX11_CREATEWIN_OK", "DX11_DEVICE_OK", "DX11_FRAMES_OK"])
+
+        self.assertEqual(report["slow_sys"]["total_ms"], 3500)
+        self.assertEqual(report["slow_sys"]["by_sys"]["262"], 2500)
+        self.assertEqual(report["slow_sys"]["by_module"]["ntdll.so"], 2500)
+        self.assertEqual(report["slow_sys"]["by_module"]["libc.so.6"], 1000)
+
+        self.assertEqual(report["spin_sys"]["total_hits"], 1)
+        self.assertEqual(report["spin_sys"]["by_module"][0]["module"], "libfontconfig.so.1")
+        self.assertEqual(report["spin_sys"]["by_module"][0]["syscalls"], 50000)
+
+        self.assertEqual(report["sample"]["total_hits"], 2)
+        self.assertEqual(report["sample"]["by_module"][0]["module"], "libexpat.so.1")
+        self.assertEqual(report["sample"]["by_module"][0]["hits"], 2)
+
+        self.assertEqual(report["mmap"]["total_events"], 3)
+        self.assertEqual(report["mmap"]["total_eexist_retries"], 2)
+        self.assertEqual(
+            {(r["tid"], r["eexist_retries"]) for r in report["mmap"]["eexist_by_tid"]},
+            {("76", 1), ("80", 1)},
+        )
+
+    def test_cli_json_markdown_and_compare(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_path = Path(tmp) / "base.log"
+            opt_path = Path(tmp) / "opt.log"
+            base_path.write_text(SAMPLE_BASELINE, encoding="utf-8")
+            opt_path.write_text(SAMPLE_OPTIMIZED, encoding="utf-8")
+
+            res_json = subprocess.run(
+                [sys.executable, str(SCRIPT), "--json", str(base_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            payload = json.loads(res_json.stdout)
+            self.assertEqual(payload["slow_sys"]["total_ms"], 3500)
+
+            res_cmp = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_path), str(opt_path), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cmp_payload = json.loads(res_cmp.stdout)
+            rows_by_metric = {r["metric"]: r for r in cmp_payload["rows"]}
+            self.assertEqual(rows_by_metric["app_s"]["speedup"], 4.035)
+            self.assertEqual(rows_by_metric["slow_sys_ms"]["speedup"], 7.0)
+
+            res_md = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_path), str(opt_path), "--markdown"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("Boot Profile Comparison", res_md.stdout)
+            self.assertIn("4.04x", res_md.stdout)
+
+            res_missing = subprocess.run(
+                [sys.executable, str(SCRIPT), str(Path(tmp) / "missing.log")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_missing.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

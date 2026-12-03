@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Analyze Chrome DXVK / FEX cold-boot logs for stage timings and syscall hotspots."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+RE_PREFIX_TS = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
+RE_XWAYLAND = re.compile(r"\bDXVK_XWAYLAND_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
+RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
+RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
+RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
+RE_DXVK_TIMING = re.compile(
+    r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
+)
+RE_MILESTONE = re.compile(r"\b((?:DX11|DX9)_[A-Z0-9_]+(?:_OK|_FAIL))(?:=([^\s]+))?")
+
+RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
+RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
+RE_SAMPLE = re.compile(r"\[fex-sample\]\s+(.*)")
+RE_MMAP = re.compile(r"\[fex-mmap\]\s+(.*)")
+
+RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
+
+
+def normalize_module(raw_mod: str | None) -> str:
+    if not raw_mod:
+        return "unknown"
+    mod = raw_mod.split("+", 1)[0]
+    if mod.startswith("["):
+        return mod
+    return os.path.basename(mod) or mod
+
+
+def parse_kv_fields(rest: str) -> dict[str, str]:
+    return {m.group(1): m.group(2) for m in RE_KV.finditer(rest)}
+
+
+def parse_boot_log_text(text: str) -> dict[str, Any]:
+    stages: dict[str, Any] = {
+        "xwayland_s": None,
+        "explorer_s": None,
+        "wine_ready_ts_s": None,
+        "app_s": None,
+        "app_exit_code": None,
+    }
+    milestones: list[dict[str, Any]] = []
+    seen_milestones: set[str] = set()
+
+    slow_by_sys_mod: dict[tuple[str, str], dict[str, Any]] = {}
+    slow_by_sys: dict[str, int] = defaultdict(int)
+    slow_by_mod: dict[str, int] = defaultdict(int)
+    total_slow_sys_ms = 0
+
+    spin_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "syscalls": 0})
+    sample_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "dt_ms": 0})
+    mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
+    total_mmap_events = 0
+    total_mmap_eexist = 0
+
+    for line in text.splitlines():
+        ts_match = RE_PREFIX_TS.search(line)
+        ts_s = float(ts_match.group(1)) if ts_match else None
+
+        if m := RE_XWAYLAND.search(line):
+            stages["xwayland_s"] = float(m.group(1))
+        if m := RE_EXPLORER.search(line):
+            stages["explorer_s"] = float(m.group(1))
+        if RE_WINE_READY.search(line) and stages["wine_ready_ts_s"] is None and ts_s is not None:
+            stages["wine_ready_ts_s"] = ts_s
+        if m := RE_APP_EXIT.search(line):
+            stages["app_exit_code"] = int(m.group(1))
+            stages["app_s"] = float(m.group(2))
+        if m := RE_DXVK_TIMING.search(line):
+            stages["xwayland_s"] = float(m.group(1))
+            stages["explorer_s"] = float(m.group(2))
+            stages["app_s"] = float(m.group(3))
+
+        if m := RE_MILESTONE.search(line):
+            name = m.group(1)
+            val = m.group(2)
+            if name not in seen_milestones:
+                seen_milestones.add(name)
+                milestones.append({"name": name, "value": val, "ts_s": ts_s})
+
+        if m := RE_SLOW_SYS.search(line):
+            kv = parse_kv_fields(m.group(1))
+            ms = int(kv.get("ms", "0"))
+            sys_num = kv.get("sys", "?")
+            mod = normalize_module(kv.get("mod"))
+            total_slow_sys_ms += ms
+            slow_by_sys[sys_num] += ms
+            slow_by_mod[mod] += ms
+            key = (sys_num, mod)
+            entry = slow_by_sys_mod.setdefault(key, {"sys": sys_num, "module": mod, "ms": 0, "count": 0})
+            entry["ms"] += ms
+            entry["count"] += 1
+            continue
+
+        if m := RE_SPIN_SYS.search(line):
+            kv = parse_kv_fields(m.group(1))
+            mod = normalize_module(kv.get("mod"))
+            syscalls = int(kv.get("syscalls", "0"))
+            spin_by_mod[mod]["hits"] += 1
+            spin_by_mod[mod]["syscalls"] += syscalls
+            continue
+
+        if m := RE_SAMPLE.search(line):
+            kv = parse_kv_fields(m.group(1))
+            mod = normalize_module(kv.get("mod"))
+            dt_ms = int(kv.get("dt_ms", "0"))
+            sample_by_mod[mod]["hits"] += 1
+            sample_by_mod[mod]["dt_ms"] += dt_ms
+            continue
+
+        if m := RE_MMAP.search(line):
+            total_mmap_events += 1
+            kv = parse_kv_fields(m.group(1))
+            if kv.get("err") == "-17":
+                tid = kv.get("tid", "?")
+                mmap_eexist_by_tid[tid] += 1
+                total_mmap_eexist += 1
+
+    slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
+    spin_list = [
+        {"module": mod, "hits": v["hits"], "syscalls": v["syscalls"]}
+        for mod, v in sorted(spin_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
+    ]
+    sample_list = [
+        {"module": mod, "hits": v["hits"], "dt_ms": v["dt_ms"]}
+        for mod, v in sorted(sample_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
+    ]
+    mmap_tid_list = [
+        {"tid": tid, "eexist_retries": cnt}
+        for tid, cnt in sorted(mmap_eexist_by_tid.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+    return {
+        "stages": stages,
+        "milestones": milestones,
+        "slow_sys": {
+            "total_ms": total_slow_sys_ms,
+            "by_sys_module": slow_sys_list,
+            "by_sys": dict(sorted(slow_by_sys.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "by_module": dict(sorted(slow_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))),
+        },
+        "spin_sys": {
+            "total_hits": sum(v["hits"] for v in spin_list),
+            "by_module": spin_list,
+        },
+        "sample": {
+            "total_hits": sum(v["hits"] for v in sample_list),
+            "by_module": sample_list,
+        },
+        "mmap": {
+            "total_events": total_mmap_events,
+            "total_eexist_retries": total_mmap_eexist,
+            "eexist_by_tid": mmap_tid_list,
+        },
+    }
+
+
+def parse_boot_log_file(path: str | Path) -> dict[str, Any]:
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    report = parse_boot_log_text(text)
+    report["path"] = str(path)
+    return report
+
+
+def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict[str, Any]:
+    def metric_row(name: str, base_val: float | int | None, opt_val: float | int | None, unit: str) -> dict[str, Any]:
+        speedup = None
+        delta = None
+        if base_val is not None and opt_val is not None:
+            delta = opt_val - base_val
+            if opt_val > 0:
+                speedup = round(base_val / opt_val, 3)
+        return {
+            "metric": name,
+            "unit": unit,
+            "baseline": base_val,
+            "optimized": opt_val,
+            "delta": delta,
+            "speedup": speedup,
+        }
+
+    b_st = baseline["stages"]
+    o_st = optimized["stages"]
+    rows = [
+        metric_row("xwayland_s", b_st["xwayland_s"], o_st["xwayland_s"], "s"),
+        metric_row("explorer_s", b_st["explorer_s"], o_st["explorer_s"], "s"),
+        metric_row("app_s", b_st["app_s"], o_st["app_s"], "s"),
+        metric_row("slow_sys_ms", baseline["slow_sys"]["total_ms"], optimized["slow_sys"]["total_ms"], "ms"),
+        metric_row("spin_sys_hits", baseline["spin_sys"]["total_hits"], optimized["spin_sys"]["total_hits"], "hits"),
+        metric_row("sample_hits", baseline["sample"]["total_hits"], optimized["sample"]["total_hits"], "hits"),
+        metric_row("mmap_eexist_retries", baseline["mmap"]["total_eexist_retries"], optimized["mmap"]["total_eexist_retries"], "retries"),
+    ]
+    return {
+        "baseline": baseline.get("path", "baseline"),
+        "optimized": optimized.get("path", "optimized"),
+        "rows": rows,
+    }
+
+
+def format_markdown_report(report: dict[str, Any]) -> str:
+    st = report["stages"]
+    lines = [
+        f"## Boot Profile: `{report.get('path', '<text>')}`",
+        "",
+        "### Stage Timings",
+        "| Stage | Value |",
+        "| --- | ---: |",
+        f"| Xwayland Ready | {st['xwayland_s']}s |" if st["xwayland_s"] is not None else "| Xwayland Ready | - |",
+        f"| Explorer Ready | {st['explorer_s']}s |" if st["explorer_s"] is not None else "| Explorer Ready | - |",
+        f"| Wine Ready TS | {st['wine_ready_ts_s']}s |" if st["wine_ready_ts_s"] is not None else "| Wine Ready TS | - |",
+        f"| App Exit (rc={st['app_exit_code']}) | {st['app_s']}s |" if st["app_s"] is not None else "| App Exit | - |",
+        "",
+        f"### Milestones ({len(report['milestones'])})",
+    ]
+    if report["milestones"]:
+        ms_items = [
+            f"`{m['name']}`" + (f" ({m['ts_s']}s)" if m["ts_s"] is not None else "")
+            for m in report["milestones"]
+        ]
+        lines.append(", ".join(ms_items))
+    else:
+        lines.append("(none)")
+
+    lines += [
+        "",
+        f"### `[fex-slow-sys]` (total {report['slow_sys']['total_ms']} ms)",
+        "| sys | module | ms | count |",
+        "| ---: | --- | ---: | ---: |",
+    ]
+    for row in report["slow_sys"]["by_sys_module"][:15]:
+        lines.append(f"| {row['sys']} | `{row['module']}` | {row['ms']} | {row['count']} |")
+    if not report["slow_sys"]["by_sys_module"]:
+        lines.append("| - | (none) | 0 | 0 |")
+
+    lines += [
+        "",
+        f"### `[fex-sample]` Hotspots (total {report['sample']['total_hits']} hits)",
+        "| module | hits | dt_ms |",
+        "| --- | ---: | ---: |",
+    ]
+    for row in report["sample"]["by_module"][:15]:
+        lines.append(f"| `{row['module']}` | {row['hits']} | {row['dt_ms']} |")
+    if not report["sample"]["by_module"]:
+        lines.append("| (none) | 0 | 0 |")
+
+    lines += [
+        "",
+        f"### `[fex-spin-sys]` (total {report['spin_sys']['total_hits']} hits)",
+        "| module | hits | syscalls |",
+        "| --- | ---: | ---: |",
+    ]
+    for row in report["spin_sys"]["by_module"][:15]:
+        lines.append(f"| `{row['module']}` | {row['hits']} | {row['syscalls']} |")
+    if not report["spin_sys"]["by_module"]:
+        lines.append("| (none) | 0 | 0 |")
+
+    lines += [
+        "",
+        f"### `[fex-mmap]` `err=-17` (EEXIST) Retries (total {report['mmap']['total_eexist_retries']} / {report['mmap']['total_events']} events)",
+        "| tid | EEXIST retries |",
+        "| ---: | ---: |",
+    ]
+    for row in report["mmap"]["eexist_by_tid"]:
+        lines.append(f"| {row['tid']} | {row['eexist_retries']} |")
+    if not report["mmap"]["eexist_by_tid"]:
+        lines.append("| - | 0 |")
+
+    return "\n".join(lines)
+
+
+def format_compare_markdown(comp: dict[str, Any]) -> str:
+    lines = [
+        f"## Boot Profile Comparison: `{comp['baseline']}` vs `{comp['optimized']}`",
+        "",
+        "| Metric | Baseline | Optimized | Delta | Speedup |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for r in comp["rows"]:
+        b = "-" if r["baseline"] is None else f"{r['baseline']}{r['unit']}"
+        o = "-" if r["optimized"] is None else f"{r['optimized']}{r['unit']}"
+        d = "-" if r["delta"] is None else f"{r['delta']:+.2f}" if isinstance(r["delta"], float) else f"{r['delta']:+d}"
+        s = "-" if r["speedup"] is None else f"{r['speedup']:.2f}x"
+        lines.append(f"| `{r['metric']}` | {b} | {o} | {d} | {s} |")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Analyze Chrome DXVK / FEX cold-boot logs.")
+    parser.add_argument("logfile", nargs="?", help="Path to acceptance log file")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--markdown", action="store_true", help="Emit Markdown output")
+    parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "OPTIMIZED"), help="Compare two boot logs")
+    args = parser.parse_args(argv)
+
+    if args.compare:
+        base_path, opt_path = args.compare
+        for p in (base_path, opt_path):
+            if not Path(p).is_file():
+                print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
+                return 2
+        comp = compare_reports(parse_boot_log_file(base_path), parse_boot_log_file(opt_path))
+        if args.json:
+            print(json.dumps(comp, indent=2))
+        else:
+            print(format_compare_markdown(comp))
+        return 0
+
+    if not args.logfile:
+        parser.error("logfile is required unless --compare is provided")
+    if not Path(args.logfile).is_file():
+        print(f"analyze-boot-profile: file not found: {args.logfile}", file=sys.stderr)
+        return 2
+
+    report = parse_boot_log_file(args.logfile)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_markdown_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
