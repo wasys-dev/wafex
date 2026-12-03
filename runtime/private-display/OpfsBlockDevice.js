@@ -135,7 +135,8 @@ export async function createOpfsBlockDevice(options = {}) {
     throw new TypeError("OpfsBlockDevice seedChunkReader must be a function");
   }
 
-  const seedBytes = toUint8Array(initialImage);
+  let seedBytes = toUint8Array(initialImage);
+  let seedReader = seedChunkReader;
   const capacity = requestedCapacity ?? seedBytes?.byteLength;
   if (
     !Number.isSafeInteger(capacity) ||
@@ -207,10 +208,10 @@ export async function createOpfsBlockDevice(options = {}) {
             assertFullWrite(res.bytesWritten, chunkLen, off, "OpfsBlockDevice worker seed");
           }
           seededFromInitial = true;
-        } else if (seedChunkReader !== null) {
+        } else if (seedReader !== null) {
           for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
             const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
-            const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
+            const chunk = toUint8Array(await seedReader(off, chunkLen));
             if (chunk.byteLength !== chunkLen) {
               throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
             }
@@ -277,10 +278,10 @@ export async function createOpfsBlockDevice(options = {}) {
               assertFullWrite(written, chunk.byteLength, off, "OpfsBlockDevice syncHandle seed");
             }
             seededFromInitial = true;
-          } else if (seedChunkReader !== null) {
+          } else if (seedReader !== null) {
             for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
               const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
-              const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
+              const chunk = toUint8Array(await seedReader(off, chunkLen));
               if (chunk.byteLength !== chunkLen) {
                 throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
               }
@@ -321,7 +322,7 @@ export async function createOpfsBlockDevice(options = {}) {
         const writable = await fileHandle.createWritable();
         let aborted = false;
         try {
-          const hasSeed = seedBytes !== null || seedChunkReader !== null;
+          const hasSeed = seedBytes !== null || seedReader !== null;
           if ((reset || hasSeed) && typeof writable.truncate === "function") {
             await writable.truncate(0);
           }
@@ -336,10 +337,10 @@ export async function createOpfsBlockDevice(options = {}) {
                 await writable.write({ type: "write", position: off, data: chunk.slice() });
               }
               seededFromInitial = true;
-            } else if (seedChunkReader !== null) {
+            } else if (seedReader !== null) {
               for (let off = 0; off < capacity; off += SEED_CHUNK_BYTES) {
                 const chunkLen = Math.min(SEED_CHUNK_BYTES, capacity - off);
-                const chunk = toUint8Array(await seedChunkReader(off, chunkLen));
+                const chunk = toUint8Array(await seedReader(off, chunkLen));
                 if (chunk.byteLength !== chunkLen) {
                   throw new Error(`seedChunkReader returned ${chunk.byteLength} bytes, expected ${chunkLen}`);
                 }
@@ -386,6 +387,10 @@ export async function createOpfsBlockDevice(options = {}) {
       }
     }
   }
+
+  // Release large transient seed buffer/callback references once open/seed completes.
+  seedBytes = null;
+  seedReader = null;
 
   const maxPages = Math.max(1, Math.floor(maxCachedBytes / pageSize));
   const totalPages = Math.ceil(capacity / pageSize);

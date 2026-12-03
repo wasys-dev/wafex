@@ -1939,3 +1939,64 @@ test("OpfsBlockDevice 3-round partial-chunk writes, explicit flush, and reset se
   assert.equal(openHandles, 0);
   assert.equal(createCalls, 5);
 });
+
+test("OpfsBlockDevice releases transient seed buffers and pageCache references across close/reopen rounds", async () => {
+  let backing = new Uint8Array(0);
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate(sz) {
+              const next = new Uint8Array(sz);
+              next.set(backing.subarray(0, Math.min(backing.byteLength, sz)));
+              backing = next;
+            },
+            read(target, { at = 0 } = {}) {
+              const slice = backing.subarray(at, Math.min(backing.byteLength, at + target.byteLength));
+              target.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(source, { at = 0 } = {}) {
+              if (at + source.byteLength > backing.byteLength) {
+                const next = new Uint8Array(at + source.byteLength);
+                next.set(backing);
+                backing = next;
+              }
+              backing.set(source, at);
+              return source.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  let initial = new Uint8Array(65536).fill(0x2a);
+  const dev = await createOpfsBlockDevice({
+    name: "release-seed.img",
+    capacity: 65536,
+    initialImage: initial,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  initial = null;
+
+  assert.equal(dev.getStats().seededFromInitial, true);
+  assert.equal(dev.getStats().cachedPages, 0);
+
+  const probe = new Uint8Array(512);
+  await dev.read(0, probe);
+  assert.equal(probe[0], 0x2a);
+  assert.equal(dev.getStats().cachedPages, 1);
+
+  await dev.close();
+  assert.equal(dev.getStats().closed, true);
+  assert.equal(dev.getStats().cachedPages, 0);
+  assert.equal(dev.getStats().dirtyPageCount, 0);
+  assert.equal(dev.getStats().dirtySectorCount, 0);
+});

@@ -69,14 +69,22 @@ async function prewarmResources() {
     })
     .catch(() => {});
 
-  await Promise.race([
-    Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
-    new Promise((resolve) => setTimeout(resolve, 5000)).then(() => {
-      if (!prewarmedGpuDevice && prewarmReason === "not-started") {
-        prewarmReason = "timeout-5000ms";
-      }
-    }),
-  ]);
+  let timeoutId = null;
+  try {
+    await Promise.race([
+      Promise.allSettled([gpuTask, nagaTask, idbTask]).then(() => undefined),
+      new Promise((resolve) => {
+        timeoutId = setTimeout(() => {
+          if (!prewarmedGpuDevice && prewarmReason === "not-started") {
+            prewarmReason = "timeout-5000ms";
+          }
+          resolve();
+        }, 5000);
+      }),
+    ]);
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
 }
 
 async function ensureInitialized() {
@@ -206,8 +214,18 @@ async function ensureInitialized() {
 // Start prewarming immediately on worker startup.
 void ensureInitialized();
 
+let lastCtrlSab = null;
+let lastCtrlView = null;
+
 function handleRpc(bridge, req) {
-  const ctrl = new Int32Array(req.ctrl);
+  let ctrl;
+  if (req.ctrl === lastCtrlSab && lastCtrlView !== null) {
+    ctrl = lastCtrlView;
+  } else {
+    ctrl = new Int32Array(req.ctrl);
+    lastCtrlSab = req.ctrl;
+    lastCtrlView = ctrl;
+  }
   let rc = -22;
   try {
     const fns = bridge.imports.fex_gpu_v1;
@@ -267,10 +285,15 @@ self.onmessage = async (event) => {
     shuttingDown = true;
     for (const port of attachedPorts) {
       try {
+        port.onmessage = null;
         port.close();
       } catch {}
     }
     attachedPorts.clear();
+    lastCtrlSab = null;
+    lastCtrlView = null;
+    initPromise = null;
+    prewarmedNagaCompile = undefined;
     try {
       gpuBridge?.retire();
     } catch {}
@@ -279,6 +302,9 @@ self.onmessage = async (event) => {
       prewarmedGpuDevice?.destroy?.();
     } catch {}
     prewarmedGpuDevice = null;
+    try {
+      await prewarmedWgslCache.close?.();
+    } catch {}
     self.close();
   }
 };
