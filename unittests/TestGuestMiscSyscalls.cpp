@@ -86,6 +86,21 @@ int main() {
 
     std::uint64_t* BigVec = FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec);
     assert(BigVec != nullptr && BigVec != StackVec && HeapVec.get() == BigVec);
+
+    struct TwoWordVec {
+      std::uint64_t Base;
+      std::uint64_t Length;
+    };
+    TwoWordVec MsgVecStack[FEX::HLE::kGuestIOVectorStackCount] {};
+    FEX::HLE::GuestIOHeapAlloc<TwoWordVec> MsgVecHeap {nullptr};
+    assert(FEX::HLE::SelectGuestIOBuffer(1, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount, MsgVecHeap) == MsgVecStack);
+    assert(MsgVecHeap == nullptr);
+    assert(FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount,
+                                         MsgVecHeap) == MsgVecStack);
+    assert(MsgVecHeap == nullptr);
+    TwoWordVec* MsgVecBig =
+      FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount, MsgVecHeap);
+    assert(MsgVecBig != nullptr && MsgVecBig != MsgVecStack && MsgVecHeap.get() == MsgVecBig);
   }
 
   // 7. Chunked guest path copy reduces CopyFromUser calls on hot path syscalls (newfstatat).
