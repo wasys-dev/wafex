@@ -3494,8 +3494,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 const patched = remapPushConstantGroupWgsl(wgsl, oldG, newG);
                 let mod = state.remappedShaderModules.get(patched);
                 if (!mod && typeof device.createShaderModule === "function") {
-                  mod = device.createShaderModule({ code: patched });
-                  state.remappedShaderModules.set(patched, mod);
+                  try {
+                    mod = device.createShaderModule({ code: patched });
+                    state.remappedShaderModules.set(patched, mod);
+                  } catch {
+                    mod = undefined;
+                  }
                 }
                 return { wgsl: patched, module: mod };
               };
@@ -3559,6 +3563,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
               : {}),
           };
+          if (typeof device.createRenderPipeline !== "function") {
+            break;
+          }
           const pipeCacheKey = JSON.stringify({
             vsHash: vs?.hash ?? vsId,
             fsHash: fs?.hash ?? fsId,
@@ -3568,6 +3575,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             fsConstants: fsConstants ?? null,
             vertexBuffers: pipelineDesc.vertex.buffers ?? null,
             targets,
+            blendEnable: Boolean(cmd.blendEnable),
+            cullMode,
+            frontFace: frontFaceCw ? "cw" : "ccw",
+            depthEnable: Boolean(depthEnable),
+            depthCompare: pipelineDesc.depthStencil?.depthCompare ?? null,
             primitive: pipelineDesc.primitive ?? null,
             depthStencil: pipelineDesc.depthStencil ?? null,
           });
@@ -3618,15 +3630,24 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE: {
           const cs = state.shaders.get(cmd.csModuleId);
+          if (!cs?.module || typeof device.createComputePipeline !== "function") {
+            break;
+          }
           const csConstants = buildStageConstants(cs?.wgsl, state.specConstants.get(cmd.pipelineId), 0x20);
-          const pipeline = device.createComputePipeline({
-            layout: "auto",
-            compute: {
-              module: cs?.module,
-              entryPoint: "main",
-              ...(csConstants ? { constants: csConstants } : {}),
-            },
-          });
+          let pipeline;
+          try {
+            pipeline = device.createComputePipeline({
+              layout: "auto",
+              compute: {
+                module: cs.module,
+                entryPoint: "main",
+                ...(csConstants ? { constants: csConstants } : {}),
+              },
+            });
+          } catch (err) {
+            console.warn("[fex-webgpu] createComputePipeline failed:", cmd.pipelineId, err?.message || String(err));
+            break;
+          }
           const hasNonPushComputeGroup =
             typeof cs?.wgsl === "string" &&
             /@group\s*\(/.test(

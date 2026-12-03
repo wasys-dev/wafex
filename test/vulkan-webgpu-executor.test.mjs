@@ -3076,3 +3076,66 @@ test("VulkanWebGPUExecutor clamps sampler maxAnisotropy, pads missing samplers i
   assert.equal(createdBindGroups[0].entries[0].binding, 1);
   assert.deepEqual(boundDynOffsets, [64]);
 });
+
+test("VulkanWebGPUExecutor isolates renderPipelineCache by blend/cull/frontFace/depth and recovers from pipeline creation errors", () => {
+  let gfxCreateCount = 0;
+  let throwNextPipeline = false;
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      if (!desc.vertex?.module) throw new Error("missing vertex module");
+      if (throwNextPipeline) {
+        throwNextPipeline = false;
+        throw new Error("mock gfx pipeline fail");
+      }
+      gfxCreateCount++;
+      return { ...desc, id: gfxCreateCount, getBindGroupLayout: () => ({}) };
+    },
+    createComputePipeline: () => {
+      throw new Error("mock compute pipeline fail");
+    },
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end: () => {} }), finish: () => ({}) }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const csWgsl = new TextEncoder().encode(`// WGSL\n@compute @workgroup_size(1) fn main() {}\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 3, code: csWgsl },
+    // Missing shader moduleId=999 on graphics & compute must not throw
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 999, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, csModuleId: 999 },
+    // Throwing createComputePipeline must not abort the batch
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 3, csModuleId: 3 },
+    // Distinct blend/cull/frontFace/depth pipelines must NOT collide in renderPipelineCache
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, flags: 0, blendEnable: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 11, vsModuleId: 1, fsModuleId: 2, flags: 0, blendEnable: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 12, vsModuleId: 1, fsModuleId: 2, flags: 0x04, blendEnable: 0 }, // frontFace=cw
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 13, vsModuleId: 1, fsModuleId: 2, flags: 0x08, blendEnable: 0 }, // depthEnable=1
+    // Exact duplicate of pipeline 10 -> hits renderPipelineCache
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 14, vsModuleId: 1, fsModuleId: 2, flags: 0, blendEnable: 0 },
+  ]);
+
+  assert.equal(gfxCreateCount, 4);
+  assert.equal(ex.getStats().pipelineCacheHits, 1);
+
+  throwNextPipeline = true;
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 15, vsModuleId: 1, fsModuleId: 2, flags: 0x02, blendEnable: 0 }, // cullMode=back (throws)
+  ]);
+  assert.equal(ex.state.pipelines.has(15), false);
+});
