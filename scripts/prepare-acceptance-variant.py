@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+
+"""Clone a base ext4 rootfs image and inject Wave 119 acceptance variant files via debugfs."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+PROFILE_DEFAULT_TARGETS = {
+    "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
+    "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
+}
+
+SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
+MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
+
+
+def normalize_ext4_path(raw: str) -> str:
+    cleaned = "/" + raw.strip().lstrip("/")
+    parts = [p for p in cleaned.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"Invalid ext4 path: {raw!r}")
+    return "/" + "/".join(parts)
+
+
+def run_debugfs_read(image_path: Path, command: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["debugfs", "-R", command, str(image_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def run_debugfs_write(image_path: Path, commands: list[str]) -> None:
+    script = "\n".join(commands) + "\n"
+    res = subprocess.run(
+        ["debugfs", "-w", "-f", "-", str(image_path)],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"debugfs -w failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
+        )
+
+
+def ext4_path_exists(image_path: Path, ext4_path: str) -> bool:
+    res = run_debugfs_read(image_path, f'stat "{ext4_path}"')
+    return res.returncode == 0 and "Inode:" in res.stdout
+
+
+def ensure_ext4_parents(image_path: Path, ext4_path: str) -> None:
+    parts = ext4_path.strip("/").split("/")[:-1]
+    cur = ""
+    missing_dirs = []
+    for part in parts:
+        cur = f"{cur}/{part}"
+        if not ext4_path_exists(image_path, cur):
+            missing_dirs.append(cur)
+    if missing_dirs:
+        run_debugfs_write(image_path, [f'mkdir "{d}"' for d in missing_dirs])
+
+
+def write_and_verify_file(image_path: Path, local_src: Path, ext4_dst: str, mode_octal: str) -> dict:
+    expected_size = local_src.stat().st_size
+    ensure_ext4_parents(image_path, ext4_dst)
+
+    cmds = []
+    if ext4_path_exists(image_path, ext4_dst):
+        cmds.append(f'rm "{ext4_dst}"')
+    cmds.append(f'write "{local_src}" "{ext4_dst}"')
+    cmds.append(f'set_inode_field "{ext4_dst}" mode {mode_octal}')
+    run_debugfs_write(image_path, cmds)
+
+    stat_res = run_debugfs_read(image_path, f'stat "{ext4_dst}"')
+    if stat_res.returncode != 0 or "Inode:" not in stat_res.stdout:
+        raise RuntimeError(
+            f"Verification failed: stat {ext4_dst} failed: {stat_res.stderr.strip() or stat_res.stdout.strip()}"
+        )
+    if "Type: regular" not in stat_res.stdout:
+        raise RuntimeError(f"Verification failed: {ext4_dst} is not a regular file:\n{stat_res.stdout}")
+
+    size_match = SIZE_RE.search(stat_res.stdout)
+    actual_size = int(size_match.group(1)) if size_match else -1
+    if actual_size != expected_size:
+        raise RuntimeError(
+            f"Verification failed: {ext4_dst} size mismatch (expected {expected_size}, got {actual_size})"
+        )
+
+    mode_match = MODE_RE.search(stat_res.stdout)
+    actual_mode = mode_match.group(1) if mode_match else ""
+    return {
+        "ext4Path": ext4_dst,
+        "sourcePath": str(local_src),
+        "sizeBytes": actual_size,
+        "mode": actual_mode,
+        "verified": True,
+    }
+
+
+def parse_inject_spec(spec: str) -> tuple[Path, str]:
+    if ":" not in spec:
+        raise ValueError(f"--inject must be SRC:EXT4_DST, got: {spec!r}")
+    src_raw, dst_raw = spec.rsplit(":", 1)
+    src_path = Path(src_raw).resolve(strict=True)
+    if not src_path.is_file():
+        raise ValueError(f"--inject source must be a regular file: {src_path}")
+    return src_path, normalize_ext4_path(dst_raw)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs."
+    )
+    parser.add_argument("--base", type=Path, required=True, help="Base ext4 image path (never modified).")
+    parser.add_argument("--output", type=Path, required=True, help="Output cloned ext4 image path.")
+    parser.add_argument(
+        "--profile",
+        choices=sorted(PROFILE_DEFAULT_TARGETS.keys()),
+        help="Optional /etc/dxvk-runner-profile value to write.",
+    )
+    parser.add_argument("--inject-pe", type=Path, help="Optional Win64 PE executable to inject.")
+    parser.add_argument(
+        "--target-path",
+        help="Target ext4 path for --inject-pe (defaults from --profile if omitted).",
+    )
+    parser.add_argument(
+        "--inject",
+        action="append",
+        default=[],
+        help="Additional SRC:EXT4_DST file injection (repeatable).",
+    )
+    parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
+    args = parser.parse_args()
+
+    base_path = args.base.resolve(strict=True)
+    if not base_path.is_file():
+        raise ValueError(f"--base must be a regular file: {base_path}")
+    out_path = args.output.resolve()
+    if out_path == base_path:
+        raise ValueError("--output must differ from --base to keep the base image immutable")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    injections: list[tuple[Path, str, str]] = []
+    if args.inject_pe is not None:
+        pe_src = args.inject_pe.resolve(strict=True)
+        if not pe_src.is_file():
+            raise ValueError(f"--inject-pe must be a regular file: {pe_src}")
+        if args.target_path:
+            pe_dst = normalize_ext4_path(args.target_path)
+        elif args.profile in PROFILE_DEFAULT_TARGETS:
+            pe_dst = PROFILE_DEFAULT_TARGETS[args.profile]
+        else:
+            raise ValueError("--target-path is required when --inject-pe is used without --profile")
+        injections.append((pe_src, pe_dst, "0100755"))
+
+    for spec in args.inject:
+        src_p, dst_p = parse_inject_spec(spec)
+        injections.append((src_p, dst_p, "0100755"))
+
+    if not args.profile and not injections:
+        raise ValueError("Specify at least one of --profile, --inject-pe, or --inject")
+
+    subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
+    os.chmod(out_path, 0o644)
+
+    verified_entries = []
+    with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
+        if args.profile:
+            profile_file = Path(tmp) / "dxvk-runner-profile"
+            profile_file.write_text(f"{args.profile}\n", encoding="utf-8")
+            verified_entries.append(
+                write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
+            )
+        for src_p, dst_p, mode_octal in injections:
+            verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
+
+    summary = {
+        "base": str(base_path),
+        "output": str(out_path),
+        "profile": args.profile,
+        "verifiedFiles": verified_entries,
+    }
+    if args.json_out is not None:
+        json_out = args.json_out.resolve()
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()
