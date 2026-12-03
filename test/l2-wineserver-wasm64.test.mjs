@@ -99,6 +99,7 @@ test("build-l2-wineserver-wasm64.py generates out-of-tree wasm64 compat header a
     const compatHeader = fs.readFileSync(path.join(buildDir, "wasm64-server-compat.h"), "utf8");
     assert.match(compatHeader, /u_debugreg\[8\]/);
     assert.match(compatHeader, /fork\(void\)/);
+    assert.match(compatHeader, /fex_wasm64_sync_user_shared_data\(timeout != 0\)/);
 
     const winntOverlay = fs.readFileSync(path.join(buildDir, "wasm64-server/include/winnt.h"), "utf8");
     assert.match(winntOverlay, /defined\(__wasm__\)/);

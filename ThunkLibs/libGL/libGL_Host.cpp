@@ -184,18 +184,14 @@ static GLint fexfn_impl_libGL_fex_glGetUniformLocation(GLuint program, const GLc
   if (program == 0 || !name) {
     return -1;
   }
-  constexpr size_t kMaxNameLen = 512;
-  auto local_name = AllocHostBuf<char>(kMaxNameLen);
-  if (!local_name) {
-    return -1;
-  }
+  char local_name[512] = {};
   size_t out_len = 0;
-  const auto res = FEXWasmReadThunkString(local_name.get(), reinterpret_cast<uint64_t>(name),
-                                          kMaxNameLen, &out_len);
+  const auto res = FEXWasmReadThunkString(local_name, reinterpret_cast<uint64_t>(name),
+                                          sizeof(local_name), &out_len);
   if (res == FEXWasmThunkStringReadResult::GuestFault) {
     return -1;
   }
-  return ::fex_glGetUniformLocation(program, local_name.get());
+  return ::fex_glGetUniformLocation(program, local_name);
 }
 
 static void fexfn_impl_libGL_fex_glUniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat* value) {
@@ -203,13 +199,20 @@ static void fexfn_impl_libGL_fex_glUniformMatrix4fv(GLint loc, GLsizei count, GL
     return;
   }
   const size_t floats = static_cast<size_t>(count) * 16u;
-  auto local_vals = AllocHostBuf<GLfloat>(floats);
-  if (!local_vals ||
-      !FEXWasmReadThunkArguments(local_vals.get(), reinterpret_cast<uint64_t>(value),
-                                 floats * sizeof(GLfloat))) {
+  GLfloat stack_vals[16];
+  HostBuf<GLfloat> heap_vals;
+  GLfloat* ptr = stack_vals;
+  if (floats > 16u) {
+    heap_vals = AllocHostBuf<GLfloat>(floats);
+    if (!heap_vals) {
+      return;
+    }
+    ptr = heap_vals.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
-  ::fex_glUniformMatrix4fv(loc, count, transpose, local_vals.get());
+  ::fex_glUniformMatrix4fv(loc, count, transpose, ptr);
 }
 
 static void fexfn_impl_libGL_fex_glUniform4f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
@@ -221,13 +224,20 @@ static void fexfn_impl_libGL_fex_glUniform4fv(GLint loc, GLsizei count, const GL
     return;
   }
   const size_t floats = static_cast<size_t>(count) * 4u;
-  auto local_vals = AllocHostBuf<GLfloat>(floats);
-  if (!local_vals ||
-      !FEXWasmReadThunkArguments(local_vals.get(), reinterpret_cast<uint64_t>(value),
-                                 floats * sizeof(GLfloat))) {
+  GLfloat stack_vals[16];
+  HostBuf<GLfloat> heap_vals;
+  GLfloat* ptr = stack_vals;
+  if (floats > 16u) {
+    heap_vals = AllocHostBuf<GLfloat>(floats);
+    if (!heap_vals) {
+      return;
+    }
+    ptr = heap_vals.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
-  ::fex_glUniform4fv(loc, count, local_vals.get());
+  ::fex_glUniform4fv(loc, count, ptr);
 }
 
 static void fexfn_impl_libGL_fex_glUniform1i(GLint loc, GLint v0) {
@@ -296,16 +306,13 @@ static void fexfn_impl_libGL_fex_glBindAttribLocation(GLuint program, GLuint ind
   if (!name) {
     return;
   }
-  auto local_name = AllocHostBuf<char>(256);
-  if (!local_name) {
-    return;
-  }
+  char local_name[256] = {};
   size_t out_len = 0;
-  if (FEXWasmReadThunkString(local_name.get(), reinterpret_cast<uint64_t>(name), 256, &out_len) ==
+  if (FEXWasmReadThunkString(local_name, reinterpret_cast<uint64_t>(name), sizeof(local_name), &out_len) ==
       FEXWasmThunkStringReadResult::GuestFault) {
     return;
   }
-  ::fex_glBindAttribLocation(program, index, local_name.get());
+  ::fex_glBindAttribLocation(program, index, local_name);
 }
 
 static void fexfn_impl_libGL_fex_glEnableVertexAttribArray(GLuint index) {

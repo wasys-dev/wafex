@@ -1745,3 +1745,42 @@ test("summarize-acceptance-runs.py extracts audio-probe telemetry and wineserver
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py renders per-profile badges for d3d11-scene, d3d9-cube, audio-probe, input-probe, and wow64-probe", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-badges-"));
+  try {
+    const files = [
+      ["d3d11-scene.json", { mode: "accept", profile: "d3d11-scene", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 6, rounds: [{ round: 1, nonBgCount: 37102 }] }],
+      ["d3d9-cube.json", { mode: "accept", profile: "d3d9-cube", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 9, rounds: [{ round: 1, nonBgCount: 12100 }] }],
+      ["audio-probe.json", { mode: "accept", profile: "audio-probe", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 0, audio_summary: { state: "running", frames: 128 }, rounds: [{ round: 1, markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"] }] }],
+      ["input-probe.json", { mode: "accept", profile: "input-probe", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 0, input_status: "events=4 state=ok", input_summary: { events: 4 } }],
+      ["wow64-probe.json", { mode: "accept", profile: "wow64-probe", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 0, wow64_mode: "d3d9" }],
+    ];
+    const paths = files.map(([name, data]) => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, JSON.stringify(data), "utf8");
+      return p;
+    });
+    const jsonOut = path.join(dir, "badges.json");
+    const mdOut = path.join(dir, "badges.md");
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, ...paths, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const byProf = Object.fromEntries(agg.profile_badges.map((b) => [b.profile, b]));
+    assert.equal(byProf["d3d11-scene"].badge, "d3d11-scene:PASS(presents=6,nonBg=37102)");
+    assert.equal(byProf["d3d9-cube"].badge, "d3d9-cube:PASS(presents=9,nonBg=12100)");
+    assert.equal(byProf["audio-probe"].badge, "audio-probe:PASS(open/write/ok/frames=128)");
+    assert.equal(byProf["input-probe"].badge, "input-probe:PASS(events=4)");
+    assert.equal(byProf["wow64-probe"].badge, "wow64-probe:PASS(mode=d3d9)");
+    assert.match(md, /### Profile Badges/);
+    assert.match(md, /`d3d11-scene:PASS\(presents=6,nonBg=37102\)`/);
+    assert.match(md, /`wow64-probe:PASS\(mode=d3d9\)`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

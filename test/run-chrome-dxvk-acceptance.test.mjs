@@ -3334,3 +3334,88 @@ print(json.dumps(lines))
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py detects DXVK_RUNNER_START profile mismatch and fails fast in evaluate_acceptance", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-prof-mismatch-"));
+  try {
+    const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+same = mod.detect_runner_profile_mismatch("DXVK_RUNNER_START mode=dxvk profile=audio-probe pe=foo marker=AUDIO_PROBE_OK", "audio-probe")
+diff = mod.detect_runner_profile_mismatch("DXVK_RUNNER_START mode=dxvk profile=d3d11-triangle pe=bar marker=DX11_FRAME0_OK", "audio-probe")
+print(json.dumps({"same": same, "diff": diff}))
+`;
+    const parsed = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.equal(parsed.same, null);
+    assert.match(parsed.diff, /runner profile mismatch: DXVK_RUNNER_START reported profile='d3d11-triangle', expected --profile 'audio-probe'/);
+
+    const mismatchJson = path.join(dir, "mismatch.json");
+    fs.writeFileSync(
+      mismatchJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        app_exit: 0,
+        audio_status: "state=running frames=64",
+        console_text: "DXVK_RUNNER_START mode=dxvk profile=d3d11-triangle pe=C:\\\\d3d11.exe\nAUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n",
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--profile", "audio-probe", "--self-test-eval", mismatchJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /runner profile mismatch: DXVK_RUNNER_START reported profile='d3d11-triangle', expected --profile 'audio-probe'/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py preflight_disk_img_profile and check_temp_disk_headroom fail fast", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-preflight-"));
+  try {
+    const initramfs = path.join(dir, "initramfs.cpio");
+    const diskImg = path.join(dir, "disk.ext4");
+    const fakeDebugfs = path.join(dir, "fake-debugfs.sh");
+    fs.writeFileSync(initramfs, "cpio", "utf8");
+    fs.writeFileSync(diskImg, Buffer.alloc(4096));
+    fs.writeFileSync(fakeDebugfs, "#!/usr/bin/env bash\necho 'd3d11-triangle'\n", { mode: 0o755 });
+
+    const pyCheck = `
+import importlib.util, json
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mismatch = mod.preflight_disk_img_profile(Path(${JSON.stringify(diskImg)}), "audio-probe", debugfs_bin=${JSON.stringify(fakeDebugfs)})
+match = mod.preflight_disk_img_profile(Path(${JSON.stringify(diskImg)}), "d3d11-triangle", debugfs_bin=${JSON.stringify(fakeDebugfs)})
+headroom_err = None
+try:
+    mod.check_temp_disk_headroom(min_mib=10**12, path=Path(${JSON.stringify(dir)}))
+except ValueError as e:
+    headroom_err = str(e)
+print(json.dumps({"mismatch": mismatch, "match": match, "headroom_err": headroom_err}))
+`;
+    const parsed = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.match(parsed.mismatch, /disk-img \/etc\/dxvk-runner-profile mismatch: .* has profile='d3d11-triangle', expected --profile 'audio-probe'/);
+    assert.equal(parsed.match, null);
+    assert.match(parsed.headroom_err, /insufficient free space in/);
+
+    const cliRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--initramfs", initramfs, "--disk-img", diskImg, "--profile", "audio-probe"],
+      { encoding: "utf8", env: { ...process.env, DEBUGFS_BIN: fakeDebugfs } },
+    );
+    assert.equal(cliRes.status, 2);
+    assert.match(cliRes.stderr, /disk-img \/etc\/dxvk-runner-profile mismatch:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

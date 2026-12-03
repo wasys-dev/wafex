@@ -438,3 +438,86 @@ test("WebAudioPlayer deduplicates concurrent AudioContext.resume() calls and sur
   player2.close();
   assert.ok(bufferCreates >= 2);
 });
+
+test("WebAudioPlayer queues initial PCM chunks during async addModule and flushes on ready or buffersource fallback", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  const posted = [];
+  let resolveAdd;
+  let rejectAdd;
+
+  globalThis.AudioWorkletNode = class {
+    constructor() {
+      this.port = {
+        postMessage: (m) => posted.push({ ...m, samples: m.samples ? new Float32Array(m.samples) : null }),
+        close() {},
+      };
+    }
+    connect() {}
+    disconnect() {}
+  };
+  URL.createObjectURL = () => "blob:mock-pending";
+  URL.revokeObjectURL = () => {};
+
+  try {
+    // 1. Queued while addModule pending, flushed when addModule resolves
+    class PendingWorkletCtx {
+      constructor() {
+        this.state = "running";
+        this.destination = {};
+        this.audioWorklet = {
+          addModule: () => new Promise((res) => { resolveAdd = res; }),
+        };
+      }
+      close() {}
+    }
+    const p1 = createWebAudioPlayer({ audioContextCtor: PendingWorkletCtx });
+    const chunk = new Float32Array([0.25, -0.25, 0.5, -0.5]);
+    assert.equal(p1.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: chunk }), 2);
+    assert.equal(p1.getStats().framesPlayed, 0);
+    assert.equal(posted.length, 0);
+
+    resolveAdd();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(posted.length, 1);
+    assert.equal(p1.getStats().framesPlayed, 2);
+    p1.close();
+
+    // 2. Queued while addModule pending, flushed to buffersource when addModule rejects
+    let bsScheduled = 0;
+    class FallbackCtx {
+      constructor() {
+        this.state = "running";
+        this.currentTime = 0;
+        this.destination = {};
+        this.audioWorklet = {
+          addModule: () => new Promise((_, rej) => { rejectAdd = rej; }),
+        };
+      }
+      createBuffer(channels, frames) {
+        return { getChannelData: () => new Float32Array(frames), numberOfChannels: channels };
+      }
+      createBufferSource() {
+        return { buffer: null, connect() {}, start() { bsScheduled += 1; } };
+      }
+      close() {}
+    }
+    const p2 = createWebAudioPlayer({ audioContextCtor: FallbackCtx });
+    assert.equal(p2.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: chunk }), 2);
+    assert.equal(bsScheduled, 0);
+    rejectAdd(new Error("addModule blocked"));
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(p2.getStats().backend, "buffersource");
+    assert.equal(bsScheduled, 1);
+    assert.equal(p2.getStats().framesPlayed, 2);
+    p2.close();
+  } finally {
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});

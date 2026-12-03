@@ -1775,6 +1775,7 @@ export function createVulkanWebGPUExecutor({
     let cmdActiveGraphicsPipelineEntry = null;
     let passLastPipeline = null;
     const passLastBindGroups = new Map();
+    const computeLastBindGroups = new Map();
     const passBoundDescriptorSets = new Map();
     const cmdBoundDescriptorSets = new Map();
     const passLastVertexBuffers = new Map();
@@ -1906,6 +1907,8 @@ export function createVulkanWebGPUExecutor({
         console.warn(`[fex-gpu-trace] ${msg}`);
       }
     };
+    const passLastViewport = { active: false, x: 0, y: 0, w: 0, h: 0, minD: 0, maxD: 0 };
+    const passLastScissor = { active: false, x: 0, y: 0, w: 0, h: 0 };
     const applyViewportToPass = (pass, vp) => {
       if (!pass || !vp || typeof pass.setViewport !== "function") return;
       const maxW = Math.max(1, activeRenderPassWidth);
@@ -1928,6 +1931,27 @@ export function createVulkanWebGPUExecutor({
       vh = Math.max(1, Math.min(vh, maxH - vy));
       const minD = Math.max(0, Math.min(1, Number.isFinite(vp.minDepth) ? vp.minDepth : 0));
       const maxD = Math.max(minD, Math.min(1, Number.isFinite(vp.maxDepth) ? vp.maxDepth : 1));
+      if (
+        pass === renderPass &&
+        passLastViewport.active &&
+        passLastViewport.x === vx &&
+        passLastViewport.y === vy &&
+        passLastViewport.w === vw &&
+        passLastViewport.h === vh &&
+        passLastViewport.minD === minD &&
+        passLastViewport.maxD === maxD
+      ) {
+        return;
+      }
+      if (pass === renderPass) {
+        passLastViewport.active = true;
+        passLastViewport.x = vx;
+        passLastViewport.y = vy;
+        passLastViewport.w = vw;
+        passLastViewport.h = vh;
+        passLastViewport.minD = minD;
+        passLastViewport.maxD = maxD;
+      }
       pass.setViewport(vx, vy, vw, vh, minD, maxD);
     };
     const applyScissorToPass = (pass, sc) => {
@@ -1944,6 +1968,23 @@ export function createVulkanWebGPUExecutor({
       const adjH = rawY < 0 ? Math.max(0, rawH + rawY) : rawH;
       const sw = Math.max(1, Math.min(adjW, maxW - sx));
       const sh = Math.max(1, Math.min(adjH, maxH - sy));
+      if (
+        pass === renderPass &&
+        passLastScissor.active &&
+        passLastScissor.x === sx &&
+        passLastScissor.y === sy &&
+        passLastScissor.w === sw &&
+        passLastScissor.h === sh
+      ) {
+        return;
+      }
+      if (pass === renderPass) {
+        passLastScissor.active = true;
+        passLastScissor.x = sx;
+        passLastScissor.y = sy;
+        passLastScissor.w = sw;
+        passLastScissor.h = sh;
+      }
       pass.setScissorRect(sx, sy, sw, sh);
     };
     const resetRenderPassCache = () => {
@@ -1952,6 +1993,8 @@ export function createVulkanWebGPUExecutor({
       passBoundDescriptorSets.clear();
       passLastVertexBuffers.clear();
       passLastIndexBuffer.buf = null;
+      passLastViewport.active = false;
+      passLastScissor.active = false;
     };
     const getPipelineObjId = (obj) => {
       if (!obj || typeof obj !== "object") return 0;
@@ -2055,10 +2098,13 @@ export function createVulkanWebGPUExecutor({
           }
         }
         fn();
-        logGpuTrace(
-          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
-        );
+        if (debugTrace || globalThis.__fexGpuTrace) {
+          logGpuTrace(
+            `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
+          );
+        }
         if (
+          (debugTrace || globalThis.__fexGpuTrace) &&
           state.stats.swapchainPresents < 1 &&
           !state.dumpedW115Vbo &&
           activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
@@ -2104,6 +2150,7 @@ export function createVulkanWebGPUExecutor({
       if (computePass) {
         computePass.end();
         computePass = null;
+        computeLastBindGroups.clear();
         resolvePendingQueries();
       }
     };
@@ -2580,7 +2627,7 @@ export function createVulkanWebGPUExecutor({
             if (!hadRttConflict) {
               perSet.set(setIndex, boundObj);
             }
-            if (state.stats.swapchainPresents < 1) {
+            if ((debugTrace || globalThis.__fexGpuTrace) && state.stats.swapchainPresents < 1) {
               logGpuTrace(`bg pipe=${activeEntry?.pipelineId ?? 0} set=${setIndex} sig=${sigParts.join("|")}`);
             }
           }
@@ -2621,8 +2668,9 @@ export function createVulkanWebGPUExecutor({
         const clamped = Number.isFinite(maxDyn) ? Math.min(rawDyn, maxDyn) : rawDyn;
         dynOff = Math.floor(clamped / align) * align;
       }
-      if (targetPass === renderPass) {
-        const cached = passLastBindGroups.get(setIndex);
+      if (targetPass === renderPass || targetPass === computePass) {
+        const bgMap = targetPass === renderPass ? passLastBindGroups : computeLastBindGroups;
+        const cached = bgMap.get(setIndex);
         if (cached) {
           if (cached.obj === boundObj && cached.dynOff === dynOff) {
             return;
@@ -2630,7 +2678,7 @@ export function createVulkanWebGPUExecutor({
           cached.obj = boundObj;
           cached.dynOff = dynOff;
         } else {
-          passLastBindGroups.set(setIndex, { obj: boundObj, dynOff });
+          bgMap.set(setIndex, { obj: boundObj, dynOff });
         }
       }
       if (hasDyn) {
@@ -3369,6 +3417,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             state.shaderModuleCache.set(compiled.hash, shaderEntry);
             state.shaders.set(cmd.moduleId, shaderEntry);
           } catch (err) {
+            state.shaders.delete(cmd.moduleId);
             state.stats.shaderModuleErrors++;
             console.warn(
               "[fex-webgpu] shader module compile failed:",
@@ -4478,9 +4527,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             vsWgsl: finalVsWgsl,
             fsWgsl: finalFsWgsl,
           });
-          logGpuTrace(
-            `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")} specVs=${JSON.stringify(vsConstants ?? null)} specFs=${JSON.stringify(fsConstants ?? null)}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")} specVs=${JSON.stringify(vsConstants ?? null)} specFs=${JSON.stringify(fsConstants ?? null)}`,
+            );
+          }
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
         }
@@ -4588,9 +4639,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (isOffscreen && offscreenView) {
             markImageWritten(cmd.framebufferId);
           }
-          logGpuTrace(
-            `rp fb=${cmd.framebufferId} off=${isOffscreen ? 1 : 0} view=${Boolean(offscreenView)} ${rpWidth}x${rpHeight} load=${loadOp} clr=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `rp fb=${cmd.framebufferId} off=${isOffscreen ? 1 : 0} view=${Boolean(offscreenView)} ${rpWidth}x${rpHeight} load=${loadOp} clr=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)}`,
+            );
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING:
@@ -5341,7 +5394,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           if (tex) markImageWritten(cmd.imageId);
-          logGpuTrace(`clear img=${cmd.imageId} rgba=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)},${clearValue.a.toFixed(2)}`);
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(`clear img=${cmd.imageId} rgba=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)},${clearValue.a.toFixed(2)}`);
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE: {
@@ -6033,9 +6088,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (srcMeta?.isSwapchainImage) srcMeta.dirty = false;
             }
           }
-          logGpuTrace(
-            `present sc=${scId} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} fmt=${sc?.wgpuFormat} copyDst=${sc?.supportsCopyDst}`,
-          );
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `present sc=${scId} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} fmt=${sc?.wgpuFormat} copyDst=${sc?.supportsCopyDst}`,
+            );
+          }
           flushEncoder();
           state.stats.swapchainPresents++;
           if (sc) {

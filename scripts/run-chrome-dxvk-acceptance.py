@@ -114,6 +114,23 @@ _WINESERVER_TIMEOUT_RE = re.compile(
     r"\b(?:DXVK_WINESERVER_READY=0[^\r\n]*timeout|wineserver-wasm64[^\r\n]*timeout|timed?\s*out[^\r\n]*wineserver-wasm64)",
     re.IGNORECASE,
 )
+_RUNNER_START_PROFILE_RE = re.compile(r"\bDXVK_RUNNER_START\b[^\r\n]*?\bprofile=([A-Za-z0-9_-]+)")
+
+
+def detect_runner_profile_mismatch(text_or_lines: str | list[str], expected_profile: str | None) -> str | None:
+    if not expected_profile:
+        return None
+    lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
+    for line in lines:
+        m = _RUNNER_START_PROFILE_RE.search(line)
+        if m:
+            actual = m.group(1)
+            if actual != expected_profile:
+                return (
+                    f"runner profile mismatch: DXVK_RUNNER_START reported profile={actual!r}, "
+                    f"expected --profile {expected_profile!r}"
+                )
+    return None
 _DXVK_TIMING_RE = re.compile(
     r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -517,6 +534,21 @@ def evaluate_acceptance(
         failures.append("run timed out")
     if stalled:
         failures.append("run stalled")
+    explicit_mismatch = payload.get("profile_mismatch")
+    if isinstance(explicit_mismatch, str) and explicit_mismatch:
+        failures.append(explicit_mismatch)
+    else:
+        combined_mismatch_src = [
+            str(payload.get("console_text") or ""),
+            str(payload.get("log_text") or ""),
+        ]
+        if isinstance(payload.get("rounds"), list):
+            for r in payload["rounds"]:
+                if isinstance(r, dict) and r.get("console_text"):
+                    combined_mismatch_src.append(str(r["console_text"]))
+        detected_mismatch = detect_runner_profile_mismatch("\n".join(combined_mismatch_src), profile)
+        if detected_mismatch:
+            failures.append(detected_mismatch)
 
     page_errors = payload.get("page_errors")
     if not isinstance(page_errors, list) or len(page_errors) > 0:
@@ -1002,6 +1034,60 @@ def resolve_live_paths(initramfs: Path, disk_img: Path | None) -> tuple[Path, Pa
         if disk_size <= 0 or (disk_size % 512) != 0:
             raise ValueError("--disk-img must be non-empty and 512-byte sector-aligned")
     return resolved_initramfs, resolved_disk
+
+
+def find_debugfs_binary() -> str | None:
+    override = os.environ.get("DEBUGFS_BIN")
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    for candidate in (shutil.which("debugfs"), "/usr/sbin/debugfs", "/sbin/debugfs"):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def preflight_disk_img_profile(
+    disk_img: Path | None,
+    expected_profile: str | None,
+    debugfs_bin: str | None = None,
+) -> str | None:
+    if disk_img is None or not expected_profile or not disk_img.is_file():
+        return None
+    dbg = debugfs_bin if debugfs_bin is not None else find_debugfs_binary()
+    if not dbg:
+        return None
+    try:
+        res = subprocess.run(
+            [dbg, "-R", 'cat "/etc/dxvk-runner-profile"', str(disk_img)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    stderr_lower = (res.stderr or "").lower()
+    if res.returncode != 0 or "file not found" in stderr_lower or "bad magic number" in stderr_lower:
+        return None
+    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    actual = lines[0]
+    if actual != expected_profile:
+        return (
+            f"disk-img /etc/dxvk-runner-profile mismatch: {disk_img} has profile={actual!r}, "
+            f"expected --profile {expected_profile!r}"
+        )
+    return None
+
+
+def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> None:
+    target = path or Path(tempfile.gettempdir())
+    free_bytes = shutil.disk_usage(target).free
+    min_bytes = min_mib * 1024 * 1024
+    if free_bytes < min_bytes:
+        free_mib = free_bytes / (1024.0 * 1024.0)
+        raise ValueError(f"insufficient free space in {target} ({free_mib:.1f} MiB < {min_mib} MiB required)")
 
 
 def build_static_assets(
@@ -1680,6 +1766,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
 
     timed_out = False
+    profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
     user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
     chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
@@ -1718,6 +1805,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             live_start = time.monotonic()
 
             def on_console(msg):
+                nonlocal profile_mismatch_error
                 line = msg.text
                 console_lines.append(line)
                 if log_f is not None:
@@ -1725,6 +1813,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     log_f.flush()
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
+                if profile_mismatch_error is None:
+                    mismatch = detect_runner_profile_mismatch(line, args.profile)
+                    if mismatch:
+                        profile_mismatch_error = mismatch
+                        print(f"PROFILE_MISMATCH_FAIL: {mismatch}", file=sys.stderr, flush=True)
 
             def capture_canvas_png(dest_path: Path) -> bool:
                 try:
@@ -1800,6 +1893,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             except Exception as inp_err:
                                 print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
+                    if profile_mismatch_error is not None:
+                        break
                     if res.startswith(("PASS", "FAIL")):
                         break
                     if time.time() - start >= max_wait:
@@ -1924,6 +2019,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     }
     if st.get("ins") is not None:
         payload["input_status"] = st.get("ins") or ""
+    if profile_mismatch_error is not None:
+        payload["profile_mismatch"] = profile_mismatch_error
     if host_mem_summary is not None:
         payload["host_mem"] = host_mem_summary
     ok, failures, summary = evaluate_acceptance(
@@ -2028,6 +2125,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.initramfs, args.disk_img = resolve_live_paths(args.initramfs, args.disk_img)
         validate_output_paths(args)
+        check_temp_disk_headroom()
+        disk_profile_err = preflight_disk_img_profile(args.disk_img, args.profile)
+        if disk_profile_err:
+            raise ValueError(disk_profile_err)
     except ValueError as exc:
         print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
         return 2
