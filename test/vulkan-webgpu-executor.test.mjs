@@ -1835,3 +1835,87 @@ test("VulkanWebGPUExecutor falls back to loadOp=load blit on cross-format bgra8u
   assert.ok(intPipeline);
   assert.equal(intPipeline.fragment.targets[0].blend, undefined);
 });
+
+test("VulkanWebGPUExecutor forwards VK_CREATE_SAMPLER mipmapFilter and hardens VK_CMD_BLIT_IMAGE flip/scale UVs", () => {
+  const samplerDescs = [];
+  const blitViewports = [];
+  const blitShaders = [];
+  const copyCalls = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: () => ({ destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => {
+      samplerDescs.push(desc);
+      return desc;
+    },
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => {
+      blitShaders.push(desc.code);
+      return { code: desc.code };
+    },
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copyCalls.push({ src, dst, size }),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: (x, y, w, h) => blitViewports.push({ x, y, w, h }),
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 0, minFilter: 0, mipmapMode: 0, addressModeU: 0, addressModeV: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 128, height: 128, format: 37, usage: 0x15 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 11, width: 64, height: 64, format: 37, usage: 0x15 },
+    // Flipped Y + sub-rect scale blit (src [0,128]->[64,0] into dst [0,0]->[64,64])
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: 10,
+      dstImageId: 11,
+      srcX0: 0,
+      srcY0: 128,
+      srcX1: 64,
+      srcY1: 0,
+      dstX0: 0,
+      dstY0: 0,
+      dstX1: 64,
+      dstY1: 64,
+      flags: 1,
+    },
+    // Degenerate zero-area blit must be ignored (no copy or blit)
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: 10,
+      dstImageId: 11,
+      srcX0: 10,
+      srcY0: 10,
+      srcX1: 10,
+      srcY1: 20,
+      dstX0: 0,
+      dstY0: 0,
+      dstX1: 10,
+      dstY1: 10,
+      flags: 0,
+    },
+  ]);
+
+  assert.equal(samplerDescs[0].mipmapFilter, "nearest");
+  assert.equal(samplerDescs[1].mipmapFilter, "linear");
+  assert.equal(copyCalls.length, 0);
+  assert.deepEqual(blitViewports, [{ x: 0, y: 0, w: 64, h: 64 }]);
+  assert.equal(blitShaders.length, 1);
+  // Flip-Y sub-rect: u0=0.0, u1=0.5 (u2x=1.0), v0=1.0, v1=0.0 (v2y=2.0)
+  assert.match(blitShaders[0], /vec2<f32>\(0\.000000, 0\.000000\), vec2<f32>\(1\.000000, 0\.000000\), vec2<f32>\(0\.000000, 2\.000000\)/);
+});

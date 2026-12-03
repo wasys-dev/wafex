@@ -2545,7 +2545,18 @@ export function createVulkanWebGPUExecutor({
       }
     };
 
-    const blitTextureToTarget = (srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear) => {
+    const blitTextureToTarget = (
+      srcImageId,
+      srcTex,
+      dstView,
+      dstFmt,
+      dstX,
+      dstY,
+      dstW,
+      dstH,
+      linear,
+      uvRect = null,
+    ) => {
       if (
         !dstView ||
         typeof device.createShaderModule !== "function" ||
@@ -2555,17 +2566,30 @@ export function createVulkanWebGPUExecutor({
       ) {
         return false;
       }
+      const u0 = uvRect ? uvRect.u0 : 0.0;
+      const v0 = uvRect ? uvRect.v0 : 0.0;
+      const u1 = uvRect ? uvRect.u1 : 1.0;
+      const v1 = uvRect ? uvRect.v1 : 1.0;
+      const isDefaultUv = u0 === 0.0 && v0 === 0.0 && u1 === 1.0 && v1 === 1.0;
+      const uvKey = isDefaultUv ? "" : `|${u0.toFixed(6)},${v0.toFixed(6)},${u1.toFixed(6)},${v1.toFixed(6)}`;
+      const pipeKey = `${dstFmt}${uvKey}`;
       if (!state.blitPipelines) state.blitPipelines = new Map();
-      let blitPipeline = state.blitPipelines.get(dstFmt);
+      if (!state.blitShaderModules) state.blitShaderModules = new Map();
+      let blitPipeline = state.blitPipelines.get(pipeKey);
       if (!blitPipeline) {
-        if (!state.blitShaderModule) {
+        let blitShaderMod = isDefaultUv ? state.blitShaderModule : state.blitShaderModules.get(uvKey);
+        if (!blitShaderMod) {
+          const u2x = isDefaultUv ? "2.0" : (u0 + 2.0 * (u1 - u0)).toFixed(6);
+          const v2y = isDefaultUv ? "-1.0" : (v1 - 2.0 * (v1 - v0)).toFixed(6);
+          const u0s = isDefaultUv ? "0.0" : u0.toFixed(6);
+          const v1s = isDefaultUv ? "1.0" : v1.toFixed(6);
           const blitWgsl = `
 @group(0) @binding(0) var blitTex: texture_2d<f32>;
 @group(0) @binding(1) var blitSmp: sampler;
 struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  var u = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0));
+  var u = array<vec2<f32>, 3>(vec2<f32>(${u0s}, ${v1s}), vec2<f32>(${u2x}, ${v1s}), vec2<f32>(${u0s}, ${v2y}));
   var out: VsOut;
   out.pos = vec4<f32>(p[vid], 0.0, 1.0);
   out.uv = u[vid];
@@ -2574,18 +2598,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   return textureSample(blitTex, blitSmp, in.uv);
 }`;
-          state.blitShaderModule = device.createShaderModule({ code: blitWgsl });
+          blitShaderMod = device.createShaderModule({ code: blitWgsl });
+          if (isDefaultUv) state.blitShaderModule = blitShaderMod;
+          else state.blitShaderModules.set(uvKey, blitShaderMod);
         }
         blitPipeline = device.createRenderPipeline({
           layout: "auto",
-          vertex: { module: state.blitShaderModule, entryPoint: "vs_main" },
+          vertex: { module: blitShaderMod, entryPoint: "vs_main" },
           fragment: {
-            module: state.blitShaderModule,
+            module: blitShaderMod,
             entryPoint: "fs_main",
             targets: getCachedTargets(dstFmt),
           },
         });
-        state.blitPipelines.set(dstFmt, blitPipeline);
+        state.blitPipelines.set(pipeKey, blitPipeline);
       }
       const smpKey = linear ? "linear" : "nearest";
       if (!state.blitSamplers) state.blitSamplers = new Map();
@@ -2941,6 +2967,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CREATE_SAMPLER: {
           const magFilter = cmd.magFilter === 0 ? "nearest" : "linear";
           const minFilter = cmd.minFilter === 0 ? "nearest" : "linear";
+          const mipmapFilter = cmd.mipmapMode === 0 ? "nearest" : "linear";
           const mapAddr = (m) =>
             m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
           const addressModeU = mapAddr(cmd.addressModeU ?? 2);
@@ -2948,6 +2975,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const sampler = device.createSampler?.({
             magFilter,
             minFilter,
+            mipmapFilter,
             addressModeU,
             addressModeV,
             addressModeW: addressModeU,
@@ -4360,34 +4388,68 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstIsSwapchain =
             cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
           const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
-          if (srcTex && dstTex) {
-            const srcX = Math.min(cmd.srcX0, cmd.srcX1);
-            const srcY = Math.min(cmd.srcY0, cmd.srcY1);
+          if (
+            srcTex &&
+            dstTex &&
+            cmd.srcX0 !== cmd.srcX1 &&
+            cmd.srcY0 !== cmd.srcY1 &&
+            cmd.dstX0 !== cmd.dstX1 &&
+            cmd.dstY0 !== cmd.dstY1
+          ) {
+            const srcX = Math.max(0, Math.min(cmd.srcX0, cmd.srcX1));
+            const srcY = Math.max(0, Math.min(cmd.srcY0, cmd.srcY1));
             const srcW = Math.max(1, Math.abs(cmd.srcX1 - cmd.srcX0));
             const srcH = Math.max(1, Math.abs(cmd.srcY1 - cmd.srcY0));
-            const dstX = Math.min(cmd.dstX0, cmd.dstX1);
-            const dstY = Math.min(cmd.dstY0, cmd.dstY1);
-            const dstW = Math.max(1, Math.abs(cmd.dstX1 - cmd.dstX0));
-            const dstH = Math.max(1, Math.abs(cmd.dstY1 - cmd.dstY0));
-            const srcFmt = state.imageMeta.get(cmd.srcImageId)?.format;
-            const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
-            const dstFmt = state.imageMeta.get(cmd.dstImageId)?.format ?? scFmt ?? format;
+            const dstX = Math.max(0, Math.min(cmd.dstX0, cmd.dstX1));
+            const dstY = Math.max(0, Math.min(cmd.dstY0, cmd.dstY1));
+            let dstW = Math.max(1, Math.abs(cmd.dstX1 - cmd.dstX0));
+            let dstH = Math.max(1, Math.abs(cmd.dstY1 - cmd.dstY0));
+            const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const dstMeta = state.imageMeta.get(cmd.dstImageId);
+            const sc = getSwapchainFast(state.activeSwapchainId);
+            const dstTexW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
+            const dstTexH = dstIsSwapchain ? (sc?.height || dstTex.height || 0) : (dstMeta?.height || dstTex.height || 0);
+            if (dstTexW > 0) dstW = Math.max(1, Math.min(dstW, dstTexW - dstX));
+            if (dstTexH > 0) dstH = Math.max(1, Math.min(dstH, dstTexH - dstY));
+            const srcFmt = srcMeta?.format;
+            const scFmt = sc?.wgpuFormat;
+            const dstFmt = dstMeta?.format ?? scFmt ?? format;
             const formatMatches = !srcFmt || srcFmt === dstFmt;
+            const flipX = (cmd.srcX0 > cmd.srcX1) !== (cmd.dstX0 > cmd.dstX1);
+            const flipY = (cmd.srcY0 > cmd.srcY1) !== (cmd.dstY0 > cmd.dstY1);
             const sameSize =
               formatMatches &&
+              !flipX &&
+              !flipY &&
               srcW === dstW &&
-              srcH === dstH &&
-              cmd.srcX0 <= cmd.srcX1 &&
-              cmd.srcY0 <= cmd.srcY1 &&
-              cmd.dstX0 <= cmd.dstX1 &&
-              cmd.dstY0 <= cmd.dstY1;
+              srcH === dstH;
             const linear = (cmd.flags & 1) !== 0;
             const dstView = dstIsSwapchain
               ? getFrameSwapchainView()
               : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
-            if (!sameSize && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear)) {
+            let uvRect = null;
+            if (!sameSize) {
+              const srcTexW = Math.max(1, srcMeta?.width || srcTex.width || Math.max(cmd.srcX0, cmd.srcX1));
+              const srcTexH = Math.max(1, srcMeta?.height || srcTex.height || Math.max(cmd.srcY0, cmd.srcY1));
+              let u0 = cmd.srcX0 / srcTexW;
+              let u1 = cmd.srcX1 / srcTexW;
+              let v0 = cmd.srcY0 / srcTexH;
+              let v1 = cmd.srcY1 / srcTexH;
+              if (cmd.dstX0 > cmd.dstX1) {
+                const tmp = u0;
+                u0 = u1;
+                u1 = tmp;
+              }
+              if (cmd.dstY0 > cmd.dstY1) {
+                const tmp = v0;
+                v0 = v1;
+                v1 = tmp;
+              }
+              uvRect = { u0, v0, u1, v1 };
+            }
+            if (!sameSize && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
-            } else {
+            } else if (formatMatches && !flipX && !flipY) {
               ensureEncoder().copyTextureToTexture?.(
                 { texture: srcTex, origin: { x: srcX, y: srcY, z: 0 } },
                 { texture: dstTex, origin: { x: dstX, y: dstY, z: 0 } },
