@@ -6033,3 +6033,60 @@ test("VulkanWebGPUExecutor destroy() releases swapchain/scratch/blit/pipeline/bi
   assert.equal(ex.state.readbackScratch, null);
   assert.equal(ex.state.depthTextureView, null);
 });
+
+test("VulkanWebGPUExecutor omits RENDER_ATTACHMENT on VK_CREATE_IMAGE BCn and clamps uploadScratch copyBufferToBuffer bounds", () => {
+  const createdTextures = [];
+  const copyBufToBufCalls = [];
+  const copyBufToTexCalls = [];
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, createView: () => ({}), destroy: () => {} };
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, len) => {
+        copyBufToBufCalls.push({ srcOff, dstOff, len, srcSize: src.size });
+      },
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ src, dst, size });
+      },
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  // 1) VK_CREATE_IMAGE with BC1 (133) must NOT set RENDER_ATTACHMENT (0x10) or STORAGE_BINDING (0x08)
+  // 2) Buffer size 512B for 64x64 BC1 (needs 2048B) must clamp copyBufferToBuffer to 4 rows (512B) without OOB
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 64, height: 64, mipLevels: 1, format: 133, usage: 0x0c },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 512, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 1, width: 64, height: 64, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  const bcTex = createdTextures.find((t) => t.format === "bc1-rgba-unorm");
+  assert.ok(bcTex);
+  assert.equal(bcTex.usage & 0x10, 0);
+  assert.equal(bcTex.usage & 0x08, 0);
+  assert.equal(copyBufToBufCalls.length, 4);
+  for (const c of copyBufToBufCalls) {
+    assert.ok(c.srcOff + c.len <= c.srcSize);
+  }
+  assert.equal(copyBufToTexCalls.length, 1);
+  ex.destroy();
+});

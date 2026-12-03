@@ -852,3 +852,62 @@ test('GeneratedCodeImports + GeneratedCodeArena preserve prewarm bytesSaved and 
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test('GeneratedCodeImports + GeneratedCodeArena handle 10000+ published blocks with geometric table growth and full retire cleanup', async () => {
+  const { createPersistentCodeCache } = await import('../Source/Interface/Utils/PersistentCodeCache.mjs');
+  const codeCache = createPersistentCodeCache({ maxEntries: 16384, maxTotalBytes: 64 * 1024 * 1024 });
+  await codeCache.ready;
+
+  const memory = testMemory(); // 64 KiB
+  const mods = [
+    generatedModule([add(1)]),
+    generatedModule([add(2)]),
+    generatedModule([add(3)]),
+    generatedModule([add(4)]),
+  ];
+  const modBytes = mods[0].byteLength;
+  const g = createGeneratedCodeImports({
+    memory,
+    maxSlots: 16384,
+    maxBytes: 128 * 1024 * 1024,
+    maxArenas: 1,
+    codeCache,
+  });
+  const h = g.imports.fex_jit_v1;
+  const a = h.create();
+  assert.equal(a, 1);
+
+  for (let m = 0; m < mods.length; m++) {
+    new Uint8Array(memory.buffer).set(mods[m], m * 256);
+  }
+
+  // Publish 5,000 blocks before memory.grow(), then 5,050 blocks after memory.grow() (total 10,050)
+  for (let i = 0; i < 5000; i++) {
+    const slot = h.publish(a, i + 1, BigInt((i & 3) * 256), BigInt(modBytes), 1);
+    assert.equal(slot, BigInt(i + 1));
+  }
+  memory.grow(1n);
+  for (let m = 0; m < mods.length; m++) {
+    new Uint8Array(memory.buffer).set(mods[m], 65536 + m * 256);
+  }
+  for (let i = 5000; i < 10050; i++) {
+    const slot = h.publish(a, i + 1, BigInt(65536 + (i & 3) * 256), BigInt(modBytes), 1);
+    assert.equal(slot, BigInt(i + 1));
+  }
+
+  // Verify boundary invocations and release + slot reuse
+  assert.equal(h.invoke(a, 1, 0, 10n), 11n);
+  assert.equal(h.invoke(a, 5001, 0, 10n), 11n);
+  assert.equal(h.invoke(a, 10050, 0, 10n), 12n);
+  assert.equal(h.release(a, 5001), 1);
+  assert.equal(h.publish(a, 10051, 65536n, BigInt(modBytes), 1), 5001n);
+  assert.equal(h.invoke(a, 10051, 0, 20n), 21n);
+
+  const cs = codeCache.getStats();
+  assert.equal(cs.misses, 4);
+  assert.equal(cs.hits, 10047);
+
+  g.retire();
+  assert.throws(() => h.invoke(a, 1, 0, 10n), TypeError);
+  await codeCache.close();
+});

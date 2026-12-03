@@ -2930,6 +2930,8 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
         stalled: false,
         canvas_non_zero: 1200,
         page_errors: [],
+        host_mem: data.summary,
+        codeCacheStats: { hits: 45, misses: 5, stores: 5, entries: 50, hitRate: 0.9, bytesSaved: 65536 },
         rounds: [
           {
             round: 1,
@@ -2979,12 +2981,19 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
 
     const lowMemRes = spawnSync(
       "python3",
-      [ACCEPTANCE_PY, "--self-test-eval", sceneJson, "--profile", "d3d11-scene", "--chrome-low-mem"],
+      [ACCEPTANCE_PY, "--self-test-eval", sceneJson, "--profile", "d3d11-scene", "--bcn", "--bc3", "--dynamic-vb", "--chrome-low-mem"],
       { encoding: "utf8" },
     );
     assert.equal(lowMemRes.status, 0, lowMemRes.stderr);
     const lowMemSummary = JSON.parse(lowMemRes.stdout);
+    assert.equal(lowMemSummary.profile, "d3d11-scene");
+    assert.equal(lowMemSummary.bcn, true);
+    assert.equal(lowMemSummary.bc3, true);
+    assert.equal(lowMemSummary.dynamicVb, true);
     assert.equal(lowMemSummary.chrome_low_mem, true);
+    assert.equal(lowMemSummary.host_mem.peak_chrome_rss_mib, 900);
+    assert.equal(lowMemSummary.host_mem.peak_swap_used_mib, 2192);
+    assert.equal(lowMemSummary.host_mem.min_mem_available_mib, 10000);
 
     const pyLowMemCheck = `
 import importlib.util, json
@@ -2992,10 +3001,12 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(lowMemSummary))})
 default_cmd = mod.build_chrome_launch_command(9222, Path("/tmp/ud"), use_xvfb=True)
 low_cmd = mod.build_chrome_launch_command(9222, Path("/tmp/ud"), use_xvfb=True, low_mem=True)
-table = mod.format_acceptance_table(json.loads(${JSON.stringify(JSON.stringify(lowMemSummary))}))
-print(json.dumps({"default_cmd": default_cmd, "low_cmd": low_cmd, "table": table}))
+table = mod.format_acceptance_table(summary)
+cc_line = mod.format_code_cache_summary_line(summary["codeCacheSummary"], summary)
+print(json.dumps({"default_cmd": default_cmd, "low_cmd": low_cmd, "table": table, "cc_line": cc_line}))
 `;
     const lmData = JSON.parse(execFileSync("python3", ["-c", pyLowMemCheck], { encoding: "utf8" }));
     assert.equal(lmData.default_cmd.includes("--js-flags=--max-old-space-size=4096"), true);
@@ -3004,6 +3015,14 @@ print(json.dumps({"default_cmd": default_cmd, "low_cmd": low_cmd, "table": table
     assert.equal(lmData.low_cmd.includes("--renderer-process-limit=1"), true);
     assert.equal(lmData.low_cmd.includes("--disable-features=BackForwardCache,Translate"), true);
     assert.match(lmData.table, /chrome_low_mem=true/);
+    const ccPayload = JSON.parse(lmData.cc_line.replace(/^CODE_CACHE_SUMMARY:\s*/, ""));
+    assert.equal(ccPayload.bcn, true);
+    assert.equal(ccPayload.bc3, true);
+    assert.equal(ccPayload.dynamicVb, true);
+    assert.equal(ccPayload.chrome_low_mem, true);
+    assert.equal(ccPayload.peak_chrome_rss_mib, 900);
+    assert.equal(ccPayload.peak_swap_used_mib, 2192);
+    assert.equal(ccPayload.min_mem_available_mib, 10000);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

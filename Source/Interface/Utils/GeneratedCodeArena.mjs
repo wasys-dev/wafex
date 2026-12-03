@@ -136,9 +136,8 @@ export class GeneratedCodeArena {
           // Spare entries stay null. Only the slots installed below are leased.
           this.#table.grow(BigInt(capacity - currentLength), null);
           this.#tableLength = capacity;
-          while (this.#funcs.length < capacity) {
-            this.#funcs.push(null);
-          }
+          this.#funcs.length = capacity;
+          this.#funcs.fill(null, currentLength, capacity);
         }
         const exports = instance.exports;
         for (; installed < functionCount; installed++) {
