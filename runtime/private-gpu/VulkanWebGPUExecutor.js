@@ -2947,6 +2947,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             shadow.set(cmd.data, dstOff);
           }
           if (buf && dataLen > 0 && (bufLimit <= 0 || dstOff < bufLimit)) {
+            if (didRecordEncoderWork) {
+              flushEncoder();
+            }
             const uploadBytes = bufLimit > 0 ? Math.min(dataLen, bufLimit - dstOff) : dataLen;
             if ((dstOff & 3) === 0 && (uploadBytes & 3) === 0) {
               const slice = uploadBytes === dataLen ? cmd.data : cmd.data.subarray(0, uploadBytes);
@@ -3134,6 +3137,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
           const addressModeU = mapAddr(cmd.addressModeU ?? 2);
           const addressModeV = mapAddr(cmd.addressModeV ?? cmd.addressModeU ?? 2);
+          const addressModeW = mapAddr(cmd.addressModeW ?? cmd.addressModeU ?? 2);
           const allLinear = magFilter === "linear" && minFilter === "linear" && mipmapFilter === "linear";
           const maxAnisotropy =
             allLinear && cmd.maxAnisotropy > 1
@@ -3145,7 +3149,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mipmapFilter,
             addressModeU,
             addressModeV,
-            addressModeW: addressModeU,
+            addressModeW,
             ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
           }) ?? {};
           state.samplers.set(cmd.samplerId, sampler);

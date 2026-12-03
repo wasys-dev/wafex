@@ -3550,3 +3550,49 @@ test("VulkanWebGPUExecutor hardens vertexBuffer slot/offset bounds, signed verte
   assert.deepEqual(drawCalls, [{ vc: 3, ic: 1, fv: 0, fi: 0 }]);
   assert.deepEqual(drawIdxCalls, [{ ic: 6, inc: 1, fi: 0, vo: -4, fin: 0 }]);
 });
+
+test("VulkanWebGPUExecutor flushes recorded encoder before VK_UPLOAD_STAGING writeBuffer and honors VK_SAMPLER_ADDRESS_MODE_REPEAT", () => {
+  const timeline = [];
+  const samplers = [];
+  const mockDev = {
+    queue: {
+      writeBuffer: (_buf, off, data) => timeline.push(`writeBuffer:${off}:${data.byteLength}`),
+      submit: () => timeline.push("submit"),
+    },
+    createBuffer: (desc) => ({ ...desc, destroy() {} }),
+    createSampler: (desc) => {
+      samplers.push(desc);
+      return desc;
+    },
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => timeline.push("copyBufferToBuffer"),
+      beginRenderPass: () => ({
+        setViewport() {},
+        setScissorRect() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  const cbufData = new Uint8Array(64).fill(1);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 1, addressModeW: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 64 },
+    // VK_UPLOAD_STAGING after recorded encoder work must flush/submit before writeBuffer
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: cbufData },
+  ]);
+
+  assert.equal(samplers[0].addressModeU, "repeat");
+  assert.equal(samplers[0].addressModeV, "mirror-repeat");
+  assert.equal(samplers[0].addressModeW, "repeat");
+  assert.deepEqual(timeline, ["copyBufferToBuffer", "submit", "writeBuffer:0:64"]);
+});
