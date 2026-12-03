@@ -175,10 +175,26 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         {"module": mod, "hits": v["hits"], "dt_ms": v["dt_ms"]}
         for mod, v in sorted(sample_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
     ]
+    sample_top5 = sorted(sample_list, key=lambda x: (-x["dt_ms"], -x["hits"], x["module"]))[:5]
     mmap_tid_list = [
         {"tid": tid, "eexist_retries": cnt}
         for tid, cnt in sorted(mmap_eexist_by_tid.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
+    code_cache_summary: dict[str, Any] | None = None
+    if isinstance(code_cache_stats, dict):
+        code_cache_summary = {
+            k: code_cache_stats.get(k)
+            for k in (
+                "hits",
+                "misses",
+                "stores",
+                "entries",
+                "idbTransactions",
+                "idbCommittedTransactions",
+                "bytesSaved",
+            )
+            if k in code_cache_stats
+        }
 
     return {
         "stages": stages,
@@ -197,7 +213,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         },
         "sample": {
             "total_hits": sum(v["hits"] for v in sample_list),
+            "total_dt_ms": sum(v["dt_ms"] for v in sample_list),
             "by_module": sample_list,
+            "top5": sample_top5,
         },
         "mmap": {
             "total_events": total_mmap_events,
@@ -206,6 +224,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         },
         "wineserver": wineserver_info,
         "code_cache_stats": code_cache_stats,
+        "code_cache_summary": code_cache_summary,
     }
 
 
@@ -340,11 +359,29 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- wineprefix_stat: `{json.dumps(ws.get('wineprefix_stat'), sort_keys=True)}`",
         ]
     if report.get("code_cache_stats") is not None:
+        cc = report["code_cache_stats"]
         lines += [
             "",
             "### Code Cache Stats",
-            f"`{json.dumps(report['code_cache_stats'], sort_keys=True)}`",
+            f"`{json.dumps(cc, sort_keys=True)}`",
         ]
+        if isinstance(cc, dict) and any(
+            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "bytesSaved")
+        ):
+            lines.append(
+                f"- idbTransactions=`{cc.get('idbTransactions')}`, "
+                f"idbCommittedTransactions=`{cc.get('idbCommittedTransactions')}`, "
+                f"bytesSaved=`{cc.get('bytesSaved')}`"
+            )
+    if report["sample"].get("top5"):
+        lines += [
+            "",
+            "### `[fex-sample]` Top-5 Modules (by dt_ms)",
+            "| module | dt_ms | hits |",
+            "| --- | ---: | ---: |",
+        ]
+        for row in report["sample"]["top5"]:
+            lines.append(f"| `{row['module']}` | {row['dt_ms']} | {row['hits']} |")
 
     return "\n".join(lines)
 

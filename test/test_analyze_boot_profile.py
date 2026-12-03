@@ -300,6 +300,42 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| 232 | 300 | 1 | 300 |", md)
         self.assertNotIn("| 257 | 10 | 1 | 10 |", md)
 
+    def test_sample_top5_and_code_cache_idb_metrics(self) -> None:
+        log = "\n".join(
+            [
+                "[+  1.00s] [fex-sample] tid=1 dt_ms=500 mod=/usr/lib/libc.so.6+0x1",
+                "[+  2.00s] [fex-sample] tid=1 dt_ms=1200 mod=/usr/lib/ntdll.so+0x2",
+                "[+  3.00s] [fex-sample] tid=1 dt_ms=800 mod=/usr/lib/libX11.so+0x3",
+                "[+  4.00s] [fex-sample] tid=1 dt_ms=300 mod=/usr/lib/libexpat.so.1+0x4",
+                "[+  5.00s] [fex-sample] tid=1 dt_ms=200 mod=/usr/lib/libfontconfig.so.1+0x5",
+                "[+  6.00s] [fex-sample] tid=1 dt_ms=50 mod=/usr/lib/libz.so.1+0x6",
+                'CODE_CACHE_STATS: {"entries": 200, "hits": 150, "misses": 50, "stores": 50, "idbTransactions": 4, "idbCommittedTransactions": 3, "bytesSaved": 524288}',
+            ]
+        )
+        report = mod.parse_boot_log_text(log)
+        self.assertEqual(report["sample"]["total_hits"], 6)
+        self.assertEqual(report["sample"]["total_dt_ms"], 3050)
+        self.assertEqual(
+            [r["module"] for r in report["sample"]["top5"]],
+            ["ntdll.so", "libX11.so", "libc.so.6", "libexpat.so.1", "libfontconfig.so.1"],
+        )
+        self.assertEqual(
+            report["code_cache_summary"],
+            {
+                "hits": 150,
+                "misses": 50,
+                "stores": 50,
+                "entries": 200,
+                "idbTransactions": 4,
+                "idbCommittedTransactions": 3,
+                "bytesSaved": 524288,
+            },
+        )
+        md = mod.format_markdown_report(report)
+        self.assertIn("### `[fex-sample]` Top-5 Modules (by dt_ms)", md)
+        self.assertIn("| `ntdll.so` | 1200 | 1 |", md)
+        self.assertIn("idbTransactions=`4`, idbCommittedTransactions=`3`, bytesSaved=`524288`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
