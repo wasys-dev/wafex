@@ -3250,6 +3250,28 @@ print(json.dumps({
   assert.equal(data.at_win, true);
   assert.equal(data.next_round_before_win, false);
   assert.equal(data.next_round_at_ready, true);
+
+  const diagCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class FakeDiagPage:
+    def evaluate(self, js):
+        return {"inputStatus": "state=active events=5", "pushCount": 5, "hasWaylandCompositor": True, "inputState": {"keys": 1}}
+class BrokenPage:
+    def evaluate(self, js):
+        raise RuntimeError("detached")
+print(json.dumps({
+    "ok": mod.read_input_probe_diagnostics(FakeDiagPage()),
+    "broken": mod.read_input_probe_diagnostics(BrokenPage()),
+}))
+`;
+  const diag = JSON.parse(execFileSync("python3", ["-c", diagCheck], { encoding: "utf8" }));
+  assert.equal(diag.ok.pushCount, 5);
+  assert.equal(diag.ok.hasWaylandCompositor, true);
+  assert.deepEqual(diag.ok.inputState, { keys: 1 });
+  assert.deepEqual(diag.broken, {});
 });
 
 test("run-chrome-dxvk-acceptance.py supports --input-probe-external flag and extracts INPUT_PROBE_CREATEWIN_OK / AUDIO_PROBE_OPEN_OK milestones", () => {
