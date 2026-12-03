@@ -4935,3 +4935,74 @@ test("VulkanWebGPUExecutor handles all 5 primitive topologies, static/dynamic st
   assert.equal(passPipes[6].desc.primitive.cullMode, "front");
   assert.equal(passPipes[6].desc.primitive.frontFace, "ccw");
 });
+
+test("VulkanWebGPUExecutor sanitizes depthBias NaN/Infinity, isolates multisample cache key, and clears alphaToCoverage on 1x RT", () => {
+  const createdPipelines = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    // 1) NaN/Infinity depthBias -> sanitized to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: Number.NaN, clamp: Number.POSITIVE_INFINITY, slopeFactor: Number.NEGATIVE_INFINITY },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    // 2) Valid depthBias + MSAA 4x + mask 0x3 + alphaToCoverageEnabled
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: 2.6, clamp: 0.01, slopeFactor: 1.5 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 11, vsModuleId: 1, fsModuleId: 2, depthEnable: 1, sampleCount: 4, sampleMask: 0x3, alphaToCoverageEnable: 1 },
+    // 3) Same shaders/depthBias but different sampleMask (0x1) -> must NOT hit pipeline 11 cache
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 12, vsModuleId: 1, fsModuleId: 2, depthEnable: 1, sampleCount: 4, sampleMask: 0x1, alphaToCoverageEnable: 1 },
+    // 4) Draw MSAA 4x alphaToCoverage pipeline onto 1x swapchain RT -> overrides count: 1, alphaToCoverageEnabled: false
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 11 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 4);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBias, 0);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBiasClamp, 0);
+  assert.equal(createdPipelines[0].desc.depthStencil.depthBiasSlopeScale, 0);
+
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBias, 3);
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBiasClamp, 0.01);
+  assert.equal(createdPipelines[1].desc.depthStencil.depthBiasSlopeScale, 1.5);
+  assert.deepEqual(createdPipelines[1].desc.multisample, { count: 4, mask: 0x3, alphaToCoverageEnabled: true });
+
+  assert.deepEqual(createdPipelines[2].desc.multisample, { count: 4, mask: 0x1, alphaToCoverageEnabled: true });
+
+  assert.equal(createdPipelines[3].desc.multisample.count, 1);
+  assert.equal(createdPipelines[3].desc.multisample.alphaToCoverageEnabled, false);
+});
