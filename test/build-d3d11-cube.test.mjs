@@ -69,6 +69,8 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
 
 test("d3d11-cube-win64.c declares exact COM vtable slots and D3D11_NO_DRAW / D3D11_HOLD_MS guards", () => {
   const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*256,\s*256/);
+  assert.match(src, /samp_desc\.MaxAnisotropy\s*=\s*1;/);
   assert.match(src, /#ifndef D3D11_NO_DRAW/);
   assert.match(src, /#if !D3D11_NO_DRAW[\s\S]*?DrawIndexed\(ctx,\s*36,\s*0,\s*0\)/);
   assert.match(src, /#ifndef D3D11_HOLD_MS/);

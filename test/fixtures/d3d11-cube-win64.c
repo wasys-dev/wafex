@@ -520,8 +520,8 @@ void mainCRTStartup(void) {
 
   HWND hwnd = CreateWindowExA(
       0, cls_name, "FEX D3D11 Cube",
-      0x10CF0000u, /* WS_OVERLAPPEDWINDOW | WS_VISIBLE */
-      100, 100, 256, 256,
+      0x90000000u, /* WS_POPUP | WS_VISIBLE */
+      0, 0, 256, 256,
       NULL, NULL, hinst, NULL);
   if (!hwnd) {
     fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
@@ -683,6 +683,7 @@ void mainCRTStartup(void) {
   samp_desc.AddressU = 1; /* D3D11_TEXTURE_ADDRESS_WRAP */
   samp_desc.AddressV = 1;
   samp_desc.AddressW = 1;
+  samp_desc.MaxAnisotropy = 1;
   samp_desc.ComparisonFunc = 1; /* D3D11_COMPARISON_NEVER */
   samp_desc.MaxLOD = 3.402823466e+38f;
 
