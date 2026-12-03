@@ -249,6 +249,7 @@ def stage_arena(source, output):
   abiKey?: string;
   maxEntries?: number;
   maxTotalBytes?: number;
+  onPersist?: ((batch: { dbName: string; clear: boolean; ops: Array<Record<string, unknown>> }) => void) | null;
   compileModule?: (bytes: Uint8Array) => WebAssembly.Module;
 }): {
   backend: string;
@@ -258,6 +259,7 @@ def stage_arena(source, output):
   set(hash: string, module: WebAssembly.Module, bytes?: Uint8Array | null): void;
   clear(): void;
   flush(): Promise<void>;
+  flushSync(): void;
   close(): Promise<void>;
   getStats(): Record<string, unknown>;
 };

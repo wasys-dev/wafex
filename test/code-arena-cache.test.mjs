@@ -954,6 +954,8 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /maxEntries:\s*16384/);
     assert.match(workerAfter, /maxTotalBytes:\s*64 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
+    assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
+    assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 16384);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 64 * 1024 * 1024);
@@ -2608,6 +2610,18 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
     // Page reset/close closes DB and clears seen; next round opens a fresh DB connection
     globalThis.__fexCloseHostCodeCache();
     assert.equal(dbCloses, 1);
+
+    // code_cache_stats forwards lazyMaterializations & lazyMaterializeMs intact to __fexCodeCacheSink
+    const receivedStats = [];
+    globalThis.__fexCodeCacheSink = (msg) => receivedStats.push(msg);
+    handleMessage({
+      type: "code_cache_stats",
+      stats: { hydratedEntries: 10, lazyMaterializations: 7, lazyMaterializeMs: 12.5, bytesSaved: 4096 },
+    });
+    delete globalThis.__fexCodeCacheSink;
+    assert.equal(receivedStats.length, 1);
+    assert.equal(receivedStats[0].stats.lazyMaterializations, 7);
+    assert.equal(receivedStats[0].stats.lazyMaterializeMs, 12.5);
     handleMessage({
       type: "code_cache_put",
       batch: { dbName: "w149-host-db", clear: false, ops: [{ hash: "h2", op: "put", abiKey: "", bytes: bytesB }] },
