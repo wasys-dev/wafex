@@ -716,6 +716,28 @@ test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity)
   assert.equal(lines2[0], "diagnostic(off, derivative_uniformity);");
   assert.ok(lines2[1].startsWith("fn _fex_bitcast_u32_f32("));
   assert.equal(sanitizeNonFiniteBitcastWgsl(out2), out2);
+
+  // Also with leading enable directive + .0/.0 div-by-zero + f16 (0.0h untouched):
+  // diagnostic(...) and enable f16; must BOTH precede injected fn helpers!
+  const withEnable =
+    "// header comment\n" +
+    "enable f16;\n" +
+    "fn frag3(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let a = .0 / .0;\n" +
+    "  let b = 1.0 / .0;\n" +
+    "  let h = 0.0h / 0.0h;\n" +
+    "  return textureSample(t, s, uv) + vec4<f32>(a + b + f32(h));\n" +
+    "}\n";
+  const out3 = sanitizeNonFiniteBitcastWgsl(withEnable);
+  const lines3 = out3.split("\n");
+  assert.equal(lines3[0], "diagnostic(off, derivative_uniformity);");
+  assert.equal(lines3[1], "// header comment");
+  assert.equal(lines3[2], "enable f16;");
+  assert.ok(lines3[3].startsWith("fn _fex_div_f32("));
+  assert.ok(out3.includes("_fex_div_f32(.0, .0)"));
+  assert.ok(out3.includes("_fex_div_f32(1.0, .0)"));
+  assert.ok(out3.includes("let h = 0.0h / 0.0h;"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out3), out3);
 });
 
 test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
@@ -1118,4 +1140,26 @@ test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity)
   assert.equal(lines2[0], "diagnostic(off, derivative_uniformity);");
   assert.ok(lines2[1].startsWith("fn _fex_bitcast_u32_f32("));
   assert.equal(sanitizeNonFiniteBitcastWgsl(out2), out2);
+
+  // Also with leading enable directive + .0/.0 div-by-zero + f16 (0.0h untouched):
+  // diagnostic(...) and enable f16; must BOTH precede injected fn helpers!
+  const withEnable =
+    "// header comment\n" +
+    "enable f16;\n" +
+    "fn frag3(uv: vec2<f32>, t: texture_2d<f32>, s: sampler) -> vec4<f32> {\n" +
+    "  let a = .0 / .0;\n" +
+    "  let b = 1.0 / .0;\n" +
+    "  let h = 0.0h / 0.0h;\n" +
+    "  return textureSample(t, s, uv) + vec4<f32>(a + b + f32(h));\n" +
+    "}\n";
+  const out3 = sanitizeNonFiniteBitcastWgsl(withEnable);
+  const lines3 = out3.split("\n");
+  assert.equal(lines3[0], "diagnostic(off, derivative_uniformity);");
+  assert.equal(lines3[1], "// header comment");
+  assert.equal(lines3[2], "enable f16;");
+  assert.ok(lines3[3].startsWith("fn _fex_div_f32("));
+  assert.ok(out3.includes("_fex_div_f32(.0, .0)"));
+  assert.ok(out3.includes("_fex_div_f32(1.0, .0)"));
+  assert.ok(out3.includes("let h = 0.0h / 0.0h;"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out3), out3);
 });
