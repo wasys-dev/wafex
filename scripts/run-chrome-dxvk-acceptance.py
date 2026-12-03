@@ -588,6 +588,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             print("CHROME_VERSION:", browser.version, flush=True)
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on("crash", lambda: print("CHROME_PAGE_CRASHED", file=sys.stderr, flush=True))
+            browser.on("disconnected", lambda: print("CHROME_BROWSER_DISCONNECTED", file=sys.stderr, flush=True))
 
             live_start = time.monotonic()
 
@@ -623,24 +625,30 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
             max_wait = args.runtime_seconds * args.rounds + 60
-            while True:
-                if args.capture_png is not None:
-                    done_count = page.evaluate(
-                        "() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds().length : 0"
-                    )
-                    if isinstance(done_count, int):
-                        for r_num in range(1, done_count + 1):
-                            if r_num not in captured_rounds:
-                                r_path = round_png_path(args.capture_png, r_num)
-                                if capture_canvas_png(r_path):
-                                    captured_rounds[r_num] = r_path
-                res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
-                if res.startswith(("PASS", "FAIL")):
-                    break
-                if time.time() - start >= max_wait:
-                    timed_out = True
-                    break
-                time.sleep(2.0)
+            try:
+                while True:
+                    if args.capture_png is not None:
+                        done_count = page.evaluate(
+                            "() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds().length : 0"
+                        )
+                        if isinstance(done_count, int):
+                            for r_num in range(1, done_count + 1):
+                                if r_num not in captured_rounds:
+                                    r_path = round_png_path(args.capture_png, r_num)
+                                    if capture_canvas_png(r_path):
+                                        captured_rounds[r_num] = r_path
+                    res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
+                    if res.startswith(("PASS", "FAIL")):
+                        break
+                    if time.time() - start >= max_wait:
+                        timed_out = True
+                        break
+                    time.sleep(2.0)
+            except Exception as poll_err:
+                print(f"CHROME_POLL_ERROR: {poll_err}", file=sys.stderr, flush=True)
+                print(f"PAGE_ERRORS: {page_errors}", file=sys.stderr, flush=True)
+                print(f"LAST_CONSOLE_LINES: {console_lines[-20:]}", file=sys.stderr, flush=True)
+                return 1
 
             st = page.evaluate(_CANVAS_STATS_JS)
             rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")

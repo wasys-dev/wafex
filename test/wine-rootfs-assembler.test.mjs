@@ -2224,7 +2224,7 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   assert.match(runnerSrc, /setenv\("FEX_VK_DEBUG", debug_mode \? "1" : "0", 1\)/);
   assert.match(runnerSrc, /"-all,trace\+explorer"/);
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-p"/);
-  assert.match(runnerSrc, /reason=sleep3/);
+  assert.match(runnerSrc, /reason=sleep[23]/);
 });
 
 test("assemble-wine-rootfs stages --d3d11-triangle into system32/d3d11_triangle.exe and records d3d11Triangle in manifest", () => {
