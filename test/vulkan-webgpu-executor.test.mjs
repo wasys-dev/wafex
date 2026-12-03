@@ -1185,3 +1185,81 @@ test("replays pre-pass viewport/scissor, preserves state across CLEAR_ATTACHMENT
   assert.ok(reopenedOps.some((op) => op[0] === "setViewport" && op[3] === 256 && op[4] === 256), "viewport must be restored after CLEAR_ATTACHMENTS");
   assert.ok(reopenedOps.some((op) => op[0] === "setScissorRect" && op[3] === 256 && op[4] === 256), "scissor must be restored after CLEAR_ATTACHMENTS");
 });
+
+test("forwards VK_CMD_SET_SPEC_CONSTANTS to vertex/fragment constants and unflips Naga Y under negative viewport", () => {
+  const createdPipelines = [];
+  const canvasTex = { createView: () => ({ __view: "canvas" }) };
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ __buf: true, desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ __view: "tex", desc }) }),
+    createSampler: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { desc, getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvas: { width: 256, height: 256 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => canvasTex },
+    format: "bgra8unorm",
+  });
+
+  const vsWgsl =
+    "// WGSL\n@id(5) override vs_scale: f32 = 1.0;\n" +
+    "@vertex fn main() -> @builtin(position) vec4<f32> {\n" +
+    "  var pos = vec4<f32>(0.0, 0.5, 0.0, 1.0);\n" +
+    "  let _e36 = pos.y;\n" +
+    "  pos.y = -(_e36);\n" +
+    "  return pos;\n}\n";
+  const fsWgsl =
+    "// WGSL\n@id(12) override ov_enable: u32 = 0u;\n" +
+    "@id(1) override ov_dword1: u32 = 0u;\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_SPEC_CONSTANTS,
+      pipelineId: 1,
+      entries: [
+        { stageBits: 0x01, constantId: 5, sizeBytes: 4, valueU32: 0x40000000 }, // 2.0f
+        { stageBits: 0x10, constantId: 12, sizeBytes: 4, valueU32: 1 },
+        { stageBits: 0x10, constantId: 1, sizeBytes: 4, valueU32: 0x00e00000 },
+        { stageBits: 0x10, constantId: 99, sizeBytes: 4, valueU32: 123 }, // undeclared -> filtered out
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // First draw with positive viewport -> keeps Naga negation
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: 256, height: 256, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // Second draw with negative viewport height -> creates Y-unflipped variant
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 256, width: 256, height: -256, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 2);
+  assert.deepEqual(createdPipelines[0].vertex.constants, { 5: 2.0 });
+  assert.deepEqual(createdPipelines[0].fragment.constants, { 12: 1, 1: 0x00e00000 });
+  assert.match(createdPipelines[0].vertex.module.code, /pos\.y = -\(_e36\);/);
+  assert.match(createdPipelines[1].vertex.module.code, /pos\.y = \(_e36\);/);
+  assert.deepEqual(createdPipelines[1].fragment.constants, { 12: 1, 1: 0x00e00000 });
+});

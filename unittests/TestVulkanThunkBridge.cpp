@@ -93,8 +93,10 @@ int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, vo
         std::memcpy(&cmd.w0, data + r + 8u, sizeof(uint32_t));
         std::memcpy(&cmd.w1, data + r + 12u, sizeof(uint32_t));
       }
-      if (pkt.size_bytes >= 32u) {
+      if (pkt.size_bytes >= 24u) {
         std::memcpy(&cmd.u64_2, data + r + 16u, sizeof(uint64_t));
+      }
+      if (pkt.size_bytes >= 32u) {
         std::memcpy(&cmd.u64_3, data + r + 24u, sizeof(uint64_t));
       }
       st->decoded.push_back(cmd);
@@ -2506,6 +2508,69 @@ int main() {
 
     fex_vkDestroyBuffer(dev, buf_big, nullptr);
     fex_vkFreeMemory(dev, big_mem, nullptr);
+  }
+
+  // Wave 114: pSpecializationInfo emits FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS with exact staging entries
+  {
+    const uint32_t spirv_dummy[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+    VkShaderModuleCreateInfo smci{};
+    smci.codeSize = sizeof(spirv_dummy);
+    smci.pCode = spirv_dummy;
+    VkShaderModule vs_mod = nullptr;
+    VkShaderModule fs_mod = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &vs_mod) == VK_SUCCESS);
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &fs_mod) == VK_SUCCESS);
+
+    const uint32_t spec_data[2] = {1u, 0x00E00000u};
+    const VkSpecializationMapEntry spec_entries[2] = {
+        {12u, 0u, sizeof(uint32_t)},
+        {1u, 4u, sizeof(uint32_t)},
+    };
+    VkSpecializationInfo spec_info{};
+    spec_info.mapEntryCount = 2u;
+    spec_info.pMapEntries = spec_entries;
+    spec_info.dataSize = sizeof(spec_data);
+    spec_info.pData = spec_data;
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].stage = 0x01u; // VK_SHADER_STAGE_VERTEX_BIT
+    stages[0].module = vs_mod;
+    stages[0].pName = "main";
+    stages[1].stage = 0x10u; // VK_SHADER_STAGE_FRAGMENT_BIT
+    stages[1].module = fs_mod;
+    stages[1].pName = "main";
+    stages[1].pSpecializationInfo = &spec_info;
+
+    VkGraphicsPipelineCreateInfo gpci{};
+    gpci.stageCount = 2u;
+    gpci.pStages = stages;
+    VkPipeline pipe = nullptr;
+    const size_t idx_spec = mock.decoded.size();
+    CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1u, &gpci, nullptr, &pipe) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(queue, 0u, nullptr, nullptr) == VK_SUCCESS);
+
+    bool saw_spec_cmd = false;
+    for (size_t idx = idx_spec; idx < mock.decoded.size(); ++idx) {
+      if (mock.decoded[idx].type == FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS) {
+        saw_spec_cmd = true;
+        const uint32_t st_off = mock.decoded[idx].w1;
+        const uint32_t entry_count = static_cast<uint32_t>(mock.decoded[idx].u64_2 & 0xffffffffu);
+        CHECK(entry_count == 2u);
+        uint32_t words[8]{};
+        std::memcpy(words, mock.staging + st_off, sizeof(words));
+        CHECK(words[0] == 0x10u);
+        CHECK(words[1] == 12u);
+        CHECK(words[2] == 4u);
+        CHECK(words[3] == 1u);
+        CHECK(words[4] == 0x10u);
+        CHECK(words[5] == 1u);
+        CHECK(words[6] == 4u);
+        CHECK(words[7] == 0x00E00000u);
+      }
+    }
+    CHECK(saw_spec_cmd);
+    fex_vkDestroyShaderModule(dev, vs_mod, nullptr);
+    fex_vkDestroyShaderModule(dev, fs_mod, nullptr);
   }
 
   {

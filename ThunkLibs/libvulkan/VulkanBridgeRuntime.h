@@ -388,6 +388,19 @@ typedef struct VkPipelineLayoutCreateInfo {
   const void* pPushConstantRanges;
 } VkPipelineLayoutCreateInfo;
 
+typedef struct VkSpecializationMapEntry {
+  uint32_t constantID;
+  uint32_t offset;
+  size_t size;
+} VkSpecializationMapEntry;
+
+typedef struct VkSpecializationInfo {
+  uint32_t mapEntryCount;
+  const VkSpecializationMapEntry* pMapEntries;
+  size_t dataSize;
+  const void* pData;
+} VkSpecializationInfo;
+
 typedef struct VkPipelineShaderStageCreateInfo {
   uint32_t sType;
   const void* pNext;
@@ -395,7 +408,7 @@ typedef struct VkPipelineShaderStageCreateInfo {
   uint32_t stage;
   VkShaderModule module;
   const char* pName;
-  const void* pSpecializationInfo;
+  const VkSpecializationInfo* pSpecializationInfo;
 } VkPipelineShaderStageCreateInfo;
 
 typedef struct VkVertexInputBindingDescription {
@@ -537,6 +550,8 @@ static_assert(sizeof(VkPhysicalDeviceProperties) == 824);
 static_assert(offsetof(VkPhysicalDeviceProperties, limits) == 296);
 static_assert(offsetof(VkPhysicalDeviceProperties, sparseProperties) == 800);
 static_assert(sizeof(VkSwapchainCreateInfoKHR) == 104);
+static_assert(sizeof(VkSpecializationMapEntry) == 16);
+static_assert(sizeof(VkSpecializationInfo) == 32);
 static_assert(sizeof(VkBufferCreateInfo) == 56);
 static_assert(sizeof(VkStencilOpState) == 28);
 static_assert(sizeof(VkPipelineDepthStencilStateCreateInfo) == 104);

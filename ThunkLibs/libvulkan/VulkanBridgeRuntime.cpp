@@ -231,6 +231,10 @@ struct VkDevice_T {
                            pkt.size() >= sizeof(FexGpuVkCmdSetVertexLayout)) {
                   auto* vp = reinterpret_cast<FexGpuVkCmdSetVertexLayout*>(pkt.data());
                   vp->staging_offset = new_off;
+                } else if (rhdr->type == FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS &&
+                           pkt.size() >= sizeof(FexGpuVkCmdSetSpecConstants)) {
+                  auto* scp = reinterpret_cast<FexGpuVkCmdSetSpecConstants*>(pkt.data());
+                  scp->staging_offset = new_off;
                 }
               }
             }
@@ -1576,6 +1580,55 @@ VkResult fex_vkCreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreat
   return VK_SUCCESS;
 }
 
+namespace {
+
+void EmitSpecConstants(VkDevice device, uint32_t pipeline_id,
+                       const VkPipelineShaderStageCreateInfo* stages, uint32_t stage_count) {
+  if (!device || !stages || stage_count == 0u) {
+    return;
+  }
+  std::vector<uint32_t> payload;
+  uint32_t entry_count = 0u;
+  for (uint32_t s = 0; s < stage_count; ++s) {
+    const auto* spec = stages[s].pSpecializationInfo;
+    if (!spec || spec->mapEntryCount == 0u || !spec->pMapEntries || spec->dataSize == 0u ||
+        !spec->pData) {
+      continue;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(spec->pData);
+    for (uint32_t e = 0; e < spec->mapEntryCount; ++e) {
+      const auto& me = spec->pMapEntries[e];
+      if (me.size == 0u || me.offset > spec->dataSize || me.size > spec->dataSize - me.offset) {
+        continue;
+      }
+      uint32_t val = 0u;
+      const size_t copy_sz = std::min<size_t>(me.size, sizeof(val));
+      std::memcpy(&val, bytes + me.offset, copy_sz);
+      payload.push_back(stages[s].stage);
+      payload.push_back(me.constantID);
+      payload.push_back(static_cast<uint32_t>(me.size));
+      payload.push_back(val);
+      ++entry_count;
+    }
+  }
+  if (entry_count == 0u) {
+    return;
+  }
+  const uint32_t data_bytes = static_cast<uint32_t>(payload.size() * sizeof(uint32_t));
+  const uint32_t st_off = device->AllocStaging(payload.data(), data_bytes);
+  if (st_off == UINT32_MAX) {
+    return;
+  }
+  FexGpuVkCmdSetSpecConstants spkt{};
+  spkt.pipeline_id = pipeline_id;
+  spkt.staging_offset = st_off;
+  spkt.entry_count = entry_count;
+  spkt.data_bytes = data_bytes;
+  device->Enqueue(FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS, spkt);
+}
+
+} // namespace
+
 VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
                                        uint32_t createInfoCount,
                                        const VkGraphicsPipelineCreateInfo* pCreateInfos,
@@ -1692,6 +1745,7 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
         pipe_flags |= 8u;
       }
     }
+    EmitSpecConstants(device, pipe->id, pCreateInfos[i].pStages, pCreateInfos[i].stageCount);
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE, pkt, pipe_flags);
     pPipelines[i] = pipe;
   }
@@ -1726,6 +1780,7 @@ VkResult fex_vkCreateComputePipelines(VkDevice device, void* pipelineCache,
     pkt.pipeline_id = pipe->id;
     pkt.layout_id = pCreateInfos[i].layout ? pCreateInfos[i].layout->id : 0u;
     pkt.cs_shader_id = pCreateInfos[i].stage.module ? pCreateInfos[i].stage.module->id : 0u;
+    EmitSpecConstants(device, pipe->id, &pCreateInfos[i].stage, 1u);
     device->Enqueue(FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE, pkt);
     pPipelines[i] = pipe;
   }

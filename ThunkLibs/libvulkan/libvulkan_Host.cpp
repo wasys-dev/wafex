@@ -573,7 +573,52 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateGraphicsPipelines(VkDevice a, v
                                  static_cast<size_t>(c) * sizeof(VkGraphicsPipelineCreateInfo))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  uint32_t total_stages = 0;
+  for (uint32_t i = 0; i < c; ++i) {
+    total_stages += local_cis[i].stageCount;
+  }
   auto stage_storage = std::make_unique<HostBuf<VkPipelineShaderStageCreateInfo>[]>(c);
+  auto spec_info_storage = std::make_unique<HostBuf<VkSpecializationInfo>[]>(total_stages ? total_stages : 1u);
+  auto spec_entry_storage = std::make_unique<HostBuf<VkSpecializationMapEntry>[]>(total_stages ? total_stages : 1u);
+  auto spec_data_storage = std::make_unique<HostBuf<uint8_t>[]>(total_stages ? total_stages : 1u);
+  uint32_t spec_idx = 0;
+  auto copy_spec_info = [&](VkPipelineShaderStageCreateInfo& st) -> bool {
+    if (!st.pSpecializationInfo) {
+      return true;
+    }
+    auto local_spec = AllocHostBuf<VkSpecializationInfo>(1);
+    if (!local_spec ||
+        !FEXWasmReadThunkArguments(local_spec.get(), reinterpret_cast<uint64_t>(st.pSpecializationInfo),
+                                   sizeof(VkSpecializationInfo))) {
+      return false;
+    }
+    auto* sp = local_spec.get();
+    if (sp->mapEntryCount == 0 || !sp->pMapEntries ||
+        sp->dataSize == 0 || !sp->pData ||
+        sp->mapEntryCount > 256u || sp->dataSize > 65536u) {
+      st.pSpecializationInfo = nullptr;
+      return true;
+    }
+    auto local_entries = AllocHostBuf<VkSpecializationMapEntry>(sp->mapEntryCount);
+    auto local_data = AllocHostBuf<uint8_t>(sp->dataSize);
+    if (!local_entries || !local_data ||
+        !FEXWasmReadThunkArguments(local_entries.get(),
+                                   reinterpret_cast<uint64_t>(sp->pMapEntries),
+                                   static_cast<size_t>(sp->mapEntryCount) *
+                                       sizeof(VkSpecializationMapEntry)) ||
+        !FEXWasmReadThunkArguments(local_data.get(), reinterpret_cast<uint64_t>(sp->pData),
+                                   sp->dataSize)) {
+      return false;
+    }
+    sp->pMapEntries = local_entries.get();
+    sp->pData = local_data.get();
+    st.pSpecializationInfo = sp;
+    spec_info_storage[spec_idx] = std::move(local_spec);
+    spec_entry_storage[spec_idx] = std::move(local_entries);
+    spec_data_storage[spec_idx] = std::move(local_data);
+    ++spec_idx;
+    return true;
+  };
   auto vi_storage = std::make_unique<HostBuf<VkPipelineVertexInputStateCreateInfo>[]>(c);
   auto vb_storage = std::make_unique<HostBuf<VkVertexInputBindingDescription>[]>(c);
   auto va_storage = std::make_unique<HostBuf<VkVertexInputAttributeDescription>[]>(c);
@@ -596,6 +641,11 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateGraphicsPipelines(VkDevice a, v
         return VK_ERROR_INITIALIZATION_FAILED;
       }
       local_cis[i].pStages = stage_storage[i].get();
+      for (uint32_t s = 0; s < local_cis[i].stageCount; ++s) {
+        if (!copy_spec_info(stage_storage[i][s])) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+      }
     }
     if (local_cis[i].pVertexInputState) {
       vi_storage[i] = AllocHostBuf<VkPipelineVertexInputStateCreateInfo>(1);
@@ -707,6 +757,45 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateComputePipelines(VkDevice a, vo
   auto local_pipes = AllocHostBuf<VkPipeline>(c);
   if (!local_pipes) {
     return VK_ERROR_OUT_OF_HOST_MEMORY;
+  }
+  auto spec_info_storage = std::make_unique<HostBuf<VkSpecializationInfo>[]>(c);
+  auto spec_entry_storage = std::make_unique<HostBuf<VkSpecializationMapEntry>[]>(c);
+  auto spec_data_storage = std::make_unique<HostBuf<uint8_t>[]>(c);
+  for (uint32_t i = 0; i < c; ++i) {
+    if (!local_cis[i].stage.pSpecializationInfo) {
+      continue;
+    }
+    auto local_spec = AllocHostBuf<VkSpecializationInfo>(1);
+    if (!local_spec ||
+        !FEXWasmReadThunkArguments(
+            local_spec.get(), reinterpret_cast<uint64_t>(local_cis[i].stage.pSpecializationInfo),
+            sizeof(VkSpecializationInfo))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    auto* sp = local_spec.get();
+    if (sp->mapEntryCount == 0 || !sp->pMapEntries ||
+        sp->dataSize == 0 || !sp->pData ||
+        sp->mapEntryCount > 256u || sp->dataSize > 65536u) {
+      local_cis[i].stage.pSpecializationInfo = nullptr;
+      continue;
+    }
+    auto local_entries = AllocHostBuf<VkSpecializationMapEntry>(sp->mapEntryCount);
+    auto local_data = AllocHostBuf<uint8_t>(sp->dataSize);
+    if (!local_entries || !local_data ||
+        !FEXWasmReadThunkArguments(local_entries.get(),
+                                   reinterpret_cast<uint64_t>(sp->pMapEntries),
+                                   static_cast<size_t>(sp->mapEntryCount) *
+                                       sizeof(VkSpecializationMapEntry)) ||
+        !FEXWasmReadThunkArguments(local_data.get(), reinterpret_cast<uint64_t>(sp->pData),
+                                   sp->dataSize)) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    sp->pMapEntries = local_entries.get();
+    sp->pData = local_data.get();
+    local_cis[i].stage.pSpecializationInfo = sp;
+    spec_info_storage[i] = std::move(local_spec);
+    spec_entry_storage[i] = std::move(local_entries);
+    spec_data_storage[i] = std::move(local_data);
   }
   const VkResult rc = ::fex_vkCreateComputePipelines(a, b, c, local_cis.get(), nullptr, local_pipes.get());
   if (rc == VK_SUCCESS &&

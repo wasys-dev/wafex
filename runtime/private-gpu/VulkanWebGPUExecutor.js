@@ -76,6 +76,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_RESOLVE_IMAGE: 0x132,
   VK_CMD_SET_DEPTH_BIAS: 0x133,
   VK_CMD_QUERY_OP: 0x134,
+  VK_CMD_SET_SPEC_CONSTANTS: 0x135,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -955,6 +956,27 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         queryCount: view.getUint32(offset + 24, true),
         queryFlags: view.getUint32(offset + 28, true),
       };
+    case FexGpuVulkanOpcode.VK_CMD_SET_SPEC_CONSTANTS: {
+      const pipelineId = view.getUint32(offset + 8, true);
+      const stagingOffset = view.getUint32(offset + 12, true);
+      const entryCount = view.getUint32(offset + 16, true);
+      const dataBytes = view.getUint32(offset + 20, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("VK_CMD_SET_SPEC_CONSTANTS staging out of bounds");
+      }
+      const payload = sliceStaging(stagingOffset, dataBytes);
+      const pv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      const entries = [];
+      for (let i = 0, p = 0; i < entryCount && p + 16 <= pv.byteLength; i++, p += 16) {
+        entries.push({
+          stageBits: pv.getUint32(p + 0, true),
+          constantId: pv.getUint32(p + 4, true),
+          sizeBytes: pv.getUint32(p + 8, true),
+          valueU32: pv.getUint32(p + 12, true),
+        });
+      }
+      return { type, flags, pipelineId, stagingOffset, entryCount, dataBytes, entries };
+    }
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
   }
@@ -1018,6 +1040,7 @@ export function createVulkanWebGPUExecutor({
     setLayouts: new Map(),
     bindGroupLayoutCache: new Map(),
     vertexLayouts: new Map(),
+    specConstants: new Map(),
     pipelineLayouts: new Map(),
     pipelineLayoutCache: new Map(),
     bindGroups: new Map(),
@@ -1459,7 +1482,7 @@ export function createVulkanWebGPUExecutor({
       }
     };
     const logGpuTrace = (msg) => {
-      if (state.stats.swapchainPresents < 2 && state.traceLines < 160) {
+      if (state.stats.swapchainPresents < 2 && state.traceLines < 40) {
         state.traceLines++;
         console.warn(`[fex-gpu-trace] ${msg}`);
       }
@@ -1574,67 +1597,8 @@ export function createVulkanWebGPUExecutor({
         }
         fn();
         logGpuTrace(
-          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"}`,
+          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
         );
-        if (
-          state.stats.swapchainPresents < 1 &&
-          !state.dumpedFirstVboDraw &&
-          activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
-        ) {
-          state.dumpedFirstVboDraw = true;
-          const fmtHexF32 = (u8) => {
-            if (!u8 || u8.byteLength === 0) return "empty";
-            const hex = Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
-            const f32 = [];
-            const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-            for (let i = 0; i + 4 <= u8.byteLength; i += 4) {
-              f32.push(Number(dv.getFloat32(i, true).toPrecision(5)));
-            }
-            return `hex=${hex} f32=[${f32.join(",")}]`;
-          };
-          logGpuTrace(
-            `vbo-draw-state ${JSON.stringify({
-              pipe: activeGraphicsPipelineEntry.pipelineId,
-              prim: activeGraphicsPipelineEntry.pipelineDesc?.primitive ?? null,
-              ds: activeGraphicsPipelineEntry.pipelineDesc?.depthStencil ?? null,
-              vbufs: activeGraphicsPipelineEntry.pipelineDesc?.vertex?.buffers ?? null,
-              dyn: {
-                cull: dynamicState.cullMode,
-                ff: dynamicState.frontFace,
-                topo: dynamicState.topology,
-                dTest: dynamicState.depthTestEnable,
-                dCmp: dynamicState.depthCompare,
-                strides: dynamicState.vertexStrides ? [...dynamicState.vertexStrides.entries()] : [],
-              },
-              sc: cmdScissor,
-              vp: cmdViewport,
-            })}`,
-          );
-          for (const [slot, rec] of passLastVertexBuffers.entries()) {
-            const shadow = rec.bufferId ? state.bufferShadow.get(rec.bufferId) : null;
-            const slice = shadow && rec.offset < shadow.byteLength
-              ? shadow.subarray(rec.offset, Math.min(shadow.byteLength, rec.offset + 64))
-              : null;
-            logGpuTrace(`vbo-draw-vbs slot=${slot} buf=${rec.bufferId ?? 0} off=${rec.offset} ${fmtHexF32(slice)}`);
-          }
-          logGpuTrace(
-            `vbo-draw-push len=${shadowPushLen} ${fmtHexF32(shadowPushData.subarray(0, Math.min(shadowPushLen, 64)))}`,
-          );
-          for (const [setIdx, rec] of passBoundDescriptorSets.entries()) {
-            const raw = rec.bg?.entriesByBinding ? [...rec.bg.entriesByBinding.entries()] : [];
-            logGpuTrace(`vbo-draw-sets set=${setIdx} dyn=${rec.dynamicOffset ?? "none"} raw=${JSON.stringify(raw)}`);
-          }
-          for (const [label, wgsl] of [
-            ["vs", activeGraphicsPipelineEntry.vsWgsl],
-            ["fs", activeGraphicsPipelineEntry.fsWgsl],
-          ]) {
-            if (typeof wgsl === "string") {
-              for (let pos = 0, part = 0; pos < wgsl.length; pos += 700, part++) {
-                logGpuTrace(`vbo-draw-wgsl-${label}[${part}] ${wgsl.slice(pos, pos + 700).replace(/\n/g, "\\n")}`);
-              }
-            }
-          }
-        }
         didDrawSincePush = true;
         state.didDrawSincePush = true;
       } catch (err) {
@@ -2098,6 +2062,60 @@ export function createVulkanWebGPUExecutor({
         }
       }
     };
+    const buildStageConstants = (wgsl, specEntries, stageMask) => {
+      if (typeof wgsl !== "string" || !Array.isArray(specEntries) || specEntries.length === 0) {
+        return undefined;
+      }
+      const declared = new Map();
+      const re = /@id\s*\(\s*(\d+)\s*\)\s*override\s+\w+\s*:\s*(u32|i32|f32|bool)\b/g;
+      let m;
+      while ((m = re.exec(wgsl)) !== null) {
+        declared.set(Number(m[1]), m[2]);
+      }
+      if (declared.size === 0) return undefined;
+      const out = {};
+      const f32Buf = new ArrayBuffer(4);
+      const f32View = new DataView(f32Buf);
+      let count = 0;
+      for (const e of specEntries) {
+        if ((e.stageBits & stageMask) === 0) continue;
+        const ty = declared.get(e.constantId);
+        if (!ty) continue;
+        if (ty === "f32") {
+          f32View.setUint32(0, e.valueU32 >>> 0, true);
+          const f = f32View.getFloat32(0, true);
+          if (!Number.isFinite(f)) continue;
+          out[e.constantId] = f;
+        } else if (ty === "i32") {
+          out[e.constantId] = e.valueU32 | 0;
+        } else if (ty === "bool") {
+          out[e.constantId] = (e.valueU32 >>> 0) !== 0 ? 1 : 0;
+        } else {
+          out[e.constantId] = e.valueU32 >>> 0;
+        }
+        count++;
+      }
+      return count > 0 ? out : undefined;
+    };
+    const unflipVertexPositionY = (wgsl) => {
+      if (typeof wgsl !== "string" || !wgsl) return null;
+      const vIdx = wgsl.search(/@vertex\b/);
+      if (vIdx < 0) return null;
+      const head = wgsl.slice(0, vIdx);
+      const tail = wgsl.slice(vIdx);
+      const re = /(\b[A-Za-z_]\w*\.y\s*=\s*)-\s*\(([^;\n]+)\)\s*;/g;
+      let lastMatch = null;
+      let m;
+      while ((m = re.exec(tail)) !== null) {
+        lastMatch = m;
+      }
+      if (!lastMatch) return null;
+      const replaced =
+        tail.slice(0, lastMatch.index) +
+        `${lastMatch[1]}(${lastMatch[2]});` +
+        tail.slice(lastMatch.index + lastMatch[0].length);
+      return head + replaced;
+    };
     const resolveDynamicGraphicsPipeline = (pass, entry) => {
       if (!pass || !entry || !entry.pipelineDesc) return entry?.pipeline;
       const needsFormatOverride = Boolean(
@@ -2108,9 +2126,11 @@ export function createVulkanWebGPUExecutor({
           dynamicState.vertexStrides.size > 0 &&
           entry.pipelineDesc.vertex?.buffers?.length > 0,
       );
+      const negViewportY = Boolean(cmdViewport && cmdViewport.height < 0 && entry.vsWgsl);
       const hasOverride =
         needsFormatOverride ||
         hasDynamicStrides ||
+        negViewportY ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
         dynamicState.topology !== null ||
@@ -2134,7 +2154,7 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2172,7 +2192,7 @@ export function createVulkanWebGPUExecutor({
                 targets: base.fragment.targets.map((t) => ({ ...t, format: activeRenderPassFormat })),
               }
             : base.fragment;
-        const vertex =
+        let vertex =
           hasDynamicStrides && base.vertex?.buffers
             ? {
                 ...base.vertex,
@@ -2183,6 +2203,17 @@ export function createVulkanWebGPUExecutor({
                 ),
               }
             : base.vertex;
+        if (negViewportY && vertex) {
+          const unflipped = unflipVertexPositionY(entry.vsWgsl);
+          if (unflipped && typeof device.createShaderModule === "function") {
+            let unflippedMod = state.remappedShaderModules.get(unflipped);
+            if (!unflippedMod) {
+              unflippedMod = device.createShaderModule({ code: unflipped });
+              state.remappedShaderModules.set(unflipped, unflippedMod);
+            }
+            vertex = { ...vertex, module: unflippedMod };
+          }
+        }
         const variantDesc = {
           ...base,
           vertex,
@@ -2884,6 +2915,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           });
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_SET_SPEC_CONSTANTS: {
+          state.specConstants.set(cmd.pipelineId, cmd.entries || []);
+          break;
+        }
         case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE: {
           const vsId = cmd.vsModuleId ?? cmd.vertModuleId;
           const fsId = cmd.fsModuleId ?? cmd.fragModuleId;
@@ -3091,14 +3126,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               resolvedPushGroup = targetGroup;
             }
           }
+          const specEntries = state.specConstants.get(cmd.pipelineId);
+          const vsConstants = buildStageConstants(finalVsWgsl, specEntries, 0x01);
+          const fsConstants = buildStageConstants(finalFsWgsl, specEntries, 0x10);
           const pipelineDesc = {
             layout: "auto",
             vertex: {
               module: finalVsModule,
               entryPoint: "main",
+              ...(vsConstants ? { constants: vsConstants } : {}),
               ...(vertexBuffers ? { buffers: vertexBuffers } : {}),
             },
-            ...(finalFsModule || !fsId ? { fragment: { module: finalFsModule, entryPoint: "main", targets } } : {}),
+            ...(finalFsModule || !fsId
+              ? {
+                  fragment: {
+                    module: finalFsModule,
+                    entryPoint: "main",
+                    ...(fsConstants ? { constants: fsConstants } : {}),
+                    targets,
+                  },
+                }
+              : {}),
             ...(hasPrimitiveOverrides
               ? {
                   primitive: {
@@ -3130,6 +3178,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             fsId: cmd.fsModuleId,
             layoutId: cmd.layoutId,
             resolvedPushGroup,
+            vsConstants: vsConstants ?? null,
+            fsConstants: fsConstants ?? null,
             vertexBuffers: pipelineDesc.vertex.buffers ?? null,
             targets,
             primitive: pipelineDesc.primitive ?? null,
@@ -3175,16 +3225,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             fsWgsl: finalFsWgsl,
           });
           logGpuTrace(
-            `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")}`,
+            `pipe=${cmd.pipelineId} vs=${vsId} fs=${fsId} pushG=${resolvedPushGroup} expGroups=${[...expectedBindGroups.keys()].join(",")} vboSlots=${requiredVertexSlots.join(",")} specVs=${vsConstants ? Object.keys(vsConstants).length : 0} specFs=${fsConstants ? Object.keys(fsConstants).length : 0}`,
           );
           if (state.mruPipelineId === cmd.pipelineId) state.mruPipelineId = -1;
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE: {
           const cs = state.shaders.get(cmd.csModuleId);
+          const csConstants = buildStageConstants(cs?.wgsl, state.specConstants.get(cmd.pipelineId), 0x20);
           const pipeline = device.createComputePipeline({
             layout: "auto",
-            compute: { module: cs?.module, entryPoint: "main" },
+            compute: {
+              module: cs?.module,
+              entryPoint: "main",
+              ...(csConstants ? { constants: csConstants } : {}),
+            },
           });
           const hasNonPushComputeGroup =
             typeof cs?.wgsl === "string" &&

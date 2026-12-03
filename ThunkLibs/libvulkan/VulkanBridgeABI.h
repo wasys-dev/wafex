@@ -64,6 +64,7 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_RESOLVE_IMAGE = 0x132,
   FEX_GPU_VK_CMD_SET_DEPTH_BIAS = 0x133,
   FEX_GPU_VK_CMD_QUERY_OP = 0x134,
+  FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS = 0x135,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -562,6 +563,14 @@ typedef struct FexGpuVkCmdQueryOp {
   uint32_t flags;
 } FexGpuVkCmdQueryOp;
 
+typedef struct FexGpuVkCmdSetSpecConstants {
+  FexGpuCmdHeader hdr;
+  uint32_t pipeline_id;
+  uint32_t staging_offset;
+  uint32_t entry_count;
+  uint32_t data_bytes;
+} FexGpuVkCmdSetSpecConstants;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -614,6 +623,7 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdClearAttachments) == 56, "size 56");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdResolveImage) == 48, "size 48");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetDepthBias) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueryOp) == 32, "size 32");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetSpecConstants) == 24, "size 24");
 
 #undef FEX_VK_STATIC_ASSERT
 
