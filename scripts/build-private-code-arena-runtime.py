@@ -137,6 +137,7 @@ const retire_active_generated_code = () => {
   if (shared_code_cache) {
     const cache = shared_code_cache;
     shared_code_cache = undefined;
+    cache.flushSync?.();
     emit_code_cache_stats(cache);
     void cache.close().catch(() => {});
   }
@@ -1125,6 +1126,7 @@ def patch_compiled_worker_js(worker_text):
         and "codeCache: get_shared_code_cache()" in worker_text
         and "emit_code_cache_stats" in worker_text
         and "maxTotalBytes" in worker_text
+        and "flushSync" in worker_text
     ):
         return worker_text, False
 
@@ -1193,10 +1195,18 @@ const emit_code_cache_stats = (cache) => {
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;
+        cache.flushSync?.();
         emit_code_cache_stats(cache);
         void cache.close().catch(() => { });
     }
 };""",
+            1,
+        )
+    retire_emit_anchor = "        shared_code_cache = undefined;\n        emit_code_cache_stats(cache);"
+    if retire_emit_anchor in patched and "flushSync" not in patched:
+        patched = patched.replace(
+            retire_emit_anchor,
+            "        shared_code_cache = undefined;\n        cache.flushSync?.();\n        emit_code_cache_stats(cache);",
             1,
         )
 

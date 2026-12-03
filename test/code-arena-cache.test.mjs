@@ -941,6 +941,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /codeCache:\s*get_shared_code_cache\(\)/);
     assert.match(workerAfter, /type:\s*"code_cache_stats"/);
     assert.match(workerAfter, /emit_code_cache_stats/);
+    assert.match(workerAfter, /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/);
     assert.match(workerAfter, /code_cache_publish_count/);
     assert.match(workerAfter, /maxTotalBytes:\s*64 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
@@ -966,6 +967,22 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.equal(outUpgrade.ok, true);
     assert.equal(outUpgrade.workerPatched, true);
     assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*64 \* 1024 \* 1024/);
+
+    // 2c. Older patched worker.js missing flushSync upgrades idempotently
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      workerAfter.replace(/\n\s*cache\.flushSync\?\.\(\);/, ""),
+      "utf8",
+    );
+    const outUpgradeFlush = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { encoding: "utf8" }),
+    );
+    assert.equal(outUpgradeFlush.ok, true);
+    assert.equal(outUpgradeFlush.workerPatched, true);
+    assert.match(
+      fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"),
+      /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/,
+    );
 
     // 3. Mismatched helpers in private-code-arena-build.json must fail cleanly
     fs.writeFileSync(
