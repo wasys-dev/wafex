@@ -68,6 +68,16 @@ WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
 WINESERVER_WASM64_TARGET = "/usr/local/bin/wineserver-wasm64"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
+ASOUND_CONF_TARGET = "/etc/asound.conf"
+AUDIO_ASOUND_CONF = """pcm.!default {
+    type hw
+    card 0
+}
+ctl.!default {
+    type hw
+    card 0
+}
+"""
 
 WINESERVER_WASM64_WRAPPER = """#!/bin/sh
 has_f=0
@@ -186,9 +196,9 @@ exec /usr/local/bin/wine-fast-run "$@"
 """
 
 
-def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
-    """Ensure [Software\\\\Wine\\\\Drivers] has "Graphics"="<driver>" in user.reg."""
-    target_line = f'"Graphics"="{driver}"'
+def set_user_reg_driver(reg_text: str, key: str, value: str) -> str:
+    """Ensure [Software\\\\Wine\\\\Drivers] has "<key>"="<value>" in user.reg."""
+    target_line = f'"{key}"="{value}"'
     lines = reg_text.splitlines()
     if target_line in lines:
         return reg_text
@@ -197,6 +207,7 @@ def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
     found_drv = False
     in_drv = False
     replaced = False
+    key_prefix = f'"{key}"='
     for line in lines:
         if line.startswith("[Software\\\\Wine\\\\Drivers]"):
             found_drv = True
@@ -208,7 +219,7 @@ def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
                 replaced = True
             in_drv = False
             out.append(line)
-        elif in_drv and line.startswith('"Graphics"='):
+        elif in_drv and line.startswith(key_prefix):
             out.append(target_line)
             replaced = True
         else:
@@ -222,6 +233,11 @@ def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
         out.append("[Software\\\\Wine\\\\Drivers]")
         out.append(target_line)
     return "\n".join(out) + "\n"
+
+
+def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
+    """Ensure [Software\\\\Wine\\\\Drivers] has "Graphics"="<driver>" in user.reg."""
+    return set_user_reg_driver(reg_text, "Graphics", driver)
 
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
@@ -797,6 +813,7 @@ def main() -> None:
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot)
+    audio_alsa = args.profile == "audio-probe"
 
     wow64_debs: list[Path] = []
     for raw_deb in args.wow64_deb:
@@ -930,7 +947,14 @@ def main() -> None:
             inj_bytes = sum(src_p.stat().st_size if src_p.exists() else 0 for src_p, _, _ in injections)
             if ws_src is not None:
                 inj_bytes += ws_src.stat().st_size
-            inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
+            inj_inodes = (
+                len(injections)
+                + (2 if ws_src is not None else 0)
+                + (2 if fast_fontconfig else 0)
+                + (1 if fast_wine_x11 else 0)
+                + (1 if audio_alsa else 0)
+                + (1 if args.profile else 0)
+            )
             pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
             pre_check_report["hostFreeBytes"] = free_bytes
             pre_check_report["baseSizeBytes"] = base_path.stat().st_size
@@ -959,17 +983,24 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")
                 )
-                if ext4_path_exists(out_path, WINE_USER_REG_TARGET):
-                    reg_host = tmp_dir / "user.reg"
-                    dump_ext4_file(out_path, WINE_USER_REG_TARGET, reg_host)
-                    updated_reg = set_user_reg_graphics_driver(
-                        reg_host.read_text(encoding="utf-8", errors="replace"),
-                        "x11",
-                    )
-                    reg_host.write_text(updated_reg, encoding="utf-8")
-                    verified_entries.append(
-                        write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
-                    )
+            if audio_alsa:
+                asound_file = tmp_dir / "asound.conf"
+                asound_file.write_text(AUDIO_ASOUND_CONF, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, asound_file, ASOUND_CONF_TARGET, "0100644")
+                )
+            if (fast_wine_x11 or audio_alsa) and ext4_path_exists(out_path, WINE_USER_REG_TARGET):
+                reg_host = tmp_dir / "user.reg"
+                dump_ext4_file(out_path, WINE_USER_REG_TARGET, reg_host)
+                updated_reg = reg_host.read_text(encoding="utf-8", errors="replace")
+                if fast_wine_x11:
+                    updated_reg = set_user_reg_graphics_driver(updated_reg, "x11")
+                if audio_alsa:
+                    updated_reg = set_user_reg_driver(updated_reg, "Audio", "alsa")
+                reg_host.write_text(updated_reg, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
+                )
             if ws_src is not None:
                 if ext4_path_exists(out_path, WINESERVER_TARGET) and not ext4_path_exists(out_path, WINESERVER_BACKUP):
                     bak_host = tmp_dir / "wineserver64.x86_64.bak"
@@ -1001,6 +1032,7 @@ def main() -> None:
         (["/etc/dxvk-runner-profile"] if args.profile else [])
         + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
+        + ([ASOUND_CONF_TARGET] if audio_alsa else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
     )

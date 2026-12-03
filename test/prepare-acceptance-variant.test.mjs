@@ -1560,21 +1560,42 @@ test("prepare-acceptance-variant.py supports --profile audio-probe with --dry-ru
     assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe"]);
     assert.deepEqual(drySummary.plannedWrites, [
       "/etc/dxvk-runner-profile",
+      "/etc/asound.conf",
       "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
     ]);
     assert.equal(fs.existsSync(dryOut), false);
+
+    // Seed user.reg so we also verify --profile audio-probe injects "Audio"="alsa"
+    const seedAudioDir = path.join(tmpDir, "seed-audio");
+    fs.mkdirSync(path.join(seedAudioDir, "tmp/wineprefix"), { recursive: true });
+    fs.writeFileSync(
+      path.join(seedAudioDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="x11"\n',
+    );
+    const audioBaseImg = path.join(tmpDir, "audio-base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedAudioDir, "-m", "0", "-F", audioBaseImg, "4M"],
+      { stdio: "pipe" },
+    );
 
     const outImg = path.join(tmpDir, "audio-real.ext4");
     const summary = JSON.parse(
       execFileSync(
         "python3",
-        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "audio-probe", "--pre-check"],
+        [PREPARE_SCRIPT, "--base", audioBaseImg, "--output", outImg, "--profile", "audio-probe", "--pre-check"],
         { encoding: "utf8", env: { ...process.env, BUILD_AUDIO_PROBE_SCRIPT: mockAudioBuilder } },
       ),
     );
     assert.equal(summary.profile, "audio-probe");
     assert.equal(summary.preCheck.ok, true);
     assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "audio-probe\n");
+    const asoundConf = debugfsCat(outImg, "/etc/asound.conf").toString("utf8");
+    assert.match(asoundConf, /pcm\.!default\s*\{\s*type hw\s+card 0\s*\}/);
+    assert.match(asoundConf, /ctl\.!default\s*\{\s*type hw\s+card 0\s*\}/);
+    const userReg = debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(userReg, /^"Graphics"="x11"$/m);
+    assert.match(userReg, /^"Audio"="alsa"$/m);
     assert.equal(
       debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe").toString("utf8"),
       "MZ-MOCK-AUDIO-PROBE",
