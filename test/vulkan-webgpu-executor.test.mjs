@@ -2429,3 +2429,74 @@ test("VulkanWebGPUExecutor guards zero/unpipelined VK_CMD_DISPATCH, aligns VK_CM
   assert.equal(copyBufCalls[2].doff % 4, 0);
   assert.equal(copyBufCalls[2].sz % 4, 0);
 });
+
+test("VulkanWebGPUExecutor replays pre-pass blendConstants/stencilReference and hardens drawIndirect/drawIndexedIndirect", () => {
+  const blendConsts = [];
+  const stencilRefs = [];
+  const indirectDraws = [];
+  const indexedIndirectDraws = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setIndexBuffer: () => {},
+        setBlendConstant: (c) => blendConsts.push(c),
+        setStencilReference: (r) => stencilRefs.push(r),
+        drawIndirect: (buf, off) => indirectDraws.push({ buf, off }),
+        drawIndexedIndirect: (buf, off) => indexedIndirectDraws.push({ buf, off }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x100 }, // indirect
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x40 }, // index
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    // Pre-pass blend constants (with NaN -> 0) and stencil reference must be replayed on BEGIN_RENDER_PASS
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: 0.25, g: Number.NaN, b: 0.5, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, reference: 0x5a },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    // drawCount=0 and unbound-index drawIndexedIndirect must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, bufferId: 1, offset: 0, drawCount: 0, stride: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 1, offset: 0, drawCount: 1, stride: 20 },
+    // Valid drawIndirect (count=2, stride=20, offset=4 -> 4, 24)
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, bufferId: 1, offset: 4, drawCount: 2, stride: 20 },
+    // Bind index buffer then drawIndexedIndirect (count=2, stride=24, offset=8 -> 8, 32)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 0, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 1, offset: 8, drawCount: 2, stride: 24 },
+    // CLEAR_ATTACHMENTS must preserve blendConsts & stencilReference across pass reopen
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: 0, r: 0, g: 0, b: 0, a: 1, depth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(blendConsts, [
+    { r: 0.25, g: 0, b: 0.5, a: 1.0 },
+    { r: 0.25, g: 0, b: 0.5, a: 1.0 },
+  ]);
+  assert.deepEqual(stencilRefs, [0x5a, 0x5a]);
+  assert.deepEqual(indirectDraws.map((d) => d.off), [4, 24]);
+  assert.deepEqual(indexedIndirectDraws.map((d) => d.off), [8, 32]);
+});

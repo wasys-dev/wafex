@@ -1534,6 +1534,8 @@ export function createVulkanWebGPUExecutor({
     const cmdBoundVertexBuffers = new Map();
     let cmdViewport = null;
     let cmdScissor = null;
+    let cmdBlendConstant = null;
+    let cmdStencilReference = null;
     let activeRenderPassImageIds = [];
     const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
     const cmdBoundIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
@@ -1632,6 +1634,8 @@ export function createVulkanWebGPUExecutor({
         cmdBoundIndexBuffer.offset = 0;
         cmdViewport = null;
         cmdScissor = null;
+        cmdBlendConstant = null;
+        cmdStencilReference = null;
         activeRenderPassImageIds = [];
         dynamicState = resetDynamicState();
       }
@@ -1734,6 +1738,12 @@ export function createVulkanWebGPUExecutor({
         }
         if (renderPass && cmdViewport) applyViewportToPass(renderPass, cmdViewport);
         if (renderPass && cmdScissor) applyScissorToPass(renderPass, cmdScissor);
+        if (renderPass && cmdBlendConstant && typeof renderPass.setBlendConstant === "function") {
+          renderPass.setBlendConstant(cmdBlendConstant);
+        }
+        if (renderPass && cmdStencilReference !== null && typeof renderPass.setStencilReference === "function") {
+          renderPass.setStencilReference(cmdStencilReference);
+        }
       } catch {
         renderPass = null;
         activeRenderPassDesc = null;
@@ -3845,11 +3855,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (buf && typeof renderPass?.drawIndirect === "function") {
+          if (buf && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
             runDrawSafe(() => {
-              const stride = cmd.stride || 16;
+              const stride = Math.max(16, (cmd.stride || 16) & ~3);
+              const baseOff = cmd.offset || 0;
               for (let i = 0; i < cmd.drawCount; i++) {
-                renderPass.drawIndirect(buf, cmd.offset + i * stride);
+                renderPass.drawIndirect(buf, (baseOff + i * stride) & ~3);
               }
             });
           }
@@ -3857,11 +3868,32 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (buf && typeof renderPass?.drawIndexedIndirect === "function") {
+          if (
+            buf &&
+            cmd.drawCount > 0 &&
+            cmdBoundIndexBuffer.buf &&
+            typeof renderPass?.drawIndexedIndirect === "function"
+          ) {
             runDrawSafe(() => {
-              const stride = cmd.stride || 20;
+              if (
+                typeof renderPass.setIndexBuffer === "function" &&
+                (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
+                  passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
+                  passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
+              ) {
+                passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
+                passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
+                passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
+                renderPass.setIndexBuffer(
+                  cmdBoundIndexBuffer.buf,
+                  cmdBoundIndexBuffer.indexFormat,
+                  cmdBoundIndexBuffer.offset,
+                );
+              }
+              const stride = Math.max(20, (cmd.stride || 20) & ~3);
+              const baseOff = cmd.offset || 0;
               for (let i = 0; i < cmd.drawCount; i++) {
-                renderPass.drawIndexedIndirect(buf, cmd.offset + i * stride);
+                renderPass.drawIndexedIndirect(buf, (baseOff + i * stride) & ~3);
               }
             });
           }
@@ -3879,13 +3911,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS:
+          cmdBlendConstant = {
+            r: Number.isFinite(cmd.r) ? cmd.r : 0,
+            g: Number.isFinite(cmd.g) ? cmd.g : 0,
+            b: Number.isFinite(cmd.b) ? cmd.b : 0,
+            a: Number.isFinite(cmd.a) ? cmd.a : 0,
+          };
           if (renderPass && typeof renderPass.setBlendConstant === "function") {
-            renderPass.setBlendConstant({ r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a });
+            renderPass.setBlendConstant(cmdBlendConstant);
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE:
+          cmdStencilReference = cmd.reference >>> 0;
           if (renderPass && typeof renderPass.setStencilReference === "function") {
-            renderPass.setStencilReference(cmd.reference >>> 0);
+            renderPass.setStencilReference(cmdStencilReference);
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE: {
