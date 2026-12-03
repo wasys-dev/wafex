@@ -10,6 +10,7 @@ import glob
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 
 
@@ -65,6 +66,10 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
     return details
 
 
+_WHDR_DONE_RE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
+_AUDIO_STATUS_LINE_RE = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
+
+
 def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | None:
     ws = summary.get("wineserver")
     info: dict[str, object] = dict(ws) if isinstance(ws, dict) else {}
@@ -73,10 +78,105 @@ def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | 
         ("wineserverMode", "mode"),
         ("wineserver_ready", "ready"),
         ("wineserver_elapsed_s", "elapsed_s"),
+        ("wineserver_pid", "pid"),
+        ("wineserver_reason", "reason"),
+        ("wineserver_sock", "sock"),
+        ("wineserver_wasm64", "wasm64"),
+        ("wineserverWasm64", "wasm64"),
     ):
         if dst_key not in info and summary.get(src_key) is not None:
             info[dst_key] = summary[src_key]
-    return info if any(info.get(k) is not None for k in ("mode", "ready", "elapsed_s", "sock", "reason")) else None
+    if "exited" not in info:
+        diag = summary.get("diag_failures")
+        if isinstance(diag, list):
+            for entry in diag:
+                if isinstance(entry, str) and entry.startswith("DXVK_WINESERVER_EXITED"):
+                    info["exited"] = entry
+                    break
+    return (
+        info
+        if any(info.get(k) is not None for k in ("mode", "ready", "elapsed_s", "sock", "reason", "pid", "wasm64", "exited"))
+        else None
+    )
+
+
+def _extract_audio_probe_info(summary: dict[str, object]) -> dict[str, object] | None:
+    open_ok = False
+    write_ok = False
+    probe_ok = False
+    whdr_done: bool | None = None
+    audio_status: str | None = None
+    audio_summary: dict[str, object] | None = None
+    seen = False
+
+    if isinstance(summary.get("audio_status"), str):
+        audio_status = summary["audio_status"].strip()
+        seen = True
+    if isinstance(summary.get("audio_summary"), dict) and summary["audio_summary"]:
+        audio_summary = dict(summary["audio_summary"])
+        seen = True
+    if isinstance(summary.get("whdr_done"), bool):
+        whdr_done = summary["whdr_done"]
+        seen = True
+
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if not isinstance(r, dict):
+                continue
+            if isinstance(r.get("audio_status"), str) and r["audio_status"].strip():
+                audio_status = r["audio_status"].strip()
+                seen = True
+            if isinstance(r.get("whdr_done"), bool):
+                whdr_done = r["whdr_done"]
+                seen = True
+            markers = r.get("markers")
+            if isinstance(markers, list):
+                for m in markers:
+                    ms = str(m)
+                    if ms == "AUDIO_PROBE_OPEN_OK":
+                        open_ok = True
+                        seen = True
+                    elif ms == "AUDIO_PROBE_WRITE_OK":
+                        write_ok = True
+                        seen = True
+                    elif ms == "AUDIO_PROBE_OK":
+                        probe_ok = True
+                        seen = True
+                    elif (wm := _WHDR_DONE_RE.search(ms)):
+                        whdr_done = wm.group(1) == "1"
+                        seen = True
+            console_text = r.get("console_text")
+            if isinstance(console_text, str) and console_text:
+                if "AUDIO_PROBE_OPEN_OK" in console_text:
+                    open_ok = True
+                    seen = True
+                if "AUDIO_PROBE_WRITE_OK" in console_text:
+                    write_ok = True
+                    seen = True
+                if "AUDIO_PROBE_OK" in console_text:
+                    probe_ok = True
+                    seen = True
+                if (wm := _WHDR_DONE_RE.search(console_text)):
+                    whdr_done = wm.group(1) == "1"
+                    seen = True
+                if audio_status is None and (am := _AUDIO_STATUS_LINE_RE.search(console_text)):
+                    audio_status = am.group(1).strip()
+                    seen = True
+
+    if not seen:
+        return None
+    info: dict[str, object] = {
+        "open_ok": open_ok,
+        "write_ok": write_ok,
+        "whdr_done": whdr_done,
+        "probe_ok": probe_ok,
+    }
+    if audio_status is not None:
+        info["audio_status"] = audio_status
+    if audio_summary is not None:
+        info["audio_summary"] = audio_summary
+    return info
 
 
 def extract_run_row(
@@ -121,6 +221,9 @@ def extract_run_row(
     ws_info = _extract_wineserver_info(summary)
     if ws_info is not None:
         row["wineserver"] = ws_info
+    audio_info = _extract_audio_probe_info(summary)
+    if audio_info is not None:
+        row["audio_probe"] = audio_info
     return row
 
 
@@ -245,14 +348,47 @@ def _format_wineserver_cell(ws: object) -> str:
     elapsed_str: str | None = None
     if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
         elapsed_str = f"{float(elapsed):.2f}s"
-    prefix = str(mode) if mode is not None else ("ready" if ready is True else ("fail" if ready is False else None))
+    prefix = (
+        str(mode)
+        if mode is not None
+        else (
+            "wasm64"
+            if ws.get("wasm64") is True
+            else ("ready" if ready is True else ("fail" if ready is False else None))
+        )
+    )
     if prefix is not None and elapsed_str is not None:
         return f"{prefix}/{elapsed_str}"
+    if prefix is not None and ws.get("exited") is not None:
+        return f"{prefix}/exited"
     if prefix is not None:
         return prefix
     if elapsed_str is not None:
         return elapsed_str
     return "-"
+
+
+def _format_audio_probe_cell(audio: object) -> str:
+    if not isinstance(audio, dict):
+        return "-"
+    parts: list[str] = []
+    if audio.get("open_ok"):
+        parts.append("open")
+    if audio.get("write_ok"):
+        parts.append("write")
+    if audio.get("whdr_done") is not None:
+        parts.append(f"whdr={1 if audio['whdr_done'] else 0}")
+    if audio.get("probe_ok"):
+        parts.append("ok")
+    summary_dict = audio.get("audio_summary")
+    if isinstance(summary_dict, dict):
+        if "frames" in summary_dict:
+            parts.append(f"frames={summary_dict['frames']}")
+        elif "state" in summary_dict:
+            parts.append(f"state={summary_dict['state']}")
+    elif isinstance(audio.get("audio_status"), str) and audio["audio_status"] and not parts:
+        parts.append(audio["audio_status"])
+    return "/".join(parts) if parts else "-"
 
 
 def format_markdown_report(
@@ -266,6 +402,7 @@ def format_markdown_report(
     has_timing = any(isinstance(row.get("timing"), dict) for row in rows)
     has_code_cache = any(isinstance(row.get("codeCacheStats"), dict) for row in rows)
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
+    has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
 
     headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
     aligns = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
@@ -277,6 +414,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_wineserver:
         headers.append("wineserver")
+        aligns.append("---")
+    if has_audio_probe:
+        headers.append("audio_probe")
         aligns.append("---")
     headers.append("ok")
     aligns.append("---")
@@ -305,6 +445,8 @@ def format_markdown_report(
             cells.append(_format_code_cache_cell(row.get("codeCacheStats")))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
+        if has_audio_probe:
+            cells.append(_format_audio_probe_cell(row.get("audio_probe")))
         cells.append(ok_str)
         lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])

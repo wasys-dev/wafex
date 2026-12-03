@@ -717,6 +717,52 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("### Top-3 `[fex-slow-sys]` Syscalls", md)
             self.assertIn("| `0` | 8000ms (2x) | 2000ms (1x) | -6000ms |", md)
 
+    def test_audio_probe_and_wineserver_wasm64_telemetry(self) -> None:
+        log = "\n".join(
+            [
+                "[+  0.05s] [DXVK] wineserver=/usr/local/bin/wineserver-wasm64 wineserver_mode=wasm64",
+                "[+  0.06s] [DXVK] DXVK_WINESERVER_PID=42",
+                "[+  0.08s] [DXVK] DXVK_WINESERVER_READY=1 elapsed=0.02s",
+                "[+  0.09s] [DXVK] DXVK_WINESERVER_SOCK=/tmp/wine-1000/server-1-2/socket",
+                "[+  1.10s] [APP] AUDIO_PROBE_OPEN_OK",
+                "[+  1.20s] [APP] AUDIO_PROBE_WRITE_OK",
+                "[+  1.30s] [APP] AUDIO_PROBE_WHDR_DONE=1",
+                "[+  1.40s] [APP] AUDIO_PROBE_OK",
+                "[+  1.45s] AUDIO_STATUS: state=running frames=256 rate=48000",
+                "[+  1.50s] [DXVK] DXVK_WINESERVER_EXITED status=0 phase=app",
+                "DXVK_APP_EXIT=0 elapsed=1.50s",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        ws = rep["wineserver"]
+        self.assertTrue(ws["ready"])
+        self.assertAlmostEqual(ws["elapsed_s"], 0.02)
+        self.assertEqual(ws["mode"], "wasm64")
+        self.assertTrue(ws["wasm64"])
+        self.assertEqual(ws["pid"], 42)
+        self.assertEqual(ws["exited"], {"status": 0, "phase": "app"})
+
+        ap = rep["audio_probe"]
+        self.assertIsNotNone(ap)
+        self.assertTrue(ap["open_ok"])
+        self.assertTrue(ap["write_ok"])
+        self.assertTrue(ap["whdr_done"])
+        self.assertTrue(ap["probe_ok"])
+        self.assertEqual(ap["audio_status"], "state=running frames=256 rate=48000")
+        self.assertEqual(ap["audio_status_kv"]["frames"], "256")
+        self.assertEqual(ap["fail_markers"], [])
+        self.assertEqual(
+            [m["name"] for m in rep["milestones"]],
+            ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+        )
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Wineserver Diagnostics", md)
+        self.assertIn("pid: `42`, wasm64: `True`", md)
+        self.assertIn("### Audio Probe Telemetry", md)
+        self.assertIn("- open_ok: `True`, write_ok: `True`, whdr_done: `True`, probe_ok: `True`", md)
+        self.assertIn("- audio_status: `state=running frames=256 rate=48000`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
