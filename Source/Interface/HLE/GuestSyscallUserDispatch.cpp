@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestSyscallUserDispatch.h"
 #include "FEXWasm/UserMemory.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <limits>
@@ -23,11 +24,15 @@ struct SyscallUserDispatchState {
 
 std::mutex g_sud_mutex;
 std::unordered_map<const void*, SyscallUserDispatchState> g_sud_per_frame;
+std::atomic<uint32_t> g_sud_enabled_frames {0};
 thread_local SyscallUserDispatchState g_sud_tls_fallback {};
 
 SyscallUserDispatchState GetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame) noexcept {
   if (!Frame) {
     return g_sud_tls_fallback;
+  }
+  if (g_sud_enabled_frames.load(std::memory_order_acquire) == 0) {
+    return SyscallUserDispatchState {};
   }
   std::lock_guard<std::mutex> Lock(g_sud_mutex);
   const auto It = g_sud_per_frame.find(Frame);
@@ -41,9 +46,16 @@ void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUs
   }
   std::lock_guard<std::mutex> Lock(g_sud_mutex);
   if (!State.Enabled) {
-    g_sud_per_frame.erase(Frame);
+    if (g_sud_per_frame.erase(Frame) != 0) {
+      g_sud_enabled_frames.fetch_sub(1, std::memory_order_release);
+    }
   } else {
-    g_sud_per_frame[Frame] = State;
+    auto [It, Inserted] = g_sud_per_frame.emplace(Frame, State);
+    if (!Inserted) {
+      It->second = State;
+    } else {
+      g_sud_enabled_frames.fetch_add(1, std::memory_order_release);
+    }
   }
 }
 
@@ -69,6 +81,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
   }
 
   if (SelectorGuestAddr != 0) {
+    if (SelectorGuestAddr > std::numeric_limits<std::uintptr_t>::max()) {
+      return static_cast<std::uint64_t>(-EINVAL);
+    }
     std::uint8_t SelectorProbe = 0;
     if (FEXWasmCopyFromUser(
           &SelectorProbe,

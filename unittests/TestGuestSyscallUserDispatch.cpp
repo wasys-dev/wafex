@@ -42,6 +42,8 @@ int main() {
   CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, std::numeric_limits<uint64_t>::max() - 8, 16, 0) ==
         static_cast<uint64_t>(-EINVAL));
   CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0x1000, 0, 0) == static_cast<uint64_t>(-EINVAL));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0x1000, 0) == static_cast<uint64_t>(-EINVAL));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0, 0x1000) == static_cast<uint64_t>(-EINVAL));
 
   // Unreadable selector fails validation.
   uint8_t selector = 1;
@@ -79,6 +81,13 @@ int main() {
   CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0, 0, SelAddr) == 0);
   CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
   FEXWasmClearSyscallUserDispatchForThread(FrameA);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+
+  // SelectorGuestAddr == 0 with PR_SYS_DISPATCH_ON always dispatches outside allowed range.
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0x700000ULL, 0x1000ULL, 0) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x700500ULL) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0, 0) == 0);
   CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
 
   return 0;
