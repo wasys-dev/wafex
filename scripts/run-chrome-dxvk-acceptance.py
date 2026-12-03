@@ -82,15 +82,20 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
     "input-probe": [
         "INPUT_PROBE_OK",
     ],
+    "audio-probe": [
+        "AUDIO_PROBE_OPEN_OK",
+        "AUDIO_PROBE_WRITE_OK",
+        "AUDIO_PROBE_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
-PROBE_PROFILES = {"wow64-probe", "input-probe"}
+PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe"}
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
-_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _DXVK_TIMING_RE = re.compile(
     r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -555,6 +560,9 @@ def evaluate_acceptance(
             top_cc_stats = round_cc_list[-1]
     if top_cc_stats is not None:
         summary["codeCacheStats"] = top_cc_stats
+    audio_status = payload.get("audio_status")
+    if isinstance(audio_status, str) and audio_status.strip():
+        summary["audio_status"] = audio_status.strip()
     return len(failures) == 0, failures, summary
 
 
@@ -692,12 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-gpu-presents",
         type=int,
         default=None,
-        help="Minimum #gpu-status presents count (default: 0 for wow64-probe/input-probe, 1 otherwise)",
+        help="Minimum #gpu-status presents count (default: 0 for wow64-probe/input-probe/audio-probe, 1 otherwise)",
     )
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
@@ -776,15 +784,16 @@ _CANVAS_STATS_JS = """() => {
   const c = document.querySelector('#fex-display');
   const ds = document.querySelector('#display-status')?.textContent || '';
   const gs = document.querySelector('#gpu-status')?.textContent || '';
+  const as = document.querySelector('#audio-status')?.textContent || '';
   const res = document.querySelector('#result')?.textContent || '';
   const m = ds.match(/presents=(\\d+)/);
   const presents = m ? Number(m[1]) : 0;
   if (!c || c.width === 0 || c.height === 0) {
-    return { width: 0, height: 0, nonZero: 0, sum: 0, uniq: 0, hash: '', presents, ds, gs, res };
+    return { width: 0, height: 0, nonZero: 0, sum: 0, uniq: 0, hash: '', presents, ds, gs, as, res };
   }
   const ctx = c.getContext('2d');
   if (!ctx) {
-    return { width: c.width, height: c.height, nonZero: -1, sum: 0, uniq: 0, hash: 'no2d', presents, ds, gs, res };
+    return { width: c.width, height: c.height, nonZero: -1, sum: 0, uniq: 0, hash: 'no2d', presents, ds, gs, as, res };
   }
   const img = ctx.getImageData(0, 0, c.width, c.height);
   const d = img.data;
@@ -804,7 +813,7 @@ _CANVAS_STATS_JS = """() => {
   }
   return {
     width: c.width, height: c.height, nonZero, sum, uniq: uniqSet.size,
-    hash: h.toString(16).padStart(8, '0'), presents, ds, gs, res
+    hash: h.toString(16).padStart(8, '0'), presents, ds, gs, as, res
   };
 }"""
 
@@ -1310,6 +1319,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         "stalled": stalled,
         "console_text": all_text,
         "gpu_status": st.get("gs") or "",
+        "audio_status": st.get("as") or "",
         "canvas_non_zero": st.get("nonZero"),
         "page_errors": page_errors,
         "rounds": rounds_data if isinstance(rounds_data, list) else [],
@@ -1328,6 +1338,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
+    if args.profile == "audio-probe" or (st.get("as") or "").strip():
+        print("AUDIO_STATUS:", st.get("as") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
     cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
     if cc_line is not None:

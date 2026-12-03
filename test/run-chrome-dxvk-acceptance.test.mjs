@@ -2045,3 +2045,85 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py supports audio-probe profile without gpu_presents and surfaces AUDIO_PROBE_*_FAIL & audio_status", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-audio-probe-"));
+  try {
+    const passJson = path.join(dir, "audio-pass.json");
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        audio_status: "state=running frames=4410",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "audio-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.profile, "audio-probe");
+    assert.equal(passSummary.gpu_presents, 0);
+    assert.equal(passSummary.audio_status, "state=running frames=4410");
+    assert.equal(passSummary.rounds[0].pixel_ok, null);
+
+    const failJson = path.join(dir, "audio-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_FAIL=0x00000002"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_FAIL=0x00000002\nDXVK_APP_EXIT=0\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "audio-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): AUDIO_PROBE_OPEN_FAIL=0x00000002/);
+    assert.match(failRes.stderr, /missing required marker: AUDIO_PROBE_OK/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

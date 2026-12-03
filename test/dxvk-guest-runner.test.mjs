@@ -140,6 +140,23 @@ test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () =>
   assert.match(src, /\{"input-probe",\s*"C:\\\\windows\\\\system32\\\\input_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\input-probe\.exe",\s*"INPUT_PROBE_OK",\s*"INPUT_PROBE_OK"\}/);
 });
 
+test("dxvk-guest-runner.c registers audio-probe profile and AUDIO_PROBE_*_FAIL markers", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"audio-probe",\s*"C:\\\\windows\\\\system32\\\\audio_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\audio-probe\.exe",\s*"AUDIO_PROBE_OK",\s*"AUDIO_PROBE_OK"\}/,
+  );
+  for (const marker of [
+    "AUDIO_PROBE_OPEN_FAIL",
+    "AUDIO_PROBE_PREPARE_FAIL",
+    "AUDIO_PROBE_WRITE_FAIL",
+    "AUDIO_PROBE_UNPREPARE_FAIL",
+    "AUDIO_PROBE_CLOSE_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+});
+
 test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(

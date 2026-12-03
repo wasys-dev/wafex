@@ -38,6 +38,7 @@ static const struct runner_profile k_profiles[] = {
   {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
   {"wow64-probe", "C:\\windows\\system32\\wow64_probe.exe", "C:\\windows\\system32\\wow64-probe.exe", "WOW64_PROBE_OK", "WOW64_PROBE_OK"},
   {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
+  {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -539,6 +540,11 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX9_CUBE_ENDSCENE_FAIL",
           "DX9_CUBE_FRAME0_FAIL",
           "DX9_CUBE_PRESENT_FAIL",
+          "AUDIO_PROBE_OPEN_FAIL",
+          "AUDIO_PROBE_PREPARE_FAIL",
+          "AUDIO_PROBE_WRITE_FAIL",
+          "AUDIO_PROBE_UNPREPARE_FAIL",
+          "AUDIO_PROBE_CLOSE_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {
