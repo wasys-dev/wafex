@@ -269,14 +269,13 @@ static wl_data_device* fexfn_impl_libwayland_client_fex_wl_data_device_manager_g
 static void fexfn_impl_libwayland_client_fex_wl_data_source_offer(
     wl_data_source* src, const char* mime_type) {
   if (!mime_type) return;
-  auto buf = AllocHostBuf<char>(256);
+  char buf[256] = {};
   size_t out_len = 0;
-  if (!buf ||
-      FEXWasmReadThunkString(buf.get(), reinterpret_cast<uint64_t>(mime_type), 256, &out_len) ==
-          FEXWasmThunkStringReadResult::GuestFault) {
+  if (FEXWasmReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
+      FEXWasmThunkStringReadResult::GuestFault) {
     return;
   }
-  ::fex_wl_data_source_offer(src, buf.get());
+  ::fex_wl_data_source_offer(src, buf);
 }
 static void fexfn_impl_libwayland_client_fex_wl_data_source_destroy(wl_data_source* src) {
   ::fex_wl_data_source_destroy(src);
@@ -288,14 +287,13 @@ static void fexfn_impl_libwayland_client_fex_wl_data_device_set_selection(
 static void fexfn_impl_libwayland_client_fex_wl_data_offer_receive(
     wl_data_offer* offer, const char* mime_type, int32_t fd) {
   if (!mime_type) return;
-  auto buf = AllocHostBuf<char>(256);
+  char buf[256] = {};
   size_t out_len = 0;
-  if (!buf ||
-      FEXWasmReadThunkString(buf.get(), reinterpret_cast<uint64_t>(mime_type), 256, &out_len) ==
-          FEXWasmThunkStringReadResult::GuestFault) {
+  if (FEXWasmReadThunkString(buf, reinterpret_cast<uint64_t>(mime_type), sizeof(buf), &out_len) ==
+      FEXWasmThunkStringReadResult::GuestFault) {
     return;
   }
-  ::fex_wl_data_offer_receive(offer, buf.get(), fd);
+  ::fex_wl_data_offer_receive(offer, buf, fd);
 }
 static void fexfn_impl_libwayland_client_fex_wl_data_offer_destroy(wl_data_offer* offer) {
   ::fex_wl_data_offer_destroy(offer);

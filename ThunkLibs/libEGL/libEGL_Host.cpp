@@ -42,23 +42,30 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglInitialize(EGLDisplay d, EGLint* maj,
 }
 static EGLBoolean fexfn_impl_libEGL_fex_eglTerminate(EGLDisplay d) { return ::fex_eglTerminate(d); }
 static EGLBoolean fexfn_impl_libEGL_fex_eglChooseConfig(EGLDisplay d, const EGLint* a, EGLConfig* c, EGLint s, EGLint* n) {
-  HostBuf<EGLConfig> local_configs;
+  EGLConfig stack_configs[16] = {};
+  HostBuf<EGLConfig> heap_configs;
+  EGLConfig* cfg_ptr = nullptr;
   if (c && s > 0) {
-    local_configs = AllocHostBuf<EGLConfig>(static_cast<size_t>(s));
-    if (!local_configs) {
-      return EGL_FALSE;
+    if (s <= 16) {
+      cfg_ptr = stack_configs;
+    } else {
+      heap_configs = AllocHostBuf<EGLConfig>(static_cast<size_t>(s));
+      if (!heap_configs) {
+        return EGL_FALSE;
+      }
+      cfg_ptr = heap_configs.get();
     }
   }
   EGLint local_n = 0;
   const EGLBoolean ok = ::fex_eglChooseConfig(
-      d, a, local_configs ? local_configs.get() : nullptr, s, n ? &local_n : nullptr);
+      d, a, cfg_ptr, s, n ? &local_n : nullptr);
   if (ok == EGL_TRUE) {
     if (n && !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(n), &local_n, sizeof(local_n))) {
       return EGL_FALSE;
     }
     if (c && s > 0 && local_n > 0) {
       const EGLint copy_count = std::min(s, local_n);
-      if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), local_configs.get(),
+      if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), cfg_ptr,
                                    static_cast<size_t>(copy_count) * sizeof(EGLConfig))) {
         return EGL_FALSE;
       }
