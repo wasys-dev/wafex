@@ -986,6 +986,24 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         healthy_rep = mod.parse_boot_log_text("CODE_CACHE_STATS: " + json.dumps(healthy_list) + "\n")
         self.assertIsNone(healthy_rep["code_cache_diagnostics"])
 
+    def test_dxvk_runner_start_marker_does_not_false_positive_probe_ok(self) -> None:
+        log = "\n".join(
+            [
+                r"Round 1: DXVK_RUNNER_START mode=dxvk profile=audio-probe pe=C:\windows\system32\audio_probe.exe marker=AUDIO_PROBE_OK",
+                "Round 1: [APP] AUDIO_PROBE_OPEN_OK",
+                "RuntimeError: unreachable",
+                "    at wasm://wasm/0257b66a:wasm-function[1196]:0x276ef1",
+                "AUDIO_STATUS: streams=0 frames=0",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        ap = rep["audio_probe"]
+        self.assertTrue(ap["open_ok"])
+        self.assertFalse(ap["write_ok"])
+        self.assertFalse(ap["probe_ok"])
+        self.assertEqual(ap["audio_status"], "streams=0 frames=0")
+        self.assertEqual([m["name"] for m in rep["milestones"]], ["AUDIO_PROBE_OPEN_OK"])
+
 
 if __name__ == "__main__":
     unittest.main()

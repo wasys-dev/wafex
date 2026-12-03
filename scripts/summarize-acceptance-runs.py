@@ -600,6 +600,22 @@ def _format_host_mem_cell(hm: object) -> str:
     return f"{rss_str}/{swap_str} MiB"
 
 
+def _format_input_probe_cell(row: dict[str, object]) -> str:
+    ins = row.get("input_summary")
+    if isinstance(ins, dict) and ins:
+        parts: list[str] = []
+        if "events" in ins:
+            parts.append(f"events={ins['events']}")
+        if "state" in ins:
+            parts.append(f"state={ins['state']}")
+        if parts:
+            return "/".join(parts)
+    status = row.get("input_status")
+    if isinstance(status, str) and status:
+        return status
+    return "-"
+
+
 def _format_audio_probe_cell(audio: object) -> str:
     if not isinstance(audio, dict):
         return "-"
@@ -641,6 +657,10 @@ def format_markdown_report(
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
+    has_input_probe = any(
+        isinstance(row.get("input_summary"), dict) or (isinstance(row.get("input_status"), str) and row["input_status"])
+        for row in rows
+    )
 
     headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
     aligns = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
@@ -664,6 +684,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_audio_probe:
         headers.append("audio_probe")
+        aligns.append("---")
+    if has_input_probe:
+        headers.append("input_probe")
         aligns.append("---")
     headers.append("ok")
     aligns.append("---")
@@ -700,6 +723,8 @@ def format_markdown_report(
             cells.append(_format_host_mem_cell(row.get("host_mem")))
         if has_audio_probe:
             cells.append(_format_audio_probe_cell(row.get("audio_probe")))
+        if has_input_probe:
+            cells.append(_format_input_probe_cell(row))
         cells.append(ok_str)
         lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])

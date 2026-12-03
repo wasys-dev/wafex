@@ -34,7 +34,7 @@ RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
 RE_MILESTONE = re.compile(
-    r"\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
+    r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
 )
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
@@ -240,6 +240,29 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         wineserver_info["mode"] = parsed_acc["wineserver_mode"]
                     if isinstance(parsed_acc.get("chrome_low_mem"), bool):
                         chrome_low_mem = parsed_acc["chrome_low_mem"]
+                    acc_hm = parsed_acc.get("host_mem")
+                    if isinstance(acc_hm, dict) and not host_mem_samples:
+                        hm_fallback = {
+                            k: float(acc_hm[k])
+                            for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")
+                            if isinstance(acc_hm.get(k), (int, float)) and not isinstance(acc_hm.get(k), bool)
+                        }
+                        if hm_fallback:
+                            host_mem_samples.append(
+                                {
+                                    **({"mem_available_mib": hm_fallback["min_mem_available_mib"]} if "min_mem_available_mib" in hm_fallback else {}),
+                                    **({"swap_used_mib": hm_fallback["peak_swap_used_mib"]} if "peak_swap_used_mib" in hm_fallback else {}),
+                                    **({"chrome_rss_mib": hm_fallback["peak_chrome_rss_mib"]} if "peak_chrome_rss_mib" in hm_fallback else {}),
+                                }
+                            )
+                    if isinstance(parsed_acc.get("audio_status"), str) and parsed_acc["audio_status"].strip() and audio_status_str is None:
+                        audio_status_str = parsed_acc["audio_status"].strip()
+                        audio_status_kv = parse_kv_fields(audio_status_str) or None
+                        seen_audio_telemetry = True
+                    if isinstance(parsed_acc.get("input_status"), str) and parsed_acc["input_status"].strip() and input_status_str is None:
+                        input_status_str = parsed_acc["input_status"].strip()
+                        input_status_kv = parse_kv_fields(input_status_str) or None
+                        seen_input_telemetry = True
             except json.JSONDecodeError:
                 pass
         if m := RE_WINESERVER_MODE.search(line):
@@ -274,7 +297,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 {"xwayland_s": xw_t, "explorer_s": exp_t, "app_s": app_t}
             )
 
-        if m := RE_MILESTONE.search(line):
+        if "DXVK_RUNNER_START" not in line and (m := RE_MILESTONE.search(line)):
             name = m.group(1)
             val = m.group(2)
             if name not in seen_milestones:
