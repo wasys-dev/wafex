@@ -1523,6 +1523,7 @@ export function createVulkanWebGPUExecutor({
     let renderPass = null;
     let activeRenderPassDesc = null;
     let activeRenderPassFormat = format;
+    let activeRenderPassDepthFormat = null;
     let computePass = null;
     let activeGraphicsPipeline = null;
     let activeGraphicsPipelineEntry = null;
@@ -1622,6 +1623,7 @@ export function createVulkanWebGPUExecutor({
         encoder = null;
         didRecordEncoderWork = false;
         activeRenderPassFormat = format;
+        activeRenderPassDepthFormat = null;
         invalidateFrameSwapchain();
         pushSlotIndex = 0;
         didDrawSincePush = false;
@@ -1887,6 +1889,7 @@ export function createVulkanWebGPUExecutor({
       resetRenderPassCache();
       activeRenderPassDesc = null;
       activeRenderPassFormat = format;
+      activeRenderPassDepthFormat = null;
       activeGraphicsPipeline = null;
       activeGraphicsPipelineEntry = null;
       resolvePendingQueries();
@@ -2392,8 +2395,15 @@ export function createVulkanWebGPUExecutor({
       const passHasDepth = !activeRenderPassDesc || Boolean(activeRenderPassDesc.depthStencilAttachment);
       const stripDepthForColorPass =
         !passHasDepth && Boolean(entry.pipelineDesc.depthStencil) && dynamicState.depthTestEnable !== true;
+      const needsDepthFormatOverride = Boolean(
+        passHasDepth &&
+          activeRenderPassDepthFormat &&
+          entry.pipelineDesc.depthStencil &&
+          entry.pipelineDesc.depthStencil.format !== activeRenderPassDepthFormat,
+      );
       const hasOverride =
         needsFormatOverride ||
+        needsDepthFormatOverride ||
         hasDynamicStrides ||
         negViewportY ||
         stripDepthForColorPass ||
@@ -2424,7 +2434,7 @@ export function createVulkanWebGPUExecutor({
       const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
       const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
       const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2446,13 +2456,17 @@ export function createVulkanWebGPUExecutor({
           dynamicState.depthTestEnable === true ||
           dynamicState.depthWriteEnable !== null ||
           dynamicState.depthCompare !== null ||
-          dynamicState.stencilTestEnable !== null
+          dynamicState.stencilTestEnable !== null ||
+          needsDepthFormatOverride
         ) {
           depthStencil = depthStencil || {
-            format: "depth24plus",
+            format: activeRenderPassDepthFormat || "depth24plus",
             depthWriteEnabled: true,
             depthCompare: "less-equal",
           };
+          if (needsDepthFormatOverride) {
+            depthStencil.format = activeRenderPassDepthFormat;
+          }
           if (dynamicState.depthWriteEnable !== null) {
             depthStencil.depthWriteEnabled = dynamicState.depthWriteEnable;
           }
@@ -3738,6 +3752,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               : (scTex?.height > 0 ? Math.min(rpHeight, scTex.height) : rpHeight),
           );
           const useDepth = renderPassUsesDepth(cmdIndex);
+          activeRenderPassDepthFormat = useDepth ? "depth24plus" : null;
           const depthStencilAttachment = useDepth
             ? {
                 view: ensureDepthView(activeRenderPassWidth, activeRenderPassHeight),
@@ -3824,6 +3839,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const depthView = hasDepth
             ? (resolvedDepthView ?? ensureDepthView(activeRenderPassWidth, activeRenderPassHeight))
             : null;
+          activeRenderPassDepthFormat = depthView ? (depthMeta?.format ?? "depth24plus") : null;
           const depthStencilAttachment = depthView
             ? {
                 view: depthView,
@@ -4338,6 +4354,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
           const savedRpImages = activeRenderPassImageIds;
+          const savedRpDepthFormat = activeRenderPassDepthFormat;
           endCompute();
           endRender();
           const sanitizedClear = sanitizeClearColor(cmd);
@@ -4362,8 +4379,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     ...savedDesc.depthStencilAttachment,
                     depthLoadOp: "clear",
                     depthClearValue: depthVal,
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      : {}),
                   }
-                : { ...savedDesc.depthStencilAttachment, depthLoadOp: "load" }
+                : {
+                    ...savedDesc.depthStencilAttachment,
+                    depthLoadOp: "load",
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      : {}),
+                  }
               : undefined;
             const clearPass = enc.beginRenderPass({
               colorAttachments,
@@ -4380,11 +4406,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     depthStencilAttachment: {
                       ...savedDesc.depthStencilAttachment,
                       depthLoadOp: "load",
+                      ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                        ? { stencilLoadOp: "load" }
+                        : {}),
                     },
                   }
                 : {}),
             };
             beginRenderPassSafe(reopenDesc);
+            activeRenderPassDepthFormat = savedRpDepthFormat;
             activeRenderPassImageIds = savedRpImages;
             for (const imgId of savedRpImages) markImageWritten(imgId);
             for (const [sIdx, rec] of savedSets.entries()) {
