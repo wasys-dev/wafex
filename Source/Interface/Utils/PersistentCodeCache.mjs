@@ -134,6 +134,8 @@ export function createPersistentCodeCache({
   let compileErrors = 0;
   let hydratedEntries = 0;
   let hydratedMs = 0;
+  let lazyMaterializations = 0;
+  let lazyMaterializeMs = 0;
   let totalCompileMs = 0;
   let lastCompileMs = 0;
   let lastKey = null;
@@ -620,6 +622,7 @@ export function createPersistentCodeCache({
       evictEntry(key, true);
       return null;
     }
+    const t0 = nowMs();
     let mod;
     try {
       mod = compileModule(entry.bytes);
@@ -627,6 +630,8 @@ export function createPersistentCodeCache({
       evictEntry(key, true);
       return null;
     }
+    lazyMaterializations += 1;
+    lazyMaterializeMs += Math.max(0, nowMs() - t0);
     entry.module = mod;
     entry.lazy = false;
     entry.bytes = null;
@@ -779,6 +784,8 @@ export function createPersistentCodeCache({
     compileCount = 0;
     compileErrors = 0;
     hydratedEntries = 0;
+    lazyMaterializations = 0;
+    lazyMaterializeMs = 0;
     totalCompileMs = 0;
     lastCompileMs = 0;
     txEpoch += 1;
@@ -886,6 +893,8 @@ export function createPersistentCodeCache({
       compileErrors,
       hydratedEntries,
       hydratedMs,
+      lazyMaterializations,
+      lazyMaterializeMs,
       totalCompileMs,
       avgCompileMs: compileCount > 0 ? totalCompileMs / compileCount : 0,
       lastCompileMs,

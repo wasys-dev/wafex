@@ -2799,6 +2799,8 @@ test("PersistentCodeCache lazy hydration tracks hits, bytesSaved, retainedBytes,
     assert.ok(mod2a instanceof WebAssembly.Module);
     assert.equal(compiles, 1);
     assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().lazyMaterializations, 1);
+    assert.ok(cache.getStats().lazyMaterializeMs >= 0);
     assert.equal(cache.getStats().bytesSaved, modBytes);
     assert.equal(cache.getStats().retainedBytes, modBytes); // only m3 remains unmaterialized
 
@@ -2807,6 +2809,7 @@ test("PersistentCodeCache lazy hydration tracks hits, bytesSaved, retainedBytes,
     assert.equal(mod2b, mod2a);
     assert.equal(compiles, 1);
     assert.equal(cache.getStats().hits, 2);
+    assert.equal(cache.getStats().lazyMaterializations, 1);
     assert.equal(cache.getStats().bytesSaved, modBytes * 2);
     assert.equal(cache.getStats().retainedBytes, modBytes);
 
@@ -2820,6 +2823,9 @@ test("PersistentCodeCache lazy hydration tracks hits, bytesSaved, retainedBytes,
 
     await cache.flush();
     assert.equal(cache.getStats().retainedBytes, 0);
+    cache.clear();
+    assert.equal(cache.getStats().lazyMaterializations, 0);
+    assert.equal(cache.getStats().lazyMaterializeMs, 0);
     await cache.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
