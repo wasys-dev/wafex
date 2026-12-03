@@ -1059,3 +1059,43 @@ test("PersistentCodeCache coalesces burst puts/evictions into a single batched I
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache enforces maxTotalBytes byte budget and tracks totalBytes across evictions, clear, and close", async () => {
+  const m1 = makeWasm64Module(81n);
+  const m2 = makeWasm64Module(82n);
+  const m3 = makeWasm64Module(83n);
+  assert.ok(m1.byteLength > 20 && m1.byteLength < 100);
+
+  // maxTotalBytes allows 2 modules, evicts oldest when 3rd exceeds byte budget
+  const budget = m1.byteLength * 2;
+  const cache = createPersistentCodeCache({ maxEntries: 16, maxTotalBytes: budget });
+  await cache.ready;
+  assert.equal(cache.getStats().maxTotalBytes, budget);
+
+  cache.getOrCompile(m1);
+  cache.getOrCompile(m2);
+  assert.equal(cache.getStats().entries, 2);
+  assert.equal(cache.getStats().totalBytes, budget);
+  assert.equal(cache.getStats().evictions, 0);
+
+  // Touch m1 via hot lookup, then insert m3 -> must evict m2 to stay within maxTotalBytes
+  cache.getOrCompile(m1);
+  cache.getOrCompile(m3);
+  const s = cache.getStats();
+  assert.equal(s.entries, 2);
+  assert.ok(s.totalBytes <= budget);
+  assert.equal(s.evictions, 1);
+
+  // m1 and m3 hit; m2 was evicted
+  assert.equal(cache.get(hashWasmBytes(m2)), undefined);
+  assert.ok(cache.get(hashWasmBytes(m1)) instanceof WebAssembly.Module);
+  assert.ok(cache.get(hashWasmBytes(m3)) instanceof WebAssembly.Module);
+
+  cache.clear();
+  assert.equal(cache.getStats().totalBytes, 0);
+
+  cache.getOrCompile(m1);
+  assert.equal(cache.getStats().totalBytes, m1.byteLength);
+  await cache.close();
+  assert.equal(cache.getStats().totalBytes, 0);
+});
