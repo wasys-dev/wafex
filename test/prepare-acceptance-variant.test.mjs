@@ -607,3 +607,78 @@ test("prepare-acceptance-variant.py and assemble-wine-rootfs.py reject path coll
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py keeps --d3d11-triangle + --dxvk-runner-profile + --dxvk-config manifests consistent between dry-run and real staging", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-d11-manifest-"));
+  try {
+    const triPe = path.join(tmpDir, "d3d11_triangle.exe");
+    const cfgFile = path.join(tmpDir, "dxvk.conf");
+    fs.writeFileSync(triPe, Buffer.from("MZ-D3D11-MANIFEST-TEST"));
+    fs.writeFileSync(cfgFile, "dxvk.enableStateCache = False\n");
+
+    const dryWork = path.join(tmpDir, "work-dry");
+    const dryMfPath = path.join(tmpDir, "dry.json");
+    execFileSync(
+      "python3",
+      [
+        ASSEMBLE_SCRIPT,
+        "--work-dir",
+        dryWork,
+        "--d3d11-triangle",
+        triPe,
+        "--dxvk-runner-profile",
+        "d3d11-triangle",
+        "--dxvk-config",
+        cfgFile,
+        "--manifest-out",
+        dryMfPath,
+        "--dry-run",
+      ],
+      { stdio: "pipe" },
+    );
+
+    const realWork = path.join(tmpDir, "work-real");
+    const realMfPath = path.join(tmpDir, "real.json");
+    execFileSync(
+      "python3",
+      [
+        ASSEMBLE_SCRIPT,
+        "--work-dir",
+        realWork,
+        "--d3d11-triangle",
+        triPe,
+        "--dxvk-runner-profile",
+        "d3d11-triangle",
+        "--dxvk-config",
+        cfgFile,
+        "--manifest-out",
+        realMfPath,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const dryMf = JSON.parse(fs.readFileSync(dryMfPath, "utf8"));
+    const realMf = JSON.parse(fs.readFileSync(realMfPath, "utf8"));
+    assert.equal(dryMf.dryRun, true);
+    assert.equal(realMf.dryRun, false);
+    for (const key of ["d3d11Triangle", "dxvkRunnerProfile", "dxvkRunnerProfileValue", "dxvkConfig"]) {
+      assert.equal(dryMf[key], realMf[key], `dry-run and real manifest mismatch for ${key}`);
+    }
+    assert.equal(realMf.d3d11Triangle, "tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe");
+    assert.equal(realMf.dxvkRunnerProfile, "etc/dxvk-runner-profile");
+    assert.equal(realMf.dxvkRunnerProfileValue, "d3d11-triangle");
+    assert.equal(realMf.dxvkConfig, "etc/dxvk.conf");
+
+    const stagedPe = path.join(realWork, "rootfs", realMf.d3d11Triangle);
+    const stagedProf = path.join(realWork, "rootfs", realMf.dxvkRunnerProfile);
+    const stagedCfg = path.join(realWork, "rootfs", realMf.dxvkConfig);
+    assert.equal(fs.readFileSync(stagedPe).equals(fs.readFileSync(triPe)), true);
+    assert.equal(fs.readFileSync(stagedProf, "utf8"), "d3d11-triangle\n");
+    assert.equal(fs.readFileSync(stagedCfg, "utf8"), "dxvk.enableStateCache = False\n");
+    assert.equal(fs.statSync(stagedPe).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(stagedProf).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(stagedCfg).mode & 0o777, 0o644);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
