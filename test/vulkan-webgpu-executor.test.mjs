@@ -5034,7 +5034,7 @@ test("VulkanWebGPUExecutor handles d3d11-cube --bcn 64x64 BC1_RGBA_UNORM (vkForm
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createBindGroup: () => ({}),
-    createRenderPipeline: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
     queue: {
       writeBuffer: () => {},
       writeTexture: (dst, data, layout, size) => {
@@ -5127,7 +5127,7 @@ test("VulkanWebGPUExecutor computes accurate texel strides and 256B copy alignme
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createBindGroup: () => ({}),
-    createRenderPipeline: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
     queue: {
       writeBuffer: () => {},
       writeTexture: (dst, data, layout, size) => {
@@ -5196,4 +5196,189 @@ test("VulkanWebGPUExecutor computes accurate texel strides and 256B copy alignme
   assert.equal(copyTexToBufCalls[0].dst.bytesPerRow, 256);
   assert.equal(copyTexToBufCalls[1].format, "rgba32float");
   assert.equal(copyTexToBufCalls[1].dst.bytesPerRow, 256);
+});
+
+test("VulkanWebGPUExecutor clamps sampler minLod/maxLod, guards depth-stencil aspect views & mipLevelCount, and prevents depth RTT self-sampling", () => {
+  const samplerDescs = [];
+  const createdViews = [];
+  const createdBindGroups = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var dTex: texture_depth_2d;\n@group(0) @binding(1) var dSmp: sampler_comparison;\n@fragment fn main() -> @location(0) vec4<f32> { let c = textureSampleCompare(dTex, dSmp, vec2<f32>(0.5), 0.5); return vec4<f32>(c); }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => {
+        const view = { ...(vDesc || {}), __texFmt: desc.format };
+        createdViews.push({ texFmt: desc.format, viewDesc: vDesc });
+        return view;
+      },
+      destroy: () => {},
+    }),
+    createSampler: (desc) => {
+      samplerDescs.push(desc);
+      return { ...desc };
+    },
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return { desc };
+    },
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 1) Sampler minLod/maxLod clamping
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, minLod: -2, maxLod: 1000 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 0, minFilter: 0, mipmapMode: 0, addressModeU: 2, addressModeV: 2, compareEnable: 1, compareOp: 3, minLod: 5, maxLod: 2 },
+    // 2) depth24plus-stencil8 (129) with depth-only view (aspectMask=2) -> format: "depth24plus"
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 10, imageId: 10, viewType: 1, vkFormat: 129, aspectMask: 2, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    // 3) depth32float (126) with invalid stencil-only (aspectMask=4) -> clamped to depth-only; mipLevels=4, baseMipLevel=2, levelCount=10 -> mipLevelCount=2
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 4, imageType: 1, vkFormat: 126, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 11, imageId: 11, viewType: 1, vkFormat: 126, aspectMask: 4, baseMipLevel: 2, levelCount: 10, baseArrayLayer: 0, layerCount: 1 },
+    // 4) MRT pass using image 10 as writable depth attachment while bindGroup 20 tries to sample viewId 10 -> RTT conflict falls back to dummy view
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 0, flags: 16, bufferId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 1, flags: 8, bufferOffset: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorCount: 1, colorImageIds: [12], depthImageId: 10, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 20, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(samplerDescs[0].lodMinClamp, 0);
+  assert.equal(samplerDescs[0].lodMaxClamp, 32);
+  assert.equal(samplerDescs[1].lodMinClamp, 5);
+  assert.equal(samplerDescs[1].lodMaxClamp, 5);
+
+  const v10 = createdViews.find((v) => v.texFmt === "depth24plus-stencil8");
+  assert.equal(v10.viewDesc.aspect, "depth-only");
+  assert.equal(v10.viewDesc.format, "depth24plus");
+
+  const v11 = createdViews.find((v) => v.texFmt === "depth32float");
+  assert.equal(v11.viewDesc.aspect, "depth-only");
+  assert.equal(v11.viewDesc.baseMipLevel, 2);
+  assert.equal(v11.viewDesc.mipLevelCount, 2);
+
+  // Bind group bound during MRT pass must NOT bind view 10 (texFmt depth24plus-stencil8) while image 10 is writable depth attachment
+  const boundTexEntry = createdBindGroups[0].entries.find((e) => e.binding === 0);
+  assert.notEqual(boundTexEntry.resource.__texFmt, "depth24plus-stencil8");
+});
+
+test("VulkanWebGPUExecutor preserves compute pipeline, storageTexture bindGroups, and pushConstants across endCompute() and guards DISPATCH_INDIRECT", () => {
+  const computeEvents = [];
+  const csWgsl = new TextEncoder().encode(
+    `// WGSL\n` +
+      `@group(0) @binding(0) var outTex: texture_storage_2d<rgba8unorm, write>;\n` +
+      `var<push_constant> pc: vec4<f32>;\n` +
+      `@compute @workgroup_size(8, 8, 1) fn main() { textureStore(outTex, vec2<i32>(0, 0), pc); }\n`,
+  );
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => ({ ...(vDesc || {}), __texFmt: desc.format }),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: (desc) => ({ desc }),
+    createComputePipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {
+        computeEvents.push("copyBufferToBuffer");
+      },
+      beginComputePass: () => {
+        computeEvents.push("beginComputePass");
+        return {
+          setPipeline: () => computeEvents.push("setPipeline"),
+          setBindGroup: (idx) => computeEvents.push(`setBindGroup:${idx}`),
+          dispatchWorkgroups: (x, y, z) => computeEvents.push(`dispatch:${x},${y},${z}`),
+          dispatchWorkgroupsIndirect: (_buf, off) => computeEvents.push(`dispatchIndirect:${off}`),
+          end: () => computeEvents.push("endComputePass"),
+        };
+      },
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 10, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x08, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 5, imageId: 5, viewType: 1, vkFormat: 37, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 0, flags: 32, bufferId: 5 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x02 },
+    // Bind compute group BEFORE binding pipeline -> must replay when pipeline binds
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 1, setIndex: 0, groupId: 30, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, stageFlags: 0x20, offset: 0, data: new Uint8Array(16) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 2, groupY: 2, groupZ: 1 },
+    // Copy interrupts computePass via endCompute()
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    // Subsequent indirect dispatch must re-open computePass, re-bind pipeline + pushConstants + set 0, and 4B-align offset
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 6 },
+    // Out-of-bounds indirect dispatch (offset=60, 60+12=72 > 64) must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 60 },
+  ]);
+
+  assert.deepEqual(computeEvents, [
+    "beginComputePass",
+    "setPipeline",
+    "setBindGroup:1",
+    "setBindGroup:0",
+    "dispatch:2,2,1",
+    "endComputePass",
+    "copyBufferToBuffer",
+    "beginComputePass",
+    "setPipeline",
+    "setBindGroup:1",
+    "setBindGroup:0",
+    "dispatchIndirect:4",
+    "endComputePass",
+  ]);
 });

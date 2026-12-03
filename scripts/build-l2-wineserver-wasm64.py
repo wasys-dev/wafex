@@ -167,11 +167,20 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#ifndef FEX_WASM64_SERVER_COMPAT_H\n"
         "#define FEX_WASM64_SERVER_COMPAT_H\n"
         "#include <errno.h>\n"
+        "#include <stddef.h>\n"
         "#include <sys/types.h>\n"
         "#include <sys/stat.h>\n"
+        "#include <sys/epoll.h>\n"
+        "#include <sys/socket.h>\n"
         "#ifdef __wasm__\n"
         "_Static_assert(sizeof(dev_t) >= 4, \"dev_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(ino_t) >= 4, \"ino_t width for Wine server-<dev>-<ino>\");\n"
+        "_Static_assert(sizeof(struct epoll_event) == 16, \"wasm64 kernel struct epoll_event must be 16 bytes (unpacked)\");\n"
+        "_Static_assert(offsetof(struct epoll_event, data) == 8, \"wasm64 kernel struct epoll_event.data must be at offset 8\");\n"
+        "_Static_assert(sizeof(struct msghdr) == 56, \"wasm64 LP64 struct msghdr size\");\n"
+        "_Static_assert(sizeof(struct cmsghdr) == 16, \"wasm64 LP64 struct cmsghdr size\");\n"
+        "_Static_assert(CMSG_LEN(sizeof(int)) == 20, \"SCM_RIGHTS CMSG_LEN(int) must be 20\");\n"
+        "_Static_assert(CMSG_SPACE(sizeof(int)) == 24, \"SCM_RIGHTS CMSG_SPACE(int) must be 24\");\n"
         "struct user {\n"
         "  unsigned long int u_debugreg[8];\n"
         "};\n"
@@ -263,6 +272,14 @@ def main():
             "requiredWineDirMode": "0700",
             "symlinkBridge": "/tmp/.wine-<uid>/server-<st_dev>-<st_ino> -> <actual_server_dir>",
             "requiresSocketWaitBeforeClient": True,
+        },
+        "ipcAbiContract": {
+            "epollEventBytes": 16,
+            "epollEventDataOffset": 8,
+            "msghdrBytes": 56,
+            "cmsghdrBytes": 16,
+            "scmRightsCmsgLenInt": 20,
+            "scmRightsCmsgSpaceInt": 24,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

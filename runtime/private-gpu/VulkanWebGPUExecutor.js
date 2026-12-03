@@ -1622,6 +1622,7 @@ export function createVulkanWebGPUExecutor({
     const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
+    const computeBoundDescriptorSets = new Map();
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
@@ -1712,7 +1713,10 @@ export function createVulkanWebGPUExecutor({
         state.didDrawSincePush = false;
         shadowPushLen = 0;
         cmdActiveGraphicsPipelineEntry = null;
+        activeComputePipeline = null;
+        activeComputePipelineEntry = null;
         cmdBoundDescriptorSets.clear();
+        computeBoundDescriptorSets.clear();
         cmdBoundVertexBuffers.clear();
         cmdBoundIndexBuffer.buf = null;
         cmdBoundIndexBuffer.bufferId = 0;
@@ -1932,8 +1936,6 @@ export function createVulkanWebGPUExecutor({
         computePass.end();
         computePass = null;
       }
-      activeComputePipeline = null;
-      activeComputePipelineEntry = null;
     };
     const resolvePendingQueries = () => {
       for (const pool of state.queryPools.values()) {
@@ -2749,11 +2751,31 @@ export function createVulkanWebGPUExecutor({
       }
       return variant;
     };
+    const syncComputePassState = (pass) => {
+      if (!pass || !activeComputePipeline || !activeComputePipelineEntry) return;
+      pass.setPipeline(activeComputePipeline);
+      bindPushConstantsIfNeeded(pass, activeComputePipelineEntry);
+      if (computeBoundDescriptorSets.size > 0) {
+        for (const [setIndex, rec] of computeBoundDescriptorSets.entries()) {
+          applyDescriptorSetToPass(
+            pass,
+            activeComputePipeline,
+            activeComputePipelineEntry,
+            true,
+            setIndex,
+            rec.bg,
+            rec.flags,
+            rec.dynamicOffset,
+          );
+        }
+      }
+    };
     const ensureCompute = () => {
       endRender();
       if (!computePass) {
         computePass = ensureEncoder().beginComputePass();
         didRecordEncoderWork = true;
+        syncComputePassState(computePass);
       }
       return computePass;
     };
@@ -3291,19 +3313,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (dimension === "1d-array") dimension = "1d";
           const texMeta = state.imageMeta.get(cmd.imageId);
           const texFmt = texMeta?.format;
-          const aspect =
+          const texIsDepth = texFmt?.startsWith("depth");
+          const texHasStencil = texFmt === "depth24plus-stencil8" || texFmt === "depth32float-stencil8";
+          let aspect =
             cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
+          if (aspect === "stencil-only" && texIsDepth && !texHasStencil) {
+            aspect = "depth-only";
+          }
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
           const formatAllowed =
             Boolean(mappedFmt) &&
             (!texFmt ||
               mappedFmt === texFmt ||
               Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
+          let viewFormat = formatAllowed ? mappedFmt : undefined;
+          if (aspect === "depth-only" && viewFormat?.endsWith("-stencil8")) {
+            viewFormat = viewFormat.replace("-stencil8", "");
+          } else if (aspect === "stencil-only" && viewFormat?.startsWith("depth")) {
+            viewFormat = undefined;
+          }
           const maxMips = Math.max(1, texMeta?.mipLevels || 1);
-          const baseMipLevel = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
+          const reqBaseMip = Number.isFinite(cmd.baseMipLevel) ? Math.max(0, Math.floor(cmd.baseMipLevel)) : 0;
+          const baseMipLevel = Math.min(reqBaseMip, maxMips - 1);
           const rawLevelCount =
-            cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
-              ? Math.min(cmd.levelCount, maxMips - baseMipLevel)
+            cmd.levelCount !== 0xffffffff && Number.isFinite(cmd.levelCount) && cmd.levelCount > 0
+              ? Math.min(Math.floor(cmd.levelCount), maxMips - baseMipLevel)
               : null;
           const isLayeredDim = dimension !== "3d";
           const maxLayers = isLayeredDim ? Math.max(1, texMeta?.depthOrLayers || 1) : 1;
@@ -3337,7 +3371,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const viewDesc = {
             dimension,
             aspect,
-            ...(formatAllowed ? { format: mappedFmt } : {}),
+            ...(viewFormat ? { format: viewFormat } : {}),
             baseMipLevel,
             ...(rawLevelCount && rawLevelCount > 0 ? { mipLevelCount: rawLevelCount } : {}),
             ...(isLayeredDim ? { baseArrayLayer } : {}),
@@ -3360,7 +3394,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.imageViews.set(cmd.viewId, view);
           state.imageViewMeta.set(cmd.viewId, {
             imageId: cmd.imageId,
-            format: usedFallbackView ? texFmt : (formatAllowed ? mappedFmt : texFmt),
+            format: usedFallbackView ? texFmt : (viewFormat || texFmt),
+            aspect,
             width: texMeta?.width,
             height: texMeta?.height,
           });
@@ -3385,6 +3420,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? Math.min(16, Math.max(1, Math.round(rawAniso)))
               : 1;
           const compareOp = compareEnable ? (VK_COMPARE_OPS[cmd.compareOp] || "less-equal") : null;
+          const hasLodClamp = cmd.minLod !== undefined || cmd.maxLod !== undefined;
+          const lodMinClamp = Number.isFinite(cmd.minLod) ? Math.max(0, cmd.minLod) : 0;
+          const lodMaxClamp = Number.isFinite(cmd.maxLod)
+            ? Math.min(32, Math.max(lodMinClamp, cmd.maxLod))
+            : 32;
           const sampler = device.createSampler?.({
             magFilter,
             minFilter,
@@ -3392,6 +3432,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             addressModeU,
             addressModeV,
             addressModeW,
+            ...(hasLodClamp ? { lodMinClamp, lodMaxClamp } : {}),
             ...(compareOp ? { compare: compareOp } : {}),
             ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
           }) ?? {};
@@ -4027,6 +4068,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               cs.wgsl.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""),
             );
           state.pipelines.set(cmd.pipelineId, {
+            pipelineId: cmd.pipelineId,
             kind: "compute",
             pipeline,
             pushConstantGroup: cs?.pushConstantGroup ?? null,
@@ -4247,6 +4289,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
           beginRenderPassSafe(mrtDesc);
+          if (depthView && cmd.depthImageId > 0) {
+            activeIds.push(cmd.depthImageId);
+          }
           activeRenderPassImageIds = activeIds;
           break;
         }
@@ -4256,9 +4301,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (cmd.bindPoint === 1) {
             activeComputePipeline = entry.pipeline;
             activeComputePipelineEntry = entry;
+            const hadPass = Boolean(computePass);
             const pass = ensureCompute();
-            pass.setPipeline(entry.pipeline);
-            bindPushConstantsIfNeeded(pass, entry);
+            if (hadPass) {
+              syncComputePassState(pass);
+            }
           } else {
             cmdActiveGraphicsPipelineEntry = entry;
             if (renderPass) {
@@ -4272,12 +4319,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
           const isCompute = cmd.bindPoint === 1;
-          if (!isCompute) {
-            const rec = {
-              bg,
-              flags: cmd.flags,
-              dynamicOffset: cmd.dynamicOffset,
-            };
+          const rec = {
+            bg,
+            flags: cmd.flags,
+            dynamicOffset: cmd.dynamicOffset,
+          };
+          if (isCompute) {
+            computeBoundDescriptorSets.set(cmd.setIndex, rec);
+          } else {
             cmdBoundDescriptorSets.set(cmd.setIndex, rec);
             if (renderPass) {
               passBoundDescriptorSets.set(cmd.setIndex, rec);
@@ -4507,7 +4556,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && activeComputePipeline) {
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const baseOff = Number.isFinite(cmd.offset) ? (Math.max(0, Math.floor(cmd.offset)) & ~3) : 0;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();
