@@ -543,7 +543,7 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-  if (AddressSpace.CaptureMappings(Mappings) != 0) {
+  if (AddressSpace.CaptureSharedFileMappings(Mappings) != 0) {
     return;
   }
 
@@ -580,12 +580,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-  if (AddressSpace.CaptureMappings(Mappings) != 0) {
+  if (AddressSpace.CaptureSharedFileMappings(Mappings) != 0 || Mappings.empty()) {
     return;
   }
 
   std::vector<std::byte> ReadBuffer;
-  std::unordered_map<SharedMappingStatKey, SharedMappingStatSnapshot, SharedMappingStatKeyHash> ObservedStats;
+  std::vector<std::pair<SharedMappingStatKey, SharedMappingStatSnapshot>> ObservedStats;
+  std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   for (const auto& Mapping : Mappings) {
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
@@ -625,7 +626,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       }
     }
     if (FileStatus.st_nlink > 0) {
-      ObservedStats[StatKey] = CurrentStat;
+      ObservedStats.emplace_back(StatKey, CurrentStat);
     }
 
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
@@ -633,7 +634,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
-    std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
+    FileChunks.clear();
     if (AddressSpace.GetSharedFileBacking().CollectFileChunks(
           Mapping.FileSource->GetDevice(), Mapping.FileSource->GetInode(), FileChunks) != 0 ||
         FileChunks.empty()) {

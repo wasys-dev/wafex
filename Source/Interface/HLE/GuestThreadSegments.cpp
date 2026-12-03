@@ -128,4 +128,16 @@ void FEXWasmSetSignalEntrySegments(FEXCore::Core::CpuStateFrame* Frame, ThreadSt
   State.ds_cached = SegmentBase(State, State.ds_idx);
   State.es_cached = SegmentBase(State, State.es_idx);
 }
+
+bool FEXWasmIsCompat32CodeSelector(std::uint16_t CodeSelector) noexcept {
+  // Match GDT index 4 (TI=0, index=4 -> 0x20..0x23) and exclude LDT (TI=1).
+  return (CodeSelector & 0xfffcU) == (User32CodeSelector & 0xfffcU);
+}
+
+bool FEXWasmIs64BitCodeSegment(const FEXCore::Core::CpuStateFrame* Frame, bool ProcessIs64Bit) noexcept {
+  if (!ProcessIs64Bit || Frame == nullptr) {
+    return ProcessIs64Bit;
+  }
+  return !FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx);
+}
 } // namespace FEX::HLE
