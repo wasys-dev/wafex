@@ -108,3 +108,12 @@ test("dxvk-guest-runner.c sets non-clobbering DXVK_LOG_LEVEL, WINEESYNC, and WIN
   assert.match(src, /setenv\("DXVK_CONFIG",\s*"dxvk\.enableStateCache = False; dxvk\.numCompilerThreads = 1",\s*0\)/);
   assert.match(src, /setenv\("DXVK_CONFIG_FILE",\s*"\/etc\/dxvk\.conf",\s*0\)/);
 });
+
+test("dxvk-guest-runner.c handles DXVK_GUEST_RUNNER_TIMEOUT_MS, DXVK_GUEST_RUNNER_DEBUG, and 128+sig propagation", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /env_flag_enabled\("DXVK_GUEST_RUNNER_DEBUG"\)/);
+  assert.match(src, /parse_timeout_sec_from_ms_env\("DXVK_GUEST_RUNNER_TIMEOUT_MS",\s*960\)/);
+  assert.match(src, /elapsed >= app_timeout_sec/);
+  assert.match(src, /WIFSIGNALED\(st\)/);
+  assert.match(src, /if \(app_status < 0\) return 128 \+ \(-app_status\);/);
+});

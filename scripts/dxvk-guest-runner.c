@@ -116,6 +116,25 @@ static int env_flag_enabled(const char* name) {
   return v && strcmp(v, "1") == 0;
 }
 
+static int parse_timeout_sec_from_ms_env(const char* name, int default_sec) {
+  const char* v = getenv(name);
+  if (!v || !*v) return default_sec;
+  char* end = NULL;
+  errno = 0;
+  long long ms = strtoll(v, &end, 10);
+  if (errno != 0 || end == v || *end != '\0' || ms <= 0) return default_sec;
+  long long sec = (ms + 999LL) / 1000LL;
+  if (sec < 1) sec = 1;
+  if (sec > 86400) sec = 86400;
+  return (int)sec;
+}
+
+static int decode_wait_status(int st) {
+  if (WIFEXITED(st)) return WEXITSTATUS(st);
+  if (WIFSIGNALED(st)) return -WTERMSIG(st);
+  return -1;
+}
+
 static int remove_tree_no_follow(const char* path) {
   struct stat st;
   if (lstat(path, &st) != 0) return 0;
@@ -498,7 +517,8 @@ int main(void) {
   (void)!chown("/tmp/wineprefix", 0, 0);
   scrub_stale_tmp_sockets();
 
-  const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG");
+  const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
+  const int app_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
   setenv("HOME", "/root", 1);
   setenv("WINEPREFIX", "/tmp/wineprefix", 1);
@@ -556,8 +576,7 @@ int main(void) {
     if (waitpid(xw_pid, &xw_st, WNOHANG) == xw_pid) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       cleanup_children_and_sockets(-1, xw_pid);
-      log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d",
-               WIFEXITED(xw_st) ? WEXITSTATUS(xw_st) : -WTERMSIG(xw_st));
+      log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d", decode_wait_status(xw_st));
       return 125;
     }
     if (has_x0()) {
@@ -611,8 +630,7 @@ int main(void) {
     stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
-      log_line("DXVK_EXPLORER_READY=0 reason=explorer-exited status=%d",
-               WIFEXITED(exp_st) ? WEXITSTATUS(exp_st) : -WTERMSIG(exp_st));
+      log_line("DXVK_EXPLORER_READY=0 reason=explorer-exited status=%d", decode_wait_status(exp_st));
       break;
     }
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -701,7 +719,7 @@ int main(void) {
           dump_procs(pelapsed, 0);
         }
         if (waitpid(probe_pid, &pst, WNOHANG) == probe_pid) {
-          int pexit = WIFEXITED(pst) ? WEXITSTATUS(pst) : -WTERMSIG(pst);
+          int pexit = decode_wait_status(pst);
           log_line("WINE_READY_PROBE_DONE exit=%d saw_ok=%d elapsed=%ds", pexit, saw_probe_ok, pelapsed);
           if (WIFEXITED(pst) && WEXITSTATUS(pst) == 0 && saw_probe_ok) {
             wine_ready = 1;
@@ -832,7 +850,7 @@ int main(void) {
     pid_t r = waitpid(app_pid, &st, WNOHANG);
     if (r == app_pid) {
       app_exited = 1;
-      app_status = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
+      app_status = decode_wait_status(st);
       usleep(200000);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
@@ -840,11 +858,11 @@ int main(void) {
       log_line("DXVK_APP_EXIT=%d elapsed=%ds", app_status, elapsed);
       break;
     }
-    if (elapsed >= 960) {
-      log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds", elapsed);
+    if (elapsed >= app_timeout_sec) {
+      log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds timeout_s=%d", elapsed, app_timeout_sec);
       kill(app_pid, SIGTERM);
       usleep(200000);
-      (void)waitpid(app_pid, &app_status, WNOHANG);
+      (void)waitpid(app_pid, &st, WNOHANG);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -870,5 +888,7 @@ int main(void) {
            g_app_fail_marker[0] ? "app_fail_marker" : "app_exit_or_missing_marker",
            app_status, g_saw_present_frames_ok,
            g_app_fail_marker[0] ? g_app_fail_marker : "none");
-  return (app_status != 0 ? (app_status > 0 ? app_status : 1) : 2);
+  if (app_status > 0) return app_status;
+  if (app_status < 0) return 128 + (-app_status);
+  return 2;
 }
