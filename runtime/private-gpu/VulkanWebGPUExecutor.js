@@ -137,6 +137,37 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
   130: "depth32float-stencil8",
 });
 
+const WEBGPU_UNCOMPRESSED_TEXEL_BYTES = Object.freeze({
+  r8unorm: 1,
+  rg8unorm: 2,
+  r16float: 2,
+  depth16unorm: 2,
+  rgba8unorm: 4,
+  "rgba8unorm-srgb": 4,
+  rgba8uint: 4,
+  rgba8sint: 4,
+  bgra8unorm: 4,
+  "bgra8unorm-srgb": 4,
+  rg16float: 4,
+  r32uint: 4,
+  r32sint: 4,
+  r32float: 4,
+  rg11b10ufloat: 4,
+  depth24plus: 4,
+  "depth24plus-stencil8": 4,
+  depth32float: 4,
+  rgba16float: 8,
+  rg32float: 8,
+  "depth32float-stencil8": 8,
+  rgba32uint: 16,
+  rgba32sint: 16,
+  rgba32float: 16,
+});
+
+function webGpuTexelBytes(texFormat) {
+  return WEBGPU_UNCOMPRESSED_TEXEL_BYTES[texFormat] || 4;
+}
+
 const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   131: "bc1-rgba-unorm",
   132: "bc1-rgba-unorm-srgb",
@@ -3401,9 +3432,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             };
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
-            const bytesPerRow = isCompressed
+            const texelBytes = webGpuTexelBytes(meta?.format);
+            const minRowBytes = isCompressed
               ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
-              : (cmd.bytesPerRow || copyW * 4);
+              : copyW * texelBytes;
+            const bytesPerRow = isCompressed
+              ? minRowBytes
+              : Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const neededBytes = bytesPerRow * rowsPerImage;
             const rawData = copyNonShared(cmd.data);
             let uploadData = rawData;
@@ -3439,9 +3474,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
+            const texelBytes = webGpuTexelBytes(meta?.format);
             const minRowBytes = isCompressed
               ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
-              : copyW * 4;
+              : copyW * texelBytes;
             const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const minRows = isCompressed
               ? Math.max(1, Math.ceil(copyH / 4))
@@ -4554,7 +4590,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const w = Math.max(1, Math.min(cmd.width, mipW));
             const h = Math.max(1, Math.min(cmd.height, mipH));
             const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
-            const rawBpr = Math.max(w * 4, cmd.bytesPerRow || w * 4);
+            const texelBytes = webGpuTexelBytes(srcMeta?.format);
+            const minRowBytes = w * texelBytes;
+            const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const alignedBpr = (rawBpr + 255) & ~255;
             const rowsPerImage = Math.max(h, cmd.rowsPerImage || h);
             const dstOffset = Math.max(0, cmd.dstOffset || 0);
