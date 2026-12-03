@@ -3122,8 +3122,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (texFormat === "rgba8unorm" || hasStorageUsage) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
+          const isBc = texFormat.startsWith("bc");
+          const imgW = isBc ? Math.max(4, (Math.max(1, cmd.width) + 3) & ~3) : Math.max(1, cmd.width);
+          const imgH = isBc ? Math.max(4, (Math.max(1, cmd.height) + 3) & ~3) : Math.max(1, cmd.height);
           const tex = createTextureWithViewFormats({
-            size: [Math.max(1, cmd.width), Math.max(1, cmd.height), 1],
+            size: [imgW, imgH, 1],
             format: texFormat,
             usage: texUsage,
             ...(cmd.mipLevels > 1 ? { mipLevelCount: cmd.mipLevels } : {}),
@@ -3134,11 +3137,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.format,
-            width: Math.max(1, cmd.width),
-            height: Math.max(1, cmd.height),
+            width: imgW,
+            height: imgH,
             depthOrLayers: 1,
             mipLevels: cmd.mipLevels || 1,
-            isCompressed: texFormat.startsWith("bc"),
+            isCompressed: isBc,
           });
           break;
         }
@@ -3163,8 +3166,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           const rawSamples = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
           const sampleCount = dimension === "2d" && rawSamples > 1 ? 4 : 1;
-          const width = Math.max(1, cmd.width || 1);
-          const height = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
+          const rawW = Math.max(1, cmd.width || 1);
+          const rawH = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
+          const width = isCompressed ? Math.max(4, (rawW + 3) & ~3) : rawW;
+          const height = isCompressed && dimension !== "1d" ? Math.max(4, (rawH + 3) & ~3) : rawH;
           const depthOrLayers = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.depthOrLayers || 1);
           const mipLevels = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.mipLevels || 1);
           const isCube = dimension === "2d" && (cmd.flags & 1) !== 0 && depthOrLayers >= 6;
@@ -3308,28 +3313,35 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (tex && cmd.width > 0 && cmd.height > 0 && cmd.data?.byteLength > 0 && typeof device.queue?.writeTexture === "function") {
             const meta = state.imageMeta.get(cmd.imageId);
             const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
+            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (meta?.mipLevels || 1) - 1));
+            const mipW = meta?.width ? Math.max(1, meta.width >> mipLevel) : cmd.width;
+            const mipH = meta?.height ? Math.max(1, meta.height >> mipLevel) : cmd.height;
+            const copyW = Math.max(1, Math.min(cmd.width, mipW));
+            const copyH = Math.max(1, Math.min(cmd.height, mipH));
+            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (meta?.depthOrLayers || 1) - 1));
             const rowsPerImage = isCompressed
-              ? Math.max(1, Math.ceil(cmd.height / 4))
-              : Math.max(1, cmd.height);
+              ? Math.max(1, Math.ceil(copyH / 4))
+              : copyH;
             const copySize = isCompressed
-              ? [Math.max(4, (cmd.width + 3) & ~3), Math.max(4, (cmd.height + 3) & ~3), 1]
-              : [Math.max(1, cmd.width), Math.max(1, cmd.height), 1];
+              ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), 1]
+              : [copyW, copyH, 1];
             const dst = {
               texture: tex,
-              mipLevel: cmd.mipLevel || 0,
-              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+              mipLevel,
+              origin: { x: 0, y: 0, z: arrayLayer },
             };
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
             const bytesPerRow = isCompressed
-              ? Math.max(1, Math.ceil(cmd.width / 4)) * blockBytes
-              : (cmd.bytesPerRow || Math.max(1, cmd.width) * 4);
+              ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
+              : (cmd.bytesPerRow || copyW * 4);
             const neededBytes = bytesPerRow * rowsPerImage;
             const rawData = copyNonShared(cmd.data);
-            const uploadData =
-              !isCompressed && rawData.byteLength < neededBytes
-                ? new Uint8Array(neededBytes)
-                : rawData;
+            let uploadData = rawData;
+            if (rawData.byteLength < neededBytes) {
+              uploadData = new Uint8Array(neededBytes);
+              if (isCompressed) uploadData.set(rawData);
+            }
             device.queue.writeTexture(
               dst,
               uploadData,
