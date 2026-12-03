@@ -2127,3 +2127,108 @@ test("run-chrome-dxvk-acceptance.py supports audio-probe profile without gpu_pre
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py d3d11-scene & d3d9-cube surface DX11_SCENE_*_FAIL and clear-only no-draw colorsOk=false", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-scene-fail-"));
+  try {
+    const clearPng = path.join(dir, "clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+w = h = 256
+row = bytes([0] + [16, 32, 64] * w)
+raw = row * h
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    // d3d11-scene --expect-negative no-draw reports colorsOk=false and presentColors=[]
+    const sceneNegJson = path.join(dir, "scene-neg.json");
+    const sceneMarkers = [
+      "DX11_SCENE_CREATEWIN_OK",
+      "DX11_SCENE_DEVICE_OK",
+      "DX11_SCENE_SWAPCHAIN_OK",
+      "DX11_SCENE_RESOURCES_OK",
+      "DX11_SCENE_SHADERS_OK",
+      "DX11_SCENE_FRAME0_OK",
+      "DX11_SCENE_FRAMES_OK",
+    ];
+    fs.writeFileSync(
+      sceneNegJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: sceneMarkers,
+            gpu_presents_delta: 5,
+            geometry_check: { ok: false, width: 256, height: 256, nonZero: 0, nonBg: 0, uniq: 1 },
+            png_path: clearPng,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...sceneMarkers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const negRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sceneNegJson, "--profile", "d3d11-scene", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negRes.status, 0, negRes.stderr);
+    const negSummary = JSON.parse(negRes.stdout);
+    assert.equal(negSummary.ok, true);
+    assert.equal(negSummary.negative_matched, true);
+    assert.equal(negSummary.rounds[0].colorsOk, false);
+    assert.deepEqual(negSummary.rounds[0].presentColors, []);
+
+    // DX11_SCENE_SHADERS_FAIL diagnostic marker fails acceptance cleanly
+    const sceneFailJson = path.join(dir, "scene-fail.json");
+    fs.writeFileSync(
+      sceneFailJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["DX11_SCENE_CREATEWIN_OK", "DX11_SCENE_SHADERS_FAIL=0x80070057"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "DX11_SCENE_CREATEWIN_OK\nDX11_SCENE_SHADERS_FAIL=0x80070057\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sceneFailJson, "--profile", "d3d11-scene", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): DX11_SCENE_SHADERS_FAIL=0x80070057/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

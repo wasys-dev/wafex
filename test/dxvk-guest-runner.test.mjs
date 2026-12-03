@@ -157,6 +157,25 @@ test("dxvk-guest-runner.c registers audio-probe profile and AUDIO_PROBE_*_FAIL m
   }
 });
 
+test("dxvk-guest-runner.c supports d3d11-scene profile and DX11_SCENE_*_FAIL markers", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"d3d11-scene",\s*"C:\\\\windows\\\\system32\\\\d3d11_scene\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d11-scene\.exe",\s*"DX11_SCENE_SWAPCHAIN_OK",\s*"DX11_SCENE_FRAMES_OK"\}/,
+  );
+  for (const marker of [
+    "DX11_SCENE_CREATEWIN_FAIL",
+    "DX11_SCENE_DEVICE_FAIL",
+    "DX11_SCENE_SWAPCHAIN_FAIL",
+    "DX11_SCENE_RESOURCES_FAIL",
+    "DX11_SCENE_SHADERS_FAIL",
+    "DX11_SCENE_FRAME0_FAIL",
+    "DX11_SCENE_PRESENT_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+});
+
 test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(
