@@ -252,6 +252,9 @@ export function createPersistentCodeCache({
               expectedAbiKey && !String(row.hash).startsWith(`${expectedAbiKey}:`)
                 ? toCacheKey(row.hash)
                 : row.hash;
+            if (mem.has(key)) {
+              continue;
+            }
             try {
               const mod = compileModule(rawBytes);
               const wordCount = rawBytes.byteLength >>> 2;
@@ -280,6 +283,7 @@ export function createPersistentCodeCache({
               }
             }
           }
+          evictIfNeeded();
           resolve();
         };
         req.onerror = () => {

@@ -962,7 +962,11 @@ try {
     try {
       const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");
       if (typeof mod?.createPersistentCodeCache !== "function") return;
-      const cache = mod.createPersistentCodeCache({ dbName: "fex-wasm-code-cache" });
+      const cache = mod.createPersistentCodeCache({
+        dbName: "fex-wasm-code-cache",
+        maxEntries: 2048,
+        maxTotalBytes: 64 * 1024 * 1024,
+      });
       await cache.ready;
       globalThis.__fexCodeCacheStats.push({ round, phase, ...cache.getStats() });
       await cache.close();

@@ -1287,3 +1287,89 @@ test("PersistentCodeCache close() synchronously submits remaining < 64 queuedWri
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled keys and runner probeCodeCache matches worker budget", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*2048[\s\S]*maxTotalBytes:\s*64 \* 1024 \* 1024/);
+
+  const m1 = makeWasm64Module(91n);
+  const m2 = makeWasm64Module(92n);
+  const store = new Map();
+  let compiles = 0;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    // Round 1: compile & persist m1 and m2
+    const c1 = createPersistentCodeCache({ dbName: "w137-r1-r2", maxEntries: 2048, maxTotalBytes: 64 * 1024 * 1024 });
+    await c1.ready;
+    c1.getOrCompile(m1);
+    c1.getOrCompile(m2);
+    await c1.close();
+
+    // Round 2: call getOrCompile(m1) BEFORE ready finishes; ready must skip re-compiling m1 and hydrate m2
+    const c2 = createPersistentCodeCache({
+      dbName: "w137-r1-r2",
+      maxEntries: 2048,
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => {
+        compiles++;
+        return new WebAssembly.Module(bytes);
+      },
+    });
+    assert.ok(c2.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(compiles, 1);
+    await c2.ready;
+    assert.equal(compiles, 2); // only m2 hydrated, m1 was skipped
+    assert.equal(c2.getStats().hydratedEntries, 1);
+
+    // Subsequent lookup of m2 hits hydrated cache with bytesSaved > 0
+    assert.ok(c2.getOrCompile(m2) instanceof WebAssembly.Module);
+    const s2 = c2.getStats();
+    assert.equal(s2.hits, 1);
+    assert.equal(s2.bytesSaved, m2.byteLength);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
