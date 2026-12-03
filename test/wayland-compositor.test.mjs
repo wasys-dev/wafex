@@ -370,3 +370,80 @@ test("WaylandCompositor stress-tests subsurface ordering, seat focus handoff, an
   assert.deepEqual(presents[2], [0, 0, 16, 12]);
   assert.deepEqual(presents[3], [2, 3, 16, 12]);
 });
+
+test("WaylandCompositor cleans up cascading surface/xdg/popup/subsurface resources, ignores invalid resize, and tears down cleanly across rounds", () => {
+  const destroyedDispHandles = [];
+  const configures = [];
+  const display = {
+    nextHandle: 1,
+    surface_create() {
+      return this.nextHandle++;
+    },
+    surface_present() {},
+    surface_destroy(h) {
+      destroyedDispHandles.push(h);
+    },
+  };
+  const compositor = createWaylandCompositor({
+    display,
+    onXdgConfigure(ev) {
+      configures.push(ev);
+    },
+  });
+
+  const pool = compositor.createShmPool(0n, 128 * 128 * 4);
+  const buf = compositor.createShmBuffer(pool, 0, 64, 64, 64 * 4, WL_SHM_FORMAT_ARGB8888);
+
+  // Round 1 window + child subsurface + popup
+  const parent = compositor.createSurface();
+  const parentXdg = compositor.getXdgSurface(parent);
+  const parentTl = compositor.getToplevel(parentXdg);
+  const child = compositor.createSurface();
+  compositor.getSubsurface(child, parent);
+  const popSurf = compositor.createSurface();
+  const popXdg = compositor.getXdgSurface(popSurf);
+  compositor.getPopup(popXdg, parentXdg, 0);
+
+  compositor.attach(parent, buf);
+  compositor.commit(parent);
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 30, modifiers: 0 });
+  assert.equal(compositor.seat.keyboardFocus, parent);
+  assert.equal(compositor.seat.pressedKeys.size, 1);
+
+  // Invalid/non-positive resize events must be ignored (not wrapped via >>> 0)
+  compositor.dispatchInputEvent({ type: 8, x: 0, y: 480 });
+  compositor.dispatchInputEvent({ type: 8, x: -1, y: 480 });
+  assert.equal(configures.length, 0);
+  compositor.dispatchInputEvent({ type: 8, x: 800, y: 600 });
+  assert.equal(configures.length, 1);
+  assert.equal(configures[0].width, 800);
+  assert.equal(configures[0].height, 600);
+
+  // Destroying parent surface cascades to xdgSurface, toplevel, subsurface, popup, pressedKeys, and dispHandle
+  compositor.destroySurface(parent);
+  assert.deepEqual(destroyedDispHandles, [1]);
+  assert.equal(compositor.xdgSurfaces.has(parentXdg), false);
+  assert.equal(compositor.toplevels.has(parentTl), false);
+  assert.equal(compositor.subsurfaces.size, 0);
+  assert.equal(compositor.popups.size, 0);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pressedKeys.size, 0);
+
+  // Round 2 window destroyed via destroyToplevel / destroyXdgSurface + full compositor.destroy()
+  const s2 = compositor.createSurface();
+  const x2 = compositor.getXdgSurface(s2);
+  const t2 = compositor.getToplevel(x2);
+  compositor.attach(s2, buf);
+  compositor.commit(s2);
+  compositor.destroyToplevel(t2);
+  assert.equal(compositor.toplevels.size, 0);
+  compositor.destroyXdgSurface(x2);
+  assert.equal(compositor.xdgSurfaces.has(x2), false);
+  assert.equal(compositor.xdgSurfaces.has(popXdg), true);
+
+  compositor.destroy();
+  assert.equal(compositor.surfaces.size, 0);
+  assert.equal(compositor.xdgSurfaces.size, 0);
+  assert.deepEqual(destroyedDispHandles, [1, 2]);
+  assert.equal(compositor.clipboard.mimeTypes.length, 0);
+});

@@ -362,14 +362,78 @@ export function createWaylandCompositor({
     if (!surf) return;
     if (display && surf.committed.dispHandle > 0) {
       display.surface_destroy(surf.committed.dispHandle);
+      surf.committed.dispHandle = 0;
     }
+    surf.pending.callbacks.length = 0;
     surfaces.delete(surfaceId);
     if (surfaceId === lastSurfaceId) {
       lastSurfaceId = -1;
       lastSurface = null;
     }
-    if (seat.keyboardFocus === surfaceId) seat.keyboardFocus = 0;
+    if (seat.keyboardFocus === surfaceId) {
+      seat.keyboardFocus = 0;
+      seat.pressedKeys.clear();
+    }
     if (seat.pointerFocus === surfaceId) seat.pointerFocus = 0;
+
+    for (const [subId, sub] of subsurfaces.entries()) {
+      if (sub.surfaceId === surfaceId || sub.parentId === surfaceId) {
+        destroySubsurface(subId);
+      }
+    }
+    const removedXdgIds = new Set();
+    for (const [xsId, xs] of xdgSurfaces.entries()) {
+      if (xs.surfaceId === surfaceId) {
+        removedXdgIds.add(xsId);
+        xdgSurfaces.delete(xsId);
+      }
+    }
+    for (const [tlId, tl] of toplevels.entries()) {
+      if (tl.surfaceId === surfaceId || removedXdgIds.has(tl.xdgSurfaceId)) {
+        toplevels.delete(tlId);
+      }
+    }
+    for (const [popId, pop] of popups.entries()) {
+      if (
+        pop.surfaceId === surfaceId ||
+        removedXdgIds.has(pop.xdgSurfaceId) ||
+        removedXdgIds.has(pop.parentXdgSurfaceId)
+      ) {
+        popups.delete(popId);
+      }
+    }
+  }
+
+  function destroyToplevel(toplevelId) {
+    const tl = toplevels.get(toplevelId);
+    if (!tl) return;
+    toplevels.delete(toplevelId);
+    const surf = surfaces.get(tl.surfaceId);
+    if (surf) {
+      let hasOther = false;
+      for (const other of toplevels.values()) {
+        if (other.surfaceId === tl.surfaceId) {
+          hasOther = true;
+          break;
+        }
+      }
+      if (!hasOther) surf.isToplevel = false;
+    }
+  }
+
+  function destroyXdgSurface(xdgSurfaceId) {
+    if (!xdgSurfaces.has(xdgSurfaceId)) return;
+    xdgSurfaces.delete(xdgSurfaceId);
+    for (const [tlId, tl] of toplevels.entries()) {
+      if (tl.xdgSurfaceId === xdgSurfaceId) {
+        destroyToplevel(tlId);
+      }
+    }
+    for (const [popId, pop] of popups.entries()) {
+      if (pop.xdgSurfaceId === xdgSurfaceId || pop.parentXdgSurfaceId === xdgSurfaceId) {
+        popups.delete(popId);
+      }
+    }
   }
 
   function getXdgSurface(surfaceId) {
@@ -624,13 +688,17 @@ export function createWaylandCompositor({
           dy: ev.dy | 0,
         });
         break;
-      case 8: // WINDOW_RESIZE
+      case 8: { // WINDOW_RESIZE
+        const reqW = ev.x | 0;
+        const reqH = ev.y | 0;
+        if (reqW <= 0 || reqH <= 0) break;
         for (const tl of toplevels.values()) {
           if (seat.keyboardFocus === 0 || tl.surfaceId === seat.keyboardFocus) {
-            configureToplevel(tl.id, ev.x >>> 0, ev.y >>> 0, ["resizing"]);
+            configureToplevel(tl.id, reqW, reqH, ["resizing"]);
           }
         }
         break;
+      }
       default:
         break;
     }
@@ -785,6 +853,31 @@ export function createWaylandCompositor({
     dataOffers.delete(offerId);
   }
 
+  function destroy() {
+    for (const surfaceId of [...surfaces.keys()]) {
+      destroySurface(surfaceId);
+    }
+    shmPools.clear();
+    shmBuffers.clear();
+    xdgSurfaces.clear();
+    toplevels.clear();
+    positioners.clear();
+    popups.clear();
+    subsurfaces.clear();
+    dataSources.clear();
+    dataOffers.clear();
+    clipboard.sourceId = 0;
+    clipboard.serial = 0;
+    clipboard.mimeTypes = [];
+    clipboard.dataByMime.clear();
+    seat.keyboardFocus = 0;
+    seat.pointerFocus = 0;
+    seat.modifiers = 0;
+    seat.pressedKeys.clear();
+    lastSurfaceId = -1;
+    lastSurface = null;
+  }
+
   return {
     seat,
     surfaces,
@@ -807,7 +900,9 @@ export function createWaylandCompositor({
     commit,
     destroySurface,
     getXdgSurface,
+    destroyXdgSurface,
     getToplevel,
+    destroyToplevel,
     setTitle,
     configureToplevel,
     ackConfigure,
@@ -840,5 +935,6 @@ export function createWaylandCompositor({
     setKeyboardFocus,
     setPointerFocus,
     dispatchInputEvent,
+    destroy,
   };
 }
