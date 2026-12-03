@@ -245,6 +245,44 @@ def ext4_path_exists(image_path: Path, ext4_path: str) -> bool:
     return res.returncode == 0 and "Inode:" in res.stdout
 
 
+def inspect_ext4_free_space(image_path: Path, required_bytes: int = 0, required_inodes: int = 0) -> dict:
+    """Inspect ext4 superblock free blocks/inodes via debugfs stats and validate headroom."""
+    res = run_debugfs_read(image_path, "stats")
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"debugfs stats failed on {image_path}: {res.stderr.strip() or res.stdout.strip()}"
+        )
+    out = res.stdout
+    free_blocks_m = re.search(r"^Free blocks:\s*(\d+)", out, re.MULTILINE)
+    free_inodes_m = re.search(r"^Free inodes:\s*(\d+)", out, re.MULTILINE)
+    block_size_m = re.search(r"^Block size:\s*(\d+)", out, re.MULTILINE)
+    if not (free_blocks_m and free_inodes_m and block_size_m):
+        raise RuntimeError(f"Unable to parse debugfs stats output for {image_path}")
+    free_blocks = int(free_blocks_m.group(1))
+    free_inodes = int(free_inodes_m.group(1))
+    block_size = int(block_size_m.group(1))
+    free_bytes = free_blocks * block_size
+    if free_bytes < required_bytes:
+        raise RuntimeError(
+            f"Insufficient free space inside ext4 image {image_path}: "
+            f"need {required_bytes} bytes, only {free_bytes} bytes free ({free_blocks} blocks * {block_size})"
+        )
+    if free_inodes < required_inodes:
+        raise RuntimeError(
+            f"Insufficient free inodes inside ext4 image {image_path}: "
+            f"need {required_inodes}, only {free_inodes} free"
+        )
+    return {
+        "freeBlocks": free_blocks,
+        "freeInodes": free_inodes,
+        "blockSize": block_size,
+        "freeBytesInsideImage": free_bytes,
+        "requiredInjectionBytes": required_bytes,
+        "requiredInodes": required_inodes,
+        "ok": True,
+    }
+
+
 def ensure_ext4_parents(image_path: Path, ext4_path: str) -> None:
     parts = ext4_path.strip("/").split("/")[:-1]
     cur = ""
@@ -439,6 +477,11 @@ def main() -> None:
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
     )
+    parser.add_argument(
+        "--pre-check",
+        action="store_true",
+        help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
     negative_mode = args.negative or ("no-draw" if args.no_draw else None)
@@ -497,9 +540,9 @@ def main() -> None:
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot)
 
-    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None:
+    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None and not args.pre_check:
         raise ValueError(
-            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, or --wineserver-wasm64"
+            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, --wineserver-wasm64, or --pre-check"
         )
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
@@ -512,6 +555,15 @@ def main() -> None:
             f"Insufficient disk space in {out_path.parent} for cloned ext4 image: "
             f"need {required_bytes} bytes, only {free_bytes} bytes available"
         )
+    pre_check_report = None
+    if args.pre_check:
+        inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections)
+        if ws_src is not None:
+            inj_bytes += ws_src.stat().st_size
+        inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
+        pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
+        pre_check_report["hostFreeBytes"] = free_bytes
+        pre_check_report["baseSizeBytes"] = base_path.stat().st_size
 
     built_manifest = None
     removed_entries = []
@@ -597,6 +649,7 @@ def main() -> None:
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
+        "preCheck": pre_check_report,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

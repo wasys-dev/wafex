@@ -60,6 +60,8 @@ test("d3d11-scene-win64.c declares BlendState, RTT, directional light, and DX11_
   assert.match(src, /CreateBlendState/);
   assert.match(src, /OMSetBlendState/);
   assert.match(src, /0x20u \| 0x08u/);
+  assert.match(src, /1\.0f \/ 0\.7f/);
+  assert.match(src, /max\(dot\(.*?\),\s*0\.75\)/);
   for (const marker of [
     "DX11_SCENE_CREATEWIN_OK",
     "DX11_SCENE_DEVICE_OK",

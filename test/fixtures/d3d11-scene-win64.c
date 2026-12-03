@@ -552,7 +552,7 @@ void mainCRTStartup(void) {
       "SamplerState smp0 : register(s0);\n"
       "struct PSIn { float4 pos : SV_Position; float3 nrm : NORMAL; float2 uv : TEXCOORD; };\n"
       "float4 main(PSIn i) : SV_Target {\n"
-      "  float ndl = max(dot(normalize(i.nrm), normalize(lightDir.xyz)), 0.35);\n"
+      "  float ndl = max(dot(normalize(i.nrm), normalize(lightDir.xyz)), 0.75);\n"
       "  float4 t = tex0.Sample(smp0, i.uv);\n"
       "  return float4(t.rgb * tint.rgb * ndl, tint.a);\n"
       "}\n";
@@ -607,8 +607,14 @@ void mainCRTStartup(void) {
     SceneCB cb_data;
     cb_data.lightDir[0] = 0.4f; cb_data.lightDir[1] = 0.6f; cb_data.lightDir[2] = -0.8f; cb_data.lightDir[3] = 0.0f;
 
-    /* Pass 1: Render into 64x64 offscreen RTT */
-    build_mvp(cb_data.mvp, 0.0f, 0.0f, 0.0f, 1.2f);
+    /* Pass 1: Render into 64x64 offscreen RTT (map [-0.7, 0.7] front face to full [-1, 1] NDC) */
+    const float rtt_mvp[16] = {
+        1.0f / 0.7f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f / 0.7f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.5f, 1.0f,
+    };
+    memcpy(cb_data.mvp, rtt_mvp, sizeof(rtt_mvp));
     cb_data.tint[0] = 1.0f; cb_data.tint[1] = 1.0f; cb_data.tint[2] = 1.0f; cb_data.tint[3] = 1.0f;
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, &cb_data, 0, 0);
     ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtt_rtv, NULL);
