@@ -1591,3 +1591,128 @@ test("GpuImports context_create/destroy lifecycle, invalid packets/opcodes, and 
   assert.equal(api.context_destroy(ctx1), -9);
   assert.equal(api.context_create(1, BigInt(ringA), ringBytes, BigInt(stgA), 256), -22);
 });
+
+test("GpuImports high-throughput ring wraparound, executeBatch error propagation, and multi-round teardown", () => {
+  const initRing = (dv, ptr, bytes) => {
+    dv.setUint32(ptr + 0, FEX_GPU_RING_MAGIC, true);
+    dv.setUint32(ptr + 4, FEX_GPU_ABI_VERSION, true);
+    dv.setUint32(ptr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+    dv.setUint32(ptr + 12, bytes, true);
+    dv.setUint32(ptr + 16, 0, true);
+    dv.setUint32(ptr + 20, 0, true);
+    dv.setUint32(ptr + 24, 0, true);
+    dv.setUint32(ptr + 28, 0, true);
+  };
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4 });
+  const dv = new DataView(memory.buffer);
+  const ringPtr = 1024;
+  const dataBytes = 128;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  const stgPtr = 4096;
+  initRing(dv, ringPtr, dataBytes);
+
+  let failNextBatch = false;
+  let failDestroy = false;
+  let backendDestroyed = 0;
+  const seenCommands = [];
+  const gpu = createGpuImports({
+    memory,
+    maxContexts: 1,
+    backend: {
+      kind: "mock",
+      createContext() {},
+      destroyContext() {
+        if (failDestroy) throw new Error("destroyContext boom");
+      },
+      destroy() {
+        backendDestroyed++;
+      },
+      executeBatch(_ctx, commands) {
+        if (failNextBatch) throw new Error("executeBatch boom");
+        seenCommands.push(...commands);
+      },
+    },
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx1 = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stgPtr), 256);
+  assert.ok(ctx1 > 0);
+
+  // High-throughput 120-iteration ring wraparound (16B CLEAR packets in 128B ring)
+  let wOff = 0;
+  for (let i = 0; i < 120; i++) {
+    if (wOff + 16 > dataBytes) wOff = 0;
+    writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+    dv.setUint32(ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff + 8, i, true);
+    wOff += 16;
+    assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), 0);
+  }
+  assert.equal(seenCommands.length, 120);
+  assert.equal(dv.getUint32(ringPtr + 24, true), 120);
+
+  // executeBatch error returns -EINVAL (-22) on both command and flag-only paths
+  failNextBatch = true;
+  if (wOff + 16 > dataBytes) wOff = 0;
+  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + wOff, FexGpuOpcode.CLEAR, 16);
+  wOff += 16;
+  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), -22);
+  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.PRESENT), -22);
+  failNextBatch = false;
+
+  // Throwing destroyContext still removes ctx1 so Round 2 can create a new context under maxContexts=1
+  failDestroy = true;
+  assert.throws(() => api.context_destroy(ctx1), /destroyContext boom/);
+  failDestroy = false;
+  assert.equal(api.submit(ctx1, wOff, FexGpuSubmitFlags.NONE), -9);
+  const ctx2 = api.context_create(1, BigInt(ringPtr), ringBytes, BigInt(stgPtr), 256);
+  assert.ok(ctx2 > ctx1);
+
+  gpu.retire();
+  assert.equal(backendDestroyed, 1);
+});
+
+test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across rounds", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4 });
+  const destroyedTextures = [];
+  const gpu = createGpuImports({
+    memory,
+    gpuDevice: {
+      queue: { writeBuffer: () => {}, submit: () => {} },
+      createBuffer: () => ({ destroy: () => {} }),
+      createTexture: () => ({ createView: () => ({}), destroy: () => destroyedTextures.push(1) }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ setPipeline: () => {}, setViewport: () => {}, setScissorRect: () => {}, setBindGroup: () => {}, draw: () => {}, end: () => {} }),
+        finish: () => ({}),
+      }),
+    },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  const dv = new DataView(memory.buffer);
+  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 12, 256, true);
+  dv.setUint32(1024 + 16, 0, true);
+  dv.setUint32(1024 + 20, 0, true);
+  dv.setUint32(1024 + 24, 0, true);
+  dv.setUint32(1024 + 28, 0, true);
+  const ctx = gpu.imports.fex_gpu_v1.context_create(1, 1024n, FEX_GPU_RING_HEADER_BYTES + 256, 4096n, 256);
+  assert.ok(ctx > 0);
+
+  // Submit a VK_CREATE_IMAGE packet (opcode 0x106, 24 bytes) so vulkanExecutor allocates a texture
+  const cmdOff = 1024 + FEX_GPU_RING_HEADER_BYTES;
+  writeHeader(dv, cmdOff, 0x106, 24);
+  dv.setUint32(cmdOff + 8, 55, true); // imageId
+  dv.setUint32(cmdOff + 12, 32, true); // width
+  dv.setUint32(cmdOff + 16, 32, true); // height
+  dv.setUint32(cmdOff + 20, 37, true); // format
+  assert.equal(gpu.imports.fex_gpu_v1.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(destroyedTextures.length, 0);
+
+  gpu.retire();
+  assert.equal(destroyedTextures.length, 1);
+});

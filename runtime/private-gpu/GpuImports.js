@@ -678,6 +678,10 @@ export function createSoftwareRasterBackend({ display, nagaCompile, persistentCa
     destroyContext(ctx) {
       contexts.delete(ctx.handle);
     },
+    destroy() {
+      vulkanExecutor?.destroy?.();
+      contexts.clear();
+    },
     executeBatch(ctx, commands, flags) {
       const state = contexts.get(ctx.handle);
       if (!state) return;
@@ -806,6 +810,10 @@ export function createTraceBackend({ onBatch, onSwapBuffers } = {}) {
     destroyContext(ctx) {
       contexts.delete(ctx.handle);
     },
+    destroy() {
+      vulkanExecutor?.destroy?.();
+      contexts.clear();
+    },
     executeBatch(ctx, commands, flags) {
       const state = contexts.get(ctx.handle);
       if (state) {
@@ -933,6 +941,15 @@ export function createWebGPUBackend({
         for (const tex of state.textures.values()) tex.destroy?.();
         contexts.delete(ctx.handle);
       }
+    },
+    destroy() {
+      glFallback?.destroy?.();
+      vulkanExecutor?.destroy?.();
+      for (const state of contexts.values()) {
+        for (const buf of state.buffers.values()) buf.destroy?.();
+        for (const tex of state.textures.values()) tex.destroy?.();
+      }
+      contexts.clear();
     },
     executeBatch(ctx, commands, flags) {
       const state = contexts.get(ctx.handle);
@@ -1803,11 +1820,14 @@ export function createGpuImports({
     const id = ctxHandle | 0;
     const ctx = getContextFast(id);
     if (!ctx) return -EBADF;
-    activeBackend.destroyContext(ctx);
-    contexts.delete(id);
-    if (id === lastCtxId) {
-      lastCtxId = -1;
-      lastCtx = null;
+    try {
+      activeBackend.destroyContext(ctx);
+    } finally {
+      contexts.delete(id);
+      if (id === lastCtxId) {
+        lastCtxId = -1;
+        lastCtx = null;
+      }
     }
     return 0;
   }
@@ -1846,7 +1866,12 @@ export function createGpuImports({
     if (wOff === readOffset) {
       advanceRingHeader(ringView, ringU32, wOff, false);
       if (uFlags !== FexGpuSubmitFlags.NONE) {
-        activeBackend.executeBatch(ctx, EMPTY_COMMANDS, uFlags);
+        try {
+          activeBackend.executeBatch(ctx, EMPTY_COMMANDS, uFlags);
+        } catch (err) {
+          console.warn("[fex-gpu-imports] executeBatch failed:", err?.message || String(err));
+          return -EINVAL;
+        }
       }
       return 0;
     }
@@ -1874,7 +1899,12 @@ export function createGpuImports({
     advanceRingHeader(ringView, ringU32, wOff, true);
 
     if (commands.length > 0 || uFlags !== FexGpuSubmitFlags.NONE) {
-      activeBackend.executeBatch(ctx, commands, uFlags);
+      try {
+        activeBackend.executeBatch(ctx, commands, uFlags);
+      } catch (err) {
+        console.warn("[fex-gpu-imports] executeBatch failed:", err?.message || String(err));
+        return -EINVAL;
+      }
     }
     return 0;
   }
@@ -1883,7 +1913,16 @@ export function createGpuImports({
     if (retired) return;
     retired = true;
     for (const ctx of contexts.values()) {
-      activeBackend.destroyContext(ctx);
+      try {
+        activeBackend.destroyContext(ctx);
+      } catch {
+        // Ignore teardown errors during retire().
+      }
+    }
+    try {
+      activeBackend.destroy?.();
+    } catch {
+      // Ignore backend destroy errors during retire().
     }
     contexts.clear();
     lastCtxId = -1;
