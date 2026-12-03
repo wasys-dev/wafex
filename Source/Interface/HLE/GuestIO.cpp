@@ -574,6 +574,12 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 
   const int GuestDescriptor = HostFD(FD);
   const bool BorrowOriginalFD = FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor);
+  if (!BorrowOriginalFD) {
+    struct stat PreStatus {};
+    if (::fstat(GuestDescriptor, &PreStatus) == 0 && !S_ISREG(PreStatus.st_mode)) {
+      return GuestWrite(Frame, FD, Address, Count, HostWriteOperation);
+    }
+  }
   int DuplicatedFD = -1;
   int StableDescriptor = GuestDescriptor;
   if (!BorrowOriginalFD) {
