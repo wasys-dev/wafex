@@ -2500,3 +2500,31 @@ test("VulkanWebGPUExecutor replays pre-pass blendConstants/stencilReference and 
   assert.deepEqual(indirectDraws.map((d) => d.off), [4, 24]);
   assert.deepEqual(indexedIndirectDraws.map((d) => d.off), [8, 32]);
 });
+
+test("VulkanWebGPUExecutor unflipVertexPositionY handles nested SV_Position structs and normalizeUnnormalizedSamplersWgsl handles 2d_array/depth_2d", () => {
+  const vsNested = `// WGSL
+struct VsOut { @builtin(position) pos: vec4<f32> };
+@vertex fn main(@location(0) p: vec3<f32>) -> VsOut {
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 1.0);
+  out.pos.y = -(p.y * 2.0);
+  return out;
+}`;
+  const unflipped = unflipVertexPositionY(vsNested);
+  assert.ok(unflipped);
+  assert.match(unflipped, /out\.pos\.y = \(p\.y \* 2\.0\);/);
+
+  const fsArr = `// WGSL
+@group(0) @binding(0) var arrTex: texture_2d_array<f32>;
+@group(0) @binding(1) var depTex: texture_depth_2d;
+@group(0) @binding(16) var smp: sampler;
+@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let c = textureSample(arrTex, smp, pos.xy, 0);
+  let d = textureSampleLevel(depTex, smp, pos.xy, 0);
+  return c + vec4<f32>(d);
+}`;
+  const norm = normalizeUnnormalizedSamplersWgsl(fsArr, new Set(["0:16"]));
+  assert.ok(norm);
+  assert.match(norm, /textureSample\(arrTex, smp, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(arrTex\)\)\), 0\)/);
+  assert.match(norm, /textureSampleLevel\(depTex, smp, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(depTex\)\)\), 0\)/);
+});

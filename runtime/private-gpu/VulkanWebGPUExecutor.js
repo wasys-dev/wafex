@@ -1035,7 +1035,7 @@ export function unflipVertexPositionY(wgsl) {
   if (vIdx < 0) return null;
   const head = wgsl.slice(0, vIdx);
   const tail = wgsl.slice(vIdx);
-  const re = /(\b[A-Za-z_]\w*\.y\s*=\s*)-\s*\(([^;\n]+)\)\s*;/g;
+  const re = /(\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.y\s*=\s*)-\s*\(([^;\n]+)\)\s*;/g;
   let lastMatch = null;
   let m;
   while ((m = re.exec(tail)) !== null) {
@@ -1070,7 +1070,7 @@ export function normalizeUnnormalizedSamplersWgsl(wgsl, unnormSetBindings) {
   if (unnormSmpNames.size === 0) return null;
 
   const texDims = new Map();
-  const texRe = /var\s+(\w+)\s*:\s*texture_(1d|2d|3d|2d_array)\b/g;
+  const texRe = /var\s+(\w+)\s*:\s*texture_(1d|2d|3d|2d_array|depth_2d)\b/g;
   while ((m = texRe.exec(wgsl)) !== null) {
     texDims.set(m[1], m[2]);
   }
