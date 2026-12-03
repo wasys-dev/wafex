@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+
+KERNEL32_DEF = """LIBRARY KERNEL32.dll
+EXPORTS
+  ExitProcess
+  FlushFileBuffers
+  GetCurrentProcess
+  GetModuleHandleA
+  GetStdHandle
+  TerminateProcess
+  WriteFile
+"""
+
+USER32_DEF = """LIBRARY USER32.dll
+EXPORTS
+  CreateWindowExA
+  DefWindowProcA
+  DestroyWindow
+  DispatchMessageA
+  PeekMessageA
+  PostMessageA
+  RegisterClassExA
+  TranslateMessage
+"""
+
+INPUT_PROBE_C = r"""#include <stddef.h>
+#include <stdint.h>
+
+typedef int32_t BOOL;
+typedef uint32_t UINT;
+typedef uint32_t DWORD;
+typedef uint16_t WORD;
+typedef uintptr_t WPARAM;
+typedef intptr_t LPARAM;
+typedef intptr_t LRESULT;
+typedef void* HANDLE;
+typedef void* HINSTANCE;
+typedef void* HWND;
+typedef void* HICON;
+typedef void* HCURSOR;
+typedef void* HBRUSH;
+typedef void* HMENU;
+typedef const char* LPCSTR;
+
+typedef struct {
+  int32_t x;
+  int32_t y;
+} POINT;
+
+typedef struct {
+  HWND hwnd;
+  UINT message;
+  WPARAM wParam;
+  LPARAM lParam;
+  DWORD time;
+  POINT pt;
+} MSG;
+
+typedef LRESULT (*WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+
+typedef struct {
+  UINT cbSize;
+  UINT style;
+  WNDPROC lpfnWndProc;
+  int cbClsExtra;
+  int cbWndExtra;
+  HINSTANCE hInstance;
+  HICON hIcon;
+  HCURSOR hCursor;
+  HBRUSH hbrBackground;
+  LPCSTR lpszMenuName;
+  LPCSTR lpszClassName;
+  HICON hIconSm;
+} WNDCLASSEXA;
+
+__declspec(dllimport) void ExitProcess(UINT uExitCode);
+__declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
+__declspec(dllimport) HANDLE GetCurrentProcess(void);
+__declspec(dllimport) HINSTANCE GetModuleHandleA(LPCSTR lpModuleName);
+__declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
+__declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
+
+__declspec(dllimport) WORD RegisterClassExA(const WNDCLASSEXA* lpwcx);
+__declspec(dllimport) HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, void* lpParam);
+__declspec(dllimport) LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+__declspec(dllimport) BOOL DestroyWindow(HWND hWnd);
+__declspec(dllimport) BOOL PeekMessageA(MSG* lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg);
+__declspec(dllimport) BOOL PostMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+__declspec(dllimport) BOOL TranslateMessage(const MSG* lpMsg);
+__declspec(dllimport) LRESULT DispatchMessageA(const MSG* lpMsg);
+
+void* memset(void* dst, int c, size_t n) {
+  volatile unsigned char* p = (volatile unsigned char*)dst;
+  for (size_t i = 0; i < n; ++i) {
+    p[i] = (unsigned char)c;
+  }
+  return dst;
+}
+
+static void print_lit(const char* msg, DWORD len) {
+  HANDLE h = GetStdHandle((DWORD)-11);
+  DWORD written = 0;
+  WriteFile(h, msg, len, &written, NULL);
+  FlushFileBuffers(h);
+}
+
+static volatile int g_got_keydown = 0;
+static volatile int g_got_mousemove = 0;
+
+static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == 0x0100u /* WM_KEYDOWN */ && wp == 0x41u /* 'A' */) {
+    g_got_keydown = 1;
+    return 0;
+  }
+  if (msg == 0x0200u /* WM_MOUSEMOVE */ && (uint32_t)(lp & 0xffffu) == 64u && (uint32_t)((lp >> 16) & 0xffffu) == 48u) {
+    g_got_mousemove = 1;
+    return 0;
+  }
+  return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+void mainCRTStartup(void) {
+  HINSTANCE hinst = GetModuleHandleA(NULL);
+  const char* cls_name = "FexInputProbeWnd";
+
+  WNDCLASSEXA wc;
+  memset(&wc, 0, sizeof(wc));
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = wnd_proc;
+  wc.hInstance = hinst;
+  wc.lpszClassName = cls_name;
+  if (!RegisterClassExA(&wc)) {
+    static const char fail_msg[] = "INPUT_PROBE_FAIL=register\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);
+  }
+
+  HWND hwnd = CreateWindowExA(0, cls_name, "FEX Input Probe", 0x80000000u, 0, 0, 128, 128, NULL, NULL, hinst, NULL);
+  if (!hwnd) {
+    static const char fail_msg[] = "INPUT_PROBE_FAIL=createwin\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 2);
+    ExitProcess(2);
+  }
+
+  PostMessageA(hwnd, 0x0100u /* WM_KEYDOWN */, (WPARAM)0x41u, (LPARAM)1);
+  PostMessageA(hwnd, 0x0200u /* WM_MOUSEMOVE */, (WPARAM)0, (LPARAM)((48u << 16) | 64u));
+
+  MSG msg;
+  for (int iter = 0; iter < 64 && (!g_got_keydown || !g_got_mousemove); ++iter) {
+    while (PeekMessageA(&msg, hwnd, 0, 0, 1 /* PM_REMOVE */)) {
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+    }
+  }
+
+  DestroyWindow(hwnd);
+
+  if (!g_got_keydown || !g_got_mousemove) {
+    static const char fail_msg[] = "INPUT_PROBE_FAIL=dispatch\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 3);
+    ExitProcess(3);
+  }
+
+  static const char ok_msg[] = "INPUT_PROBE_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+  TerminateProcess(GetCurrentProcess(), 0);
+  ExitProcess(0);
+}
+"""
+
+
+def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (), env_var: str = "") -> str:
+    if env_var:
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            if pathlib.Path(override).is_file() and os.access(override, os.X_OK):
+                return override
+            raise RuntimeError(f"{label} not found or not executable: {override}")
+    for name in names:
+        p = shutil.which(name)
+        if p:
+            return p
+    for fb in fallbacks:
+        if pathlib.Path(fb).is_file() and os.access(fb, os.X_OK):
+            return fb
+    raise RuntimeError(f"{label} not found (tried {', '.join(names)})")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build standalone Win64 Win32 input event-loop probe PE32+ executable")
+    parser.add_argument("--output", required=True, help="Output .exe path")
+    parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
+    parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
+    args = parser.parse_args()
+
+    out_path = pathlib.Path(args.output).resolve()
+    if not args.dry_run and out_path.exists() and out_path.is_dir():
+        parser.error(f"--output must not be a directory: {out_path}")
+    manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
+    if manifest_path is not None:
+        if manifest_path.exists() and manifest_path.is_dir():
+            parser.error(f"--manifest-out must not be a directory: {manifest_path}")
+        if not args.dry_run and manifest_path == out_path:
+            parser.error(f"--manifest-out must differ from --output: {manifest_path}")
+
+    if not args.dry_run:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        clang = find_tool("clang", ("clang",), ("/usr/bin/clang",), env_var="CLANG")
+        lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
+        dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
+
+        with tempfile.TemporaryDirectory(prefix="input-probe-") as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            src_path = tmp_dir / "input_probe.c"
+            k32_def = tmp_dir / "kernel32.def"
+            u32_def = tmp_dir / "user32.def"
+            k32_lib = tmp_dir / "kernel32.lib"
+            u32_lib = tmp_dir / "user32.lib"
+            obj_path = tmp_dir / "input_probe.obj"
+
+            src_path.write_text(INPUT_PROBE_C, encoding="utf-8")
+            k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
+            u32_def.write_text(USER32_DEF, encoding="utf-8")
+
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
+
+            compile_cmd = [
+                clang,
+                "--target=x86_64-pc-windows-msvc",
+                "-O2",
+                "-ffreestanding",
+                "-funwind-tables",
+                "-fno-stack-protector",
+                "-mno-stack-arg-probe",
+                "-c",
+                str(src_path),
+                "-o",
+                str(obj_path),
+            ]
+            subprocess.run(compile_cmd, check=True)
+
+            link_cmd = [
+                lld_link,
+                "/Brepro",
+                "/subsystem:console",
+                "/entry:mainCRTStartup",
+                "/nodefaultlib",
+                "/stack:0x200000,0x20000",
+                f"/out:{out_path}",
+                str(obj_path),
+                str(k32_lib),
+                str(u32_lib),
+            ]
+            subprocess.run(link_cmd, check=True)
+
+    if manifest_path is not None:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        out_bytes = None if args.dry_run else out_path.read_bytes()
+        manifest = {
+            "format": "PE32+",
+            "machine": "AMD64",
+            "subsystem": "WINDOWS_CUI",
+            "entryPoint": "mainCRTStartup",
+            "marker": "INPUT_PROBE_OK",
+            "events": ["WM_KEYDOWN", "WM_MOUSEMOVE"],
+            "dryRun": bool(args.dry_run),
+            "output": str(out_path),
+            "sizeBytes": 0 if out_bytes is None else len(out_bytes),
+            "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
