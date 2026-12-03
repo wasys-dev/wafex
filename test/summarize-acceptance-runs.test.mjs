@@ -1001,7 +1001,8 @@ test("summarize-acceptance-runs.py --boot-compare embeds cold-boot comparison ta
 
     assert.equal(agg.boot_compare.baseline, baseLog);
     assert.equal(agg.boot_compare.optimized, optLog);
-    assert.equal(agg.boot_compare.rows.length, 7);
+    assert.equal(agg.boot_compare.rows.length, 8);
+    assert.ok(agg.boot_compare.rows.some((r) => r.metric.startsWith("slow_sys_") && r.metric !== "slow_sys_ms"));
     const appRow = agg.boot_compare.rows.find((r) => r.metric === "app_s");
     assert.equal(appRow.speedup, 2);
 
