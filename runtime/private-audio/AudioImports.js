@@ -134,6 +134,14 @@ export function createAudioImports(options) {
 
   function stream_open(sampleRate, channels, format, ringGuestPtr, capacityBytes) {
     if (retired) return -EINVAL;
+    if (
+      !Number.isInteger(sampleRate) ||
+      !Number.isInteger(channels) ||
+      !Number.isInteger(format) ||
+      !Number.isInteger(capacityBytes)
+    ) {
+      return -EINVAL;
+    }
     const rate = sampleRate >>> 0;
     const ch = channels >>> 0;
     const fmt = format >>> 0;
@@ -141,7 +149,14 @@ export function createAudioImports(options) {
     const bps = sampleByteSize(fmt);
     const frameBytes = bps * ch;
 
-    if (rate < 8000 || rate > 384000 || ch === 0 || ch > 16 || bps === 0 || cap === 0) {
+    if (
+      sampleRate < 8000 ||
+      sampleRate > 384000 ||
+      channels <= 0 ||
+      channels > 16 ||
+      bps === 0 ||
+      capacityBytes <= 0
+    ) {
       return -EINVAL;
     }
     if ((cap % frameBytes) !== 0) {
@@ -153,7 +168,7 @@ export function createAudioImports(options) {
     const ringOffset = toGuestOffset(ringGuestPtr);
     const totalBytes = FEX_AUDIO_RING_HEADER_BYTES + cap;
     const buffer = refreshSharedMemory(memory, ringOffset + totalBytes);
-    if (ringOffset <= 0 || ringOffset + totalBytes > buffer.byteLength) {
+    if (!buffer || ringOffset <= 0 || ringOffset + totalBytes > buffer.byteLength) {
       return -EINVAL;
     }
 
@@ -221,14 +236,30 @@ export function createAudioImports(options) {
     lastStream = stream;
 
     if (typeof onStreamOpen === "function") {
-      onStreamOpen({
-        handle,
-        sampleRate: rate,
-        channels: ch,
-        format: fmt,
-        frameBytes,
-        capacityBytes: cap,
-      });
+      try {
+        onStreamOpen({
+          handle,
+          sampleRate: rate,
+          channels: ch,
+          format: fmt,
+          frameBytes,
+          capacityBytes: cap,
+        });
+      } catch {
+        streams.delete(handle);
+        stream.cachedBuffer = null;
+        stream.hdrU32 = null;
+        stream.hdrView = null;
+        stream.u8View = null;
+        stream.i16View = null;
+        stream.f32View = null;
+        stream.i32View = null;
+        if (lastStreamId === handle) {
+          lastStreamId = -1;
+          lastStream = null;
+        }
+        return -EINVAL;
+      }
     }
     return handle;
   }

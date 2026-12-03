@@ -616,3 +616,40 @@ test("AudioImports guards detached/shrunk ring buffer and completes retire() eve
   assert.equal(audio.getStream(h1), undefined);
   assert.equal(audio.getStream(h2), undefined);
 });
+
+test("AudioImports rejects negative/NaN sampleRate, channelCount > 16, zero capacityBytes, and rolls back failed onStreamOpen", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  let failOpen = true;
+  const audio = createAudioImports({
+    memory,
+    maxStreams: 1,
+    onStreamOpen: () => {
+      if (failOpen) throw new Error("onStreamOpen boom");
+    },
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  // 1. Invalid sampleRate, channels, format, capacityBytes -> -22 (-EINVAL)
+  assert.equal(api.stream_open(-48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(Number.NaN, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000 + 0x100000000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 0, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 17, FexAudioFormat.F32LE, 4096n, 256), -22);
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 0), -22);
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, -256), -22);
+
+  // 2. Throwing onStreamOpen rolls back maxStreams=1 slot cleanly
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  failOpen = false;
+  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.ok(h > 0);
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 8192n, 256), -12); // -ENOMEM
+
+  // 3. Invalid handles on write_notify/pause/close return -9 (-EBADF)
+  assert.equal(api.stream_write_notify(999, 16), -9);
+  assert.equal(api.stream_pause(999, 1), -9);
+  assert.equal(api.stream_close(999), -9);
+  assert.equal(api.stream_close(h), 0);
+  assert.equal(api.stream_close(h), -9);
+  audio.retire();
+});
