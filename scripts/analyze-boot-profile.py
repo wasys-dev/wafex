@@ -458,6 +458,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if chrome_rsss:
             host_mem_summary["peak_chrome_rss_mib"] = max(chrome_rsss)
             host_mem_summary["last_chrome_rss_mib"] = chrome_rsss[-1]
+            if len(chrome_rsss) >= 2:
+                host_mem_summary["first_chrome_rss_mib"] = chrome_rsss[0]
+                host_mem_summary["chrome_rss_delta_mib"] = round(chrome_rsss[-1] - chrome_rsss[0], 1)
 
     rounds_timing = stages.get("rounds_timing")
     if isinstance(rounds_timing, list) and len(rounds_timing) >= 2:
@@ -893,6 +896,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"peak_swap_used_mib=`{hm.get('peak_swap_used_mib')}`, "
             f"peak_chrome_rss_mib=`{hm.get('peak_chrome_rss_mib')}`",
         ]
+        if hm.get("first_chrome_rss_mib") is not None and hm.get("chrome_rss_delta_mib") is not None:
+            lines.append(
+                f"- chrome_rss_trend: `{hm['first_chrome_rss_mib']} -> {hm['last_chrome_rss_mib']} MiB ({hm['chrome_rss_delta_mib']:+.1f} MiB)`"
+            )
     if report["sample"].get("top5"):
         lines += [
             "",

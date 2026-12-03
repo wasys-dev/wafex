@@ -1939,3 +1939,42 @@ test("summarize-acceptance-runs.py renders r2_speedup and lazy_mat columns for 2
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py renders host_mem (rss/swap) column and ignores empty timing_delta", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-hostmem-"));
+  try {
+    const hmJson = path.join(dir, "w164a-scene.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      hmJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 6,
+        timing_delta: {},
+        host_mem: { peak_chrome_rss_mib: 8809.4, peak_swap_used_mib: 128.0, chrome_rss_mib_delta: 4609.2 },
+        rounds: [{ round: 1, nonBgCount: 37102 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, hmJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].host_mem.peak_chrome_rss_mib, 8809.4);
+    assert.equal(agg.rows[0].timing_delta, undefined);
+    assert.doesNotMatch(md, /r2_speedup/);
+    assert.match(md, /\| host_mem \(rss\/swap\) \| ok \|/);
+    assert.match(md, /\| 8809\(\+4609\)\/128 MiB \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
