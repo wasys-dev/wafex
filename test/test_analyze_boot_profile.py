@@ -956,6 +956,36 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_markdown_report(rep)
         self.assertIn("- chrome_rss_trend: `4200.0 -> 8809.0 MiB (+4609.0 MiB)`", md)
 
+    def test_warm_cache_hydration_timeout_detection(self) -> None:
+        stats_list = [
+            {"round": 1, "phase": "prewarm", "hydratedEntries": 0, "hydratedMs": 10.0},
+            {"round": 1, "phase": "live", "hydratedEntries": 0, "misses": 5000},
+            {"round": 1, "phase": "post-round", "hydratedEntries": 0, "hydratedMs": 0.0},
+            {"round": 2, "phase": "prewarm", "hydratedEntries": 0, "hydratedMs": 25.0},
+            {"round": 2, "phase": "live", "hydratedEntries": 0, "hits": 0, "misses": 6144},
+            {"round": 2, "phase": "live", "hydratedEntries": 0, "hits": 0, "misses": 9935},
+            {"round": 2, "phase": "post-round", "hydratedEntries": 24576, "hydratedMs": 15971.4},
+        ]
+        log = "CODE_CACHE_STATS: " + json.dumps(stats_list) + "\n"
+        rep = mod.parse_boot_log_text(log)
+        diag = rep["code_cache_diagnostics"]
+        self.assertIsNotNone(diag)
+        self.assertTrue(diag["hydration_timeout"])
+        self.assertEqual(diag["live_workers_zero_hydrated"], 2)
+        self.assertEqual(diag["post_round_hydrated_entries"], 24576)
+        self.assertAlmostEqual(diag["post_round_hydrated_ms"], 15971.4)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- WARNING: `warm-cache hydration timeout: 2 live worker(s) had hydratedEntries=0 while post-round hydrated 24576 entries in 15971.4ms`", md)
+
+        # Healthy Round 2 hydration should not flag timeout
+        healthy_list = [
+            {"round": 2, "phase": "prewarm", "hydratedEntries": 24576, "hydratedMs": 450.0},
+            {"round": 2, "phase": "live", "hydratedEntries": 24576, "hits": 6000, "misses": 144},
+            {"round": 2, "phase": "post-round", "hydratedEntries": 24576, "hydratedMs": 450.0},
+        ]
+        healthy_rep = mod.parse_boot_log_text("CODE_CACHE_STATS: " + json.dumps(healthy_list) + "\n")
+        self.assertIsNone(healthy_rep["code_cache_diagnostics"])
+
 
 if __name__ == "__main__":
     unittest.main()
