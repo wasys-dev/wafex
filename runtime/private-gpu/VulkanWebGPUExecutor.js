@@ -1852,8 +1852,12 @@ export function createVulkanWebGPUExecutor({
     const resolvePendingQueries = () => {
       for (const pool of state.queryPools.values()) {
         if (!pool.pendingResolve || !pool.querySet) continue;
-        const enc = ensureEncoder();
-        if (typeof enc.resolveQuerySet === "function") {
+        const qFirst = pool.pendingResolve.firstQuery >>> 0;
+        const qCount = qFirst < pool.count
+          ? Math.min(Math.max(1, pool.pendingResolve.queryCount || 1), pool.count - qFirst)
+          : 0;
+        const enc = qCount > 0 ? ensureEncoder() : null;
+        if (enc && typeof enc.resolveQuerySet === "function") {
           const needed = Math.max(8, pool.count * 8);
           if (!pool.resolveBuffer || pool.resolveBufferBytes < needed) {
             pool.resolveBuffer?.destroy?.();
@@ -1865,8 +1869,8 @@ export function createVulkanWebGPUExecutor({
           }
           enc.resolveQuerySet(
             pool.querySet,
-            pool.pendingResolve.firstQuery,
-            pool.pendingResolve.queryCount,
+            qFirst,
+            qCount,
             pool.resolveBuffer,
             0,
           );
@@ -4523,16 +4527,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             return p.resolveBuffer;
           };
           if (cmd.opKind === 1) {
-            const count = Math.max(1, cmd.queryCount);
+            pool?.querySet?.destroy?.();
+            pool?.resolveBuffer?.destroy?.();
+            const rawCount = (cmd.queryCount >>> 0) || 1;
+            const count = Math.min(4096, Math.max(1, rawCount));
             const canTs =
               cmd.queryType === 1 && Boolean(device.features?.has?.("timestamp-query"));
-            const querySet =
-              (canTs || cmd.queryType === 0) && typeof device.createQuerySet === "function"
-                ? device.createQuerySet({
-                    type: cmd.queryType === 1 ? "timestamp" : "occlusion",
-                    count,
-                  })
-                : null;
+            let querySet = null;
+            if ((canTs || cmd.queryType === 0) && typeof device.createQuerySet === "function") {
+              try {
+                querySet = device.createQuerySet({
+                  type: cmd.queryType === 1 ? "timestamp" : "occlusion",
+                  count,
+                });
+              } catch {
+                querySet = null;
+              }
+            }
             state.queryPools.set(cmd.poolId, {
               querySet,
               resolveBuffer: null,
@@ -4549,22 +4560,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             pool.resolveBuffer?.destroy?.();
             state.queryPools.delete(cmd.poolId);
           } else if (cmd.opKind === 3 && pool) {
-            const end = Math.min(pool.count, cmd.firstQuery + cmd.queryCount);
-            pool.values.fill(0n, cmd.firstQuery, end);
+            const first = Math.max(0, cmd.firstQuery | 0);
+            const qCount = Math.max(0, cmd.queryCount | 0);
+            if (first < pool.count && qCount > 0) {
+              const end = Math.min(pool.count, first + qCount);
+              pool.values.fill(0n, first, end);
+            }
           } else if (cmd.opKind === 4 && pool) {
-            pool.active = true;
-            pool.lastBeginQuery = cmd.firstQuery;
-            if (
-              renderPass &&
-              pool.querySet &&
-              pool.type === 0 &&
-              typeof renderPass.beginOcclusionQuery === "function"
-            ) {
-              renderPass.beginOcclusionQuery(cmd.firstQuery);
+            const qIdx = cmd.firstQuery >>> 0;
+            if (qIdx < pool.count) {
+              pool.active = true;
+              pool.lastBeginQuery = qIdx;
+              if (
+                renderPass &&
+                pool.querySet &&
+                pool.type === 0 &&
+                typeof renderPass.beginOcclusionQuery === "function"
+              ) {
+                renderPass.beginOcclusionQuery(qIdx);
+              }
             }
           } else if (cmd.opKind === 5 && pool) {
+            const wasActive = pool.active;
             pool.active = false;
             if (
+              wasActive &&
               renderPass &&
               pool.querySet &&
               pool.type === 0 &&
@@ -4573,48 +4593,51 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               renderPass.endOcclusionQuery();
             }
             if (pool.querySet) {
-              const qFirst = cmd.firstQuery || pool.lastBeginQuery || 0;
-              const qCount = Math.max(1, cmd.queryCount || 1);
-              if (!renderPass) {
-                const enc = ensureEncoder();
-                if (typeof enc.resolveQuerySet === "function") {
-                  enc.resolveQuerySet(
-                    pool.querySet,
-                    qFirst,
-                    qCount,
-                    ensureQueryResolveBuffer(pool),
-                    0,
-                  );
-                  didRecordEncoderWork = true;
+              const qFirst = (cmd.firstQuery ?? pool.lastBeginQuery ?? 0) >>> 0;
+              if (qFirst < pool.count) {
+                const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
+                if (!renderPass) {
+                  const enc = ensureEncoder();
+                  if (typeof enc.resolveQuerySet === "function") {
+                    enc.resolveQuerySet(
+                      pool.querySet,
+                      qFirst,
+                      qCount,
+                      ensureQueryResolveBuffer(pool),
+                      0,
+                    );
+                    didRecordEncoderWork = true;
+                  }
+                } else {
+                  pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
                 }
-              } else {
-                pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
               }
             }
           } else if (cmd.opKind === 6 && pool) {
-            if (cmd.firstQuery < pool.count) {
-              pool.values[cmd.firstQuery] = BigInt(Date.now()) * 1000000n;
-            }
-            if (pool.querySet) {
-              const enc = ensureEncoder();
-              if (typeof enc.writeTimestamp === "function") {
-                enc.writeTimestamp(pool.querySet, cmd.firstQuery);
-                didRecordEncoderWork = true;
-              }
-              const qCount = Math.max(1, cmd.queryCount || 1);
-              if (!renderPass) {
-                if (typeof enc.resolveQuerySet === "function") {
-                  enc.resolveQuerySet(
-                    pool.querySet,
-                    cmd.firstQuery,
-                    qCount,
-                    ensureQueryResolveBuffer(pool),
-                    0,
-                  );
+            const qFirst = cmd.firstQuery >>> 0;
+            if (qFirst < pool.count) {
+              pool.values[qFirst] = BigInt(Date.now()) * 1000000n;
+              if (pool.querySet) {
+                const enc = ensureEncoder();
+                if (pool.type === 1 && typeof enc.writeTimestamp === "function") {
+                  enc.writeTimestamp(pool.querySet, qFirst);
                   didRecordEncoderWork = true;
                 }
-              } else {
-                pool.pendingResolve = { firstQuery: cmd.firstQuery, queryCount: qCount };
+                const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
+                if (!renderPass) {
+                  if (typeof enc.resolveQuerySet === "function") {
+                    enc.resolveQuerySet(
+                      pool.querySet,
+                      qFirst,
+                      qCount,
+                      ensureQueryResolveBuffer(pool),
+                      0,
+                    );
+                    didRecordEncoderWork = true;
+                  }
+                } else {
+                  pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
+                }
               }
             }
           }

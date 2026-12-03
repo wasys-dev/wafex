@@ -3345,3 +3345,81 @@ test("VulkanWebGPUExecutor guards swapchain resize, stale swapchainId in BEGIN_R
   assert.deepEqual(copies[0].size, { width: 128, height: 96, depthOrArrayLayers: 1 });
   assert.equal(ex.state.imageMeta.get(11)?.dirty, false);
 });
+
+test("VulkanWebGPUExecutor handles VK_CMD_QUERY_OP timestamp fallback, out-of-range indices, and resolve clamping", () => {
+  const createdQuerySets = [];
+  const destroyedQuerySets = [];
+  const beginOcclusionCalls = [];
+  const endOcclusionCalls = [];
+  const writeTsCalls = [];
+  const resolveCalls = [];
+  let hasTimestampFeature = false;
+
+  const mockDev = {
+    features: { has: (f) => f === "timestamp-query" && hasTimestampFeature },
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createQuerySet: (desc) => {
+      const qs = { ...desc, id: createdQuerySets.length + 1, destroy: () => destroyedQuerySets.push(qs.id) };
+      createdQuerySets.push(qs);
+      return qs;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        beginOcclusionQuery: (idx) => beginOcclusionCalls.push(idx),
+        endOcclusionQuery: () => endOcclusionCalls.push(true),
+        end: () => {},
+      }),
+      writeTimestamp: (qs, idx) => writeTsCalls.push({ qsId: qs.id, idx }),
+      resolveQuerySet: (qs, first, count, buf, off) =>
+        resolveCalls.push({ qsId: qs.id, first, count, bufSize: buf.size, off }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    // 1. Timestamp pool without timestamp-query feature -> querySet=null, CPU fallback only
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 1, queryType: 1, queryCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 6, poolId: 1, firstQuery: 0, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 3, poolId: 1, firstQuery: 5, queryCount: 2 }, // out-of-range reset
+    // 2. Occlusion pool (count=2)
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 2, queryType: 0, queryCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 4, poolId: 2, firstQuery: 99 }, // out-of-range begin -> skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 5, poolId: 2, firstQuery: 1, queryCount: 5 }, // not active -> no endOcclusionQuery; resolve clamped to count=1
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // Recreate poolId=2 -> destroys old querySet
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 2, queryType: 0, queryCount: 2 },
+  ]);
+
+  assert.equal(ex.state.queryPools.get(1).querySet, null);
+  assert.ok(ex.state.queryPools.get(1).values[0] > 0n);
+  assert.equal(beginOcclusionCalls.length, 0);
+  assert.equal(endOcclusionCalls.length, 0);
+  assert.equal(resolveCalls.length, 1);
+  assert.deepEqual(resolveCalls[0], { qsId: 1, first: 1, count: 1, bufSize: 16, off: 0 });
+  assert.deepEqual(destroyedQuerySets, [1]);
+
+  // 3. Timestamp pool WITH timestamp-query feature
+  hasTimestampFeature = true;
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 3, queryType: 1, queryCount: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 6, poolId: 3, firstQuery: 4, queryCount: 1 }, // out-of-range -> skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 6, poolId: 3, firstQuery: 2, queryCount: 8 }, // clamped to 2
+  ]);
+
+  assert.equal(writeTsCalls.length, 1);
+  assert.equal(writeTsCalls[0].idx, 2);
+  assert.equal(resolveCalls.length, 2);
+  assert.deepEqual(resolveCalls[1], { qsId: 3, first: 2, count: 2, bufSize: 32, off: 0 });
+});
