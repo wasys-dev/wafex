@@ -68,9 +68,12 @@ test("build-d3d9-cube.py --dry-run emits consistent manifests and rejects invali
 
 test("d3d9-cube-win64.c declares D3D9_NO_DRAW guard, D3DFMT_D24S8, and DX9_CUBE_* markers", () => {
   const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*D3D9_WINDOW_SIZE,\s*D3D9_WINDOW_SIZE/);
   assert.match(src, /#ifndef D3D9_NO_DRAW/);
   assert.match(src, /#if !D3D9_NO_DRAW[\s\S]*?DrawIndexedPrimitive\(dev,/);
   assert.match(src, /AutoDepthStencilFormat\s*=\s*75;/);
+  assert.match(src, /SetRenderState\(dev,\s*7\s*\/\*[^*]*D3DRS_ZENABLE[^*]*\*\/,\s*1\)/);
+  assert.match(src, /SetTexture\(dev,\s*0,\s*tex\)/);
   for (const marker of [
     "DX9_CUBE_CREATEWIN_OK",
     "DX9_CUBE_CREATE9_OK",
