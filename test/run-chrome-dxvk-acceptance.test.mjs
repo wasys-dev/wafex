@@ -2579,3 +2579,123 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py validates #audio-status for audio-probe and computes multi-round timing_delta", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-audio-tdelta-"));
+  try {
+    // 1. Unhealthy audio_status (frames=0 / state=closed / empty) fails audio-probe accept mode
+    for (const [label, badStatus, expectedErr] of [
+      ["zero-frames", "state=running frames=0", /audio_status frames=0, expected > 0/],
+      ["closed", "state=closed frames=4410", /audio_status unhealthy/],
+      ["empty", "", /audio_status is empty/],
+    ]) {
+      const p = path.join(dir, `audio-${label}.json`);
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          audio_status: badStatus,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const res = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", p, "--profile", "audio-probe", "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 1, `${label} should fail`);
+      assert.match(res.stderr, expectedErr);
+    }
+
+    // 2. Multi-round DXVK_TIMING computes timing_delta (round2 - round1) and speedup
+    const twoRoundPath = path.join(dir, "two-round-timing.json");
+    fs.writeFileSync(
+      twoRoundPath,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_TIMING xwayland_s=6.000 explorer_s=40.000 app_s=100.000\nDXVK_APP_EXIT=0\n",
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_TIMING xwayland_s=3.000 explorer_s=10.000 app_s=25.000\nDXVK_APP_EXIT=0\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const tRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", twoRoundPath, "--profile", "wow64-probe", "--rounds", "2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(tRes.status, 0, tRes.stderr);
+    const tSummary = JSON.parse(tRes.stdout);
+    assert.deepEqual(tSummary.timing_delta, {
+      round1_xwayland_s: 6,
+      round2_xwayland_s: 3,
+      xwayland_s_delta: -3,
+      xwayland_s_speedup: 2,
+      round1_explorer_s: 40,
+      round2_explorer_s: 10,
+      explorer_s_delta: -30,
+      explorer_s_speedup: 4,
+      round1_app_s: 100,
+      round2_app_s: 25,
+      app_s_delta: -75,
+      app_s_speedup: 4,
+    });
+
+    const tableOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util, json; spec=importlib.util.spec_from_file_location('a', ${JSON.stringify(ACCEPTANCE_PY)}); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.format_acceptance_table(json.loads(${JSON.stringify(JSON.stringify(tSummary))})))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(tableOut, /app_delta=-75(?:\.0)?s app_speedup=4(?:\.0)?x/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
