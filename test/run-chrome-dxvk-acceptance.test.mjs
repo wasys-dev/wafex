@@ -536,3 +536,125 @@ pathlib.Path(${JSON.stringify(triPng)}).write_bytes(png)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py --expect-negative no-draw with d3d11-triangle still requires DX11_* markers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-neg-nodraw-"));
+  try {
+    const clearPng = path.join(dir, "clear.png");
+    const triPng = path.join(dir, "tri.png");
+    const genScript = `
+import pathlib, struct, zlib
+def write_png(path, draw_tri):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if draw_tri and 40 <= y <= 216:
+                t = (y - 40) / 176.0
+                x_left = 128 - 88 * t
+                x_right = 128 + 88 * t
+                if x_left <= x <= x_right:
+                    span = max(1.0, x_right - x_left)
+                    u = (x - x_left) / span
+                    r = int(round((1.0 - t) * 255))
+                    g = int(round((t * u) * 255))
+                    b = int(round((t * (1.0 - u)) * 255))
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+write_png(${JSON.stringify(clearPng)}, False)
+write_png(${JSON.stringify(triPng)}, True)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const allMarkers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+    const makePayload = (pngPath, markers, nonBg = 0, geomOk = false) => ({
+      result: "PASS",
+      timed_out: false,
+      stalled: false,
+      canvas_non_zero: 1,
+      page_errors: [],
+      rounds: [
+        {
+          round: 1,
+          result: "PASS",
+          app_exit: 0,
+          markers,
+          gpu_presents_delta: 4,
+          geometry_check: { ok: geomOk, width: 256, height: 256, nonZero: nonBg, nonBg, uniq: geomOk ? 42 : 1 },
+          png_path: pngPath,
+          machine_closed: true,
+          timed_out: false,
+          stalled: false,
+          page_errors: [],
+          console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+        },
+      ],
+    });
+
+    // 1. Clear-only PNG with all 6 DX11_* markers passes --expect-negative no-draw
+    const negPassJson = path.join(dir, "neg-pass.json");
+    fs.writeFileSync(negPassJson, JSON.stringify(makePayload(clearPng, allMarkers, 0, false)), "utf8");
+    const negPassRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", negPassJson, "--profile", "d3d11-triangle", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negPassRes.status, 0);
+    const negPassSummary = JSON.parse(negPassRes.stdout);
+    assert.equal(negPassSummary.ok, true);
+    assert.equal(negPassSummary.negative_matched, true);
+    assert.equal(negPassSummary.rounds[0].pixel_ok, false);
+    assert.equal(negPassSummary.rounds[0].nonBgCount, 0);
+
+    // 2. Clear-only PNG missing DX11_SHADERS_OK / DX11_FRAME0_OK / DX11_FRAMES_OK still fails
+    const missingMarkersJson = path.join(dir, "neg-missing-markers.json");
+    fs.writeFileSync(
+      missingMarkersJson,
+      JSON.stringify(makePayload(clearPng, ["DX11_CREATEWIN_OK", "DX11_DEVICE_OK", "DX11_SWAPCHAIN_OK"], 0, false)),
+      "utf8",
+    );
+    const missingRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", missingMarkersJson, "--profile", "d3d11-triangle", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingRes.status, 1);
+    const missingSummary = JSON.parse(missingRes.stdout);
+    assert.equal(missingSummary.ok, false);
+    assert.equal(missingSummary.negative_matched, false);
+    assert.match(missingSummary.failures.join("; "), /missing required marker: DX11_SHADERS_OK/);
+    assert.match(missingSummary.failures.join("; "), /missing required marker: DX11_FRAME0_OK/);
+    assert.match(missingSummary.failures.join("; "), /missing required marker: DX11_FRAMES_OK/);
+
+    // 3. Valid triangle PNG fails --expect-negative no-draw
+    const unexpectedDrawJson = path.join(dir, "neg-unexpected-draw.json");
+    fs.writeFileSync(unexpectedDrawJson, JSON.stringify(makePayload(triPng, allMarkers, 15488, true)), "utf8");
+    const drawRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", unexpectedDrawJson, "--profile", "d3d11-triangle", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(drawRes.status, 1);
+    const drawSummary = JSON.parse(drawRes.stdout);
+    assert.equal(drawSummary.ok, false);
+    assert.equal(drawSummary.negative_matched, false);
+    assert.match(drawSummary.failures.join("; "), /expected no-draw negative test to fail geometry\/pixel check, but it passed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
