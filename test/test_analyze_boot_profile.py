@@ -763,6 +763,64 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- open_ok: `True`, write_ok: `True`, whdr_done: `True`, probe_ok: `True`", md)
         self.assertIn("- audio_status: `state=running frames=256 rate=48000`", md)
 
+    def test_input_probe_external_telemetry_and_compare(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=120.0 app_s=300.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=8000 sys=0 mod=libc.so.6+0x1",
+                'CODE_CACHE_STATS: {"hits": 100, "misses": 900, "lazyMaterializations": 0}',
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=40.0 app_s=100.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=2000 sys=0 mod=libc.so.6+0x1",
+                'CODE_CACHE_STATS: {"hits": 950, "misses": 50, "lazyMaterializations": 900}',
+                "[+  2.00s] [APP] INPUT_PROBE_CREATEWIN_OK",
+                "[+  2.50s] INPUT_PROBE_CDP_DISPATCHED round=1 pushCount=4 hasWayland=True",
+                "[+  2.60s] [APP] INPUT_KEY_OK",
+                "[+  2.70s] [APP] INPUT_MOUSE_MOVE_OK",
+                "[+  2.80s] [APP] INPUT_MOUSE_CLICK_OK",
+                "[+  2.90s] [APP] INPUT_PROBE_OK",
+                "[+  2.95s] INPUT_STATUS: events=4 state=ok",
+            ]
+        )
+        rep = mod.parse_boot_log_text(opt_log)
+        ip = rep["input_probe"]
+        self.assertIsNotNone(ip)
+        self.assertTrue(ip["createwin_ok"])
+        self.assertTrue(ip["cdp_dispatched"])
+        self.assertEqual(ip["cdp_kv"], {"round": "1", "pushCount": "4", "hasWayland": "True"})
+        self.assertTrue(ip["key_ok"])
+        self.assertTrue(ip["mouse_move_ok"])
+        self.assertTrue(ip["mouse_click_ok"])
+        self.assertTrue(ip["probe_ok"])
+        self.assertEqual(ip["input_status"], "events=4 state=ok")
+        self.assertEqual(ip["input_status_kv"], {"events": "4", "state": "ok"})
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Input Probe Telemetry", md)
+        self.assertIn("createwin_ok: `True`, cdp_dispatched: `True`, key_ok: `True`, mouse_move_ok: `True`, mouse_click_ok: `True`, probe_ok: `True`", md)
+        self.assertIn("- input_status: `events=4 state=ok`", md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertAlmostEqual(rows["explorer_s"]["delta"], -80.0)
+            self.assertAlmostEqual(rows["app_s"]["delta"], -200.0)
+            self.assertEqual(rows["lazy_materializations"]["delta"], 900)
+            self.assertEqual(rows["slow_sys_ms"]["delta"], -6000)
+            self.assertEqual(rows["slow_sys_0_ms"]["delta"], -6000)
+
 
 if __name__ == "__main__":
     unittest.main()
