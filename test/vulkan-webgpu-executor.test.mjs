@@ -4518,3 +4518,106 @@ test("VulkanWebGPUExecutor handles instanced drawing (stepMode=instance, 4B stri
   assert.ok(timeline.includes("stencilRef:255"));
   assert.ok(timeline.includes("drawIdx:6,8,0,0,2"));
 });
+
+test("VulkanWebGPUExecutor configures sRGB swapchain viewFormats, clamps cube/2d-array views, and maps extended vertex formats", () => {
+  const configured = [];
+  const createdTextures = [];
+  const createdViews = [];
+  const createdPipelines = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\nstruct VsIn { @location(0) a: vec4<f32>, @location(1) b: vec4<f32>, @location(2) c: vec2<f32>, @location(3) d: vec4<f32>, @location(4) e: i32, @location(5) f: u32 };\n@vertex fn main(v: VsIn) -> @builtin(position) vec4<f32> { return v.a; }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return {
+        ...desc,
+        width: desc.size[0],
+        height: desc.size[1],
+        createView: (vd) => {
+          createdViews.push(vd);
+          return { desc, vd };
+        },
+        destroy: () => {},
+      };
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: {
+      configure: (desc) => configured.push(desc),
+      getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }),
+    },
+  });
+
+  ex.executeBatch([
+    // sRGB swapchain (vkFormat=50 bgra8unorm-srgb) -> configure receives viewFormats: ["bgra8unorm"]
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 50 },
+    // 12-layer cube-array/2d-array rgba8unorm-srgb texture
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 12, mipLevels: 3, imageType: 1, vkFormat: 43, usage: 0x04, flags: 1 },
+    // Cube view with VK_REMAINING_ARRAY_LAYERS (0xffffffff) -> clamped to arrayLayerCount: 6
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 20, imageId: 10, vkFormat: 37, aspectMask: 1, viewType: 3, baseMipLevel: -1, levelCount: 1, baseArrayLayer: -2, layerCount: 0xffffffff },
+    // Cube view starting at layer 8 (4 layers left < 6) -> downgraded to 2d-array, arrayLayerCount: 4
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 21, imageId: 10, vkFormat: 43, aspectMask: 1, viewType: 3, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 8, layerCount: 8 },
+    // 2d view requesting layerCount=4 -> clamped to arrayLayerCount: 1
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 22, imageId: 10, vkFormat: 37, aspectMask: 1, viewType: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 2, layerCount: 4 },
+
+    // Vertex attribute format coverage via VK_CMD_SET_VERTEX_LAYOUT
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+      pipelineId: 30,
+      bindings: [{ binding: 0, stride: 36, inputRate: 0 }],
+      attributes: [
+        { location: 0, binding: 0, vkFormat: 37, offset: 0 },  // unorm8x4
+        { location: 1, binding: 0, vkFormat: 38, offset: 4 },  // snorm8x4
+        { location: 2, binding: 0, vkFormat: 83, offset: 8 },  // float16x2
+        { location: 3, binding: 0, vkFormat: 97, offset: 12 }, // float16x4
+        { location: 4, binding: 0, vkFormat: 99, offset: 20 }, // sint32
+        { location: 5, binding: 0, vkFormat: 98, offset: 24 }, // uint32
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 30, vsModuleId: 1, fsModuleId: 2 },
+  ]);
+
+  assert.equal(configured[0].format, "bgra8unorm-srgb");
+  const scTex = createdTextures.find((t) => t.format === "bgra8unorm-srgb");
+  assert.ok(scTex);
+  assert.deepEqual(scTex.viewFormats, ["bgra8unorm"]);
+
+  assert.equal(createdViews[0].dimension, "cube");
+  assert.equal(createdViews[0].format, "rgba8unorm");
+  assert.equal(createdViews[0].baseMipLevel, 0);
+  assert.equal(createdViews[0].baseArrayLayer, 0);
+  assert.equal(createdViews[0].arrayLayerCount, 6);
+
+  assert.equal(createdViews[1].dimension, "2d-array");
+  assert.equal(createdViews[1].baseArrayLayer, 8);
+  assert.equal(createdViews[1].arrayLayerCount, 4);
+
+  assert.equal(createdViews[2].dimension, "2d");
+  assert.equal(createdViews[2].baseArrayLayer, 2);
+  assert.equal(createdViews[2].arrayLayerCount, 1);
+
+  assert.deepEqual(
+    createdPipelines[0].desc.vertex.buffers[0].attributes.map((a) => a.format),
+    ["unorm8x4", "snorm8x4", "float16x2", "float16x4", "sint32", "uint32"],
+  );
+  assert.equal(vkVertexFormatToWebGpu(58), "unorm10-10-10-2");
+  assert.equal(vkVertexFormatToWebGpu(64), "unorm10-10-10-2");
+});

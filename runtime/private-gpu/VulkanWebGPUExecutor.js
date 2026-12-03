@@ -162,6 +162,7 @@ export const VK_VERTEX_FORMAT_TO_WEBGPU = {
   43: "unorm8x4",
   44: "unorm8x4-bgra",
   50: "unorm8x4-bgra",
+  58: "unorm10-10-10-2",
   64: "unorm10-10-10-2",
   77: "unorm16x2",
   78: "snorm16x2",
@@ -3230,7 +3231,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               mappedFmt === texFmt ||
               Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
           const maxMips = Math.max(1, texMeta?.mipLevels || 1);
-          const baseMipLevel = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
+          const baseMipLevel = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
           const rawLevelCount =
             cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
               ? Math.min(cmd.levelCount, maxMips - baseMipLevel)
@@ -3238,14 +3239,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const isLayeredDim = dimension !== "3d";
           const maxLayers = isLayeredDim ? Math.max(1, texMeta?.depthOrLayers || 1) : 1;
           const baseArrayLayer = isLayeredDim
-            ? Math.min(cmd.baseArrayLayer || 0, maxLayers - 1)
+            ? Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1)
             : 0;
-          const rawLayerCount =
+          let rawLayerCount =
             isLayeredDim && cmd.layerCount > 0 && cmd.layerCount !== 0xffffffff
               ? Math.min(cmd.layerCount, maxLayers - baseArrayLayer)
               : null;
-          if ((dimension === "cube" || dimension === "cube-array") && maxLayers - baseArrayLayer < 6) {
-            dimension = maxLayers > 1 ? "2d-array" : "2d";
+          if (dimension === "cube") {
+            const avail = maxLayers - baseArrayLayer;
+            if (avail < 6 || (rawLayerCount !== null && rawLayerCount < 6)) {
+              const rem = rawLayerCount !== null ? rawLayerCount : avail;
+              dimension = rem > 1 ? "2d-array" : "2d";
+            } else {
+              rawLayerCount = 6;
+            }
+          } else if (dimension === "cube-array") {
+            const avail = maxLayers - baseArrayLayer;
+            const aligned = rawLayerCount !== null ? Math.floor(rawLayerCount / 6) * 6 : Math.floor(avail / 6) * 6;
+            if (aligned < 6) {
+              dimension = avail > 1 ? "2d-array" : "2d";
+            } else if (rawLayerCount !== null) {
+              rawLayerCount = aligned;
+            }
+          }
+          if ((dimension === "2d" || dimension === "1d") && rawLayerCount !== null && rawLayerCount > 1) {
+            rawLayerCount = 1;
           }
           const viewDesc = {
             dimension,
