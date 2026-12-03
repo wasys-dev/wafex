@@ -269,3 +269,43 @@ write_png(${JSON.stringify(r2BadPng)}, False)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("fex-browser-runner.html supports ?gpuTrace=1, forwards guest milestones to console.log, and save_round_png_from_entry writes per-round PNGs", () => {
+  const html = fs.readFileSync(RUNNER_HTML, "utf8");
+  assert.match(html, /params\.get\("gpuTrace"\)\s*===\s*"1"/);
+  assert.match(html, /globalThis\.__fexGpuTrace\s*=\s*true/);
+  assert.match(html, /line\.includes\("DXVK_"\)/);
+  assert.match(html, /line\.includes\("WINE_READY_"\)/);
+  assert.match(html, /line\.includes\("\[APP\]"\)/);
+  assert.match(html, /canvas_png_data_url:\s*roundCanvasPngDataUrl/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-dataurl-round-"));
+  try {
+    const capPath = path.join(dir, "capture.png");
+    const pyScript = `
+import base64, importlib.util, pathlib, struct, zlib
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+# Minimal 256x256 clear-only PNG encoded as data URL
+w = h = 256
+row = b"\\x00" + bytes((16, 32, 64)) * w
+raw = row * h
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+r_entry = {"round": 2, "canvas_png_data_url": data_url}
+out = acc.save_round_png_from_entry(r_entry, pathlib.Path(${JSON.stringify(capPath)}), 2)
+assert out == pathlib.Path(${JSON.stringify(path.join(dir, "capture.round2.png"))})
+assert out.read_bytes() == png
+assert acc.save_round_png_from_entry({"round": 1, "canvas_png_data_url": ""}, pathlib.Path(${JSON.stringify(capPath)}), 1) is None
+`;
+    execFileSync("python3", ["-c", pyScript], { stdio: "pipe" });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

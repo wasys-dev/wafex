@@ -71,6 +71,16 @@ def round_png_path(capture_png: Path, round_num: int) -> Path:
     return capture_png.with_name(f"{capture_png.stem}.round{round_num}{suffix}")
 
 
+def save_round_png_from_entry(r_entry: dict[str, object], capture_png: Path, round_num: int) -> Path | None:
+    data_url = r_entry.get("canvas_png_data_url")
+    if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
+        dest = round_png_path(capture_png, round_num)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+        return dest
+    return None
+
+
 _VERIFY_PIXELS_MOD = None
 
 
@@ -605,12 +615,14 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         if not isinstance(r_entry, dict):
                             continue
                         r_num = int(r_entry.get("round") or (idx + 1))
-                        r_path = captured_rounds.get(r_num)
+                        r_path = save_round_png_from_entry(r_entry, args.capture_png, r_num)
+                        if r_path is None:
+                            r_path = captured_rounds.get(r_num)
                         if r_path is None:
                             r_path = round_png_path(args.capture_png, r_num)
                             if capture_canvas_png(r_path):
                                 captured_rounds[r_num] = r_path
-                        if r_path.is_file():
+                        if r_path is not None and r_path.is_file():
                             r_entry["png_path"] = str(r_path)
                             if args.profile in TRIANGLE_PROFILES:
                                 r_entry["pixel_check"] = verify_triangle_png_file(r_path)

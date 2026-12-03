@@ -28,6 +28,10 @@ const diskMode = params.get("disk");
 const opfsNameParam = params.get("opfsName");
 const opfsReset = params.get("opfsReset") === "1";
 const pointerLockEnabled = params.get("pointerLock") === "1";
+const gpuTraceEnabled = params.get("gpuTrace") === "1";
+if (gpuTraceEnabled) {
+  globalThis.__fexGpuTrace = true;
+}
 const initialClipboardParam = params.get("clipboard");
 globalThis.__fexConsoleLog = [];
 globalThis.__fexRounds = [];
@@ -200,6 +204,8 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let stages = 0;
   let tail = "";
   let machineClosed = false;
+  let roundCanvasPngDataUrl = "";
+  let roundGeometryCheck = null;
 
   function recordError(error) {
     if (firstError) return;
@@ -216,6 +222,16 @@ async function runRound(kernel, initcpio, round, createDisk) {
       globalThis.__fexConsoleLog.push(line);
       if (globalThis.__fexConsoleLog.length > 4000) {
         globalThis.__fexConsoleLog.shift();
+      }
+      if (
+        line.includes("DXVK_") ||
+        line.includes("WINE_READY_") ||
+        line.includes("DX9_") ||
+        line.includes("DX11_") ||
+        line.includes("::vm-test::") ||
+        line.includes("[APP]")
+      ) {
+        console.log(`${phase}: ${line}`);
       }
     }
     if (line === fail || line.startsWith(fail + ":") || line.includes("Kernel panic - not syncing")) {
@@ -259,6 +275,20 @@ async function runRound(kernel, initcpio, round, createDisk) {
   } catch (error) {
     recordError(error);
   } finally {
+    if (displayEnabled) {
+      roundGeometryCheck = sampleCanvasGeometry();
+      try {
+        const c = document.querySelector("#fex-display");
+        if (c && c.width > 0 && c.height > 0) {
+          const dataUrl = c.toDataURL("image/png");
+          if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/png;base64,")) {
+            roundCanvasPngDataUrl = dataUrl;
+          }
+        }
+      } catch {
+        // ignore canvas readback failure
+      }
+    }
     const closing = devices.map((device) => device.closed);
     if (machine) {
       closing.push(machine.closed, bootConsole);
@@ -309,7 +339,10 @@ async function runRound(kernel, initcpio, round, createDisk) {
     app_exit: appExit,
     markers: extractRoundMarkers(roundConsoleText),
     gpu_presents_delta: Math.max(0, endPresents - startPresents),
-    geometry_check: displayEnabled ? sampleCanvasGeometry() : { ok: true, nonZero: 0, nonBg: 0, uniq: 0 },
+    geometry_check: displayEnabled
+      ? (roundGeometryCheck ?? sampleCanvasGeometry())
+      : { ok: true, nonZero: 0, nonBg: 0, uniq: 0 },
+    canvas_png_data_url: roundCanvasPngDataUrl,
     machine_closed: machineClosed,
     timed_out: Boolean(firstError && String(firstError.message).includes("timed out")),
     stalled: roundConsoleText.includes("DXVK_RUNNER_STALL_EARLY_EXIT"),
