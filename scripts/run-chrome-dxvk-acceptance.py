@@ -1036,6 +1036,60 @@ def resolve_live_paths(initramfs: Path, disk_img: Path | None) -> tuple[Path, Pa
     return resolved_initramfs, resolved_disk
 
 
+def find_debugfs_binary() -> str | None:
+    override = os.environ.get("DEBUGFS_BIN")
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    for candidate in (shutil.which("debugfs"), "/usr/sbin/debugfs", "/sbin/debugfs"):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def preflight_disk_img_profile(
+    disk_img: Path | None,
+    expected_profile: str | None,
+    debugfs_bin: str | None = None,
+) -> str | None:
+    if disk_img is None or not expected_profile or not disk_img.is_file():
+        return None
+    dbg = debugfs_bin if debugfs_bin is not None else find_debugfs_binary()
+    if not dbg:
+        return None
+    try:
+        res = subprocess.run(
+            [dbg, "-R", 'cat "/etc/dxvk-runner-profile"', str(disk_img)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    stderr_lower = (res.stderr or "").lower()
+    if res.returncode != 0 or "file not found" in stderr_lower or "bad magic number" in stderr_lower:
+        return None
+    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    actual = lines[0]
+    if actual != expected_profile:
+        return (
+            f"disk-img /etc/dxvk-runner-profile mismatch: {disk_img} has profile={actual!r}, "
+            f"expected --profile {expected_profile!r}"
+        )
+    return None
+
+
+def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> None:
+    target = path or Path(tempfile.gettempdir())
+    free_bytes = shutil.disk_usage(target).free
+    min_bytes = min_mib * 1024 * 1024
+    if free_bytes < min_bytes:
+        free_mib = free_bytes / (1024.0 * 1024.0)
+        raise ValueError(f"insufficient free space in {target} ({free_mib:.1f} MiB < {min_mib} MiB required)")
+
+
 def build_static_assets(
     jit_root: Path,
     swarm_root: Path,
@@ -2071,6 +2125,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.initramfs, args.disk_img = resolve_live_paths(args.initramfs, args.disk_img)
         validate_output_paths(args)
+        check_temp_disk_headroom()
+        disk_profile_err = preflight_disk_img_profile(args.disk_img, args.profile)
+        if disk_profile_err:
+            raise ValueError(disk_profile_err)
     except ValueError as exc:
         print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
         return 2
