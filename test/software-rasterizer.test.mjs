@@ -113,3 +113,36 @@ test("drawTrianglesToRgbaBuffer clips triangles, skips degenerate/empty, and han
   assert.equal(fb[(4 * 8 + 4) * 4 + 3], 255);
   assert.ok(fb[(4 * 8 + 4) * 4] > 0);
 });
+
+test("SoftwareRasterizer guards detached buffers, negative viewport/stride/offset, and NaN coordinates", () => {
+  // 1. Null / undersized / zero-dimension / detached fb are clean no-ops
+  clearRgbaBuffer(null, 4, 4, null, 1, 0, 0, 1);
+  clearRgbaBuffer(new Uint8Array(4), 4, 4, null, 1, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(null, 4, 4, null, { count: 3 });
+  drawTrianglesToRgbaBuffer(new Uint8Array(8), 4, 4, null, { count: 3 });
+
+  // 2. Negative viewport width/height and NaN color channels do not corrupt framebuffer
+  const fb = new Uint8Array(4 * 4 * 4);
+  clearRgbaBuffer(fb, 4, 4, null, Number.NaN, 0.5, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 128, 0, 255]);
+  clearRgbaBuffer(fb, 4, 4, { x: 0, y: 0, width: -4, height: 4 }, 1, 0, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 128, 0, 255]);
+
+  // 3. Detached vertexBytes buffer returns cleanly without throwing
+  const raw = new ArrayBuffer(24);
+  const detachedView = new Uint8Array(raw);
+  structuredClone(raw, { transfer: [raw] });
+  drawTrianglesToRgbaBuffer(fb, 4, 4, null, { vertexBytes: detachedView, count: 3 });
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 128, 0, 255]);
+
+  // 4. Negative stride/offset/first and NaN vertex coordinates do not throw or write NaN
+  const nanVerts = makeVertices([Number.NaN, 0.5, -0.5, -0.5, 0.5, -0.5]);
+  drawTrianglesToRgbaBuffer(fb, 4, 4, null, {
+    vertexBytes: nanVerts,
+    stride: -16,
+    offset: -8,
+    first: -1,
+    count: 3,
+  });
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 128, 0, 255]);
+});
