@@ -278,10 +278,12 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Output .exe path")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after INPUT_PROBE_OK before exiting")
     parser.add_argument("--external", action="store_true", help="Wait for external WM_KEYDOWN/WM_MOUSEMOVE/WM_LBUTTONDOWN instead of self-posting")
-    parser.add_argument("--timeout-ms", type=int, default=15000, help="Timeout in ms when --external is used (>= 100)")
+    parser.add_argument("--timeout-ms", type=int, default=None, help="Timeout in ms when --external is used (default: 45000 with --external, 15000 otherwise; >= 100)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    if args.timeout_ms is None:
+        args.timeout_ms = 45000 if args.external else 15000
     if args.hold_ms < 0:
         parser.error("--hold-ms must be >= 0")
     if args.timeout_ms < 100:

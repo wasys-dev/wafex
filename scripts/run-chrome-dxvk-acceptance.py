@@ -1462,8 +1462,11 @@ def summarize_host_mem(
 
 
 def should_dispatch_input_probe(console_lines: list[str], round_console_start: int = 0) -> bool:
-    """Only dispatch CDP input-probe events after the guest window itself is created."""
-    return any("INPUT_PROBE_CREATEWIN_OK" in ln for ln in console_lines[round_console_start:])
+    """Only dispatch CDP input-probe events after the guest window itself is ready."""
+    return any(
+        ("INPUT_PROBE_READY" in ln or "INPUT_PROBE_CREATEWIN_OK" in ln)
+        for ln in console_lines[round_console_start:]
+    )
 
 
 def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
