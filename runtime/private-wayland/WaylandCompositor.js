@@ -335,14 +335,26 @@ export function createWaylandCompositor({
       c.guestPtr = 0n;
     }
 
-    if ((p.gpuSurface || p.bufferId !== 0) && seat.keyboardFocus === 0 && surf.isToplevel) {
-      seat.keyboardFocus = surfaceId;
-      onKeyboardEvent?.({
-        kind: "enter",
-        surfaceId,
-        serial: nextSerial++,
-        keys: seat.pressedKeys.size > 0 ? [...seat.pressedKeys] : EMPTY_KEYS,
-      });
+    if ((p.gpuSurface || p.bufferId !== 0) && surf.isToplevel) {
+      if (seat.keyboardFocus === 0) {
+        seat.keyboardFocus = surfaceId;
+        onKeyboardEvent?.({
+          kind: "enter",
+          surfaceId,
+          serial: nextSerial++,
+          keys: seat.pressedKeys.size > 0 ? [...seat.pressedKeys] : EMPTY_KEYS,
+        });
+      }
+      if (seat.pointerFocus === 0) {
+        seat.pointerFocus = surfaceId;
+        onPointerEvent?.({
+          kind: "enter",
+          surfaceId,
+          serial: nextSerial++,
+          x: seat.pointerX,
+          y: seat.pointerY,
+        });
+      }
     }
 
     p.hasDamage = false;
@@ -969,5 +981,102 @@ export function createWaylandCompositor({
     setPointerFocus,
     dispatchInputEvent,
     destroy,
+  };
+}
+
+export const DOM_CODE_TO_EVDEV = Object.freeze({
+  Escape: 1,
+  Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6,
+  Digit6: 7, Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11,
+  Minus: 12, Equal: 13, Backspace: 14, Tab: 15,
+  KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20, KeyY: 21,
+  KeyU: 22, KeyI: 23, KeyO: 24, KeyP: 25, BracketLeft: 26, BracketRight: 27,
+  Enter: 28, ControlLeft: 29,
+  KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35,
+  KeyJ: 36, KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41,
+  ShiftLeft: 42, Backslash: 43,
+  KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49,
+  KeyM: 50, Comma: 51, Period: 52, Slash: 53, ShiftRight: 54,
+  AltLeft: 56, Space: 57, CapsLock: 58,
+  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64,
+  F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
+  ControlRight: 97, AltRight: 100,
+  Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105,
+  ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109,
+  Insert: 110, Delete: 111, MetaLeft: 125, MetaRight: 126,
+});
+
+/**
+ * Attach DOM keyboard and pointer listeners on a display element (e.g. `#fex-display`)
+ * and forward scaled events into `WaylandCompositor.dispatchInputEvent()` and an optional `pushToRing`.
+ */
+export function attachDisplayInput(canvas, { compositor = null, pushToRing = null, windowTarget = null } = {}) {
+  if (!canvas || typeof canvas.addEventListener !== "function") {
+    return { detach() {} };
+  }
+  const keyTarget = windowTarget ?? canvas.ownerDocument?.defaultView ?? globalThis;
+  const modifiersFromEvent = (ev) =>
+    (ev?.shiftKey ? 1 : 0) | (ev?.ctrlKey ? 2 : 0) | (ev?.altKey ? 4 : 0) | (ev?.metaKey ? 8 : 0);
+  const scaleCoords = (ev) => {
+    const rect = typeof canvas.getBoundingClientRect === "function"
+      ? canvas.getBoundingClientRect()
+      : { left: 0, top: 0, width: canvas.width || 0, height: canvas.height || 0 };
+    const cw = canvas.width || rect.width || 0;
+    const ch = canvas.height || rect.height || 0;
+    const scaleX = rect.width > 0 && cw > 0 ? cw / rect.width : 1;
+    const scaleY = rect.height > 0 && ch > 0 ? ch / rect.height : 1;
+    let x = Math.round(((ev?.clientX ?? 0) - (rect.left ?? 0)) * scaleX);
+    let y = Math.round(((ev?.clientY ?? 0) - (rect.top ?? 0)) * scaleY);
+    if (cw > 0) x = Math.max(0, Math.min(cw, x));
+    if (ch > 0) y = Math.max(0, Math.min(ch, y));
+    return { x, y };
+  };
+  const emit = (event) => {
+    pushToRing?.(event);
+    compositor?.dispatchInputEvent?.(event);
+  };
+  const onMouseMove = (ev) => {
+    const { x, y } = scaleCoords(ev);
+    emit({ type: 4, modifiers: modifiersFromEvent(ev), x, y, dx: ev?.movementX | 0, dy: ev?.movementY | 0 });
+  };
+  const onMouseDown = (ev) => {
+    canvas.focus?.();
+    const { x, y } = scaleCoords(ev);
+    emit({ type: 5, keyOrButton: ((ev?.button ?? 0) | 0) + 1, modifiers: modifiersFromEvent(ev), x, y });
+  };
+  const onMouseUp = (ev) => {
+    const { x, y } = scaleCoords(ev);
+    emit({ type: 6, keyOrButton: ((ev?.button ?? 0) | 0) + 1, modifiers: modifiersFromEvent(ev), x, y });
+  };
+  const onWheel = (ev) => {
+    ev?.preventDefault?.();
+    emit({ type: 7, modifiers: modifiersFromEvent(ev), dx: Math.round(ev?.deltaX ?? 0), dy: Math.round(ev?.deltaY ?? 0) });
+  };
+  const onKeyDown = (ev) => {
+    emit({ type: 2, keyOrButton: DOM_CODE_TO_EVDEV[ev?.code] ?? (ev?.keyCode | 0), modifiers: modifiersFromEvent(ev) });
+  };
+  const onKeyUp = (ev) => {
+    emit({ type: 3, keyOrButton: DOM_CODE_TO_EVDEV[ev?.code] ?? (ev?.keyCode | 0), modifiers: modifiersFromEvent(ev) });
+  };
+
+  canvas.addEventListener("mousemove", onMouseMove);
+  canvas.addEventListener("mousedown", onMouseDown);
+  canvas.addEventListener("mouseup", onMouseUp);
+  canvas.addEventListener("wheel", onWheel, { passive: false });
+  if (keyTarget && typeof keyTarget.addEventListener === "function") {
+    keyTarget.addEventListener("keydown", onKeyDown);
+    keyTarget.addEventListener("keyup", onKeyUp);
+  }
+  return {
+    detach() {
+      canvas.removeEventListener?.("mousemove", onMouseMove);
+      canvas.removeEventListener?.("mousedown", onMouseDown);
+      canvas.removeEventListener?.("mouseup", onMouseUp);
+      canvas.removeEventListener?.("wheel", onWheel);
+      if (keyTarget && typeof keyTarget.removeEventListener === "function") {
+        keyTarget.removeEventListener("keydown", onKeyDown);
+        keyTarget.removeEventListener("keyup", onKeyUp);
+      }
+    },
   };
 }

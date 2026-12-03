@@ -496,24 +496,34 @@ function setupDisplayBridge(
     }
   }
 
+  function emitInputEvent(event) {
+    pushToSharedRing(event);
+    globalThis.__fexWaylandCompositor?.dispatchInputEvent?.(event);
+  }
+  globalThis.__fexAttachWaylandCompositor = (wc) => {
+    globalThis.__fexWaylandCompositor = wc || null;
+  };
+  globalThis.__fexDispatchInputEvent = emitInputEvent;
+
   const canvasCoords = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
-    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
-    return {
-      x: Math.round((ev.clientX - rect.left) * scaleX),
-      y: Math.round((ev.clientY - rect.top) * scaleY),
-    };
+    const scaleX = rect.width > 0 && canvas.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 && canvas.height > 0 ? canvas.height / rect.height : 1;
+    let x = Math.round((ev.clientX - rect.left) * scaleX);
+    let y = Math.round((ev.clientY - rect.top) * scaleY);
+    if (canvas.width > 0) x = Math.max(0, Math.min(canvas.width, x));
+    if (canvas.height > 0) y = Math.max(0, Math.min(canvas.height, y));
+    return { x, y };
   };
 
   canvas.addEventListener("mousemove", (ev) => {
     const { x, y } = canvasCoords(ev);
-    pushToSharedRing({ type: 4, modifiers: modifiersFromEvent(ev), x, y, dx: ev.movementX | 0, dy: ev.movementY | 0 });
+    emitInputEvent({ type: 4, modifiers: modifiersFromEvent(ev), x, y, dx: ev.movementX | 0, dy: ev.movementY | 0 });
   });
   canvas.addEventListener("mousedown", (ev) => {
     canvas.focus();
     const { x, y } = canvasCoords(ev);
-    pushToSharedRing({ type: 5, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
+    emitInputEvent({ type: 5, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
   });
   canvas.addEventListener("click", () => {
     if (pointerLockEnabled) {
@@ -522,11 +532,11 @@ function setupDisplayBridge(
   });
   canvas.addEventListener("mouseup", (ev) => {
     const { x, y } = canvasCoords(ev);
-    pushToSharedRing({ type: 6, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
+    emitInputEvent({ type: 6, keyOrButton: ev.button + 1, modifiers: modifiersFromEvent(ev), x, y });
   });
   canvas.addEventListener("wheel", (ev) => {
     ev.preventDefault();
-    pushToSharedRing({
+    emitInputEvent({
       type: 7,
       modifiers: modifiersFromEvent(ev),
       dx: Math.round(ev.deltaX),
@@ -555,14 +565,14 @@ function setupDisplayBridge(
     Insert: 110, Delete: 111, MetaLeft: 125, MetaRight: 126,
   };
   window.addEventListener("keydown", (ev) => {
-    pushToSharedRing({
+    emitInputEvent({
       type: 2,
       keyOrButton: DOM_CODE_TO_EVDEV[ev.code] ?? (ev.keyCode | 0),
       modifiers: modifiersFromEvent(ev),
     });
   });
   window.addEventListener("keyup", (ev) => {
-    pushToSharedRing({
+    emitInputEvent({
       type: 3,
       keyOrButton: DOM_CODE_TO_EVDEV[ev.code] ?? (ev.keyCode | 0),
       modifiers: modifiersFromEvent(ev),
