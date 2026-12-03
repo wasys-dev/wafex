@@ -3831,6 +3831,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = state.images.get(cmd.imageId);
           if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
+            const fmt = meta?.format;
+            if (fmt === "depth24plus" || fmt === "depth32float") {
+              break;
+            }
+            let copyAspect;
+            if (fmt === "depth24plus-stencil8" || fmt === "depth32float-stencil8") {
+              if (cmd.aspectMask !== 4) break;
+              copyAspect = "stencil-only";
+            } else if (fmt === "stencil8") {
+              copyAspect = "stencil-only";
+            }
             const is3d = tex.dimension === "3d";
             const mipLevel = Math.min(
               Number.isFinite(cmd.mipLevel) ? Math.max(0, Math.trunc(cmd.mipLevel)) : 0,
@@ -3842,8 +3853,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
             const copyW = Math.max(1, Math.min(Math.trunc(cmd.width), mipW));
             const copyH = Math.max(1, Math.min(Math.trunc(cmd.height), mipH));
+            const rawSlice = cmd.z ?? cmd.originZ ?? cmd.arrayLayer ?? 0;
             const arrayLayer = Math.min(
-              Number.isFinite(cmd.arrayLayer) ? Math.max(0, Math.trunc(cmd.arrayLayer)) : 0,
+              Number.isFinite(rawSlice) ? Math.max(0, Math.trunc(rawSlice)) : 0,
               Math.max(0, mipD - 1),
             );
             const reqD = Number.isFinite(cmd.depth) ? Math.max(1, Math.trunc(cmd.depth)) : 1;
@@ -3869,6 +3881,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               texture: tex,
               mipLevel,
               origin: { x: 0, y: 0, z: arrayLayer },
+              ...(copyAspect ? { aspect: copyAspect } : {}),
             };
             const shadow = state.bufferShadow.get(cmd.bufferId);
             const bufOff = Number.isFinite(cmd.bufferOffset) ? Math.max(0, Math.trunc(cmd.bufferOffset)) : 0;
@@ -5123,8 +5136,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
-            if ((srcMeta?.samples || 1) > 1 || srcMeta?.format?.includes("24plus")) {
+            const srcFmt = srcMeta?.format;
+            if ((srcMeta?.samples || 1) > 1 || srcFmt === "depth24plus") {
               break;
+            }
+            let srcAspect;
+            if (srcFmt === "depth24plus-stencil8") {
+              if (cmd.aspectMask !== 4) break;
+              srcAspect = "stencil-only";
+            } else if (srcFmt === "depth32float-stencil8") {
+              srcAspect = cmd.aspectMask === 4 ? "stencil-only" : "depth-only";
+            } else if (srcFmt?.startsWith("depth")) {
+              srcAspect = "depth-only";
+            } else if (srcFmt === "stencil8") {
+              srcAspect = "stencil-only";
             }
             const is3d = srcTex.dimension === "3d";
             const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
@@ -5138,8 +5163,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
             const w = Math.max(1, Math.min(Math.trunc(cmd.width), mipW));
             const h = Math.max(1, Math.min(Math.trunc(cmd.height), mipH));
+            const rawSlice = cmd.z ?? cmd.originZ ?? cmd.arrayLayer ?? 0;
             const arrayLayer = Math.min(
-              Number.isFinite(cmd.arrayLayer) ? Math.max(0, Math.trunc(cmd.arrayLayer)) : 0,
+              Number.isFinite(rawSlice) ? Math.max(0, Math.trunc(rawSlice)) : 0,
               Math.max(0, mipD - 1),
             );
             const reqD = Number.isFinite(cmd.depth) ? Math.max(1, Math.trunc(cmd.depth)) : 1;
@@ -5170,6 +5196,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               texture: srcTex,
               mipLevel,
               origin: { x: 0, y: 0, z: arrayLayer },
+              ...(srcAspect ? { aspect: srcAspect } : {}),
             };
             if (rawBpr % 256 === 0 && dstOffset % 4 === 0 && !directOob) {
               enc.copyTextureToBuffer?.(
