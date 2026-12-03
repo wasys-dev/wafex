@@ -630,3 +630,57 @@ test("WaylandCompositor rejects stale seat focus, drops uncommitted callbacks on
   assert.equal(display.getSurface(h2), undefined);
   assert.equal(display.pushEvent({ type: 1 }), false);
 });
+
+test("WaylandCompositor clamps negative configure sizes, rejects cyclic subsurfaces/self-popups, and supports idempotent double-destroy", () => {
+  const configures = [];
+  const compositor = createWaylandCompositor({
+    onXdgConfigure: (ev) => configures.push(ev),
+  });
+
+  const s1 = compositor.createSurface();
+  const s2 = compositor.createSurface();
+  const x1 = compositor.getXdgSurface(s1);
+  const x2 = compositor.getXdgSurface(s2);
+  const tl1 = compositor.getToplevel(x1);
+
+  // 1. Negative configure sizes clamp to 0 instead of wrapping via >>> 0; 0x0 stays 0x0
+  const evNeg = compositor.configureToplevel(tl1, -100, -50);
+  assert.equal(evNeg.width, 0);
+  assert.equal(evNeg.height, 0);
+  const evZero = compositor.configureToplevel(tl1, 0, 0);
+  assert.equal(evZero.width, 0);
+  assert.equal(evZero.height, 0);
+
+  const pos = compositor.createPositioner();
+  compositor.positionerSetSize(pos, -10, -20);
+  assert.throws(() => compositor.getPopup(x2, x2, pos), /self-parenting/);
+  const pop = compositor.getPopup(x2, x1, pos);
+  const popCfg = compositor.configurePopup(pop, 0, 0, -5, -8);
+  assert.equal(popCfg.width, 0);
+  assert.equal(popCfg.height, 0);
+
+  // 2. Subsurface rejects self-parenting, duplicate child role, and ancestor cycles
+  const s3 = compositor.createSurface();
+  const s4 = compositor.createSurface();
+  assert.throws(() => compositor.getSubsurface(s3, s3), /cyclic subsurface/);
+  const sub1 = compositor.getSubsurface(s3, s1);
+  const sub2 = compositor.getSubsurface(s4, s3);
+  assert.throws(() => compositor.getSubsurface(s3, s4), /already has wl_subsurface/);
+  assert.throws(() => compositor.getSubsurface(s1, s4), /cyclic subsurface/);
+
+  // 3. Double-destroy is idempotent across all object types
+  compositor.destroySubsurface(sub2);
+  compositor.destroySubsurface(sub2);
+  compositor.destroySubsurface(sub1);
+  compositor.destroyPopup(pop);
+  compositor.destroyPopup(pop);
+  compositor.destroyToplevel(tl1);
+  compositor.destroyToplevel(tl1);
+  compositor.destroyXdgSurface(x1);
+  compositor.destroyXdgSurface(x1);
+  compositor.destroySurface(s1);
+  compositor.destroySurface(s1);
+  compositor.destroy();
+  compositor.destroy();
+  assert.equal(compositor.surfaces.size, 0);
+});

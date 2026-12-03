@@ -471,8 +471,8 @@ export function createWaylandCompositor({
     if (!tl) throw new Error(`unknown xdg_toplevel ${toplevelId}`);
     const xs = xdgSurfaces.get(tl.xdgSurfaceId);
     const serial = nextSerial++;
-    tl.width = width >>> 0;
-    tl.height = height >>> 0;
+    tl.width = Math.max(0, width | 0);
+    tl.height = Math.max(0, height | 0);
     tl.states = [...states];
     if (xs) xs.pendingSerial = serial;
     const ev = {
@@ -521,8 +521,8 @@ export function createWaylandCompositor({
   function positionerSetSize(positionerId, width, height) {
     const pos = positioners.get(positionerId);
     if (!pos) return;
-    pos.width = width | 0;
-    pos.height = height | 0;
+    pos.width = Math.max(0, width | 0);
+    pos.height = Math.max(0, height | 0);
   }
 
   function positionerSetAnchorRect(positionerId, x, y, width, height) {
@@ -558,6 +558,9 @@ export function createWaylandCompositor({
   function getPopup(xdgSurfaceId, parentXdgSurfaceId, positionerId) {
     const xs = xdgSurfaces.get(xdgSurfaceId);
     if (!xs) throw new Error(`unknown xdg_surface ${xdgSurfaceId}`);
+    if (xdgSurfaceId === parentXdgSurfaceId) {
+      throw new Error(`self-parenting xdg_popup (${xdgSurfaceId})`);
+    }
     const pos = positioners.get(positionerId);
     const id = nextPopupId++;
     popups.set(id, {
@@ -581,8 +584,8 @@ export function createWaylandCompositor({
     const serial = nextSerial++;
     popup.x = x | 0;
     popup.y = y | 0;
-    popup.width = width >>> 0;
-    popup.height = height >>> 0;
+    popup.width = Math.max(0, width | 0);
+    popup.height = Math.max(0, height | 0);
     if (xs) xs.pendingSerial = serial;
     const ev = {
       popupId,
@@ -716,6 +719,26 @@ export function createWaylandCompositor({
     const child = surfaces.get(surfaceId);
     const parent = surfaces.get(parentId);
     if (!child || !parent) throw new Error(`invalid subsurface pair (${surfaceId}, ${parentId})`);
+    if (surfaceId === parentId) throw new Error(`cyclic subsurface (${surfaceId})`);
+    for (const existing of subsurfaces.values()) {
+      if (existing.surfaceId === surfaceId) {
+        throw new Error(`surface ${surfaceId} already has wl_subsurface`);
+      }
+    }
+    let ancestorId = parentId;
+    while (ancestorId > 0) {
+      let nextParent = 0;
+      for (const s of subsurfaces.values()) {
+        if (s.surfaceId === ancestorId) {
+          if (s.parentId === surfaceId) {
+            throw new Error(`cyclic subsurface (${surfaceId}, ${parentId})`);
+          }
+          nextParent = s.parentId;
+          break;
+        }
+      }
+      ancestorId = nextParent;
+    }
     const id = nextSubsurfaceId++;
     if (!Array.isArray(parent.subsurfaces)) parent.subsurfaces = [];
     parent.subsurfaces.push(id);
