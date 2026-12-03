@@ -227,6 +227,14 @@ def extract_run_row(
     wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
     if isinstance(wow64_mode, str) and wow64_mode.strip():
         row["wow64_mode"] = wow64_mode.strip()
+    if summary.get("bc3") is True:
+        row["bc3"] = True
+    if summary.get("bcn") is True:
+        row["bcn"] = True
+    if summary.get("dynamicVb") is True or summary.get("dynamic_vb") is True:
+        row["dynamicVb"] = True
+    if summary.get("input_probe_external") is True:
+        row["input_probe_external"] = True
     input_status = summary.get("input_status")
     input_summary = summary.get("input_summary")
     if isinstance(input_status, str) and input_status.strip():
@@ -296,6 +304,12 @@ def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, objec
             nb = latest.get("nonBgCount")
             if nb not in (None, "-"):
                 details.append(f"nonBg={nb}")
+            if latest.get("bc3") is True:
+                details.append("bc3")
+            elif latest.get("bcn") is True:
+                details.append("bcn")
+            if latest.get("dynamicVb") is True:
+                details.append("dynamicVb")
         elif prof == "audio-probe":
             ap_cell = _format_audio_probe_cell(latest.get("audio_probe"))
             if ap_cell != "-":
@@ -306,6 +320,8 @@ def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, objec
                 details.append(f"events={ins['events']}")
             elif isinstance(latest.get("input_status"), str) and latest["input_status"]:
                 details.append(latest["input_status"])
+            if latest.get("input_probe_external") is True:
+                details.append("ext")
         elif prof == "wow64-probe":
             wm = latest.get("wow64_mode")
             if isinstance(wm, str) and wm:
