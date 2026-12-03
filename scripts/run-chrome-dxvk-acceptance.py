@@ -143,6 +143,29 @@ def _evaluate_geometry_check(
         failures.append(f"{prefix}geometry_check.nonBg={non_bg}, expected > 1")
 
 
+def format_pixel_failure_detail(pixel_check: dict[str, object]) -> str:
+    if pixel_check.get("error"):
+        return str(pixel_check["error"])
+    parts = [
+        f"nonBgCount={pixel_check.get('nonBgCount')!r}",
+        f"nonBgBBox={pixel_check.get('nonBgBBox')!r}",
+        f"cornersOk={pixel_check.get('cornersOk')!r}",
+        f"centerOk={pixel_check.get('centerOk')!r}",
+        f"verticesOk={pixel_check.get('verticesOk')!r}",
+    ]
+    verts = pixel_check.get("vertices")
+    if isinstance(verts, list) and verts:
+        v_desc = ",".join(
+            f"{v.get('name')}={v.get('rgb')}" for v in verts if isinstance(v, dict)
+        )
+        if v_desc:
+            parts.append(f"vertices=[{v_desc}]")
+    reasons = pixel_check.get("failureReasons")
+    if isinstance(reasons, list) and reasons:
+        parts.append(f"reasons={','.join(str(x) for x in reasons)}")
+    return ", ".join(parts)
+
+
 def _evaluate_single_round(
     r: dict[str, object],
     idx: int,
@@ -191,8 +214,12 @@ def _evaluate_single_round(
             r["pixel_check"] = pixel_check
         if pixel_check is not None:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
-                err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
-                gf.append(f"{prefix}pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+                err_detail = (
+                    format_pixel_failure_detail(pixel_check)
+                    if isinstance(pixel_check, dict)
+                    else "invalid pixel_check"
+                )
+                gf.append(f"{prefix}pixel_check failed ({profile}): {err_detail}")
             else:
                 nb_count = pixel_check.get("nonBgCount")
                 if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
@@ -257,6 +284,8 @@ def evaluate_acceptance(
                     "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
                     "nonBgCount": non_bg_count,
                     "nonBgBBox": non_bg_bbox,
+                    "vertices": px.get("vertices") if isinstance(px, dict) and isinstance(px.get("vertices"), list) else None,
+                    "pixel_failures": px.get("failureReasons") if isinstance(px, dict) and isinstance(px.get("failureReasons"), list) else None,
                     "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
                     "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
                 }
@@ -304,8 +333,12 @@ def evaluate_acceptance(
                 pixel_check = verify_triangle_png_file(Path(payload["png_path"]))
                 payload["pixel_check"] = pixel_check
             if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
-                err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
-                geom_failures.append(f"pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
+                err_detail = (
+                    format_pixel_failure_detail(pixel_check)
+                    if isinstance(pixel_check, dict)
+                    else "invalid pixel_check"
+                )
+                geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
 
     negative_matched = False
     if expect_negative == "no-draw":

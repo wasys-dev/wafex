@@ -146,6 +146,22 @@ def load_image_rgb(path: Path):
 
 
 def verify_triangle_pixels(width: int, height: int, rgb: bytes):
+    if width <= 0 or height <= 0 or len(rgb) < width * height * 3:
+        return {
+            "ok": False,
+            "width": width,
+            "height": height,
+            "nonBgCount": 0,
+            "nonBgBBox": None,
+            "cornersOk": False,
+            "corners": [],
+            "centerOk": False,
+            "center": None,
+            "verticesOk": False,
+            "vertices": [],
+            "failureReasons": ["invalid-image-dimensions"],
+        }
+
     def get_px(x: int, y: int):
         x = max(0, min(width - 1, x))
         y = max(0, min(height - 1, y))
@@ -211,6 +227,15 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
                     max_y = y
     non_bg_bbox = [min_x, min_y, max_x, max_y] if non_bg_count > 0 else None
 
+    failure_reasons = []
+    if not corners_ok:
+        failure_reasons.append("corners-not-bg")
+    if not center_non_bg:
+        failure_reasons.append("center-is-bg")
+    for v in vertices:
+        if not v["ok"]:
+            failure_reasons.append(f"missing-{v['name']}")
+
     ok = bool(corners_ok and center_non_bg and vertices_ok)
     return {
         "ok": ok,
@@ -224,6 +249,7 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
         "center": {"x": cx, "y": cy, "rgb": list(center_rgb)},
         "verticesOk": vertices_ok,
         "vertices": vertices,
+        "failureReasons": failure_reasons,
     }
 
 

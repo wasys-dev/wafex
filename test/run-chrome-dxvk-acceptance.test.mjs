@@ -92,3 +92,106 @@ for bad_init, bad_disk in [
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("verify-triangle-pixels.py and run-chrome-dxvk-acceptance.py report nonBgCount, nonBgBBox, vertex samples, and D3D11 diagnostics", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-diag-test-"));
+  try {
+    const triPng = path.join(dir, "d3d11.tri.png");
+    const noGreenPng = path.join(dir, "d3d11.nogreen.png");
+    const genScript = `
+import importlib.util, pathlib, struct, zlib
+vtp_path = pathlib.Path(${JSON.stringify(REPO_ROOT)}) / "scripts" / "verify-triangle-pixels.py"
+spec = importlib.util.spec_from_file_location("vtp", vtp_path)
+vtp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vtp)
+
+def write_png(path, zero_green=False):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if 40 <= y <= 216:
+                t = (y - 40) / 176.0
+                x_left = 128 - 88 * t
+                x_right = 128 + 88 * t
+                if x_left <= x <= x_right:
+                    span = max(1.0, x_right - x_left)
+                    u = (x - x_left) / span
+                    r = int(round((1.0 - t) * 255))
+                    g = 0 if zero_green else int(round((t * u) * 255))
+                    b = int(round((t * (1.0 - u)) * 255))
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+
+write_png(${JSON.stringify(triPng)}, False)
+write_png(${JSON.stringify(noGreenPng)}, True)
+
+bad_dim = vtp.verify_triangle_pixels(0, 0, b"")
+assert bad_dim["ok"] is False
+assert bad_dim["failureReasons"] == ["invalid-image-dimensions"]
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const markers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+    const makeRound = (round, pngPath, okGeom = true) => ({
+      round,
+      result: "PASS",
+      app_exit: 0,
+      markers,
+      gpu_presents_delta: 12,
+      geometry_check: { ok: okGeom, width: 256, height: 256, nonZero: 24000, nonBg: 15488, uniq: 42 },
+      png_path: pngPath,
+      machine_closed: true,
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+    });
+
+    const evalJson = path.join(dir, "eval.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, triPng), makeRound(2, noGreenPng)],
+      }),
+      "utf8",
+    );
+    const badRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "d3d11-triangle", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /round 2: pixel_check failed \(d3d11-triangle\): nonBgCount=/);
+    assert.match(badRes.stderr, /nonBgBBox=\[/);
+    assert.match(badRes.stderr, /reasons=missing-right_green/);
+    const summary = JSON.parse(badRes.stdout);
+    assert.equal(summary.rounds[0].pixel_ok, true);
+    assert.equal(summary.rounds[0].vertices.length, 3);
+    assert.deepEqual(summary.rounds[0].nonBgBBox, [40, 40, 216, 216]);
+    assert.equal(summary.rounds[1].pixel_ok, false);
+    assert.deepEqual(summary.rounds[1].pixel_failures, ["missing-right_green"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
