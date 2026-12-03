@@ -106,6 +106,28 @@ test("build-audio-probe.py compiles valid PE32+ audio_probe.exe", () => {
     assert.ok(mf.sizeBytes > 0);
     assert.ok(mf.sha256);
 
+    const exePath2 = path.join(tmpDir, "audio_probe_2.exe");
+    const mfPath2 = path.join(tmpDir, "manifest_2.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath2, "--hold-ms", "250", "--manifest-out", mfPath2], {
+      stdio: "pipe",
+    });
+    assert.equal(
+      fs.readFileSync(exePath).equals(fs.readFileSync(exePath2)),
+      true,
+      "consecutive audio-probe builds should be byte-for-byte deterministic",
+    );
+    assert.equal(JSON.parse(fs.readFileSync(mfPath2, "utf8")).sha256, mf.sha256);
+
+    const exeZero = path.join(tmpDir, "audio_probe_0.exe");
+    const mfZero = path.join(tmpDir, "manifest_0.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exeZero, "--hold-ms", "0", "--manifest-out", mfZero], {
+      stdio: "pipe",
+    });
+    assertValidPe32Plus(exeZero);
+    const mf0 = JSON.parse(fs.readFileSync(mfZero, "utf8"));
+    assert.deepEqual(mf0.defines, { AUDIO_PROBE_HOLD_MS: 0 });
+    assert.notEqual(mf0.sha256, mf.sha256);
+
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", path.join(tmpDir, "missing_clang.exe")], {
         stdio: "pipe",
