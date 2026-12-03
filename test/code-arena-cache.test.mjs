@@ -498,3 +498,115 @@ test("hashWasmBytes handles empty/unaligned/tail lengths and PersistentCodeCache
   assert.equal(cache.getStats().entries, 0);
   assert.equal(cache.get("k"), undefined);
 });
+
+test("PersistentCodeCache tracks hitRate, compile timing, evictions, hydration errors, and clear() reset", async () => {
+  const m1 = makeWasm64Module(31n);
+  const m2 = makeWasm64Module(32n);
+  const m3 = makeWasm64Module(33n);
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = {
+                      result: [
+                        { hash: hashWasmBytes(m1), bytes: m1 },
+                        { hash: "corrupt-entry", bytes: new Uint8Array([0x00, 0x01, 0x02]) },
+                      ],
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  delete() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  clear() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({ dbName: "w126-telemetry-test", maxEntries: 2 });
+    await cache.ready;
+
+    const sInit = cache.getStats();
+    assert.equal(sInit.hitRate, 0);
+    assert.equal(sInit.hydratedEntries, 1);
+    assert.equal(sInit.compileErrors, 1);
+    assert.equal(sInit.compileCount, 0);
+    assert.equal(sInit.evictions, 0);
+
+    // Hit on hydrated m1
+    assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+    // Misses on m2 and m3 -> triggers 1 eviction (maxEntries = 2)
+    assert.ok(cache.getOrCompile(m2) instanceof WebAssembly.Module);
+    assert.ok(cache.getOrCompile(m3) instanceof WebAssembly.Module);
+    // Hit on m3
+    assert.ok(cache.getOrCompile(m3) instanceof WebAssembly.Module);
+
+    // Failing compile increments compileErrors without inserting entry
+    assert.throws(() => cache.getOrCompile(new Uint8Array([0x00, 0x61, 0x73, 0x6d])));
+
+    const sMid = cache.getStats();
+    assert.equal(sMid.hits, 2);
+    assert.equal(sMid.misses, 3);
+    assert.equal(sMid.hitRate, 2 / 5);
+    assert.equal(sMid.compileCount, 2);
+    assert.equal(sMid.compileErrors, 2);
+    assert.equal(sMid.evictions, 1);
+    assert.equal(sMid.entries, 2);
+    assert.ok(sMid.totalCompileMs >= 0);
+    assert.ok(sMid.avgCompileMs >= 0);
+    assert.ok(sMid.lastCompileMs >= 0);
+
+    cache.clear();
+    const sCleared = cache.getStats();
+    assert.equal(sCleared.hits, 0);
+    assert.equal(sCleared.misses, 0);
+    assert.equal(sCleared.hitRate, 0);
+    assert.equal(sCleared.evictions, 0);
+    assert.equal(sCleared.compileCount, 0);
+    assert.equal(sCleared.compileErrors, 0);
+    assert.equal(sCleared.hydratedEntries, 0);
+    assert.equal(sCleared.totalCompileMs, 0);
+    assert.equal(sCleared.avgCompileMs, 0);
+    assert.equal(sCleared.lastCompileMs, 0);
+
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

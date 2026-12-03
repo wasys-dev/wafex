@@ -26,6 +26,10 @@ export class GeneratedCodeArena {
   #importObject = null;
   #lastLease = null;
   #lastRecord = null;
+  #publishCount = 0;
+  #publishFailures = 0;
+  #releaseCount = 0;
+  #totalPublishMs = 0;
 
   constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
     if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
@@ -86,70 +90,80 @@ export class GeneratedCodeArena {
       throw new RangeError("generated code slot capacity exceeded");
 
     // Neither the caller's view nor an admission-only module is retained.
+    const publishStart = typeof performance?.now === "function" ? performance.now() : Date.now();
     const isShared =
       typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
     const candidateBytes = isShared ? new Uint8Array(bytes) : bytes;
     const byteLength = candidateBytes.byteLength;
-    let module;
-    if (this.#codeCache) {
-      module = this.#codeCache.getOrCompile(candidateBytes, {
-        takeOwnership: isShared,
-        beforeCompile: (owned) => inspectGeneratedCode(owned, functionCount),
-      });
-    } else {
-      const ownedBytes = isShared ? candidateBytes : new Uint8Array(candidateBytes);
-      inspectGeneratedCode(ownedBytes, functionCount);
-      module = new WebAssembly.Module(ownedBytes);
-    }
-    const instance = new WebAssembly.Instance(module, this.#importObject);
-    const end = firstSlot + functionCount;
-    const lease = Object.freeze({ firstSlot, functionCount });
-    const record = { firstSlot, functionCount, bytes: byteLength };
-    let installed = 0;
+    let lease;
     try {
-      this.#leases.set(lease, record);
-      this.#lastLease = lease;
-      this.#lastRecord = record;
-      const currentLength = this.#tableLength;
-      if (end > currentLength) {
-        const maximumLength = this.#maxSlots + 1;
-        let capacity = currentLength * 2;
-        if (capacity < end) capacity = end;
-        if (capacity > maximumLength) capacity = maximumLength;
-        // Spare entries stay null. Only the slots installed below are leased.
-        this.#table.grow(BigInt(capacity - currentLength), null);
-        this.#tableLength = capacity;
+      let module;
+      if (this.#codeCache) {
+        module = this.#codeCache.getOrCompile(candidateBytes, {
+          takeOwnership: isShared,
+          beforeCompile: (owned) => inspectGeneratedCode(owned, functionCount),
+        });
+      } else {
+        const ownedBytes = isShared ? candidateBytes : new Uint8Array(candidateBytes);
+        inspectGeneratedCode(ownedBytes, functionCount);
+        module = new WebAssembly.Module(ownedBytes);
       }
-      const exports = instance.exports;
-      for (; installed < functionCount; installed++) {
-        const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
-        const fn = exports[exportName];
-        this.#table.set(BigInt(firstSlot + installed), fn);
-        this.#funcs[firstSlot + installed] = fn;
+      const instance = new WebAssembly.Instance(module, this.#importObject);
+      const end = firstSlot + functionCount;
+      lease = Object.freeze({ firstSlot, functionCount });
+      const record = { firstSlot, functionCount, bytes: byteLength };
+      let installed = 0;
+      try {
+        this.#leases.set(lease, record);
+        this.#lastLease = lease;
+        this.#lastRecord = record;
+        const currentLength = this.#tableLength;
+        if (end > currentLength) {
+          const maximumLength = this.#maxSlots + 1;
+          let capacity = currentLength * 2;
+          if (capacity < end) capacity = end;
+          if (capacity > maximumLength) capacity = maximumLength;
+          // Spare entries stay null. Only the slots installed below are leased.
+          this.#table.grow(BigInt(capacity - currentLength), null);
+          this.#tableLength = capacity;
+        }
+        const exports = instance.exports;
+        for (; installed < functionCount; installed++) {
+          const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
+          const fn = exports[exportName];
+          this.#table.set(BigInt(firstSlot + installed), fn);
+          this.#funcs[firstSlot + installed] = fn;
+        }
+      } catch (error) {
+        for (let index = 0; index < installed; index++) {
+          this.#table.set(BigInt(firstSlot + index), null);
+          this.#funcs[firstSlot + index] = null;
+        }
+        this.#leases.delete(lease);
+        if (this.#lastLease === lease) {
+          this.#lastLease = null;
+          this.#lastRecord = null;
+        }
+        throw error;
       }
+
+      if (freeIndex < 0) {
+        this.#nextSlot = end;
+      } else {
+        const range = this.#free[freeIndex];
+        range.first += functionCount;
+        range.count -= functionCount;
+        if (range.count === 0) this.#free.splice(freeIndex, 1);
+      }
+      this.#bytes += byteLength;
+      const publishEnd = typeof performance?.now === "function" ? performance.now() : Date.now();
+      this.#publishCount++;
+      this.#totalPublishMs += Math.max(0, publishEnd - publishStart);
+      return lease;
     } catch (error) {
-      for (let index = 0; index < installed; index++) {
-        this.#table.set(BigInt(firstSlot + index), null);
-        this.#funcs[firstSlot + index] = null;
-      }
-      this.#leases.delete(lease);
-      if (this.#lastLease === lease) {
-        this.#lastLease = null;
-        this.#lastRecord = null;
-      }
+      this.#publishFailures++;
       throw error;
     }
-
-    if (freeIndex < 0) {
-      this.#nextSlot = end;
-    } else {
-      const range = this.#free[freeIndex];
-      range.first += functionCount;
-      range.count -= functionCount;
-      if (range.count === 0) this.#free.splice(freeIndex, 1);
-    }
-    this.#bytes += byteLength;
-    return lease;
   }
 
   invoke(lease, ordinal, frame) {
@@ -223,6 +237,7 @@ export class GeneratedCodeArena {
       this.#nextSlot = last.first;
       free.pop();
     }
+    this.#releaseCount++;
     return true;
   }
 
@@ -238,6 +253,12 @@ export class GeneratedCodeArena {
       active: this.#active,
       retired: this.#retired,
       closed: this.#closed,
+      publishCount: this.#publishCount,
+      publishFailures: this.#publishFailures,
+      releaseCount: this.#releaseCount,
+      totalPublishMs: this.#totalPublishMs,
+      avgPublishMs: this.#publishCount > 0 ? this.#totalPublishMs / this.#publishCount : 0,
+      codeCacheStats: this.#codeCache ? this.#codeCache.getStats() : null,
     };
   }
 

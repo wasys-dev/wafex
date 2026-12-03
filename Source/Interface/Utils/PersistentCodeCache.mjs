@@ -97,11 +97,21 @@ export function createPersistentCodeCache({
   let hits = 0;
   let misses = 0;
   let bytesSaved = 0;
+  let evictions = 0;
+  let compileCount = 0;
+  let compileErrors = 0;
+  let hydratedEntries = 0;
+  let totalCompileMs = 0;
+  let lastCompileMs = 0;
   let lastKey = null;
   let lastEntry = null;
   let lastH1 = 0;
   let lastH2 = 0;
   let lastLen = -1;
+
+  function nowMs() {
+    return typeof performance?.now === "function" ? performance.now() : Date.now();
+  }
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
@@ -181,8 +191,13 @@ export function createPersistentCodeCache({
         const store = tx.objectStore("modules");
         const req = store.getAll();
         req.onsuccess = () => {
+          if (closed) {
+            resolve();
+            return;
+          }
           const rows = Array.isArray(req.result) ? req.result : [];
           for (const row of rows.slice(-cap)) {
+            if (closed) break;
             const rawBytes =
               row?.bytes instanceof Uint8Array
                 ? row.bytes
@@ -205,8 +220,9 @@ export function createPersistentCodeCache({
                 lastKey = row.hash;
                 lastEntry = entry;
                 lastLen = -1;
+                hydratedEntries++;
               } catch {
-                // Skip invalid persisted entry.
+                compileErrors++;
               }
             }
           }
@@ -249,6 +265,7 @@ export function createPersistentCodeCache({
     while (mem.size > cap) {
       const oldestKey = mem.keys().next().value;
       mem.delete(oldestKey);
+      evictions++;
       if (oldestKey === lastKey) {
         lastKey = null;
         lastEntry = null;
@@ -329,7 +346,18 @@ export function createPersistentCodeCache({
     if (beforeCompile) {
       beforeCompile(owned);
     }
-    const module = compileModule(owned);
+    const compileStart = nowMs();
+    let module;
+    try {
+      module = compileModule(owned);
+    } catch (err) {
+      compileErrors++;
+      throw err;
+    }
+    const compileElapsed = Math.max(0, nowMs() - compileStart);
+    compileCount++;
+    totalCompileMs += compileElapsed;
+    lastCompileMs = compileElapsed;
     if (closed) {
       return module;
     }
@@ -393,6 +421,12 @@ export function createPersistentCodeCache({
     hits = 0;
     misses = 0;
     bytesSaved = 0;
+    evictions = 0;
+    compileCount = 0;
+    compileErrors = 0;
+    hydratedEntries = 0;
+    totalCompileMs = 0;
+    lastCompileMs = 0;
     if (hasIdb && !closed) {
       void trackIdbOp(clearIdbStore());
     }
@@ -434,11 +468,20 @@ export function createPersistentCodeCache({
   }
 
   function getStats() {
+    const lookups = hits + misses;
     return {
       hits,
       misses,
+      hitRate: lookups > 0 ? hits / lookups : 0,
       entries: mem.size,
       bytesSaved,
+      evictions,
+      compileCount,
+      compileErrors,
+      hydratedEntries,
+      totalCompileMs,
+      avgCompileMs: compileCount > 0 ? totalCompileMs / compileCount : 0,
+      lastCompileMs,
       idbErrors,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,

@@ -567,9 +567,48 @@ test('GeneratedCodeArena getStats(), retire() deferred close during invoke, and 
   assert.equal(s2.closed, true);
   assert.equal(s2.liveLeases, 0);
   assert.equal(s2.liveBytes, 0);
+  assert.equal(s2.publishCount, 1);
+  assert.equal(s2.publishFailures, 0);
+  assert.equal(s2.releaseCount, 0);
+  assert.ok(s2.totalPublishMs >= 0);
+  assert.ok(s2.avgPublishMs >= 0);
+  assert.equal(s2.codeCacheStats, null);
 
   // Idempotent retire/close and post-close publish rejection
   arena.retire();
   arena.close();
   assert.throws(() => arena.publish(leaf, 1), /closed/);
+});
+
+test('GeneratedCodeArena tracks publishFailures, releaseCount, and codeCacheStats lifecycle', () => {
+  const memory = testMemory();
+  const codeCache = {
+    hits: 0,
+    misses: 0,
+    getOrCompile(bytes, opts) {
+      this.misses++;
+      const owned = opts?.takeOwnership ? bytes : new Uint8Array(bytes);
+      opts?.beforeCompile?.(owned);
+      return new WebAssembly.Module(owned);
+    },
+    getStats() {
+      return { hits: this.hits, misses: this.misses };
+    },
+  };
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 4, maxBytes: 4096, codeCache });
+  const leaf = generatedModule([add(7)]);
+
+  const lease = arena.publish(leaf, 1);
+  assert.throws(() => arena.publish(new Uint8Array([0x00, 0x01, 0x02, 0x03]), 1));
+  assert.equal(arena.release(lease), true);
+
+  const stats = arena.getStats();
+  assert.equal(stats.publishCount, 1);
+  assert.equal(stats.publishFailures, 1);
+  assert.equal(stats.releaseCount, 1);
+  assert.ok(stats.totalPublishMs >= 0);
+  assert.deepEqual(stats.codeCacheStats, { hits: 0, misses: 2 });
+
+  arena.close();
+  assert.equal(arena.getStats().codeCacheStats, null);
 });
