@@ -68,6 +68,15 @@ def parse_kv_fields(rest: str) -> dict[str, str]:
     return {m.group(1): m.group(2) for m in RE_KV.finditer(rest)}
 
 
+def _safe_int(val: str | None, default: int = 0) -> int:
+    if val is None:
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
 def parse_boot_log_text(text: str) -> dict[str, Any]:
     stages: dict[str, Any] = {
         "xwayland_s": None,
@@ -291,7 +300,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
-            ms = int(kv.get("ms", "0"))
+            ms = _safe_int(kv.get("ms"), 0)
             sys_num = kv.get("sys", "?")
             mod = normalize_module(kv.get("mod"))
             total_slow_sys_ms += ms
@@ -311,7 +320,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_SPIN_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
             mod = normalize_module(kv.get("mod"))
-            syscalls = int(kv.get("syscalls", "0"))
+            syscalls = _safe_int(kv.get("syscalls"), 0)
             spin_by_mod[mod]["hits"] += 1
             spin_by_mod[mod]["syscalls"] += syscalls
             continue
@@ -319,7 +328,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_SAMPLE.search(line):
             kv = parse_kv_fields(m.group(1))
             mod = normalize_module(kv.get("mod"))
-            dt_ms = int(kv.get("dt_ms", "0"))
+            dt_ms = _safe_int(kv.get("dt_ms"), 0)
             sample_by_mod[mod]["hits"] += 1
             sample_by_mod[mod]["dt_ms"] += dt_ms
             continue

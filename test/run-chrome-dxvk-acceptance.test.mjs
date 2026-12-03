@@ -3446,3 +3446,45 @@ print(mod.format_acceptance_table({
   assert.match(table, /audio_frames=128 audio_state=running/);
   assert.match(table, /input_events=4 input_state=ok/);
 });
+
+test("run-chrome-dxvk-acceptance.py validates default --runtime-seconds (1500) and --initramfs path guards", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-initramfs-guard-"));
+  try {
+    const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+parser = mod.build_parser()
+defaults = {p: parser.parse_args(["--profile", p]).runtime_seconds for p in ("d3d11-scene", "d3d9-cube", "audio-probe", "input-probe")}
+print(json.dumps(defaults))
+`;
+    const defaults = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.deepEqual(defaults, {
+      "d3d11-scene": 1500,
+      "d3d9-cube": 1500,
+      "audio-probe": 1500,
+      "input-probe": 1500,
+    });
+
+    const emptyInitramfs = path.join(dir, "empty.cpio");
+    fs.writeFileSync(emptyInitramfs, "", "utf8");
+    const emptyRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--initramfs", emptyInitramfs, "--profile", "d3d11-scene"],
+      { encoding: "utf8" },
+    );
+    assert.equal(emptyRes.status, 2);
+    assert.match(emptyRes.stderr, /--initramfs file must be non-empty/);
+
+    const dirRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--initramfs", dir, "--profile", "audio-probe"],
+      { encoding: "utf8" },
+    );
+    assert.equal(dirRes.status, 2);
+    assert.match(dirRes.stderr, /--initramfs must point to an existing file/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
