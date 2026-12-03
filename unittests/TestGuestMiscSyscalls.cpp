@@ -90,14 +90,16 @@ int main() {
   // 7. Chunked guest path copy reduces CopyFromUser calls on hot path syscalls (newfstatat).
   {
     const char LongPath[] = "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dxvk_d3d11_triangle_long_path_test_0123456789";
+    char Page[4096] {};
+    std::memcpy(Page, LongPath, sizeof(LongPath));
     char Out[256] {};
     std::size_t Calls = 0;
     auto MemCopy = [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept -> int {
       ++Calls;
-      if (Addr >= sizeof(LongPath) || Size > sizeof(LongPath) - Addr) {
+      if (Addr >= sizeof(Page) || Size > sizeof(Page) - Addr) {
         return EFAULT;
       }
-      std::memcpy(Dst, LongPath + Addr, Size);
+      std::memcpy(Dst, Page + Addr, Size);
       return 0;
     };
     assert(FEX::HLE::CopyGuestPathChunked(0, Out, sizeof(Out), MemCopy) == 0);
@@ -219,6 +221,40 @@ int main() {
     assert(FEX::HLE::ValidateGuestFutexRequeueCounts(1, 2) == 0);
     assert(FEX::HLE::ValidateGuestFutexRequeueCounts(static_cast<std::uint32_t>(-1), 0) == EINVAL);
     assert(FEX::HLE::ValidateGuestFutexRequeueCounts(1, static_cast<std::uint32_t>(-1)) == EINVAL);
+  }
+
+  // 13. GuestPathCopy edge cases: empty path, exact PATH_MAX (4096), null HostBuffer, wraparound.
+  {
+    char EmptyOut[16] {'x', 'y'};
+    std::size_t EmptyCalls = 0;
+    assert(FEX::HLE::CopyGuestPathChunked(0x1000, EmptyOut, sizeof(EmptyOut),
+                                          [&](std::uint64_t, char* Dst, std::size_t Size) noexcept {
+                                            ++EmptyCalls;
+                                            std::memset(Dst, '\0', Size);
+                                            return 0;
+                                          }) == 0);
+    assert(EmptyOut[0] == '\0' && EmptyCalls == 1);
+
+    constexpr std::size_t kPathMax = 4096;
+    char PathMaxBuf[kPathMax] {};
+    auto ExactFitCopy = [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept {
+      const std::size_t Base = static_cast<std::size_t>(Addr - 0x10000ULL);
+      for (std::size_t i = 0; i < Size; ++i) {
+        Dst[i] = (Base + i == kPathMax - 1) ? '\0' : 'a';
+      }
+      return 0;
+    };
+    assert(FEX::HLE::CopyGuestPathChunked(0x10000ULL, PathMaxBuf, kPathMax, ExactFitCopy) == 0);
+    assert(std::strlen(PathMaxBuf) == kPathMax - 1);
+
+    auto TooLongCopy = [&](std::uint64_t, char* Dst, std::size_t Size) noexcept {
+      std::memset(Dst, 'a', Size);
+      return 0;
+    };
+    assert(FEX::HLE::CopyGuestPathChunked(0x10000ULL, PathMaxBuf, kPathMax, TooLongCopy) == ENAMETOOLONG);
+
+    assert(FEX::HLE::CopyGuestPathChunked(0x1000, nullptr, 16, TooLongCopy) == EFAULT);
+    assert(FEX::HLE::CopyGuestPathChunked(UINT64_MAX - 1, EmptyOut, 16, TooLongCopy) == EFAULT);
   }
 
   return 0;

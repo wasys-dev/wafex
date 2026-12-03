@@ -11,7 +11,7 @@
 namespace FEX::HLE {
 int FEXWasmCopyGuestPath(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, char* HostBuffer,
                          std::size_t Capacity) noexcept {
-  if (Frame == nullptr || HostBuffer == nullptr) {
+  if (Frame == nullptr || HostBuffer == nullptr || (GuestAddress == 0 && Capacity > 0)) {
     return EFAULT;
   }
 
