@@ -95,7 +95,7 @@ function bytesEqual(a, b, aWords = null) {
 export function createPersistentCodeCache({
   dbName = "fex-code-cache-v1",
   abiKey = "",
-  maxEntries = 16384,
+  maxEntries = 24576,
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,
@@ -116,7 +116,7 @@ export function createPersistentCodeCache({
       ? Math.floor(maxPendingBytes)
       : Number.isFinite(byteCap)
         ? byteCap
-        : 64 * 1024 * 1024;
+        : 192 * 1024 * 1024;
   const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
 
