@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 from pathlib import Path
 import sys
@@ -94,6 +95,21 @@ def format_markdown_report(
     return "\n".join(lines) + "\n"
 
 
+def parse_summary_from_log_text(text: str, source: str | Path = "<log>") -> dict[str, object]:
+    marker = "ACCEPTANCE_SUMMARY:"
+    last_payload: str | None = None
+    for line in text.splitlines():
+        idx = line.find(marker)
+        if idx != -1:
+            last_payload = line[idx + len(marker) :].strip()
+    if last_payload is None:
+        raise ValueError(f"{source}: no ACCEPTANCE_SUMMARY: line found")
+    raw = json.loads(last_payload)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: ACCEPTANCE_SUMMARY payload must be a JSON object")
+    return raw
+
+
 def load_summary_entry(spec: str) -> tuple[str, dict[str, object]]:
     if "=" in spec:
         label, path_str = spec.split("=", 1)
@@ -101,18 +117,46 @@ def load_summary_entry(spec: str) -> tuple[str, dict[str, object]]:
     else:
         path = Path(spec)
         label = path.stem
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".log":
+        return label, parse_summary_from_log_text(text, path)
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        if "ACCEPTANCE_SUMMARY:" in text:
+            return label, parse_summary_from_log_text(text, path)
+        raise
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected JSON object")
     return label, raw
+
+
+def expand_log_globs(patterns: list[str]) -> list[str]:
+    matched: list[str] = []
+    seen: set[str] = set()
+    for pattern in patterns:
+        hits = sorted(glob.glob(pattern, recursive=True))
+        if not hits:
+            raise ValueError(f"--log-glob matched no files: {pattern}")
+        for hit in hits:
+            if hit not in seen:
+                seen.add(hit)
+                matched.append(hit)
+    return matched
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "inputs",
-        nargs="+",
-        help="Paths to --json-out summary JSON files (optionally prefixed with label=path)",
+        nargs="*",
+        help="Paths to --json-out summary JSON or .log files (optionally prefixed with label=path)",
+    )
+    parser.add_argument(
+        "--log-glob",
+        action="append",
+        default=[],
+        help="Glob pattern(s) for saved .log files containing ACCEPTANCE_SUMMARY: lines",
     )
     parser.add_argument("--title", default="DXVK Acceptance Summary", help="Markdown report heading")
     parser.add_argument("--out", type=Path, help="Optional path to write the rendered report")
@@ -129,7 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        entries = [load_summary_entry(spec) for spec in args.inputs]
+        specs = [*args.inputs, *expand_log_globs(args.log_glob)]
+        if not specs:
+            raise ValueError("provide at least one input path or --log-glob pattern")
+        entries = [load_summary_entry(spec) for spec in specs]
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2

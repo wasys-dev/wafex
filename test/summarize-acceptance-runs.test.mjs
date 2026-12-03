@@ -111,3 +111,80 @@ test("summarize-acceptance-runs.py aggregates D3D9 2-round, Negative Test A, and
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts ACCEPTANCE_SUMMARY from .log files and --log-glob", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-logs-"));
+  try {
+    const logA = path.join(dir, "w118-chrome-d3d9-r2.log");
+    const logB = path.join(dir, "w119a-chrome-d3d9-nodraw.log");
+    const badLog = path.join(dir, "missing-summary.txt");
+
+    fs.writeFileSync(
+      logA,
+      [
+        "DXVK_CANVAS: {\"nonZero\": 15488}",
+        "ACCEPTANCE_SUMMARY: " +
+          JSON.stringify({
+            mode: "accept",
+            profile: "d3d9-triangle",
+            expect_negative: null,
+            negative_matched: false,
+            ok: true,
+            app_exit: 0,
+            rounds_count: 2,
+            rounds: [
+              { round: 1, nonBgCount: 15488, pixel_ok: true },
+              { round: 2, nonBgCount: 15488, pixel_ok: true },
+            ],
+            gpu_presents: 22,
+            failures: [],
+          }),
+        "ACCEPTANCE_TABLE:",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      logB,
+      [
+        "GPU_STATUS: presents=4",
+        "ACCEPTANCE_SUMMARY: " +
+          JSON.stringify({
+            mode: "accept",
+            profile: "d3d9-triangle",
+            expect_negative: "no-draw",
+            negative_matched: true,
+            ok: true,
+            app_exit: 0,
+            rounds_count: 1,
+            rounds: [{ round: 1, nonBgCount: 0, pixel_ok: false }],
+            gpu_presents: 4,
+            failures: [],
+          }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(badLog, "just plain text without summary\n", "utf8");
+
+    const globRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--log-glob", path.join(dir, "*.log"), "--require-all-ok"],
+      { encoding: "utf8" },
+    );
+    assert.equal(globRes.status, 0);
+    assert.match(globRes.stdout, /\| w118-chrome-d3d9-r2 \| d3d9-triangle \| accept \| - \| 2 \| 0 \| 22 \| 15488,15488 \| PASS \|/);
+    assert.match(globRes.stdout, /\| w119a-chrome-d3d9-nodraw \| d3d9-triangle \| accept \| no-draw \| 1 \| 0 \| 4 \| 0 \| PASS \|/);
+    assert.match(globRes.stdout, /\*\*Total:\*\* 2\/2 passed \(0 failed\)/);
+
+    const missingRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, badLog],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingRes.status, 2);
+    assert.match(missingRes.stderr, /summarize-acceptance-runs:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
