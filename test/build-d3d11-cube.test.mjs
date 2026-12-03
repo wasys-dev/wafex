@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d11-cube.py");
+const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "d3d11-cube-win64.c");
+
+function assertValidPe32Plus(exePath) {
+  const bytes = fs.readFileSync(exePath);
+  assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
+  assert.equal(bytes[0], 0x4d); // 'M'
+  assert.equal(bytes[1], 0x5a); // 'Z'
+  const peOff = bytes.readUInt32LE(0x3c);
+  assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
+  const machine = bytes.readUInt16LE(peOff + 4);
+  assert.equal(machine, 0x8664); // AMD64
+  const optMagic = bytes.readUInt16LE(peOff + 24);
+  assert.equal(optMagic, 0x20b); // PE32+
+}
+
+test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects invalid options", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-cube-dry-"));
+  try {
+    const drawExe = path.join(tmpDir, "d3d11_cube.exe");
+    const drawMf = path.join(tmpDir, "draw.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", drawExe, "--dry-run", "--manifest-out", drawMf],
+      { stdio: "pipe" },
+    );
+    assert.equal(fs.existsSync(drawExe), false);
+    const mfDraw = JSON.parse(fs.readFileSync(drawMf, "utf8"));
+    assert.equal(mfDraw.format, "PE32+");
+    assert.equal(mfDraw.machine, "AMD64");
+    assert.equal(mfDraw.entryPoint, "mainCRTStartup");
+    assert.equal(mfDraw.dryRun, true);
+    assert.equal(mfDraw.noDraw, false);
+    assert.equal(mfDraw.vertexCount, 24);
+    assert.equal(mfDraw.indexCount, 36);
+    assert.deepEqual(mfDraw.textureSize, [64, 64]);
+    assert.equal(mfDraw.depthFormat, "DXGI_FORMAT_D32_FLOAT");
+    assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--hold-ms", "-1", "--dry-run"], {
+        stdio: "pipe",
+      });
+    });
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--manifest-out", drawExe], {
+        stdio: "pipe",
+      });
+    });
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("d3d11-cube-win64.c declares exact COM vtable slots and D3D11_NO_DRAW / D3D11_HOLD_MS guards", () => {
+  const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /#ifndef D3D11_NO_DRAW/);
+  assert.match(src, /#if !D3D11_NO_DRAW[\s\S]*?DrawIndexed\(ctx,\s*36,\s*0,\s*0\)/);
+  assert.match(src, /#ifndef D3D11_HOLD_MS/);
+  assert.match(src, /#if D3D11_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)D3D11_HOLD_MS\)/);
+  for (const marker of [
+    "DX11_CUBE_CREATEWIN_OK",
+    "DX11_CUBE_DEVICE_OK",
+    "DX11_CUBE_SWAPCHAIN_OK",
+    "DX11_CUBE_RESOURCES_OK",
+    "DX11_CUBE_SHADERS_OK",
+    "DX11_CUBE_FRAME0_OK",
+    "DX11_CUBE_FRAMES_OK",
+  ]) {
+    assert.ok(src.includes(marker), `missing marker ${marker}`);
+  }
+
+  const parseVtblFields = (name) => {
+    const m = src.match(new RegExp(`typedef struct ${name}\\s*\\{([\\s\\S]*?)\\}\\s*${name};`));
+    assert.ok(m, `missing ${name}`);
+    return m[1]
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("/*"));
+  };
+
+  const device = parseVtblFields("ID3D11DeviceVtbl");
+  assert.match(device[3], /\(\*CreateBuffer\)/);
+  assert.match(device[5], /\(\*CreateTexture2D\)/);
+  assert.match(device[7], /\(\*CreateShaderResourceView\)/);
+  assert.match(device[9], /\(\*CreateRenderTargetView\)/);
+  assert.match(device[10], /\(\*CreateDepthStencilView\)/);
+  assert.match(device[11], /\(\*CreateInputLayout\)/);
+  assert.match(device[12], /\(\*CreateVertexShader\)/);
+  assert.match(device[15], /\(\*CreatePixelShader\)/);
+  assert.match(device[21], /\(\*CreateDepthStencilState\)/);
+  assert.match(device[23], /\(\*CreateSamplerState\)/);
+
+  const ctx = parseVtblFields("ID3D11DeviceContextVtbl");
+  assert.match(ctx[7], /\(\*VSSetConstantBuffers\)/);
+  assert.match(ctx[8], /\(\*PSSetShaderResources\)/);
+  assert.match(ctx[9], /\(\*PSSetShader\)/);
+  assert.match(ctx[10], /\(\*PSSetSamplers\)/);
+  assert.match(ctx[11], /\(\*VSSetShader\)/);
+  assert.match(ctx[12], /\(\*DrawIndexed\)/);
+  assert.match(ctx[19], /\(\*IASetIndexBuffer\)/);
+  assert.match(ctx[33], /\(\*OMSetRenderTargets\)/);
+  assert.match(ctx[36], /\(\*OMSetDepthStencilState\)/);
+  assert.match(ctx[48], /\(\*UpdateSubresource\)/);
+  assert.match(ctx[50], /\(\*ClearRenderTargetView\)/);
+  assert.match(ctx[53], /\(\*ClearDepthStencilView\)/);
+});
+
+test("build-d3d11-cube.py compiles positive and --no-draw Win64 PE32+ executables", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-cube-build-"));
+  try {
+    const posExe = path.join(tmpDir, "d3d11_cube.exe");
+    const posMf = path.join(tmpDir, "pos.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", posExe, "--manifest-out", posMf], {
+      stdio: "pipe",
+    });
+    assertValidPe32Plus(posExe);
+    const mfPos = JSON.parse(fs.readFileSync(posMf, "utf8"));
+    assert.equal(mfPos.dryRun, false);
+    assert.equal(mfPos.noDraw, false);
+    assert.ok(mfPos.sizeBytes > 0);
+    assert.ok(mfPos.sha256);
+
+    const negExe = path.join(tmpDir, "d3d11_cube_nodraw.exe");
+    const negMf = path.join(tmpDir, "neg.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", negExe, "--no-draw", "--hold-ms", "50", "--manifest-out", negMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(negExe);
+    const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
+    assert.equal(mfNeg.noDraw, true);
+    assert.equal(mfNeg.holdMs, 50);
+    assert.notEqual(mfPos.sha256, mfNeg.sha256);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
