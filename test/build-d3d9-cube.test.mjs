@@ -155,3 +155,34 @@ test("build-d3d9-cube.py compiles positive and --no-draw Win64 PE32+ executables
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-d3d9-cube.py consecutive --dynamic-vb and --dynamic-vb --no-draw --hold-ms 2000 builds have deterministic sha256", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d9-cube-det-"));
+  try {
+    const combos = [
+      { name: "dyn", flags: ["--dynamic-vb"], noDraw: false, holdMs: 0 },
+      { name: "dyn_nodraw_2000", flags: ["--dynamic-vb", "--no-draw", "--hold-ms", "2000"], noDraw: true, holdMs: 2000 },
+    ];
+    const seen = new Set();
+    for (const combo of combos) {
+      const exeA = path.join(tmpDir, `${combo.name}_a.exe`);
+      const exeB = path.join(tmpDir, `${combo.name}_b.exe`);
+      const mfA = path.join(tmpDir, `${combo.name}_a.json`);
+      const mfB = path.join(tmpDir, `${combo.name}_b.json`);
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exeA, ...combo.flags, "--manifest-out", mfA], { stdio: "pipe" });
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exeB, ...combo.flags, "--manifest-out", mfB], { stdio: "pipe" });
+      assertValidPe32Plus(exeA);
+      assert.equal(fs.readFileSync(exeA).equals(fs.readFileSync(exeB)), true);
+      const a = JSON.parse(fs.readFileSync(mfA, "utf8"));
+      const b = JSON.parse(fs.readFileSync(mfB, "utf8"));
+      assert.equal(a.dynamicVb, true);
+      assert.equal(a.noDraw, combo.noDraw);
+      assert.equal(a.holdMs, combo.holdMs);
+      assert.equal(a.sha256, b.sha256);
+      assert.equal(seen.has(a.sha256), false);
+      seen.add(a.sha256);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
