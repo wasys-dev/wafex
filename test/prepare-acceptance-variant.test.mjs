@@ -453,6 +453,7 @@ test("prepare-acceptance-variant.py --profile d3d11-triangle --negative no-draw 
         "p.add_argument('--output', required=True)",
         "p.add_argument('--no-draw', action='store_true')",
         "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
         "a = p.parse_args()",
         "pathlib.Path(a.output).write_bytes(b'MZ-MOCK-D3D11-NODRAW')",
         "pathlib.Path(a.manifest_out).write_text(json.dumps({'noDraw': bool(a.no_draw), 'format': 'PE32+'}))",
@@ -1093,6 +1094,59 @@ test("prepare-acceptance-variant.py --fast-boot --wineserver-wasm64 --profile d3
     assert.match(userReg2, /^"Graphics"="x11"$/m);
     assert.doesNotMatch(userReg2, /wayland,x11/);
     assert.equal(userReg2, debugfsCat(out1, "/tmp/wineprefix/user.reg").toString("utf8"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py supports --profile d3d9-cube --negative no-draw --dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d9-cube-dry-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "d9-cube-dry.ext4");
+    const mockBuilder = path.join(tmpDir, "mock-build-d3d9-cube.py");
+    fs.writeFileSync(
+      mockBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'noDraw': bool(a.no_draw), 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d9-cube",
+        "--negative",
+        "no-draw",
+        "--dry-run",
+      ],
+      { encoding: "utf8", env: { ...process.env, BUILD_D3D9_CUBE_SCRIPT: mockBuilder } },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.dryRun, true);
+    assert.equal(summary.profile, "d3d9-cube");
+    assert.equal(summary.negative, true);
+    assert.equal(summary.negativeMode, "no-draw");
+    assert.equal(summary.builtNegativeManifest.noDraw, true);
+    assert.deepEqual(summary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/d3d9-cube.exe"]);
+    assert.deepEqual(summary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/d3d9_cube.exe",
+    ]);
+    assert.equal(fs.existsSync(outImg), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

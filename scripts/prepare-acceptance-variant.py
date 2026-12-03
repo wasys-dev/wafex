@@ -26,18 +26,21 @@ import tempfile
 
 PROFILE_DEFAULT_TARGETS = {
     "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
+    "d3d9-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d9_cube.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
     "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9-triangle.exe",
+    "d3d9-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d9-cube.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11-cube.exe",
 }
 
 PROFILE_BUILD_SCRIPTS = {
     "d3d9-triangle": ("BUILD_D3D9_SCRIPT", "build-d3d9-triangle.py"),
+    "d3d9-cube": ("BUILD_D3D9_CUBE_SCRIPT", "build-d3d9-cube.py"),
     "d3d11-triangle": ("BUILD_D3D11_SCRIPT", "build-d3d11-triangle.py"),
     "d3d11-cube": ("BUILD_D3D11_CUBE_SCRIPT", "build-d3d11-cube.py"),
 }
