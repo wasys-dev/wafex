@@ -54,3 +54,12 @@ test("select_existing_pe checks WINEPREFIX/drive_c instead of root /windows/syst
   assert.match(src, /win_pe_exists\(prefix,\s*prof->alt_pe_path\)/);
   assert.match(src, /S_ISREG\(st\.st_mode\)/);
 });
+
+test("explorer_is_sleeping checks all explorer.exe processes and uses sub-second monotonic sleep2 timing", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const fnMatch = src.match(/static int explorer_is_sleeping\(void\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "expected explorer_is_sleeping definition");
+  assert.equal(/\bbreak;/.test(fnMatch[0]), false, "explorer_is_sleeping must check all matching processes without breaking early");
+  assert.match(src, /sleep_ms >= 2000/);
+  assert.match(src, /reason=sleep2/);
+});

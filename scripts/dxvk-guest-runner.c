@@ -219,7 +219,6 @@ static int explorer_is_sleeping(void) {
     char* rp = strrchr(stbuf, ')');
     if (rp && rp[1] == ' ' && rp[2] == 'S') {
       found_sleep = 1;
-      break;
     } else {
       closedir(d);
       return 0;
@@ -560,12 +559,12 @@ int main(void) {
   struct pipe_reader exp_reader = {exp_pipe[0], {0}, 0};
   log_line("DXVK_EXPLORER_PID=%d", exp_pid);
 
-  struct timespec exp_t0, now;
+  struct timespec exp_t0, now, sleep_t0;
   clock_gettime(CLOCK_MONOTONIC, &exp_t0);
+  sleep_t0 = exp_t0;
   int saw_work_area = 0;
   int saw_rpcss = 0;
   int sleep_started = 0;
-  time_t sleep_start_sec = 0;
   int exp_next_proc = 30;
   int explorer_ready = 0;
   for (;;) {
@@ -595,11 +594,15 @@ int main(void) {
       if (explorer_is_sleeping()) {
         if (!sleep_started) {
           sleep_started = 1;
-          sleep_start_sec = now.tv_sec;
-        } else if ((int)(now.tv_sec - sleep_start_sec) >= 2) {
-          log_line("DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=%ds", e);
-          explorer_ready = 1;
-          break;
+          sleep_t0 = now;
+        } else {
+          long long sleep_ms = (long long)(now.tv_sec - sleep_t0.tv_sec) * 1000LL +
+                               (long long)(now.tv_nsec - sleep_t0.tv_nsec) / 1000000LL;
+          if (sleep_ms >= 2000) {
+            log_line("DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=%ds", e);
+            explorer_ready = 1;
+            break;
+          }
         }
       } else {
         sleep_started = 0;
