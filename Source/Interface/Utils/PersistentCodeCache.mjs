@@ -512,9 +512,7 @@ export function createPersistentCodeCache({
             if (item.bytes) {
               const entry = mem.get(hash);
               if (entry && entry.bytes === item.bytes) {
-                entry.bytes = null;
-                entry.words = null;
-                retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+                releaseEntryBytes(entry);
               }
               item.bytes = null;
             }
@@ -582,6 +580,11 @@ export function createPersistentCodeCache({
           if (k === hash || v.op !== "put") continue;
           queuedWrites.delete(k);
           queuedBytes = Math.max(0, queuedBytes - v.bytes.byteLength);
+          const droppedEntry = mem.get(k);
+          if (droppedEntry && droppedEntry.bytes === v.bytes) {
+            releaseEntryBytes(droppedEntry);
+          }
+          v.bytes = null;
           idbDroppedPendingOps += 1;
         }
       }

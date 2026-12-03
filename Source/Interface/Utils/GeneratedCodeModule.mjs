@@ -94,7 +94,8 @@ class Reader {
 
 function readTypes(section) {
   const count = section.count();
-  const blockTypes = new Set();
+  let blockTypeMask = 0;
+  let extraBlockTypes = null;
   for (let i = 0; i < count; i++) {
     if (section.byte() !== 0x60) invalid("expected a function type");
     const paramCount = section.count();
@@ -106,12 +107,18 @@ function readTypes(section) {
     }
     const resultCount = section.count();
     if (isI64Unary && resultCount === 1) {
-      if (section.byte() === 0x7e) blockTypes.add(i);
+      if (section.byte() === 0x7e) {
+        if (i < 31) {
+          blockTypeMask |= 1 << i;
+        } else {
+          (extraBlockTypes ??= new Set()).add(i);
+        }
+      }
     } else {
       section.skip(resultCount);
     }
   }
-  return blockTypes;
+  return { blockTypeMask, extraBlockTypes };
 }
 
 function readImports(section) {
@@ -179,7 +186,13 @@ export function inspectGeneratedCode(bytes, functionCount) {
       case 3:
         if (section.count() !== functionCount) invalid("definition count mismatch");
         for (let i = 0; i < functionCount; i++) {
-          if (!blockTypes?.has(section.u32())) invalid("expected the (i64) -> i64 block ABI");
+          const typeIdx = section.u32();
+          const isBlockType = blockTypes
+            ? (typeIdx < 31
+                ? (blockTypes.blockTypeMask & (1 << typeIdx)) !== 0
+                : Boolean(blockTypes.extraBlockTypes?.has(typeIdx)))
+            : false;
+          if (!isBlockType) invalid("expected the (i64) -> i64 block ABI");
         }
         definitions = true;
         break;

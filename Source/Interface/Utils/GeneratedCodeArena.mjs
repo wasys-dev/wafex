@@ -3,7 +3,6 @@ import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
 
 const BLOCK_EXPORT_NAMES = Array.from({ length: 32 }, (_, i) => `b${i}`);
 const nowMs = typeof performance?.now === "function" ? () => performance.now() : () => Date.now();
-const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== "undefined";
 
 /** Own raw generated code separately from the process dynamic-linker table.
  * maxSlots counts callable entries, excluding reserved null slot zero;
@@ -33,7 +32,6 @@ export class GeneratedCodeArena {
   #releaseCount = 0;
   #totalPublishMs = 0;
   #pendingFunctionCount = 0;
-  #cacheOptsOwned = null;
   #cacheOptsCopy = null;
 
   constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
@@ -64,7 +62,6 @@ export class GeneratedCodeArena {
     this.#codeCache = codeCache ?? null;
     if (this.#codeCache) {
       const beforeCompile = (owned) => inspectGeneratedCode(owned, this.#pendingFunctionCount);
-      this.#cacheOptsOwned = { takeOwnership: true, beforeCompile };
       this.#cacheOptsCopy = { takeOwnership: false, beforeCompile };
     }
     this.#importObject = Object.freeze({
@@ -101,20 +98,17 @@ export class GeneratedCodeArena {
 
     // Neither the caller's view nor an admission-only module is retained.
     const publishStart = nowMs();
-    const isShared = HAS_SHARED_ARRAY_BUFFER && bytes.buffer instanceof SharedArrayBuffer;
-    const candidateBytes = isShared ? new Uint8Array(bytes) : bytes;
-    const byteLength = candidateBytes.byteLength;
+    const byteLength = bytes.byteLength;
     let lease;
     try {
       let module;
       if (this.#codeCache) {
+        // Pass bytes directly (including SharedArrayBuffer views) so cache hits
+        // hash in-place with zero copy; misses copy once via takeOwnership:false.
         this.#pendingFunctionCount = functionCount;
-        module = this.#codeCache.getOrCompile(
-          candidateBytes,
-          isShared ? this.#cacheOptsOwned : this.#cacheOptsCopy,
-        );
+        module = this.#codeCache.getOrCompile(bytes, this.#cacheOptsCopy);
       } else {
-        const ownedBytes = isShared ? candidateBytes : new Uint8Array(candidateBytes);
+        const ownedBytes = new Uint8Array(bytes);
         inspectGeneratedCode(ownedBytes, functionCount);
         module = new WebAssembly.Module(ownedBytes);
       }
@@ -303,7 +297,6 @@ export class GeneratedCodeArena {
       this.#table = null;
       this.#funcs = null;
       this.#codeCache = null;
-      this.#cacheOptsOwned = null;
       this.#cacheOptsCopy = null;
       this.#closed = true;
     }

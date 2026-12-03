@@ -3106,3 +3106,85 @@ test("PersistentCodeCache Round 1 persist -> Round 2 lazy hydrate -> selective g
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("GeneratedCodeArena.publish() handles SharedArrayBuffer views zero-copy on cache hit", async () => {
+  const memory = new WebAssembly.Memory({ initial: 0n, maximum: 2n, shared: true, address: "i64" });
+  const cache = createPersistentCodeCache({ maxEntries: 16 });
+  await cache.ready;
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 4096, codeCache: cache });
+
+  const modBytes = makeWasm64Module(5n);
+  const sab = new SharedArrayBuffer(modBytes.byteLength);
+  const sabView = new Uint8Array(sab);
+  sabView.set(modBytes);
+
+  // First publish: miss, copies once into owned Uint8Array inside PersistentCodeCache
+  const lease1 = arena.publish(sabView, 1);
+  assert.equal(arena.invoke(lease1, 0, 10n), 15n);
+  assert.equal(cache.getStats().misses, 1);
+  assert.equal(cache.getStats().hits, 0);
+  assert.equal(cache.getStats().compileCount, 1);
+
+  // Second publish from SharedArrayBuffer view: zero-copy hit
+  const lease2 = arena.publish(sabView, 1);
+  assert.equal(arena.invoke(lease2, 0, 20n), 25n);
+  assert.equal(cache.getStats().misses, 1);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().bytesSaved, modBytes.byteLength);
+
+  // Mutating the SharedArrayBuffer after publish does not affect cached entry
+  sabView.fill(0);
+  const sabView2 = new Uint8Array(new SharedArrayBuffer(modBytes.byteLength));
+  sabView2.set(modBytes);
+  const lease3 = arena.publish(sabView2, 1);
+  assert.equal(arena.invoke(lease3, 0, 30n), 35n);
+  assert.equal(cache.getStats().hits, 2);
+
+  arena.close();
+  await cache.close();
+});
+
+test("PersistentCodeCache releases retainedBytes when dropping pending puts under maxPendingWrites cap", async () => {
+  const origIdb = globalThis.indexedDB;
+  // Mock IDB whose open never completes during initial synchronous burst so queuedWrites fills
+  let resolveOpen;
+  const openWait = new Promise((r) => {
+    resolveOpen = r;
+  });
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+      };
+      void openWait.then(() => req.onerror?.());
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w155-drop-retained",
+      maxEntries: 16,
+      maxPendingWrites: 2,
+    });
+    const mods = [1n, 2n, 3n, 4n].map((n) => makeWasm64Module(n));
+    const modBytes = mods[0].byteLength;
+    for (const m of mods) {
+      cache.getOrCompile(m);
+    }
+    const stats = cache.getStats();
+    assert.equal(stats.idbDroppedPendingOps, 2);
+    assert.equal(stats.idbPendingOps, 2);
+    assert.equal(stats.retainedBytes, modBytes * 2);
+    assert.equal(stats.totalBytes, modBytes * 4);
+    resolveOpen();
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
