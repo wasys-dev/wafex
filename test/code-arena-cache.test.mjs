@@ -2325,3 +2325,132 @@ test("PersistentCodeCache deduplicates in-session onPersist hashes and chunks ov
   await cache.close();
   await c2.close();
 });
+
+test("PersistentCodeCache maintains consistent idbTransactions, idbCommittedTransactions, idbDeduplicatedPuts, and bytesSaved across onPersist and native IDB multi-round restarts", async () => {
+  const hostStore = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...hostStore.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                hostStore.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                hostStore.delete(key);
+                completeSoon();
+              },
+              clear() {
+                hostStore.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const hostPersist = (batch) => {
+      if (batch.clear) hostStore.clear();
+      for (const op of batch.ops) {
+        if (op.op === "delete") hostStore.delete(op.hash);
+        else hostStore.set(op.hash, { hash: op.hash, abiKey: op.abiKey, bytes: new Uint8Array(op.bytes) });
+      }
+    };
+    const mk = (i) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, i & 0xff, (i >> 8) & 0xff]);
+    const r1Blocks = Array.from({ length: 70 }, (_, i) => mk(i));
+    const r2Blocks = Array.from({ length: 5 }, (_, i) => mk(200 + i));
+    const sum70 = r1Blocks.reduce((a, b) => a + b.byteLength, 0);
+    const sum75 = sum70 + r2Blocks.reduce((a, b) => a + b.byteLength, 0);
+
+    // Round 1: onPersist mode writes 70 blocks (64 + 6 via flushSync)
+    const c1 = createPersistentCodeCache({
+      dbName: "w148b-consistency",
+      maxEntries: 16384,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+      onPersist: hostPersist,
+    });
+    await c1.ready;
+    for (const b of r1Blocks) c1.getOrCompile(b);
+    c1.flushSync();
+    const s1 = c1.getStats();
+    assert.equal(s1.idbTransactions, 2);
+    assert.equal(s1.idbCommittedTransactions, 2);
+    assert.equal(s1.idbDeduplicatedPuts, 0);
+    assert.equal(s1.bytesSaved, 0);
+    assert.equal(s1.retainedBytes, 0);
+    await c1.close();
+
+    // Round 2: onPersist + IDB hydration hydrates 70, hits 70, writes 5 new blocks
+    const c2 = createPersistentCodeCache({
+      dbName: "w148b-consistency",
+      maxEntries: 16384,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+      onPersist: hostPersist,
+    });
+    await c2.ready;
+    for (const b of r1Blocks) c2.getOrCompile(b);
+    for (const b of r2Blocks) c2.getOrCompile(b);
+    c2.flushSync();
+    const s2 = c2.getStats();
+    assert.equal(s2.hydratedEntries, 70);
+    assert.equal(s2.hits, 70);
+    assert.equal(s2.misses, 5);
+    assert.equal(s2.bytesSaved, sum70);
+    assert.equal(s2.idbTransactions, 1);
+    assert.equal(s2.idbCommittedTransactions, 1);
+    assert.equal(s2.retainedBytes, 0);
+    await c2.close();
+
+    // Round 3: native IDB mode (no onPersist) hydrates all 75 blocks with hitRate=1
+    const c3 = createPersistentCodeCache({
+      dbName: "w148b-consistency",
+      maxEntries: 16384,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await c3.ready;
+    for (const b of [...r1Blocks, ...r2Blocks]) c3.getOrCompile(b);
+    const s3 = c3.getStats();
+    assert.equal(s3.hydratedEntries, 75);
+    assert.equal(s3.hits, 75);
+    assert.equal(s3.misses, 0);
+    assert.equal(s3.hitRate, 1);
+    assert.equal(s3.bytesSaved, sum75);
+    assert.ok(s3.idbCommittedTransactions <= s3.idbTransactions);
+
+    c3.clear();
+    const s3Cleared = c3.getStats();
+    assert.equal(s3Cleared.idbTransactions, 0);
+    assert.equal(s3Cleared.idbCommittedTransactions, 0);
+    assert.equal(s3Cleared.idbDeduplicatedPuts, 0);
+    assert.equal(s3Cleared.bytesSaved, 0);
+    await c3.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
