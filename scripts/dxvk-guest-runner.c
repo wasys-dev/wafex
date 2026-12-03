@@ -435,7 +435,7 @@ int main(void) {
         exp_sleep_streak = 0;
       }
     }
-    if (e >= 480) {
+    if (e >= 720) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
