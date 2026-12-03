@@ -245,6 +245,7 @@ def evaluate_acceptance(
     mode: str = "accept",
     profile: str = "d3d11-probe",
     expect_negative: str | None = None,
+    expected_rounds: int | None = None,
 ) -> tuple[bool, list[str], dict[str, object]]:
     failures: list[str] = []
     geom_failures: list[str] = []
@@ -266,6 +267,10 @@ def evaluate_acceptance(
 
     round_summaries: list[dict[str, object]] = []
     rounds = payload.get("rounds")
+    if expected_rounds is not None and (expected_rounds > 1 or (isinstance(rounds, list) and len(rounds) > 0)):
+        actual_rounds = len(rounds) if isinstance(rounds, list) else 0
+        if actual_rounds != expected_rounds:
+            failures.append(f"expected {expected_rounds} rounds, got {actual_rounds}")
     if isinstance(rounds, list) and len(rounds) > 0:
         for idx, r in enumerate(rounds):
             if not isinstance(r, dict):
@@ -950,6 +955,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         mode=args.mode,
         profile=args.profile,
         expect_negative=args.expect_negative,
+        expected_rounds=args.rounds,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -982,6 +988,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             profile=args.profile,
             expect_negative=args.expect_negative,
+            expected_rounds=args.rounds,
         )
         if args.log_path is not None:
             args.log_path.parent.mkdir(parents=True, exist_ok=True)

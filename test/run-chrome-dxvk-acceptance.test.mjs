@@ -411,3 +411,128 @@ assert streamed[-1] == "[+   3.25s] DX11_FRAMES_OK"
 `;
   execFileSync("python3", ["-c", pyCheck], { stdio: "pipe" });
 });
+
+test("run-chrome-dxvk-acceptance.py supports 2-round d3d11-triangle acceptance and enforces --rounds 2", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-2round-accept-"));
+  try {
+    const triPng = path.join(dir, "d3d11.tri.png");
+    const genScript = `
+import pathlib, struct, zlib
+w = h = 256
+rows = []
+for y in range(h):
+    row = bytearray([0])
+    for x in range(w):
+        r, g, b = 16, 32, 64
+        if 40 <= y <= 216:
+            t = (y - 40) / 176.0
+            x_left = 128 - 88 * t
+            x_right = 128 + 88 * t
+            if x_left <= x <= x_right:
+                span = max(1.0, x_right - x_left)
+                u = (x - x_left) / span
+                r = int(round((1.0 - t) * 255))
+                g = int(round((t * u) * 255))
+                b = int(round((t * (1.0 - u)) * 255))
+        row.extend((r, g, b))
+    rows.append(bytes(row))
+raw = b"".join(rows)
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+pathlib.Path(${JSON.stringify(triPng)}).write_bytes(png)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const markers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+    const makeRound = (round, presents) => ({
+      round,
+      result: "PASS",
+      app_exit: 0,
+      markers,
+      gpu_presents_delta: presents,
+      geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 15488, uniq: 42 },
+      png_path: triPng,
+      machine_closed: true,
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+    });
+
+    const twoRoundJson = path.join(dir, "d3d11-2round.json");
+    const jsonOut = path.join(dir, "d3d11-2round-summary.json");
+    fs.writeFileSync(
+      twoRoundJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, 12), makeRound(2, 14)],
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        twoRoundJson,
+        "--profile",
+        "d3d11-triangle",
+        "--rounds",
+        "2",
+        "--mode",
+        "accept",
+        "--json-out",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, true);
+    assert.equal(summary.profile, "d3d11-triangle");
+    assert.equal(summary.rounds_count, 2);
+    assert.equal(summary.gpu_presents, 26);
+    assert.equal(summary.rounds[0].pixel_ok, true);
+    assert.equal(summary.rounds[1].pixel_ok, true);
+
+    // Enforces --rounds 2 when only 1 round is present
+    const oneRoundJson = path.join(dir, "d3d11-1round.json");
+    fs.writeFileSync(
+      oneRoundJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, 12)],
+      }),
+      "utf8",
+    );
+    const shortRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", oneRoundJson, "--profile", "d3d11-triangle", "--rounds", "2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(shortRes.status, 1);
+    const shortSummary = JSON.parse(shortRes.stdout);
+    assert.equal(shortSummary.ok, false);
+    assert.match(shortSummary.failures.join("; "), /expected 2 rounds, got 1/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
