@@ -246,6 +246,7 @@ export function createPersistentCodeCache({
           }
           const rows = Array.isArray(req.result) ? req.result : [];
           const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
+          const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
           const excessEnd = Math.max(0, rows.length - cap);
           for (let i = 0; i < excessEnd; i++) {
             const staleRow = rows[i];
@@ -294,7 +295,7 @@ export function createPersistentCodeCache({
               continue;
             }
             const key =
-              expectedAbiKey && !String(row.hash).startsWith(`${expectedAbiKey}:`)
+              abiPrefix && !String(row.hash).startsWith(abiPrefix)
                 ? toCacheKey(row.hash)
                 : row.hash;
             if (mem.has(key)) {

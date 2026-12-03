@@ -1132,6 +1132,7 @@ def patch_compiled_worker_js(worker_text):
         and "maxEntries: 24576" in worker_text
         and "maxTotalBytes: 192 * 1024 * 1024" in worker_text
         and "code_cache_put" in worker_text
+        and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
         and "await_shared_code_cache_ready" in worker_text
     ):
         return worker_text, False
@@ -1166,7 +1167,19 @@ const get_shared_code_cache = () => {
                 onPersist: (batch) => {
                     try {
                         if (typeof postMessage === "function") {
-                            postMessage({ type: "code_cache_put", batch });
+                            const transfer = [];
+                            const seenBuf = new Set();
+                            const ops = batch?.ops;
+                            if (Array.isArray(ops)) {
+                                for (let i = 0; i < ops.length; i++) {
+                                    const b = ops[i]?.bytes;
+                                    if (b && b.buffer instanceof ArrayBuffer && !seenBuf.has(b.buffer)) {
+                                        seenBuf.add(b.buffer);
+                                        transfer.push(b.buffer);
+                                    }
+                                }
+                            }
+                            postMessage({ type: "code_cache_put", batch }, transfer);
                         }
                     }
                     catch { }
@@ -1275,11 +1288,42 @@ const emit_code_cache_stats = (cache) => {
                 onPersist: (batch) => {
                     try {
                         if (typeof postMessage === "function") {
-                            postMessage({ type: "code_cache_put", batch });
+                            const transfer = [];
+                            const seenBuf = new Set();
+                            const ops = batch?.ops;
+                            if (Array.isArray(ops)) {
+                                for (let i = 0; i < ops.length; i++) {
+                                    const b = ops[i]?.bytes;
+                                    if (b && b.buffer instanceof ArrayBuffer && !seenBuf.has(b.buffer)) {
+                                        seenBuf.add(b.buffer);
+                                        transfer.push(b.buffer);
+                                    }
+                                }
+                            }
+                            postMessage({ type: "code_cache_put", batch }, transfer);
                         }
                     }
                     catch { }
                 },""",
+            1,
+        )
+
+    if 'postMessage({ type: "code_cache_put", batch });' in patched:
+        patched = patched.replace(
+            'postMessage({ type: "code_cache_put", batch });',
+            """const transfer = [];
+                            const seenBuf = new Set();
+                            const ops = batch?.ops;
+                            if (Array.isArray(ops)) {
+                                for (let i = 0; i < ops.length; i++) {
+                                    const b = ops[i]?.bytes;
+                                    if (b && b.buffer instanceof ArrayBuffer && !seenBuf.has(b.buffer)) {
+                                        seenBuf.add(b.buffer);
+                                        transfer.push(b.buffer);
+                                    }
+                                }
+                            }
+                            postMessage({ type: "code_cache_put", batch }, transfer);""",
             1,
         )
 
