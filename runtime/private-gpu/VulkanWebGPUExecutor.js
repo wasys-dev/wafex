@@ -146,6 +146,11 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_SET_PRIMITIVE_TOPOLOGY: 0x13e,
   VK_CMD_SET_CULL_MODE: 0x13f,
   VK_CMD_SET_FRONT_FACE: 0x140,
+  VK_CMD_RESET_QUERY_POOL: 0x141,
+  VK_CMD_BEGIN_QUERY: 0x142,
+  VK_CMD_END_QUERY: 0x143,
+  VK_CMD_WRITE_TIMESTAMP: 0x144,
+  VK_CMD_COPY_QUERY_POOL_RESULTS: 0x145,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -1116,6 +1121,9 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         firstQuery: view.getUint32(offset + 20, true),
         queryCount: view.getUint32(offset + 24, true),
         queryFlags: view.getUint32(offset + 28, true),
+        dstBufferId: sizeBytes >= 36 ? view.getUint32(offset + 32, true) : 0,
+        dstOffset: sizeBytes >= 40 ? view.getUint32(offset + 36, true) : 0,
+        stride: sizeBytes >= 44 ? view.getUint32(offset + 40, true) : 8,
       };
     case FexGpuVulkanOpcode.VK_CMD_SET_SPEC_CONSTANTS: {
       const pipelineId = view.getUint32(offset + 8, true);
@@ -1216,6 +1224,28 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         type,
         flags,
         value: view.getUint32(offset + 8, true),
+      };
+    case FexGpuVulkanOpcode.VK_CMD_RESET_QUERY_POOL:
+    case FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY:
+    case FexGpuVulkanOpcode.VK_CMD_END_QUERY:
+    case FexGpuVulkanOpcode.VK_CMD_WRITE_TIMESTAMP:
+      return {
+        type,
+        flags,
+        poolId: view.getUint32(offset + 8, true),
+        firstQuery: view.getUint32(offset + 12, true),
+        queryCount: sizeBytes >= 20 ? view.getUint32(offset + 16, true) : 1,
+      };
+    case FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS:
+      return {
+        type,
+        flags,
+        poolId: view.getUint32(offset + 8, true),
+        firstQuery: view.getUint32(offset + 12, true),
+        queryCount: view.getUint32(offset + 16, true),
+        dstBufferId: view.getUint32(offset + 20, true),
+        dstOffset: Number(view.getBigUint64(offset + 24, true)),
+        stride: sizeBytes >= 40 ? Number(view.getBigUint64(offset + 32, true)) : 8,
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -2074,9 +2104,8 @@ export function createVulkanWebGPUExecutor({
       for (const pool of state.queryPools.values()) {
         if (!pool.pendingResolve || !pool.querySet) continue;
         const qFirst = pool.pendingResolve.firstQuery >>> 0;
-        const qCount = qFirst < pool.count
-          ? Math.min(Math.max(1, pool.pendingResolve.queryCount || 1), pool.count - qFirst)
-          : 0;
+        const qEnd = Math.min(pool.count, pool.pendingResolve.endQuery ?? (qFirst + (pool.pendingResolve.queryCount || 1)));
+        const qCount = qFirst < qEnd ? qEnd - qFirst : 0;
         const enc = qCount > 0 ? ensureEncoder() : null;
         if (enc && typeof enc.resolveQuerySet === "function") {
           const needed = Math.max(8, pool.count * 8);
@@ -2095,6 +2124,7 @@ export function createVulkanWebGPUExecutor({
             pool.resolveBuffer,
             0,
           );
+          pool.resolvedFirstQuery = qFirst;
           didRecordEncoderWork = true;
         }
         pool.pendingResolve = null;
@@ -2102,6 +2132,14 @@ export function createVulkanWebGPUExecutor({
     };
     const endRender = () => {
       if (renderPass) {
+        for (const pool of state.queryPools.values()) {
+          if (pool.active) {
+            pool.active = false;
+            if (pool.querySet && pool.type === 0 && typeof renderPass.endOcclusionQuery === "function") {
+              renderPass.endOcclusionQuery();
+            }
+          }
+        }
         renderPass.end();
         renderPass = null;
       }
@@ -2982,6 +3020,32 @@ export function createVulkanWebGPUExecutor({
         }
       }
       return false;
+    };
+
+    const renderPassOcclusionQuerySet = (startIndex) => {
+      if (state.queryPools.size === 0) return null;
+      for (let j = startIndex + 1; j < commands.length; j++) {
+        const next = commands[j];
+        if (
+          next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_END_RENDERING ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT ||
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING ||
+          next.type === FexGpuVulkanOpcode.VK_QUEUE_SUBMIT ||
+          next.type === FexGpuVulkanOpcode.VK_QUEUE_PRESENT
+        ) {
+          break;
+        }
+        if (
+          next.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY ||
+          (next.type === FexGpuVulkanOpcode.VK_CMD_QUERY_OP && next.opKind === 4)
+        ) {
+          const p = state.queryPools.get(next.poolId);
+          if (p && p.type === 0 && p.querySet) return p.querySet;
+        }
+      }
+      return null;
     };
 
     let activeRenderPassWidth = canvas?.width || 256;
@@ -4448,6 +4512,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (loadOp === "clear") {
             state.stats.lastClearColor = clearValue;
           }
+          const occlusionQuerySet = renderPassOcclusionQuerySet(cmdIndex);
           const rpDesc = {
             colorAttachments: [
               {
@@ -4458,6 +4523,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               },
             ],
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
+            ...(occlusionQuerySet ? { occlusionQuerySet } : {}),
           };
           beginRenderPassSafe(rpDesc);
           activeRenderPassImageIds = isOffscreen && offscreenView ? [cmd.framebufferId] : [];
@@ -4621,9 +4687,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   : {}),
               }
             : undefined;
+          const occlusionQuerySet = renderPassOcclusionQuerySet(cmdIndex);
           const mrtDesc = {
             colorAttachments,
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
+            ...(occlusionQuerySet ? { occlusionQuerySet } : {}),
           };
           beginRenderPassSafe(mrtDesc);
           if (depthView && cmd.depthImageId > 0) {
@@ -5507,7 +5575,24 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           dynamicState.depthBounds = { min, max };
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_RESET_QUERY_POOL:
+        case FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY:
+        case FexGpuVulkanOpcode.VK_CMD_END_QUERY:
+        case FexGpuVulkanOpcode.VK_CMD_WRITE_TIMESTAMP:
+        case FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS:
         case FexGpuVulkanOpcode.VK_CMD_QUERY_OP: {
+          const opKind =
+            cmd.type === FexGpuVulkanOpcode.VK_CMD_RESET_QUERY_POOL
+              ? 3
+              : cmd.type === FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY
+                ? 4
+                : cmd.type === FexGpuVulkanOpcode.VK_CMD_END_QUERY
+                  ? 5
+                  : cmd.type === FexGpuVulkanOpcode.VK_CMD_WRITE_TIMESTAMP
+                    ? 6
+                    : cmd.type === FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS
+                      ? 7
+                      : cmd.opKind;
           const pool = state.queryPools.get(cmd.poolId);
           const ensureQueryResolveBuffer = (p) => {
             const needed = Math.max(8, p.count * 8);
@@ -5521,7 +5606,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             return p.resolveBuffer;
           };
-          if (cmd.opKind === 1) {
+          const mergePendingResolve = (p, qFirst, qCount) => {
+            const qEnd = Math.min(p.count, qFirst + qCount);
+            if (p.pendingResolve) {
+              p.pendingResolve.firstQuery = Math.min(p.pendingResolve.firstQuery, qFirst);
+              p.pendingResolve.endQuery = Math.max(p.pendingResolve.endQuery, qEnd);
+            } else {
+              p.pendingResolve = { firstQuery: qFirst, endQuery: qEnd };
+            }
+          };
+          if (opKind === 1) {
             pool?.querySet?.destroy?.();
             pool?.resolveBuffer?.destroy?.();
             const rawCount = (cmd.queryCount >>> 0) || 1;
@@ -5543,6 +5637,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               querySet,
               resolveBuffer: null,
               resolveBufferBytes: 0,
+              resolvedFirstQuery: 0,
               pendingResolve: null,
               lastBeginQuery: 0,
               type: cmd.queryType,
@@ -5550,18 +5645,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               values: new BigUint64Array(count),
               active: false,
             });
-          } else if (cmd.opKind === 2 && pool) {
+          } else if (opKind === 2 && pool) {
             pool.querySet?.destroy?.();
             pool.resolveBuffer?.destroy?.();
             state.queryPools.delete(cmd.poolId);
-          } else if (cmd.opKind === 3 && pool) {
-            const first = Math.max(0, cmd.firstQuery | 0);
-            const qCount = Math.max(0, cmd.queryCount | 0);
+          } else if (opKind === 3 && pool) {
+            const first = Number.isFinite(cmd.firstQuery) ? Math.max(0, Math.trunc(cmd.firstQuery)) : 0;
+            const qCount = Number.isFinite(cmd.queryCount) ? Math.max(0, Math.trunc(cmd.queryCount)) : 0;
             if (first < pool.count && qCount > 0) {
               const end = Math.min(pool.count, first + qCount);
               pool.values.fill(0n, first, end);
+              if (pool.pendingResolve && first < pool.pendingResolve.endQuery && end > pool.pendingResolve.firstQuery) {
+                pool.pendingResolve = null;
+              }
             }
-          } else if (cmd.opKind === 4 && pool) {
+          } else if (opKind === 4 && pool) {
             const rawIdx = cmd.firstQuery ?? 0;
             if (!Number.isFinite(rawIdx) || rawIdx < 0) break;
             const qIdx = Math.floor(rawIdx) >>> 0;
@@ -5577,7 +5675,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 renderPass.beginOcclusionQuery(qIdx);
               }
             }
-          } else if (cmd.opKind === 5 && pool) {
+          } else if (opKind === 5 && pool) {
             const wasActive = pool.active;
             pool.active = false;
             if (
@@ -5605,14 +5703,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                       ensureQueryResolveBuffer(pool),
                       0,
                     );
+                    pool.resolvedFirstQuery = qFirst;
                     didRecordEncoderWork = true;
                   }
                 } else {
-                  pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
+                  mergePendingResolve(pool, qFirst, qCount);
                 }
               }
             }
-          } else if (cmd.opKind === 6 && pool) {
+          } else if (opKind === 6 && pool) {
             const rawFirst = cmd.firstQuery ?? 0;
             if (!Number.isFinite(rawFirst) || rawFirst < 0) break;
             const qFirst = Math.floor(rawFirst) >>> 0;
@@ -5634,11 +5733,75 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                       ensureQueryResolveBuffer(pool),
                       0,
                     );
+                    pool.resolvedFirstQuery = qFirst;
                     didRecordEncoderWork = true;
                   }
                 } else {
-                  pool.pendingResolve = { firstQuery: qFirst, queryCount: qCount };
+                  mergePendingResolve(pool, qFirst, qCount);
                 }
+              }
+            }
+          } else if (opKind === 7 && pool) {
+            const dstBuf = getBufferFast(cmd.dstBufferId);
+            const rawFirst = cmd.firstQuery ?? 0;
+            const rawCount = cmd.queryCount ?? 1;
+            if (
+              dstBuf &&
+              Number.isFinite(rawFirst) &&
+              rawFirst >= 0 &&
+              Number.isFinite(rawCount) &&
+              rawCount > 0
+            ) {
+              const qFirst = Math.floor(rawFirst) >>> 0;
+              if (qFirst < pool.count) {
+                const qCount = Math.min(Math.floor(rawCount) >>> 0, pool.count - qFirst);
+                const rawOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+                const dstOff = rawOff & ~3;
+                const dstLimit = state.bufferSizes.get(cmd.dstBufferId) || 0;
+                const rawStride = Number.isFinite(cmd.stride) ? Math.max(0, Math.trunc(cmd.stride)) : 8;
+                const stride = rawStride === 0 ? 8 : Math.max(8, rawStride & ~3);
+                endCompute();
+                endRender();
+                if (pool.querySet && pool.resolveBuffer && typeof ensureEncoder().copyBufferToBuffer === "function") {
+                  const srcBase = Math.max(0, (qFirst - (pool.resolvedFirstQuery || 0)) * 8);
+                  const enc = ensureEncoder();
+                  if (stride === 8) {
+                    const copyBytes = dstLimit > 0
+                      ? Math.max(0, Math.min(qCount * 8, (dstLimit - dstOff) & ~3))
+                      : qCount * 8;
+                    if (copyBytes > 0 && srcBase + copyBytes <= pool.resolveBufferBytes) {
+                      enc.copyBufferToBuffer(pool.resolveBuffer, srcBase, dstBuf, dstOff, copyBytes);
+                      didRecordEncoderWork = true;
+                    }
+                  } else {
+                    for (let qi = 0; qi < qCount; qi++) {
+                      const sOff = srcBase + qi * 8;
+                      const dOff = dstOff + qi * stride;
+                      if (sOff + 8 > pool.resolveBufferBytes) break;
+                      if (dstLimit > 0 && dOff + 8 > dstLimit) break;
+                      enc.copyBufferToBuffer(pool.resolveBuffer, sOff, dstBuf, dOff, 8);
+                      didRecordEncoderWork = true;
+                    }
+                  }
+                } else if (typeof device.queue?.writeBuffer === "function") {
+                  if (didRecordEncoderWork) flushEncoder();
+                  const slice = pool.values.subarray(qFirst, qFirst + qCount);
+                  if (stride === 8) {
+                    const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+                    const writeLen = dstLimit > 0 ? Math.max(0, Math.min(bytes.byteLength, (dstLimit - dstOff) & ~3)) : bytes.byteLength;
+                    if (writeLen > 0) {
+                      device.queue.writeBuffer(dstBuf, dstOff, copyNonShared(bytes.subarray(0, writeLen)));
+                    }
+                  } else {
+                    for (let qi = 0; qi < qCount; qi++) {
+                      const dOff = dstOff + qi * stride;
+                      if (dstLimit > 0 && dOff + 8 > dstLimit) break;
+                      const single = new BigUint64Array([slice[qi]]);
+                      device.queue.writeBuffer(dstBuf, dOff, copyNonShared(single));
+                    }
+                  }
+                }
+                state.bufferShadow.delete(cmd.dstBufferId);
               }
             }
           }

@@ -240,3 +240,37 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-wow64-probe.py --d3d9-draw and --d3d11-draw consecutive builds have deterministic sha256", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-det-"));
+  try {
+    const combos = [
+      { name: "d3d9_draw", flags: ["--d3d9-draw"] },
+      { name: "d3d9_draw_nodraw", flags: ["--d3d9-draw", "--no-draw"] },
+      { name: "d3d11_draw", flags: ["--d3d11-draw"] },
+      { name: "d3d11_draw_nodraw", flags: ["--d3d11-draw", "--no-draw"] },
+    ];
+    const seen = new Set();
+    for (const combo of combos) {
+      const exeA = path.join(tmpDir, `${combo.name}_a.exe`);
+      const exeB = path.join(tmpDir, `${combo.name}_b.exe`);
+      const mfA = path.join(tmpDir, `${combo.name}_a.json`);
+      const mfB = path.join(tmpDir, `${combo.name}_b.json`);
+      execFileSync("python3", [BUILD_SCRIPT, ...combo.flags, "--output", exeA, "--manifest-out", mfA], { stdio: "pipe" });
+      execFileSync("python3", [BUILD_SCRIPT, ...combo.flags, "--output", exeB, "--manifest-out", mfB], { stdio: "pipe" });
+      assert.equal(
+        fs.readFileSync(exeA).equals(fs.readFileSync(exeB)),
+        true,
+        `consecutive ${combo.name} builds should be byte-for-byte deterministic`,
+      );
+      const a = JSON.parse(fs.readFileSync(mfA, "utf8"));
+      const b = JSON.parse(fs.readFileSync(mfB, "utf8"));
+      assert.match(a.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(a.sha256, b.sha256);
+      assert.equal(seen.has(a.sha256), false);
+      seen.add(a.sha256);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

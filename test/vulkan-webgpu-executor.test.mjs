@@ -6741,3 +6741,105 @@ test("VulkanWebGPUExecutor clamps 3D texture depth>1, non-zero mipLevel/arrayLay
   assert.deepEqual(copyTexToBufCalls[0].size, [2, 2, 1]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor attaches occlusionQuerySet, auto-closes unclosed queries, merges pendingResolve, and guards COPY_QUERY_POOL_RESULTS", () => {
+  // 1) Binary decode checks for 0x141..0x145
+  const buf = new ArrayBuffer(48);
+  const dv = new DataView(buf);
+  dv.setUint32(8, 3, true);  // poolId
+  dv.setUint32(12, 1, true); // firstQuery
+  dv.setUint32(16, 2, true); // queryCount
+  dv.setUint32(20, 9, true); // dstBufferId
+  dv.setBigUint64(24, 16n, true); // dstOffset
+  dv.setBigUint64(32, 16n, true); // stride
+  const decRst = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_RESET_QUERY_POOL, 0, 20, new Uint8Array(0), () => new Uint8Array(0));
+  const decBeg = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, 0, 16, new Uint8Array(0), () => new Uint8Array(0));
+  const decEnd = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_END_QUERY, 0, 16, new Uint8Array(0), () => new Uint8Array(0));
+  const decTs = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_WRITE_TIMESTAMP, 0, 16, new Uint8Array(0), () => new Uint8Array(0));
+  const decCopy = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS, 0, 40, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(decRst.queryCount, 2);
+  assert.equal(decBeg.firstQuery, 1);
+  assert.equal(decEnd.poolId, 3);
+  assert.equal(decTs.poolId, 3);
+  assert.equal(decCopy.dstBufferId, 9);
+  assert.equal(decCopy.dstOffset, 16);
+  assert.equal(decCopy.stride, 16);
+
+  const rpDescs = [];
+  const occCalls = [];
+  const resolveCalls = [];
+  const copyBufCalls = [];
+  const writeBufCalls = [];
+  const fakeDevice = {
+    features: new Set(["timestamp-query"]),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createQuerySet: (desc) => ({ type: desc.type, count: desc.count, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        rpDescs.push(desc);
+        return {
+          beginOcclusionQuery: (idx) => occCalls.push(`begin:${idx}`),
+          endOcclusionQuery: () => occCalls.push("end"),
+          end: () => occCalls.push("passEnd"),
+        };
+      },
+      writeTimestamp: () => {},
+      resolveQuerySet: (qs, first, count, dst, off) => resolveCalls.push({ type: qs.type, first, count, off }),
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => copyBufCalls.push({ srcOff, dstOff, size }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ off, byteLength: data.byteLength }),
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 1, queryType: 0, queryCount: 4 }, // occlusion
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, opKind: 1, poolId: 2, queryType: 1, queryCount: 4 }, // timestamp
+    // Render pass with 2 occlusion queries: query 0 closed normally, query 1 left unclosed -> endRender() must auto-close!
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, poolId: 1, firstQuery: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_QUERY, poolId: 1, firstQuery: 0, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, poolId: 1, firstQuery: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_QUERY, poolId: 1, firstQuery: 1, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, poolId: 1, firstQuery: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // Copy strided results (stride=16) for queries 0..1 -> 2 copies of 8B at dstOff 0 and 16
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS, poolId: 1, firstQuery: 0, queryCount: 2, dstBufferId: 1, dstOffset: 0, stride: 16 },
+    // Reset + OOB query index ignored
+    { type: FexGpuVulkanOpcode.VK_CMD_RESET_QUERY_POOL, poolId: 1, firstQuery: 0, queryCount: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_QUERY, poolId: 1, firstQuery: 99 },
+    // Timestamp write + copy
+    { type: FexGpuVulkanOpcode.VK_CMD_WRITE_TIMESTAMP, poolId: 2, firstQuery: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_QUERY_POOL_RESULTS, poolId: 2, firstQuery: 0, queryCount: 1, dstBufferId: 1, dstOffset: 32, stride: 8 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(rpDescs.length, 1);
+  assert.equal(rpDescs[0].occlusionQuerySet?.type, "occlusion");
+  assert.deepEqual(occCalls, ["begin:0", "end", "begin:1", "end", "begin:2", "end", "passEnd"]);
+  // Merged pendingResolve resolved queries 0..1 together
+  assert.deepEqual(resolveCalls[0], { type: "occlusion", first: 0, count: 2, off: 0 });
+  // 2 strided occlusion copies (0, 16) + 1 packed timestamp copy (32)
+  assert.deepEqual(copyBufCalls, [
+    { srcOff: 0, dstOff: 0, size: 8 },
+    { srcOff: 8, dstOff: 16, size: 8 },
+    { srcOff: 0, dstOff: 32, size: 8 },
+  ]);
+  ex.destroy();
+});
