@@ -163,6 +163,8 @@ std::mutex FutexQueueMutex;
 Waiter* FutexWaiters {};
 PIFutexAddressRecord* PIFutexAddresses {};
 PIRequeueWaitRegistration* PIRequeueWaiters {};
+std::atomic<uint32_t> ActiveFutexWaiters {0};
+std::atomic<uint32_t> ActivePIFutexRecords {0};
 
 bool SameBackingOwner(const std::weak_ptr<void>& WeakOwner, const std::shared_ptr<void>& Owner) noexcept {
   const std::shared_ptr<void> Existing = WeakOwner.lock();
@@ -174,6 +176,7 @@ void RemovePIFutexAddressLocked(PIFutexAddressRecord* Record) noexcept {
   while (*Link != nullptr) {
     if (*Link == Record) {
       *Link = Record->Next;
+      ActivePIFutexRecords.fetch_sub(1, std::memory_order_release);
       delete Record;
       return;
     }
@@ -187,6 +190,7 @@ void PruneExpiredPIFutexAddressesLocked() noexcept {
     PIFutexAddressRecord* Record = *Link;
     if (Record->ActiveHostCalls == 0 && Record->BackingOwner.expired()) {
       *Link = Record->Next;
+      ActivePIFutexRecords.fetch_sub(1, std::memory_order_release);
       delete Record;
       continue;
     }
@@ -243,6 +247,7 @@ int BeginPIFutexHostCallLocked(uint64_t AddressSpaceIdentity, uint64_t GuestAddr
   Record->ActiveHostCalls = 1;
   Record->Next = PIFutexAddresses;
   PIFutexAddresses = Record;
+  ActivePIFutexRecords.fetch_add(1, std::memory_order_seq_cst);
   return 0;
 }
 
@@ -428,6 +433,7 @@ void RemoveGroupWaitersLocked(WaitGroup* Group) noexcept {
     if (Entry->Group == Group) {
       *Link = Entry->Next;
       Entry->Next = nullptr;
+      ActiveFutexWaiters.fetch_sub(1, std::memory_order_release);
       continue;
     }
     Link = &(*Link)->Next;
@@ -830,6 +836,10 @@ int CheckPIQueueOperationLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Ad
 
 uint64_t WakeGuestWaiters(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSpaceIdentity, uint64_t GuestAddress, bool SharedMode,
                           uint32_t Count, uint32_t Bitset, bool StrictCount = false) {
+  if (!SharedMode && ActiveFutexWaiters.load(std::memory_order_seq_cst) == 0 &&
+      ActivePIFutexRecords.load(std::memory_order_seq_cst) == 0) {
+    return 0;
+  }
   auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
   FutexKey Key {};
   if (SharedMode) {
@@ -1148,6 +1158,18 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
     // memory guard is released before this entry blocks in the host futex.
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+    struct ActiveWaiterReservation {
+      uint32_t Count;
+      bool Committed {false};
+      explicit ActiveWaiterReservation(uint32_t C) noexcept : Count {C} {
+        ActiveFutexWaiters.fetch_add(Count, std::memory_order_seq_cst);
+      }
+      ~ActiveWaiterReservation() noexcept {
+        if (!Committed) {
+          ActiveFutexWaiters.fetch_sub(Count, std::memory_order_release);
+        }
+      }
+    } WaiterReservation {1};
     FutexKey Key {};
     const int KeyError = ResolveFutexKeyLocked(Frame, AddressSpaceIdentity, GuestAddress, SharedMode, MemoryGuard, Key);
     if (KeyError != 0) {
@@ -1168,6 +1190,7 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
     Entry.Key = std::move(Key);
     Entry.Next = FutexWaiters;
     FutexWaiters = &Entry;
+    WaiterReservation.Committed = true;
   }
 
   // Both guest WAIT flavors become one host absolute-time wait. WAIT used a
@@ -1731,6 +1754,18 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
     // between key selection and value load.
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+    struct ActiveWaiterReservation {
+      uint32_t Count;
+      bool Committed {false};
+      explicit ActiveWaiterReservation(uint32_t C) noexcept : Count {C} {
+        ActiveFutexWaiters.fetch_add(Count, std::memory_order_seq_cst);
+      }
+      ~ActiveWaiterReservation() noexcept {
+        if (!Committed) {
+          ActiveFutexWaiters.fetch_sub(Count, std::memory_order_release);
+        }
+      }
+    } WaiterReservation {Count};
 
     // Linux obtains all keys before reading and queueing values. Preserve that
     // error ordering while also retaining one immutable mapping view.
@@ -1779,6 +1814,7 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
       Entry.Next = FutexWaiters;
       FutexWaiters = &Entry;
     }
+    WaiterReservation.Committed = true;
   }
 
   uint32_t HostOperation = FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG;

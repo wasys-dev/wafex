@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
+#include "FEXWasm/GuestPathCopy.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -79,6 +80,55 @@ int main() {
 
     std::uint64_t* BigVec = FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec);
     assert(BigVec != nullptr && BigVec != StackVec && HeapVec.get() == BigVec);
+  }
+
+  // 7. Chunked guest path copy reduces CopyFromUser calls on hot path syscalls (newfstatat).
+  {
+    const char LongPath[] = "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dxvk_d3d11_triangle_long_path_test_0123456789";
+    char Out[256] {};
+    std::size_t Calls = 0;
+    auto MemCopy = [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept -> int {
+      ++Calls;
+      if (Addr >= sizeof(LongPath) || Size > sizeof(LongPath) - Addr) {
+        return EFAULT;
+      }
+      std::memcpy(Dst, LongPath + Addr, Size);
+      return 0;
+    };
+    assert(FEX::HLE::CopyGuestPathChunked(0, Out, sizeof(Out), MemCopy) == 0);
+    assert(std::strcmp(Out, LongPath) == 0);
+    assert(Calls <= 2);
+
+    // Page-boundary clamp: string at 0x1FFE ("a\0") must not read across 0x2000.
+    std::size_t PageCalls = 0;
+    char PageOut[16] {};
+    auto PageCopy = [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept -> int {
+      ++PageCalls;
+      assert(Addr >= 0x1FFEu && Addr + Size <= 0x2000u);
+      static constexpr char kTail[2] {'a', '\0'};
+      std::memcpy(Dst, kTail + (Addr - 0x1FFEu), Size);
+      return 0;
+    };
+    assert(FEX::HLE::CopyGuestPathChunked(0x1FFEu, PageOut, sizeof(PageOut), PageCopy) == 0);
+    assert(std::strcmp(PageOut, "a") == 0);
+    assert(PageCalls == 1);
+
+    // Sub-page fault fallback: NUL before fault succeeds; missing NUL returns EFAULT.
+    char SubOut[16] {};
+    auto SubCopy = [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept -> int {
+      if (Addr + Size > 3u) {
+        return EFAULT;
+      }
+      static constexpr char kSub[3] {'o', 'k', '\0'};
+      std::memcpy(Dst, kSub + Addr, Size);
+      return 0;
+    };
+    assert(FEX::HLE::CopyGuestPathChunked(0, SubOut, sizeof(SubOut), SubCopy) == 0);
+    assert(std::strcmp(SubOut, "ok") == 0);
+    assert(FEX::HLE::CopyGuestPathChunked(0, SubOut, 2, [&](std::uint64_t, char* Dst, std::size_t Size) noexcept {
+             std::memset(Dst, 'x', Size);
+             return 0;
+           }) == ENAMETOOLONG);
   }
 
   return 0;
