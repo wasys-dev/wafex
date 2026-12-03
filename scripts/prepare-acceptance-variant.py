@@ -247,6 +247,16 @@ def ensure_ext4_parents(image_path: Path, ext4_path: str) -> None:
         run_debugfs_write(image_path, [f'mkdir "{d}"' for d in missing_dirs])
 
 
+def ensure_ext4_dir(image_path: Path, ext4_dir: str, mode_octal: str = "041777") -> None:
+    """Create ext4 directory (and missing parents) if absent and set its mode."""
+    ensure_ext4_parents(image_path, ext4_dir)
+    if not ext4_path_exists(image_path, ext4_dir):
+        run_debugfs_write(
+            image_path,
+            [f'mkdir "{ext4_dir}"', f'set_inode_field "{ext4_dir}" mode {mode_octal}'],
+        )
+
+
 def write_and_verify_file(image_path: Path, local_src: Path, ext4_dst: str, mode_octal: str) -> dict:
     expected_size = local_src.stat().st_size
     ensure_ext4_parents(image_path, ext4_dst)
@@ -523,6 +533,7 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, fc_file, "/etc/fonts/fonts.conf", "0100644")
                 )
+                ensure_ext4_dir(out_path, "/tmp/fontconfig-cache", "041777")
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
                 x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")

@@ -862,8 +862,11 @@ test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and 
     // --fast-fontconfig
     const fontsConf = debugfsCat(outImg, "/etc/fonts/fonts.conf").toString("utf8");
     assert.match(fontsConf, /<fontconfig>/);
-    assert.match(fontsConf, /\/tmp\/fontconfig-cache/);
+    assert.match(fontsConf, /<cachedir>\/tmp\/fontconfig-cache<\/cachedir>/);
     assert.match(debugfsStat(outImg, "/etc/fonts/fonts.conf"), /Mode:\s*0644/);
+    const fcCacheStat = debugfsStat(outImg, "/tmp/fontconfig-cache");
+    assert.match(fcCacheStat, /Type:\s*directory/);
+    assert.match(fcCacheStat, /Mode:\s*01777/);
 
     // --wineserver-wasm64 backup + /usr/local/bin/wineserver-wasm64 + /usr/lib/wine/wineserver64 -f wrapper
     assert.equal(debugfsCat(outImg, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
