@@ -783,3 +783,49 @@ test("GpuServiceWorker attach_client, RPC Atomics wakeup, and shutdown cleanup a
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("DisplayImports enforces clipboard/ring bounds and clears cached SAB/memory refs on retire()", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const clipboardBuffer = new SharedArrayBuffer(256);
+  const sharedInputRing = createSharedInputRing(4);
+  const destroyed = [];
+  const disp = createDisplayImports({
+    memory,
+    clipboardBuffer,
+    sharedInputRing,
+    onSurfaceDestroy: ({ handle }) => destroyed.push(handle),
+  });
+  const api = disp.imports.fex_disp_v1;
+
+  // 1. Invalid clipboard pointers/lengths return -22 (-EINVAL)
+  assert.equal(api.clipboard_set(null, 4), -22);
+  assert.equal(api.clipboard_set(-1n, 4), -22);
+  assert.equal(api.clipboard_set(4096n, -1), -22);
+  assert.equal(api.clipboard_set(BigInt(memory.buffer.byteLength), 4), -22);
+  assert.equal(api.clipboard_get(null, 16), -22);
+  assert.equal(api.clipboard_get(-1n, 16), -22);
+  assert.equal(api.clipboard_get(4096n, -1), -22);
+
+  // 2. Valid UTF-8 clipboard roundtrip via SharedArrayBuffer + cap=0 size query + OOB get check
+  const utf8 = new TextEncoder().encode("FEX-Wasm-你好");
+  new Uint8Array(memory.buffer).set(utf8, 4096);
+  assert.equal(api.clipboard_set(4096n, utf8.byteLength), 0);
+  assert.equal(api.clipboard_get(BigInt(memory.buffer.byteLength), 4), -22);
+  assert.equal(api.clipboard_get(8192n, 0), utf8.byteLength);
+  assert.equal(api.clipboard_get(8192n, 32), utf8.byteLength);
+  assert.equal(
+    new TextDecoder().decode(new Uint8Array(memory.buffer, 8192, utf8.byteLength).slice()),
+    "FEX-Wasm-你好",
+  );
+
+  // 3. retire() destroys active surfaces, is idempotent, and blocks subsequent calls with -9 (-EBADF)
+  const h = api.surface_create(8, 8, FexDispPixelFormat.ABGR8888, 12288n, 32);
+  assert.ok(h > 0);
+  disp.retire();
+  disp.retire();
+  assert.deepEqual(destroyed, [h]);
+  assert.equal(api.surface_present(h, 0, 0, 8, 8, 0), -9);
+  assert.equal(api.poll_events(0, 16384n, 4), -9);
+  assert.equal(api.clipboard_set(4096n, 4), -9);
+  assert.equal(api.clipboard_get(8192n, 4), -9);
+});

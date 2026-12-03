@@ -600,8 +600,15 @@ export function createDisplayImports({
   function surface_destroy(handle) {
     if (retired) return -EBADF;
     const id = handle | 0;
-    if (!surfaces.has(id)) return -EBADF;
+    const surface = surfaces.get(id);
+    if (!surface) return -EBADF;
     surfaces.delete(id);
+    surface.cachedBuffer = null;
+    surface.shmView = null;
+    surface.shmU32 = null;
+    surface.rgbaBuffer = null;
+    surface.rgbaU32 = null;
+    surface.rgbaSubarray = null;
     if (id === lastSurfaceId) {
       lastSurfaceId = -1;
       lastSurface = null;
@@ -792,7 +799,8 @@ export function createDisplayImports({
 
   function clipboard_set(utf8Ptr, utf8Len) {
     if (retired) return -EBADF;
-    const addr = typeof utf8Ptr === "bigint" ? Number(utf8Ptr) : (utf8Ptr >>> 0);
+    if (utf8Ptr === null || utf8Ptr === undefined) return -EINVAL;
+    const addr = typeof utf8Ptr === "bigint" ? Number(utf8Ptr) : Number(utf8Ptr);
     if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
     const len = utf8Len | 0;
     if (len < 0) return -EINVAL;
@@ -826,7 +834,8 @@ export function createDisplayImports({
 
   function clipboard_get(outPtr, outCap) {
     if (retired) return -EBADF;
-    const addr = typeof outPtr === "bigint" ? Number(outPtr) : (outPtr >>> 0);
+    if (outPtr === null || outPtr === undefined) return -EINVAL;
+    const addr = typeof outPtr === "bigint" ? Number(outPtr) : Number(outPtr);
     if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
     const cap = outCap | 0;
     if (cap < 0) return -EINVAL;
@@ -846,13 +855,27 @@ export function createDisplayImports({
   function retire() {
     if (retired) return;
     retired = true;
-    for (const handle of surfaces.keys()) {
+    for (const [handle, surface] of surfaces.entries()) {
       surfaces.delete(handle);
+      surface.cachedBuffer = null;
+      surface.shmView = null;
+      surface.shmU32 = null;
+      surface.rgbaBuffer = null;
+      surface.rgbaU32 = null;
+      surface.rgbaSubarray = null;
       onSurfaceDestroy?.({ handle });
     }
     lastSurfaceId = -1;
     lastSurface = null;
     eventQueue.length = 0;
+    cachedRingBuffer = null;
+    cachedRingAddr = -1;
+    cachedRingBytes = 0;
+    cachedRingView = null;
+    cachedRingI32 = null;
+    cachedMemBuffer = null;
+    cachedMemU8 = null;
+    cachedClipboardScratch = null;
   }
 
   function getSurface(handle) {
