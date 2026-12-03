@@ -220,11 +220,37 @@ void TestThreadAreaAndSignalEntrySegments() {
   CHECK(Frame.State.fs_cached == 0x12345000ULL);
   CHECK(Frame.State.gs_cached == TebGsBase);
 }
+
+void TestCompat32WoW64SegmentTracking() {
+  CHECK(FEX::HLE::FEXWasmIsCompat32CodeSelector(0x23));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(0x33));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(0x2b));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(0x0));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(static_cast<std::uint16_t>((4U << 3) | 7U)));
+
+  FEXCore::Core::CpuStateFrame Frame {};
+  FEX::HLE::ThreadStateObject Thread {};
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Thread.gdt;
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = nullptr;
+  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, false));
+
+  // Simulate wow64cpu.dll switching CS to 0x23 (32-bit compatibility mode).
+  Frame.State.cs_idx = 0x23;
+  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+
+  // 64-bit signal entry restores CS=0x33.
+  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(nullptr, true));
+}
 } // namespace
 
 int main() {
   TestSignalFrame64OffsetsAndContents();
   TestThreadAreaAndSignalEntrySegments();
+  TestCompat32WoW64SegmentTracking();
   std::printf("TestWineSehContext: all checks passed\n");
   return 0;
 }
