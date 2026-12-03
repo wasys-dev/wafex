@@ -357,7 +357,13 @@ def format_markdown_report(
     if failed_rows:
         lines.extend(["", "## Failures"])
         for row in failed_rows:
-            lines.append(f"- `{row['run']}`: {'; '.join(row['failures'])}")
+            cleaned = []
+            for f in row["failures"]:
+                one_line = " ".join(str(f).splitlines()).strip()
+                if len(one_line) > 240:
+                    one_line = one_line[:237] + "..."
+                cleaned.append(one_line)
+            lines.append(f"- `{row['run']}`: {'; '.join(cleaned)}")
     dashboard = agg.get("category_dashboard") or []
     if dashboard:
         lines.extend(

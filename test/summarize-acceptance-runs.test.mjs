@@ -1652,6 +1652,29 @@ test("summarize-acceptance-runs.py --summary-dir & --glob scan latest summaries 
     const globAgg = JSON.parse(globRes.stdout);
     assert.equal(globAgg.total, 1);
     assert.equal(globAgg.rows[0].profile, "d3d9-cube");
+
+    // Sparse round1 defaults + multiline failure string in --summary-dir
+    const sparseDir = path.join(dir, "sparse");
+    fs.mkdirSync(sparseDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sparseDir, "sparse-r1.json"),
+      JSON.stringify({
+        profile: "d3d11-triangle",
+        ok: false,
+        rounds: [{}],
+        failures: ["line1\nline2\n" + "x".repeat(300)],
+      }),
+      "utf8",
+    );
+    const sparseRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--summary-dir", sparseDir, "--include-round-details"],
+      { encoding: "utf8" },
+    );
+    assert.equal(sparseRes.status, 0, sparseRes.stderr);
+    assert.match(sparseRes.stdout, /\| sparse-r1 \| d3d11-triangle \| - \| - \| 1 \| - \| - \| - \| FAIL \|/);
+    assert.match(sparseRes.stdout, /\| sparse-r1 \| 1 \| - \| - \| - \| - \| - \|/);
+    assert.match(sparseRes.stdout, /- `sparse-r1`: line1 line2 x+\.\.\.\n/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
