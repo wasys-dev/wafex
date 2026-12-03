@@ -100,10 +100,22 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
     assert.ok(mf.sha256);
 
     const extExe = path.join(tmpDir, "input_probe_ext.exe");
-    execFileSync("python3", [BUILD_SCRIPT, "--external", "--timeout-ms", "5000", "--output", extExe], { stdio: "pipe" });
+    const extBuildMf = path.join(tmpDir, "ext_build_manifest.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--external", "--timeout-ms", "5000", "--output", extExe, "--manifest-out", extBuildMf],
+      { stdio: "pipe" },
+    );
     assertValidPe32Plus(extExe, { expectPostMessage: false });
     const extBytes = fs.readFileSync(extExe);
     assert.ok(extBytes.includes(Buffer.from("INPUT_PROBE_READY\n")), "expected INPUT_PROBE_READY string");
+    assert.ok(extBytes.includes(Buffer.from("INPUT_PROBE_FAIL=timeout\n")), "expected INPUT_PROBE_FAIL=timeout string");
+    assert.ok(extBytes.includes(Buffer.from("INPUT_PROBE_STATE=key:0,move:0,click:0\n")), "expected INPUT_PROBE_STATE diagnostic");
+    assert.ok(extBytes.includes(Buffer.from("GetTickCount64")), "expected GetTickCount64 import in --external build");
+    const parsedExtMf = JSON.parse(fs.readFileSync(extBuildMf, "utf8"));
+    assert.equal(parsedExtMf.external, true);
+    assert.equal(parsedExtMf.timeoutMs, 5000);
+    assert.equal(parsedExtMf.defines.INPUT_PROBE_SELF_POST, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
