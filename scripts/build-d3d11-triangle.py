@@ -58,6 +58,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Output .exe path")
     parser.add_argument("--no-draw", action="store_true", help="Skip Draw(3, 0) call")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
+    parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
     if args.hold_ms < 0:
@@ -68,69 +69,77 @@ def main() -> None:
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing D3D11 triangle source fixture: {src_path}")
     out_path = pathlib.Path(args.output).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    clang = find_tool("clang", ("clang",), ("/usr/bin/clang",), env_var="CLANG")
-    lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
-    dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
+    defines = {
+        "D3D11_NO_DRAW": 1 if args.no_draw else 0,
+        "D3D11_HOLD_MS": int(args.hold_ms),
+    }
 
-    with tempfile.TemporaryDirectory(prefix="d3d11-tri-") as tmp:
-        tmp_dir = pathlib.Path(tmp)
-        k32_def = tmp_dir / "kernel32.def"
-        u32_def = tmp_dir / "user32.def"
-        k32_lib = tmp_dir / "kernel32.lib"
-        u32_lib = tmp_dir / "user32.lib"
-        obj_path = tmp_dir / "d3d11-triangle.obj"
+    if not args.dry_run:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        clang = find_tool("clang", ("clang",), ("/usr/bin/clang",), env_var="CLANG")
+        lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
+        dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
 
-        k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
-        u32_def.write_text(USER32_DEF, encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="d3d11-tri-") as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            k32_def = tmp_dir / "kernel32.def"
+            u32_def = tmp_dir / "user32.def"
+            k32_lib = tmp_dir / "kernel32.lib"
+            u32_lib = tmp_dir / "user32.lib"
+            obj_path = tmp_dir / "d3d11-triangle.obj"
 
-        subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
-        subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
+            k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
+            u32_def.write_text(USER32_DEF, encoding="utf-8")
 
-        compile_cmd = [
-            clang,
-            "--target=x86_64-pc-windows-msvc",
-            "-O2",
-            "-ffreestanding",
-            "-funwind-tables",
-            "-fno-stack-protector",
-            "-mno-stack-arg-probe",
-            f"-DD3D11_NO_DRAW={1 if args.no_draw else 0}",
-            f"-DD3D11_HOLD_MS={int(args.hold_ms)}",
-            "-c",
-            str(src_path),
-            "-o",
-            str(obj_path),
-        ]
-        subprocess.run(compile_cmd, check=True)
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
+            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
 
-        link_cmd = [
-            lld_link,
-            "/Brepro",
-            "/subsystem:console",
-            "/entry:mainCRTStartup",
-            "/nodefaultlib",
-            "/stack:0x400000,0x40000",
-            f"/out:{out_path}",
-            str(obj_path),
-            str(k32_lib),
-            str(u32_lib),
-        ]
-        subprocess.run(link_cmd, check=True)
+            compile_cmd = [
+                clang,
+                "--target=x86_64-pc-windows-msvc",
+                "-O2",
+                "-ffreestanding",
+                "-funwind-tables",
+                "-fno-stack-protector",
+                "-mno-stack-arg-probe",
+                f"-DD3D11_NO_DRAW={defines['D3D11_NO_DRAW']}",
+                f"-DD3D11_HOLD_MS={defines['D3D11_HOLD_MS']}",
+                "-c",
+                str(src_path),
+                "-o",
+                str(obj_path),
+            ]
+            subprocess.run(compile_cmd, check=True)
+
+            link_cmd = [
+                lld_link,
+                "/Brepro",
+                "/subsystem:console",
+                "/entry:mainCRTStartup",
+                "/nodefaultlib",
+                "/stack:0x400000,0x40000",
+                f"/out:{out_path}",
+                str(obj_path),
+                str(k32_lib),
+                str(u32_lib),
+            ]
+            subprocess.run(link_cmd, check=True)
 
     if args.manifest_out:
         manifest_path = pathlib.Path(args.manifest_out).resolve()
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        out_bytes = out_path.read_bytes()
+        out_bytes = None if args.dry_run else out_path.read_bytes()
         manifest = {
             "format": "PE32+",
             "machine": "AMD64",
+            "dryRun": bool(args.dry_run),
             "output": str(out_path),
-            "sizeBytes": len(out_bytes),
-            "sha256": hashlib.sha256(out_bytes).hexdigest(),
+            "sizeBytes": 0 if out_bytes is None else len(out_bytes),
+            "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
+            "defines": defines,
             "clearRgb": [16, 32, 64],
             "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
             "vertices": [
