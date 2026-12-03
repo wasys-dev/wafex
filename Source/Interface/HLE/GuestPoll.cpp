@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestPoll.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestPollBuffer.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
@@ -58,8 +59,7 @@ static_assert(sizeof(LinuxPollListHeader) == 16);
 #error "Wasm64 ppoll compatibility requires the Linux ppoll syscall"
 #endif
 
-constexpr std::size_t PollStackAllocationBytes = 256;
-constexpr std::size_t PollStackFDCount = (PollStackAllocationBytes - sizeof(LinuxPollListHeader)) / sizeof(struct pollfd);
+constexpr std::size_t PollStackFDCount = FEX::HLE::kGuestPollStackFDCount;
 static_assert(PollStackFDCount == 30, "Keep the initial copy chunk aligned with Linux do_sys_poll");
 constexpr std::uint64_t KernelSignalSetSize = sizeof(std::uint64_t);
 
@@ -72,11 +72,7 @@ unsigned long HostAddress(const void* Pointer) noexcept {
 }
 
 bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
-  if (Size == 0) {
-    return true;
-  }
-  const std::uint64_t LastOffset = static_cast<std::uint64_t>(Size - 1);
-  return Address <= std::numeric_limits<std::uint64_t>::max() - LastOffset;
+  return FEX::HLE::GuestPollRangeFits(Address, Size);
 }
 
 std::uint64_t GuestAddressAt(std::uint64_t Base, std::size_t Offset) noexcept {
@@ -153,8 +149,7 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
 
   std::array<struct pollfd, PollStackFDCount> StackDescriptors {};
   struct pollfd* Descriptors = StackDescriptors.data();
-  using PollFDAllocation = std::unique_ptr<struct pollfd, decltype(&std::free)>;
-  PollFDAllocation HeapDescriptors {nullptr, &std::free};
+  FEX::HLE::GuestPollHeapAlloc HeapDescriptors {nullptr, &std::free};
 
   const std::size_t InitialCount = std::min<std::size_t>(Nfds, PollStackFDCount);
   const std::size_t InitialBytes = InitialCount * sizeof(struct pollfd);
@@ -188,6 +183,10 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
         Descriptors = HeapDescriptors.get();
       }
     }
+  }
+
+  if (PrePollError != 0) {
+    return ErrorResult(PrePollError);
   }
 
   const bool HasNonzeroTimeout = HostTimeout != nullptr && (Timeout.Seconds != 0 || Timeout.Nanoseconds != 0);

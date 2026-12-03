@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMiscSyscalls.h"
+#include "FEXWasm/GuestPollBuffer.h"
 #include "FEXWasm/GuestPathCopy.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -129,6 +130,28 @@ int main() {
              std::memset(Dst, 'x', Size);
              return 0;
            }) == ENAMETOOLONG);
+  }
+
+  // 8. GuestPoll stack buffer avoids heap allocation for <= 30 pollfds and validates address range.
+  {
+    struct pollfd StackFds[FEX::HLE::kGuestPollStackFDCount] {};
+    FEX::HLE::GuestPollHeapAlloc HeapFds {nullptr, &std::free};
+
+    assert(FEX::HLE::SelectGuestPollBuffer(0, StackFds, FEX::HLE::kGuestPollStackFDCount, HeapFds) == StackFds);
+    assert(HeapFds == nullptr);
+
+    assert(FEX::HLE::SelectGuestPollBuffer(16, StackFds, FEX::HLE::kGuestPollStackFDCount, HeapFds) == StackFds);
+    assert(HeapFds == nullptr);
+
+    assert(FEX::HLE::SelectGuestPollBuffer(FEX::HLE::kGuestPollStackFDCount, StackFds, FEX::HLE::kGuestPollStackFDCount, HeapFds) == StackFds);
+    assert(HeapFds == nullptr);
+
+    struct pollfd* BigFds =
+      FEX::HLE::SelectGuestPollBuffer(FEX::HLE::kGuestPollStackFDCount + 1, StackFds, FEX::HLE::kGuestPollStackFDCount, HeapFds);
+    assert(BigFds != nullptr && BigFds != StackFds && HeapFds.get() == BigFds);
+
+    assert(FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 7, 8));
+    assert(!FEX::HLE::GuestPollRangeFits(std::numeric_limits<std::uint64_t>::max() - 6, 8));
   }
 
   return 0;
