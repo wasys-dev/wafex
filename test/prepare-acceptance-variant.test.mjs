@@ -682,3 +682,50 @@ test("assemble-wine-rootfs.py keeps --d3d11-triangle + --dxvk-runner-profile + -
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports --profile d3d11-triangle --no-draw --dry-run without writing output image", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-nodraw-dry-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "w123-d11-nodraw-dry.ext4");
+    const jsonOut = path.join(tmpDir, "dry-summary.json");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d11-triangle",
+        "--no-draw",
+        "--dry-run",
+        "--json-out",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+
+    assert.equal(fs.existsSync(outImg), false, "--dry-run must not write output ext4");
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.dryRun, true);
+    assert.equal(summary.profile, "d3d11-triangle");
+    assert.equal(summary.negative, true);
+    assert.equal(summary.negativeMode, "no-draw");
+    assert.equal(summary.builtNegativeManifest.dryRun, true);
+    assert.equal(summary.builtNegativeManifest.noDraw, true);
+    assert.deepEqual(summary.plannedRemovals, [
+      "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
+    ]);
+    assert.deepEqual(summary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
+    ]);
+    assert.deepEqual(summary.removedFiles, []);
+    assert.deepEqual(summary.verifiedFiles, []);
+    assert.equal(JSON.parse(fs.readFileSync(jsonOut, "utf8")).dryRun, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

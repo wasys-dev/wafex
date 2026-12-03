@@ -181,7 +181,7 @@ def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]
     return src_path, dst_path
 
 
-def build_negative_pe(profile: str, work_tmp: Path) -> tuple[Path, dict]:
+def build_negative_pe(profile: str, work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
     env_key, script_name = PROFILE_BUILD_SCRIPTS[profile]
     override = os.environ.get(env_key, "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / script_name)
@@ -190,19 +190,20 @@ def build_negative_pe(profile: str, work_tmp: Path) -> tuple[Path, dict]:
 
     exe_path = work_tmp / f"{profile}-nodraw.exe"
     manifest_path = work_tmp / f"{profile}-nodraw.json"
-    subprocess.run(
-        [
-            "python3",
-            str(builder),
-            "--output",
-            str(exe_path),
-            "--no-draw",
-            "--manifest-out",
-            str(manifest_path),
-        ],
-        check=True,
-    )
-    validate_pe_file(exe_path, f"built {profile} --no-draw PE")
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--no-draw",
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, f"built {profile} --no-draw PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not manifest.get("noDraw"):
         raise RuntimeError(f"Builder manifest for {profile} did not confirm noDraw=true: {manifest_path}")
@@ -250,8 +251,19 @@ def main() -> None:
         choices=("no-draw",),
         help="Mark variant as a negative (--no-draw) test, auto-build --no-draw PE if none injected, and remove stale hyphenated PE.",
     )
+    parser.add_argument(
+        "--no-draw",
+        action="store_true",
+        help="Shorthand alias for --negative no-draw.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Plan variant removals/injections and emit JSON summary without cloning --base or writing --output.",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
+    negative_mode = args.negative or ("no-draw" if args.no_draw else None)
 
     base_path = args.base.resolve(strict=True)
     if not base_path.is_file():
@@ -290,12 +302,12 @@ def main() -> None:
         injections.append((src_p, dst_p, "0100755"))
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if args.negative and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if negative_mode and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
     if not args.profile and not injections and not removals:
-        raise ValueError("Specify at least one of --profile, --inject-pe, --inject, or --remove")
+        raise ValueError("Specify at least one of --profile, --inject-pe, --inject, --remove, or --no-draw")
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
     find_debugfs()
@@ -309,37 +321,43 @@ def main() -> None:
         )
 
     built_manifest = None
+    removed_entries = []
+    verified_entries = []
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
         tmp_dir = Path(tmp)
-        if args.negative == "no-draw" and not injections:
+        if negative_mode == "no-draw" and not injections:
             if args.profile not in PROFILE_BUILD_SCRIPTS:
                 raise ValueError(
                     "--negative no-draw auto-build requires --profile d3d9-triangle or d3d11-triangle"
                 )
-            built_pe, built_manifest = build_negative_pe(args.profile, tmp_dir)
+            built_pe, built_manifest = build_negative_pe(args.profile, tmp_dir, dry_run=args.dry_run)
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
 
-        subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
-        os.chmod(out_path, 0o644)
+        if not args.dry_run:
+            subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
+            os.chmod(out_path, 0o644)
 
-        removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
-        verified_entries = []
-        if args.profile:
-            profile_file = tmp_dir / "dxvk-runner-profile"
-            profile_file.write_text(f"{args.profile}\n", encoding="utf-8")
-            verified_entries.append(
-                write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
-            )
-        for src_p, dst_p, mode_octal in injections:
-            verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
+            removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
+            if args.profile:
+                profile_file = tmp_dir / "dxvk-runner-profile"
+                profile_file.write_text(f"{args.profile}\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
+                )
+            for src_p, dst_p, mode_octal in injections:
+                verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
 
+    planned_writes = (["/etc/dxvk-runner-profile"] if args.profile else []) + [dst_p for _, dst_p, _ in injections]
     summary = {
         "base": str(base_path),
         "output": str(out_path),
+        "dryRun": bool(args.dry_run),
         "profile": args.profile,
-        "negative": bool(args.negative),
-        "negativeMode": args.negative,
+        "negative": bool(negative_mode),
+        "negativeMode": negative_mode,
         "builtNegativeManifest": built_manifest,
+        "plannedRemovals": removals,
+        "plannedWrites": planned_writes,
         "removedFiles": removed_entries,
         "verifiedFiles": verified_entries,
     }
