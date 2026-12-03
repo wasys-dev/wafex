@@ -5430,7 +5430,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const dstMeta = state.imageMeta.get(cmd.dstImageId);
-            if (srcMeta?.format?.startsWith("depth") || dstMeta?.format?.startsWith("depth")) {
+            if (
+              srcMeta?.format?.startsWith("depth") ||
+              dstMeta?.format?.startsWith("depth") ||
+              srcMeta?.format === "stencil8" ||
+              dstMeta?.format === "stencil8" ||
+              srcTex.dimension === "3d" ||
+              (!dstIsSwapchain && dstTex.dimension === "3d")
+            ) {
               break;
             }
             const srcMip = Math.min(cmd.srcMip || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
@@ -6029,8 +6036,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             const srcMip = Math.min(Math.max(0, cmd.srcMip || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const dstMip = Math.min(Math.max(0, cmd.dstMip || 0), Math.max(0, (dstMeta?.mipLevels || 1) - 1));
-            const srcLayer = Math.min(Math.max(0, cmd.srcLayer || 0), Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
-            const dstLayer = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstLayer || 0), Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
+            const srcIs3d = srcTex.dimension === "3d";
+            const dstIs3d = !dstIsSwapchain && dstTex.dimension === "3d";
+            const rawSrcD = srcMeta?.depthOrLayers || 1;
+            const rawDstD = dstIsSwapchain ? 1 : (dstMeta?.depthOrLayers || 1);
+            const maxSrcD = srcIs3d ? Math.max(1, rawSrcD >> srcMip) : rawSrcD;
+            const maxDstD = dstIs3d ? Math.max(1, rawDstD >> dstMip) : rawDstD;
+            const srcLayer = Math.min(Math.max(0, cmd.srcLayer || 0), Math.max(0, maxSrcD - 1));
+            const dstLayer = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstLayer || 0), Math.max(0, maxDstD - 1));
             const rawSrcW = srcMeta?.width || srcTex.width || 0;
             const rawSrcH = srcMeta?.height || srcTex.height || 0;
             const rawDstW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
@@ -6067,17 +6080,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const isDepthBlit = Boolean(srcFmt?.startsWith("depth") || dstFmt?.startsWith("depth"));
             const dstView = dstIsSwapchain
               ? getFrameSwapchainView()
-              : (dstMip === 0 && dstLayer === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
-                  ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
-                  : dstTex.createView?.({
-                      dimension: "2d",
-                      baseMipLevel: dstMip,
-                      mipLevelCount: 1,
-                      baseArrayLayer: dstLayer,
-                      arrayLayerCount: 1,
-                    }));
+              : (dstIs3d
+                  ? null
+                  : (dstMip === 0 && dstLayer === 0 && (dstMeta?.mipLevels || 1) === 1 && (dstMeta?.depthOrLayers || 1) === 1
+                      ? (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.())
+                      : dstTex.createView?.({
+                          dimension: "2d",
+                          baseMipLevel: dstMip,
+                          mipLevelCount: 1,
+                          baseArrayLayer: dstLayer,
+                          arrayLayerCount: 1,
+                        })));
             let uvRect = null;
-            if (!sameSize && !isDepthBlit) {
+            if (!sameSize && !isDepthBlit && !srcIs3d && !dstIs3d) {
               const uvSrcW = Math.max(1, srcTexW || Math.max(cmd.srcX0, cmd.srcX1));
               const uvSrcH = Math.max(1, srcTexH || Math.max(cmd.srcY0, cmd.srcY1));
               let u0 = cmd.srcX0 / uvSrcW;
@@ -6096,7 +6111,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               uvRect = { u0, v0, u1, v1 };
             }
-            if (!sameSize && !isDepthBlit && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
+            if (!sameSize && !isDepthBlit && !srcIs3d && !dstIs3d && dstView && blitTextureToTarget(cmd.srcImageId, srcTex, dstView, dstFmt, dstX, dstY, dstW, dstH, linear, uvRect)) {
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             } else if (formatMatches && !flipX && !flipY) {
               ensureEncoder().copyTextureToTexture?.(
@@ -6167,6 +6182,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               let copied = false;
               if (
                 crossBaseFormat &&
+                !srcIs3d &&
+                !dstIs3d &&
                 !srcMeta?.isCompressed &&
                 !dstMeta?.isCompressed &&
                 (srcMeta?.samples || 1) === 1 &&
@@ -6198,7 +6215,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   false,
                 );
               }
-              if (!copied) {
+              if (!copied && !((srcIs3d || dstIs3d) && crossBaseFormat)) {
                 ensureEncoder().copyTextureToTexture?.(
                   { texture: srcTex, mipLevel: srcMip, origin: { x: sx, y: sy, z: sz } },
                   { texture: dstTex, mipLevel: dstMip, origin: { x: dx, y: dy, z: dz } },
