@@ -2969,25 +2969,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? "rgba8unorm"
               : mapped ?? format;
           const isDepth = texFormat.startsWith("depth");
+          const isCompressed = texFormat.startsWith("bc");
           let texUsage = 0x0004 | 0x0002 | 0x0001;
-          if (isDepth || !texFormat.startsWith("bc")) {
+          if (dimension !== "1d" && (isDepth || !isCompressed)) {
             texUsage |= 0x0010; // RENDER_ATTACHMENT
           }
-          if (texFormat === "rgba8unorm" || hasStorageUsage) {
+          if (!isDepth && !isCompressed && (texFormat === "rgba8unorm" || hasStorageUsage)) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
-          const isCube = (cmd.flags & 1) !== 0;
-          const sampleCount = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
+          const rawSamples = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
+          const sampleCount = dimension === "2d" && rawSamples > 1 ? 4 : 1;
+          const width = Math.max(1, cmd.width || 1);
+          const height = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
+          const depthOrLayers = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.depthOrLayers || 1);
+          const mipLevels = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.mipLevels || 1);
+          const isCube = dimension === "2d" && (cmd.flags & 1) !== 0 && depthOrLayers >= 6;
           const tex = createTextureWithViewFormats({
-            size: [
-              Math.max(1, cmd.width),
-              Math.max(1, cmd.height),
-              Math.max(1, cmd.depthOrLayers),
-            ],
+            size: [width, height, depthOrLayers],
             dimension,
             format: texFormat,
             usage: texUsage,
-            ...(cmd.mipLevels > 1 ? { mipLevelCount: cmd.mipLevels } : {}),
+            ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
             ...(sampleCount > 1 ? { sampleCount } : {}),
             ...(isCube ? { textureBindingViewDimensions: "cube" } : {}),
           });
@@ -2996,12 +2998,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.vkFormat,
-            width: Math.max(1, cmd.width),
-            height: Math.max(1, cmd.height),
-            depthOrLayers: Math.max(1, cmd.depthOrLayers),
-            mipLevels: cmd.mipLevels || 1,
+            width,
+            height,
+            depthOrLayers,
+            mipLevels,
             samples: sampleCount,
-            isCompressed: texFormat.startsWith("bc"),
+            isCompressed,
           });
           break;
         }
@@ -3014,7 +3016,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT: {
           const tex = getImageFast(cmd.imageId);
           const VIEW_TYPES = ["1d", "2d", "3d", "cube", "1d-array", "2d-array", "cube-array"];
-          const dimension = VIEW_TYPES[cmd.viewType] || "2d";
+          let dimension = VIEW_TYPES[cmd.viewType] || "2d";
+          if (dimension === "1d-array") dimension = "1d";
           const texMeta = state.imageMeta.get(cmd.imageId);
           const texFmt = texMeta?.format;
           const aspect =
@@ -3040,6 +3043,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             isLayeredDim && cmd.layerCount > 0 && cmd.layerCount !== 0xffffffff
               ? Math.min(cmd.layerCount, maxLayers - baseArrayLayer)
               : null;
+          if ((dimension === "cube" || dimension === "cube-array") && maxLayers - baseArrayLayer < 6) {
+            dimension = maxLayers > 1 ? "2d-array" : "2d";
+          }
           const viewDesc = {
             dimension,
             aspect,
@@ -3050,10 +3056,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(rawLayerCount && rawLayerCount > 0 ? { arrayLayerCount: rawLayerCount } : {}),
           };
           let view = {};
+          let usedFallbackView = false;
           if (tex?.createView) {
             try {
               view = tex.createView(viewDesc);
             } catch {
+              usedFallbackView = true;
               try {
                 view = tex.createView();
               } catch {
@@ -3063,7 +3071,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           state.imageViews.set(cmd.viewId, view);
           state.imageViewMeta.set(cmd.viewId, {
-            format: formatAllowed ? mappedFmt : texFmt,
+            format: usedFallbackView ? texFmt : (formatAllowed ? mappedFmt : texFmt),
             width: texMeta?.width,
             height: texMeta?.height,
           });
@@ -4810,39 +4818,54 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
           const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
-            const srcFmt = state.imageMeta.get(cmd.srcImageId)?.format;
-            const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
-            const dstFmt = dstIsSwapchain
-              ? (scFmt ?? format)
-              : (state.imageMeta.get(cmd.dstImageId)?.format ?? scFmt ?? format);
-            const crossBaseFormat =
-              Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
-            let copied = false;
-            if (crossBaseFormat) {
-              const dstView = dstIsSwapchain
-                ? getFrameSwapchainView()
-                : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
-              copied = blitTextureToTarget(
-                cmd.srcImageId,
-                srcTex,
-                dstView,
-                dstFmt,
-                cmd.dstX,
-                cmd.dstY,
-                cmd.width,
-                cmd.height,
-                false,
-              );
+            const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const scMeta = getSwapchainFast(state.activeSwapchainId);
+            const dstMeta = dstIsSwapchain ? scMeta : state.imageMeta.get(cmd.dstImageId);
+            let copyW = cmd.width;
+            let copyH = cmd.height;
+            if (srcMeta?.width > 0 && srcMeta?.height > 0) {
+              copyW = Math.min(copyW, srcMeta.width - cmd.srcX);
+              copyH = Math.min(copyH, srcMeta.height - cmd.srcY);
             }
-            if (!copied) {
-              ensureEncoder().copyTextureToTexture?.(
-                { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
-                { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
-                { width: cmd.width, height: cmd.height, depthOrArrayLayers: 1 },
-              );
-              didRecordEncoderWork = true;
+            if (dstMeta?.width > 0 && dstMeta?.height > 0) {
+              copyW = Math.min(copyW, dstMeta.width - cmd.dstX);
+              copyH = Math.min(copyH, dstMeta.height - cmd.dstY);
             }
-            if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+            if (copyW > 0 && copyH > 0) {
+              const srcFmt = srcMeta?.format;
+              const scFmt = scMeta?.wgpuFormat;
+              const dstFmt = dstIsSwapchain
+                ? (scFmt ?? format)
+                : (dstMeta?.format ?? scFmt ?? format);
+              const crossBaseFormat =
+                Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
+              let copied = false;
+              if (crossBaseFormat) {
+                const dstView = dstIsSwapchain
+                  ? getFrameSwapchainView()
+                  : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+                copied = blitTextureToTarget(
+                  cmd.srcImageId,
+                  srcTex,
+                  dstView,
+                  dstFmt,
+                  cmd.dstX,
+                  cmd.dstY,
+                  copyW,
+                  copyH,
+                  false,
+                );
+              }
+              if (!copied) {
+                ensureEncoder().copyTextureToTexture?.(
+                  { texture: srcTex, origin: { x: cmd.srcX, y: cmd.srcY, z: 0 } },
+                  { texture: dstTex, origin: { x: cmd.dstX, y: cmd.dstY, z: 0 } },
+                  { width: copyW, height: copyH, depthOrArrayLayers: 1 },
+                );
+                didRecordEncoderWork = true;
+              }
+              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+            }
           }
           break;
         }

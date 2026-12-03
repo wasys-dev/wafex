@@ -3139,3 +3139,89 @@ test("VulkanWebGPUExecutor isolates renderPipelineCache by blend/cull/frontFace/
   ]);
   assert.equal(ex.state.pipelines.has(15), false);
 });
+
+test("VulkanWebGPUExecutor clamps VK_CREATE_IMAGE_EXT, VK_CREATE_IMAGE_VIEW_EXT, and VK_CMD_COPY_IMAGE bounds and format fallbacks", () => {
+  const createdTextures = [];
+  const createdViews = [];
+  const copies = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return {
+        ...desc,
+        createView: (viewDesc) => {
+          if (viewDesc?.dimension === "2d-array" && viewDesc?.arrayLayerCount === 99) {
+            throw new Error("bad view");
+          }
+          createdViews.push({ texFormat: desc.format, viewDesc });
+          return { viewDesc };
+        },
+        destroy: () => {},
+      };
+    },
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copies.push({ src, dst, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    // 1D texture: clamps height=1, depthOrLayers=1, mipLevels=1, sampleCount=1, no RENDER_ATTACHMENT (0x10)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 64, height: 16, depthOrLayers: 4, vkFormat: 37, usage: 0x08, mipLevels: 4, imageType: 0, samples: 4, flags: 1 },
+    // Depth texture with storage bit requested: strips STORAGE_BINDING (0x08) and clamps sampleCount=2 -> 4
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 32, height: 32, depthOrLayers: 6, vkFormat: 126, usage: 0x08, mipLevels: 3, imageType: 1, samples: 2, flags: 0 },
+    // 2D image 16x16 with 2 layers for view + copy clamping
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 16, height: 16, depthOrLayers: 2, vkFormat: 37, usage: 0x04, mipLevels: 3, imageType: 1, samples: 1, flags: 1 },
+    // 2D image 8x8 for copy target
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 8, height: 8, depthOrLayers: 1, vkFormat: 37, usage: 0x04, mipLevels: 1, imageType: 1, samples: 1, flags: 0 },
+    // Cube view requested on 2-layer image -> degrades to 2d-array, clamps mipLevelCount/arrayLayerCount
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 10, imageId: 3, vkFormat: 37, aspectMask: 1, viewType: 3, baseMipLevel: 1, levelCount: 10, baseArrayLayer: 0, layerCount: 6 },
+    // 1d-array view requested -> maps to 1d
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 11, imageId: 1, vkFormat: 37, aspectMask: 1, viewType: 4, baseMipLevel: 0, levelCount: 0xffffffff, baseArrayLayer: 0, layerCount: 0xffffffff },
+    // Copy 3->4 with oversized width/height (clamped to min(16-4, 8-2)=6, min(16-6, 8-4)=4)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 3, dstImageId: 4, width: 32, height: 32, srcX: 4, srcY: 6, dstX: 2, dstY: 4 },
+    // Copy with out-of-bounds srcX >= 16 -> skipped cleanly
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 3, dstImageId: 4, width: 4, height: 4, srcX: 16, srcY: 0, dstX: 0, dstY: 0 },
+  ]);
+
+  const tex1 = createdTextures.find((t) => t.dimension === "1d");
+  assert.deepEqual(tex1.size, [64, 1, 1]);
+  assert.equal(tex1.mipLevelCount, undefined);
+  assert.equal(tex1.sampleCount, undefined);
+  assert.equal(tex1.textureBindingViewDimensions, undefined);
+  assert.equal((tex1.usage & 0x10), 0);
+
+  const tex2Meta = ex.state.imageMeta.get(2);
+  assert.equal(tex2Meta.samples, 4);
+  assert.equal(tex2Meta.mipLevels, 1);
+  assert.equal(tex2Meta.depthOrLayers, 1);
+  const tex2 = createdTextures[1];
+  assert.equal((tex2.usage & 0x08), 0);
+
+  const tex3 = createdTextures[2];
+  assert.equal(tex3.textureBindingViewDimensions, undefined); // depthOrLayers=2 < 6
+
+  const view10 = createdViews.find((v) => v.viewDesc?.baseMipLevel === 1);
+  assert.equal(view10.viewDesc.dimension, "2d-array");
+  assert.equal(view10.viewDesc.mipLevelCount, 2);
+  assert.equal(view10.viewDesc.arrayLayerCount, 2);
+
+  const view11 = createdViews.find((v) => v.viewDesc?.dimension === "1d");
+  assert.ok(view11);
+  assert.equal(view11.viewDesc.mipLevelCount, undefined);
+  assert.equal(view11.viewDesc.arrayLayerCount, undefined);
+
+  assert.equal(copies.length, 1);
+  assert.deepEqual(copies[0].size, { width: 6, height: 4, depthOrArrayLayers: 1 });
+});
