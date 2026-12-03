@@ -3253,11 +3253,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             hasStorageUsage && (cmd.format === 0 || !mapped || mapped.endsWith("-srgb"))
               ? "rgba8unorm"
               : mapped ?? format;
-          let texUsage = 0x0010 | 0x0004 | 0x0002 | 0x0001; // RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_DST | COPY_SRC
-          if (texFormat === "rgba8unorm" || hasStorageUsage) {
+          const isBc = texFormat.startsWith("bc");
+          const isDepth = texFormat.startsWith("depth");
+          let texUsage = 0x0004 | 0x0002 | 0x0001; // TEXTURE_BINDING | COPY_DST | COPY_SRC
+          if (isDepth || !isBc) {
+            texUsage |= 0x0010; // RENDER_ATTACHMENT
+          }
+          if (!isDepth && !isBc && (texFormat === "rgba8unorm" || hasStorageUsage)) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
-          const isBc = texFormat.startsWith("bc");
           const imgW = isBc ? Math.max(4, (Math.max(1, cmd.width) + 3) & ~3) : Math.max(1, cmd.width);
           const imgH = isBc ? Math.max(4, (Math.max(1, cmd.height) + 3) & ~3) : Math.max(1, cmd.height);
           const tex = createTextureWithViewFormats({
@@ -3596,9 +3600,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               endRender();
               const enc = ensureEncoder();
               if (typeof enc.copyBufferToTexture === "function") {
-                if (isCompressed && rawBpr % 256 !== 0 && typeof enc.copyBufferToBuffer === "function") {
-                  const alignedBpr = (rawBpr + 255) & ~255;
-                  const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+                const srcBufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+                const alignedBpr = (rawBpr + 255) & ~255;
+                const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
+                const alignedOff = bufOff & ~3;
+                const minDirectBytes =
+                  totalRows > 1 ? alignedBpr * (totalRows - 1) + minRowBytes : minRowBytes;
+                const directOob = srcBufSize > 0 && alignedOff + minDirectBytes > srcBufSize;
+                if (
+                  (isCompressed && (rawBpr % 256 !== 0 || directOob)) &&
+                  typeof enc.copyBufferToBuffer === "function"
+                ) {
                   const scratchNeeded = alignedBpr * totalRows;
                   if (!state.uploadScratch || state.uploadScratchSize < scratchNeeded) {
                     state.uploadScratch?.destroy?.();
@@ -3613,8 +3625,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     for (let row = 0; row < minRows; row++) {
                       const linearRow = z * rowsPerImage + row;
                       const srcOff = (bufOff + linearRow * rawBpr) & ~3;
-                      const dstOff = linearRow * alignedBpr;
-                      enc.copyBufferToBuffer(buf, srcOff, state.uploadScratch, dstOff, rowCopyBytes);
+                      if (srcBufSize > 0 && srcOff >= srcBufSize) continue;
+                      const copyLen =
+                        srcBufSize > 0
+                          ? Math.max(0, Math.min(rowCopyBytes, (srcBufSize - srcOff) & ~3))
+                          : rowCopyBytes;
+                      if (copyLen > 0) {
+                        const dstOff = linearRow * alignedBpr;
+                        enc.copyBufferToBuffer(buf, srcOff, state.uploadScratch, dstOff, copyLen);
+                      }
                     }
                   }
                   enc.copyBufferToTexture(
@@ -3631,8 +3650,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   enc.copyBufferToTexture(
                     {
                       buffer: buf,
-                      offset: bufOff & ~3,
-                      bytesPerRow: (rawBpr + 255) & ~255,
+                      offset: alignedOff,
+                      bytesPerRow: alignedBpr,
                       rowsPerImage,
                     },
                     dst,
