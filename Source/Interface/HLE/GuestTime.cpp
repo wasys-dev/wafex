@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestTime.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/GuestTimeValidation.h"
 #include "FEXWasm/UserMemory.h"
 
@@ -121,6 +122,7 @@ FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock
     const int Error = errno;
     return ErrorResult(Error);
   }
+  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
   return CopyTimeStructToGuest(Output, &HostTime, sizeof(HostTime));
 }
 
@@ -162,6 +164,7 @@ FEXWasmGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, 
     const int Error = errno;
     return ErrorResult(Error);
   }
+  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
   if (Tv != 0) {
     const std::uint64_t Result = CopyTimeStructToGuest(Tv, &HostTime, sizeof(HostTime));
     if (Result != 0) {
@@ -260,6 +263,7 @@ FEXWasmGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv
     const int Error = errno;
     return ErrorResult(Error);
   }
+  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
 
   if (Tv != 0) {
     const LinuxX86Timeval32 GuestTime {static_cast<std::int32_t>(HostTime.tv_sec), static_cast<std::int32_t>(HostTime.tv_usec)};

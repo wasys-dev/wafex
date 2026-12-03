@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -559,7 +561,7 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
   }
 }
 
-void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOrUnlinkedOnly) noexcept {
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
     return;
@@ -584,6 +586,7 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
 
   std::vector<std::byte> ReadBuffer;
   std::unordered_map<SharedMappingStatKey, SharedMappingStatSnapshot, SharedMappingStatKeyHash> ObservedStats;
+  constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   for (const auto& Mapping : Mappings) {
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
         (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0 ||
@@ -598,6 +601,10 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
     if (::fstat(SourceFD, &FileStatus) != 0 || FileStatus.st_size <= 0) {
       continue;
     }
+    const bool AlwaysRefresh = Mapping.Length <= SmallShmRefreshThreshold || FileStatus.st_nlink == 0;
+    if (SmallOrUnlinkedOnly && !AlwaysRefresh) {
+      continue;
+    }
     const SharedMappingStatKey StatKey {
       static_cast<std::uint64_t>(FileStatus.st_dev),
       static_cast<std::uint64_t>(FileStatus.st_ino),
@@ -609,8 +616,6 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_nsec),
       static_cast<std::int64_t>(FileStatus.st_size),
     };
-    constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
-    const bool AlwaysRefresh = Mapping.Length <= SmallShmRefreshThreshold || FileStatus.st_nlink == 0;
     if (!AlwaysRefresh) {
       auto& StatCache = GetSharedMappingStatCache();
       std::lock_guard<std::mutex> CacheLock {StatCache.Mutex};
@@ -675,4 +680,29 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
       StatCache.Entries[Key] = Snapshot;
     }
   }
+}
+
+void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  RefreshSharedFileMappings(Frame, false);
+}
+
+void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept {
+  if (Frame == nullptr) {
+    return;
+  }
+  if (MinIntervalNs > 0) {
+    static std::atomic<std::uint64_t> LastRefreshNs {0};
+    timespec Now {};
+    if (::clock_gettime(CLOCK_MONOTONIC, &Now) == 0) {
+      const std::uint64_t NowNs = static_cast<std::uint64_t>(Now.tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(Now.tv_nsec);
+      std::uint64_t PreviousNs = LastRefreshNs.load(std::memory_order_relaxed);
+      if (NowNs >= PreviousNs && NowNs - PreviousNs < MinIntervalNs) {
+        return;
+      }
+      if (!LastRefreshNs.compare_exchange_strong(PreviousNs, NowNs, std::memory_order_relaxed)) {
+        return;
+      }
+    }
+  }
+  RefreshSharedFileMappings(Frame, true);
 }

@@ -284,6 +284,37 @@ int main() {
     CHECK(!TempPage->Owner->SnapshotDirtyRange(0, 0, 4096, CleanSnap));
   }
 
+  // 6) Simulate external wineserver-wasm64 pwrite() to KUSER_SHARED_DATA (4 KiB <= 64 KiB)
+  // without socket recv: guest-dirty bytes in the same page must be preserved while
+  // external TickCount updates at 0x320/0x308 become visible after small-shm refresh.
+  {
+    constexpr uint64_t TickCountOffset = 0x320ULL;
+    constexpr uint64_t DirtyScratchOffset = 0x400ULL;
+    auto* DirtyPtrB = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(PageB->HostAddress + DirtyScratchOffset));
+    *DirtyPtrB = 0xCAFEBABEu;
+    {
+      WasmGuestMemoryGuard Guard;
+      PageB->Owner->MarkDirtyRange(DirtyScratchOffset, sizeof(uint32_t));
+    }
+
+    const uint64_t ExternalTick = 0x123456789ULL;
+    CHECK(::pwrite(SharedFD, &ExternalTick, sizeof(ExternalTick), static_cast<off_t>(TickCountOffset)) == sizeof(ExternalTick));
+
+    std::vector<std::shared_ptr<WasmGuestSharedFileChunk>> ChunksB;
+    CHECK(ProcB.GetSharedFileBacking().CollectFileChunks(
+            static_cast<uint64_t>(St.st_dev), static_cast<uint64_t>(St.st_ino), ChunksB) == 0);
+    std::array<std::byte, 4096> HostBytes {};
+    CHECK(::pread(SourceB->GetFileDescriptor(), HostBytes.data(), HostBytes.size(), 0) == 4096);
+    {
+      WasmGuestMemoryGuard Guard;
+      ProcB.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(ChunksB, 0, HostBytes);
+    }
+
+    auto* TickPtrB = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(PageB->HostAddress + TickCountOffset));
+    CHECK(*TickPtrB == ExternalTick);
+    CHECK(*DirtyPtrB == 0xCAFEBABEu);
+  }
+
   ::close(TempFD);
   return 0;
 }

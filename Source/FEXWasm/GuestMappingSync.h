@@ -25,6 +25,7 @@ std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std
 // initialized MAP_SHARED file pages from host backing after IPC recv/read/mmap.
 void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept;
 void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept;
+void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept;
 
 namespace FEX::HLE {
 // Flush guest-dirty bytes in mappings matching one regular-file range. The

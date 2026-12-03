@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestEpollInternal.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/TemporarySignalMask.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -155,6 +156,7 @@ std::uint64_t FinishWait(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (RawResult < 0 || RawResult > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
     return ErrorResult(EIO);
   }
+  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
   if (RawResult == 0) {
     return 0;
   }
