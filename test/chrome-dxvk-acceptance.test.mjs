@@ -363,6 +363,8 @@ assert parsed.gpu_trace is True
     png_path: "/tmp/cap.round1.png",
     nonBgCount: 15488,
     nonBgBBox: [40, 40, 216, 216],
+    vertices: null,
+    pixel_failures: null,
     geometry_ok: true,
     pixel_ok: true,
   });
