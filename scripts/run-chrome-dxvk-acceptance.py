@@ -291,10 +291,16 @@ def evaluate_acceptance(
         if actual_rounds != expected_rounds:
             failures.append(f"expected {expected_rounds} rounds, got {actual_rounds}")
     if isinstance(rounds, list) and len(rounds) > 0:
+        seen_round_nums: set[int] = set()
         for idx, r in enumerate(rounds):
             if not isinstance(r, dict):
                 failures.append(f"round {idx + 1}: entry must be an object")
                 continue
+            r_num = r.get("round", idx + 1)
+            if isinstance(r_num, int) and not isinstance(r_num, bool):
+                if r_num in seen_round_nums:
+                    failures.append(f"duplicate round number {r_num}")
+                seen_round_nums.add(r_num)
             round_geom_failures: list[str] = []
             _evaluate_single_round(
                 r, idx, required_markers, require_gpu_presents, mode, profile, failures, round_geom_failures

@@ -988,3 +988,116 @@ pathlib.Path(${JSON.stringify(triPng)}).write_bytes(png)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py passes 2-round d3d11-triangle --expect-negative no-draw and rejects duplicate round numbers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-2round-neg-dup-"));
+  try {
+    const clearPng = path.join(dir, "clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+w = h = 256
+raw = b"".join(b"\\x00" + bytes((16, 32, 64)) * w for _ in range(h))
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(png)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const markers = [
+      "DX11_CREATEWIN_OK",
+      "DX11_DEVICE_OK",
+      "DX11_SWAPCHAIN_OK",
+      "DX11_SHADERS_OK",
+      "DX11_FRAME0_OK",
+      "DX11_FRAMES_OK",
+    ];
+    const makeClearRound = (round, presents) => ({
+      round,
+      result: "PASS",
+      app_exit: 0,
+      markers,
+      gpu_presents_delta: presents,
+      geometry_check: { ok: false, reason: "uniform-background", nonZero: 0, nonBg: 0, uniq: 1 },
+      png_path: clearPng,
+      machine_closed: true,
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+    });
+
+    const twoClearJson = path.join(dir, "2round-clear.json");
+    fs.writeFileSync(
+      twoClearJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [makeClearRound(1, 5), makeClearRound(2, 6)],
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        twoClearJson,
+        "--profile",
+        "d3d11-triangle",
+        "--rounds",
+        "2",
+        "--expect-negative",
+        "no-draw",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.negative_matched, true);
+    assert.equal(passSummary.rounds_count, 2);
+    assert.equal(passSummary.gpu_presents, 11);
+
+    // Reject duplicate round numbers
+    const dupJson = path.join(dir, "dup-round.json");
+    fs.writeFileSync(
+      dupJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [makeClearRound(1, 5), makeClearRound(1, 6)],
+      }),
+      "utf8",
+    );
+    const dupRes = spawnSync(
+      "python3",
+      [
+        ACCEPTANCE_PY,
+        "--self-test-eval",
+        dupJson,
+        "--profile",
+        "d3d11-triangle",
+        "--rounds",
+        "2",
+        "--expect-negative",
+        "no-draw",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(dupRes.status, 1);
+    const dupSummary = JSON.parse(dupRes.stdout);
+    assert.equal(dupSummary.ok, false);
+    assert.match(dupSummary.failures.join("; "), /duplicate round number 1/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
