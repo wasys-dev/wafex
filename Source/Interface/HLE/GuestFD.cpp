@@ -3,10 +3,12 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestPollBuffer.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -104,17 +106,19 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
     return ErrorResult(EFAULT);
   }
 
-  using PollFDAllocation = std::unique_ptr<struct pollfd, decltype(&std::free)>;
-  PollFDAllocation Descriptors {static_cast<struct pollfd*>(std::malloc(DescriptorBytes)), &std::free};
+  std::array<struct pollfd, FEX::HLE::kGuestPollStackFDCount> StackDescriptors {};
+  FEX::HLE::GuestPollHeapAlloc HeapDescriptors {nullptr, &std::free};
+  struct pollfd* Descriptors =
+    FEX::HLE::SelectGuestPollBuffer(Nfds, StackDescriptors.data(), StackDescriptors.size(), HeapDescriptors);
   if (!Descriptors) {
     return ErrorResult(ENOMEM);
   }
-  if (FEXWasmCopyFromUser(Descriptors.get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), DescriptorBytes) != 0) {
+  if (FEXWasmCopyFromUser(Descriptors, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), DescriptorBytes) != 0) {
     return ErrorResult(EFAULT);
   }
 
   // poll may block. Never hold the guest-memory guard across this host call.
-  const int Result = ::poll(Descriptors.get(), static_cast<nfds_t>(Nfds), Timeout);
+  const int Result = ::poll(Descriptors, static_cast<nfds_t>(Nfds), Timeout);
   const int PollError = Result == -1 ? errno : 0;
 
   // Linux copies revents even when poll is interrupted. Write only that field
@@ -122,7 +126,7 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
   for (std::uint32_t Index = 0; Index < Nfds; ++Index) {
     const std::size_t Offset = static_cast<std::size_t>(Index) * sizeof(struct pollfd) + offsetof(struct pollfd, revents);
     const std::uint64_t GuestRevents = GuestFds + Offset;
-    const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors.get() + Index) + offsetof(struct pollfd, revents);
+    const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors + Index) + offsetof(struct pollfd, revents);
     if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
       return ErrorResult(EFAULT);
     }
