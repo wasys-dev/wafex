@@ -6979,3 +6979,74 @@ test("VulkanWebGPUExecutor guards 3D mip z-clamping, cross-format 3D blit skip, 
   assert.equal(resolvePasses.length, 0);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor guards DISPATCH/DISPATCH_INDIRECT workgroups/offset and invalidates compute storage bufferShadow", () => {
+  const dispatchCalls = [];
+  const indirectCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: { maxComputeWorkgroupsPerDimension: 64 },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: (x, y, z) => dispatchCalls.push([x, y, z]),
+        dispatchWorkgroupsIndirect: (buf, off) => indirectCalls.push(off),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer: () => {}, submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+    nagaCompile: () => ({ wgsl: "@group(0) @binding(0) var<storage, read_write> data: array<u32>; @compute @workgroup_size(1) fn main() { data[0] = 1u; }" }),
+  });
+
+  const validSpv = new Uint8Array(20);
+  new DataView(validSpv.buffer).setUint32(0, 0x07230203, true);
+  new DataView(validSpv.buffer).setUint32(4, 0x00010000, true);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: validSpv, stageHint: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 1, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 1, layoutId: 1, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 }, // storage buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 32, usage: 0x40 }, // indirect buffer
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: new Uint8Array(16) },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP,
+      groupId: 1,
+      layoutId: 1,
+      binding: 0,
+      flags: 4,
+      bufferId: 1,
+      offset: 0,
+      range: 64,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 1, setIndex: 0, groupId: 1 },
+    // Zero/NaN/Infinity workgroup dimensions must be skipped cleanly; oversized clamped to 64
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 0, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: Infinity, groupY: 1, groupZ: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 100, groupY: 2, groupZ: 3 },
+    // Indirect dispatch: unaligned offset (10 -> 8) allowed; OOB offset (24 on 32B buf -> needs 12B) skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT, bufferId: 2, offset: 24 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.deepEqual(dispatchCalls, [[64, 2, 3]]);
+  assert.deepEqual(indirectCalls, [8]);
+  // Compute storage buffer 1 shadow must be invalidated after compute dispatch
+  assert.equal(ex.state.bufferShadow.has(1), false);
+  ex.destroy();
+});

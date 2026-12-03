@@ -2959,6 +2959,16 @@ export function createVulkanWebGPUExecutor({
         }
       }
     };
+    const invalidateComputeStorageShadows = () => {
+      if (state.bufferShadow.size === 0 || computeBoundDescriptorSets.size === 0) return;
+      for (const rec of computeBoundDescriptorSets.values()) {
+        const entries = rec?.bg?.entriesByBinding;
+        if (!(entries instanceof Map)) continue;
+        for (const e of entries.values()) {
+          if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
+        }
+      }
+    };
     const ensureCompute = () => {
       endRender();
       if (!computePass) {
@@ -4893,23 +4903,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
-          if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
+          if (
+            activeComputePipeline &&
+            Number.isFinite(cmd.groupX) &&
+            Number.isFinite(cmd.groupY) &&
+            Number.isFinite(cmd.groupZ) &&
+            cmd.groupX > 0 &&
+            cmd.groupY > 0 &&
+            cmd.groupZ > 0
+          ) {
             const maxWg = device.limits?.maxComputeWorkgroupsPerDimension || 65535;
-            ensureCompute().dispatchWorkgroups(
-              Math.min(maxWg, cmd.groupX >>> 0),
-              Math.min(maxWg, cmd.groupY >>> 0),
-              Math.min(maxWg, cmd.groupZ >>> 0),
-            );
-            if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
-              for (const rec of cmdBoundDescriptorSets.values()) {
-                const entries = rec?.bg?.entriesByBinding;
-                if (!(entries instanceof Map)) continue;
-                for (const e of entries.values()) {
-                  if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
-                }
+            const gx = Math.min(maxWg, Math.trunc(cmd.groupX));
+            const gy = Math.min(maxWg, Math.trunc(cmd.groupY));
+            const gz = Math.min(maxWg, Math.trunc(cmd.groupZ));
+            if (gx > 0 && gy > 0 && gz > 0) {
+              const pass = ensureCompute();
+              if (typeof pass.dispatchWorkgroups === "function") {
+                pass.dispatchWorkgroups(gx, gy, gz);
               }
+              invalidateComputeStorageShadows();
+              didDrawSincePush = true;
             }
-            didDrawSincePush = true;
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
@@ -4984,22 +4998,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && activeComputePipeline) {
-            const baseOff = Number.isFinite(cmd.offset) ? (Math.max(0, Math.floor(cmd.offset)) & ~3) : 0;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();
               if (typeof pass.dispatchWorkgroupsIndirect === "function") {
                 pass.dispatchWorkgroupsIndirect(buf, baseOff);
               }
-              if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
-                for (const rec of cmdBoundDescriptorSets.values()) {
-                  const entries = rec?.bg?.entriesByBinding;
-                  if (!(entries instanceof Map)) continue;
-                  for (const e of entries.values()) {
-                    if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
-                  }
-                }
-              }
+              invalidateComputeStorageShadows();
               didDrawSincePush = true;
             }
           }
