@@ -99,10 +99,11 @@ test("OpfsBlockWorker open validation, reset truncation, not-open guards, and un
     await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(8) });
     await handleOpfsWorkerMessage({ id: 3, op: "flush" });
     await handleOpfsWorkerMessage({ id: 4, op: "close" });
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       assert.equal(env.replies[i].msg.ok, false);
       assert.match(env.replies[i].msg.error, /not open/);
     }
+    assert.equal(env.replies[3].msg.ok, true);
 
     // Invalid totalBytes rejected
     await handleOpfsWorkerMessage({ id: 5, op: "open", totalBytes: 0 });
@@ -467,10 +468,9 @@ test("OpfsBlockWorker handles transient open retry, reopen cleanup, and close cl
     assert.equal(replies.at(-1).ok, true);
     assert.equal(openHandles, 0);
 
-    // 4. Second close after already closed reports not open
+    // 4. Second close after already closed is idempotent
     await handleOpfsWorkerMessage({ id: 5, op: "close" });
-    assert.equal(replies.at(-1).ok, false);
-    assert.match(replies.at(-1).error, /not open/);
+    assert.equal(replies.at(-1).ok, true);
   } finally {
     if (origSelf === undefined) delete globalThis.self;
     else globalThis.self = origSelf;

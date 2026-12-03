@@ -18,19 +18,22 @@ const OP_LOAD = 61;
 const OP_ACCESS_CHAIN = 65;
 const OP_IN_BOUNDS_ACCESS_CHAIN = 66;
 const OP_DECORATE = 71;
+const OP_MEMBER_DECORATE = 72;
 const OP_COPY_OBJECT = 83;
 const OP_SAMPLED_IMAGE = 86;
 const OP_LABEL = 248;
 const OP_KILL = 252;
+const CAP_DRAW_PARAMETERS = 4427;
 const CAP_DEMOTE_TO_HELPER_INVOCATION = 5379;
 const OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
 const OP_IS_HELPER_INVOCATION_EXT = 5381;
 const DEC_BUILTIN = 11;
-const UNSUPPORTED_WGSL_BUILTINS = new Set([1, 9, 10, 16, 23]); // PointSize, Layer, ViewportIndex, PointCoord, HelperInvocation
+const UNSUPPORTED_WGSL_BUILTINS = new Set([1, 9, 10, 16, 23, 4424, 4425, 4426]); // PointSize, Layer, ViewportIndex, PointCoord, HelperInvocation, BaseVertex, BaseInstance, DrawIndex
 const SC_INPUT = 1;
 const SC_OUTPUT = 3;
 const SC_PRIVATE = 6;
 const STORAGE_UNIFORM_CONSTANT = 0;
+const DEC_INDEX = 32;
 const DEC_BINDING = 33;
 const DEC_DESCRIPTOR_SET = 34;
 
@@ -357,6 +360,8 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   }
 
   let hasDemote = false;
+  let hasDrawParameters = false;
+  let hasBlendSrcZero = false;
   let hasIsHelperInvocation = false;
   let boolTypeId = 0;
   let constFalseId = 0;
@@ -373,10 +378,19 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     if (wc === 0 || idx + wc > wordCountTotal) return spv;
     if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION) {
       hasDemote = true;
+    } else if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DRAW_PARAMETERS) {
+      hasDrawParameters = true;
     } else if (op === OP_EXTENSION && wc >= 2) {
-      if (decodeSpirvLiteralString(words, idx + 1, idx + wc) === "SPV_EXT_demote_to_helper_invocation") {
+      const extName = decodeSpirvLiteralString(words, idx + 1, idx + wc);
+      if (extName === "SPV_EXT_demote_to_helper_invocation") {
         hasDemote = true;
+      } else if (extName === "SPV_KHR_shader_draw_parameters") {
+        hasDrawParameters = true;
       }
+    } else if (op === OP_DECORATE && wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) {
+      hasBlendSrcZero = true;
+    } else if (op === OP_MEMBER_DECORATE && wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) {
+      hasBlendSrcZero = true;
     } else if (op === OP_DEMOTE_TO_HELPER_INVOCATION) {
       hasDemote = true;
     } else if (op === OP_IS_HELPER_INVOCATION_EXT) {
@@ -430,7 +444,7 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     idx += wc;
   }
 
-  if (!hasDemote && demotedVars.size === 0) {
+  if (!hasDemote && !hasDrawParameters && !hasBlendSrcZero && demotedVars.size === 0) {
     return spv;
   }
 
@@ -473,15 +487,26 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       }
     }
 
-    if (op === OP_CAPABILITY && wc >= 2 && words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION) {
+    if (
+      op === OP_CAPABILITY &&
+      wc >= 2 &&
+      (words[idx + 1] === CAP_DEMOTE_TO_HELPER_INVOCATION || words[idx + 1] === CAP_DRAW_PARAMETERS)
+    ) {
       idx += wc;
       continue;
     }
-    if (
-      op === OP_EXTENSION &&
-      wc >= 2 &&
-      decodeSpirvLiteralString(words, idx + 1, idx + wc) === "SPV_EXT_demote_to_helper_invocation"
-    ) {
+    if (op === OP_EXTENSION && wc >= 2) {
+      const extName = decodeSpirvLiteralString(words, idx + 1, idx + wc);
+      if (extName === "SPV_EXT_demote_to_helper_invocation" || extName === "SPV_KHR_shader_draw_parameters") {
+        idx += wc;
+        continue;
+      }
+    }
+    if (op === OP_DECORATE && wc >= 4 && words[idx + 2] === DEC_INDEX && words[idx + 3] === 0) {
+      idx += wc;
+      continue;
+    }
+    if (op === OP_MEMBER_DECORATE && wc >= 5 && words[idx + 3] === DEC_INDEX && words[idx + 4] === 0) {
       idx += wc;
       continue;
     }

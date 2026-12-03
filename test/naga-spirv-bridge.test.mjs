@@ -11,6 +11,7 @@ import {
   createNagaSpirvCompiler,
   lowerPushConstantsWgsl,
   remapPushConstantGroupWgsl,
+  sanitizeSpirvForWebGpu,
   splitCombinedImageSamplers,
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import {
@@ -605,4 +606,40 @@ test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_pu
   // 5. Invalid newGroup (-1 / null) is a safe no-op
   assert.equal(remapPushConstantGroupWgsl(inlineWgsl, 2, -1), inlineWgsl);
   assert.equal(remapPushConstantGroupWgsl(inlineWgsl, 2, null), inlineWgsl);
+});
+
+test("sanitizeSpirvForWebGpu strips DrawParameters capability/extension/BuiltIn BaseVertex so naga compiles DXVK VS", () => {
+  const vs = `#version 450
+#extension GL_ARB_shader_draw_parameters : require
+layout(location = 0) in vec2 aPos;
+layout(location = 0) out vec4 vColor;
+void main() {
+  float bv = float(gl_BaseVertexARB);
+  gl_Position = vec4(aPos, bv * 0.0, 1.0);
+  vColor = vec4(1.0, 0.0, 0.0, 1.0);
+}
+`;
+  const rawSpv = compileGlslToSpirv(vs, "vert");
+  const rawWords = new Uint32Array(rawSpv.buffer, rawSpv.byteOffset, rawSpv.byteLength >>> 2);
+  assert.ok(Array.from(rawWords).includes((2 << 16) | 17), "raw SPIR-V has OpCapability");
+  const sanitized = sanitizeSpirvForWebGpu(rawSpv);
+  assert.ok(sanitized.byteLength < rawSpv.byteLength, "sanitized SPIR-V stripped DrawParameters");
+  const wgsl = nagaCompile(sanitized);
+  assert.match(wgsl, /@vertex/);
+  assert.match(wgsl, /@builtin\(position\)/);
+});
+
+test("sanitizeSpirvForWebGpu strips Index 0 (blend_src) decoration so naga compiles DXVK PS", () => {
+  const fsSrc = `#version 450
+layout(location = 0) in vec4 vColor;
+layout(location = 0, index = 0) out vec4 fragColor;
+void main() {
+  fragColor = vColor;
+}
+`;
+  const rawSpv = compileGlslToSpirv(fsSrc, "frag");
+  const sanitized = sanitizeSpirvForWebGpu(rawSpv);
+  const wgsl = nagaCompile(sanitized);
+  assert.match(wgsl, /@fragment/);
+  assert.doesNotMatch(wgsl, /@blend_src/);
 });

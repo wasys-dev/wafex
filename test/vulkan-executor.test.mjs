@@ -485,8 +485,8 @@ test("Vulkan WebGPU executor handles swapchain resize/configure, multiple QUEUE_
 
   exec.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 1 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 90, stageHint: "compute", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
-    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 91, moduleId: 90 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 90, stageHint: "compute", code: new TextEncoder().encode("// WGSL\n@compute @workgroup_size(1) fn main() {}") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 91, csModuleId: 90 },
     { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 91 },
     { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
     { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
@@ -2955,8 +2955,8 @@ test("VulkanWebGPUExecutor multi-submit compute+graphics and swapchain resize pr
 
   exec.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: "compute", code: new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]) },
-    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, moduleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: "compute", code: new TextEncoder().encode("// WGSL\n@compute @workgroup_size(1) fn main() {}") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 2, csModuleId: 1 },
     { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 3, vertModuleId: 1, fragModuleId: 1 },
     { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 2 },
     { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 1, groupY: 1, groupZ: 1 },
