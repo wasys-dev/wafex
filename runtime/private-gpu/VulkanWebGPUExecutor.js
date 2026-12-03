@@ -21,6 +21,38 @@ const VK_TOPOLOGIES = Object.freeze([
   "triangle-list",
   "triangle-strip",
 ]);
+const VK_BLEND_FACTORS = Object.freeze([
+  "zero",
+  "one",
+  "src",
+  "one-minus-src",
+  "dst",
+  "one-minus-dst",
+  "src-alpha",
+  "one-minus-src-alpha",
+  "dst-alpha",
+  "one-minus-dst-alpha",
+  "constant",
+  "one-minus-constant",
+  "constant",
+  "one-minus-constant",
+  "src-alpha-saturated",
+  "one",
+  "zero",
+  "src-alpha",
+  "one-minus-src-alpha",
+]);
+const VK_BLEND_OPS = Object.freeze([
+  "add",
+  "subtract",
+  "reverse-subtract",
+  "min",
+  "max",
+]);
+const DEFAULT_ALPHA_BLEND = Object.freeze({
+  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+  alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+});
 
 export const FexGpuVulkanOpcode = Object.freeze({
   VK_CREATE_INSTANCE: 0x100,
@@ -1568,6 +1600,8 @@ export function createVulkanWebGPUExecutor({
       depthWriteEnable: null,
       depthCompare: null,
       stencilTestEnable: null,
+      blendEnable: null,
+      colorWriteMask: null,
       vertexStrides: null,
     });
     let dynamicState = resetDynamicState();
@@ -2182,7 +2216,9 @@ export function createVulkanWebGPUExecutor({
         if (typeof targetPipeline?.getBindGroupLayout !== "function") {
           return;
         }
+        const canUseFastBgCache = isCompute || activeRenderPassImageIds.length === 0;
         if (
+          canUseFastBgCache &&
           bg.lastPipeline === targetPipeline &&
           bg.lastSetIndex === setIndex &&
           bg.lastGpuBindGroup
@@ -2195,7 +2231,8 @@ export function createVulkanWebGPUExecutor({
             perSet = new Map();
             bg.gpuBindGroups.set(targetPipeline, perSet);
           }
-          boundObj = perSet.get(setIndex);
+          let hadRttConflict = false;
+          boundObj = canUseFastBgCache ? perSet.get(setIndex) : null;
           if (boundObj) {
             state.stats.bindGroupCacheHits++;
           } else {
@@ -2236,10 +2273,17 @@ export function createVulkanWebGPUExecutor({
                   }
                 } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
                   const isStorage = spec.kind === "storageTexture";
-                  const realView =
-                    e && (e.kind === "textureView" || e.kind === "storageTextureView")
-                      ? resolveImageView(e.viewId)
-                      : null;
+                  const rawViewId =
+                    e && (e.kind === "textureView" || e.kind === "storageTextureView") ? e.viewId : 0;
+                  const viewImgId = rawViewId ? state.imageViewMeta.get(rawViewId)?.imageId : 0;
+                  const rttConflict =
+                    !isCompute &&
+                    rawViewId &&
+                    activeRenderPassImageIds.length > 0 &&
+                    (activeRenderPassImageIds.includes(rawViewId) ||
+                      (viewImgId && activeRenderPassImageIds.includes(viewImgId)));
+                  if (rttConflict) hadRttConflict = true;
+                  const realView = !rttConflict && rawViewId ? resolveImageView(rawViewId) : null;
                   const view = realView ?? getDummyTextureView(spec.dim, isStorage);
                   if (view) {
                     entries.push({ binding, resource: view });
@@ -2303,14 +2347,18 @@ export function createVulkanWebGPUExecutor({
                 return;
               }
             }
-            perSet.set(setIndex, boundObj);
+            if (!hadRttConflict) {
+              perSet.set(setIndex, boundObj);
+            }
             if (state.stats.swapchainPresents < 1) {
               logGpuTrace(`bg pipe=${activeEntry?.pipelineId ?? 0} set=${setIndex} sig=${sigParts.join("|")}`);
             }
           }
-          bg.lastPipeline = targetPipeline;
-          bg.lastSetIndex = setIndex;
-          bg.lastGpuBindGroup = boundObj;
+          if (!hadRttConflict) {
+            bg.lastPipeline = targetPipeline;
+            bg.lastSetIndex = setIndex;
+            bg.lastGpuBindGroup = boundObj;
+          }
         }
       } else if ((bg.entriesByBinding?.size ?? 0) === 0 && typeof device.createBindGroup === "function") {
         return;
@@ -2452,7 +2500,9 @@ export function createVulkanWebGPUExecutor({
         dynamicState.depthTestEnable !== null ||
         dynamicState.depthWriteEnable !== null ||
         dynamicState.depthCompare !== null ||
-        dynamicState.stencilTestEnable !== null;
+        dynamicState.stencilTestEnable !== null ||
+        dynamicState.blendEnable !== null ||
+        dynamicState.colorWriteMask !== null;
       if (!hasOverride) {
         if (activeGraphicsPipeline !== entry.pipeline || (pass === renderPass && passLastPipeline !== entry.pipeline)) {
           onGraphicsPipelineChanged(pass, entry, entry.pipeline);
@@ -2474,7 +2524,7 @@ export function createVulkanWebGPUExecutor({
       const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
       const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
       const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2515,6 +2565,22 @@ export function createVulkanWebGPUExecutor({
           }
         }
         const isIntTarget = Boolean(activeRenderPassFormat && /(?:uint|sint)$/.test(activeRenderPassFormat));
+        const applyTargetDynOverrides = (t, targetFmt) => {
+          if (!t) return null;
+          let next = { ...t, ...(targetFmt ? { format: targetFmt } : {}) };
+          const fmtToCheck = next.format || activeRenderPassFormat || "";
+          const isInt = /(?:uint|sint)$/.test(fmtToCheck);
+          if (isInt || dynamicState.blendEnable === false) {
+            delete next.blend;
+          } else if (dynamicState.blendEnable === true && !next.blend) {
+            next.blend = DEFAULT_ALPHA_BLEND;
+          }
+          if (dynamicState.colorWriteMask !== null) {
+            if (dynamicState.colorWriteMask === 0xf) delete next.writeMask;
+            else next.writeMask = dynamicState.colorWriteMask;
+          }
+          return next;
+        };
         let fragment = base.fragment;
         if (mrtTargetsMismatch && base.fragment?.targets) {
           if (activeRenderPassFormats.length === 0) {
@@ -2525,24 +2591,21 @@ export function createVulkanWebGPUExecutor({
               targets: activeRenderPassFormats.map((fmt, i) => {
                 if (!fmt) return null;
                 const tpl = base.fragment.targets[i] ?? base.fragment.targets[0] ?? { format: fmt };
-                if (/(?:uint|sint)$/.test(fmt)) {
-                  const { blend: _ignoredBlend, ...rest } = tpl;
-                  return { ...rest, format: fmt };
-                }
-                return { ...tpl, format: fmt };
+                return applyTargetDynOverrides(tpl, fmt);
               }),
             };
           }
-        } else if (needsFormatOverride && base.fragment?.targets) {
+        } else if (
+          (needsFormatOverride ||
+            dynamicState.blendEnable !== null ||
+            dynamicState.colorWriteMask !== null) &&
+          base.fragment?.targets
+        ) {
           fragment = {
             ...base.fragment,
-            targets: base.fragment.targets.map((t) => {
-              if (isIntTarget) {
-                const { blend: _ignoredBlend, ...rest } = t;
-                return { ...rest, format: activeRenderPassFormat };
-              }
-              return { ...t, format: activeRenderPassFormat };
-            }),
+            targets: base.fragment.targets.map((t) =>
+              applyTargetDynOverrides(t, needsFormatOverride ? activeRenderPassFormat : null),
+            ),
           };
         }
         let vertex =
@@ -3130,7 +3193,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW: {
           const tex = getImageFast(cmd.imageId);
+          const texMeta = state.imageMeta.get(cmd.imageId);
           state.imageViews.set(cmd.viewId, tex?.createView ? tex.createView() : {});
+          if (cmd.imageId) {
+            state.imageViewMeta.set(cmd.viewId, {
+              imageId: cmd.imageId,
+              format: texMeta?.format,
+              width: texMeta?.width,
+              height: texMeta?.height,
+            });
+          }
           if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
         }
@@ -3192,6 +3264,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           state.imageViews.set(cmd.viewId, view);
           state.imageViewMeta.set(cmd.viewId, {
+            imageId: cmd.imageId,
             format: usedFallbackView ? texFmt : (formatAllowed ? mappedFmt : texFmt),
             width: texMeta?.width,
             height: texMeta?.height,
@@ -3570,23 +3643,42 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             topoBits === 1 ? "triangle-strip" : topoBits === 2 ? "line-list" : "triangle-list";
           const frontFaceCw = (pFlags & 8) !== 0;
           const targetFormat = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat ?? format;
-          const colorTarget = alphaBlend
-            ? {
-                format: targetFormat,
-                blend: {
-                  color: {
-                    srcFactor: "src-alpha",
-                    dstFactor: "one-minus-src-alpha",
-                    operation: "add",
-                  },
-                  alpha: {
-                    srcFactor: "one",
-                    dstFactor: "one-minus-src-alpha",
-                    operation: "add",
-                  },
-                },
-              }
-            : { format: targetFormat };
+          const blendOn = Boolean(cmd.blendEnable) || alphaBlend;
+          const isIntColorFmt = /(?:uint|sint)$/.test(targetFormat);
+          let blendDesc;
+          if (blendOn && !isIntColorFmt) {
+            const colorOp = VK_BLEND_OPS[cmd.colorBlendOp] ?? "add";
+            const alphaOp = VK_BLEND_OPS[cmd.alphaBlendOp] ?? "add";
+            const colorMinMax = colorOp === "min" || colorOp === "max";
+            const alphaMinMax = alphaOp === "min" || alphaOp === "max";
+            blendDesc = {
+              color: {
+                srcFactor: colorMinMax
+                  ? "one"
+                  : (VK_BLEND_FACTORS[cmd.srcColorBlendFactor] ?? "src-alpha"),
+                dstFactor: colorMinMax
+                  ? "one"
+                  : (VK_BLEND_FACTORS[cmd.dstColorBlendFactor] ?? "one-minus-src-alpha"),
+                operation: colorOp,
+              },
+              alpha: {
+                srcFactor: alphaMinMax
+                  ? "one"
+                  : (VK_BLEND_FACTORS[cmd.srcAlphaBlendFactor] ?? "one"),
+                dstFactor: alphaMinMax
+                  ? "one"
+                  : (VK_BLEND_FACTORS[cmd.dstAlphaBlendFactor] ?? "one-minus-src-alpha"),
+                operation: alphaOp,
+              },
+            };
+          }
+          const writeMask =
+            cmd.colorWriteMask !== undefined ? (cmd.colorWriteMask & 0xf) : 0xf;
+          const colorTarget = {
+            format: targetFormat,
+            ...(blendDesc ? { blend: blendDesc } : {}),
+            ...(writeMask !== 0xf ? { writeMask } : {}),
+          };
           const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
           let targetCount = 1;
           if (typeof fs?.wgsl === "string") {
@@ -4326,6 +4418,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             case 7:
               if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
               dynamicState.vertexStrides.set(cmd.value0, (cmd.value1 >>> 0) & ~3);
+              break;
+            case 8:
+              dynamicState.blendEnable = Boolean(cmd.value0);
+              break;
+            case 9:
+              dynamicState.colorWriteMask = cmd.value0 & 0xf;
               break;
             default:
               break;

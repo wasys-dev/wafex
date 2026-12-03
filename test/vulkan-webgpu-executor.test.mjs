@@ -3950,3 +3950,155 @@ test("VulkanWebGPUExecutor clamps negative/oversized viewport & scissor to activ
   assert.deepEqual(setIbCalls, [{ size: 16, fmt: "uint16", off: 4 }]);
   assert.deepEqual(drawIdxCalls, [{ ic: 6, inc: 3, fi: 2, vo: -2, fin: 4 }]);
 });
+
+test("VulkanWebGPUExecutor maps full alpha blend factors/ops, guards RTT self-sampling, and runs multi-object DrawIndexed in one pass", () => {
+  const createdTextures = [];
+  const createdPipelines = [];
+  const createdBindGroups = [];
+  const passOps = [];
+
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var<uniform> ubo: vec4<f32>;\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p + ubo.xyz, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(1) var tex0: texture_2d<f32>;\n@group(0) @binding(2) var smp0: sampler;\n@fragment fn main() -> @location(0) vec4<f32> { return textureSample(tex0, smp0, vec2<f32>(0.5)); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return {
+        ...desc,
+        width: desc.size[0],
+        height: desc.size[1],
+        createView: (vd) => ({ label: `view:${desc.size[0]}x${desc.size[1]}`, vd }),
+        destroy: () => {},
+      };
+    },
+    createSampler: () => ({ label: "smp" }),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: (idx, bg, dyn) => passOps.push(["bg", idx, bg.entries?.[1]?.resource?.label ?? "?", dyn ? [...dyn] : null]),
+        setVertexBuffer: (slot, buf, off) => passOps.push(["vb", slot, buf.size, off]),
+        setIndexBuffer: (buf, fmt, off) => passOps.push(["ib", fmt, off]),
+        drawIndexed: (ic, inc, fi, vo, fin) => passOps.push(["drawIdx", ic, inc, fi, vo, fin]),
+        end: () => passOps.push(["end"]),
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 128, height: 128, createView: () => ({ label: "sc" }) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    // Full blend mapping: color subtract (src-alpha, one), alpha min (clamped to one, one), writeMask 0x7
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 10,
+      vsModuleId: 1,
+      fsModuleId: 2,
+      vertexStride: 12,
+      attribMask: 1,
+      blendEnable: 1,
+      srcColorBlendFactor: 6,
+      dstColorBlendFactor: 1,
+      colorBlendOp: 1,
+      srcAlphaBlendFactor: 10,
+      dstAlphaBlendFactor: 11,
+      alphaBlendOp: 3,
+      colorWriteMask: 0x7,
+    },
+    // Offscreen RTT image (64x64) + viewId=20 + sampler=1
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 20, imageId: 10, vkFormat: 0, aspectMask: 1, viewType: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2 },
+    // Buffers for multi-object draw
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 512, usage: 0x10 }, // UBO
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },  // VB1
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 128, usage: 0x80 }, // VB2
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 32, usage: 0x40 },  // IB1
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 64, usage: 0x40 },  // IB2
+    // BindGroup 30: UBO + RTT viewId=20 + sampler=1
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 0, flags: 0, bufferId: 1, bufferOffset: 0, range: 256 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 1, flags: 16, bufferId: 20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 30, layoutId: 0, binding: 2, flags: 8, bufferOffset: 1 },
+
+    // Pass 1: RTT offscreen render to imageId=10; accidentally binding groupId=30 (which references viewId=20 of imageId=10) must use dummy view
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 10, width: 64, height: 64, flags: 1, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 30, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 4, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+
+    // Pass 2: Swapchain render sampling RTT viewId=20, with 2 objects (dynamic UBO offset 0 -> 256, VB/IB switch, dynamic blend off + writeMask 0x5)
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 128, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    // Object 1
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 30, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 4, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    // Object 2: disable blend + writeMask=0x5, switch dynOffset=256, VB3@16, IB5@8 (uint32)
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 8, value0: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 9, value0: 0x5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 30, flags: 2, dynamicOffset: 256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 3, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 5, offsetBytes: 8, indexType: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 12, instanceCount: 2, firstIndex: 3, vertexOffset: 1, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  // Verify static blend mapping
+  const t0 = createdPipelines[0].desc.fragment.targets[0];
+  assert.deepEqual(t0.blend, {
+    color: { srcFactor: "src-alpha", dstFactor: "one", operation: "subtract" },
+    alpha: { srcFactor: "one", dstFactor: "one", operation: "min" },
+  });
+  assert.equal(t0.writeMask, 0x7);
+
+  // Verify dynamic blendEnable=false + colorWriteMask=0x5 variant
+  const tDyn = createdPipelines[1].desc.fragment.targets[0];
+  assert.equal(tDyn.blend, undefined);
+  assert.equal(tDyn.writeMask, 0x5);
+
+  // Verify RTT texture has TEXTURE_BINDING (0x04) | RENDER_ATTACHMENT (0x10)
+  const rttTex = createdTextures.find((t) => t.size[0] === 64 && t.size[1] === 64);
+  assert.ok(rttTex);
+  assert.equal((rttTex.usage & 0x14), 0x14);
+
+  // Pass 1 used dummy 1x1 view due to RTT conflict; Pass 2 sampled real 64x64 RTT view
+  const bgOps = passOps.filter((op) => op[0] === "bg");
+  assert.equal(bgOps[0][2], "view:1x1");
+  assert.equal(bgOps[1][2], "view:64x64");
+  assert.deepEqual(bgOps[1][3], [0]);
+  assert.deepEqual(bgOps[2][3], [256]);
+
+  // Pass 2 drew both objects with switched VB/IB
+  const drawOps = passOps.filter((op) => op[0] === "drawIdx");
+  assert.equal(drawOps.length, 3);
+  assert.deepEqual(drawOps[2], ["drawIdx", 12, 2, 3, 1, 0]);
+});
