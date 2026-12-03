@@ -2431,7 +2431,20 @@ export function createVulkanWebGPUExecutor({
         if (typeof targetPipeline?.getBindGroupLayout !== "function") {
           return;
         }
-        const canUseFastBgCache = isCompute || activeRenderPassImageIds.length === 0;
+        const bgHasRttConflict = () => {
+          if (activeRenderPassImageIds.length === 0 || !(bg.entriesByBinding instanceof Map)) {
+            return false;
+          }
+          for (const e of bg.entriesByBinding.values()) {
+            if (e?.kind !== "textureView") continue;
+            const imgId = state.imageViewMeta.get(e.viewId)?.imageId ?? e.viewId;
+            if (activeRenderPassImageIds.includes(imgId)) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const canUseFastBgCache = isCompute || !bgHasRttConflict();
         if (
           canUseFastBgCache &&
           bg.lastPipeline === targetPipeline &&

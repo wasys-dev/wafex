@@ -7806,3 +7806,76 @@ test("VulkanWebGPUExecutor strips blend on rgba32float target without float32-bl
   assert.deepEqual(scissors[0], [0, 10, 64, 54]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor hits fast GPUBindGroup cache inside RTT render pass when descriptor set has no RTT conflict and skips redundant setBindGroup", () => {
+  let createBgCount = 0;
+  const setBgCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({
+      getBindGroupLayout: () => ({}),
+    }),
+    createBindGroup: () => {
+      createBgCount++;
+      return { id: createBgCount };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (setIdx, bg, dyn) => setBgCalls.push({ setIdx, bg, dyn: dyn ? [...dyn] : null }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+    nagaCompile: () => "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x08 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, entries: [{ binding: 0, kind: "buffer", bufferId: 1, offset: 0, range: 64 }] },
+    // Round 1 RTT pass: creates bind group once, binds once, second identical bind is skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [10], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    // Round 2 RTT pass: hits fast bg.lastGpuBindGroup cache without calling createBindGroup again
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [10], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(createBgCount, 1);
+  assert.equal(setBgCalls.length, 2);
+  assert.equal(ex.getStats().bindGroupCacheHits >= 1, true);
+  ex.destroy();
+});
