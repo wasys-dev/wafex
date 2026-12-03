@@ -78,6 +78,8 @@ def _extract_wasm_traps(summary: dict[str, object]) -> list[str]:
         sources.extend(str(f) for f in failures)
     if isinstance(summary.get("console_text"), str):
         sources.append(summary["console_text"])
+    if isinstance(summary.get("log_text"), str):
+        sources.append(summary["log_text"])
     rounds = summary.get("rounds")
     if isinstance(rounds, list):
         for r in rounds:
@@ -608,7 +610,7 @@ def format_markdown_report(
                 if has_round_cc:
                     d_cells.append(_format_code_cache_cell(d.get("codeCacheStats")))
                 lines.append("| " + " | ".join(d_cells) + " |")
-    failed_rows = [row for row in rows if not row["ok"] and row["failures"]]
+    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps"))]
     if failed_rows:
         lines.extend(["", "## Failures"])
         for row in failed_rows:
@@ -618,7 +620,10 @@ def format_markdown_report(
                 if len(one_line) > 240:
                     one_line = one_line[:237] + "..."
                 cleaned.append(one_line)
-            lines.append(f"- `{row['run']}`: {'; '.join(cleaned)}")
+            if cleaned:
+                lines.append(f"- `{row['run']}`: {'; '.join(cleaned)}")
+            else:
+                lines.append(f"- `{row['run']}`: failed")
             for trap in row.get("wasm_traps") or []:
                 lines.append(f"  - wasm_trap: `{trap}`")
     dashboard = agg.get("category_dashboard") or []
