@@ -619,6 +619,53 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertAlmostEqual(rows["lazy_materialize_ms"]["optimized"], 420.5)
             self.assertAlmostEqual(rows["lazy_materialize_ms"]["delta"], 420.5)
 
+    def test_compare_rounds1_vs_rounds2_with_slow_sys_and_sample(self) -> None:
+        r1_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=6.0 explorer_s=30.0 app_s=80.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=200 sys=202 mod=libc.so.6+0x1",
+                "[+  2.00s] [fex-sample] tid=1 dt_ms=400 mod=ntdll.so+0x2",
+                'CODE_CACHE_SUMMARY: {"hitRate": 0.1, "round1_idb_committed": 10}',
+            ]
+        )
+        r2_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=6.0 explorer_s=30.0 app_s=80.0",
+                "[+  1.00s] [fex-slow-sys] tid=1 ms=50 sys=202 mod=libc.so.6+0x1",
+                "[+  2.00s] [fex-sample] tid=1 dt_ms=100 mod=ntdll.so+0x2",
+                "[+  3.00s] [fex-sample] tid=1 dt_ms=100 mod=libc.so.6+0x3",
+                "DXVK_TIMING xwayland_s=3.0 explorer_s=12.0 app_s=25.0",
+                'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "round1_idb_committed": 16, "round2_hydrated": 2048}',
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "r1.log"
+            op = Path(tmp) / "r2.log"
+            bp.write_text(r1_log, encoding="utf-8")
+            op.write_text(r2_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertAlmostEqual(rows["app_s"]["baseline"], 80.0)
+            self.assertAlmostEqual(rows["app_s"]["optimized"], 25.0)
+            self.assertAlmostEqual(rows["app_s"]["delta"], -55.0)
+            self.assertEqual(rows["slow_sys_ms"]["baseline"], 200)
+            self.assertEqual(rows["slow_sys_ms"]["optimized"], 50)
+            self.assertEqual(rows["slow_sys_ms"]["delta"], -150)
+            self.assertEqual(rows["sample_hits"]["baseline"], 1)
+            self.assertEqual(rows["sample_hits"]["optimized"], 2)
+            self.assertEqual(rows["sample_hits"]["delta"], 1)
+            self.assertEqual(rows["round2_hydrated"]["baseline"], None)
+            self.assertEqual(rows["round2_hydrated"]["optimized"], 2048)
+            self.assertEqual(rows["round2_hydrated"]["delta"], None)
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("| `round2_hydrated` | - | 2048entries | - | - |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
