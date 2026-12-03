@@ -705,3 +705,87 @@ test("PersistentCodeCache isolates abiKey and auto-evicts version-mismatched and
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache get() refreshes LRU order and evicts oldest entry from memory and IndexedDB on maxEntries overflow", async () => {
+  const m1 = makeWasm64Module(51n);
+  const m2 = makeWasm64Module(52n);
+  const m3 = makeWasm64Module(53n);
+  const mod1 = new WebAssembly.Module(m1);
+  const mod2 = new WebAssembly.Module(m2);
+  const mod3 = new WebAssembly.Module(m3);
+  const deletedKeys = [];
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = { result: [], onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  delete(key) {
+                    deletedKeys.push(key);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  clear() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({ dbName: "w126c-lru-test", maxEntries: 2 });
+    await cache.ready;
+    assert.equal(cache.getStats().maxEntries, 2);
+
+    cache.set("k1", mod1, m1);
+    cache.set("k2", mod2, m2);
+    // Refresh k1 via get() so k2 becomes the LRU entry
+    assert.equal(cache.get("k1"), mod1);
+
+    // Adding k3 must evict k2 (oldest), keeping k1 and k3
+    cache.set("k3", mod3, m3);
+    await cache.flush();
+
+    assert.equal(cache.get("k1"), mod1);
+    assert.equal(cache.get("k2"), undefined);
+    assert.equal(cache.get("k3"), mod3);
+    assert.deepEqual(deletedKeys, ["k2"]);
+    assert.equal(cache.getStats().entries, 2);
+    assert.equal(cache.getStats().evictions, 1);
+
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

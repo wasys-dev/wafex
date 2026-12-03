@@ -535,6 +535,7 @@ export function createPersistentCodeCache({
       misses,
       hitRate: lookups > 0 ? hits / lookups : 0,
       entries: mem.size,
+      maxEntries: cap,
       bytesSaved,
       evictions,
       compileCount,
