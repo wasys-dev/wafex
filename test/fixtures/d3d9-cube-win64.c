@@ -13,6 +13,10 @@
 #define D3D9_WINDOW_SIZE 256
 #endif
 
+#ifndef D3D9_DYNAMIC_VB
+#define D3D9_DYNAMIC_VB 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -391,10 +395,17 @@ void mainCRTStartup(void) {
 
   const DWORD fvf = 0x142u; /* D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1 */
   IDirect3DVertexBuffer9* vb = NULL;
+#if D3D9_DYNAMIC_VB
+  hr = dev->lpVtbl->CreateVertexBuffer(dev, sizeof(verts), 0x208u /* D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY */, fvf, 0 /* D3DPOOL_DEFAULT */, &vb, NULL);
+  if (hr < 0 || !vb) fail_hr("RESOURCES", hr, 3);
+  void* vb_ptr = NULL;
+  hr = vb->lpVtbl->Lock(vb, 0, sizeof(verts), &vb_ptr, 0x2000u /* D3DLOCK_DISCARD */);
+#else
   hr = dev->lpVtbl->CreateVertexBuffer(dev, sizeof(verts), 0, fvf, 1 /* MANAGED */, &vb, NULL);
   if (hr < 0 || !vb) fail_hr("RESOURCES", hr, 3);
   void* vb_ptr = NULL;
   hr = vb->lpVtbl->Lock(vb, 0, sizeof(verts), &vb_ptr, 0);
+#endif
   if (hr < 0 || !vb_ptr) fail_hr("RESOURCES", hr, 3);
   memcpy(vb_ptr, verts, sizeof(verts));
   vb->lpVtbl->Unlock(vb);
@@ -470,6 +481,16 @@ void mainCRTStartup(void) {
     D3DMATRIX world;
     mat4_mul(&world, &ry, &rx);
     dev->lpVtbl->SetTransform(dev, 256 /* D3DTS_WORLD */, &world);
+
+#if D3D9_DYNAMIC_VB
+    {
+      void* dyn_ptr = NULL;
+      hr = vb->lpVtbl->Lock(vb, 0, sizeof(verts), &dyn_ptr, 0x2000u /* D3DLOCK_DISCARD */);
+      if (hr < 0 || !dyn_ptr) fail_hr("RENDER", hr, 4);
+      memcpy(dyn_ptr, verts, sizeof(verts));
+      vb->lpVtbl->Unlock(vb);
+    }
+#endif
 
     hr = dev->lpVtbl->Clear(dev, 0, NULL, 3 /* TARGET | ZBUFFER */, 0xFF102040u, 1.0f, 0);
     if (hr < 0) fail_hr("RENDER", hr, 4);
