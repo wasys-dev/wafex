@@ -92,9 +92,6 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (bytes > capacity || size > capacity - bytes) return 0n;
 
     try {
-      // Reserve the map entry before publishing the slots. The arena copies
-      // the view synchronously and cannot execute module code in publish.
-      record.generations.set(key, undefined);
       const view = new Uint8Array(buffer, Number(bytes), Number(size));
       const lease = record.arena.publish(view, count);
       record.generations.set(key, lease);
@@ -103,11 +100,6 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
       record.lastGenLease = lease;
       return BigInt(lease.firstSlot);
     } catch {
-      record.generations.delete(key);
-      if (record.lastGenKey === key) {
-        record.lastGenKey = -1;
-        record.lastGenLease = null;
-      }
       return 0n;
     }
   }

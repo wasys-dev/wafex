@@ -722,3 +722,39 @@ test('GeneratedCodeArena reuses cached beforeCompile options across varying func
   arena.close();
   await innerCache.close();
 });
+
+test('GeneratedCodeImports recovers cleanly when codeCache.getOrCompile throws and allows retrying same generation key', () => {
+  const memory = testMemory();
+  const mod = generatedModule([add(4)]);
+  let shouldThrow = true;
+  const flakyCache = {
+    getOrCompile(bytes, opts) {
+      if (shouldThrow) throw new Error('transient codeCache failure');
+      const owned = opts?.takeOwnership ? bytes : new Uint8Array(bytes);
+      opts?.beforeCompile?.(owned);
+      return new WebAssembly.Module(owned);
+    },
+    getStats: () => ({}),
+  };
+
+  const g = createGeneratedCodeImports({
+    memory,
+    maxSlots: 4,
+    maxBytes: 4096,
+    maxArenas: 1,
+    codeCache: flakyCache,
+  });
+  const h = g.imports.fex_jit_v1;
+  const a = h.create();
+  new Uint8Array(memory.buffer).set(mod, 1024);
+
+  // First publish with generation=1 fails inside codeCache -> returns 0n without advancing lastGeneration
+  assert.equal(h.publish(a, 1, 1024n, BigInt(mod.byteLength), 1), 0n);
+  assert.throws(() => h.invoke(a, 1, 0, 5n), TypeError);
+
+  // Retrying the exact same generation=1 succeeds once codeCache recovers
+  shouldThrow = false;
+  assert.equal(h.publish(a, 1, 1024n, BigInt(mod.byteLength), 1), 1n);
+  assert.equal(h.invoke(a, 1, 0, 5n), 9n);
+  g.retire();
+});
