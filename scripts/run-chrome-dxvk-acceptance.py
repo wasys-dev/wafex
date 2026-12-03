@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import base64
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,53 @@ DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
+MILESTONE_SUBSTRINGS = (
+    "DXVK_XWAYLAND_READY",
+    "DXVK_EXPLORER_READY",
+    "WINE_READY_OK",
+    "DX9_",
+    "DX11_",
+    "DXVK_APP_EXIT",
+    "[fex-gpu-trace]",
+    "uncapturederror",
+    "::vm-test::",
+)
+
+
+def format_milestone_line(line: str, elapsed_s: float) -> str | None:
+    if any(tok in line for tok in MILESTONE_SUBSTRINGS):
+        return f"[+{elapsed_s:7.2f}s] {line}"
+    return None
+
+
+def round_png_path(capture_png: Path, round_num: int) -> Path:
+    suffix = capture_png.suffix or ".png"
+    return capture_png.with_name(f"{capture_png.stem}.round{round_num}{suffix}")
+
+
+_VERIFY_PIXELS_MOD = None
+
+
+def _get_verify_pixels_module():
+    global _VERIFY_PIXELS_MOD
+    if _VERIFY_PIXELS_MOD is None:
+        mod_path = Path(__file__).resolve().parent / "verify-triangle-pixels.py"
+        spec = importlib.util.spec_from_file_location("verify_triangle_pixels", mod_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Cannot load {mod_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _VERIFY_PIXELS_MOD = mod
+    return _VERIFY_PIXELS_MOD
+
+
+def verify_triangle_png_file(png_path: Path) -> dict[str, object]:
+    try:
+        mod = _get_verify_pixels_module()
+        width, height, rgb = mod.load_image_rgb(png_path)
+        return mod.verify_triangle_pixels(width, height, rgb)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "path": str(png_path)}
 
 
 def parse_gpu_presents(gpu_status: str | None, fallback: int | None = None) -> int:
@@ -117,6 +165,14 @@ def _evaluate_single_round(
 
     if profile in TRIANGLE_PROFILES and mode == "accept":
         _evaluate_geometry_check(r.get("geometry_check"), prefix, failures)
+        pixel_check = r.get("pixel_check")
+        if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
+            pixel_check = verify_triangle_png_file(Path(r["png_path"]))
+            r["pixel_check"] = pixel_check
+        if pixel_check is not None:
+            if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
+                err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
+                failures.append(f"{prefix}pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
 
 
 def evaluate_acceptance(
@@ -187,6 +243,14 @@ def evaluate_acceptance(
 
         if profile in TRIANGLE_PROFILES and mode == "accept" and "geometry_check" in payload:
             _evaluate_geometry_check(payload.get("geometry_check"), "", failures)
+        if profile in TRIANGLE_PROFILES and mode == "accept":
+            pixel_check = payload.get("pixel_check")
+            if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
+                pixel_check = verify_triangle_png_file(Path(payload["png_path"]))
+                payload["pixel_check"] = pixel_check
+            if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
+                err_detail = pixel_check.get("error") if isinstance(pixel_check, dict) else "invalid pixel_check"
+                failures.append(f"pixel_check failed: {err_detail or 'verify_triangle_pixels returned ok=False'}")
 
     summary = {
         "mode": mode,
@@ -477,17 +541,51 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
+            live_start = time.monotonic()
+
             def on_console(msg):
                 line = msg.text
                 console_lines.append(line)
                 if log_f is not None:
                     log_f.write(line + "\n")
+                    log_f.flush()
+                milestone = format_milestone_line(line, time.monotonic() - live_start)
+                if milestone is not None:
+                    print(milestone, flush=True)
 
+            def capture_canvas_png(dest_path: Path) -> bool:
+                try:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
+                    data_url = page.evaluate(
+                        "() => { const c = document.querySelector('#fex-display'); return (c && c.width > 0 && c.height > 0) ? c.toDataURL('image/png') : ''; }"
+                    )
+                    if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
+                        dest_path.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+                        return True
+                    canvas_loc = page.locator("#fex-display")
+                    if canvas_loc.is_visible():
+                        canvas_loc.screenshot(path=str(dest_path))
+                        return True
+                except Exception as cap_err:
+                    print(f"CAPTURE_PNG_WARN: {cap_err}", file=sys.stderr, flush=True)
+                return False
+
+            captured_rounds: dict[int, Path] = {}
             page.on("console", on_console)
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
             max_wait = args.runtime_seconds * args.rounds + 60
             while True:
+                if args.capture_png is not None:
+                    done_count = page.evaluate(
+                        "() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds().length : 0"
+                    )
+                    if isinstance(done_count, int):
+                        for r_num in range(1, done_count + 1):
+                            if r_num not in captured_rounds:
+                                r_path = round_png_path(args.capture_png, r_num)
+                                if capture_canvas_png(r_path):
+                                    captured_rounds[r_num] = r_path
                 res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                 if res.startswith(("PASS", "FAIL")):
                     break
@@ -502,19 +600,21 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
             )
             if args.capture_png is not None:
-                try:
-                    args.capture_png.parent.mkdir(parents=True, exist_ok=True)
-                    data_url = page.evaluate(
-                        "() => { const c = document.querySelector('#fex-display'); return (c && c.width > 0 && c.height > 0) ? c.toDataURL('image/png') : ''; }"
-                    )
-                    if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
-                        args.capture_png.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
-                    else:
-                        canvas_loc = page.locator("#fex-display")
-                        if canvas_loc.is_visible():
-                            canvas_loc.screenshot(path=str(args.capture_png))
-                except Exception as cap_err:
-                    print(f"CAPTURE_PNG_WARN: {cap_err}", file=sys.stderr, flush=True)
+                if isinstance(rounds_data, list):
+                    for idx, r_entry in enumerate(rounds_data):
+                        if not isinstance(r_entry, dict):
+                            continue
+                        r_num = int(r_entry.get("round") or (idx + 1))
+                        r_path = captured_rounds.get(r_num)
+                        if r_path is None:
+                            r_path = round_png_path(args.capture_png, r_num)
+                            if capture_canvas_png(r_path):
+                                captured_rounds[r_num] = r_path
+                        if r_path.is_file():
+                            r_entry["png_path"] = str(r_path)
+                            if args.profile in TRIANGLE_PROFILES:
+                                r_entry["pixel_check"] = verify_triangle_png_file(r_path)
+                capture_canvas_png(args.capture_png)
             browser.close()
     finally:
         if xvfb_proc is not None:

@@ -184,3 +184,88 @@ test("run-chrome-dxvk-acceptance.py --profile d3d9-triangle accepts 2 valid roun
   assert.match(resB.stderr, /round 2: missing required marker/);
   assert.match(resB.stderr, /round 2: gpu_presents_delta=0/);
 });
+
+test("run-chrome-dxvk-acceptance.py streams timestamped milestones and validates per-round PNG pixels", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-png-pixel-test-"));
+  try {
+    const r1Png = path.join(dir, "cap.round1.png");
+    const r2BadPng = path.join(dir, "cap.round2.png");
+
+    // Generate valid triangle PNG (r1Png) and clear-only PNG (r2BadPng) using Python zlib
+    const genScript = `
+import importlib.util, pathlib, struct, zlib
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+acc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acc)
+
+assert acc.round_png_path(pathlib.Path("/tmp/out.png"), 1) == pathlib.Path("/tmp/out.round1.png")
+assert acc.round_png_path(pathlib.Path("/tmp/out.png"), 2) == pathlib.Path("/tmp/out.round2.png")
+assert acc.format_milestone_line("DXVK_XWAYLAND_READY=1", 1.25) == "[+   1.25s] DXVK_XWAYLAND_READY=1"
+assert acc.format_milestone_line("WINE_READY_OK=1", 2.5) == "[+   2.50s] WINE_READY_OK=1"
+assert acc.format_milestone_line("[fex-gpu-trace] submit=1", 3.0) == "[+   3.00s] [fex-gpu-trace] submit=1"
+assert acc.format_milestone_line("noise line", 4.0) is None
+
+def write_png(path, draw_tri):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if draw_tri and 40 <= y <= 216:
+                t = (y - 40) / 176.0
+                x_left = 128 - 88 * t
+                x_right = 128 + 88 * t
+                if x_left <= x <= x_right:
+                    span = max(1.0, x_right - x_left)
+                    u = (x - x_left) / span
+                    w_top = 1.0 - t
+                    w_right = t * u
+                    w_left = t * (1.0 - u)
+                    r = int(round(w_top * 255))
+                    g = int(round(w_right * 255))
+                    b = int(round(w_left * 255))
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+
+write_png(${JSON.stringify(r1Png)}, True)
+write_png(${JSON.stringify(r2BadPng)}, False)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    // Valid per-round PNG passes
+    const goodPayload = {
+      result: "PASS",
+      timed_out: false,
+      stalled: false,
+      canvas_non_zero: 24000,
+      page_errors: [],
+      rounds: [
+        makeD3d9Round(1, { png_path: r1Png }),
+        makeD3d9Round(2, { png_path: r1Png }),
+      ],
+    };
+    const goodRes = runSelfTestEval(goodPayload, ["--profile", "d3d9-triangle", "--mode", "accept"]);
+    assert.equal(goodRes.status, 0, goodRes.stderr);
+
+    // Clear-only round 2 PNG fails even when geometry_check.ok is true
+    const badPngPayload = {
+      ...goodPayload,
+      rounds: [
+        makeD3d9Round(1, { png_path: r1Png }),
+        makeD3d9Round(2, { png_path: r2BadPng }),
+      ],
+    };
+    const badRes = runSelfTestEval(badPngPayload, ["--profile", "d3d9-triangle", "--mode", "accept"]);
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /round 2: pixel_check failed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
