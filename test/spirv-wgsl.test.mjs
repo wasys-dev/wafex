@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
+import { parseWgslResourceBindings, translateSpirvToWgsl } from "../runtime/private-gpu/SpirvToWgsl.js";
 
 function compileGlslToSpirv(glsl, stage) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spirv-test-"));
@@ -279,5 +279,64 @@ var<uniform> push_ubo : PushStruct;
     { group: 2, binding: 3, addrSpace: "storage, read_write", name: "rw_buf", type: "array<u32>", isPushConstant: false },
     { group: 4, binding: 0, addrSpace: "uniform", name: "push_ubo", type: "PushStruct", isPushConstant: true },
     { group: 0, binding: 1, addrSpace: null, name: "smp", type: "sampler", isPushConstant: false },
+  ]);
+});
+
+test("DXVK D3D11 integer inter-stage @interpolate(flat), SV_Position+COLOR VS/PS, and SampleCmp WGSL bindings", () => {
+  // 1. Integer inter-stage output in VS (execModel=0) and input in PS (execModel=4) must get @interpolate(flat)
+  const intVsSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) in vec3 pos;
+layout(location = 1) in uint draw_id;
+layout(location = 0) flat out uint out_id;
+void main() {
+  gl_Position = vec4(pos, 1.0);
+  out_id = draw_id;
+}`,
+    "vert",
+  );
+  const intVsWgsl = translateSpirvToWgsl(intVsSpv);
+  assert.match(intVsWgsl, /@builtin\(position\)[^:]+:\s*vec4<f32>/);
+  assert.match(intVsWgsl, /@location\(0\)\s+@interpolate\(flat\)\s+\w+:\s*u32/);
+  // VS input @location(1) must NOT have @interpolate(flat)
+  assert.doesNotMatch(intVsWgsl, /@location\(1\)\s+@interpolate\(flat\)/);
+
+  const intFsSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) flat in uint in_id;
+layout(location = 0) out vec4 color;
+void main() {
+  color = vec4(float(in_id), 0.0, 0.0, 1.0);
+}`,
+    "frag",
+  );
+  const intFsWgsl = translateSpirvToWgsl(intFsSpv);
+  assert.match(intFsWgsl, /@location\(0\)\s+@interpolate\(flat\)\s+\w+:\s*u32/);
+
+  // 2. d3d11_triangle-style VS (pos + color) & PS
+  const d11VsSpv = compileGlslToSpirv(
+    `#version 450
+layout(location = 0) in vec3 in_pos;
+layout(location = 1) in vec4 in_col;
+layout(location = 0) out vec4 out_col;
+void main() {
+  gl_Position = vec4(in_pos, 1.0);
+  out_col = in_col;
+}`,
+    "vert",
+  );
+  const d11VsWgsl = translateSpirvToWgsl(d11VsSpv);
+  assert.match(d11VsWgsl, /@location\(0\)\s+\w+:\s*vec3<f32>/);
+  assert.match(d11VsWgsl, /@location\(1\)\s+\w+:\s*vec4<f32>/);
+  assert.match(d11VsWgsl, /@builtin\(position\)/);
+
+  // 3. SampleCmp comparison sampler + depth texture WGSL resource parsing
+  const cmpWgsl = `
+@group(0) @binding(0) var shadow_tex: texture_depth_2d;
+@group(0) @binding(16) var shadow_smp: sampler_comparison;
+`;
+  assert.deepEqual(parseWgslResourceBindings(cmpWgsl), [
+    { group: 0, binding: 0, addrSpace: null, name: "shadow_tex", type: "texture_depth_2d", isPushConstant: false },
+    { group: 0, binding: 16, addrSpace: null, name: "shadow_smp", type: "sampler_comparison", isPushConstant: false },
   ]);
 });

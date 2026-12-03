@@ -612,6 +612,8 @@ export function translateSpirvToWgsl(bytes, _info) {
       const isInput = v.storageClass === STORAGE_CLASS.INPUT;
       const targetFields = isInput ? interfaceInputFields : interfaceOutputFields;
       const targetMap = isInput ? inputVarMap : outputVarMap;
+      const isInterStage = (ep.execModel === 0 && !isInput) || (ep.execModel === 4 && isInput);
+      const isIntWgslType = (ty) => /^(?:i32|u32|vec\d<(?:i32|u32)>)$/.test(ty);
       if (pointeeT.kind === "struct" && pointeeDeco.block) {
         const mNames = memberNames.get(pointeeTid);
         const memberFieldNames = [];
@@ -625,7 +627,9 @@ export function translateSpirvToWgsl(bytes, _info) {
             memberFieldNames[idx] = fName;
           } else if (mDeco.location !== undefined) {
             const fName = sanitizeIdent(mNames?.get(idx), `loc_${mDeco.location}`);
-            targetFields.push(`  @location(${mDeco.location}) ${fName}: ${formatType(mTid)},`);
+            const fType = formatType(mTid);
+            const interp = isInterStage && isIntWgslType(fType) ? "@interpolate(flat) " : "";
+            targetFields.push(`  @location(${mDeco.location}) ${interp}${fName}: ${fType},`);
             memberFieldNames[idx] = fName;
           }
         });
@@ -645,7 +649,11 @@ export function translateSpirvToWgsl(bytes, _info) {
         }
         const fName = sanitizeIdent(names.get(v.id), isInput ? `in_${v.id}` : `out_${v.id}`);
         const fieldType = isInput && u32BuiltIn ? "u32" : formatType(pointeeTid);
-        targetFields.push(`  ${attr} ${fName}: ${fieldType},`);
+        const interp =
+          deco.builtIn === undefined && isInterStage && isIntWgslType(fieldType)
+            ? " @interpolate(flat)"
+            : "";
+        targetFields.push(`  ${attr}${interp} ${fName}: ${fieldType},`);
         targetMap.set(v.id, { isStruct: false, fieldName: fName, u32BuiltIn: isInput && u32BuiltIn });
       }
     }
