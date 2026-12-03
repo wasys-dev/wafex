@@ -254,10 +254,19 @@ void TestCompat32WoW64SegmentTracking() {
   CHECK(Frame.State.rip == 0x7fff'1234'5678ULL);
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
 
-  // 64-bit signal entry restores CS=0x33.
-  Frame.State.cs_idx = 0x23;
+  // 64-bit signal entry from compat32 (CS=0x23) switches to CS=0x33, and
+  // signal return restores CS=0x23 with 32-bit RIP masking and cs_cached=0.
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0000'0000'0041'2000ULL));
+  const std::uint16_t SavedCS = Frame.State.cs_idx;
+  const std::uint64_t SavedRIP = Frame.State.rip;
   FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
+  CHECK(Frame.State.cs_idx == 0x33);
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, SavedCS, SavedRIP));
+  CHECK(Frame.State.cs_idx == 0x23);
+  CHECK(Frame.State.cs_cached == 0);
+  CHECK(Frame.State.rip == 0x0041'2000ULL);
+  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(nullptr, true));
 }
 } // namespace

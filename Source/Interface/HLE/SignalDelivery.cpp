@@ -279,6 +279,7 @@ namespace {
     Backup.UContextLocation = GuestContextAddress;
     if (Is64Bit) {
       DoRestore64(Thread, &Backup, Frame, HostUContext);
+      (void)FEX::HLE::FEXWasmApplyCodeSegmentTransition(Frame, Frame->State.cs_idx, Frame->State.rip);
       const uint64_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits(Frame, Backup.UContextLocation);
       if (SupportsAVX) {
         const int RestoreError = FEXWasmRestoreSignalYMM64(CTX, Thread, GuestFPStateAddress);
