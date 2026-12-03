@@ -202,3 +202,36 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-d3d9-triangle.py positive and --no-draw consecutive builds are byte-for-byte deterministic", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d9-tri-det-"));
+  const script = path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py");
+  try {
+    const posA = path.join(tmpDir, "pos-a.exe");
+    const posB = path.join(tmpDir, "pos-b.exe");
+    const posMfA = path.join(tmpDir, "pos-a.json");
+    const posMfB = path.join(tmpDir, "pos-b.json");
+    execFileSync("python3", [script, "--output", posA, "--manifest-out", posMfA], { encoding: "utf8" });
+    execFileSync("python3", [script, "--output", posB, "--manifest-out", posMfB], { encoding: "utf8" });
+    assert.equal(fs.readFileSync(posA).equals(fs.readFileSync(posB)), true);
+    const mfPosA = JSON.parse(fs.readFileSync(posMfA, "utf8"));
+    const mfPosB = JSON.parse(fs.readFileSync(posMfB, "utf8"));
+    assert.equal(mfPosA.noDraw, false);
+    assert.equal(mfPosA.sha256, mfPosB.sha256);
+
+    const negA = path.join(tmpDir, "neg-a.exe");
+    const negB = path.join(tmpDir, "neg-b.exe");
+    const negMfA = path.join(tmpDir, "neg-a.json");
+    const negMfB = path.join(tmpDir, "neg-b.json");
+    execFileSync("python3", [script, "--output", negA, "--no-draw", "--manifest-out", negMfA], { encoding: "utf8" });
+    execFileSync("python3", [script, "--output", negB, "--no-draw", "--manifest-out", negMfB], { encoding: "utf8" });
+    assert.equal(fs.readFileSync(negA).equals(fs.readFileSync(negB)), true);
+    const mfNegA = JSON.parse(fs.readFileSync(negMfA, "utf8"));
+    const mfNegB = JSON.parse(fs.readFileSync(negMfB, "utf8"));
+    assert.equal(mfNegA.noDraw, true);
+    assert.equal(mfNegA.sha256, mfNegB.sha256);
+    assert.notEqual(mfPosA.sha256, mfNegA.sha256);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

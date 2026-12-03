@@ -142,6 +142,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_PIPELINE_BARRIER2: 0x13a,
   VK_CMD_UPDATE_BUFFER: 0x13b,
   VK_CMD_FILL_BUFFER: 0x13c,
+  VK_CMD_SET_DEPTH_BOUNDS: 0x13d,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -1193,6 +1194,13 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         sizeBytes: Number(view.getBigUint64(offset + 24, true)),
         data: view.getUint32(offset + 32, true),
       };
+    case FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BOUNDS:
+      return {
+        type,
+        flags,
+        minDepthBounds: view.getFloat32(offset + 8, true),
+        maxDepthBounds: view.getFloat32(offset + 12, true),
+      };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
   }
@@ -1742,6 +1750,7 @@ export function createVulkanWebGPUExecutor({
       depthWriteEnable: null,
       depthCompare: null,
       stencilTestEnable: null,
+      depthBounds: null,
       blendEnable: null,
       colorWriteMask: null,
       vertexStrides: null,
@@ -1832,6 +1841,7 @@ export function createVulkanWebGPUExecutor({
         cmdScissor = null;
         cmdBlendConstant = null;
         cmdStencilReference = null;
+        state.depthBias = null;
         activeRenderPassImageIds = [];
         dynamicState = resetDynamicState();
       }
@@ -2684,7 +2694,8 @@ export function createVulkanWebGPUExecutor({
         dynamicState.depthCompare !== null ||
         dynamicState.stencilTestEnable !== null ||
         dynamicState.blendEnable !== null ||
-        dynamicState.colorWriteMask !== null;
+        dynamicState.colorWriteMask !== null ||
+        Boolean(state.depthBias && entry.pipelineDesc.depthStencil);
       if (!hasOverride) {
         if (activeGraphicsPipeline !== entry.pipeline || (pass === renderPass && passLastPipeline !== entry.pipeline)) {
           onGraphicsPipelineChanged(pass, entry, entry.pipeline);
@@ -2703,7 +2714,10 @@ export function createVulkanWebGPUExecutor({
       }
       const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
       const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const dbKey = state.depthBias
+        ? `${state.depthBias.constant}:${state.depthBias.clamp}:${state.depthBias.slope}`
+        : "";
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|db:${dbKey}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2748,6 +2762,11 @@ export function createVulkanWebGPUExecutor({
           if (dynamicState.depthCompare !== null) {
             depthStencil.depthCompare = dynamicState.depthCompare;
           }
+        }
+        if (depthStencil && state.depthBias) {
+          depthStencil.depthBias = state.depthBias.constant;
+          depthStencil.depthBiasClamp = state.depthBias.clamp;
+          depthStencil.depthBiasSlopeScale = state.depthBias.slope;
         }
         const isIntTarget = Boolean(activeRenderPassFormat && /(?:uint|sint)$/.test(activeRenderPassFormat));
         const applyTargetDynOverrides = (t, targetFmt) => {
@@ -5407,13 +5426,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           break;
         }
-        case FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS:
-          state.depthBias = {
-            constant: Number.isFinite(cmd.constantFactor) ? Math.round(cmd.constantFactor) : 0,
-            clamp: Number.isFinite(cmd.clamp) ? cmd.clamp : 0,
-            slope: Number.isFinite(cmd.slopeFactor) ? cmd.slopeFactor : 0,
-          };
+        case FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS: {
+          const constant = Number.isFinite(cmd.constantFactor)
+            ? (Math.max(-2147483648, Math.min(2147483647, Math.round(cmd.constantFactor))) | 0)
+            : 0;
+          const clamp = Number.isFinite(cmd.clamp) ? cmd.clamp : 0;
+          const slope = Number.isFinite(cmd.slopeFactor) ? cmd.slopeFactor : 0;
+          state.depthBias = { constant, clamp, slope };
+          if (renderPass && activeGraphicsPipelineEntry) {
+            resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+          }
           break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BOUNDS: {
+          const rawMin = Number.isFinite(cmd.minDepthBounds) ? cmd.minDepthBounds : 0;
+          const rawMax = Number.isFinite(cmd.maxDepthBounds) ? cmd.maxDepthBounds : 1;
+          const min = Math.max(0, Math.min(1, rawMin));
+          const max = Math.max(min, Math.min(1, rawMax));
+          dynamicState.depthBounds = { min, max };
+          break;
+        }
         case FexGpuVulkanOpcode.VK_CMD_QUERY_OP: {
           const pool = state.queryPools.get(cmd.poolId);
           const ensureQueryResolveBuffer = (p) => {

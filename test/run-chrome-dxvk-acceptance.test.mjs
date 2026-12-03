@@ -2925,7 +2925,10 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
       ],
       { encoding: "utf8" },
     );
-    assert.match(tableCheck, /peak_chrome_rss_mib=900(?:\.0)? peak_swap_used_mib=2192(?:\.0)? min_mem_available_mib=10000(?:\.0)?/);
+    assert.match(
+      tableCheck,
+      /peak_chrome_rss_mib=900(?:\.0)? peak_swap_used_mib=2192(?:\.0)? min_mem_available_mib=10000(?:\.0)? chrome_rss_mib_delta=600(?:\.0)? swap_used_mib_delta=2000(?:\.0)?/,
+    );
 
     const sceneJson = path.join(dir, "d3d11-scene.json");
     fs.writeFileSync(
@@ -2987,7 +2990,7 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
 
     const lowMemRes = spawnSync(
       "python3",
-      [ACCEPTANCE_PY, "--self-test-eval", sceneJson, "--profile", "d3d11-scene", "--bcn", "--bc3", "--dynamic-vb", "--chrome-low-mem"],
+      [ACCEPTANCE_PY, "--self-test-eval", sceneJson, "--profile", "d3d11-scene", "--bcn", "--bc3", "--dynamic-vb", "--chrome-low-mem", "--wineserver-mode", "wasm64"],
       { encoding: "utf8" },
     );
     assert.equal(lowMemRes.status, 0, lowMemRes.stderr);
@@ -2997,6 +3000,8 @@ print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
     assert.equal(lowMemSummary.bc3, true);
     assert.equal(lowMemSummary.dynamicVb, true);
     assert.equal(lowMemSummary.chrome_low_mem, true);
+    assert.equal(lowMemSummary.wineserver_mode, "wasm64");
+    assert.deepEqual(lowMemSummary.wineserver, { mode: "wasm64" });
     assert.equal(lowMemSummary.host_mem.peak_chrome_rss_mib, 900);
     assert.equal(lowMemSummary.host_mem.peak_swap_used_mib, 2192);
     assert.equal(lowMemSummary.host_mem.min_mem_available_mib, 10000);
@@ -3021,11 +3026,13 @@ print(json.dumps({"default_cmd": default_cmd, "low_cmd": low_cmd, "table": table
     assert.equal(lmData.low_cmd.includes("--renderer-process-limit=1"), true);
     assert.equal(lmData.low_cmd.includes("--disable-features=BackForwardCache,Translate"), true);
     assert.match(lmData.table, /chrome_low_mem=true/);
+    assert.match(lmData.table, /wineserver_mode=wasm64/);
     const ccPayload = JSON.parse(lmData.cc_line.replace(/^CODE_CACHE_SUMMARY:\s*/, ""));
     assert.equal(ccPayload.bcn, true);
     assert.equal(ccPayload.bc3, true);
     assert.equal(ccPayload.dynamicVb, true);
     assert.equal(ccPayload.chrome_low_mem, true);
+    assert.equal(ccPayload.wineserver_mode, "wasm64");
     assert.equal(ccPayload.peak_chrome_rss_mib, 900);
     assert.equal(ccPayload.peak_swap_used_mib, 2192);
     assert.equal(ccPayload.min_mem_available_mib, 10000);

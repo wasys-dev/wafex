@@ -6453,3 +6453,101 @@ test("VulkanWebGPUExecutor syncs and invalidates bufferShadow across UPDATE_BUFF
   assert.deepEqual(clearBufCalls, [{ off: 0, size: 256 }]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor isolates and resets BLEND_CONSTANTS, DEPTH_BIAS, DEPTH_BOUNDS, and STENCIL_REFERENCE across multi-object draws and submits", () => {
+  // 1) Binary decode check for VK_CMD_SET_DEPTH_BOUNDS (0x13d)
+  const buf = new ArrayBuffer(16);
+  const dv = new DataView(buf);
+  dv.setFloat32(8, -0.5, true);
+  dv.setFloat32(12, 1.5, true);
+  const decDb = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BOUNDS, 0, 16, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(decDb.minDepthBounds, -0.5);
+  assert.equal(decDb.maxDepthBounds, 1.5);
+
+  const createdPipelines = [];
+  const blendCalls = [];
+  const stencilCalls = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { _desc: desc };
+    },
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBlendConstant: (c) => blendCalls.push(c),
+        setStencilReference: (r) => stencilCalls.push(r),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+    nagaCompile: () => ({ wgsl: "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); } @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }" }),
+  });
+
+  const validSpv = new Uint8Array(20);
+  new DataView(validSpv.buffer).setUint32(0, 0x07230203, true);
+  new DataView(validSpv.buffer).setUint32(4, 0x00010000, true);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: validSpv, stageHint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: validSpv, stageHint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 1, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: true, stencilTestEnable: true },
+    // Submit 1: multi-object render pass with dynamic blend constants, stencil ref, depth bias, depth bounds
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: NaN, g: 0.25, b: Infinity, a: 0.75 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, faceMask: 3, reference: 0x123400ab },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: 2.6, clamp: 0.05, slopeFactor: 1.5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BOUNDS, minDepthBounds: -0.5, maxDepthBounds: 1.5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // Object 2 mid-pass updates
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: 1, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, faceMask: 3, reference: 7 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: 0, clamp: 0, slopeFactor: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    // Submit 2: creating a new pipeline after submit MUST NOT inherit stale depthBias from Submit 1,
+    // and starting a new render pass MUST NOT re-apply Submit 1's blendConstant or stencilReference!
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 2, layoutId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: true },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.deepEqual(blendCalls, [
+    { r: 0, g: 0.25, b: 0, a: 0.75 },
+    { r: 1, g: 0, b: 0, a: 1 },
+  ]);
+  assert.deepEqual(stencilCalls, [0x123400ab, 7]);
+  // Base pipeline 1, initial bind, Object 1 depthBias (3, 0.05, 1.5), Object 2 depthBias (0, 0, 0), and Submit 2 pipeline 2 (no depthBias!)
+  assert.equal(createdPipelines.length, 5);
+  assert.equal(createdPipelines[2].depthStencil.depthBias, 3);
+  assert.equal(createdPipelines[2].depthStencil.depthBiasClamp, 0.05);
+  assert.equal(createdPipelines[2].depthStencil.depthBiasSlopeScale, 1.5);
+  assert.equal(createdPipelines[3].depthStencil.depthBias, 0);
+  assert.equal(createdPipelines[4].depthStencil.depthBias, undefined);
+  ex.destroy();
+});

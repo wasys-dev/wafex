@@ -791,7 +791,13 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" app_speedup={td['app_s_speedup']}x"
     hm = summary.get("host_mem")
     if isinstance(hm, dict):
-        for key in ("peak_chrome_rss_mib", "peak_swap_used_mib", "min_mem_available_mib"):
+        for key in (
+            "peak_chrome_rss_mib",
+            "peak_swap_used_mib",
+            "min_mem_available_mib",
+            "chrome_rss_mib_delta",
+            "swap_used_mib_delta",
+        ):
             if hm.get(key) is not None:
                 header += f" {key}={hm[key]}"
     cc_sum = summary.get("codeCacheSummary")
