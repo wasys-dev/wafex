@@ -4388,3 +4388,133 @@ test("VulkanWebGPUExecutor hardens VK_CREATE_SAMPLER compare/unfilterable/anisot
   assert.equal(copyCalls[0].s.origin.z, 1);
   assert.deepEqual(copyCalls[0].sz, { width: 8, height: 8, depthOrArrayLayers: 1 });
 });
+
+test("VulkanWebGPUExecutor handles instanced drawing (stepMode=instance, 4B stride), compute-to-graphics barrier, and dynamic stencil/blend constants", () => {
+  const timeline = [];
+  const createdPipelines = [];
+
+  const csWgsl = new TextEncoder().encode(
+    `// WGSL\n@group(0) @binding(0) var<storage, read_write> instances: array<vec4<f32>>;\n@compute @workgroup_size(1) fn main() { instances[0] = vec4<f32>(1.0); }\n`,
+  );
+  const vsWgsl = new TextEncoder().encode(
+    `// WGSL\n@vertex fn main(@location(0) pos: vec3<f32>, @location(1) instOffset: vec4<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(pos + instOffset.xyz, 1.0); }\n`,
+  );
+  const fsWgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`,
+  );
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => timeline.push("submit") },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => desc,
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createComputePipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginComputePass: () => {
+        timeline.push("beginCompute");
+        return {
+          setPipeline: () => {},
+          setBindGroup: (idx) => timeline.push(`cBg:${idx}`),
+          dispatchWorkgroups: (x, y, z) => timeline.push(`dispatch:${x},${y},${z}`),
+          end: () => timeline.push("endCompute"),
+        };
+      },
+      beginRenderPass: () => {
+        timeline.push("beginRender");
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBlendConstant: (c) => timeline.push(`blendConst:${c.r},${c.g},${c.b},${c.a}`),
+          setStencilReference: (r) => timeline.push(`stencilRef:${r}`),
+          setBindGroup: (idx) => timeline.push(`gBg:${idx}`),
+          setVertexBuffer: (slot, buf, off) => timeline.push(`vb:${slot}:${buf.size}:${off}`),
+          setIndexBuffer: (_buf, fmt, off) => timeline.push(`ib:${fmt}:${off}`),
+          draw: (vc, ic, fv, fi) => timeline.push(`draw:${vc},${ic},${fv},${fi}`),
+          drawIndexed: (ic, inc, fi, vo, fin) => timeline.push(`drawIdx:${ic},${inc},${fi},${vo},${fin}`),
+          end: () => timeline.push("endRender"),
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 128, usage: 0xa0 }, // storage + vertex instance buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },  // vertex buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 32, usage: 0x40 },  // index buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: csWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 3, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_COMPUTE_PIPELINE, pipelineId: 10, csModuleId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 20, layoutId: 0, binding: 0, flags: 4, bufferId: 1, bufferOffset: 0, range: 128 },
+    // Custom vertex layout: slot 0 = vertex (stride 12), slot 1 = instance (inputRate=1, unaligned stride 18 -> 16), slot 9 = out-of-range skipped
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+      pipelineId: 11,
+      bindings: [
+        { binding: 0, stride: 12, inputRate: 0 },
+        { binding: 1, stride: 18, inputRate: 1 },
+        { binding: 9, stride: 16, inputRate: 1 },
+      ],
+      attributes: [
+        { location: 0, binding: 0, vkFormat: 106, offset: 0 },
+        { location: 1, binding: 1, vkFormat: 109, offset: 0 },
+        { location: 2, binding: 9, vkFormat: 109, offset: 0 },
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 11, vsModuleId: 2, fsModuleId: 3, depthEnable: 1 },
+
+    // 1) Compute pass writes bufferId=1
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 1, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 1, setIndex: 0, groupId: 20, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DISPATCH, groupX: 4, groupY: 1, groupZ: 1 },
+
+    // 2) Pre-pass dynamic blendConstants & stencilReference + transition to Graphics RenderPass
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: 0.25, g: 0.5, b: 0.75, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, reference: 42 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 11 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 1, bufferId: 1, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, offsetBytes: 0, indexType: 0 },
+    // Instanced draw & drawIndexed
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 4, instanceCount: 8, firstVertex: 0, firstInstance: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_BLEND_CONSTANTS, r: 1, g: 0, b: 0, a: 0.5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_STENCIL_REFERENCE, reference: 0xff },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 8, firstIndex: 0, vertexOffset: 0, firstInstance: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines[0].desc.vertex.buffers.length, 2);
+  assert.equal(createdPipelines[0].desc.vertex.buffers[0].stepMode, "vertex");
+  assert.equal(createdPipelines[0].desc.vertex.buffers[1].stepMode, "instance");
+  assert.equal(createdPipelines[0].desc.vertex.buffers[1].arrayStride, 16);
+
+  // Compute pass must end before render pass begins, compute bindGroup must not leak into graphics, and stencil/blend constants replay + update
+  const endComputeIdx = timeline.indexOf("endCompute");
+  const beginRenderIdx = timeline.indexOf("beginRender");
+  assert.ok(endComputeIdx !== -1 && beginRenderIdx > endComputeIdx);
+  assert.equal(timeline.includes("gBg:0"), false);
+  assert.ok(timeline.includes("blendConst:0.25,0.5,0.75,1"));
+  assert.ok(timeline.includes("stencilRef:42"));
+  assert.ok(timeline.includes("vb:1:128:16"));
+  assert.ok(timeline.includes("draw:4,8,0,2"));
+  assert.ok(timeline.includes("blendConst:1,0,0,0.5"));
+  assert.ok(timeline.includes("stencilRef:255"));
+  assert.ok(timeline.includes("drawIdx:6,8,0,0,2"));
+});

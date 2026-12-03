@@ -3596,19 +3596,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           let vertexBuffers;
           if (customLayout && customLayout.bindings.length > 0) {
             const vsLocs = parseVsInputLocations(vs?.wgsl);
+            const maxVb = device.limits?.maxVertexBuffers || 8;
             const slots = [];
             for (const b of customLayout.bindings) {
+              if ((b.binding >>> 0) >= maxVb) continue;
               const attrs = customLayout.attributes.filter(
                 (a) => a.binding === b.binding && (vsLocs.size === 0 || vsLocs.has(a.location)),
               );
               if (attrs.length === 0) continue;
               slots[b.binding] = {
-                arrayStride: b.stride,
+                arrayStride: (b.stride >>> 0) & ~3,
                 stepMode: b.inputRate === 1 ? "instance" : "vertex",
                 attributes: attrs.map((a) => ({
                   shaderLocation: a.location,
                   format: vkVertexFormatToWebGpu(a.vkFormat),
-                  offset: a.offset,
+                  offset: a.offset >>> 0,
                 })),
               };
             }
@@ -4242,12 +4244,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_DRAW:
           if (renderPass && cmd.vertexCount > 0 && cmd.instanceCount > 0) {
+            const firstVertex = Number.isFinite(cmd.firstVertex)
+              ? (cmd.firstVertex < 0 ? 0 : Math.trunc(cmd.firstVertex))
+              : 0;
+            const firstInstance = Number.isFinite(cmd.firstInstance)
+              ? (cmd.firstInstance < 0 ? 0 : Math.trunc(cmd.firstInstance))
+              : 0;
             runDrawSafe(() => {
               renderPass.draw(
                 cmd.vertexCount >>> 0,
                 cmd.instanceCount >>> 0,
-                Math.max(0, cmd.firstVertex | 0),
-                Math.max(0, cmd.firstInstance | 0),
+                firstVertex,
+                firstInstance,
               );
             });
           }
