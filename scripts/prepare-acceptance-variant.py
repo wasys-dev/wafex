@@ -852,8 +852,8 @@ def main() -> None:
     pre_check_report = None
     wow64_staged_count = 0
     dxvk_x32_staged: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
-        tmp_dir = Path(tmp)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prep-variant-"))
+    try:
         if args.input_probe_external and not any(
             dst_p == PROFILE_DEFAULT_TARGETS["input-probe"] for _, dst_p, _ in injections
         ):
@@ -987,6 +987,15 @@ def main() -> None:
                 )
             for src_p, dst_p, mode_octal in injections:
                 verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
+    finally:
+        def _chmod_retry(func, p, _exc_info):
+            try:
+                os.chmod(p, 0o700)
+                func(p)
+            except OSError:
+                pass
+
+        shutil.rmtree(tmp_dir, onerror=_chmod_retry)
 
     planned_writes = (
         (["/etc/dxvk-runner-profile"] if args.profile else [])

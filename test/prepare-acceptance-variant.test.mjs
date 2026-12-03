@@ -1985,3 +1985,134 @@ test("prepare-acceptance-variant.py --dynamic-vb forwards --dynamic-vb for d3d11
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py cleans prep-variant-* tmpdirs in finally across all profiles with --wineserver-wasm64, --pre-check, and --dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w138-cleanup-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const isolatedTmp = path.join(tmpDir, "isolated-tmp");
+    fs.mkdirSync(isolatedTmp, { recursive: true });
+
+    const wasmServer = path.join(tmpDir, "wineserver-wasm64");
+    const wasmPayload = Buffer.from("\x00asm\x01\x00\x00\x00WASM-WINESERVER-W138");
+    fs.writeFileSync(wasmServer, wasmPayload);
+
+    const mockBuilder = path.join(tmpDir, "mock-profile-builder.py");
+    fs.writeFileSync(
+      mockBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--bcn', action='store_true')",
+        "p.add_argument('--dynamic-vb', action='store_true')",
+        "p.add_argument('--external', action='store_true')",
+        "p.add_argument('--d3d11', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a, _ = p.parse_known_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-W138')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'useBcn': bool(a.bcn), 'dynamicVb': bool(a.dynamic_vb), 'external': bool(a.external)}))",
+      ].join("\n") + "\n",
+    );
+
+    const env = {
+      ...process.env,
+      TMPDIR: isolatedTmp,
+      BUILD_D3D11_CUBE_SCRIPT: mockBuilder,
+      BUILD_D3D11_SCENE_SCRIPT: mockBuilder,
+      BUILD_WOW64_PROBE_SCRIPT: mockBuilder,
+      BUILD_INPUT_PROBE_SCRIPT: mockBuilder,
+      BUILD_AUDIO_PROBE_SCRIPT: mockBuilder,
+    };
+
+    const cases = [
+      ["d3d11-cube", ["--bcn"], "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe"],
+      ["d3d11-scene", ["--dynamic-vb"], "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe"],
+      ["wow64-probe", ["--wow64-mode", "d3d11"], "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe"],
+      ["input-probe", ["--input-probe-external"], "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe"],
+      ["audio-probe", [], "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe"],
+    ];
+
+    for (const [profile, extraFlags, expectedPe] of cases) {
+      const cli = [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        path.join(tmpDir, `${profile}-dry.ext4`),
+        "--profile",
+        profile,
+        ...extraFlags,
+        "--wineserver-wasm64",
+        wasmServer,
+        "--pre-check",
+        "--dry-run",
+      ];
+      const summary = JSON.parse(execFileSync("python3", cli, { encoding: "utf8", env }));
+      assert.equal(summary.dryRun, true);
+      assert.equal(summary.profile, profile);
+      assert.equal(summary.wineserverWasm64, fs.realpathSync(wasmServer));
+      assert.equal(summary.preCheck.ok, true);
+      assert.ok(summary.plannedWrites.includes("/usr/local/bin/wineserver-wasm64"));
+      assert.ok(summary.plannedWrites.includes("/usr/lib/wine/wineserver64"));
+      assert.ok(summary.plannedWrites.includes(expectedPe));
+      assert.deepEqual(fs.readdirSync(isolatedTmp), []);
+    }
+
+    // Real write with --profile audio-probe --wineserver-wasm64 --pre-check also leaves no prep-variant-* dirs
+    const realOut = path.join(tmpDir, "audio-ws-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          realOut,
+          "--profile",
+          "audio-probe",
+          "--wineserver-wasm64",
+          wasmServer,
+          "--pre-check",
+        ],
+        { encoding: "utf8", env },
+      ),
+    );
+    assert.equal(realSummary.preCheck.ok, true);
+    assert.equal(debugfsCat(realOut, "/usr/local/bin/wineserver-wasm64").equals(wasmPayload), true);
+    assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "audio-probe\n");
+    assert.deepEqual(fs.readdirSync(isolatedTmp), []);
+
+    // Failure path during --pre-check (oversized wineserver) still cleans up prep-variant-* in finally
+    const hugeWs = path.join(tmpDir, "huge-ws");
+    fs.writeFileSync(hugeWs, Buffer.concat([Buffer.from("\x00asm\x01\x00\x00\x00"), Buffer.alloc(8 * 1024 * 1024)]));
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            path.join(tmpDir, "fail-precheck.ext4"),
+            "--profile",
+            "d3d11-scene",
+            "--dynamic-vb",
+            "--wineserver-wasm64",
+            hugeWs,
+            "--pre-check",
+            "--dry-run",
+          ],
+          { stdio: "pipe", env },
+        );
+      },
+      (err) => /Insufficient free space inside ext4 image/i.test(String(err.stderr)),
+    );
+    assert.deepEqual(fs.readdirSync(isolatedTmp), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
