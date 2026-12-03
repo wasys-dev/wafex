@@ -1133,6 +1133,86 @@ test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release lis
   }
 });
 
+test("GpuServiceWorker emits wgslCacheHits/Misses/Entries in gpu_backend_info and get_status, and detaches device listener on shutdown", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origFetch = globalThis.fetch;
+  const posted = [];
+  const devListeners = new Map();
+  let deviceDestroyed = 0;
+  const scope = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {},
+  };
+  globalThis.self = scope;
+  globalThis.fetch = async () => ({ ok: false });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        async requestAdapter() {
+          return {
+            info: { description: "mock-gpu-w131" },
+            async requestDevice() {
+              return {
+                addEventListener(type, fn) {
+                  if (!devListeners.has(type)) devListeners.set(type, new Set());
+                  devListeners.get(type).add(fn);
+                },
+                removeEventListener(type, fn) {
+                  devListeners.get(type)?.delete(fn);
+                },
+                destroy() {
+                  deviceDestroyed++;
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w131-status=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const info = posted.find((m) => m?.type === "gpu_backend_info");
+    assert.ok(info);
+    assert.equal(info.wgslCache, "memory");
+    assert.equal(info.wgslCacheEntries, 0);
+    assert.equal(info.wgslCacheHits, 0);
+    assert.equal(info.wgslCacheMisses, 0);
+    assert.equal(devListeners.get("uncapturederror")?.size, 1);
+
+    await scope.onmessage({ data: { type: "get_status" } });
+    const statusBefore = posted.find((m) => m?.type === "gpu_status");
+    assert.ok(statusBefore);
+    assert.equal(statusBefore.shuttingDown, false);
+    assert.equal(statusBefore.wgslCacheHits, 0);
+    assert.equal(statusBefore.wgslCacheMisses, 0);
+
+    await scope.onmessage({ data: { type: "shutdown" } });
+    assert.equal(deviceDestroyed, 1);
+    assert.equal(devListeners.get("uncapturederror")?.size, 0);
+
+    await scope.onmessage({ data: { type: "get_status" } });
+    const statuses = posted.filter((m) => m?.type === "gpu_status");
+    assert.equal(statuses[statuses.length - 1].shuttingDown, true);
+    assert.equal(statuses[statuses.length - 1].backend, "closed");
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
+
 test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
   const origSelf = globalThis.self;
   const origNav = globalThis.navigator;

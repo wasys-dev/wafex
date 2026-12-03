@@ -3,12 +3,16 @@ import { createGpuImports } from "./GpuImports.js";
 import { createIndexedDbWgslCache, createNagaSpirvCompiler } from "./NagaSpirvBridge.js";
 
 let prewarmedGpuDevice = null;
+let prewarmedGpuAdapter = null;
 let prewarmedGpuFormat = "bgra8unorm";
 let prewarmedAdapterDetail = "";
 let prewarmedNagaCompile;
 let prewarmedWgslHydrated = 0;
 let prewarmReason = "not-started";
 const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
+const onUncapturedError = (ev) => {
+  console.warn("[fex-gpu-service] uncapturederror:", ev?.error?.message || String(ev?.error || ev));
+};
 
 let gpuBridge = null;
 let initPromise = null;
@@ -27,18 +31,25 @@ async function prewarmResources() {
         .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.()))
         .then(async (adapter) => adapter ?? (await gNav.gpu?.requestAdapter?.({ forceFallbackAdapter: true })))
         .then(async (adapter) => {
-          if (!adapter) {
-            prewarmReason = "no-adapter";
+          if (!adapter || shuttingDown) {
+            prewarmReason = shuttingDown ? "closed" : "no-adapter";
             return;
           }
+          prewarmedGpuAdapter = adapter;
           const dev = await adapter.requestDevice?.();
           if (!dev) {
             prewarmReason = "no-device";
+            prewarmedGpuAdapter = null;
             return;
           }
-          dev.addEventListener?.("uncapturederror", (ev) => {
-            console.warn("[fex-gpu-service] uncapturederror:", ev?.error?.message || String(ev?.error || ev));
-          });
+          if (shuttingDown) {
+            try {
+              dev.destroy?.();
+            } catch {}
+            prewarmedGpuAdapter = null;
+            return;
+          }
+          dev.addEventListener?.("uncapturederror", onUncapturedError);
           prewarmedGpuDevice = dev;
           prewarmReason = "ready";
           prewarmedGpuFormat = gNav.gpu?.getPreferredCanvasFormat?.() || "bgra8unorm";
@@ -231,17 +242,28 @@ async function ensureInitialized() {
         },
       });
 
+      const wgslStats =
+        typeof prewarmedWgslCache.getStats === "function"
+          ? prewarmedWgslCache.getStats()
+          : null;
       self.postMessage({
         type: "gpu_backend_info",
         backend: gpuBridge.backendInfo.kind,
         detail: gpuBridge.backendInfo.detail,
         shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
         wgslCache: prewarmedWgslCache.backend,
-        wgslCacheEntries: prewarmedWgslHydrated,
+        wgslCacheEntries: wgslStats?.entries ?? prewarmedWgslHydrated,
+        wgslCacheHits: wgslStats?.hits ?? 0,
+        wgslCacheMisses: wgslStats?.misses ?? 0,
+        wgslCacheErrors: wgslStats?.idbErrors ?? 0,
       });
       return gpuBridge;
       } catch (err) {
         initPromise = null;
+        const wgslStats =
+          typeof prewarmedWgslCache.getStats === "function"
+            ? prewarmedWgslCache.getStats()
+            : null;
         try {
           self.postMessage({
             type: "gpu_backend_info",
@@ -249,7 +271,10 @@ async function ensureInitialized() {
             detail: err?.message || String(err),
             shaderCompiler: "none",
             wgslCache: prewarmedWgslCache.backend,
-            wgslCacheEntries: prewarmedWgslHydrated,
+            wgslCacheEntries: wgslStats?.entries ?? prewarmedWgslHydrated,
+            wgslCacheHits: wgslStats?.hits ?? 0,
+            wgslCacheMisses: wgslStats?.misses ?? 0,
+            wgslCacheErrors: wgslStats?.idbErrors ?? 0,
           });
         } catch {}
         throw err;
@@ -308,9 +333,39 @@ function handleRpc(bridge, req) {
   Atomics.notify(ctrl, 0);
 }
 
+function buildGpuStatus() {
+  const wgslStats =
+    typeof prewarmedWgslCache.getStats === "function"
+      ? prewarmedWgslCache.getStats()
+      : null;
+  return {
+    backend: gpuBridge?.backendInfo?.kind ?? (shuttingDown ? "closed" : "pending"),
+    detail: gpuBridge?.backendInfo?.detail ?? prewarmedAdapterDetail ?? "",
+    shaderCompiler: gpuBridge?.backendInfo?.shaderCompiler ?? (prewarmedNagaCompile ? "naga" : "none"),
+    wgslCache: prewarmedWgslCache.backend,
+    wgslCacheEntries: wgslStats?.entries ?? prewarmedWgslHydrated,
+    wgslCacheHits: wgslStats?.hits ?? 0,
+    wgslCacheMisses: wgslStats?.misses ?? 0,
+    wgslCacheErrors: wgslStats?.idbErrors ?? 0,
+    attachedPorts: attachedPorts.size,
+    shuttingDown,
+  };
+}
+
 self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
+  if (msg.type === "get_status") {
+    const status = { type: "gpu_status", ...buildGpuStatus() };
+    try {
+      if (msg.port && typeof msg.port.postMessage === "function") {
+        msg.port.postMessage(status);
+      } else {
+        self.postMessage(status);
+      }
+    } catch {}
+    return;
+  }
   if (msg.type === "attach_client" && msg.port) {
     if (shuttingDown) {
       try {
@@ -388,9 +443,12 @@ self.onmessage = async (event) => {
     } catch {}
     gpuBridge = null;
     try {
+      prewarmedGpuDevice?.removeEventListener?.("uncapturederror", onUncapturedError);
       prewarmedGpuDevice?.destroy?.();
     } catch {}
     prewarmedGpuDevice = null;
+    prewarmedGpuAdapter = null;
+    prewarmReason = "closed";
     prewarmedAdapterDetail = "";
     prewarmedWgslHydrated = 0;
     try {
