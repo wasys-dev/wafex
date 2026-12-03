@@ -731,7 +731,12 @@ def main() -> None:
     parser.add_argument(
         "--bcn",
         action="store_true",
-        help="Forward --bcn (DXGI_FORMAT_BC1_UNORM) when auto-building --profile d3d11-cube.",
+        help="Forward --bcn (DXGI_FORMAT_BC1_UNORM) when auto-building --profile d3d11-cube or d3d11-scene.",
+    )
+    parser.add_argument(
+        "--bc3",
+        action="store_true",
+        help="Forward --bc3 (DXGI_FORMAT_BC3_UNORM) when auto-building --profile d3d11-cube or d3d11-scene.",
     )
     parser.add_argument(
         "--dynamic-vb",
@@ -798,16 +803,23 @@ def main() -> None:
             args.profile = "input-probe"
         elif args.profile != "input-probe":
             raise ValueError("--input-probe-external requires --profile input-probe")
+    if args.bcn and args.bc3:
+        raise ValueError("--bcn and --bc3 are mutually exclusive")
     if args.bcn:
         if args.profile is None:
             args.profile = "d3d11-cube"
-        elif args.profile != "d3d11-cube":
-            raise ValueError("--bcn requires --profile d3d11-cube")
+        elif args.profile not in ("d3d11-cube", "d3d11-scene"):
+            raise ValueError("--bcn requires --profile d3d11-cube or d3d11-scene")
+    if args.bc3:
+        if args.profile is None:
+            args.profile = "d3d11-cube"
+        elif args.profile not in ("d3d11-cube", "d3d11-scene"):
+            raise ValueError("--bc3 requires --profile d3d11-cube or d3d11-scene")
     if args.dynamic_vb and args.profile not in ("d3d11-scene", "d3d9-cube"):
         raise ValueError("--dynamic-vb requires --profile d3d11-scene or d3d9-cube")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external or args.bcn or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -893,6 +905,8 @@ def main() -> None:
         profile_extra_args: list[str] = []
         if args.bcn:
             profile_extra_args.append("--bcn")
+        if args.bc3:
+            profile_extra_args.append("--bc3")
         if args.dynamic_vb:
             profile_extra_args.append("--dynamic-vb")
         if (
@@ -901,10 +915,12 @@ def main() -> None:
                 and (
                     args.dry_run
                     or args.dynamic_vb
+                    or args.bcn
+                    or args.bc3
                     or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
                 )
             )
-            or (args.profile == "d3d11-cube" and args.bcn)
+            or (args.profile == "d3d11-cube" and (args.bcn or args.bc3))
         ) and not negative_mode and not any(
             dst_p == PROFILE_DEFAULT_TARGETS[args.profile] for _, dst_p, _ in injections
         ):
@@ -1053,6 +1069,7 @@ def main() -> None:
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
         "bcn": bool(args.bcn),
+        "bc3": bool(args.bc3),
         "dynamicVb": bool(args.dynamic_vb),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
