@@ -40,14 +40,19 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     assert.equal(manifest.vertexBytes, 60);
     assert.equal(manifest.noDraw, false);
     assert.deepEqual(manifest.imports["d3d9.dll"], ["Direct3DCreate9"]);
+    assert.ok(manifest.imports["KERNEL32.dll"].includes("TerminateProcess"));
+    assert.ok(manifest.imports["USER32.dll"].includes("DestroyWindow"));
 
     const hdrs = execFileSync("objdump", ["-p", exePath], { encoding: "utf8" });
     assert.match(hdrs, /DLL Name:\s+KERNEL32\.dll/i);
     assert.match(hdrs, /DLL Name:\s+USER32\.dll/i);
     assert.match(hdrs, /DLL Name:\s+d3d9\.dll/i);
     assert.match(hdrs, /Direct3DCreate9/);
+    assert.match(hdrs, /TerminateProcess/);
+    assert.match(hdrs, /DestroyWindow/);
 
     const disasm = execFileSync("objdump", ["-d", exePath], { encoding: "utf8" });
+    assert.doesNotMatch(disasm, /\(bad\)/);
     for (let off = 0x60; off <= 0x98; off += 8) {
       assert.match(disasm, new RegExp(`mov\\s+%rax,0x${off.toString(16)}\\(%rsp\\)`));
     }
@@ -63,7 +68,7 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     assert.ok(bytes.includes(Buffer.from("DX9_ENDSCENE_FAIL\n")));
     assert.ok(bytes.includes(Buffer.from("DX9_PRESENT_FAIL\n")));
 
-    // --no-draw + --hold-ms mode omits DrawPrimitiveUP stride push
+    // --no-draw + --hold-ms mode omits DrawPrimitiveUP stride push and preserves clean exit imports
     const noDrawExe = path.join(tmpDir, "d3d9-nodraw.exe");
     const noDrawManifestPath = path.join(tmpDir, "nodraw.json");
     execFileSync(
@@ -80,10 +85,25 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
       ],
       { encoding: "utf8" },
     );
+    const noDrawBytes = fs.readFileSync(noDrawExe);
+    assert.equal(noDrawBytes.readUInt16LE(0), 0x5a4d);
+    const noDrawLf = noDrawBytes.readUInt32LE(0x3c);
+    assert.equal(noDrawBytes.readUInt16LE(noDrawLf + 4), 0x8664);
+    assert.equal(noDrawBytes.readUInt16LE(noDrawLf + 24), 0x020b);
+
     const noDrawManifest = JSON.parse(fs.readFileSync(noDrawManifestPath, "utf8"));
     assert.equal(noDrawManifest.noDraw, true);
     assert.equal(noDrawManifest.holdMs, 150);
+    assert.ok(noDrawManifest.imports["KERNEL32.dll"].includes("TerminateProcess"));
+    assert.ok(noDrawManifest.imports["USER32.dll"].includes("DestroyWindow"));
+
+    const noDrawHdrs = execFileSync("objdump", ["-p", noDrawExe], { encoding: "utf8" });
+    assert.match(noDrawHdrs, /TerminateProcess/);
+    assert.match(noDrawHdrs, /DestroyWindow/);
+
     const noDrawDisasm = execFileSync("objdump", ["-d", noDrawExe], { encoding: "utf8" });
+    assert.doesNotMatch(noDrawDisasm, /\(bad\)/);
+    assert.doesNotMatch(noDrawDisasm, /-0x[0-9a-f]+\(%rsp\)/);
     assert.doesNotMatch(noDrawDisasm, /\$0x14,0x20\(%rsp\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
