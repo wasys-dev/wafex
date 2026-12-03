@@ -3291,19 +3291,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (dimension === "1d-array") dimension = "1d";
           const texMeta = state.imageMeta.get(cmd.imageId);
           const texFmt = texMeta?.format;
-          const aspect =
+          const texIsDepth = texFmt?.startsWith("depth");
+          const texHasStencil = texFmt === "depth24plus-stencil8" || texFmt === "depth32float-stencil8";
+          let aspect =
             cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
+          if (aspect === "stencil-only" && texIsDepth && !texHasStencil) {
+            aspect = "depth-only";
+          }
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
           const formatAllowed =
             Boolean(mappedFmt) &&
             (!texFmt ||
               mappedFmt === texFmt ||
               Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
+          let viewFormat = formatAllowed ? mappedFmt : undefined;
+          if (aspect === "depth-only" && viewFormat?.endsWith("-stencil8")) {
+            viewFormat = viewFormat.replace("-stencil8", "");
+          } else if (aspect === "stencil-only" && viewFormat?.startsWith("depth")) {
+            viewFormat = undefined;
+          }
           const maxMips = Math.max(1, texMeta?.mipLevels || 1);
-          const baseMipLevel = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
+          const reqBaseMip = Number.isFinite(cmd.baseMipLevel) ? Math.max(0, Math.floor(cmd.baseMipLevel)) : 0;
+          const baseMipLevel = Math.min(reqBaseMip, maxMips - 1);
           const rawLevelCount =
-            cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
-              ? Math.min(cmd.levelCount, maxMips - baseMipLevel)
+            cmd.levelCount !== 0xffffffff && Number.isFinite(cmd.levelCount) && cmd.levelCount > 0
+              ? Math.min(Math.floor(cmd.levelCount), maxMips - baseMipLevel)
               : null;
           const isLayeredDim = dimension !== "3d";
           const maxLayers = isLayeredDim ? Math.max(1, texMeta?.depthOrLayers || 1) : 1;
@@ -3337,7 +3349,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const viewDesc = {
             dimension,
             aspect,
-            ...(formatAllowed ? { format: mappedFmt } : {}),
+            ...(viewFormat ? { format: viewFormat } : {}),
             baseMipLevel,
             ...(rawLevelCount && rawLevelCount > 0 ? { mipLevelCount: rawLevelCount } : {}),
             ...(isLayeredDim ? { baseArrayLayer } : {}),
@@ -3360,7 +3372,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.imageViews.set(cmd.viewId, view);
           state.imageViewMeta.set(cmd.viewId, {
             imageId: cmd.imageId,
-            format: usedFallbackView ? texFmt : (formatAllowed ? mappedFmt : texFmt),
+            format: usedFallbackView ? texFmt : (viewFormat || texFmt),
+            aspect,
             width: texMeta?.width,
             height: texMeta?.height,
           });
@@ -3385,6 +3398,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? Math.min(16, Math.max(1, Math.round(rawAniso)))
               : 1;
           const compareOp = compareEnable ? (VK_COMPARE_OPS[cmd.compareOp] || "less-equal") : null;
+          const hasLodClamp = cmd.minLod !== undefined || cmd.maxLod !== undefined;
+          const lodMinClamp = Number.isFinite(cmd.minLod) ? Math.max(0, cmd.minLod) : 0;
+          const lodMaxClamp = Number.isFinite(cmd.maxLod)
+            ? Math.min(32, Math.max(lodMinClamp, cmd.maxLod))
+            : 32;
           const sampler = device.createSampler?.({
             magFilter,
             minFilter,
@@ -3392,6 +3410,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             addressModeU,
             addressModeV,
             addressModeW,
+            ...(hasLodClamp ? { lodMinClamp, lodMaxClamp } : {}),
             ...(compareOp ? { compare: compareOp } : {}),
             ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
           }) ?? {};
@@ -4247,6 +4266,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
           };
           beginRenderPassSafe(mrtDesc);
+          if (depthView && cmd.depthImageId > 0) {
+            activeIds.push(cmd.depthImageId);
+          }
           activeRenderPassImageIds = activeIds;
           break;
         }
