@@ -2057,11 +2057,19 @@ export function createVulkanWebGPUExecutor({
         activeRenderPassDesc = null;
       }
     };
-    const clearColorViewSafe = (enc, view, clearValue) => {
+    const clearColorViewSafe = (enc, view, clearValue, depthSlice) => {
       if (!view) return;
       try {
         const pass = enc.beginRenderPass({
-          colorAttachments: [{ view, clearValue, loadOp: "clear", storeOp: "store" }],
+          colorAttachments: [
+            {
+              view,
+              clearValue,
+              loadOp: "clear",
+              storeOp: "store",
+              ...(depthSlice !== undefined ? { depthSlice } : {}),
+            },
+          ],
         });
         pass.end();
         didRecordEncoderWork = true;
@@ -4734,11 +4742,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             markImageWritten(imgId);
             activeIds.push(imgId);
+            const viewIs3d =
+              state.imageViewMeta.get(imgId)?.dimension === "3d" ||
+              (!state.imageViews.has(imgId) && getImageFast(imgId)?.dimension === "3d");
             colorAttachments.push({
               view: resolved,
               clearValue,
               loadOp,
               storeOp,
+              ...(viewIs3d ? { depthSlice: 0 } : {}),
             });
             colorFormats.push(meta?.format ?? sc?.wgpuFormat ?? format);
           }
@@ -5380,19 +5392,42 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                       ...(is3d ? {} : { baseArrayLayer: baseLayer, arrayLayerCount: 1 }),
                     }))
               : getFrameSwapchainView();
-            clearColorViewSafe(enc, view, clearValue);
+            if (is3d) {
+              const mipDepth = Math.max(1, (meta?.depthOrLayers || tex?.depthOrArrayLayers || 1) >> baseMip);
+              for (let z = 0; z < mipDepth; z++) {
+                clearColorViewSafe(enc, view, clearValue, z);
+              }
+            } else {
+              clearColorViewSafe(enc, view, clearValue);
+            }
           } else {
             for (let m = 0; m < levels; m++) {
-              for (let l = 0; l < layers; l++) {
+              const curMip = baseMip + m;
+              if (is3d) {
                 const view = tex?.createView
                   ? tex.createView({
-                      dimension: is3d ? "3d" : "2d",
-                      baseMipLevel: baseMip + m,
+                      dimension: "3d",
+                      baseMipLevel: curMip,
                       mipLevelCount: 1,
-                      ...(is3d ? {} : { baseArrayLayer: baseLayer + l, arrayLayerCount: 1 }),
                     })
                   : getFrameSwapchainView();
-                clearColorViewSafe(enc, view, clearValue);
+                const mipDepth = Math.max(1, (meta?.depthOrLayers || tex?.depthOrArrayLayers || 1) >> curMip);
+                for (let z = 0; z < mipDepth; z++) {
+                  clearColorViewSafe(enc, view, clearValue, z);
+                }
+              } else {
+                for (let l = 0; l < layers; l++) {
+                  const view = tex?.createView
+                    ? tex.createView({
+                        dimension: "2d",
+                        baseMipLevel: curMip,
+                        mipLevelCount: 1,
+                        baseArrayLayer: baseLayer + l,
+                        arrayLayerCount: 1,
+                      })
+                    : getFrameSwapchainView();
+                  clearColorViewSafe(enc, view, clearValue);
+                }
               }
             }
           }

@@ -8391,3 +8391,65 @@ test("VulkanWebGPUExecutor VK_CMD_COPY_IMAGE skips 2D<->3D dimension mismatch an
   assert.equal(floatPipe.fragment.targets[0].blend, undefined);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor VK_CMD_CLEAR_COLOR_IMAGE passes depthSlice for 3D mipmaps and VK_CMD_BEGIN_RENDERING sets depthSlice:0 for 3D attachment", () => {
+  const passDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        passDescs.push(desc);
+        return {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 3D texture: 8x8x4 with 2 mip levels (mip 0 has 4 slices, mip 1 has 2 slices)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, width: 8, height: 8, depthOrLayers: 4, vkFormat: 37, usage: 0x10, mipLevels: 2, imageType: 2, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 20, r: 0.25, g: 0.5, b: 0.75, a: 1, baseMipLevel: 0, levelCount: 2, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [20], width: 8, height: 8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT, count: 0, x: 0, y: 0, width: 4, height: 4, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT, count: 0, x: 0, y: 0, width: 4, height: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY, value: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE, value: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // 4 slices (mip 0) + 2 slices (mip 1) + 1 dynamic rendering pass = 7 passes
+  assert.equal(passDescs.length, 7);
+  assert.deepEqual(
+    passDescs.slice(0, 6).map((d) => d.colorAttachments[0].depthSlice),
+    [0, 1, 2, 3, 0, 1],
+  );
+  assert.equal(passDescs[6].colorAttachments[0].depthSlice, 0);
+  ex.destroy();
+});
