@@ -2376,3 +2376,139 @@ test("prepare-acceptance-variant.py combines --wineserver-wasm64, --include-wow6
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py Wave 151-153 image combos pass --pre-check with --fast-boot", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w151-153-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    for (const rel of [
+      "etc",
+      "usr/local/bin",
+      "usr/lib/wine",
+      "tmp/wineprefix/drive_c/windows/system32",
+      "tmp/wineprefix/drive_c/windows/syswow64",
+    ]) {
+      fs.mkdirSync(path.join(seedDir, rel), { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Audio"="pulse"\n"Graphics"="wayland"\n',
+      "utf8",
+    );
+    const seededBase = path.join(tmpDir, "seeded.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", seededBase, "8M"],
+      { stdio: "pipe" },
+    );
+
+    // 1. Wave 151: input-probe --input-probe-external --fast-boot --pre-check
+    const inputOut = path.join(tmpDir, "w151-input.ext4");
+    const inputSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          seededBase,
+          "--output",
+          inputOut,
+          "--profile",
+          "input-probe",
+          "--input-probe-external",
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(inputSummary.profile, "input-probe");
+    assert.equal(inputSummary.inputProbeExternal, true);
+    assert.equal(inputSummary.fastBoot, true);
+    assert.equal(inputSummary.preCheck.ok, true);
+    assert.equal(debugfsCat(inputOut, "/etc/dxvk-runner-profile").toString("utf8"), "input-probe\n");
+    assert.match(debugfsCat(inputOut, "/tmp/wineprefix/user.reg").toString("utf8"), /^"Graphics"="x11"$/m);
+
+    // 2. Wave 152: audio-probe --fast-boot --pre-check (/etc/asound.conf + "Audio"="alsa" + "Graphics"="x11")
+    const audioOut = path.join(tmpDir, "w152-audio.ext4");
+    const audioSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          seededBase,
+          "--output",
+          audioOut,
+          "--profile",
+          "audio-probe",
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(audioSummary.profile, "audio-probe");
+    assert.equal(audioSummary.fastBoot, true);
+    assert.equal(audioSummary.preCheck.ok, true);
+    const asound = debugfsCat(audioOut, "/etc/asound.conf").toString("utf8");
+    assert.match(asound, /pcm\.!default\s*\{\s*type hw\s+card 0\s*\}/);
+    const audioReg = debugfsCat(audioOut, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(audioReg, /^"Audio"="alsa"$/m);
+    assert.match(audioReg, /^"Graphics"="x11"$/m);
+
+    // 3. Wave 153: wow64-probe --include-wow64 --wow64-mode d3d9-draw --fast-boot --pre-check --dry-run
+    const debPkg = path.join(tmpDir, "pkg-i386");
+    const i386Win = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(i386Win, { recursive: true });
+    fs.writeFileSync(path.join(i386Win, "d3d9.dll"), "MZ-I386-D3D9");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkg, "DEBIAN/control"),
+      "Package: libwine-i386-w153\nVersion: 9.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const dxvkRoot = path.join(tmpDir, "dxvk-2.4");
+    fs.mkdirSync(path.join(dxvkRoot, "x32"), { recursive: true });
+    fs.writeFileSync(path.join(dxvkRoot, "x32/d3d9.dll"), "MZ-DXVK-X32-D3D9");
+    const dxvkTar = path.join(tmpDir, "dxvk-2.4.tar.gz");
+    execFileSync("tar", ["-czf", dxvkTar, "-C", tmpDir, "dxvk-2.4"], { stdio: "pipe" });
+
+    const wow64Dry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          seededBase,
+          "--output",
+          path.join(tmpDir, "w153-wow64.ext4"),
+          "--profile",
+          "wow64-probe",
+          "--include-wow64",
+          "--wow64-deb",
+          wow64Deb,
+          "--dxvk-tarball",
+          dxvkTar,
+          "--wow64-mode",
+          "d3d9-draw",
+          "--fast-boot",
+          "--pre-check",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(wow64Dry.dryRun, true);
+    assert.equal(wow64Dry.profile, "wow64-probe");
+    assert.equal(wow64Dry.includeWow64, true);
+    assert.equal(wow64Dry.wow64Mode, "d3d9-draw");
+    assert.equal(wow64Dry.fastBoot, true);
+    assert.equal(wow64Dry.preCheck.ok, true);
+    assert.equal(wow64Dry.builtWow64ProbeManifest.d3d9Draw, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
