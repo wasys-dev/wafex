@@ -873,3 +873,93 @@ test("DisplayImports guards zero/huge dimensions, detached memory.buffer, and on
   assert.equal(api.surface_present(h, 0, 0, 8, 8, 0), -9);
   disp.retire();
 });
+
+test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origFetch = globalThis.fetch;
+  const origIdb = globalThis.indexedDB;
+  const posted = [];
+  const scope = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {},
+  };
+  globalThis.self = scope;
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = {
+                      result: [{ hash: "spv-hash-1", wgsl: "// WGSL cached" }],
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        async requestAdapter() {
+          return null;
+        },
+      },
+    },
+  });
+
+  try {
+    const fs = await import("node:fs");
+    const gpuSvcSrc = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+    assert.match(gpuSvcSrc, /loadAll:\s*\(targetMap\)\s*=>/);
+    assert.match(gpuSvcSrc, /getStats:\s*\(\)\s*=>/);
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w127-wgsl=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const info = posted.find((m) => m?.type === "gpu_backend_info");
+    assert.ok(info, "expected gpu_backend_info message");
+    assert.equal(info.wgslCache, "indexeddb");
+    assert.equal(info.wgslCacheEntries, 1);
+
+    await scope.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

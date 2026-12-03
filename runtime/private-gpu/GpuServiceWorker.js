@@ -153,11 +153,22 @@ async function ensureInitialized() {
 
       const workerWgslCache = {
         backend: prewarmedWgslCache.backend,
-        get: (hash) => prewarmedWgslCache.get(hash),
+        get: (hash) => (shuttingDown ? undefined : prewarmedWgslCache.get(hash)),
         set: (hash, wgsl) => {
-          self.postMessage({ type: "wgsl_cache_put", hash, wgsl });
+          if (shuttingDown) return Promise.resolve();
+          try {
+            self.postMessage({ type: "wgsl_cache_put", hash, wgsl });
+          } catch {
+            // Ignore postMessage failure if worker channel is closing.
+          }
           return prewarmedWgslCache.set(hash, wgsl);
         },
+        loadAll: (targetMap) => (shuttingDown ? Promise.resolve(0) : prewarmedWgslCache.loadAll(targetMap)),
+        size: () => prewarmedWgslCache.size(),
+        getStats: () =>
+          typeof prewarmedWgslCache.getStats === "function"
+            ? prewarmedWgslCache.getStats()
+            : { backend: prewarmedWgslCache.backend, entries: prewarmedWgslCache.size() },
       };
 
       gpuBridge = createGpuImports({

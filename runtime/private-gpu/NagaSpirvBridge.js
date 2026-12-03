@@ -1004,12 +1004,18 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
  */
 export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
   const mem = new Map();
+  let hits = 0;
+  let misses = 0;
+  let idbErrors = 0;
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   if (!idb || typeof idb.open !== "function") {
     return {
       backend: "memory",
       async get(hash) {
-        return mem.get(hash);
+        const val = mem.get(hash);
+        if (val !== undefined) hits++;
+        else misses++;
+        return val;
       },
       async set(hash, wgsl) {
         if (typeof hash !== "string" || typeof wgsl !== "string") return;
@@ -1027,6 +1033,9 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
       },
       size() {
         return mem.size;
+      },
+      getStats() {
+        return { backend: "memory", entries: mem.size, hits, misses, idbErrors };
       },
       async flush() {},
       async close() {},
@@ -1083,22 +1092,43 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
   return {
     backend: "indexeddb",
     async get(hash) {
-      if (typeof hash !== "string") return undefined;
-      if (mem.has(hash)) return mem.get(hash);
+      if (typeof hash !== "string") {
+        misses++;
+        return undefined;
+      }
+      if (mem.has(hash)) {
+        hits++;
+        return mem.get(hash);
+      }
       try {
         const db = await openDb();
         return await new Promise((resolve) => {
+          let settled = false;
+          const finish = (val, isError = false) => {
+            if (settled) return;
+            settled = true;
+            if (isError) idbErrors++;
+            if (typeof val === "string") hits++;
+            else misses++;
+            resolve(val);
+          };
           const tx = db.transaction("wgsl", "readonly");
           const req = tx.objectStore("wgsl").get(hash);
           req.onsuccess = () => {
             const val = req.result?.wgsl;
             if (typeof val === "string") mem.set(hash, val);
-            resolve(val);
+            finish(val);
           };
-          req.onerror = () => resolve(undefined);
+          req.onerror = () => finish(undefined, true);
+          tx.onerror = () => finish(undefined, true);
+          tx.onabort = () => finish(undefined, true);
         });
       } catch {
-        return mem.get(hash);
+        idbErrors++;
+        const val = mem.get(hash);
+        if (val !== undefined) hits++;
+        else misses++;
+        return val;
       }
     },
     async set(hash, wgsl) {
@@ -1108,13 +1138,21 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
         try {
           const db = await openDb();
           await new Promise((resolve) => {
+            let settled = false;
+            const finish = (isError = false) => {
+              if (settled) return;
+              settled = true;
+              if (isError) idbErrors++;
+              resolve();
+            };
             const tx = db.transaction("wgsl", "readwrite");
+            tx.oncomplete = () => finish(false);
+            tx.onerror = () => finish(true);
+            tx.onabort = () => finish(true);
             tx.objectStore("wgsl").put({ hash, wgsl });
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => resolve();
           });
         } catch {
-          // Ignore IDB write errors; in-memory cache remains populated.
+          idbErrors++;
         }
       })();
       pendingWrites.add(writePromise);
@@ -1126,6 +1164,9 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
     },
     size() {
       return mem.size;
+    },
+    getStats() {
+      return { backend: "indexeddb", entries: mem.size, hits, misses, idbErrors };
     },
     async flush() {
       while (pendingWrites.size > 0) {
@@ -1154,6 +1195,13 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
       try {
         const db = await openDb();
         await new Promise((resolve) => {
+          let settled = false;
+          const finish = (isError = false) => {
+            if (settled) return;
+            settled = true;
+            if (isError) idbErrors++;
+            resolve();
+          };
           const tx = db.transaction("wgsl", "readonly");
           const req = tx.objectStore("wgsl").getAll();
           req.onsuccess = () => {
@@ -1167,11 +1215,14 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
                 count++;
               }
             }
-            resolve();
+            finish(false);
           };
-          req.onerror = () => resolve();
+          req.onerror = () => finish(true);
+          tx.onerror = () => finish(true);
+          tx.onabort = () => finish(true);
         });
       } catch {
+        idbErrors++;
         if (targetMap && typeof targetMap.set === "function") {
           for (const [k, v] of mem.entries()) {
             targetMap.set(k, v);

@@ -674,3 +674,106 @@ void main() {
   const outSynth = sanitizeSpirvForWebGpu(new Uint8Array(synth.buffer));
   assert.equal(outSynth.byteLength, 20); // header only, all 3 stripped
 });
+
+test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, and persists across rounds", async () => {
+  const { createIndexedDbWgslCache } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
+
+  // 1. Memory fallback stats
+  const origIdb = globalThis.indexedDB;
+  delete globalThis.indexedDB;
+  try {
+    const memCache = createIndexedDbWgslCache("w127-mem-wgsl");
+    assert.equal(memCache.backend, "memory");
+    await memCache.set("h1", "@vertex fn main() {}");
+    assert.equal(await memCache.get("h1"), "@vertex fn main() {}");
+    assert.equal(await memCache.get("missing"), undefined);
+    assert.deepEqual(memCache.getStats(), {
+      backend: "memory",
+      entries: 1,
+      hits: 1,
+      misses: 1,
+      idbErrors: 0,
+    });
+  } finally {
+    if (origIdb !== undefined) globalThis.indexedDB = origIdb;
+  }
+
+  // 2. IndexedDB mode with tx.onabort + cross-round persistence
+  const storeMap = new Map();
+  let abortWrites = false;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  get(key) {
+                    const getReq = { result: storeMap.has(key) ? { hash: key, wgsl: storeMap.get(key) } : undefined, onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  getAll() {
+                    const rows = [...storeMap.entries()].map(([hash, wgsl]) => ({ hash, wgsl }));
+                    const getReq = { result: rows, onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put(row) {
+                    if (abortWrites) {
+                      queueMicrotask(() => tx.onabort?.());
+                      return;
+                    }
+                    storeMap.set(row.hash, row.wgsl);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const c1 = createIndexedDbWgslCache("w127-idb-wgsl");
+    await c1.set("k1", "// wgsl-1");
+    abortWrites = true;
+    await c1.set("k2", "// wgsl-2-aborted"); // must settle instead of hanging on tx.onabort
+    await c1.flush();
+    assert.equal(c1.getStats().idbErrors, 1);
+    assert.equal(c1.getStats().entries, 2); // in-memory fallback retained
+    await c1.close();
+
+    abortWrites = false;
+    const c2 = createIndexedDbWgslCache("w127-idb-wgsl");
+    const hydrated = new Map();
+    const loaded = await c2.loadAll(hydrated);
+    assert.equal(loaded, 1);
+    assert.equal(hydrated.get("k1"), "// wgsl-1");
+    assert.equal(await c2.get("k1"), "// wgsl-1");
+    assert.equal(await c2.get("k-miss"), undefined);
+    assert.deepEqual(c2.getStats(), {
+      backend: "indexeddb",
+      entries: 1,
+      hits: 1,
+      misses: 1,
+      idbErrors: 0,
+    });
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
