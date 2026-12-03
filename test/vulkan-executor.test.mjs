@@ -2112,7 +2112,7 @@ test("Vulkan 0x11C/0x11F mip/layer/compressed uploads and unaligned bufferShadow
   // Upload 16*16*4 = 1024B into Buffer 1 shadow
   push(FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 24, 0, (o) => {
     v.setUint32(o + 8, 1, true); v.setUint32(o + 12, 0, true);
-    v.setUint32(o + 16, 1024, true); v.setUint32(o + 20, 0, true);
+    v.setUint32(o + 16, 0, true); v.setUint32(o + 20, 1024, true);
   });
   // Image 1: 32x32 RGBA8 (2 mips, 2 layers), Image 2: 16x16 BC7 (2 mips, 3 layers)
   push(FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, 48, 0, (o) => {
