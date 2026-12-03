@@ -68,6 +68,21 @@ int main() {
                                                     SignalSyscallState {.Result = 0, .Flags = ValidSyscall}),
                "unavailable snapshot does not defer");
 
+  // Non-EINTR error results (e.g. -ENOENT from newfstatat) and nested syscall depths
+  // must still defer async signals rather than overwriting completed errno with -EINTR.
+  Ok &= Expect(ShouldDeferAsyncSignalDuringSyscall(true, true, false, false, 2, true,
+                                                   SignalSyscallState {.Result = -ENOENT, .Flags = ValidSyscall}),
+               "completed ENOENT syscall at depth 2 defers async signal");
+
+  // MaskWasmHostSignals strips SIGKILL, SIGSTOP, and host-required signals while
+  // preserving other guest-masked signals.
+  constexpr std::uint64_t kKillBit = std::uint64_t {1} << (9 - 1);
+  constexpr std::uint64_t kStopBit = std::uint64_t {1} << (19 - 1);
+  constexpr std::uint64_t kSegvBit = std::uint64_t {1} << (11 - 1);
+  constexpr std::uint64_t kUsr1Bit = std::uint64_t {1} << (10 - 1);
+  Ok &= Expect(FEX::HLE::MaskWasmHostSignals(kKillBit | kStopBit | kSegvBit | kUsr1Bit, kSegvBit) == kUsr1Bit,
+               "MaskWasmHostSignals strips SIGKILL, SIGSTOP, and required host signals");
+
   if (!Ok) {
     return 1;
   }

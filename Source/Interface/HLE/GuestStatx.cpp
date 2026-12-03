@@ -93,13 +93,13 @@ uint64_t CopyStatxToGuest(uint64_t GuestOutput, const struct statx& Host) noexce
 
 uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int DirFD, uint64_t GuestPath, int Flags, uint32_t Mask,
                       uint64_t GuestOutput) {
-  if (Frame == nullptr || Manager == nullptr) {
+  if (Frame == nullptr || Manager == nullptr || (GuestPath == 0 && (Flags & AT_EMPTY_PATH) == 0)) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   char HostPath[PATH_MAX];
-  if (GuestPath == 0 && (Flags & AT_EMPTY_PATH) != 0) {
+  if (GuestPath == 0) {
     HostPath[0] = '\0';
   } else {
     const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));

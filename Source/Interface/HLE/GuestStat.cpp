@@ -338,8 +338,12 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
 
   char HostPath[PATH_MAX];
   if (Operation != Stat64Operation::Fstat) {
-    if (Operation == Stat64Operation::Fstatat && GuestPath == 0 && (Flags & AT_EMPTY_PATH) != 0) {
-      HostPath[0] = '\0';
+    if (GuestPath == 0) {
+      if (Operation == Stat64Operation::Fstatat && (Flags & AT_EMPTY_PATH) != 0) {
+        HostPath[0] = '\0';
+      } else {
+        return ErrorResult(EFAULT);
+      }
     } else {
       const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);
       if (PathError != 0) {
@@ -454,13 +458,13 @@ FEXWasmGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, 
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath, std::uint64_t GuestOutput, std::int32_t Flags) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || (GuestPath == 0 && (Flags & AT_EMPTY_PATH) == 0)) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   char HostPath[PATH_MAX];
-  if (GuestPath == 0 && (Flags & AT_EMPTY_PATH) != 0) {
+  if (GuestPath == 0) {
     HostPath[0] = '\0';
   } else {
     const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);

@@ -109,12 +109,11 @@ uint64_t SignalDelegator::GetWasmHostSignalMask(uint64_t GuestMask) const {
     }
   }
   CachedRequiredHostSignals.store(RequiredMask, std::memory_order_relaxed);
-  return GuestMask & ~SignalBit(SIGKILL) & ~SignalBit(SIGSTOP) & ~RequiredMask;
+  return MaskWasmHostSignals(GuestMask, RequiredMask);
 }
 
 uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept {
-  return GuestMask & ~SignalBit(SIGKILL) & ~SignalBit(SIGSTOP) &
-         ~CachedRequiredHostSignals.load(std::memory_order_relaxed);
+  return MaskWasmHostSignals(GuestMask, CachedRequiredHostSignals.load(std::memory_order_relaxed));
 }
 
 void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {
@@ -144,9 +143,10 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   bool DeferInProgressSyscall = false;
   if (Async && HasKernelFrame && !MustDefer && !GuestMasked &&
       Thread->Thread->CurrentFrame->WasmSyscallDepth != 0) {
+    static const bool HasSignalSyscallABIv1 = (WasmSignals::FEXWasmSignalSyscallABI() == 1);
     WasmSignals::SignalSyscallState SyscallSnapshot {};
     const bool SnapshotAvailable =
-      WasmSignals::FEXWasmSignalSyscallABI() == 1 &&
+      HasSignalSyscallABIv1 &&
       WasmSignals::FEXWasmSignalSyscallFrame(&SyscallSnapshot) == 0;
     DeferInProgressSyscall = ShouldDeferAsyncSignalDuringSyscall(
       Async, HasKernelFrame, MustDefer, GuestMasked,
