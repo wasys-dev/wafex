@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   FexGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
+  unflipVertexPositionY,
   vkFormatToWebGpu,
   vkVertexFormatToWebGpu,
 } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
@@ -1384,4 +1385,180 @@ test("VulkanWebGPUExecutor replays pre-pass bind groups/index buffers, preserves
   assert.deepEqual(drawEv, { op: "draw", vc: 3, ic: 2, fv: 1, fi: 4 });
   const drawIdxEv = passEvents.find((e) => e.op === "drawIndexed");
   assert.deepEqual(drawIdxEv, { op: "drawIndexed", ic: 6, inst: 2, fi: 3, vo: -4, finst: 5 });
+});
+
+test("logGpuTrace is gated behind debugTrace or globalThis.__fexGpuTrace and VK_CMD_COPY_BUFFER syncs bufferShadow", () => {
+  const prevWarn = console.warn;
+  const prevFlag = globalThis.__fexGpuTrace;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(" "));
+
+  try {
+    delete globalThis.__fexGpuTrace;
+    const copies = [];
+    const makeMockDev = () => ({
+      queue: { writeBuffer: () => {}, submit: () => {} },
+      createShaderModule: (d) => ({ d }),
+      createBuffer: (d) => ({ d }),
+      createTexture: (d) => ({ d, createView: () => ({}) }),
+      createBindGroupLayout: (d) => ({ d }),
+      createPipelineLayout: (d) => ({ d }),
+      createBindGroup: (d) => ({ d }),
+      createRenderPipeline: (d) => ({ d, getBindGroupLayout: () => ({}) }),
+      createCommandEncoder: () => ({
+        copyBufferToBuffer: (s, so, d, doff, sz) => copies.push({ s, so, d, doff, sz }),
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        finish: () => ({}),
+      }),
+    });
+
+    const quietEx = createVulkanWebGPUExecutor({
+      device: makeMockDev(),
+      canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+    });
+    quietEx.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+      { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 1, r: 0.1, g: 0.2, b: 0.3, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    ]);
+    assert.equal(warnings.filter((w) => w.includes("[fex-gpu-trace]")).length, 0);
+
+    // Enabling globalThis.__fexGpuTrace turns tracing on
+    globalThis.__fexGpuTrace = true;
+    quietEx.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 1, r: 0.4, g: 0.5, b: 0.6, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    ]);
+    assert.ok(warnings.some((w) => w.includes("[fex-gpu-trace] clear img=1")));
+
+    // Explicit debugTrace: true + VK_CMD_COPY_BUFFER shadow sync
+    warnings.length = 0;
+    delete globalThis.__fexGpuTrace;
+    const tracedEx = createVulkanWebGPUExecutor({
+      device: makeMockDev(),
+      canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+      debugTrace: true,
+    });
+    const srcFloats = new Float32Array([0.5, 0.25, 0.0, 1.0]);
+    const vsWgsl =
+      "// WGSL\n@group(2) @binding(0) var<uniform> ubo : vec4<f32>;\n@vertex fn main(@location(0) p: vec4<f32>) -> @builtin(position) vec4<f32> { return p + ubo; }\n";
+    const fsWgsl = "// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+    tracedEx.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+      { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+      {
+        type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+        pipelineId: 1,
+        bindings: [{ binding: 0, stride: 16, inputRate: 0 }],
+        attributes: [{ location: 0, binding: 0, vkFormat: 109, offset: 0 }],
+      },
+      { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 32, usage: 0x80 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 32, usage: 0x10 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, layoutId: 1, binding: 0, bufferId: 2, bufferOffset: 0, flags: 0 },
+      { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 4, data: new Uint8Array(srcFloats.buffer) },
+      { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 4, dstOffset: 0, sizeBytes: 16 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 2, groupId: 1, flags: 0, dynamicOffset: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    ]);
+    assert.equal(copies.length, 1);
+    assert.ok(warnings.some((w) => w.includes("w115-consts buf=2 off=0 shadowLen=32 wv0=[0.5,0.25,0,1]")), warnings.join("\n"));
+  } finally {
+    console.warn = prevWarn;
+    if (prevFlag === undefined) {
+      delete globalThis.__fexGpuTrace;
+    } else {
+      globalThis.__fexGpuTrace = prevFlag;
+    }
+  }
+});
+
+test("unflipVertexPositionY handles Naga out_Position0_ patterns and applyViewportToPass clamps negative/origin viewports and scissors", () => {
+  // Direct unflipVertexPositionY edge cases
+  assert.equal(unflipVertexPositionY(""), null);
+  assert.equal(unflipVertexPositionY("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"), null);
+  const nagaVs = [
+    "struct VertexOutput { @builtin(position) out_Position0_: vec4<f32>, };",
+    "@vertex fn main() -> VertexOutput {",
+    "  var out: VertexOutput;",
+    "  let _e12 = 0.5;",
+    "  out.out_Position0_ = vec4<f32>(0.0, _e12, 0.0, 1.0);",
+    "  let _e18 = out.out_Position0_.y;",
+    "  out.out_Position0_.y = -(_e18);",
+    "  return out;",
+    "}",
+  ].join("\n");
+  const unflipped = unflipVertexPositionY(nagaVs);
+  assert.ok(unflipped);
+  assert.match(unflipped, /out\.out_Position0_\.y = \(_e18\);/);
+  assert.doesNotMatch(unflipped, /out\.out_Position0_\.y = -\(_e18\);/);
+
+  // Integration: applyViewportToPass + scissor clamping + negY=true vs negY=false pipeline variants
+  const viewports = [];
+  const scissors = [];
+  const createdPipelines = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createShaderModule: (d) => d,
+    createBuffer: (d) => ({ d }),
+    createTexture: (d) => ({ d, createView: () => ({}) }),
+    createBindGroupLayout: (d) => ({ d }),
+    createPipelineLayout: (d) => ({ d }),
+    createBindGroup: (d) => ({ d }),
+    createRenderPipeline: (d) => {
+      createdPipelines.push(d);
+      return { d, getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        setViewport: (x, y, w, h, minD, maxD) => viewports.push({ x, y, w, h, minD, maxD }),
+        setScissorRect: (x, y, w, h) => scissors.push({ x, y, w, h }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 200, height: 100, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(`// WGSL\n${nagaVs}`) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 200, height: 100, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    // Non-zero origin + oversized width + negative height
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 20, y: 100, width: 300, height: -80, minDepth: -0.5, maxDepth: 2.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -10, y: 10, width: 500, height: 200 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // Positive height + clamped origin
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: -5, y: 150, width: 50, height: 40, minDepth: 0.2, maxDepth: 0.8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(viewports[0], { x: 20, y: 20, w: 180, h: 80, minD: 0, maxD: 1 });
+  assert.deepEqual(viewports[1], { x: 0, y: 99, w: 50, h: 1, minD: 0.2, maxD: 0.8 });
+  assert.deepEqual(scissors[0], { x: 0, y: 10, w: 200, h: 90 });
+  assert.equal(createdPipelines.length, 2);
+  assert.match(createdPipelines[0].vertex.module.code, /out\.out_Position0_\.y = -\(_e18\);/);
+  assert.match(createdPipelines[1].vertex.module.code, /out\.out_Position0_\.y = \(_e18\);/);
 });

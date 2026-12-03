@@ -1022,6 +1022,26 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
   }
 }
 
+export function unflipVertexPositionY(wgsl) {
+  if (typeof wgsl !== "string" || !wgsl) return null;
+  const vIdx = wgsl.search(/@vertex\b/);
+  if (vIdx < 0) return null;
+  const head = wgsl.slice(0, vIdx);
+  const tail = wgsl.slice(vIdx);
+  const re = /(\b[A-Za-z_]\w*\.y\s*=\s*)-\s*\(([^;\n]+)\)\s*;/g;
+  let lastMatch = null;
+  let m;
+  while ((m = re.exec(tail)) !== null) {
+    lastMatch = m;
+  }
+  if (!lastMatch) return null;
+  const replaced =
+    tail.slice(0, lastMatch.index) +
+    `${lastMatch[1]}(${lastMatch[2]});` +
+    tail.slice(lastMatch.index + lastMatch[0].length);
+  return head + replaced;
+}
+
 /**
  * Direct VkCommandBuffer -> WebGPU executor (with deterministic software
  * raster/clear/present fallback onto `display` when `device` is absent).
@@ -1036,6 +1056,7 @@ export function createVulkanWebGPUExecutor({
   precompiledWgsl = new Map(),
   persistentCache,
   onPresent,
+  debugTrace = false,
 } = {}) {
   if (!device && !display) {
     throw new TypeError("createVulkanWebGPUExecutor requires a GPUDevice or display");
@@ -1530,6 +1551,7 @@ export function createVulkanWebGPUExecutor({
       }
     };
     const logGpuTrace = (msg) => {
+      if (!(debugTrace || globalThis.__fexGpuTrace)) return;
       if (state.stats.swapchainPresents < 2 && state.traceLines < 40) {
         state.traceLines++;
         console.warn(`[fex-gpu-trace] ${msg}`);
@@ -2198,25 +2220,6 @@ export function createVulkanWebGPUExecutor({
         count++;
       }
       return count > 0 ? out : undefined;
-    };
-    const unflipVertexPositionY = (wgsl) => {
-      if (typeof wgsl !== "string" || !wgsl) return null;
-      const vIdx = wgsl.search(/@vertex\b/);
-      if (vIdx < 0) return null;
-      const head = wgsl.slice(0, vIdx);
-      const tail = wgsl.slice(vIdx);
-      const re = /(\b[A-Za-z_]\w*\.y\s*=\s*)-\s*\(([^;\n]+)\)\s*;/g;
-      let lastMatch = null;
-      let m;
-      while ((m = re.exec(tail)) !== null) {
-        lastMatch = m;
-      }
-      if (!lastMatch) return null;
-      const replaced =
-        tail.slice(0, lastMatch.index) +
-        `${lastMatch[1]}(${lastMatch[2]});` +
-        tail.slice(lastMatch.index + lastMatch[0].length);
-      return head + replaced;
     };
     const resolveDynamicGraphicsPipeline = (pass, entry) => {
       if (!pass || !entry || !entry.pipelineDesc) return entry?.pipeline;
@@ -4186,6 +4189,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               cmd.sizeBytes,
             );
             didRecordEncoderWork = true;
+            const srcShadow = state.bufferShadow.get(cmd.srcBufferId);
+            if (srcShadow && cmd.srcOffset < srcShadow.byteLength) {
+              const copyLen = Math.min(cmd.sizeBytes, srcShadow.byteLength - cmd.srcOffset);
+              const dstBufSize = Math.max(
+                state.bufferSizes.get(cmd.dstBufferId) || 0,
+                cmd.dstOffset + copyLen,
+              );
+              if (copyLen > 0 && dstBufSize <= 64 * 1024 * 1024) {
+                let dstShadow = state.bufferShadow.get(cmd.dstBufferId);
+                if (!dstShadow || dstShadow.byteLength < dstBufSize) {
+                  const grown = new Uint8Array(dstBufSize);
+                  if (dstShadow) grown.set(dstShadow);
+                  dstShadow = grown;
+                  state.bufferShadow.set(cmd.dstBufferId, dstShadow);
+                }
+                dstShadow.set(
+                  srcShadow.subarray(cmd.srcOffset, cmd.srcOffset + copyLen),
+                  cmd.dstOffset,
+                );
+              }
+            }
           }
           break;
         }
