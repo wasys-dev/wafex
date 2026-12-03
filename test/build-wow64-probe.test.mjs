@@ -133,8 +133,31 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     const parsedD3d11Mf = JSON.parse(fs.readFileSync(d3d11Mf, "utf8"));
     assert.equal(parsedD3d11Mf.gui, false);
     assert.equal(parsedD3d11Mf.d3d9, false);
+    assert.equal(parsedD3d11Mf.d3d9Draw, false);
     assert.equal(parsedD3d11Mf.d3d11, true);
     assert.equal(parsedD3d11Mf.marker, "WOW64_D3D11_PROBE_OK");
+
+    const d3d9DrawExe = path.join(tmpDir, "wow64_d3d9_draw_probe.exe");
+    const d3d9DrawMf = path.join(tmpDir, "d3d9_draw_manifest.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--d3d9-draw", "--output", d3d9DrawExe, "--manifest-out", d3d9DrawMf], {
+      stdio: "pipe",
+    });
+    const d3d9DrawBytes = fs.readFileSync(d3d9DrawExe);
+    const d3d9DrawPeOff = d3d9DrawBytes.readUInt32LE(0x3c);
+    assert.equal(d3d9DrawBytes.toString("ascii", d3d9DrawPeOff, d3d9DrawPeOff + 4), "PE\0\0");
+    assert.equal(d3d9DrawBytes.readUInt16LE(d3d9DrawPeOff + 4), 0x014c);
+    assert.equal(d3d9DrawBytes.readUInt16LE(d3d9DrawPeOff + 24), 0x10b);
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_DRAW_OK\n")), "expected WOW64_D3D9_DRAW_OK string");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("d3d9.dll")), "expected d3d9.dll string");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("Direct3DCreate9")), "expected Direct3DCreate9 string");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_DRAW_FAIL=pixel\n")), "expected pixel verification diagnostic");
+    const parsedD3d9DrawMf = JSON.parse(fs.readFileSync(d3d9DrawMf, "utf8"));
+    assert.equal(parsedD3d9DrawMf.gui, false);
+    assert.equal(parsedD3d9DrawMf.d3d9, false);
+    assert.equal(parsedD3d9DrawMf.d3d9Draw, true);
+    assert.equal(parsedD3d9DrawMf.d3d11, false);
+    assert.equal(parsedD3d9DrawMf.marker, "WOW64_D3D9_DRAW_OK");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
