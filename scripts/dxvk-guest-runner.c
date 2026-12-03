@@ -218,12 +218,16 @@ static int has_x0(void) {
   return stat("/tmp/.X11-unix/X0", &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
+static int is_wine_tmp_dir_name(const char* name) {
+  return strncmp(name, ".wine-", 6) == 0 || strncmp(name, "wine-", 5) == 0;
+}
+
 static int has_wineserver_socket(void) {
   DIR* d = opendir("/tmp");
   if (!d) return 0;
   struct dirent* e;
   while ((e = readdir(d)) != NULL) {
-    if (strncmp(e->d_name, ".wine-", 6) != 0) continue;
+    if (!is_wine_tmp_dir_name(e->d_name)) continue;
     char wine_dir[512];
     int wn = snprintf(wine_dir, sizeof(wine_dir), "/tmp/%s", e->d_name);
     if (wn <= 0 || (size_t)wn >= sizeof(wine_dir)) continue;
@@ -246,6 +250,47 @@ static int has_wineserver_socket(void) {
   }
   closedir(d);
   return 0;
+}
+
+static void dump_wineserver_tmp_dirs(void) {
+  DIR* d = opendir("/tmp");
+  if (!d) return;
+  struct dirent* e;
+  int found_dir = 0;
+  while ((e = readdir(d)) != NULL) {
+    if (!is_wine_tmp_dir_name(e->d_name)) continue;
+    found_dir = 1;
+    char wine_dir[512];
+    int wn = snprintf(wine_dir, sizeof(wine_dir), "/tmp/%s", e->d_name);
+    if (wn <= 0 || (size_t)wn >= sizeof(wine_dir)) continue;
+    DIR* wd = opendir(wine_dir);
+    if (!wd) {
+      log_line("DXVK_WINESERVER_TMP dir=%s opendir_errno=%d", wine_dir, errno);
+      continue;
+    }
+    struct dirent* se;
+    int found_entry = 0;
+    while ((se = readdir(wd)) != NULL) {
+      if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+      found_entry = 1;
+      char sock_path[1024];
+      int has_sock = 0;
+      int sn = snprintf(sock_path, sizeof(sock_path), "%s/%s/socket", wine_dir, se->d_name);
+      if (sn > 0 && (size_t)sn < sizeof(sock_path)) {
+        struct stat st;
+        has_sock = (stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode)) ? 1 : 0;
+      }
+      log_line("DXVK_WINESERVER_TMP dir=%s entry=%s has_socket=%d", wine_dir, se->d_name, has_sock);
+    }
+    if (!found_entry) {
+      log_line("DXVK_WINESERVER_TMP dir=%s empty=1", wine_dir);
+    }
+    closedir(wd);
+  }
+  if (!found_dir) {
+    log_line("DXVK_WINESERVER_TMP none=1");
+  }
+  closedir(d);
 }
 
 static int explorer_is_sleeping(void) {
@@ -605,17 +650,28 @@ int main(void) {
 
   /* Pre-launch persistent wineserver64 in parallel with Xwayland startup */
   pid_t ws_pid = -1;
+  int ws_pipe[2] = {-1, -1};
+  struct pipe_reader ws_reader = {-1, {0}, 0};
   if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") && access("/usr/lib/wine/wineserver64", X_OK) == 0) {
-    ws_pid = fork();
-    if (ws_pid == 0) {
-      int out_fd = debug_mode && g_console_fd >= 0 ? g_console_fd : open("/dev/null", O_WRONLY);
-      if (out_fd >= 0) {
-        dup2(out_fd, STDOUT_FILENO);
-        dup2(out_fd, STDERR_FILENO);
-        if (out_fd != g_console_fd) close(out_fd);
+    if (pipe2(ws_pipe, O_NONBLOCK) == 0) {
+      ws_pid = fork();
+      if (ws_pid == 0) {
+        dup2(ws_pipe[1], STDOUT_FILENO);
+        dup2(ws_pipe[1], STDERR_FILENO);
+        close(ws_pipe[0]);
+        close(ws_pipe[1]);
+        execl("/usr/lib/wine/wineserver64", "wineserver64", "-f", "-p", (char*)NULL);
+        _exit(127);
       }
-      execl("/usr/lib/wine/wineserver64", "wineserver64", "-f", "-p", (char*)NULL);
-      _exit(127);
+      close(ws_pipe[1]);
+      ws_pipe[1] = -1;
+      if (ws_pid > 0) {
+        ws_reader.fd = ws_pipe[0];
+        log_line("DXVK_WINESERVER_PID=%d", ws_pid);
+      } else {
+        close(ws_pipe[0]);
+        ws_pipe[0] = -1;
+      }
     }
   }
 
@@ -624,9 +680,11 @@ int main(void) {
   int xw_ready = 0;
   for (int i = 0; i < 600; ++i) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
     int xw_st = 0;
     if (waitpid(xw_pid, &xw_st, WNOHANG) == xw_pid) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       cleanup_children_and_sockets(-1, xw_pid);
       log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d", decode_wait_status(xw_st));
       return 125;
@@ -642,6 +700,7 @@ int main(void) {
   double xwayland_s = (double)(xw_t1.tv_sec - xw_t0.tv_sec) + (double)(xw_t1.tv_nsec - xw_t0.tv_nsec) / 1e9;
   if (!xw_ready) {
     flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
     cleanup_children_and_sockets(-1, xw_pid);
     log_line("DXVK_RUNNER_FAIL reason=xwayland-socket-timeout");
     return 125;
@@ -651,9 +710,12 @@ int main(void) {
     int ws_ready = has_wineserver_socket();
     int ws_exited = 0;
     int ws_i = 0;
-    for (; ws_i < 100 && !ws_ready; ++ws_i) {
+    for (; ws_i < 300 && !ws_ready; ++ws_i) {
+      stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
       int ws_st = 0;
       if (waitpid(ws_pid, &ws_st, WNOHANG) == ws_pid) {
+        if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
         log_line("DXVK_WINESERVER_READY=0 reason=exited status=%d", decode_wait_status(ws_st));
         ws_exited = 1;
         break;
@@ -666,8 +728,12 @@ int main(void) {
     }
     if (ws_ready) {
       log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.05);
-    } else if (!ws_exited) {
-      log_line("DXVK_WINESERVER_READY=0 reason=socket-timeout");
+    } else {
+      if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
+      if (!ws_exited) {
+        log_line("DXVK_WINESERVER_READY=0 reason=socket-timeout");
+      }
+      dump_wineserver_tmp_dirs();
     }
   }
 
@@ -705,6 +771,7 @@ int main(void) {
   int explorer_ready = 0;
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
     stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
@@ -893,6 +960,7 @@ int main(void) {
 
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
     stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
     stream_pipe(&app_reader, "APP", NULL, NULL, 1);
 

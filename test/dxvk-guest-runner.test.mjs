@@ -121,7 +121,13 @@ test("dxvk-guest-runner.c handles DXVK_GUEST_RUNNER_TIMEOUT_MS, DXVK_GUEST_RUNNE
 test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for wineserver socket readiness", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /execl\("\/usr\/lib\/wine\/wineserver64",\s*"wineserver64",\s*"-f",\s*"-p",\s*\(char\*\)NULL\)/);
+  assert.match(src, /pipe2\(ws_pipe,\s*O_NONBLOCK\)/);
+  assert.match(src, /stream_pipe\(&ws_reader,\s*"WINESERVER"/);
   assert.match(src, /has_wineserver_socket\(/);
+  assert.match(src, /ws_i < 300 && !ws_ready/);
+  assert.match(src, /strncmp\(name,\s*"wine-",\s*5\)/);
+  assert.match(src, /dump_wineserver_tmp_dirs\(/);
+  assert.match(src, /DXVK_WINESERVER_TMP/);
   assert.match(src, /DXVK_WINESERVER_READY=1/);
 });
 
