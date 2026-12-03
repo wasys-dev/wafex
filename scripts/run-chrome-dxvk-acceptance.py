@@ -167,6 +167,8 @@ MILESTONE_SUBSTRINGS = (
     "DXVK_WINESERVER_EXITED",
     "c000007b",
     "WINE_READY_OK",
+    "INPUT_PROBE_",
+    "AUDIO_PROBE_",
     "DX9_",
     "DX11_",
     "DXVK_APP_EXIT",
@@ -495,6 +497,7 @@ def evaluate_acceptance(
     dynamic_vb: bool = False,
     bc3: bool = False,
     chrome_low_mem: bool = False,
+    input_probe_external: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -722,6 +725,8 @@ def evaluate_acceptance(
         summary["dynamicVb"] = True
     if chrome_low_mem or payload.get("chrome_low_mem") is True:
         summary["chrome_low_mem"] = True
+    if input_probe_external or payload.get("input_probe_external") is True:
+        summary["input_probe_external"] = True
     if audio_status_str is not None:
         summary["audio_status"] = audio_status_str
     if audio_summary is not None:
@@ -956,6 +961,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--chrome-low-mem",
         action="store_true",
         help="Enable memory-bounded Chrome/V8 flags (2 GiB JS heap, renderer-process-limit=1, round-end pressure GC)",
+    )
+    parser.add_argument(
+        "--input-probe-external",
+        action="store_true",
+        help="Metadata flag indicating input-probe expects external CDP keyboard/mouse injection",
     )
     parser.add_argument(
         "--expect-negative",
@@ -1902,6 +1912,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         dynamic_vb=args.dynamic_vb,
         bc3=args.bc3,
         chrome_low_mem=args.chrome_low_mem,
+        input_probe_external=args.input_probe_external,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -1966,6 +1977,7 @@ def main(argv: list[str] | None = None) -> int:
             dynamic_vb=args.dynamic_vb,
             bc3=args.bc3,
             chrome_low_mem=args.chrome_low_mem,
+            input_probe_external=args.input_probe_external,
         )
         try:
             if args.log_path is not None:

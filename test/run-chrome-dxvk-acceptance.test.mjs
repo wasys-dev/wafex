@@ -3248,3 +3248,60 @@ print(json.dumps({
   assert.equal(data.next_round_before_win, false);
   assert.equal(data.next_round_at_win, true);
 });
+
+test("run-chrome-dxvk-acceptance.py supports --input-probe-external flag and extracts INPUT_PROBE_CREATEWIN_OK / AUDIO_PROBE_OPEN_OK milestones", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-ext-inp-"));
+  try {
+    const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+lines = mod.extract_milestone_lines("INPUT_PROBE_CREATEWIN_OK\\nAUDIO_PROBE_OPEN_OK\\nnoise\\n", 1.25)
+print(json.dumps(lines))
+`;
+    const milestones = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.equal(milestones.length, 2);
+    assert.match(milestones[0], /INPUT_PROBE_CREATEWIN_OK/);
+    assert.match(milestones[1], /AUDIO_PROBE_OPEN_OK/);
+
+    const inpJson = path.join(dir, "inp.json");
+    fs.writeFileSync(
+      inpJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        input_status: "state=active events=3 keys=1 mouse=2",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["INPUT_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "INPUT_PROBE_CREATEWIN_OK\nINPUT_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", inpJson, "--profile", "input-probe", "--input-probe-external"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(res.stdout);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.input_probe_external, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
