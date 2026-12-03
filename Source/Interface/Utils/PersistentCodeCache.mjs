@@ -127,6 +127,7 @@ export function createPersistentCodeCache({
   let stores = 0;
   let bytesSaved = 0;
   let totalBytes = 0;
+  let retainedBytes = 0;
   let evictions = 0;
   let compileCount = 0;
   let compileErrors = 0;
@@ -273,18 +274,18 @@ export function createPersistentCodeCache({
             }
             try {
               const mod = compileModule(rawBytes);
-              const wordCount = rawBytes.byteLength >>> 2;
               const entry = {
                 module: mod,
                 abiKey: expectedAbiKey,
-                bytes: rawBytes,
-                words: (rawBytes.byteOffset & 3) === 0 && wordCount > 0
-                  ? new Uint32Array(rawBytes.buffer, rawBytes.byteOffset, wordCount)
-                  : null,
+                bytes: null,
+                words: null,
                 byteLength: rawBytes.byteLength,
               };
               const prev = mem.get(key);
-              if (prev) totalBytes -= prev.byteLength;
+              if (prev) {
+                totalBytes -= prev.byteLength;
+                if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
+              }
               mem.set(key, entry);
               totalBytes += entry.byteLength;
               lastKey = key;
@@ -345,10 +346,12 @@ export function createPersistentCodeCache({
     const prev = mem.get(hash);
     if (prev) {
       totalBytes -= prev.byteLength;
+      if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
       mem.delete(hash);
     }
     mem.set(hash, entry);
     totalBytes += entry.byteLength;
+    if (entry.bytes) retainedBytes += entry.byteLength;
   }
 
   function trackIdbOp(promise) {
@@ -365,6 +368,7 @@ export function createPersistentCodeCache({
       mem.delete(oldestKey);
       if (oldestEntry) {
         totalBytes = Math.max(0, totalBytes - oldestEntry.byteLength);
+        if (oldestEntry.bytes) retainedBytes = Math.max(0, retainedBytes - oldestEntry.byteLength);
       }
       evictions++;
       if (oldestKey === lastKey) {
@@ -387,8 +391,23 @@ export function createPersistentCodeCache({
         if (settled) return;
         settled = true;
         if (batchEpoch === txEpoch) {
-          if (isError) idbErrors += 1;
-          else idbCommittedTransactions += 1;
+          if (isError) {
+            idbErrors += 1;
+          } else {
+            idbCommittedTransactions += 1;
+            for (let i = 0; i < ops.length; i++) {
+              const [hash, item] = ops[i];
+              if (item.op === "put" && item.bytes) {
+                const entry = mem.get(hash);
+                if (entry && entry.bytes === item.bytes) {
+                  entry.bytes = null;
+                  entry.words = null;
+                  retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+                }
+                item.bytes = null;
+              }
+            }
+          }
         }
         resolve();
       };
@@ -489,6 +508,7 @@ export function createPersistentCodeCache({
     const prev = mem.get(key);
     if (prev) {
       totalBytes = Math.max(0, totalBytes - prev.byteLength);
+      if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
     }
     mem.delete(key);
     evictions++;
@@ -633,6 +653,7 @@ export function createPersistentCodeCache({
     stores = 0;
     bytesSaved = 0;
     totalBytes = 0;
+    retainedBytes = 0;
     evictions = 0;
     compileCount = 0;
     compileErrors = 0;
@@ -689,6 +710,7 @@ export function createPersistentCodeCache({
       closed = true;
       mem.clear();
       totalBytes = 0;
+      retainedBytes = 0;
       lastKey = null;
       lastEntry = null;
       lastH1 = 0;
@@ -722,6 +744,7 @@ export function createPersistentCodeCache({
       entries: mem.size,
       maxEntries: cap,
       totalBytes,
+      retainedBytes,
       maxTotalBytes: Number.isFinite(byteCap) ? byteCap : null,
       bytesSaved,
       evictions,
