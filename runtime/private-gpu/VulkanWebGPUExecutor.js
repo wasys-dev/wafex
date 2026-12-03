@@ -2368,7 +2368,30 @@ export function createVulkanWebGPUExecutor({
         return;
       }
       const hasDyn = (flags & 2) !== 0;
-      const dynOff = hasDyn ? ((dynamicOffset >>> 0) & ~3) : null;
+      let dynOff = null;
+      if (hasDyn) {
+        const rawDyn = Number.isFinite(dynamicOffset) ? (dynamicOffset >>> 0) : 0;
+        let align = 4;
+        let maxDyn = Infinity;
+        if (bg.entriesByBinding instanceof Map) {
+          for (const e of bg.entriesByBinding.values()) {
+            if (e?.kind !== "buffer") continue;
+            const limitAlign = e.isStorage
+              ? device.limits?.minStorageBufferOffsetAlignment
+              : device.limits?.minUniformBufferOffsetAlignment;
+            if (limitAlign > align) align = limitAlign;
+            const bufSize = state.bufferSizes.get(e.bufferId) || 0;
+            if (bufSize > 0) {
+              const baseOff = Math.max(0, e.offset || 0);
+              const reqSize = e.range > 0 && e.range !== 0xffffffff ? e.range : 4;
+              const avail = Math.max(0, bufSize - baseOff - reqSize);
+              if (avail < maxDyn) maxDyn = avail;
+            }
+          }
+        }
+        const clamped = Number.isFinite(maxDyn) ? Math.min(rawDyn, maxDyn) : rawDyn;
+        dynOff = Math.floor(clamped / align) * align;
+      }
       if (targetPass === renderPass) {
         const cached = passLastBindGroups.get(setIndex);
         if (cached) {
@@ -4348,15 +4371,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (buf && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
-            const stride = Math.max(16, (cmd.stride || 16) & ~3);
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+          if (buf && Number.isFinite(cmd.drawCount) && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
+            const stride = Math.max(16, (Number.isFinite(cmd.stride) ? (cmd.stride || 16) : 16) & ~3);
+            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 16 ? Math.floor((bufSize - baseOff - 16) / stride) + 1 : 0)
-                : cmd.drawCount;
-            const count = Math.min(cmd.drawCount, maxDraws);
+                : Math.trunc(cmd.drawCount);
+            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 for (let i = 0; i < count; i++) {
@@ -4371,18 +4394,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const buf = getBufferFast(cmd.bufferId);
           if (
             buf &&
+            Number.isFinite(cmd.drawCount) &&
             cmd.drawCount > 0 &&
             cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
-            const stride = Math.max(20, (cmd.stride || 20) & ~3);
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const stride = Math.max(20, (Number.isFinite(cmd.stride) ? (cmd.stride || 20) : 20) & ~3);
+            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 20 ? Math.floor((bufSize - baseOff - 20) / stride) + 1 : 0)
-                : cmd.drawCount;
-            const count = Math.min(cmd.drawCount, maxDraws);
+                : Math.trunc(cmd.drawCount);
+            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 if (
