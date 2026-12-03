@@ -1179,3 +1179,149 @@ test("summarize-acceptance-runs.py end-to-end d3d9-cube + d3d11-cube + --boot-co
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py aggregates all profiles including wow64-probe, input-probe, and d3d11-scene", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-all-profiles-"));
+  try {
+    const mkJson = (name, payload) => {
+      const p = path.join(dir, `${name}.json`);
+      fs.writeFileSync(p, JSON.stringify(payload), "utf8");
+      return p;
+    };
+
+    const pD9Tri = mkJson("d3d9-triangle", {
+      mode: "accept",
+      profile: "d3d9-triangle",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true }],
+      gpu_presents: 10,
+    });
+    const pD9Cube = mkJson("d3d9-cube", {
+      mode: "accept",
+      profile: "d3d9-cube",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 36281, nonBgBBox: [20, 20, 236, 236], pixel_ok: true, colorsOk: true, presentColors: ["red", "green", "blue", "yellow"] }],
+      gpu_presents: 10,
+    });
+    const pD11Tri = mkJson("d3d11-triangle", {
+      mode: "accept",
+      profile: "d3d11-triangle",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 12, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true }],
+      gpu_presents: 12,
+    });
+    const pD11Cube = mkJson("d3d11-cube", {
+      mode: "accept",
+      profile: "d3d11-cube",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 36269, nonBgBBox: [20, 20, 236, 236], pixel_ok: true, colorsOk: true, presentColors: ["red", "green", "blue", "yellow"] }],
+      gpu_presents: 10,
+    });
+    const pD11Scene = mkJson("d3d11-scene", {
+      mode: "accept",
+      profile: "d3d11-scene",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 10, nonBgCount: 32000, nonBgBBox: [24, 24, 232, 232], pixel_ok: true, colorsOk: true, presentColors: ["red", "green", "blue", "yellow"] }],
+      gpu_presents: 10,
+    });
+    const pWow64 = mkJson("wow64-probe", {
+      mode: "accept",
+      profile: "wow64-probe",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 0, nonBgCount: null, nonBgBBox: null, pixel_ok: null }],
+      gpu_presents: 0,
+    });
+    const pInput = mkJson("input-probe", {
+      mode: "accept",
+      profile: "input-probe",
+      ok: true,
+      app_exit: 0,
+      rounds_count: 1,
+      rounds: [{ round: 1, app_exit: 0, gpu_presents: 0, nonBgCount: null, nonBgBBox: null, pixel_ok: null }],
+      gpu_presents: 0,
+    });
+
+    const mdOut = path.join(dir, "all-profiles.md");
+    const jsonOut = path.join(dir, "all-profiles.json");
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        pD9Tri,
+        pD9Cube,
+        pD11Tri,
+        pD11Cube,
+        pD11Scene,
+        pWow64,
+        pInput,
+        "--include-round-details",
+        "--sort-by",
+        "profile",
+        "--expect-profile-rounds",
+        "d3d9-triangle=1",
+        "--expect-profile-rounds",
+        "d3d9-cube=1",
+        "--expect-profile-rounds",
+        "d3d11-triangle=1",
+        "--expect-profile-rounds",
+        "d3d11-cube=1",
+        "--expect-profile-rounds",
+        "d3d11-scene=1",
+        "--expect-profile-rounds",
+        "wow64-probe=1",
+        "--expect-profile-rounds",
+        "input-probe=1",
+        "--require-all-ok",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.total, 7);
+    assert.equal(agg.passed, 7);
+    assert.deepEqual(
+      agg.rows.map((r) => r.profile),
+      ["d3d11-cube", "d3d11-scene", "d3d11-triangle", "d3d9-cube", "d3d9-triangle", "input-probe", "wow64-probe"],
+    );
+
+    const sceneRow = agg.rows.find((r) => r.profile === "d3d11-scene");
+    assert.equal(sceneRow.nonBgCount, "32000");
+    assert.equal(sceneRow.round_details[0].colorsOk, "PASS");
+    assert.deepEqual(sceneRow.round_details[0].presentColors, ["red", "green", "blue", "yellow"]);
+
+    for (const probeName of ["wow64-probe", "input-probe"]) {
+      const probeRow = agg.rows.find((r) => r.profile === probeName);
+      assert.equal(probeRow.gpu_presents, "0");
+      assert.equal(probeRow.nonBgCount, "-");
+      assert.equal(probeRow.round_details[0].pixel_ok, "-");
+      assert.equal(probeRow.round_details[0].colorsOk, "-");
+      assert.match(md, new RegExp(`\\| ${probeName} \\| ${probeName} \\| accept \\| - \\| 1 \\| 0 \\| 0 \\| - \\| PASS \\|`));
+      assert.match(md, new RegExp(`\\| ${probeName} \\| 1 \\| 0 \\| 0 \\| - \\| - \\| - \\| - \\|`));
+    }
+
+    assert.match(md, /\| d3d11-scene \| d3d11-scene \| accept \| - \| 1 \| 0 \| 10 \| 32000 \| PASS \|/);
+    assert.match(md, /\| d3d11-scene \| 1 \| 10 \| 0 \| 32000 \| \[24, 24, 232, 232\] \| PASS \| PASS\(red,green,blue,yellow\) \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
