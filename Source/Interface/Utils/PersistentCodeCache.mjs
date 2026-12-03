@@ -128,7 +128,11 @@ export function createPersistentCodeCache({
   let closed = false;
   let closePromise = null;
   let idbErrors = 0;
+  let idbTransactions = 0;
   const pendingWrites = new Set();
+  const queuedWrites = new Map();
+  let queuedClear = false;
+  let flushScheduled = false;
 
   function openDb() {
     if (!hasIdb || closed) return Promise.resolve(null);
@@ -211,7 +215,7 @@ export function createPersistentCodeCache({
             if (row?.hash && rowAbiKey !== expectedAbiKey) {
               evictions++;
               if (hasIdb && !closed) {
-                void trackIdbOp(deleteEntry(row.hash));
+                deleteEntry(row.hash);
               }
               continue;
             }
@@ -226,7 +230,7 @@ export function createPersistentCodeCache({
                 compileErrors++;
                 evictions++;
                 if (hasIdb && !closed) {
-                  void trackIdbOp(deleteEntry(row.hash));
+                  deleteEntry(row.hash);
                 }
               }
               continue;
@@ -256,7 +260,7 @@ export function createPersistentCodeCache({
               compileErrors++;
               evictions++;
               if (hasIdb && !closed) {
-                void trackIdbOp(deleteEntry(row.hash));
+                deleteEntry(row.hash);
               }
             }
           }
@@ -307,14 +311,21 @@ export function createPersistentCodeCache({
         lastLen = -1;
       }
       if (hasIdb && !closed) {
-        void trackIdbOp(deleteEntry(oldestKey));
+        deleteEntry(oldestKey);
       }
     }
   }
 
-  async function runIdbWrite(opFn) {
+  async function drainQueuedWrites() {
+    flushScheduled = false;
+    const doClear = queuedClear;
+    queuedClear = false;
+    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
+    queuedWrites.clear();
+    if (!doClear && ops.length === 0) return;
     const db = await openDb();
     if (!db) return;
+    idbTransactions += 1;
     await new Promise((resolve) => {
       let settled = false;
       const done = (isError = false) => {
@@ -328,23 +339,45 @@ export function createPersistentCodeCache({
         tx.oncomplete = () => done(false);
         tx.onerror = () => done(true);
         tx.onabort = () => done(true);
-        opFn(tx.objectStore("modules"));
+        const store = tx.objectStore("modules");
+        if (doClear) {
+          store.clear();
+        }
+        for (let i = 0; i < ops.length; i++) {
+          const [hash, item] = ops[i];
+          if (item.op === "delete") {
+            store.delete(hash);
+          } else {
+            store.put({ hash, abiKey: expectedAbiKey, bytes: item.bytes });
+          }
+        }
       } catch {
         done(true);
       }
     });
   }
 
+  function scheduleBatchFlush() {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    const p = Promise.resolve().then(() => drainQueuedWrites());
+    void trackIdbOp(p);
+  }
+
   function deleteEntry(hash) {
-    return runIdbWrite((store) => store.delete(hash));
+    queuedWrites.set(hash, { op: "delete" });
+    scheduleBatchFlush();
   }
 
   function clearIdbStore() {
-    return runIdbWrite((store) => store.clear());
+    queuedWrites.clear();
+    queuedClear = true;
+    scheduleBatchFlush();
   }
 
   function persistEntry(hash, bytes) {
-    return runIdbWrite((store) => store.put({ hash, abiKey: expectedAbiKey, bytes }));
+    queuedWrites.set(hash, { op: "put", bytes });
+    scheduleBatchFlush();
   }
 
   function evictEntry(key, isCompileError = false) {
@@ -357,7 +390,7 @@ export function createPersistentCodeCache({
       lastLen = -1;
     }
     if (hasIdb && !closed) {
-      void trackIdbOp(deleteEntry(key));
+      deleteEntry(key);
     }
   }
 
@@ -433,7 +466,7 @@ export function createPersistentCodeCache({
     evictIfNeeded();
     stores++;
     if (hasIdb && !closed) {
-      void trackIdbOp(persistEntry(hash, owned));
+      persistEntry(hash, owned);
     }
     return module;
   }
@@ -494,15 +527,23 @@ export function createPersistentCodeCache({
     hydratedEntries = 0;
     totalCompileMs = 0;
     lastCompileMs = 0;
+    idbTransactions = 0;
     if (hasIdb && !closed) {
-      void trackIdbOp(clearIdbStore());
+      clearIdbStore();
     }
   }
 
   async function flush() {
     await ready;
-    while (pendingWrites.size > 0) {
-      await Promise.allSettled([...pendingWrites]);
+    while (pendingWrites.size > 0 || queuedWrites.size > 0 || queuedClear) {
+      if ((queuedWrites.size > 0 || queuedClear) && !flushScheduled) {
+        scheduleBatchFlush();
+      }
+      if (pendingWrites.size > 0) {
+        await Promise.allSettled([...pendingWrites]);
+      } else {
+        await Promise.resolve();
+      }
     }
   }
 
@@ -553,6 +594,7 @@ export function createPersistentCodeCache({
       avgCompileMs: compileCount > 0 ? totalCompileMs / compileCount : 0,
       lastCompileMs,
       idbErrors,
+      idbTransactions,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };

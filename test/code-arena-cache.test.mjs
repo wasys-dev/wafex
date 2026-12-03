@@ -964,3 +964,98 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache coalesces burst puts/evictions into a single batched IndexedDB transaction across rounds", async () => {
+  const modules = [71n, 72n, 73n, 74n, 75n].map((n) => makeWasm64Module(n));
+  const store = new Map();
+  let rwTxCount = 0;
+  let putOps = 0;
+  let deleteOps = 0;
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction(_name, mode) {
+            if (mode === "readwrite") rwTxCount++;
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                putOps++;
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                deleteOps++;
+                store.delete(key);
+                completeSoon();
+              },
+              clear() {
+                store.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    // Round 1: burst of 5 compiles with maxEntries=3 -> 2 evictions overwritten/coalesced into 1 rw tx
+    const c1 = createPersistentCodeCache({ dbName: "w133-batch-idb", maxEntries: 3 });
+    await c1.ready;
+    for (const m of modules) {
+      assert.ok(c1.getOrCompile(m) instanceof WebAssembly.Module);
+    }
+    await c1.flush();
+    const s1 = c1.getStats();
+    assert.equal(s1.stores, 5);
+    assert.equal(s1.evictions, 2);
+    assert.equal(s1.entries, 3);
+    assert.equal(s1.idbTransactions, 1);
+    assert.equal(rwTxCount, 1);
+    assert.equal(store.size, 3);
+    assert.equal(putOps, 3);
+    assert.equal(deleteOps, 2);
+    await c1.close();
+
+    // Round 2: cold-start hydration restores the 3 surviving modules with 0 compiles and 100% hitRate
+    const c2 = createPersistentCodeCache({ dbName: "w133-batch-idb", maxEntries: 3 });
+    await c2.ready;
+    const s2Init = c2.getStats();
+    assert.equal(s2Init.hydratedEntries, 3);
+    assert.ok(s2Init.hydratedMs >= 0);
+    for (const m of modules.slice(2)) {
+      assert.ok(c2.getOrCompile(m) instanceof WebAssembly.Module);
+    }
+    const s2 = c2.getStats();
+    assert.equal(s2.hits, 3);
+    assert.equal(s2.misses, 0);
+    assert.equal(s2.hitRate, 1);
+    assert.equal(s2.compileCount, 0);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
