@@ -164,6 +164,38 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
         { stdio: "pipe" },
       );
     });
+
+    // Edge cases: >32-bit --hold-ms, directory --output/--manifest-out, and --output == --manifest-out collision
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"), "--output", dryExe, "--hold-ms", "4294967296", "--dry-run"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /4294967295/.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"), "--output", dryExe, "--manifest-out", dryExe, "--no-draw"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--manifest-out must differ from --output/.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"), "--output", tmpDir, "--no-draw"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--output must not be a directory/.test(String(err.stderr)),
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
