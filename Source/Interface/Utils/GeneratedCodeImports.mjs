@@ -26,6 +26,8 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
   let retired = false;
   let lastArenaId = -1;
   let lastArena = null;
+  let cachedBuffer = null;
+  let cachedCapacityBig = 0n;
 
   function getArenaFast(id) {
     if (id === lastArenaId && lastArena !== null) return lastArena;
@@ -88,7 +90,11 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
 
     const buffer = memory.buffer;
     if (!buffer) return 0n;
-    const capacity = BigInt(buffer.byteLength);
+    if (buffer !== cachedBuffer) {
+      cachedBuffer = buffer;
+      cachedCapacityBig = BigInt(buffer.byteLength);
+    }
+    const capacity = cachedCapacityBig;
     if (bytes > capacity || size > capacity - bytes) return 0n;
 
     try {
@@ -163,6 +169,8 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
       arenas.clear();
       lastArenaId = -1;
       lastArena = null;
+      cachedBuffer = null;
+      cachedCapacityBig = 0n;
     }
   }
 
