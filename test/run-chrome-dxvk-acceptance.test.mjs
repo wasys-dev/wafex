@@ -2545,6 +2545,7 @@ test("run-chrome-dxvk-acceptance.py passes through --bcn and --dynamic-vb metada
         "--wow64-mode",
         "d3d9-draw",
         "--bcn",
+        "--bc3",
         "--dynamic-vb",
         "--rounds",
         "2",
@@ -2555,6 +2556,7 @@ test("run-chrome-dxvk-acceptance.py passes through --bcn and --dynamic-vb metada
     const summary = JSON.parse(res.stdout);
     assert.equal(summary.ok, true);
     assert.equal(summary.bcn, true);
+    assert.equal(summary.bc3, true);
     assert.equal(summary.dynamicVb, true);
 
     const pyTableCheck = `
@@ -2569,8 +2571,9 @@ print(json.dumps({
 }))
 `;
     const fmt = JSON.parse(execFileSync("python3", ["-c", pyTableCheck], { encoding: "utf8" }));
-    assert.match(fmt.table, /bcn=true dynamic_vb=true/);
+    assert.match(fmt.table, /bcn=true bc3=true dynamic_vb=true/);
     assert.match(fmt.cc_line, /"bcn": true/);
+    assert.match(fmt.cc_line, /"bc3": true/);
     assert.match(fmt.cc_line, /"dynamicVb": true/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
