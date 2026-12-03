@@ -1182,7 +1182,7 @@ void WasmGuestAddressSpace::FinalizePreparedFileGrowth(PreparedMappings& Prepare
   }
 }
 
-int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled) const noexcept {
+int WasmGuestAddressSpace::CaptureMappingsImpl(std::vector<Mapping>& Output, bool* PermissionsEnabled, bool SharedFilesOnly) const noexcept {
   std::shared_ptr<const Snapshot> Current;
   bool CapturedPermissionsEnabled {};
   {
@@ -1193,8 +1193,13 @@ int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* P
 
   try {
     std::vector<Mapping> Captured;
-    Captured.reserve(Current->Regions.size());
+    if (!SharedFilesOnly) {
+      Captured.reserve(Current->Regions.size());
+    }
     for (const auto& [Base, Region] : Current->Regions) {
+      if (SharedFilesOnly && (!Region.Shared || Region.BusError || !Region.FileSource)) {
+        continue;
+      }
       const uint64_t Length = Region.End - Base;
       Captured.push_back(
         {Base, Length, Region.Protection, Region.LazyUnbacked ? std::nullopt : std::optional<uint64_t> {Region.HostBase}, Region.BackingOwner,
@@ -1212,6 +1217,14 @@ int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* P
   } catch (const std::length_error&) {
     return -ENOMEM;
   }
+}
+
+int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled) const noexcept {
+  return CaptureMappingsImpl(Output, PermissionsEnabled, false);
+}
+
+int WasmGuestAddressSpace::CaptureSharedFileMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled) const noexcept {
+  return CaptureMappingsImpl(Output, PermissionsEnabled, true);
 }
 
 int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32_t Protection, PreparedMappings& Prepared) const noexcept {

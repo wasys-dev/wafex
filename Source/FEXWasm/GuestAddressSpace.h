@@ -201,6 +201,9 @@ public:
   // Returns sorted, non-overlapping regions with explicit backing bases and
   // ownership. Output is replaced only after the full snapshot is captured.
   int CaptureMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled = nullptr) const noexcept;
+  // Returns sorted, non-overlapping shared file mappings only (avoiding
+  // allocation/copy of private and anonymous regions on IPC sync hot paths).
+  int CaptureSharedFileMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled = nullptr) const noexcept;
   // Prepares a protection-only snapshot from the currently published full map.
   // Returns -EOPNOTSUPP until a full mapping snapshot has enabled permissions.
   int PrepareProtect(uint64_t Base, uint64_t Length, uint32_t Protection, PreparedMappings& Prepared) const noexcept;
@@ -307,6 +310,7 @@ private:
   };
 
   static void MergeAdjacent(Snapshot& State) noexcept;
+  int CaptureMappingsImpl(std::vector<Mapping>& Output, bool* PermissionsEnabled, bool SharedFilesOnly) const noexcept;
   static int MapSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint64_t HostBase, uint32_t Protection, uint32_t MaximumProtection,
                          bool Replace, const std::shared_ptr<void>& BackingOwner, bool BusError = false, bool Shared = false,
                          const std::shared_ptr<const WasmGuestFileSource>& FileSource = {}, uint64_t FileOffset = 0,

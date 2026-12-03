@@ -315,6 +315,32 @@ int main() {
     CHECK(*DirtyPtrB == 0xCAFEBABEu);
   }
 
+  // 7) CaptureSharedFileMappings must filter out anonymous/private mappings and return only shared file mappings.
+  {
+    WasmGuestAddressSpace::PreparedMappings Prep;
+    std::vector<WasmGuestAddressSpace::Mapping> Mixed = {
+      {.Base = 0x100000ULL, .Length = 4096, .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write,
+       .BackingBase = 0x100000ULL, .Shared = false},
+      {.Base = 0x200000ULL, .Length = 4096, .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write,
+       .BackingBase = PageA->HostAddress, .BackingOwner = PageA->Owner, .Shared = true,
+       .FileSource = SourceA, .FileOffset = 0, .SharedFileChunk = PageA->Owner},
+      {.Base = 0x300000ULL, .Length = 4096, .Protection = WasmGuestAddressSpace::Read,
+       .BackingBase = 0x300000ULL, .BusError = true, .Shared = true, .FileSource = SourceA, .FileOffset = 0},
+    };
+    CHECK(ProcA.PrepareMappings(Mixed, Prep) == 0);
+    CHECK(ProcA.PublishMappings(std::move(Prep)) == 0);
+
+    std::vector<WasmGuestAddressSpace::Mapping> AllCaptured;
+    std::vector<WasmGuestAddressSpace::Mapping> SharedCaptured;
+    bool PermsEnabled = false;
+    CHECK(ProcA.CaptureMappings(AllCaptured) == 0);
+    CHECK(AllCaptured.size() == 3);
+    CHECK(ProcA.CaptureSharedFileMappings(SharedCaptured, &PermsEnabled) == 0);
+    CHECK(PermsEnabled);
+    CHECK(SharedCaptured.size() == 1);
+    CHECK(SharedCaptured[0].Base == 0x200000ULL);
+  }
+
   ::close(TempFD);
   return 0;
 }
