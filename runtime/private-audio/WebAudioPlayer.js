@@ -86,6 +86,8 @@ export function createWebAudioPlayer(options = {}) {
   let workletBlobUrl = null;
   let backend = "headless";
   let nextStartTime = 0;
+  const MAX_PENDING_WORKLET_CHUNKS = 64;
+  const pendingWorkletChunks = [];
 
   if (typeof Ctor === "function") {
     try {
@@ -104,7 +106,10 @@ export function createWebAudioPlayer(options = {}) {
         workletBlobUrl = URL.createObjectURL(blob);
         Promise.resolve(ctx.audioWorklet.addModule(workletBlobUrl))
           .then(() => {
-            if (closed || !ctx || ctx.state === "closed") return;
+            if (closed || !ctx || ctx.state === "closed") {
+              pendingWorkletChunks.length = 0;
+              return;
+            }
             workletNode = new AudioWorkletNode(ctx, "fex-pcm-worklet", {
               numberOfInputs: 0,
               numberOfOutputs: 1,
@@ -114,11 +119,31 @@ export function createWebAudioPlayer(options = {}) {
               workletNode.connect(ctx.destination);
             }
             workletReady = true;
+            for (let i = 0; i < pendingWorkletChunks.length; i += 1) {
+              const c = pendingWorkletChunks[i];
+              const s = streams.get(c.handle);
+              if (!s || s.paused) continue;
+              postWorkletPcm(c.handle, c.sampleRate, c.channels, c.samples);
+              framesPlayed += c.frames;
+              s.framesPlayed += c.frames;
+            }
+            pendingWorkletChunks.length = 0;
           })
           .catch(() => {
             if (!closed) {
               backend = ctx && typeof ctx.createBuffer === "function" ? "buffersource" : "headless";
+              if (backend === "buffersource" && ctx && ctx.state !== "closed") {
+                for (let i = 0; i < pendingWorkletChunks.length; i += 1) {
+                  const c = pendingWorkletChunks[i];
+                  const s = streams.get(c.handle);
+                  if (!s || s.paused) continue;
+                  scheduleBufferSource(c.samples, c.sampleRate, c.channels, c.frames);
+                  framesPlayed += c.frames;
+                  s.framesPlayed += c.frames;
+                }
+              }
             }
+            pendingWorkletChunks.length = 0;
           })
           .finally(() => {
             if (workletBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
@@ -211,6 +236,21 @@ export function createWebAudioPlayer(options = {}) {
     nextStartTime = startAt + frames / sampleRate;
   }
 
+  function postWorkletPcm(handle, sampleRate, channels, f32) {
+    if (!workletNode || !workletNode.port) return;
+    workletPcmMsg.handle = handle;
+    workletPcmMsg.sampleRate = sampleRate;
+    workletPcmMsg.channels = channels;
+    workletPcmMsg.samples = f32;
+    try {
+      workletNode.port.postMessage(workletPcmMsg);
+    } catch {
+      // ignore closed/detached port
+    } finally {
+      workletPcmMsg.samples = null;
+    }
+  }
+
   function enqueuePcm({ handle = 1, sampleRate = 48000, channels = 2, samples } = {}) {
     if (closed || !samples || samples.length === 0 || channels <= 0 || sampleRate <= 0) {
       return 0;
@@ -244,23 +284,31 @@ export function createWebAudioPlayer(options = {}) {
           resumePromise = null;
         }
       }
-      if (backend === "audioworklet" && workletReady && workletNode && workletNode.port) {
-        workletPcmMsg.handle = handle;
-        workletPcmMsg.sampleRate = sampleRate;
-        workletPcmMsg.channels = channels;
-        workletPcmMsg.samples = f32;
-        try {
-          workletNode.port.postMessage(workletPcmMsg);
-        } catch {
-          // ignore closed/detached port
-        } finally {
-          workletPcmMsg.samples = null;
+      if (backend === "audioworklet") {
+        if (workletReady && workletNode && workletNode.port) {
+          postWorkletPcm(handle, sampleRate, channels, f32);
+          framesPlayed += frames;
+          stream.framesPlayed += frames;
+        } else {
+          if (pendingWorkletChunks.length >= MAX_PENDING_WORKLET_CHUNKS) {
+            pendingWorkletChunks.shift();
+          }
+          pendingWorkletChunks.push({
+            handle,
+            sampleRate,
+            channels,
+            samples: new Float32Array(f32),
+            frames,
+          });
         }
       } else if (backend === "buffersource" && ctx && ctx.state !== "closed") {
         scheduleBufferSource(f32, sampleRate, channels, frames);
+        framesPlayed += frames;
+        stream.framesPlayed += frames;
+      } else {
+        framesPlayed += frames;
+        stream.framesPlayed += frames;
       }
-      framesPlayed += frames;
-      stream.framesPlayed += frames;
     }
 
     return frames;
@@ -287,6 +335,13 @@ export function createWebAudioPlayer(options = {}) {
   function closeStream(handle) {
     const existed = streams.delete(handle);
     if (existed) {
+      if (pendingWorkletChunks.length > 0) {
+        for (let i = pendingWorkletChunks.length - 1; i >= 0; i -= 1) {
+          if (pendingWorkletChunks[i].handle === handle) {
+            pendingWorkletChunks.splice(i, 1);
+          }
+        }
+      }
       if (handle === lastStreamHandle) {
         lastStreamHandle = -1;
         lastStream = null;
@@ -318,6 +373,7 @@ export function createWebAudioPlayer(options = {}) {
   function close() {
     if (closed) return;
     closed = true;
+    pendingWorkletChunks.length = 0;
     for (const handle of Array.from(streams.keys())) {
       closeStream(handle);
     }
