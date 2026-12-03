@@ -108,6 +108,8 @@ export function createPersistentCodeCache({
   let dbPromise = null;
   let openedDb = null;
   let closed = false;
+  let closePromise = null;
+  let idbErrors = 0;
   const pendingWrites = new Set();
 
   function openDb() {
@@ -124,6 +126,16 @@ export function createPersistentCodeCache({
           };
           req.onsuccess = () => {
             const db = req.result;
+            if (closed) {
+              try {
+                db.close?.();
+              } catch {
+                // ignore
+              }
+              dbPromise = null;
+              resolve(null);
+              return;
+            }
             openedDb = db;
             db.onclose = () => {
               if (openedDb === db) openedDb = null;
@@ -141,10 +153,17 @@ export function createPersistentCodeCache({
             resolve(db);
           };
           req.onerror = () => {
+            idbErrors += 1;
+            dbPromise = null;
+            resolve(null);
+          };
+          req.onblocked = () => {
+            idbErrors += 1;
             dbPromise = null;
             resolve(null);
           };
         } catch {
+          idbErrors += 1;
           dbPromise = null;
           resolve(null);
         }
@@ -193,8 +212,20 @@ export function createPersistentCodeCache({
           }
           resolve();
         };
-        req.onerror = () => resolve();
+        req.onerror = () => {
+          idbErrors += 1;
+          resolve();
+        };
+        tx.onerror = () => {
+          idbErrors += 1;
+          resolve();
+        };
+        tx.onabort = () => {
+          idbErrors += 1;
+          resolve();
+        };
       } catch {
+        idbErrors += 1;
         resolve();
       }
     });
@@ -229,49 +260,39 @@ export function createPersistentCodeCache({
     }
   }
 
-  async function deleteEntry(hash) {
+  async function runIdbWrite(opFn) {
     const db = await openDb();
     if (!db) return;
     await new Promise((resolve) => {
+      let settled = false;
+      const done = (isError = false) => {
+        if (settled) return;
+        settled = true;
+        if (isError) idbErrors += 1;
+        resolve();
+      };
       try {
         const tx = db.transaction("modules", "readwrite");
-        tx.objectStore("modules").delete(hash);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.oncomplete = () => done(false);
+        tx.onerror = () => done(true);
+        tx.onabort = () => done(true);
+        opFn(tx.objectStore("modules"));
       } catch {
-        resolve();
+        done(true);
       }
     });
   }
 
-  async function clearIdbStore() {
-    const db = await openDb();
-    if (!db) return;
-    await new Promise((resolve) => {
-      try {
-        const tx = db.transaction("modules", "readwrite");
-        tx.objectStore("modules").clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
+  function deleteEntry(hash) {
+    return runIdbWrite((store) => store.delete(hash));
   }
 
-  async function persistEntry(hash, bytes) {
-    const db = await openDb();
-    if (!db) return;
-    await new Promise((resolve) => {
-      try {
-        const tx = db.transaction("modules", "readwrite");
-        tx.objectStore("modules").put({ hash, bytes });
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
+  function clearIdbStore() {
+    return runIdbWrite((store) => store.clear());
+  }
+
+  function persistEntry(hash, bytes) {
+    return runIdbWrite((store) => store.put({ hash, bytes }));
   }
 
   function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
@@ -380,26 +401,32 @@ export function createPersistentCodeCache({
     }
   }
 
-  async function close() {
-    if (closed) return;
-    await flush();
-    closed = true;
-    mem.clear();
-    lastKey = null;
-    lastEntry = null;
-    lastLen = -1;
-    if (openedDb) {
-      const db = openedDb;
-      openedDb = null;
-      dbPromise = null;
-      try {
-        db.close?.();
-      } catch {
-        // ignore
+  function close() {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      if (closed) return;
+      await flush();
+      closed = true;
+      mem.clear();
+      lastKey = null;
+      lastEntry = null;
+      lastH1 = 0;
+      lastH2 = 0;
+      lastLen = -1;
+      if (openedDb) {
+        const db = openedDb;
+        openedDb = null;
+        dbPromise = null;
+        try {
+          db.close?.();
+        } catch {
+          // ignore
+        }
+      } else {
+        dbPromise = null;
       }
-    } else {
-      dbPromise = null;
-    }
+    })();
+    return closePromise;
   }
 
   function getStats() {
@@ -408,6 +435,7 @@ export function createPersistentCodeCache({
       misses,
       entries: mem.size,
       bytesSaved,
+      idbErrors,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };

@@ -392,3 +392,83 @@ test("PersistentCodeCache evicts from IndexedDB, flushes/closes cleanly across r
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache settles flush/concurrent close on IDB tx.onabort/QuotaExceededError and GeneratedCodeArena.release() guards closed state", async () => {
+  const origIdb = globalThis.indexedDB;
+  let dbCloses = 0;
+
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            dbCloses += 1;
+          },
+          transaction(_name, mode) {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = { result: [], onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  put() {
+                    // Simulate QuotaExceededError aborting transaction without oncomplete
+                    queueMicrotask(() => tx.onabort?.());
+                  },
+                  delete() {
+                    queueMicrotask(() => tx.onabort?.());
+                  },
+                  clear() {
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            if (mode === "readonly") {
+              // getAll resolves via getReq.onsuccess
+            }
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const m1 = makeWasm64Module(11n);
+    const cache = createPersistentCodeCache({ dbName: "w122-abort-test", maxEntries: 4 });
+    await cache.ready;
+    const mod = cache.getOrCompile(m1);
+    assert.ok(mod instanceof WebAssembly.Module);
+
+    // flush() and concurrent close() must resolve instead of hanging on tx.onabort
+    await cache.flush();
+    assert.equal(cache.getStats().idbErrors, 1);
+    await Promise.all([cache.close(), cache.close()]);
+    assert.equal(dbCloses, 1);
+    assert.equal(cache.getStats().closed, true);
+
+    const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+    const arena = new GeneratedCodeArena({ memory, maxSlots: 4, maxBytes: 4096 });
+    const lease = arena.publish(m1, 1);
+    arena.close();
+    assert.equal(arena.release(lease), false);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

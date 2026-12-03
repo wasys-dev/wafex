@@ -174,6 +174,7 @@ export class GeneratedCodeArena {
   }
 
   release(lease) {
+    if (this.#closed) return false;
     const record = lease === this.#lastLease && this.#lastRecord !== null
       ? this.#lastRecord
       : this.#leases.get(lease);
