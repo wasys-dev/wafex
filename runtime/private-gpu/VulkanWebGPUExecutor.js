@@ -143,6 +143,9 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_UPDATE_BUFFER: 0x13b,
   VK_CMD_FILL_BUFFER: 0x13c,
   VK_CMD_SET_DEPTH_BOUNDS: 0x13d,
+  VK_CMD_SET_PRIMITIVE_TOPOLOGY: 0x13e,
+  VK_CMD_SET_CULL_MODE: 0x13f,
+  VK_CMD_SET_FRONT_FACE: 0x140,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -167,6 +170,7 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
   122: "rg11b10ufloat",
   124: "depth16unorm",
   126: "depth32float",
+  127: "stencil8",
   129: "depth24plus-stencil8",
   130: "depth32float-stencil8",
 });
@@ -1200,6 +1204,14 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         flags,
         minDepthBounds: view.getFloat32(offset + 8, true),
         maxDepthBounds: view.getFloat32(offset + 12, true),
+      };
+    case FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY:
+    case FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE:
+    case FexGpuVulkanOpcode.VK_CMD_SET_FRONT_FACE:
+      return {
+        type,
+        flags,
+        value: view.getUint32(offset + 8, true),
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -4924,45 +4936,60 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             renderPass.setStencilReference(cmdStencilReference);
           }
           break;
+        case FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY:
+        case FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE:
+        case FexGpuVulkanOpcode.VK_CMD_SET_FRONT_FACE:
         case FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE: {
           const COMPARE_OPS = VK_COMPARE_OPS;
           const TOPOLOGIES = VK_TOPOLOGIES;
-          switch (cmd.stateKind) {
+          const stateKind =
+            cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE
+              ? 0
+              : cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_FRONT_FACE
+                ? 1
+                : cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY
+                  ? 2
+                  : cmd.stateKind;
+          const val0 =
+            cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE
+              ? cmd.value0
+              : (cmd.value ?? cmd.value0 ?? 0);
+          switch (stateKind) {
             case 0:
               dynamicState.cullMode =
-                cmd.value0 === 1 ? "front" : cmd.value0 === 2 ? "back" : "none";
+                val0 === 1 ? "front" : val0 === 2 ? "back" : "none";
               break;
             case 1:
-              dynamicState.frontFace = cmd.value0 === 1 ? "cw" : "ccw";
+              dynamicState.frontFace = val0 === 1 ? "cw" : "ccw";
               break;
             case 2:
-              dynamicState.topology = TOPOLOGIES[cmd.value0] || "triangle-list";
+              dynamicState.topology = TOPOLOGIES[val0] || "triangle-list";
               break;
             case 3:
-              dynamicState.depthTestEnable = Boolean(cmd.value0);
+              dynamicState.depthTestEnable = Boolean(val0);
               break;
             case 4:
-              dynamicState.depthWriteEnable = Boolean(cmd.value0);
+              dynamicState.depthWriteEnable = Boolean(val0);
               break;
             case 5:
-              dynamicState.depthCompare = COMPARE_OPS[cmd.value0] || "less-equal";
+              dynamicState.depthCompare = COMPARE_OPS[val0] || "less-equal";
               break;
             case 6:
-              dynamicState.stencilTestEnable = Boolean(cmd.value0);
+              dynamicState.stencilTestEnable = Boolean(val0);
               break;
             case 7:
-              if (Number.isFinite(cmd.value0) && cmd.value0 >= 0 && cmd.value0 < 8) {
+              if (Number.isFinite(val0) && val0 >= 0 && val0 < 8) {
                 if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
                 const maxStride = device.limits?.maxVertexBufferArrayStride || 2048;
                 const rawStride = Number.isFinite(cmd.value1) ? ((cmd.value1 >>> 0) & ~3) : 0;
-                dynamicState.vertexStrides.set(Math.floor(cmd.value0), Math.min(maxStride, rawStride));
+                dynamicState.vertexStrides.set(Math.floor(val0), Math.min(maxStride, rawStride));
               }
               break;
             case 8:
-              dynamicState.blendEnable = Boolean(cmd.value0);
+              dynamicState.blendEnable = Boolean(val0);
               break;
             case 9:
-              dynamicState.colorWriteMask = cmd.value0 & 0xf;
+              dynamicState.colorWriteMask = val0 & 0xf;
               break;
             default:
               break;
@@ -5093,7 +5120,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const enc = ensureEncoder();
           if (levels === 1 && layers === 1) {
             const view = tex?.createView
-              ? (baseMip === 0 && baseLayer === 0
+              ? (baseMip === 0 && baseLayer === 0 && maxLayers === 1 && !is3d
                   ? (resolveImageView(cmd.imageId) ?? tex.createView())
                   : tex.createView({
                       dimension: is3d ? "3d" : "2d",
@@ -5128,16 +5155,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = getImageFast(cmd.imageId);
           if (cmd.imageId && !tex) break;
           const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
-          if (meta?.format && !meta.format.startsWith("depth")) break;
+          if (meta?.format && !meta.format.startsWith("depth") && meta.format !== "stencil8") break;
           const fmt = meta?.format || "depth24plus";
+          const hasDepth = fmt !== "stencil8";
           const hasStencil = fmt.includes("stencil");
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
           const baseMip = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
           const baseLayer = Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1);
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
+          const viewMeta = state.imageViewMeta.get(cmd.imageId);
           const view = tex?.createView
-            ? (baseMip === 0 && baseLayer === 0
+            ? (baseMip === 0 && baseLayer === 0 && maxLayers === 1 && !viewMeta?.aspect
                 ? (resolveImageView(cmd.imageId) ?? tex.createView())
                 : tex.createView({
                     dimension: "2d",
@@ -5152,9 +5181,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               colorAttachments: [],
               depthStencilAttachment: {
                 view,
-                depthClearValue: depthVal,
-                depthLoadOp: "clear",
-                depthStoreOp: "store",
+                ...(hasDepth
+                  ? {
+                      depthClearValue: depthVal,
+                      depthLoadOp: "clear",
+                      depthStoreOp: "store",
+                    }
+                  : {}),
                 ...(hasStencil
                   ? {
                       stencilClearValue: cmd.stencil >>> 0,
@@ -5166,6 +5199,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             });
             pass.end();
             didRecordEncoderWork = true;
+            if (tex) markImageWritten(cmd.imageId);
           } catch {
             // Ignore invalid depth clear pass.
           }

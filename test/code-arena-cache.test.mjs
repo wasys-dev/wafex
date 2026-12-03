@@ -218,14 +218,18 @@ test("PersistentCodeCache hydrates ArrayBuffer and Uint8Array rows from IndexedD
       },
     });
     await cache.ready;
-    assert.equal(compiles, 1);
+    assert.equal(compiles, 0);
     assert.equal(cache.getStats().entries, 1);
 
-    // Subsequent getOrCompile hits hydrated entry without recompiling
+    // First getOrCompile lazily materializes hydrated entry, then subsequent lookup hits without recompiling
     const mod = cache.getOrCompile(modBytes);
     assert.ok(mod instanceof WebAssembly.Module);
     assert.equal(compiles, 1);
     assert.equal(cache.getStats().hits, 1);
+    const mod2 = cache.getOrCompile(modBytes);
+    assert.equal(mod2, mod);
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().hits, 2);
   } finally {
     if (prevIdb) {
       Object.defineProperty(globalThis, "indexedDB", prevIdb);
@@ -1383,11 +1387,12 @@ test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled ke
     assert.ok(c2.getOrCompile(m1) instanceof WebAssembly.Module);
     assert.equal(compiles, 1);
     await c2.ready;
-    assert.equal(compiles, 2); // only m2 hydrated, m1 was skipped
+    assert.equal(compiles, 1); // lazy hydration defers compiling m2 until first hit
     assert.equal(c2.getStats().hydratedEntries, 1);
 
-    // Subsequent lookup of m2 hits hydrated cache with bytesSaved > 0
+    // Subsequent lookup of m2 hits hydrated cache with bytesSaved > 0 and compiles m2 once on demand
     assert.ok(c2.getOrCompile(m2) instanceof WebAssembly.Module);
+    assert.equal(compiles, 2);
     const s2 = c2.getStats();
     assert.equal(s2.hits, 1);
     assert.equal(s2.bytesSaved, m2.byteLength);
@@ -1694,12 +1699,12 @@ test("PersistentCodeCache multi-round worker close and reopen hydrates 200 block
       },
     });
     await c2.ready;
-    assert.equal(r2ExtraCompiles, 200); // hydrated from IDB during ready
+    assert.equal(r2ExtraCompiles, 0); // lazy hydration defers compileModule until first lookup
 
     for (let i = 0; i < blocks.length; i++) {
       c2.getOrCompile(blocks[i]);
     }
-    assert.equal(r2ExtraCompiles, 200); // 0 misses on Round 2 lookups
+    assert.equal(r2ExtraCompiles, 200); // each hydrated block compiled once on demand
 
     const s2 = c2.getStats();
     assert.equal(s2.hydratedEntries, 200);
@@ -1816,7 +1821,7 @@ test("PersistentCodeCache 3-round warm-start preserves getOrCompile() zero-compi
       },
     });
     await c2.ready;
-    assert.equal(r2Compiles, 70);
+    assert.equal(r2Compiles, 0);
     for (const b of r1Blocks) c2.getOrCompile(b);
     assert.equal(r2Compiles, 70);
     for (const b of r2NewBlocks) c2.getOrCompile(b);
@@ -1851,18 +1856,20 @@ test("PersistentCodeCache 3-round warm-start preserves getOrCompile() zero-compi
       },
     });
     await c3.ready;
+    assert.equal(r3Compiles, 0);
+    for (const b of [...r1Blocks, ...r2NewBlocks]) c3.getOrCompile(b);
     assert.equal(r3Compiles, 80);
     for (const b of [...r1Blocks, ...r2NewBlocks]) c3.getOrCompile(b);
     assert.equal(r3Compiles, 80);
 
     const s3 = c3.getStats();
     assert.equal(s3.hydratedEntries, 80);
-    assert.equal(s3.hits, 80);
+    assert.equal(s3.hits, 160);
     assert.equal(s3.misses, 0);
     assert.equal(s3.compileCount, 0);
     assert.equal(s3.totalCompileMs, 0);
     assert.equal(s3.hitRate, 1);
-    assert.equal(s3.bytesSaved, sum80);
+    assert.equal(s3.bytesSaved, sum80 * 2);
     assert.equal(s3.idbPendingOps, 0);
     await c3.close();
   } finally {
@@ -2122,15 +2129,18 @@ test("PersistentCodeCache releases raw Wasm bytes/words after IDB commit and dur
     assert.equal(c1.getStats().retainedBytes, 0);
     assert.equal(c1.getStats().totalBytes, 0);
 
-    // Round 2: ready hydration releases rawBytes immediately (retainedBytes === 0) while preserving hits/bytesSaved
+    // Round 2: ready hydration holds rawBytes lazily until on-demand compile, then releases them (retainedBytes -> 0)
     const c2 = createPersistentCodeCache({ dbName: "w144-release-bytes", maxEntries: 64 });
     await c2.ready;
     assert.equal(c2.getStats().hydratedEntries, 2);
-    assert.equal(c2.getStats().retainedBytes, 0);
+    assert.equal(c2.getStats().retainedBytes, m1.byteLength + m2.byteLength);
     assert.equal(c2.getStats().totalBytes, m1.byteLength + m2.byteLength);
+    assert.ok(c2.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().retainedBytes, m2.byteLength);
     assert.ok(c2.getOrCompile(m2) instanceof WebAssembly.Module);
-    assert.equal(c2.getStats().hits, 1);
-    assert.equal(c2.getStats().bytesSaved, m2.byteLength);
+    assert.equal(c2.getStats().retainedBytes, 0);
+    assert.equal(c2.getStats().hits, 2);
+    assert.equal(c2.getStats().bytesSaved, m1.byteLength + m2.byteLength);
     await c2.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
@@ -2612,5 +2622,102 @@ test("patched index.js code_cache_put reuses single IDB connection across concur
     if (origIdb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = origIdb;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("PersistentCodeCache lazy ready hydration avoids 2048-block startup stall and materializes on demand in get()/getOrCompile()", async () => {
+  const blocks = Array.from({ length: 2048 }, (_, i) =>
+    new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
+  );
+  const corruptValidHeader = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff]);
+  const store = new Map(
+    blocks.map((b) => {
+      const h = hashWasmBytes(b);
+      return [h, { hash: h, abiKey: "", bytes: b }];
+    }),
+  );
+  const badHash = "bad-lazy-wasm";
+  store.set(badHash, { hash: badHash, abiKey: "", bytes: corruptValidHeader });
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    let compiles = 0;
+    const cache = createPersistentCodeCache({
+      dbName: "w150-lazy-hydrate",
+      maxEntries: 16384,
+      compileModule: (bytes) => {
+        if (bytes === corruptValidHeader) throw new Error("corrupt lazy wasm");
+        compiles++;
+        return { len: bytes.byteLength };
+      },
+    });
+    await cache.ready;
+    assert.equal(compiles, 0);
+    assert.equal(cache.getStats().hydratedEntries, 2049);
+    assert.ok(cache.getStats().hydratedMs < 500);
+    assert.equal(cache.getStats().retainedBytes, 2049 * 10);
+
+    // On-demand get() and getOrCompile() materialize only accessed blocks and release retainedBytes
+    const m0 = cache.get(hashWasmBytes(blocks[0]));
+    assert.deepEqual(m0, { len: 10 });
+    assert.equal(compiles, 1);
+    assert.equal(cache.getStats().retainedBytes, 2048 * 10);
+
+    const m1 = cache.getOrCompile(blocks[1]);
+    assert.deepEqual(m1, { len: 10 });
+    assert.equal(compiles, 2);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().bytesSaved, 10);
+    assert.equal(cache.getStats().retainedBytes, 2047 * 10);
+
+    // Corrupt lazy entry failing compileModule on first get() is auto-evicted
+    assert.equal(cache.get(badHash), undefined);
+    assert.equal(cache.getStats().compileErrors, 1);
+    assert.equal(cache.getStats().evictions, 1);
+
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
   }
 });
