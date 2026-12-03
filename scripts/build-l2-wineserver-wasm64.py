@@ -167,7 +167,11 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#ifndef FEX_WASM64_SERVER_COMPAT_H\n"
         "#define FEX_WASM64_SERVER_COMPAT_H\n"
         "#include <errno.h>\n"
+        "#include <sys/types.h>\n"
+        "#include <sys/stat.h>\n"
         "#ifdef __wasm__\n"
+        "_Static_assert(sizeof(dev_t) >= 4, \"dev_t width for Wine server-<dev>-<ino>\");\n"
+        "_Static_assert(sizeof(ino_t) >= 4, \"ino_t width for Wine server-<dev>-<ino>\");\n"
         "struct user {\n"
         "  unsigned long int u_debugreg[8];\n"
         "};\n"
@@ -253,6 +257,11 @@ def main():
         "fileOutput": None,
         "errorTail": None,
         "buildSucceeded": None,
+        "serverDirContract": {
+            "dirPattern": "/tmp/.wine-<uid>/server-<st_dev>-<st_ino>",
+            "fallbackPattern": "/tmp/wine-XXXXXX/server-<st_dev>-<st_ino>",
+            "requiresSocketWaitBeforeClient": True,
+        },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 

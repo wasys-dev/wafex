@@ -515,6 +515,12 @@ EOF
     assert.equal(report.wineserverBinary, path.join(buildDir, "wasm64-server/server/wineserver"));
     assert.equal(fs.readFileSync(report.wineserverBinary, "utf8"), "\x00asm\x01\x00\x00\x00");
     assert.ok(fs.existsSync(path.join(buildDir, "configure-wasm64")));
+    const compatHeader = fs.readFileSync(path.join(buildDir, "wasm64-server-compat.h"), "utf8");
+    assert.match(compatHeader, /_Static_assert\(sizeof\(dev_t\) >= 4/);
+    assert.match(compatHeader, /_Static_assert\(sizeof\(ino_t\) >= 4/);
+    assert.match(compatHeader, /errno = ENOSYS;/);
+    assert.equal(report.serverDirContract.dirPattern, "/tmp/.wine-<uid>/server-<st_dev>-<st_ino>");
+    assert.equal(report.serverDirContract.requiresSocketWaitBeforeClient, true);
     assert.equal(typeof report.fileOutput, "string");
     const stage2Args = fs.readFileSync(path.join(buildDir, "wasm64-server/configure_args.log"), "utf8");
     assert.match(stage2Args, new RegExp(`--srcdir=${wineSrc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
