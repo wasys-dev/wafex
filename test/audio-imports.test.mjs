@@ -501,3 +501,73 @@ test("AudioImports handles uint32 2^32 header wraparound across non-pow2 capacit
   audio.retire();
   audioNoChunk.retire();
 });
+
+test("WebAudioPlayer + AudioImports handle suspend/resume, closeStream, AudioContext.close(), and multi-round restarts", async () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  let ctxCloseCount = 0;
+  let ctxResumeCount = 0;
+  let ctxState = "suspended";
+
+  class MockAudioContext {
+    constructor() {
+      ctxState = "suspended";
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    get state() {
+      return ctxState;
+    }
+    async resume() {
+      ctxResumeCount += 1;
+      ctxState = "running";
+    }
+    createBuffer(channels, frames) {
+      const chs = Array.from({ length: channels }, () => new Float32Array(frames));
+      return { getChannelData: (c) => chs[c] };
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, start() {} };
+    }
+    async close() {
+      ctxCloseCount += 1;
+      ctxState = "closed";
+    }
+  }
+
+  for (let round = 0; round < 2; round++) {
+    ctxState = "suspended";
+    const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+    const audio = createAudioImports({
+      memory,
+      onPcmChunk: (chunk) => player.enqueuePcm(chunk),
+      onStreamPause: ({ handle, paused }) => player.setPaused(handle, paused),
+      onStreamClose: ({ handle }) => player.closeStream(handle),
+    });
+    const api = audio.imports.fex_audio_v1;
+    const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+    assert.ok(h > 0);
+
+    const payload = new Uint8Array(16);
+    new Float32Array(payload.buffer).set([0.25, -0.25, 0.5, -0.5]);
+    writeRingBytes(memory, 4096, 256, payload);
+    assert.equal(api.stream_write_notify(h, 16), 16);
+    await Promise.resolve();
+    assert.equal(ctxState, "running");
+
+    // Pause -> enqueue is suppressed -> resume -> closeStream -> retire -> close
+    assert.equal(api.stream_pause(h, 1), 0);
+    assert.equal(api.stream_pause(h, 0), 0);
+    assert.equal(api.stream_close(h), 0);
+    assert.equal(player.getStats().streams, 0);
+
+    audio.retire();
+    audio.retire(); // idempotent
+    assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+    player.close();
+    player.close(); // idempotent, must not double-close AudioContext
+    assert.equal(player.setPaused(h, true), false);
+  }
+
+  assert.equal(ctxResumeCount, 2);
+  assert.equal(ctxCloseCount, 2);
+});

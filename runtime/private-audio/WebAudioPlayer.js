@@ -104,7 +104,7 @@ export function createWebAudioPlayer(options = {}) {
         workletBlobUrl = URL.createObjectURL(blob);
         Promise.resolve(ctx.audioWorklet.addModule(workletBlobUrl))
           .then(() => {
-            if (!ctx) return;
+            if (closed || !ctx) return;
             workletNode = new AudioWorkletNode(ctx, "fex-pcm-worklet", {
               numberOfInputs: 0,
               numberOfOutputs: 1,
@@ -223,6 +223,9 @@ export function createWebAudioPlayer(options = {}) {
     stream.framesEnqueued += frames;
 
     if (!stream.paused) {
+      if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
+        Promise.resolve(ctx.resume()).catch(() => {});
+      }
       if (backend === "audioworklet" && workletReady && workletNode && workletNode.port) {
         workletPcmMsg.handle = handle;
         workletPcmMsg.sampleRate = sampleRate;
@@ -231,9 +234,6 @@ export function createWebAudioPlayer(options = {}) {
         workletNode.port.postMessage(workletPcmMsg);
         workletPcmMsg.samples = null;
       } else if (backend === "buffersource" && ctx) {
-        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-          Promise.resolve(ctx.resume()).catch(() => {});
-        }
         scheduleBufferSource(f32, sampleRate, channels, frames);
       }
       framesPlayed += frames;
@@ -244,6 +244,7 @@ export function createWebAudioPlayer(options = {}) {
   }
 
   function setPaused(handle, paused) {
+    if (closed) return false;
     const stream = handle === lastStreamHandle && lastStream !== null ? lastStream : streams.get(handle);
     if (!stream) {
       return false;
@@ -262,6 +263,13 @@ export function createWebAudioPlayer(options = {}) {
       if (handle === lastStreamHandle) {
         lastStreamHandle = -1;
         lastStream = null;
+      }
+      if (workletReady && workletNode && workletNode.port) {
+        try {
+          workletNode.port.postMessage({ type: "clear", handle });
+        } catch {
+          // ignore
+        }
       }
       emitState({ type: "close", handle, backend });
     }
@@ -288,6 +296,12 @@ export function createWebAudioPlayer(options = {}) {
     }
     if (workletNode) {
       try {
+        workletNode.port?.postMessage({ type: "clear" });
+        workletNode.port?.close?.();
+      } catch {
+        // ignore
+      }
+      try {
         workletNode.disconnect();
       } catch {
         // ignore
@@ -299,8 +313,11 @@ export function createWebAudioPlayer(options = {}) {
       URL.revokeObjectURL(workletBlobUrl);
       workletBlobUrl = null;
     }
-    if (ctx && typeof ctx.close === "function") {
-      Promise.resolve(ctx.close()).catch(() => {});
+    nextStartTime = 0;
+    if (ctx) {
+      if (ctx.state !== "closed" && typeof ctx.close === "function") {
+        Promise.resolve(ctx.close()).catch(() => {});
+      }
       ctx = null;
     }
   }

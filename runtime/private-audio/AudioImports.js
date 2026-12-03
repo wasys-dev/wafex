@@ -84,6 +84,7 @@ export function createAudioImports(options) {
   let nextHandle = 1;
   let lastStreamId = -1;
   let lastStream = null;
+  let retired = false;
 
   function getStreamFast(handle) {
     if (handle === lastStreamId && lastStream !== null) {
@@ -132,6 +133,7 @@ export function createAudioImports(options) {
   }
 
   function stream_open(sampleRate, channels, format, ringGuestPtr, capacityBytes) {
+    if (retired) return -EINVAL;
     const rate = sampleRate >>> 0;
     const ch = channels >>> 0;
     const fmt = format >>> 0;
@@ -385,6 +387,15 @@ export function createAudioImports(options) {
       return -EBADF;
     }
     streams.delete(handle);
+    stream.cachedBuffer = null;
+    stream.hdrU32 = null;
+    stream.hdrView = null;
+    stream.dataView = null;
+    stream.u8View = null;
+    stream.i16View = null;
+    stream.f32View = null;
+    stream.i32View = null;
+    stream.pcmScratch = null;
     if (handle === lastStreamId) {
       lastStreamId = -1;
       lastStream = null;
@@ -463,6 +474,8 @@ export function createAudioImports(options) {
   }
 
   function retire() {
+    if (retired) return;
+    retired = true;
     for (const handle of Array.from(streams.keys())) {
       stream_close(handle);
     }
