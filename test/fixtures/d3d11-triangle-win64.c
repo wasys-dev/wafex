@@ -393,8 +393,8 @@ void mainCRTStartup(void) {
 
   HWND hwnd = CreateWindowExA(
       0, cls_name, "FEX D3D11 Triangle",
-      0x10CF0000u, /* WS_OVERLAPPEDWINDOW | WS_VISIBLE */
-      100, 100, 256, 256,
+      0x90000000u, /* WS_POPUP | WS_VISIBLE */
+      0, 0, 256, 256,
       NULL, NULL, hinst, NULL);
   if (!hwnd) {
     fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
