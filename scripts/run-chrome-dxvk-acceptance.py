@@ -50,9 +50,20 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "DX11_FRAME0_OK",
         "DX11_FRAMES_OK",
     ],
+    "d3d11-cube": [
+        "DX11_CUBE_CREATEWIN_OK",
+        "DX11_CUBE_DEVICE_OK",
+        "DX11_CUBE_SWAPCHAIN_OK",
+        "DX11_CUBE_RESOURCES_OK",
+        "DX11_CUBE_SHADERS_OK",
+        "DX11_CUBE_FRAME0_OK",
+        "DX11_CUBE_FRAMES_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
+CUBE_PROFILES = {"d3d11-cube"}
+PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
@@ -131,6 +142,22 @@ def _get_verify_pixels_module():
     return _VERIFY_PIXELS_MOD
 
 
+_VERIFY_CUBE_PIXELS_MOD = None
+
+
+def _get_verify_cube_pixels_module():
+    global _VERIFY_CUBE_PIXELS_MOD
+    if _VERIFY_CUBE_PIXELS_MOD is None:
+        mod_path = Path(__file__).resolve().with_name("verify-cube-pixels.py")
+        spec = importlib.util.spec_from_file_location("verify_cube_pixels", mod_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Cannot load {mod_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _VERIFY_CUBE_PIXELS_MOD = mod
+    return _VERIFY_CUBE_PIXELS_MOD
+
+
 def verify_triangle_png_file(png_path: Path) -> dict[str, object]:
     try:
         mod = _get_verify_pixels_module()
@@ -138,6 +165,21 @@ def verify_triangle_png_file(png_path: Path) -> dict[str, object]:
         return mod.verify_triangle_pixels(width, height, rgb)
     except Exception as exc:
         return {"ok": False, "error": str(exc), "path": str(png_path)}
+
+
+def verify_cube_png_file(png_path: Path) -> dict[str, object]:
+    try:
+        mod = _get_verify_cube_pixels_module()
+        width, height, rgb = mod.load_image_rgb(png_path)
+        return mod.verify_cube_pixels(width, height, rgb)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "path": str(png_path)}
+
+
+def verify_profile_png_file(png_path: Path, profile: str) -> dict[str, object]:
+    if profile in CUBE_PROFILES:
+        return verify_cube_png_file(png_path)
+    return verify_triangle_png_file(png_path)
 
 
 def parse_gpu_presents(gpu_status: str | None, fallback: int | None = None) -> int:
@@ -177,8 +219,13 @@ def format_pixel_failure_detail(pixel_check: dict[str, object]) -> str:
         f"nonBgBBox={pixel_check.get('nonBgBBox')!r}",
         f"cornersOk={pixel_check.get('cornersOk')!r}",
         f"centerOk={pixel_check.get('centerOk')!r}",
-        f"verticesOk={pixel_check.get('verticesOk')!r}",
     ]
+    if "verticesOk" in pixel_check:
+        parts.append(f"verticesOk={pixel_check.get('verticesOk')!r}")
+    if "colorsOk" in pixel_check:
+        parts.append(f"colorsOk={pixel_check.get('colorsOk')!r}")
+    if isinstance(pixel_check.get("presentColors"), list):
+        parts.append(f"presentColors={pixel_check.get('presentColors')!r}")
     verts = pixel_check.get("vertices")
     if isinstance(verts, list) and verts:
         v_desc = ",".join(
@@ -235,11 +282,11 @@ def _evaluate_single_round(
         failures.append(f"{prefix}page_errors must be empty, got {r_page_errors!r}")
 
     gf = geom_failures if geom_failures is not None else failures
-    if profile in TRIANGLE_PROFILES and mode == "accept":
+    if profile in PIXEL_PROFILES and mode == "accept":
         _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
         pixel_check = r.get("pixel_check")
         if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
-            pixel_check = verify_triangle_png_file(Path(r["png_path"]))
+            pixel_check = verify_profile_png_file(Path(r["png_path"]), profile)
             r["pixel_check"] = pixel_check
         if pixel_check is not None:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
@@ -385,12 +432,12 @@ def evaluate_acceptance(
         if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
             failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
 
-        if profile in TRIANGLE_PROFILES and mode == "accept" and "geometry_check" in payload:
+        if profile in PIXEL_PROFILES and mode == "accept" and "geometry_check" in payload:
             _evaluate_geometry_check(payload.get("geometry_check"), "", geom_failures)
-        if profile in TRIANGLE_PROFILES and mode == "accept":
+        if profile in PIXEL_PROFILES and mode == "accept":
             pixel_check = payload.get("pixel_check")
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
-                pixel_check = verify_triangle_png_file(Path(payload["png_path"]))
+                pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile)
                 payload["pixel_check"] = pixel_check
             if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
                 err_detail = (
@@ -406,8 +453,8 @@ def evaluate_acceptance(
 
     negative_matched = False
     if expect_negative == "no-draw":
-        if profile not in TRIANGLE_PROFILES or mode != "accept":
-            failures.append(f"expect_negative=no-draw requires triangle profile and accept mode (got profile={profile}, mode={mode})")
+        if profile not in PIXEL_PROFILES or mode != "accept":
+            failures.append(f"expect_negative=no-draw requires triangle/cube profile and accept mode (got profile={profile}, mode={mode})")
         elif len(geom_failures) == 0:
             failures.append("expected no-draw negative test to fail geometry/pixel check, but it passed")
         elif len(rounds_missing_geom_failure) > 0:
@@ -573,7 +620,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d11-triangle", "d3d11-probe"],
+        choices=["d3d9-triangle", "d3d11-triangle", "d3d11-cube", "d3d11-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
@@ -992,8 +1039,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                 captured_rounds[r_num] = r_path
                         if r_path is not None and r_path.is_file():
                             r_entry["png_path"] = str(r_path)
-                            if args.profile in TRIANGLE_PROFILES:
-                                r_entry["pixel_check"] = verify_triangle_png_file(r_path)
+                            if args.profile in PIXEL_PROFILES:
+                                r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile)
                 capture_canvas_png(args.capture_png)
             try:
                 browser.close()

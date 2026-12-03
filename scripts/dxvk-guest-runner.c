@@ -34,6 +34,7 @@ static const struct runner_profile k_profiles[] = {
   {"d3d11-probe", "C:\\windows\\system32\\dxvk_present.exe", NULL, "DXVK_SWAPCHAIN_CALL", "DXVK_PRESENT_FRAMES_OK"},
   {"d3d9-triangle", "C:\\windows\\system32\\d3d9-triangle.exe", "C:\\windows\\system32\\d3d9_triangle.exe", "DX9_FRAME0_OK", "DX9_FRAMES_OK"},
   {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
+  {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -409,6 +410,13 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX11_SHADERS_FAIL",
           "DX11_FRAME0_FAIL",
           "DX11_PRESENT_FAIL",
+          "DX11_CUBE_CREATEWIN_FAIL",
+          "DX11_CUBE_DEVICE_FAIL",
+          "DX11_CUBE_SWAPCHAIN_FAIL",
+          "DX11_CUBE_RESOURCES_FAIL",
+          "DX11_CUBE_SHADERS_FAIL",
+          "DX11_CUBE_FRAME0_FAIL",
+          "DX11_CUBE_PRESENT_FAIL",
           "DX9_DEVICE_FAIL",
           "DX9_CLEAR_FAIL",
           "DX9_BEGINSCENE_FAIL",
@@ -569,6 +577,8 @@ int main(void) {
     }
   }
 
+  struct timespec xw_t0, xw_t1;
+  clock_gettime(CLOCK_MONOTONIC, &xw_t0);
   int xw_ready = 0;
   for (int i = 0; i < 600; ++i) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -586,6 +596,8 @@ int main(void) {
     }
     usleep(50000);
   }
+  clock_gettime(CLOCK_MONOTONIC, &xw_t1);
+  double xwayland_s = (double)(xw_t1.tv_sec - xw_t0.tv_sec) + (double)(xw_t1.tv_nsec - xw_t0.tv_nsec) / 1e9;
   if (!xw_ready) {
     flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     cleanup_children_and_sockets(-1, xw_pid);
@@ -671,6 +683,9 @@ int main(void) {
     }
     usleep(100000);
   }
+  struct timespec exp_t1;
+  clock_gettime(CLOCK_MONOTONIC, &exp_t1);
+  double explorer_s = (double)(exp_t1.tv_sec - exp_t0.tv_sec) + (double)(exp_t1.tv_nsec - exp_t0.tv_nsec) / 1e9;
 
   /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
   int wine_ready = 0;
@@ -840,6 +855,9 @@ int main(void) {
         flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
         flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
         cleanup_children_and_sockets(exp_pid, xw_pid);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double app_s = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
+        log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, app_s);
         log_line("DXVK_RUNNER_FAIL reason=stall fail_marker=%s",
                  g_app_fail_marker[0] ? g_app_fail_marker : "none");
         return 125;
@@ -867,6 +885,9 @@ int main(void) {
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       cleanup_children_and_sockets(exp_pid, xw_pid);
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      double app_s = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
+      log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, app_s);
       log_line("DXVK_RUNNER_FAIL reason=timeout fail_marker=%s",
                g_app_fail_marker[0] ? g_app_fail_marker : "none");
       return 124;
@@ -874,6 +895,9 @@ int main(void) {
     usleep(50000);
   }
 
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  double app_s = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
+  log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, app_s);
   log_line("DXVK_RUNNER_DONE app_exited=%d app_status=%d saw_present=%d fail_marker=%s",
            app_exited, app_status, g_saw_present_frames_ok,
            g_app_fail_marker[0] ? g_app_fail_marker : "none");

@@ -847,7 +847,7 @@ write_png(${JSON.stringify(clearPng)}, False)
     );
     assert.equal(diagRes.status, 1);
     const diagSummary = JSON.parse(diagRes.stdout);
-    assert.match(diagSummary.failures.join("; "), /requires triangle profile and accept mode/);
+    assert.match(diagSummary.failures.join("; "), /requires triangle(\/cube)? profile and accept mode/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1149,6 +1149,117 @@ test("run-chrome-dxvk-acceptance.py guards --log-path/--capture-png/--json-out c
     );
     assert.match(tableOut, /\(no per-round entries\)/);
     assert.match(tableOut, /failures: round 1: entry must be an object/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py supports d3d11-cube profile with verify-cube-pixels.py", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-cube-accept-"));
+  try {
+    const cubePng = path.join(dir, "cube.png");
+    const monoPng = path.join(dir, "mono.png");
+    const genScript = `
+import pathlib, struct, zlib
+def write_png(path, mode):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if 73 <= x < 183 and 73 <= y < 183:
+                if mode == "cube":
+                    if x < 128 and y < 128: r, g, b = 240, 20, 20
+                    elif x >= 128 and y < 128: r, g, b = 20, 240, 20
+                    elif x < 128 and y >= 128: r, g, b = 20, 20, 240
+                    else: r, g, b = 240, 240, 20
+                else:
+                    r, g, b = 240, 20, 20
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+write_png(${JSON.stringify(cubePng)}, "cube")
+write_png(${JSON.stringify(monoPng)}, "mono")
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const cubeMarkers = [
+      "DX11_CUBE_CREATEWIN_OK",
+      "DX11_CUBE_DEVICE_OK",
+      "DX11_CUBE_SWAPCHAIN_OK",
+      "DX11_CUBE_RESOURCES_OK",
+      "DX11_CUBE_SHADERS_OK",
+      "DX11_CUBE_FRAME0_OK",
+      "DX11_CUBE_FRAMES_OK",
+    ];
+    const makeRound = (round, pngPath) => ({
+      round,
+      result: "PASS",
+      app_exit: 0,
+      markers: cubeMarkers,
+      gpu_presents_delta: 10,
+      geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 12100, uniq: 5 },
+      png_path: pngPath,
+      machine_closed: true,
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      console_text: [...cubeMarkers, "DXVK_TIMING xwayland_s=1.200 explorer_s=4.500 app_s=8.900", "DXVK_APP_EXIT=0"].join("\n"),
+    });
+
+    const passJson = path.join(dir, "cube-pass.json");
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, cubePng)],
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "d3d11-cube", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.profile, "d3d11-cube");
+    assert.equal(passSummary.rounds[0].pixel_ok, true);
+    assert.equal(passSummary.rounds[0].nonBgCount, 12100);
+
+    const failJson = path.join(dir, "cube-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [makeRound(1, monoPng)],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "d3d11-cube", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /pixel_check failed \(d3d11-cube\):/);
+    assert.match(failRes.stderr, /reasons=insufficient-cube-colors/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
