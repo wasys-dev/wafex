@@ -27,17 +27,31 @@ import tempfile
 PROFILE_DEFAULT_TARGETS = {
     "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
+    "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
     "d3d9-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d9-triangle.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
+    "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11-cube.exe",
 }
 
 PROFILE_BUILD_SCRIPTS = {
     "d3d9-triangle": ("BUILD_D3D9_SCRIPT", "build-d3d9-triangle.py"),
     "d3d11-triangle": ("BUILD_D3D11_SCRIPT", "build-d3d11-triangle.py"),
+    "d3d11-cube": ("BUILD_D3D11_CUBE_SCRIPT", "build-d3d11-cube.py"),
 }
+
+FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts/truetype/dejavu</dir>
+  <cachedir>/tmp/fontconfig-cache</cachedir>
+</fontconfig>
+"""
+
+WINESERVER_TARGET = "/usr/lib/wine/wineserver64"
+WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
 
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
@@ -71,6 +85,26 @@ def validate_pe_file(pe_path: Path, label: str) -> None:
         magic = f.read(2)
     if magic != b"MZ":
         raise ValueError(f"{label} is corrupted or not a valid PE file (missing MZ header): {pe_path}")
+
+
+def validate_wineserver_binary(ws_path: Path) -> None:
+    size = ws_path.stat().st_size
+    if size == 0:
+        raise ValueError(f"--wineserver-wasm64 is empty (0 bytes): {ws_path}")
+    with ws_path.open("rb") as f:
+        magic = f.read(4)
+    if magic not in (b"\x00asm", b"\x7fELF"):
+        raise ValueError(
+            f"--wineserver-wasm64 must be a valid Wasm (\\0asm) or ELF binary: {ws_path}"
+        )
+
+
+def dump_ext4_file(image_path: Path, ext4_path: str, host_dst: Path) -> None:
+    res = run_debugfs_read(image_path, f'dump "{ext4_path}" "{host_dst}"')
+    if res.returncode != 0 or not host_dst.is_file():
+        raise RuntimeError(
+            f"debugfs dump {ext4_path} failed: {res.stderr.strip() or res.stdout.strip()}"
+        )
 
 
 def run_debugfs_read(image_path: Path, command: str) -> subprocess.CompletedProcess:
@@ -266,6 +300,16 @@ def main() -> None:
         action="store_true",
         help="Plan variant removals/injections and emit JSON summary without cloning --base or writing --output.",
     )
+    parser.add_argument(
+        "--fast-fontconfig",
+        action="store_true",
+        help="Write minimal /etc/fonts/fonts.conf to eliminate per-process fontconfig XML scan overhead.",
+    )
+    parser.add_argument(
+        "--wineserver-wasm64",
+        type=Path,
+        help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
     negative_mode = args.negative or ("no-draw" if args.no_draw else None)
@@ -306,13 +350,25 @@ def main() -> None:
             validate_pe_file(src_p, f"--inject ({dst_p})")
         injections.append((src_p, dst_p, "0100755"))
 
+    ws_src = None
+    if args.wineserver_wasm64 is not None:
+        raw_ws = args.wineserver_wasm64
+        if not raw_ws.exists():
+            raise FileNotFoundError(f"--wineserver-wasm64 not found: {raw_ws}")
+        ws_src = raw_ws.resolve(strict=True)
+        if not ws_src.is_file():
+            raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src}")
+        validate_wineserver_binary(ws_src)
+
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
     if negative_mode and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
-    if not args.profile and not injections and not removals:
-        raise ValueError("Specify at least one of --profile, --inject-pe, --inject, --remove, or --no-draw")
+    if not args.profile and not injections and not removals and not args.fast_fontconfig and ws_src is None:
+        raise ValueError(
+            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, or --wineserver-wasm64"
+        )
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
     find_debugfs()
@@ -349,10 +405,31 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
                 )
+            if args.fast_fontconfig:
+                fc_file = tmp_dir / "fonts.conf"
+                fc_file.write_text(FAST_FONTCONFIG_XML, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, fc_file, "/etc/fonts/fonts.conf", "0100644")
+                )
+            if ws_src is not None:
+                if ext4_path_exists(out_path, WINESERVER_TARGET) and not ext4_path_exists(out_path, WINESERVER_BACKUP):
+                    bak_host = tmp_dir / "wineserver64.x86_64.bak"
+                    dump_ext4_file(out_path, WINESERVER_TARGET, bak_host)
+                    verified_entries.append(
+                        write_and_verify_file(out_path, bak_host, WINESERVER_BACKUP, "0100755")
+                    )
+                verified_entries.append(
+                    write_and_verify_file(out_path, ws_src, WINESERVER_TARGET, "0100755")
+                )
             for src_p, dst_p, mode_octal in injections:
                 verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
 
-    planned_writes = (["/etc/dxvk-runner-profile"] if args.profile else []) + [dst_p for _, dst_p, _ in injections]
+    planned_writes = (
+        (["/etc/dxvk-runner-profile"] if args.profile else [])
+        + (["/etc/fonts/fonts.conf"] if args.fast_fontconfig else [])
+        + ([WINESERVER_TARGET] if ws_src is not None else [])
+        + [dst_p for _, dst_p, _ in injections]
+    )
     summary = {
         "base": str(base_path),
         "output": str(out_path),
@@ -360,6 +437,8 @@ def main() -> None:
         "profile": args.profile,
         "negative": bool(negative_mode),
         "negativeMode": negative_mode,
+        "fastFontconfig": bool(args.fast_fontconfig),
+        "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

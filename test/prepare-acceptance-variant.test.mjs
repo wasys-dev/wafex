@@ -794,3 +794,110 @@ test("prepare-acceptance-variant.py rejects --inject non-existent, directory, em
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports d3d11-cube, --fast-fontconfig, and --wineserver-wasm64 backup/injection", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w125-"));
+  try {
+    // Seed base ext4 with an existing /usr/lib/wine/wineserver64 and stale d3d11-cube.exe
+    const seedDir = path.join(tmpDir, "seed");
+    const sys32 = path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32");
+    const wineBinDir = path.join(seedDir, "usr/lib/wine");
+    fs.mkdirSync(sys32, { recursive: true });
+    fs.mkdirSync(wineBinDir, { recursive: true });
+    fs.writeFileSync(path.join(sys32, "d3d11-cube.exe"), Buffer.from("MZ-STALE-CUBE"));
+    const origWineserver = Buffer.from("\x7fELF-ORIGINAL-X86_64-WINESERVER");
+    fs.writeFileSync(path.join(wineBinDir, "wineserver64"), origWineserver);
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "4M"],
+      { stdio: "pipe" },
+    );
+
+    const cubePe = path.join(tmpDir, "d3d11_cube.exe");
+    const cubePayload = Buffer.from("MZ-D3D11-CUBE-PE");
+    fs.writeFileSync(cubePe, cubePayload);
+
+    const wasmServer = path.join(tmpDir, "wineserver-wasm64");
+    const wasmPayload = Buffer.from("\x00asm\x01\x00\x00\x00WASM-WINESERVER");
+    fs.writeFileSync(wasmServer, wasmPayload);
+
+    const outImg = path.join(tmpDir, "w125-cube-fast.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d11-cube",
+        "--inject",
+        cubePe,
+        "--negative",
+        "--fast-fontconfig",
+        "--wineserver-wasm64",
+        wasmServer,
+      ],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.profile, "d3d11-cube");
+    assert.equal(summary.fastFontconfig, true);
+    assert.equal(summary.wineserverWasm64, fs.realpathSync(wasmServer));
+
+    // d3d11-cube PE & profile & stale removal
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe").equals(cubePayload),
+      true,
+    );
+    assert.equal(
+      debugfsStat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11-cube.exe").includes("Inode:"),
+      false,
+    );
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-cube\n");
+
+    // --fast-fontconfig
+    const fontsConf = debugfsCat(outImg, "/etc/fonts/fonts.conf").toString("utf8");
+    assert.match(fontsConf, /<fontconfig>/);
+    assert.match(fontsConf, /\/tmp\/fontconfig-cache/);
+    assert.match(debugfsStat(outImg, "/etc/fonts/fonts.conf"), /Mode:\s*0644/);
+
+    // --wineserver-wasm64 backup + injection
+    assert.equal(debugfsCat(outImg, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
+    assert.match(debugfsStat(outImg, "/usr/lib/wine/wineserver64.x86_64.bak"), /Mode:\s*0755/);
+    assert.equal(debugfsCat(outImg, "/usr/lib/wine/wineserver64").equals(wasmPayload), true);
+    assert.match(debugfsStat(outImg, "/usr/lib/wine/wineserver64"), /Mode:\s*0755/);
+
+    // Re-running on outImg preserves existing .x86_64.bak instead of overwriting it with wasmPayload
+    const wasmServer2 = path.join(tmpDir, "wineserver-wasm64-v2");
+    const wasmPayload2 = Buffer.from("\x00asm\x01\x00\x00\x00WASM-WINESERVER-V2");
+    fs.writeFileSync(wasmServer2, wasmPayload2);
+    const outImg2 = path.join(tmpDir, "w125-cube-fast-v2.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", outImg, "--output", outImg2, "--wineserver-wasm64", wasmServer2],
+      { stdio: "pipe" },
+    );
+    assert.equal(debugfsCat(outImg2, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
+    assert.equal(debugfsCat(outImg2, "/usr/lib/wine/wineserver64").equals(wasmPayload2), true);
+
+    // Invalid wineserver magic rejected before cloning
+    const badWs = path.join(tmpDir, "bad-ws");
+    fs.writeFileSync(badWs, Buffer.from("NOT-WASM-OR-ELF"));
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", path.join(tmpDir, "bad-ws.ext4"), "--wineserver-wasm64", badWs],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /valid Wasm.*or ELF/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
