@@ -6235,7 +6235,7 @@ test("VulkanWebGPUExecutor decodes and executes VK_CMD_BEGIN_RENDERING/END_RENDE
   const scissors = [];
   const renderPassDescs = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
@@ -6468,7 +6468,7 @@ test("VulkanWebGPUExecutor isolates and resets BLEND_CONSTANTS, DEPTH_BIAS, DEPT
   const blendCalls = [];
   const stencilCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
@@ -6569,7 +6569,7 @@ test("VulkanWebGPUExecutor handles CLEAR_COLOR/DEPTH_STENCIL_IMAGE array/cube/st
   const renderPassDescs = [];
   const createdPipelines = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
@@ -6681,7 +6681,7 @@ test("VulkanWebGPUExecutor clamps 3D texture depth>1, non-zero mipLevel/arrayLay
   const copyBufToTexCalls = [];
   const copyTexToBufCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
     createTexture: (desc) => ({
@@ -6849,7 +6849,7 @@ test("VulkanWebGPUExecutor guards DRAW_INDIRECT/DRAW_INDEXED_INDIRECT stride/off
   const drawIndexedIndirectCalls = [];
   const writeBufCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
     createTexture: (desc) => ({
@@ -6910,7 +6910,7 @@ test("VulkanWebGPUExecutor guards 3D mip z-clamping, cross-format 3D blit skip, 
   const resolvePasses = [];
   const blitPasses = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createShaderModule: () => ({}),
     createSampler: () => ({}),
@@ -6984,7 +6984,7 @@ test("VulkanWebGPUExecutor guards DISPATCH/DISPATCH_INDIRECT workgroups/offset a
   const dispatchCalls = [];
   const indirectCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: { maxComputeWorkgroupsPerDimension: 64 },
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
@@ -7055,7 +7055,7 @@ test("VulkanWebGPUExecutor guards MSAA/depth24plus readback, invalidates shadow 
   const copyTexToBufCalls = [];
   const depthClearPasses = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
     createTexture: (desc) => ({
@@ -7213,7 +7213,7 @@ test("VulkanWebGPUExecutor handles VK_CMD_FILL_BUFFER VK_WHOLE_SIZE inside activ
   const writeBufCalls = [];
   let rpEnded = false;
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
     createTexture: (desc) => ({
@@ -7268,7 +7268,7 @@ test("VulkanWebGPUExecutor handles VK_CMD_NEXT_SUBPASS preserving loadOp=load, b
   const blendCalls = [];
   const stencilCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createTexture: (desc) => ({
       width: desc.size[0],
@@ -7317,7 +7317,7 @@ test("VulkanWebGPUExecutor preserves occlusionQuerySet across CLEAR_ATTACHMENTS 
   const rpDescs = [];
   const createViewCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
     createQuerySet: (desc) => ({ type: desc.type, count: desc.count, destroy: () => {} }),
@@ -7386,7 +7386,7 @@ test("VulkanWebGPUExecutor preserves occlusionQuerySet across CLEAR_ATTACHMENTS 
 test("VulkanWebGPUExecutor enforces depthReadOnly/stencilReadOnly and NaN/clamp clearValue in VK_CMD_BEGIN_RENDERING and pass reopen", () => {
   const rpDescs = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     limits: {},
     createTexture: (desc) => ({
       width: desc.size[0],
@@ -7521,7 +7521,7 @@ test("VulkanWebGPUExecutor guards COPY_IMAGE/BLIT_IMAGE depth/stencil aspectMask
 test("VulkanWebGPUExecutor clamps sampler lodMinClamp <= lodMaxClamp <= 32 and guards maxAnisotropy with compare/unfilterable/unnormalized", () => {
   const samplerDescs = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     createShaderModule: () => ({}),
     createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
     createTexture: (d) => ({ width: d.size.width, height: d.size.height, createView: () => ({}), destroy: () => {} }),
@@ -7565,7 +7565,7 @@ test("VulkanWebGPUExecutor guards CREATE_IMAGE_VIEW_EXT aspect/3D dimension and 
   const viewDescs = [];
   const copyBufToTexCalls = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     createShaderModule: () => ({}),
     createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
     createTexture: (d) => ({
@@ -7690,7 +7690,7 @@ test("VulkanWebGPUExecutor guards depth-stencil aspect in COPY_BUFFER_TO_IMAGE a
 test("VulkanWebGPUExecutor omits depthLoadOp/depthStoreOp on stencil8 VK_CMD_BEGIN_RENDERING and skips empty render pass", () => {
   const rpDescs = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     createShaderModule: () => ({}),
     createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
     createTexture: (d) => ({
@@ -7752,7 +7752,7 @@ test("VulkanWebGPUExecutor strips blend on rgba32float target without float32-bl
   const viewports = [];
   const scissors = [];
   const fakeDevice = {
-    features: new Set(),
+    features: new Set(["texture-compression-bc"]),
     createShaderModule: () => ({}),
     createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
     createTexture: (d) => ({
@@ -7804,5 +7804,192 @@ test("VulkanWebGPUExecutor strips blend on rgba32float target without float32-bl
   assert.equal(pipeDescs[0].fragment.targets[0].blend, undefined);
   assert.deepEqual(viewports[0], [0, 0, 64, 32, 0, 1]);
   assert.deepEqual(scissors[0], [0, 10, 64, 54]);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor hits fast GPUBindGroup cache inside RTT render pass when descriptor set has no RTT conflict and skips redundant setBindGroup", () => {
+  let createBgCount = 0;
+  const setBgCalls = [];
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({
+      getBindGroupLayout: () => ({}),
+    }),
+    createBindGroup: () => {
+      createBgCount++;
+      return { id: createBgCount };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: (setIdx, bg, dyn) => setBgCalls.push({ setIdx, bg, dyn: dyn ? [...dyn] : null }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+    nagaCompile: () => "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x08 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, entries: [{ binding: 0, kind: "buffer", bufferId: 1, offset: 0, range: 64 }] },
+    // Round 1 RTT pass: creates bind group once, binds once, second identical bind is skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [10], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    // Round 2 RTT pass: hits fast bg.lastGpuBindGroup cache without calling createBindGroup again
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [10], width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 1, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, groupId: 1, setIndex: 0, flags: 2, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(createBgCount, 1);
+  assert.equal(setBgCalls.length, 2);
+  assert.equal(ex.getStats().bindGroupCacheHits >= 1, true);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor skips MSAA VK_CMD_RESOLVE_IMAGE for non-resolvable uint/sint/32float formats", () => {
+  const resolvePasses = [];
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        resolvePasses.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 1,2: MSAA/1x rgba32float (109), 3,4: MSAA/1x rgba32uint (107), 5,6: MSAA/1x rgba8unorm (37)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 16, height: 16, depthOrLayers: 1, vkFormat: 107, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 16, height: 16, depthOrLayers: 1, vkFormat: 107, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 6, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 1, dstImageId: 2, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 3, dstImageId: 4, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 5, dstImageId: 6, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(resolvePasses.length, 1);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor handles >65536B and unaligned VK_CMD_UPDATE_BUFFER and skips compressed/snorm VK_CMD_CLEAR_COLOR_IMAGE", () => {
+  const writeBufCalls = [];
+  const clearPasses = [];
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        clearPasses.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: {
+      submit: () => {},
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ buf, off, byteLength: data.byteLength }),
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  const bigPayload = new Uint8Array(70000);
+  const unalignedPayload = new Uint8Array([1, 2, 3, 4, 5]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 80000, usage: 0x08 },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 0, data: bigPayload },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 2, data: unalignedPayload },
+    // 10: bc4-r-snorm (140), 12: 2D rgba8unorm (37)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 1, vkFormat: 140, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 1, g: 0, b: 0, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 12, r: 0, g: 0, b: 1, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(writeBufCalls.length, 2);
+  assert.equal(writeBufCalls[0].byteLength, 70000);
+  assert.equal(writeBufCalls[1].off, 0);
+  assert.equal(writeBufCalls[1].byteLength, 8);
+  assert.equal(clearPasses.length, 1);
   ex.destroy();
 });

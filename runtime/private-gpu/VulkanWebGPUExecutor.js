@@ -2431,7 +2431,20 @@ export function createVulkanWebGPUExecutor({
         if (typeof targetPipeline?.getBindGroupLayout !== "function") {
           return;
         }
-        const canUseFastBgCache = isCompute || activeRenderPassImageIds.length === 0;
+        const bgHasRttConflict = () => {
+          if (activeRenderPassImageIds.length === 0 || !(bg.entriesByBinding instanceof Map)) {
+            return false;
+          }
+          for (const e of bg.entriesByBinding.values()) {
+            if (e?.kind !== "textureView") continue;
+            const imgId = state.imageViewMeta.get(e.viewId)?.imageId ?? e.viewId;
+            if (activeRenderPassImageIds.includes(imgId)) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const canUseFastBgCache = isCompute || !bgHasRttConflict();
         if (
           canUseFastBgCache &&
           bg.lastPipeline === targetPipeline &&
@@ -5276,7 +5289,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = isSwapchainTarget ? null : getImageFast(cmd.imageId);
           if (!isSwapchainTarget && !tex) break;
           const meta = tex ? state.imageMeta.get(cmd.imageId) : null;
-          if (meta?.isCompressed || meta?.format?.startsWith("depth") || meta?.format === "stencil8") break;
+          if (
+            meta?.isCompressed ||
+            meta?.format?.startsWith("depth") ||
+            meta?.format === "stencil8" ||
+            meta?.format?.endsWith("snorm") ||
+            meta?.format === "rgb9e5ufloat"
+          ) {
+            break;
+          }
           const is3d = tex?.dimension === "3d";
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex && !is3d ? Math.max(1, meta?.depthOrLayers || 1) : 1;
@@ -5553,10 +5574,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 Boolean(srcFmt && dstFmt) &&
                 srcFmt.replace(/-srgb$/, "") === dstFmt.replace(/-srgb$/, "");
               const formatOk = !srcFmt || !dstFmt || srcFmt === dstFmt || srgbPairOk;
+              const isResolvableFmt =
+                !/(?:uint|sint)$/.test(srcFmt || "") &&
+                !/^(?:r|rg|rgba)32float$/.test(srcFmt || "");
               const sizeOk = !(srcMipW > 0 && dstMipW > 0) || (srcMipW === dstMipW && srcMipH === dstMipH);
               if (
                 dstSamplesOk &&
                 formatOk &&
+                isResolvableFmt &&
                 sizeOk &&
                 typeof srcTex.createView === "function" &&
                 (dstIsSwapchain || typeof dstTex.createView === "function")
