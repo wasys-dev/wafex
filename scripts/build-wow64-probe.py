@@ -48,6 +48,10 @@ PROBE_C = r"""#include <stddef.h>
 #define WOW64_D3D11 0
 #endif
 
+#ifndef WOW64_D3D11_DRAW
+#define WOW64_D3D11_DRAW 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -160,20 +164,77 @@ struct IDirect3DDevice9 {
 typedef IDirect3D9* (__stdcall *PFN_Direct3DCreate9)(UINT SDKVersion);
 #endif
 
-#if WOW64_D3D9_DRAW
+#if WOW64_D3D9_DRAW || WOW64_D3D11_DRAW
 int _fltused = 1;
 #endif
 
-#if WOW64_D3D11
+#if WOW64_D3D11 || WOW64_D3D11_DRAW
+typedef struct { uint32_t Data1; uint16_t Data2; uint16_t Data3; uint8_t Data4[8]; } GUID32;
+typedef struct { UINT Numerator; UINT Denominator; } DXGI_RATIONAL;
+typedef struct { UINT Width; UINT Height; DXGI_RATIONAL RefreshRate; UINT Format; UINT ScanlineOrdering; UINT Scaling; } DXGI_MODE_DESC;
+typedef struct { UINT Count; UINT Quality; } DXGI_SAMPLE_DESC;
+typedef struct {
+  DXGI_MODE_DESC BufferDesc; DXGI_SAMPLE_DESC SampleDesc; UINT BufferUsage;
+  UINT BufferCount; HWND OutputWindow; BOOL Windowed; UINT SwapEffect; UINT Flags;
+} DXGI_SWAP_CHAIN_DESC;
+typedef struct {
+  UINT Width; UINT Height; UINT MipLevels; UINT ArraySize; UINT Format;
+  DXGI_SAMPLE_DESC SampleDesc; UINT Usage; UINT BindFlags; UINT CPUAccessFlags; UINT MiscFlags;
+} D3D11_TEXTURE2D_DESC;
+typedef struct { void* pData; UINT RowPitch; UINT DepthPitch; } D3D11_MAPPED_SUBRESOURCE;
+
+typedef struct IDXGISwapChain IDXGISwapChain;
 typedef struct ID3D11Device ID3D11Device;
 typedef struct ID3D11DeviceContext ID3D11DeviceContext;
+typedef struct ID3D11Texture2D ID3D11Texture2D;
+typedef struct ID3D11RenderTargetView ID3D11RenderTargetView;
+
 typedef struct IUnknown32Vtbl {
   HRESULT (__stdcall *QueryInterface)(void*, const void*, void**);
   uint32_t (__stdcall *AddRef)(void*);
   uint32_t (__stdcall *Release)(void*);
 } IUnknown32Vtbl;
-struct ID3D11Device { const IUnknown32Vtbl* lpVtbl; };
-struct ID3D11DeviceContext { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11Texture2D { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11RenderTargetView { const IUnknown32Vtbl* lpVtbl; };
+
+typedef struct IDXGISwapChainVtbl {
+  HRESULT (__stdcall *QueryInterface)(IDXGISwapChain*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(IDXGISwapChain*);
+  uint32_t (__stdcall *Release)(IDXGISwapChain*);
+  void* s3_7[5];
+  HRESULT (__stdcall *Present)(IDXGISwapChain*, UINT SyncInterval, UINT Flags);
+  HRESULT (__stdcall *GetBuffer)(IDXGISwapChain*, UINT Buffer, const GUID32* riid, void** ppSurface);
+} IDXGISwapChainVtbl;
+struct IDXGISwapChain { const IDXGISwapChainVtbl* lpVtbl; };
+
+typedef struct ID3D11DeviceVtbl {
+  HRESULT (__stdcall *QueryInterface)(ID3D11Device*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(ID3D11Device*);
+  uint32_t (__stdcall *Release)(ID3D11Device*);
+  void* CreateBuffer;
+  void* CreateTexture1D;
+  HRESULT (__stdcall *CreateTexture2D)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const void*, ID3D11Texture2D**);
+  void* CreateTexture3D;
+  void* CreateShaderResourceView;
+  void* CreateUnorderedAccessView;
+  HRESULT (__stdcall *CreateRenderTargetView)(ID3D11Device*, void* pResource, const void* pDesc, ID3D11RenderTargetView** ppRTView);
+} ID3D11DeviceVtbl;
+struct ID3D11Device { const ID3D11DeviceVtbl* lpVtbl; };
+
+typedef struct ID3D11DeviceContextVtbl {
+  HRESULT (__stdcall *QueryInterface)(ID3D11DeviceContext*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(ID3D11DeviceContext*);
+  uint32_t (__stdcall *Release)(ID3D11DeviceContext*);
+  void* s3_13[11];
+  HRESULT (__stdcall *Map)(ID3D11DeviceContext*, void* pResource, UINT Subresource, UINT MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource);
+  void (__stdcall *Unmap)(ID3D11DeviceContext*, void* pResource, UINT Subresource);
+  void* s16_46[31];
+  void (__stdcall *CopyResource)(ID3D11DeviceContext*, void* pDstResource, void* pSrcResource);
+  void* s48_49[2];
+  void (__stdcall *ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);
+} ID3D11DeviceContextVtbl;
+struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
+
 typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
     void* pAdapter,
     UINT DriverType,
@@ -185,9 +246,22 @@ typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
     ID3D11Device** ppDevice,
     UINT* pFeatureLevel,
     ID3D11DeviceContext** ppImmediateContext);
+typedef HRESULT (__stdcall *PFN_D3D11CreateDeviceAndSwapChain)(
+    void* pAdapter,
+    UINT DriverType,
+    HMODULE Software,
+    UINT Flags,
+    const UINT* pFeatureLevels,
+    UINT FeatureLevels,
+    UINT SDKVersion,
+    const DXGI_SWAP_CHAIN_DESC* pSwapChainDesc,
+    IDXGISwapChain** ppSwapChain,
+    ID3D11Device** ppDevice,
+    UINT* pFeatureLevel,
+    ID3D11DeviceContext** ppImmediateContext);
 #endif
 
-#if WOW64_GUI || WOW64_D3D9_DRAW
+#if WOW64_GUI || WOW64_D3D9_DRAW || WOW64_D3D11_DRAW
 typedef LRESULT (__stdcall *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
 
 typedef struct {
@@ -467,6 +541,146 @@ void mainCRTStartup(void) {
   dev->lpVtbl->Release(dev);
   static const char ok_msg[] = "WOW64_D3D11_PROBE_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#elif WOW64_D3D11_DRAW
+  HINSTANCE hinst = GetModuleHandleA(NULL);
+  const char* cls_name = "FexWow64D3D11DrawProbe";
+  WNDCLASSEXA wc;
+  memset(&wc, 0, sizeof(wc));
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = wnd_proc;
+  wc.hInstance = hinst;
+  wc.lpszClassName = cls_name;
+  if (!RegisterClassExA(&wc)) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=register\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);
+  }
+  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x80000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
+  if (!hwnd) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createwin\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 2);
+    ExitProcess(2);
+  }
+  HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
+  if (!d3d11_mod) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=loadlibrary\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 3);
+    ExitProcess(3);
+  }
+  PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
+      (PFN_D3D11CreateDeviceAndSwapChain)GetProcAddress(d3d11_mod, "D3D11CreateDeviceAndSwapChain");
+  if (!pCreateDevSC) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=getproc\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 4);
+    ExitProcess(4);
+  }
+  DXGI_SWAP_CHAIN_DESC sd;
+  memset(&sd, 0, sizeof(sd));
+  sd.BufferDesc.Width = 256u;
+  sd.BufferDesc.Height = 256u;
+  sd.BufferDesc.RefreshRate.Numerator = 60u;
+  sd.BufferDesc.RefreshRate.Denominator = 1u;
+  sd.BufferDesc.Format = 28u; /* DXGI_FORMAT_R8G8B8A8_UNORM */
+  sd.SampleDesc.Count = 1u;
+  sd.BufferUsage = 0x20u; /* DXGI_USAGE_RENDER_TARGET_OUTPUT */
+  sd.BufferCount = 1u;
+  sd.OutputWindow = hwnd;
+  sd.Windowed = 1;
+  sd.SwapEffect = 0u; /* DXGI_SWAP_EFFECT_DISCARD */
+  const UINT feature_levels[2] = {0xb000u, 0xa000u};
+  IDXGISwapChain* sc = NULL;
+  ID3D11Device* dev = NULL;
+  ID3D11DeviceContext* ctx = NULL;
+  UINT fl = 0;
+  HRESULT hr = pCreateDevSC(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &sd, &sc, &dev, &fl, &ctx);
+  if (hr < 0 || !sc || !dev || !ctx) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createdevice\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 5);
+    ExitProcess(5);
+  }
+  static const GUID32 iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
+  ID3D11Texture2D* backbuf = NULL;
+  if (sc->lpVtbl->GetBuffer(sc, 0u, &iid_tex2d, (void**)&backbuf) < 0 || !backbuf) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=getbuffer\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 6);
+    ExitProcess(6);
+  }
+  ID3D11RenderTargetView* rtv = NULL;
+  if (dev->lpVtbl->CreateRenderTargetView(dev, backbuf, NULL, &rtv) < 0 || !rtv) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=creatertv\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 7);
+    ExitProcess(7);
+  }
+  static const float clear_color[4] = {0.125f, 0.875f, 0.25f, 1.0f};
+  ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
+
+  D3D11_TEXTURE2D_DESC st_desc;
+  memset(&st_desc, 0, sizeof(st_desc));
+  st_desc.Width = 256u;
+  st_desc.Height = 256u;
+  st_desc.MipLevels = 1u;
+  st_desc.ArraySize = 1u;
+  st_desc.Format = 28u;
+  st_desc.SampleDesc.Count = 1u;
+  st_desc.Usage = 3u; /* D3D11_USAGE_STAGING */
+  st_desc.CPUAccessFlags = 0x20000u; /* D3D11_CPU_ACCESS_READ */
+  ID3D11Texture2D* staging = NULL;
+  if (dev->lpVtbl->CreateTexture2D(dev, &st_desc, NULL, &staging) < 0 || !staging) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createstaging\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 8);
+    ExitProcess(8);
+  }
+  ctx->lpVtbl->CopyResource(ctx, staging, backbuf);
+  D3D11_MAPPED_SUBRESOURCE mapped;
+  memset(&mapped, 0, sizeof(mapped));
+  if (ctx->lpVtbl->Map(ctx, staging, 0u, 1u /* D3D11_MAP_READ */, 0u, &mapped) < 0 || !mapped.pData) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=map\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 9);
+    ExitProcess(9);
+  }
+  const uint8_t* rows = (const uint8_t*)mapped.pData;
+  uint32_t center = *(const uint32_t*)(rows + 128u * mapped.RowPitch + 128u * 4u);
+  ctx->lpVtbl->Unmap(ctx, staging, 0u);
+  staging->lpVtbl->Release(staging);
+  if ((center & 0x00FFFFFFu) == 0u || ((center >> 8) & 0xFFu) < 0xC0u) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=pixel\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 10);
+    ExitProcess(10);
+  }
+  {
+    static const char hex[] = "0123456789ABCDEF";
+    char px_msg[33];
+    static const char pfx[] = "WOW64_D3D11_DRAW_PIXEL=0x";
+    int idx = 0;
+    for (int i = 0; i < 25; ++i) px_msg[idx++] = pfx[i];
+    for (int s = 28; s >= 0; s -= 4) px_msg[idx++] = hex[(center >> s) & 0xFu];
+    px_msg[idx++] = '\n';
+    print_lit(px_msg, (DWORD)idx);
+  }
+  if (sc->lpVtbl->Present(sc, 0u, 0u) < 0) {
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=present\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 11);
+    ExitProcess(11);
+  }
+  rtv->lpVtbl->Release(rtv);
+  backbuf->lpVtbl->Release(backbuf);
+  ctx->lpVtbl->Release(ctx);
+  dev->lpVtbl->Release(dev);
+  sc->lpVtbl->Release(sc);
+  DestroyWindow(hwnd);
+  static const char ok_msg[] = "WOW64_D3D11_DRAW_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #else
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
@@ -502,6 +716,7 @@ def main() -> None:
     mode.add_argument("--d3d9", action="store_true", help="Include 32-bit d3d9.dll Direct3DCreate9(32) probe")
     mode.add_argument("--d3d9-draw", action="store_true", help="Include 32-bit d3d9.dll 256x256 triangle draw + readback probe")
     mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
+    mode.add_argument("--d3d11-draw", action="store_true", help="Include 32-bit d3d11.dll 256x256 ClearRenderTargetView + Present + readback probe")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -534,7 +749,7 @@ def main() -> None:
 
             subprocess.run([dlltool, "-m", "i386", "-k", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
             libs = [str(k32_lib)]
-            if args.gui or args.d3d9_draw:
+            if args.gui or args.d3d9_draw or args.d3d11_draw:
                 u32_def = tmp_dir / "user32.def"
                 u32_lib = tmp_dir / "user32.lib"
                 u32_def.write_text(USER32_DEF, encoding="utf-8")
@@ -552,6 +767,7 @@ def main() -> None:
                 f"-DWOW64_D3D9={1 if args.d3d9 else 0}",
                 f"-DWOW64_D3D9_DRAW={1 if args.d3d9_draw else 0}",
                 f"-DWOW64_D3D11={1 if args.d3d11 else 0}",
+                f"-DWOW64_D3D11_DRAW={1 if args.d3d11_draw else 0}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -587,11 +803,13 @@ def main() -> None:
             "d3d9": bool(args.d3d9),
             "d3d9Draw": bool(args.d3d9_draw),
             "d3d11": bool(args.d3d11),
+            "d3d11Draw": bool(args.d3d11_draw),
             "marker": (
                 "WOW64_GUI_PROBE_OK" if args.gui
                 else ("WOW64_D3D9_DRAW_OK" if args.d3d9_draw
                       else ("WOW64_D3D9_PROBE_OK" if args.d3d9
-                            else ("WOW64_D3D11_PROBE_OK" if args.d3d11 else "WOW64_PROBE_OK")))
+                            else ("WOW64_D3D11_DRAW_OK" if args.d3d11_draw
+                                  else ("WOW64_D3D11_PROBE_OK" if args.d3d11 else "WOW64_PROBE_OK"))))
             ),
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
