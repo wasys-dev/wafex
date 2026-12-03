@@ -585,11 +585,26 @@ export function createPersistentCodeCache({
     }
   }
 
+  function flushRemainingSync() {
+    if (openedDb !== null && (queuedWrites.size > 0 || queuedClear)) {
+      const doClear = queuedClear;
+      queuedClear = false;
+      const ops = Array.from(queuedWrites.entries());
+      queuedWrites.clear();
+      void submitIdbBatch(openedDb, doClear, ops);
+    }
+  }
+
   async function flush() {
+    flushRemainingSync();
     await ready;
     while (pendingWrites.size > 0 || queuedWrites.size > 0 || queuedClear) {
-      if ((queuedWrites.size > 0 || queuedClear) && !flushScheduled) {
-        scheduleBatchFlush();
+      if (queuedWrites.size > 0 || queuedClear) {
+        if (openedDb !== null) {
+          flushRemainingSync();
+        } else if (!flushScheduled) {
+          scheduleBatchFlush();
+        }
       }
       if (pendingWrites.size > 0) {
         await Promise.allSettled([...pendingWrites]);
@@ -601,6 +616,9 @@ export function createPersistentCodeCache({
 
   function close() {
     if (closePromise) return closePromise;
+    if (!closed) {
+      flushRemainingSync();
+    }
     closePromise = (async () => {
       if (closed) return;
       await flush();

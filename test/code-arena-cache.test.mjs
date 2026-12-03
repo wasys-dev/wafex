@@ -1206,3 +1206,84 @@ test("PersistentCodeCache flushes synchronous bursts >= 64 immediately and track
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache close() synchronously submits remaining < 64 queuedWrites before awaiting tx.oncomplete and db.close()", async () => {
+  const store = new Map();
+  let dbClosed = false;
+  let txCompletedBeforeDbClose = false;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            dbClosed = true;
+          },
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => {
+                  txCompletedBeforeDbClose = !dbClosed;
+                  tx.oncomplete?.();
+                });
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w135c-close-flush",
+      maxEntries: 64,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await cache.ready;
+
+    for (let i = 0; i < 5; i++) {
+      cache.getOrCompile(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, i]));
+    }
+    assert.equal(cache.getStats().idbPendingOps, 5);
+    assert.equal(cache.getStats().idbTransactions, 0);
+
+    // Calling close() synchronously submits the remaining 5 queuedWrites immediately
+    const closePromise = cache.close();
+    assert.equal(cache.getStats().idbPendingOps, 0);
+    assert.equal(cache.getStats().idbTransactions, 1);
+    assert.equal(dbClosed, false);
+
+    await closePromise;
+    assert.equal(dbClosed, true);
+    assert.equal(txCompletedBeforeDbClose, true);
+    assert.equal(cache.getStats().idbCommittedTransactions, 1);
+    assert.equal(store.size, 5);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
