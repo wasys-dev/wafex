@@ -1017,3 +1017,165 @@ test("summarize-acceptance-runs.py --boot-compare embeds cold-boot comparison ta
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py end-to-end d3d9-cube + d3d11-cube + --boot-compare + --expect-profile-rounds", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-e2e-cube-"));
+  try {
+    const d9CubeJson = path.join(dir, "d3d9-cube-2r.json");
+    const d11CubeJson = path.join(dir, "d3d11-cube-1r.json");
+    const baseLog = path.join(dir, "boot-base.log");
+    const optLog = path.join(dir, "boot-opt.log");
+    const mdOut = path.join(dir, "e2e-summary.md");
+    const jsonOut = path.join(dir, "e2e-summary.json");
+
+    fs.writeFileSync(
+      d9CubeJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 12100,
+            nonBgBBox: [73, 73, 183, 183],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+          },
+          {
+            round: 2,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 12120,
+            nonBgBBox: [73, 73, 183, 183],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+          },
+        ],
+        gpu_presents: 20,
+        timing: { xwayland_s: 1.5, explorer_s: 5.0, app_s: 9.25 },
+      }),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      d11CubeJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-cube",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 36269,
+            nonBgBBox: [20, 20, 236, 236],
+            pixel_ok: true,
+            colorsOk: true,
+            presentColors: ["red", "green", "blue", "yellow"],
+          },
+        ],
+        gpu_presents: 10,
+        timing: { xwayland_s: 1.25, explorer_s: 4.5, app_s: 8.0 },
+      }),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      baseLog,
+      [
+        "[+8.00s] DXVK_TIMING xwayland_s=8.000 explorer_s=30.000 app_s=90.000",
+        "[+9.00s] [fex-slow-sys] sys=9 ms=300 mod=wine64",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      optLog,
+      [
+        "[+4.00s] DXVK_TIMING xwayland_s=4.000 explorer_s=15.000 app_s=45.000",
+        "[+5.00s] [fex-slow-sys] sys=9 ms=100 mod=wine64",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        `d3d9-cube=${d9CubeJson}`,
+        `d3d11-cube=${d11CubeJson}`,
+        "--include-round-details",
+        "--sort-by",
+        "profile",
+        "--expect-profile-rounds",
+        "d3d9-cube=2",
+        "--expect-profile-rounds",
+        "d3d11-cube=1",
+        "--boot-compare",
+        baseLog,
+        optLog,
+        "--require-all-ok",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.total, 2);
+    assert.equal(agg.passed, 2);
+    assert.deepEqual(
+      agg.rows.map((r) => r.profile),
+      ["d3d11-cube", "d3d9-cube"],
+    );
+    assert.equal(agg.rows[1].round_details.length, 2);
+    assert.equal(agg.rows[1].round_details[0].colorsOk, "PASS");
+    assert.equal(agg.boot_compare.rows.find((r) => r.metric === "app_s").speedup, 2);
+
+    assert.match(md, /\| d3d9-cube \| d3d9-cube \| accept \| - \| 2 \| 0 \| 20 \| 12100,12120 \| 1\.50\/5\.00\/9\.25 \| PASS \|/);
+    assert.match(md, /\| d3d11-cube \| d3d11-cube \| accept \| - \| 1 \| 0 \| 10 \| 36269 \| 1\.25\/4\.50\/8\.00 \| PASS \|/);
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d9-cube>=2, d3d11-cube>=1\)/);
+    assert.match(md, /## Boot Profile Comparison:/);
+    assert.match(md, /\| `app_s` \| 90\.0s \| 45\.0s \| -45\.00 \| 2\.00x \|/);
+    assert.match(md, /\| `slow_sys_ms` \| 300ms \| 100ms \| -200 \| 3\.00x \|/);
+
+    // Unmet --expect-profile-rounds d3d9-cube=3 fails cleanly with exit 1 while still embedding boot_compare
+    const failRes = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        `d3d9-cube=${d9CubeJson}`,
+        `d3d11-cube=${d11CubeJson}`,
+        "--expect-profile-rounds",
+        "d3d9-cube=3",
+        "--boot-compare",
+        baseLog,
+        optLog,
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /profile d3d9-cube: no passing run with rounds >= 3 \(best rounds=2\)/);
+    const failAgg = JSON.parse(failRes.stdout);
+    assert.equal(failAgg.all_ok, false);
+    assert.ok(failAgg.boot_compare);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
