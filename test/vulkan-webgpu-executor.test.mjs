@@ -4621,3 +4621,58 @@ test("VulkanWebGPUExecutor configures sRGB swapchain viewFormats, clamps cube/2d
   assert.equal(vkVertexFormatToWebGpu(58), "unorm10-10-10-2");
   assert.equal(vkVertexFormatToWebGpu(64), "unorm10-10-10-2");
 });
+
+test("VulkanWebGPUExecutor sanitizes NaN/Infinity clearValue (color/depth/stencil) and clamps viewport minDepth/maxDepth [0, 1]", () => {
+  const renderPasses = [];
+  const vpCalls = [];
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: (x, y, w, h, minD, maxD) => vpCalls.push({ x, y, w, h, minD, maxD }),
+          setScissorRect: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x15, flags: 0 },
+    // NaN/Infinity color clear + negative mip/layer depth-stencil clear
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: Number.NaN, g: Number.POSITIVE_INFINITY, b: Number.NEGATIVE_INFINITY, a: Number.NaN, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 11, depth: Number.NaN, stencil: 0x12345678, baseMipLevel: -1, baseArrayLayer: -2 },
+    // MRT pass with depth24plus-stencil8 + VK_CMD_CLEAR_ATTACHMENTS (depth + stencil + color)
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [10], depthImageId: 11, width: 64, height: 64, flags: 2, r: Number.NaN, g: 0.5, b: Number.POSITIVE_INFINITY, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 7, colorAttachment: 0, r: Number.POSITIVE_INFINITY, g: 0.25, b: Number.NaN, a: Number.NEGATIVE_INFINITY, depth: 2.5, stencil: 0xab },
+    // Viewport minDepth/maxDepth clamping: [1.5, 0.2] -> [1, 1]; [NaN, Infinity] -> [0, 1]
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: 64, height: 64, minDepth: 1.5, maxDepth: 0.2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: 64, height: 64, minDepth: Number.NaN, maxDepth: Number.POSITIVE_INFINITY },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(renderPasses[0].colorAttachments[0].clearValue, { r: 0, g: 0, b: 0, a: 1 });
+  assert.equal(renderPasses[1].depthStencilAttachment.depthClearValue, 1.0);
+  assert.equal(renderPasses[1].depthStencilAttachment.stencilClearValue, 0x12345678);
+  assert.deepEqual(renderPasses[2].colorAttachments[0].clearValue, { r: 0, g: 0.5, b: 0, a: 1 });
+  assert.deepEqual(renderPasses[3].colorAttachments[0].clearValue, { r: 0, g: 0.25, b: 0, a: 1 });
+  assert.equal(renderPasses[3].depthStencilAttachment.depthClearValue, 1.0);
+  assert.equal(renderPasses[3].depthStencilAttachment.stencilClearValue, 0xab);
+  assert.deepEqual(vpCalls, [
+    { x: 0, y: 0, w: 64, h: 64, minD: 1, maxD: 1 },
+    { x: 0, y: 0, w: 64, h: 64, minD: 0, maxD: 1 },
+  ]);
+});

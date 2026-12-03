@@ -4625,8 +4625,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const hasStencil = fmt.includes("stencil");
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
-          const baseMip = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
-          const baseLayer = Math.min(cmd.baseArrayLayer || 0, maxLayers - 1);
+          const baseMip = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
+          const baseLayer = Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1);
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
           const view = tex?.createView
             ? (baseMip === 0 && baseLayer === 0
@@ -4702,14 +4702,24 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     depthLoadOp: "clear",
                     depthClearValue: depthVal,
                     ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      ? {
+                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
+                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
+                            ? { stencilClearValue: cmd.stencil >>> 0 }
+                            : {}),
+                        }
                       : {}),
                   }
                 : {
                     ...savedDesc.depthStencilAttachment,
                     depthLoadOp: "load",
                     ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      ? {
+                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
+                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
+                            ? { stencilClearValue: cmd.stencil >>> 0 }
+                            : {}),
+                        }
                       : {}),
                   }
               : undefined;
