@@ -20,6 +20,7 @@ static int g_saw_swapchain = 0;
 static int g_saw_present_frames_ok = 0;
 static const char* g_swapchain_marker = "DXVK_SWAPCHAIN_CALL";
 static const char* g_done_marker = "DXVK_PRESENT_FRAMES_OK";
+static char g_app_fail_marker[64] = "";
 
 struct runner_profile {
   const char* name;
@@ -179,8 +180,14 @@ static void scrub_stale_tmp_sockets(void) {
 }
 
 static void cleanup_children_and_sockets(pid_t exp_pid, pid_t xw_pid) {
+  int st = 0;
   if (exp_pid > 0) kill(exp_pid, SIGTERM);
   if (xw_pid > 0) kill(xw_pid, SIGTERM);
+  if (exp_pid > 0 || xw_pid > 0) {
+    usleep(50000);
+    if (exp_pid > 0) (void)waitpid(exp_pid, &st, WNOHANG);
+    if (xw_pid > 0) (void)waitpid(xw_pid, &st, WNOHANG);
+  }
   (void)unlink("/tmp/.X0-lock");
   (void)unlink("/tmp/.X11-unix/X0");
 }
@@ -375,6 +382,28 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
     g_last_app_output = time(NULL);
     if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
     if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
+    if (g_app_fail_marker[0] == '\0') {
+      static const char* const k_fail_markers[] = {
+          "DX11_CREATEWIN_FAIL",
+          "DX11_DEVICE_FAIL",
+          "DX11_SWAPCHAIN_FAIL",
+          "DX11_SHADERS_FAIL",
+          "DX11_FRAME0_FAIL",
+          "DX9_DEVICE_FAIL",
+          "DX9_CLEAR_FAIL",
+          "DX9_BEGINSCENE_FAIL",
+          "DX9_SETFVF_FAIL",
+          "DX9_DRAW_FAIL",
+          "DX9_ENDSCENE_FAIL",
+          "DX9_PRESENT_FAIL",
+      };
+      for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
+        if (strstr(line, k_fail_markers[i])) {
+          snprintf(g_app_fail_marker, sizeof(g_app_fail_marker), "%s", k_fail_markers[i]);
+          break;
+        }
+      }
+    }
   }
   log_line("[%s] %s", prefix, line);
 }
@@ -519,6 +548,7 @@ int main(void) {
     int xw_st = 0;
     if (waitpid(xw_pid, &xw_st, WNOHANG) == xw_pid) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      cleanup_children_and_sockets(-1, xw_pid);
       log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d",
                WIFEXITED(xw_st) ? WEXITSTATUS(xw_st) : -WTERMSIG(xw_st));
       return 125;
@@ -531,7 +561,8 @@ int main(void) {
     usleep(50000);
   }
   if (!xw_ready) {
-    kill(xw_pid, SIGTERM);
+    flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    cleanup_children_and_sockets(-1, xw_pid);
     log_line("DXVK_RUNNER_FAIL reason=xwayland-socket-timeout");
     return 125;
   }
@@ -539,6 +570,7 @@ int main(void) {
   int exp_pipe[2];
   if (pipe2(exp_pipe, O_NONBLOCK) != 0) {
     perror("pipe2 exp");
+    cleanup_children_and_sockets(-1, xw_pid);
     log_line("DXVK_RUNNER_FAIL reason=pipe-explorer");
     return 125;
   }
@@ -704,8 +736,9 @@ int main(void) {
     const char* allow_unready = getenv("DXVK_ALLOW_UNREADY");
     log_line("WINE_READY_FAIL saw_work_area=%d explorer_ready=%d", saw_work_area, explorer_ready);
     if (!allow_unready || strcmp(allow_unready, "1") != 0) {
-      kill(exp_pid, SIGTERM);
-      kill(xw_pid, SIGTERM);
+      flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
+      flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      cleanup_children_and_sockets(exp_pid, xw_pid);
       log_line("DXVK_RUNNER_FAIL reason=wine-not-ready");
       return 125;
     }
@@ -718,6 +751,7 @@ int main(void) {
   int app_pipe[2];
   if (pipe2(app_pipe, O_NONBLOCK) != 0) {
     perror("pipe2 app");
+    cleanup_children_and_sockets(exp_pid, xw_pid);
     log_line("DXVK_RUNNER_FAIL reason=pipe-app");
     return 125;
   }
@@ -776,8 +810,13 @@ int main(void) {
                  elapsed, silent_sec, main_frozen_streak);
         kill(app_pid, SIGTERM);
         usleep(200000);
-        flush_pipe_reader(&app_reader, "APP", NULL, NULL, 0);
-        log_line("DXVK_RUNNER_FAIL reason=stall");
+        (void)waitpid(app_pid, &app_status, WNOHANG);
+        flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
+        flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
+        flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+        cleanup_children_and_sockets(exp_pid, xw_pid);
+        log_line("DXVK_RUNNER_FAIL reason=stall fail_marker=%s",
+                 g_app_fail_marker[0] ? g_app_fail_marker : "none");
         return 125;
       }
     }
@@ -798,15 +837,21 @@ int main(void) {
       log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds", elapsed);
       kill(app_pid, SIGTERM);
       usleep(200000);
-      flush_pipe_reader(&app_reader, "APP", NULL, NULL, 0);
-      log_line("DXVK_RUNNER_FAIL reason=timeout");
+      (void)waitpid(app_pid, &app_status, WNOHANG);
+      flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
+      flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
+      flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      cleanup_children_and_sockets(exp_pid, xw_pid);
+      log_line("DXVK_RUNNER_FAIL reason=timeout fail_marker=%s",
+               g_app_fail_marker[0] ? g_app_fail_marker : "none");
       return 124;
     }
     usleep(50000);
   }
 
-  log_line("DXVK_RUNNER_DONE app_exited=%d app_status=%d saw_present=%d",
-           app_exited, app_status, g_saw_present_frames_ok);
+  log_line("DXVK_RUNNER_DONE app_exited=%d app_status=%d saw_present=%d fail_marker=%s",
+           app_exited, app_status, g_saw_present_frames_ok,
+           g_app_fail_marker[0] ? g_app_fail_marker : "none");
   cleanup_children_and_sockets(exp_pid, xw_pid);
   if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
     log_line("DXVK_RUNNER_PASS");
@@ -814,7 +859,9 @@ int main(void) {
     fflush(stdout);
     return 0;
   }
-  log_line("DXVK_RUNNER_FAIL reason=app_exit_or_missing_marker status=%d saw_present=%d",
-           app_status, g_saw_present_frames_ok);
+  log_line("DXVK_RUNNER_FAIL reason=%s status=%d saw_present=%d fail_marker=%s",
+           g_app_fail_marker[0] ? "app_fail_marker" : "app_exit_or_missing_marker",
+           app_status, g_saw_present_frames_ok,
+           g_app_fail_marker[0] ? g_app_fail_marker : "none");
   return (app_status != 0 ? (app_status > 0 ? app_status : 1) : 2);
 }

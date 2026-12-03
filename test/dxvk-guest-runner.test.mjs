@@ -63,3 +63,21 @@ test("explorer_is_sleeping checks all explorer.exe processes and uses sub-second
   assert.match(src, /sleep_ms >= 2000/);
   assert.match(src, /reason=sleep2/);
 });
+
+test("dxvk-guest-runner.c tracks DX11 failure markers, flushes app_reader, and cleans up children/sockets on all early exits", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  for (const marker of [
+    "DX11_CREATEWIN_FAIL",
+    "DX11_DEVICE_FAIL",
+    "DX11_SWAPCHAIN_FAIL",
+    "DX11_SHADERS_FAIL",
+    "DX11_FRAME0_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+  const cleanupCalls = src.match(/cleanup_children_and_sockets\(/g) || [];
+  assert.ok(cleanupCalls.length >= 8, `expected cleanup_children_and_sockets on all early exits, got ${cleanupCalls.length}`);
+  assert.match(src, /fail_marker=%s/);
+  assert.match(src, /waitpid\(exp_pid,\s*&st,\s*WNOHANG\)/);
+  assert.match(src, /waitpid\(xw_pid,\s*&st,\s*WNOHANG\)/);
+});
