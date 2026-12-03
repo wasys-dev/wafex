@@ -46,7 +46,8 @@ namespace {
   class HostSignalMaskScope final {
   public:
     explicit HostSignalMaskScope(int SavedErrno)
-      : EntryErrno {SavedErrno} {
+      : CurrentMask {std::numeric_limits<uint64_t>::max()}
+      , EntryErrno {SavedErrno} {
       const uint64_t AllSignals = std::numeric_limits<uint64_t>::max();
       const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_BLOCK),
                                     static_cast<long>(reinterpret_cast<uintptr_t>(&AllSignals)),
@@ -62,6 +63,9 @@ namespace {
     HostSignalMaskScope& operator=(const HostSignalMaskScope&) = delete;
 
     void Set(uint64_t Mask) {
+      if (Mask == CurrentMask) {
+        return;
+      }
       const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                     static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L,
                                     static_cast<long>(sizeof(Mask)), 0L, 0L);
@@ -69,6 +73,7 @@ namespace {
         const int Error = errno;
         ERROR_AND_DIE_FMT("Failed to set host signal mask for guest signal delivery: {}", Error);
       }
+      CurrentMask = Mask;
     }
 
     void BlockAll() {
@@ -81,18 +86,21 @@ namespace {
     }
 
     ~HostSignalMaskScope() {
-      const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
-                                    static_cast<long>(reinterpret_cast<uintptr_t>(&EntryMask)), 0L,
-                                    static_cast<long>(sizeof(EntryMask)), 0L, 0L);
-      if (Result < 0) {
-        const int Error = errno;
-        ERROR_AND_DIE_FMT("Failed to restore host signal mask after guest signal delivery: {}", Error);
+      if (EntryMask != CurrentMask) {
+        const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
+                                      static_cast<long>(reinterpret_cast<uintptr_t>(&EntryMask)), 0L,
+                                      static_cast<long>(sizeof(EntryMask)), 0L, 0L);
+        if (Result < 0) {
+          const int Error = errno;
+          ERROR_AND_DIE_FMT("Failed to restore host signal mask after guest signal delivery: {}", Error);
+        }
       }
       errno = EntryErrno;
     }
 
   private:
     uint64_t EntryMask {};
+    uint64_t CurrentMask {};
     int EntryErrno {};
   };
 
@@ -279,6 +287,7 @@ namespace {
     Backup.UContextLocation = GuestContextAddress;
     if (Is64Bit) {
       DoRestore64(Thread, &Backup, Frame, HostUContext);
+      (void)FEX::HLE::FEXWasmApplyCodeSegmentTransition(Frame, Frame->State.cs_idx, Frame->State.rip);
       const uint64_t GuestFPStateAddress = RestoreGuestMXCSRStickyBits(Frame, Backup.UContextLocation);
       if (SupportsAVX) {
         const int RestoreError = FEXWasmRestoreSignalYMM64(CTX, Thread, GuestFPStateAddress);

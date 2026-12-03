@@ -36,15 +36,11 @@ int CopyGuestPathChunked(std::uint64_t GuestAddress, char* HostBuffer, std::size
     const std::size_t PageRemaining = kGuestPathCopyPageSize - static_cast<std::size_t>(CurrentAddress & (kGuestPathCopyPageSize - 1));
     const std::size_t ChunkSize = std::min({kGuestPathCopyChunkSize, Capacity - Offset, PageRemaining});
 
-    char Chunk[kGuestPathCopyChunkSize];
-    const int ChunkError = CopyFromUser(CurrentAddress, Chunk, ChunkSize);
+    const int ChunkError = CopyFromUser(CurrentAddress, HostBuffer + Offset, ChunkSize);
     if (ChunkError == 0) {
-      if (const void* Nul = std::memchr(Chunk, '\0', ChunkSize)) {
-        const std::size_t CopyLen = static_cast<std::size_t>(static_cast<const char*>(Nul) - Chunk) + 1;
-        std::memcpy(HostBuffer + Offset, Chunk, CopyLen);
+      if (std::memchr(HostBuffer + Offset, '\0', ChunkSize) != nullptr) {
         return 0;
       }
-      std::memcpy(HostBuffer + Offset, Chunk, ChunkSize);
       Offset += ChunkSize;
       continue;
     }

@@ -720,14 +720,12 @@ export function createPersistentCodeCache({
     if (closed) {
       return module;
     }
-    const wordCount = owned.byteLength >>> 2;
     const entry = {
       module,
+      lazy: false,
       abiKey: expectedAbiKey,
       bytes: owned,
-      words: (owned.byteOffset & 3) === 0 && wordCount > 0
-        ? new Uint32Array(owned.buffer, owned.byteOffset, wordCount)
-        : null,
+      words: null,
       byteLength: owned.byteLength,
     };
     touchLru(hash, entry);
@@ -773,12 +771,12 @@ export function createPersistentCodeCache({
     if (closed) return;
     const key = toCacheKey(hash);
     const owned = bytes instanceof Uint8Array ? new Uint8Array(bytes) : null;
-    const wordCount = owned ? (owned.byteLength >>> 2) : 0;
     const entry = {
       module,
+      lazy: false,
       abiKey: expectedAbiKey,
       bytes: owned,
-      words: owned && wordCount > 0 ? new Uint32Array(owned.buffer, 0, wordCount) : null,
+      words: null,
       byteLength: owned ? owned.byteLength : 0,
     };
     touchLru(key, entry, false);

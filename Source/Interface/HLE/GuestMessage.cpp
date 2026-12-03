@@ -6,6 +6,7 @@
 #include "GuestMessageInternal.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
@@ -199,15 +200,17 @@ int ReadGuestMsghdr(uint64_t GuestAddress, GuestMessageABI ABI, GuestMsghdr64& N
 int ReadGuestIOVs(uint64_t GuestAddress, uint32_t Count, GuestMessageABI ABI, GuestIOVec64* Output) noexcept {
   if (ABI == GuestMessageABI::X86_32) {
     const std::size_t Bytes = static_cast<std::size_t>(Count) * sizeof(GuestIOVec32);
-    MallocAllocation<GuestIOVec32> Guest32 {static_cast<GuestIOVec32*>(std::malloc(Bytes))};
+    GuestIOVec32 Stack32[FEX::HLE::kGuestIOVectorStackCount];
+    FEX::HLE::GuestIOHeapAlloc<GuestIOVec32> Heap32 {nullptr};
+    GuestIOVec32* const Guest32 = FEX::HLE::SelectGuestIOBuffer(Count, Stack32, FEX::HLE::kGuestIOVectorStackCount, Heap32);
     if (Guest32 == nullptr) {
       return ENOMEM;
     }
-    if (!CopyFromGuestABI(Guest32.get(), GuestAddress, Bytes, ABI)) {
+    if (!CopyFromGuestABI(Guest32, GuestAddress, Bytes, ABI)) {
       return EFAULT;
     }
     for (uint32_t Index = 0; Index < Count; ++Index) {
-      Output[Index] = {Guest32.get()[Index].Base, Guest32.get()[Index].Length};
+      Output[Index] = {Guest32[Index].Base, Guest32[Index].Length};
     }
     return 0;
   }
@@ -362,16 +365,20 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   }
   const uint32_t IOVCount = static_cast<uint32_t>(GuestMessage.IOVLength);
 
-  MallocAllocation<GuestIOVec64> GuestIOVs {nullptr};
-  MallocAllocation<GuestIOVectorEntry> Entries {nullptr};
+  GuestIOVec64 StackGuestIOVs[FEX::HLE::kGuestIOVectorStackCount];
+  GuestIOVectorEntry StackEntries[FEX::HLE::kGuestIOVectorStackCount];
+  FEX::HLE::GuestIOHeapAlloc<GuestIOVec64> GuestIOVsHeap {nullptr};
+  FEX::HLE::GuestIOHeapAlloc<GuestIOVectorEntry> EntriesHeap {nullptr};
+  GuestIOVec64* GuestIOVs = nullptr;
+  GuestIOVectorEntry* Entries = nullptr;
   if (IOVCount != 0) {
-    GuestIOVs.reset(static_cast<GuestIOVec64*>(std::malloc(static_cast<std::size_t>(IOVCount) * sizeof(GuestIOVec64))));
-    Entries.reset(static_cast<GuestIOVectorEntry*>(std::malloc(static_cast<std::size_t>(IOVCount) * sizeof(GuestIOVectorEntry))));
+    GuestIOVs = FEX::HLE::SelectGuestIOBuffer(IOVCount, StackGuestIOVs, FEX::HLE::kGuestIOVectorStackCount, GuestIOVsHeap);
+    Entries = FEX::HLE::SelectGuestIOBuffer(IOVCount, StackEntries, FEX::HLE::kGuestIOVectorStackCount, EntriesHeap);
     Prepared.HostIOVs = static_cast<iovec*>(std::malloc(static_cast<std::size_t>(IOVCount) * sizeof(iovec)));
     if (!GuestIOVs || !Entries || !Prepared.HostIOVs) {
       return ENOMEM;
     }
-    const int IOVError = ReadGuestIOVs(GuestMessage.IOV, IOVCount, ABI, GuestIOVs.get());
+    const int IOVError = ReadGuestIOVs(GuestMessage.IOV, IOVCount, ABI, GuestIOVs);
     if (IOVError != 0) {
       return IOVError;
     }
@@ -381,7 +388,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   // transfer length in descriptor order to MAX_RW_COUNT.
   uint64_t SelectedTotal = 0;
   for (uint32_t Index = 0; Index < IOVCount; ++Index) {
-    const GuestIOVec64 GuestIOV = GuestIOVs.get()[Index];
+    const GuestIOVec64 GuestIOV = GuestIOVs[Index];
     if (std::bit_cast<int64_t>(GuestIOV.Length) < 0) {
       return EINVAL;
     }
@@ -391,7 +398,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
 
     const uint64_t Remaining = GuestMaxRWCount - SelectedTotal;
     const uint64_t SelectedLength = std::min(GuestIOV.Length, Remaining);
-    Entries.get()[Index] = {GuestIOV.Base, static_cast<std::size_t>(SelectedLength)};
+    Entries[Index] = {GuestIOV.Base, static_cast<std::size_t>(SelectedLength)};
     SelectedTotal += SelectedLength;
   }
   SelectedTotalOutput = SelectedTotal;
@@ -447,7 +454,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
 
   std::size_t PayloadOffset = 0;
   for (uint32_t Index = 0; Index < IOVCount; ++Index) {
-    const auto& Entry = Entries.get()[Index];
+    const auto& Entry = Entries[Index];
     Prepared.HostIOVs[Index].iov_base = PayloadBase + PayloadOffset;
     Prepared.HostIOVs[Index].iov_len = Entry.SelectedLength;
     PayloadOffset += Entry.SelectedLength;
@@ -457,7 +464,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   // The control buffer is copied first, matching the kernel sendmsg import path.
   PayloadOffset = 0;
   for (uint32_t Index = 0; Index < IOVCount; ++Index) {
-    const auto& Entry = Entries.get()[Index];
+    const auto& Entry = Entries[Index];
     if (Entry.SelectedLength != 0) {
       if (!CopyFromGuestABI(Prepared.Payload + PayloadOffset, Entry.Base, Entry.SelectedLength, ABI)) {
         return EFAULT;
@@ -815,23 +822,25 @@ int PrepareReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestMsg
   }
   Prepared.IOVCount = static_cast<uint32_t>(Prepared.GuestMessage.IOVLength);
 
-  MallocAllocation<GuestIOVec64> GuestIOVs {nullptr};
+  GuestIOVec64 StackGuestIOVs[FEX::HLE::kGuestIOVectorStackCount];
+  FEX::HLE::GuestIOHeapAlloc<GuestIOVec64> GuestIOVsHeap {nullptr};
+  GuestIOVec64* GuestIOVs = nullptr;
   if (Prepared.IOVCount != 0) {
-    GuestIOVs.reset(static_cast<GuestIOVec64*>(std::malloc(static_cast<std::size_t>(Prepared.IOVCount) * sizeof(GuestIOVec64))));
+    GuestIOVs = FEX::HLE::SelectGuestIOBuffer(Prepared.IOVCount, StackGuestIOVs, FEX::HLE::kGuestIOVectorStackCount, GuestIOVsHeap);
     Prepared.Entries.reset(
       static_cast<GuestIOVectorEntry*>(std::malloc(static_cast<std::size_t>(Prepared.IOVCount) * sizeof(GuestIOVectorEntry))));
     Prepared.HostIOVs.reset(static_cast<iovec*>(std::malloc(static_cast<std::size_t>(Prepared.IOVCount) * sizeof(iovec))));
     if (!GuestIOVs || !Prepared.Entries || !Prepared.HostIOVs) {
       return ENOMEM;
     }
-    const int IOVError = ReadGuestIOVs(Prepared.GuestMessage.IOV, Prepared.IOVCount, ABI, GuestIOVs.get());
+    const int IOVError = ReadGuestIOVs(Prepared.GuestMessage.IOV, Prepared.IOVCount, ABI, GuestIOVs);
     if (IOVError != 0) {
       return IOVError;
     }
   }
 
   for (uint32_t Index = 0; Index < Prepared.IOVCount; ++Index) {
-    const GuestIOVec64 GuestIOV = GuestIOVs.get()[Index];
+    const GuestIOVec64 GuestIOV = GuestIOVs[Index];
     if (std::bit_cast<int64_t>(GuestIOV.Length) < 0) {
       return EINVAL;
     }

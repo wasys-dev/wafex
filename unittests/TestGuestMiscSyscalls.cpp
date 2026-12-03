@@ -86,6 +86,21 @@ int main() {
 
     std::uint64_t* BigVec = FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, StackVec, FEX::HLE::kGuestIOVectorStackCount, HeapVec);
     assert(BigVec != nullptr && BigVec != StackVec && HeapVec.get() == BigVec);
+
+    struct TwoWordVec {
+      std::uint64_t Base;
+      std::uint64_t Length;
+    };
+    TwoWordVec MsgVecStack[FEX::HLE::kGuestIOVectorStackCount] {};
+    FEX::HLE::GuestIOHeapAlloc<TwoWordVec> MsgVecHeap {nullptr};
+    assert(FEX::HLE::SelectGuestIOBuffer(1, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount, MsgVecHeap) == MsgVecStack);
+    assert(MsgVecHeap == nullptr);
+    assert(FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount,
+                                         MsgVecHeap) == MsgVecStack);
+    assert(MsgVecHeap == nullptr);
+    TwoWordVec* MsgVecBig =
+      FEX::HLE::SelectGuestIOBuffer(FEX::HLE::kGuestIOVectorStackCount + 1, MsgVecStack, FEX::HLE::kGuestIOVectorStackCount, MsgVecHeap);
+    assert(MsgVecBig != nullptr && MsgVecBig != MsgVecStack && MsgVecHeap.get() == MsgVecBig);
   }
 
   // 7. Chunked guest path copy reduces CopyFromUser calls on hot path syscalls (newfstatat).
@@ -137,6 +152,30 @@ int main() {
              std::memset(Dst, 'x', Size);
              return 0;
            }) == ENAMETOOLONG);
+
+    // Direct-buffer copy handles empty path (AT_EMPTY_PATH) and multi-chunk (> 64B) path.
+    char EmptyOut[8] {'x', 'y', 'z'};
+    assert(FEX::HLE::CopyGuestPathChunked(0x2000, EmptyOut, sizeof(EmptyOut),
+                                          [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept {
+                                            assert(Addr == 0x2000);
+                                            assert(Size == sizeof(EmptyOut));
+                                            Dst[0] = '\0';
+                                            return 0;
+                                          }) == 0);
+    assert(EmptyOut[0] == '\0');
+
+    char MultiChunkPath[100] {};
+    for (std::size_t I = 0; I < 90; ++I) {
+      MultiChunkPath[I] = static_cast<char>('a' + (I % 26));
+    }
+    MultiChunkPath[90] = '\0';
+    char LongOut[128] {};
+    assert(FEX::HLE::CopyGuestPathChunked(0x3000, LongOut, sizeof(LongOut),
+                                          [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept {
+                                            std::memcpy(Dst, MultiChunkPath + (Addr - 0x3000), Size);
+                                            return 0;
+                                          }) == 0);
+    assert(std::strcmp(LongOut, MultiChunkPath) == 0);
   }
 
   // 8. GuestPoll stack buffer avoids heap allocation for <= 30 pollfds and validates address range.

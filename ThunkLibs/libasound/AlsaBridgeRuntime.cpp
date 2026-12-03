@@ -480,7 +480,7 @@ void snd_pcm_hw_params_get_format_mask(snd_pcm_hw_params_t* params, snd_pcm_form
 size_t snd_pcm_format_mask_sizeof(void) { return sizeof(snd_pcm_format_mask_t); }
 
 int snd_pcm_format_mask_test(const snd_pcm_format_mask_t* mask, snd_pcm_format_t val) {
-  if (!mask || val < 0 || val >= 32) return 0;
+  if (!mask || static_cast<int>(val) < 0 || static_cast<int>(val) >= 32) return 0;
   return (mask->bits & (1u << static_cast<unsigned int>(val))) ? 1 : 0;
 }
 
@@ -641,9 +641,13 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
   pcm->state = SND_PCM_STATE_RUNNING;
 
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+  if (hdr->frame_bytes == 0) return -EINVAL;
   uint8_t* ring_data = pcm->ring_storage.get() + FEX_AUDIO_RING_HEADER_BYTES;
   const uint32_t cap = pcm->ring_capacity;
-  const uint32_t total_bytes = static_cast<uint32_t>(size) * hdr->frame_bytes;
+  const snd_pcm_uframes_t max_frames = static_cast<snd_pcm_uframes_t>(cap / hdr->frame_bytes);
+  const snd_pcm_uframes_t write_frames = std::min(size, max_frames);
+  if (write_frames == 0) return 0;
+  const uint32_t total_bytes = static_cast<uint32_t>(write_frames) * hdr->frame_bytes;
   const auto* src = static_cast<const uint8_t*>(buffer);
   uint32_t remaining = total_bytes;
   uint32_t src_off = 0;
@@ -658,7 +662,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
   }
   hdr->write_pos += total_bytes;
   (void)fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
-  return static_cast<snd_pcm_sframes_t>(size);
+  return static_cast<snd_pcm_sframes_t>(write_frames);
 }
 
 snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {

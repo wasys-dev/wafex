@@ -221,11 +221,42 @@ void TestCardEnumerationAndWineAlsaHelpers() {
   assert(snd_midi_event_new(16, &midi) < 0);
 }
 
+void TestOversizedWriteiClampsToRingCapacityAndDrains() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock;
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = MockNotify,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+
+  // 2ch S16_LE = 4 bytes/frame -> 65536 / 4 = 16384 max frames per ring capacity.
+  const snd_pcm_uframes_t oversized_frames = 20000;
+  std::vector<int16_t> samples(oversized_frames * 2, 123);
+  const snd_pcm_sframes_t written = snd_pcm_writei(pcm, samples.data(), oversized_frames);
+  assert(written == 16384);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
+  assert(snd_pcm_avail_update(pcm) == 0);
+  snd_pcm_sframes_t delay = -1;
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 16384);
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
   TestSetParamsAndWriteiS16LE();
   TestHwParamsAndFloatLEWraparound();
   TestCardEnumerationAndWineAlsaHelpers();
+  TestOversizedWriteiClampsToRingCapacityAndDrains();
   return 0;
 }

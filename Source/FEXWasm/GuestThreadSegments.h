@@ -37,4 +37,25 @@ inline bool FEXWasmIs64BitCodeSegment(const FEXCore::Core::CpuStateFrame* Frame,
   }
   return !FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx);
 }
+// Applies a far control-transfer code-segment switch (e.g. jmp far / retf /
+// iret between CS=0x33 and CS=0x23), updating cs_idx, cs_cached, and rip.
+inline bool FEXWasmApplyCodeSegmentTransition(FEXCore::Core::CpuStateFrame* Frame, std::uint16_t NewCS,
+                                             std::uint64_t NewRIP) noexcept {
+  if (Frame == nullptr || (NewCS & 0xfffcU) == 0) {
+    return false;
+  }
+  auto& State = Frame->State;
+  const std::uint32_t TableIndex = (NewCS >> 2) & 1U;
+  if (State.segment_arrays[TableIndex] == nullptr) {
+    return false;
+  }
+  const auto* Descriptor = FEXCore::Core::CPUState::GetSegmentFromIndex(State, NewCS);
+  if (Descriptor == nullptr || Descriptor->P == 0) {
+    return false;
+  }
+  State.cs_idx = NewCS;
+  State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*Descriptor);
+  State.rip = FEXWasmIsCompat32CodeSelector(NewCS) ? static_cast<std::uint32_t>(NewRIP) : NewRIP;
+  return true;
+}
 } // namespace FEX::HLE
