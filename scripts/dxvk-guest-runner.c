@@ -756,7 +756,9 @@ int main(void) {
   pid_t ws_pid = -1;
   int ws_pipe[2] = {-1, -1};
   struct pipe_reader ws_reader = {-1, {0}, 0};
-  if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") && access("/usr/lib/wine/wineserver64", X_OK) == 0) {
+  const int has_wineserver_wasm64 = (access("/usr/local/bin/wineserver-wasm64", X_OK) == 0);
+  if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") &&
+      (has_wineserver_wasm64 || access("/usr/lib/wine/wineserver64", X_OK) == 0)) {
     if (pipe2(ws_pipe, O_NONBLOCK) == 0) {
       ws_pid = fork();
       if (ws_pid == 0) {
@@ -764,6 +766,9 @@ int main(void) {
         dup2(ws_pipe[1], STDERR_FILENO);
         close(ws_pipe[0]);
         close(ws_pipe[1]);
+        if (has_wineserver_wasm64) {
+          execl("/usr/local/bin/wineserver-wasm64", "wineserver-wasm64", "-f", "-p", (char*)NULL);
+        }
         execl("/usr/lib/wine/wineserver64", "wineserver64", "-f", "-p", (char*)NULL);
         _exit(127);
       }

@@ -75,6 +75,9 @@ for a in "$@"; do
   [ "$a" = "-f" ] && has_f=1 && break
 done
 if [ "$has_f" -eq 0 ]; then
+  for _s in /run/user/*/wine/server-*/socket /tmp/.wine-*/server-*/socket; do
+    [ -S "$_s" ] && exit 0
+  done
   set -- -f "$@"
 fi
 ws_bin="${WINESERVER_WASM64_BIN:-/usr/local/bin/wineserver-wasm64}"
