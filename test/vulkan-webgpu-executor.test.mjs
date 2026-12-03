@@ -1165,6 +1165,11 @@ test("replays pre-pass viewport/scissor, preserves state across CLEAR_ATTACHMENT
   ]);
 
   assert.equal(writtenTextures.length, 1);
+  assert.equal(
+    writtenTextures[0].tex.desc.usage,
+    0x04 | 0x02,
+    "1D identity LUT must have TEXTURE_BINDING | COPY_DST (0x06), not STORAGE_BINDING",
+  );
   assert.deepEqual(writtenTextures[0].size, [256, 1, 1]);
   assert.equal(writtenTextures[0].r0, 0);
   assert.equal(writtenTextures[0].r255, 255);

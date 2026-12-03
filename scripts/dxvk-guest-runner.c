@@ -88,10 +88,11 @@ static void log_line(const char* fmt, ...) {
   if (n >= (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
   buf[n] = '\0';
-  fwrite(buf, 1, (size_t)n, stdout);
-  fflush(stdout);
   if (g_console_fd >= 0) {
     (void)!write(g_console_fd, buf, (size_t)n);
+  } else {
+    fwrite(buf, 1, (size_t)n, stderr);
+    fflush(stderr);
   }
 }
 
@@ -632,6 +633,8 @@ int main(void) {
            app_exited, app_status, g_saw_present_frames_ok);
   if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
     log_line("DXVK_RUNNER_PASS");
+    fputs("DXVK_RUNNER_PASS\n", stdout);
+    fflush(stdout);
     return 0;
   }
   log_line("DXVK_RUNNER_FAIL reason=app_exit_or_missing_marker status=%d saw_present=%d",

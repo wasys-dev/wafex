@@ -1574,7 +1574,7 @@ export function createVulkanWebGPUExecutor({
         }
         fn();
         logGpuTrace(
-          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")}`,
+          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"}`,
         );
         didDrawSincePush = true;
         state.didDrawSincePush = true;
@@ -1770,7 +1770,7 @@ export function createVulkanWebGPUExecutor({
         size: [texW, 1, layers],
         dimension: texDim,
         format: "rgba8unorm",
-        usage: isStorage || isIdentity1d ? (0x04 | 0x08) : 0x04,
+        usage: 0x04 | (isStorage ? 0x08 : 0) | (isIdentity1d ? 0x02 : 0),
       });
       if (isIdentity1d && typeof device.queue?.writeTexture === "function") {
         const ramp = new Uint8Array(256 * 4);
@@ -1984,6 +1984,9 @@ export function createVulkanWebGPUExecutor({
               }
             }
             perSet.set(setIndex, boundObj);
+            if (state.stats.swapchainPresents < 1) {
+              logGpuTrace(`bg pipe=${activeEntry?.pipelineId ?? 0} set=${setIndex} sig=${sigParts.join("|")}`);
+            }
           }
           bg.lastPipeline = targetPipeline;
           bg.lastSetIndex = setIndex;
