@@ -3264,12 +3264,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           const imgW = isBc ? Math.max(4, (Math.max(1, cmd.width) + 3) & ~3) : Math.max(1, cmd.width);
           const imgH = isBc ? Math.max(4, (Math.max(1, cmd.height) + 3) & ~3) : Math.max(1, cmd.height);
+          const sampleCount = !isBc && cmd.samples > 1 ? 4 : 1;
+          const maxMips = Math.floor(Math.log2(Math.max(imgW, imgH))) + 1;
+          const mipLevels = Math.min(maxMips, Math.max(1, cmd.mipLevels || 1));
           const tex = createTextureWithViewFormats({
             size: [imgW, imgH, 1],
             format: texFormat,
             usage: texUsage,
-            ...(cmd.mipLevels > 1 ? { mipLevelCount: cmd.mipLevels } : {}),
-            ...(cmd.samples > 1 ? { sampleCount: cmd.samples } : {}),
+            ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
+            ...(sampleCount > 1 ? { sampleCount } : {}),
           });
           state.images.set(cmd.imageId, tex);
           if (state.mruImageId === cmd.imageId) state.mruImageId = -1;
@@ -3279,7 +3282,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             width: imgW,
             height: imgH,
             depthOrLayers: 1,
-            mipLevels: cmd.mipLevels || 1,
+            mipLevels,
+            samples: sampleCount,
             isCompressed: isBc,
           });
           break;
@@ -3304,13 +3308,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             texUsage |= 0x0008; // STORAGE_BINDING
           }
           const rawSamples = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
-          const sampleCount = dimension === "2d" && rawSamples > 1 ? 4 : 1;
+          const sampleCount = dimension === "2d" && !isCompressed && rawSamples > 1 ? 4 : 1;
           const rawW = Math.max(1, cmd.width || 1);
           const rawH = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
           const width = isCompressed ? Math.max(4, (rawW + 3) & ~3) : rawW;
           const height = isCompressed && dimension !== "1d" ? Math.max(4, (rawH + 3) & ~3) : rawH;
           const depthOrLayers = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.depthOrLayers || 1);
-          const mipLevels = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.mipLevels || 1);
+          const maxPossibleMips = Math.floor(
+            Math.log2(Math.max(width, height, dimension === "3d" ? depthOrLayers : 1)),
+          ) + 1;
+          const mipLevels =
+            dimension === "1d" || sampleCount > 1
+              ? 1
+              : Math.min(maxPossibleMips, Math.max(1, cmd.mipLevels || 1));
           const isCube = dimension === "2d" && (cmd.flags & 1) !== 0 && depthOrLayers >= 6;
           const tex = createTextureWithViewFormats({
             size: [width, height, depthOrLayers],
