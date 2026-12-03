@@ -911,3 +911,34 @@ test('GeneratedCodeImports + GeneratedCodeArena handle 10000+ published blocks w
   assert.throws(() => h.invoke(a, 1, 0, 10n), TypeError);
   await codeCache.close();
 });
+
+test('GeneratedCodeArena tracks liveBytes/liveLeases and MRU invoke/release across multiple leases without record wrappers', () => {
+  const memory = testMemory();
+  const arena = makeArena(memory, { maxSlots: 8, maxBytes: 4096 });
+  const modA = generatedModule([add(1)]);
+  const modB = generatedModule([add(2)]);
+
+  const l1 = arena.publish(modA, 1);
+  const l2 = arena.publish(modB, 1);
+  assert.equal(arena.getStats().liveLeases, 2);
+  assert.equal(arena.getStats().liveBytes, modA.byteLength + modB.byteLength);
+
+  // Non-MRU -> MRU -> Non-MRU invoke
+  assert.equal(arena.invoke(l1, 0, 10n), 11n);
+  assert.equal(arena.invoke(l1, 0, 10n), 11n);
+  assert.equal(arena.invoke(l2, 0, 10n), 12n);
+
+  // Release MRU lease l2, verify double-release returns false and invoke throws
+  assert.equal(arena.release(l2), true);
+  assert.equal(arena.release(l2), false);
+  assert.throws(() => arena.invoke(l2, 0, 10n), TypeError);
+  assert.equal(arena.getStats().liveLeases, 1);
+  assert.equal(arena.getStats().liveBytes, modA.byteLength);
+
+  // Remaining lease l1 still invokes and releases cleanly
+  assert.equal(arena.invoke(l1, 0, 5n), 6n);
+  assert.equal(arena.release(l1), true);
+  assert.equal(arena.getStats().liveLeases, 0);
+  assert.equal(arena.getStats().liveBytes, 0);
+  arena.close();
+});

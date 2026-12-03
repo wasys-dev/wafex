@@ -164,6 +164,7 @@ export function inspectGeneratedCode(bytes, functionCount) {
   }
   const source = new Reader(bytes);
   source.offset = 8;
+  const section = new Reader(bytes);
   let previousSection = 0;
   let importedFunctions;
   let blockTypes;
@@ -172,7 +173,8 @@ export function inspectGeneratedCode(bytes, functionCount) {
   let code = false;
   while (source.remaining) {
     const id = source.byte();
-    const section = new Reader(source.take(source.u32()));
+    section.bytes = source.take(source.u32());
+    section.offset = 0;
     if (id === 0) continue;
     if (id <= previousSection) invalid("duplicate or out-of-order section");
     previousSection = id;

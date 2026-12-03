@@ -26,7 +26,6 @@ export class GeneratedCodeArena {
   #codeCache = null;
   #importObject = null;
   #lastLease = null;
-  #lastRecord = null;
   #publishCount = 0;
   #publishFailures = 0;
   #releaseCount = 0;
@@ -115,12 +114,10 @@ export class GeneratedCodeArena {
       const instance = new WebAssembly.Instance(module, this.#importObject);
       const end = firstSlot + functionCount;
       lease = Object.freeze({ firstSlot, functionCount });
-      const record = { firstSlot, functionCount, bytes: byteLength };
       let installed = 0;
       try {
-        this.#leases.set(lease, record);
+        this.#leases.set(lease, byteLength);
         this.#lastLease = lease;
-        this.#lastRecord = record;
         const currentLength = this.#tableLength;
         if (end > currentLength) {
           const maximumLength = this.#maxSlots + 1;
@@ -148,7 +145,6 @@ export class GeneratedCodeArena {
         this.#leases.delete(lease);
         if (this.#lastLease === lease) {
           this.#lastLease = null;
-          this.#lastRecord = null;
         }
         throw error;
       }
@@ -173,21 +169,16 @@ export class GeneratedCodeArena {
 
   invoke(lease, ordinal, frame) {
     if (this.#closed) throw new Error("generated code arena is closed");
-    let record;
-    if (lease === this.#lastLease && this.#lastRecord !== null) {
-      record = this.#lastRecord;
-    } else {
-      record = this.#leases.get(lease);
-      if (!record) throw new TypeError("unknown or released generated code lease");
+    if (lease !== this.#lastLease) {
+      if (!this.#leases.has(lease)) throw new TypeError("unknown or released generated code lease");
       this.#lastLease = lease;
-      this.#lastRecord = record;
     }
-    if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= record.functionCount)
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= lease.functionCount)
       throw new RangeError("generated code ordinal is out of range");
     if (typeof frame !== "bigint") throw new TypeError("generated code frame must be i64");
     this.#active++;
     try {
-      return this.#funcs[record.firstSlot + ordinal](frame);
+      return this.#funcs[lease.firstSlot + ordinal](frame);
     } finally {
       this.#active--;
       if (this.#active === 0 && this.#retired && !this.#closed) {
@@ -198,22 +189,20 @@ export class GeneratedCodeArena {
 
   release(lease) {
     if (this.#closed) return false;
-    const record = lease === this.#lastLease && this.#lastRecord !== null
-      ? this.#lastRecord
-      : this.#leases.get(lease);
-    if (!record || this.#active !== 0) return false;
+    if (this.#active !== 0) return false;
+    const recordBytes = this.#leases.get(lease);
+    if (recordBytes === undefined) return false;
     if (lease === this.#lastLease) {
       this.#lastLease = null;
-      this.#lastRecord = null;
     }
-    for (let index = 0; index < record.functionCount; index++) {
-      this.#table.set(BigInt(record.firstSlot + index), null);
-      this.#funcs[record.firstSlot + index] = null;
+    const first = lease.firstSlot;
+    const count = lease.functionCount;
+    for (let index = 0; index < count; index++) {
+      this.#table.set(BigInt(first + index), null);
+      this.#funcs[first + index] = null;
     }
     this.#leases.delete(lease);
-    this.#bytes -= record.bytes;
-    const first = record.firstSlot;
-    const count = record.functionCount;
+    this.#bytes -= recordBytes;
     const free = this.#free;
     let index = free.length;
     for (let i = 0; i < free.length; i++) {
@@ -280,13 +269,12 @@ export class GeneratedCodeArena {
     if (this.#closed) return;
     this.#retired = true;
     try {
-      for (const record of this.#leases.values())
-        for (let index = 0; index < record.functionCount; index++)
-          this.#table.set(BigInt(record.firstSlot + index), null);
+      for (const lease of this.#leases.keys())
+        for (let index = 0; index < lease.functionCount; index++)
+          this.#table.set(BigInt(lease.firstSlot + index), null);
     } finally {
       this.#leases.clear();
       this.#lastLease = null;
-      this.#lastRecord = null;
       this.#importObject = null;
       this.#free.length = 0;
       this.#bytes = 0;
