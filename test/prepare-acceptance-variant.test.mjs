@@ -996,3 +996,104 @@ test("prepare-acceptance-variant.py --fast-boot injects fast wine-x11-run, fonts
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --fast-boot --wineserver-wasm64 --profile d3d11-cube --inject is idempotent across re-runs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-combo-idempotent-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const sys32 = path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32");
+    const wineBinDir = path.join(seedDir, "usr/lib/wine");
+    const preFcCache = path.join(seedDir, "tmp/fontconfig-cache");
+    fs.mkdirSync(sys32, { recursive: true });
+    fs.mkdirSync(wineBinDir, { recursive: true });
+    fs.mkdirSync(preFcCache, { recursive: true, mode: 0o755 });
+    const origWineserver = Buffer.from("\x7fELF-ORIGINAL-X86_64-WINESERVER");
+    fs.writeFileSync(path.join(wineBinDir, "wineserver64"), origWineserver);
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n',
+    );
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "4M"],
+      { stdio: "pipe" },
+    );
+
+    const cubeV1 = path.join(tmpDir, "cube_v1.exe");
+    const cubeV1Bytes = Buffer.from("MZ-CUBE-V1");
+    fs.writeFileSync(cubeV1, cubeV1Bytes);
+    const wsV1 = path.join(tmpDir, "ws_v1.wasm");
+    const wsV1Bytes = Buffer.from("\x00asm\x01\x00\x00\x00WS-V1");
+    fs.writeFileSync(wsV1, wsV1Bytes);
+
+    const out1 = path.join(tmpDir, "out1.ext4");
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        out1,
+        "--fast-boot",
+        "--wineserver-wasm64",
+        wsV1,
+        "--profile",
+        "d3d11-cube",
+        "--inject",
+        cubeV1,
+      ],
+      { stdio: "pipe" },
+    );
+
+    // Second pass on out1 with updated PE & wineserver-wasm64
+    const cubeV2 = path.join(tmpDir, "cube_v2.exe");
+    const cubeV2Bytes = Buffer.from("MZ-CUBE-V2");
+    fs.writeFileSync(cubeV2, cubeV2Bytes);
+    const wsV2 = path.join(tmpDir, "ws_v2.wasm");
+    const wsV2Bytes = Buffer.from("\x00asm\x01\x00\x00\x00WS-V2");
+    fs.writeFileSync(wsV2, wsV2Bytes);
+
+    const out2 = path.join(tmpDir, "out2.ext4");
+    const stdout2 = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        out1,
+        "--output",
+        out2,
+        "--fast-boot",
+        "--wineserver-wasm64",
+        wsV2,
+        "--profile",
+        "d3d11-cube",
+        "--inject",
+        cubeV2,
+      ],
+      { encoding: "utf8" },
+    );
+    const summary2 = JSON.parse(stdout2);
+    assert.equal(summary2.fastBoot, true);
+    assert.equal(summary2.profile, "d3d11-cube");
+
+    // Verify all invariants survive second pass cleanly
+    assert.equal(debugfsCat(out2, "/usr/lib/wine/wineserver64.x86_64.bak").equals(origWineserver), true);
+    assert.equal(debugfsCat(out2, "/usr/local/bin/wineserver-wasm64").equals(wsV2Bytes), true);
+    assert.match(debugfsCat(out2, "/usr/lib/wine/wineserver64").toString("utf8"), /exec \/usr\/local\/bin\/wineserver-wasm64 -f "\$@"/);
+    assert.equal(debugfsCat(out2, "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe").equals(cubeV2Bytes), true);
+    assert.equal(debugfsCat(out2, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-cube\n");
+    assert.match(debugfsCat(out2, "/etc/fonts/fonts.conf").toString("utf8"), /<cachedir>\/tmp\/fontconfig-cache<\/cachedir>/);
+    const fcCacheStat2 = debugfsStat(out2, "/tmp/fontconfig-cache");
+    assert.match(fcCacheStat2, /Type:\s*directory/);
+    assert.match(fcCacheStat2, /Mode:\s*01777/);
+    const userReg2 = debugfsCat(out2, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(userReg2, /^"Graphics"="x11"$/m);
+    assert.doesNotMatch(userReg2, /wayland,x11/);
+    assert.equal(userReg2, debugfsCat(out1, "/tmp/wineprefix/user.reg").toString("utf8"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

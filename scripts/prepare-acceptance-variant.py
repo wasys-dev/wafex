@@ -248,13 +248,13 @@ def ensure_ext4_parents(image_path: Path, ext4_path: str) -> None:
 
 
 def ensure_ext4_dir(image_path: Path, ext4_dir: str, mode_octal: str = "041777") -> None:
-    """Create ext4 directory (and missing parents) if absent and set its mode."""
+    """Create ext4 directory (and missing parents) if absent and ensure its mode."""
     ensure_ext4_parents(image_path, ext4_dir)
+    cmds = []
     if not ext4_path_exists(image_path, ext4_dir):
-        run_debugfs_write(
-            image_path,
-            [f'mkdir "{ext4_dir}"', f'set_inode_field "{ext4_dir}" mode {mode_octal}'],
-        )
+        cmds.append(f'mkdir "{ext4_dir}"')
+    cmds.append(f'set_inode_field "{ext4_dir}" mode {mode_octal}')
+    run_debugfs_write(image_path, cmds)
 
 
 def write_and_verify_file(image_path: Path, local_src: Path, ext4_dst: str, mode_octal: str) -> dict:
