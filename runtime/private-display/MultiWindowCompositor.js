@@ -239,13 +239,17 @@ export function createMultiWindowCompositor(options = {}) {
     if (!win) {
       return false;
     }
-    if (win.presenter) {
-      if (typeof win.presenter.disp_surface_destroy === "function") {
-        win.presenter.disp_surface_destroy(handle);
+    try {
+      if (win.presenter) {
+        if (typeof win.presenter.disp_surface_destroy === "function") {
+          win.presenter.disp_surface_destroy(handle);
+        }
+        if (typeof win.presenter.destroy === "function") {
+          win.presenter.destroy();
+        }
       }
-      if (typeof win.presenter.destroy === "function") {
-        win.presenter.destroy();
-      }
+    } catch {
+      // Ensure compositor still deletes the window even if presenter teardown throws.
     }
     if (win.wrapper && typeof win.wrapper.remove === "function") {
       win.wrapper.remove();
@@ -280,7 +284,7 @@ export function createMultiWindowCompositor(options = {}) {
 
   function getWindowIds() {
     if (cachedWindowIds === null) {
-      cachedWindowIds = Array.from(windows.keys());
+      cachedWindowIds = Object.freeze(Array.from(windows.keys()));
     }
     return cachedWindowIds;
   }

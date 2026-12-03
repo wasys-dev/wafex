@@ -349,3 +349,58 @@ test("GpuDisplayPresenter + MultiWindowCompositor guard null events, NaN coords,
   assert.equal(compositor.getWindowCount(), 0);
   assert.equal(compositor.getActiveHandle(), null);
 });
+
+test("GpuDisplayPresenter preserves surface on resize during contextLost, completes destroy() on GL throw, and MultiWindowCompositor survives throwing presenter.destroy()", () => {
+  const gl = makeMockWebGL2Context();
+  let lost = false;
+  gl.isContextLost = () => lost;
+  gl.deleteTexture = () => {
+    throw new Error("deleteTexture boom");
+  };
+  gl.deleteProgram = () => {
+    throw new Error("deleteProgram boom");
+  };
+  const listeners = new Map();
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (k) => (k === "webgl2" ? gl : null),
+    addEventListener: (ev, fn) => listeners.set(ev, fn),
+    removeEventListener: (ev, fn) => {
+      if (listeners.get(ev) === fn) listeners.delete(ev);
+    },
+  };
+
+  const presenter = createGpuDisplayPresenter({ canvas });
+  assert.equal(presenter.disp_surface_create(1, 8, 8), true);
+  assert.equal(presenter.getStats().surfaceCount, 1);
+
+  // Resize while contextLost=true must fail without destroying existing surface or changing canvas size
+  lost = true;
+  assert.equal(presenter.disp_surface_create(1, 32, 32), false);
+  assert.equal(presenter.getStats().surfaceCount, 1);
+  assert.equal(presenter.getStats().contextLost, true);
+  assert.equal(canvas.width, 8);
+
+  // destroy() must still mark destroyed=true and clear surfaces even when GL delete calls throw
+  lost = false;
+  presenter.destroy();
+  assert.equal(presenter.getStats().destroyed, true);
+  assert.equal(presenter.getStats().surfaceCount, 0);
+
+  // MultiWindowCompositor.destroy() must not infinite-loop if presenter.destroy() throws
+  const compositor = createMultiWindowCompositor({
+    createPresenter: () => ({
+      disp_surface_create: () => true,
+      disp_surface_destroy: () => true,
+      destroy: () => {
+        throw new Error("presenter destroy boom");
+      },
+    }),
+  });
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 8, height: 8 }), true);
+  assert.ok(Object.isFrozen(compositor.getWindowIds()));
+  compositor.destroy();
+  assert.equal(compositor.getWindowCount(), 0);
+  assert.equal(compositor.getActiveHandle(), null);
+});

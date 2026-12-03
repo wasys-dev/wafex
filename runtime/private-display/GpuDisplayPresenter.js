@@ -211,15 +211,15 @@ export function createGpuDisplayPresenter(options = {}) {
     ) {
       return false;
     }
+    if (backend === "webgl2" && gl && (contextLost || gl.isContextLost?.())) {
+      contextLost = true;
+      return false;
+    }
     if (surfaces.has(handle)) {
       disp_surface_destroy(handle);
     }
     ensureCanvasSize(width, height);
     if (backend === "webgl2" && gl) {
-      if (contextLost || gl.isContextLost?.()) {
-        contextLost = true;
-        return false;
-      }
       const surf = {
         handle,
         width,
@@ -382,26 +382,38 @@ export function createGpuDisplayPresenter(options = {}) {
 
   function destroy() {
     if (destroyed) return;
-    for (const handle of Array.from(surfaces.keys())) {
-      disp_surface_destroy(handle);
-    }
     destroyed = true;
-    if (typeof canvas.removeEventListener === "function") {
-      canvas.removeEventListener("webglcontextlost", onContextLost);
-      canvas.removeEventListener("webglcontextrestored", onContextRestored);
-    }
-    if (backend === "webgl2" && gl && program) {
-      if (!gl.isContextLost?.()) {
-        gl.deleteProgram(program);
+    try {
+      for (const handle of Array.from(surfaces.keys())) {
+        try {
+          disp_surface_destroy(handle);
+        } catch {
+          surfaces.delete(handle);
+        }
       }
+      if (typeof canvas.removeEventListener === "function") {
+        canvas.removeEventListener("webglcontextlost", onContextLost);
+        canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      }
+      if (backend === "webgl2" && gl && program) {
+        if (!gl.isContextLost?.()) {
+          try {
+            gl.deleteProgram(program);
+          } catch {
+            // ignore GL teardown errors
+          }
+        }
+      }
+    } finally {
+      surfaces.clear();
       program = null;
+      uTexLoc = null;
+      gl = null;
+      ctx2d = null;
+      resetGlState();
+      lastSurfaceHandle = -1;
+      lastSurface = null;
     }
-    uTexLoc = null;
-    gl = null;
-    ctx2d = null;
-    resetGlState();
-    lastSurfaceHandle = -1;
-    lastSurface = null;
   }
 
   return {
