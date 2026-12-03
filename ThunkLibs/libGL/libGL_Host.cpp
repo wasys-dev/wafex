@@ -454,24 +454,42 @@ static void fexfn_impl_libGL_fex_glUniform3fv(GLint location, GLsizei count, con
   if (count <= 0 || !value) {
     return;
   }
-  const size_t bytes = static_cast<size_t>(count) * 3u * sizeof(GLfloat);
-  auto buf = AllocHostBuf<GLfloat>(static_cast<size_t>(count) * 3u);
-  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(value), bytes)) {
+  const size_t floats = static_cast<size_t>(count) * 3u;
+  GLfloat stack_vals[16];
+  HostBuf<GLfloat> heap_vals;
+  GLfloat* ptr = stack_vals;
+  if (floats > 16u) {
+    heap_vals = AllocHostBuf<GLfloat>(floats);
+    if (!heap_vals) {
+      return;
+    }
+    ptr = heap_vals.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
-  ::fex_glUniform3fv(location, count, buf.get());
+  ::fex_glUniform3fv(location, count, ptr);
 }
 
 static void fexfn_impl_libGL_fex_glUniform1fv(GLint location, GLsizei count, const GLfloat* value) {
   if (count <= 0 || !value) {
     return;
   }
-  const size_t bytes = static_cast<size_t>(count) * sizeof(GLfloat);
-  auto buf = AllocHostBuf<GLfloat>(static_cast<size_t>(count));
-  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(value), bytes)) {
+  const size_t floats = static_cast<size_t>(count);
+  GLfloat stack_vals[16];
+  HostBuf<GLfloat> heap_vals;
+  GLfloat* ptr = stack_vals;
+  if (floats > 16u) {
+    heap_vals = AllocHostBuf<GLfloat>(floats);
+    if (!heap_vals) {
+      return;
+    }
+    ptr = heap_vals.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(value), floats * sizeof(GLfloat))) {
     return;
   }
-  ::fex_glUniform1fv(location, count, buf.get());
+  ::fex_glUniform1fv(location, count, ptr);
 }
 
 static void fexfn_impl_libGL_fex_glMatrixMode(GLenum mode) { ::fex_glMatrixMode(mode); }

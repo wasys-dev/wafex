@@ -366,13 +366,16 @@ static VkResult fexfn_impl_libvulkan_fex_vkFlushMappedMemoryRanges(VkDevice a, u
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  auto local_ranges = AllocHostBuf<VkMappedMemoryRange>(b);
-  if (b > 0 && (!local_ranges ||
-                !FEXWasmReadThunkArguments(local_ranges.get(), reinterpret_cast<uint64_t>(c),
-                                           static_cast<size_t>(b) * sizeof(VkMappedMemoryRange)))) {
-    return VK_ERROR_INITIALIZATION_FAILED;
+  VkMappedMemoryRange stack_ranges[16];
+  HostBuf<VkMappedMemoryRange> heap_ranges;
+  const VkMappedMemoryRange* ranges_ptr = nullptr;
+  if (b > 0) {
+    ranges_ptr = ReadGuestArray(c, b, stack_ranges, heap_ranges);
+    if (!ranges_ptr) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
   }
-  return ::fex_vkFlushMappedMemoryRanges(a, b, local_ranges ? local_ranges.get() : nullptr);
+  return ::fex_vkFlushMappedMemoryRanges(a, b, ranges_ptr);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, const void* e) {
@@ -852,13 +855,23 @@ static VkResult fexfn_impl_libvulkan_fex_vkAllocateCommandBuffers(VkDevice a, co
   if (!FEXWasmReadThunkArguments(&local_ai, reinterpret_cast<uint64_t>(b), sizeof(local_ai))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  auto local_cbs = AllocHostBuf<VkCommandBuffer>(local_ai.commandBufferCount);
-  if (local_ai.commandBufferCount > 0 && !local_cbs) {
-    return VK_ERROR_OUT_OF_HOST_MEMORY;
+  VkCommandBuffer stack_cbs[16];
+  HostBuf<VkCommandBuffer> heap_cbs;
+  VkCommandBuffer* cbs_ptr = nullptr;
+  if (local_ai.commandBufferCount > 0) {
+    if (local_ai.commandBufferCount <= 16u) {
+      cbs_ptr = stack_cbs;
+    } else {
+      heap_cbs = AllocHostBuf<VkCommandBuffer>(local_ai.commandBufferCount);
+      if (!heap_cbs) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
+      cbs_ptr = heap_cbs.get();
+    }
   }
-  const VkResult rc = ::fex_vkAllocateCommandBuffers(a, &local_ai, local_cbs ? local_cbs.get() : nullptr);
-  if (rc == VK_SUCCESS && local_ai.commandBufferCount > 0 && local_cbs &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), local_cbs.get(),
+  const VkResult rc = ::fex_vkAllocateCommandBuffers(a, &local_ai, cbs_ptr);
+  if (rc == VK_SUCCESS && local_ai.commandBufferCount > 0 && cbs_ptr &&
+      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(c), cbs_ptr,
                                local_ai.commandBufferCount * sizeof(VkCommandBuffer))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }

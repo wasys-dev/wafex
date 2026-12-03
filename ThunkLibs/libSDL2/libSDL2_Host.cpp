@@ -78,13 +78,21 @@ static int fexfn_impl_libSDL2_SDL_UpdateWindowSurfaceRects(SDL_Window* window,
   if (!rects || numrects <= 0) {
     return ::SDL_UpdateWindowSurfaceRects(window, nullptr, numrects);
   }
-  auto local_rects = AllocHostBuf<SDL_Rect>(static_cast<size_t>(numrects));
-  if (!local_rects ||
-      !FEXWasmReadThunkArguments(local_rects.get(), reinterpret_cast<uint64_t>(rects),
+  SDL_Rect stack_rects[16];
+  HostBuf<SDL_Rect> heap_rects;
+  SDL_Rect* ptr = stack_rects;
+  if (numrects > 16) {
+    heap_rects = AllocHostBuf<SDL_Rect>(static_cast<size_t>(numrects));
+    if (!heap_rects) {
+      return -1;
+    }
+    ptr = heap_rects.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
                                  static_cast<size_t>(numrects) * sizeof(SDL_Rect))) {
     return -1;
   }
-  return ::SDL_UpdateWindowSurfaceRects(window, local_rects.get(), numrects);
+  return ::SDL_UpdateWindowSurfaceRects(window, ptr, numrects);
 }
 
 static SDL_Renderer* fexfn_impl_libSDL2_SDL_CreateRenderer(SDL_Window* window,
@@ -637,13 +645,21 @@ static int fexfn_impl_libSDL2_SDL_RenderFillRects(SDL_Renderer* renderer, const 
   if (!rects || count <= 0) {
     return ::SDL_RenderFillRects(renderer, nullptr, count);
   }
-  auto local_rects = AllocHostBuf<SDL_Rect>(static_cast<size_t>(count));
-  if (!local_rects ||
-      !FEXWasmReadThunkArguments(local_rects.get(), reinterpret_cast<uint64_t>(rects),
+  SDL_Rect stack_rects[16];
+  HostBuf<SDL_Rect> heap_rects;
+  SDL_Rect* ptr = stack_rects;
+  if (count > 16) {
+    heap_rects = AllocHostBuf<SDL_Rect>(static_cast<size_t>(count));
+    if (!heap_rects) {
+      return -1;
+    }
+    ptr = heap_rects.get();
+  }
+  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(rects),
                                  static_cast<size_t>(count) * sizeof(SDL_Rect))) {
     return -1;
   }
-  return ::SDL_RenderFillRects(renderer, local_rects.get(), count);
+  return ::SDL_RenderFillRects(renderer, ptr, count);
 }
 
 static int fexfn_impl_libSDL2_SDL_UpdateYUVTexture(SDL_Texture* texture, const SDL_Rect* rect,
