@@ -91,7 +91,10 @@ int DuplicateHostFD(int FD) noexcept {
   return DuplicatedFD;
 }
 
-int DuplicateWritableRegularFileFD(int FD) noexcept {
+int DuplicateWritableRegularFileFD(int FD, bool* OutDirectIO = nullptr) noexcept {
+  if (OutDirectIO != nullptr) {
+    *OutDirectIO = false;
+  }
   struct stat OriginalStatus {};
   if (::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
     return -1;
@@ -131,6 +134,13 @@ int DuplicateWritableRegularFileFD(int FD) noexcept {
     (void)::close(DuplicatedFD);
     errno = SavedErrno;
     return -1;
+  }
+  if (OutDirectIO != nullptr) {
+#ifdef O_DIRECT
+    *OutDirectIO = (StableFlags & O_DIRECT) != 0;
+#else
+    *OutDirectIO = false;
+#endif
   }
   return DuplicatedFD;
 }
@@ -247,13 +257,14 @@ bool IsDirectIOFile(int FD) noexcept {
 
 std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int FD, std::byte* Dummy,
                                 std::byte* StackBuffer, std::size_t StackCapacity,
-                                BounceBuffer& Allocation) noexcept {
+                                BounceBuffer& Allocation, const bool* KnownDirectIO = nullptr) noexcept {
   if (Amount == 0) {
     return Dummy;
   }
 
 #ifdef O_DIRECT
-  if (IsDirectIOFile(FD)) {
+  const bool DirectIO = KnownDirectIO != nullptr ? *KnownDirectIO : IsDirectIOFile(FD);
+  if (DirectIO) {
     const int HostPageSize = ::getpagesize();
     if (HostPageSize <= 0) {
       return nullptr;
@@ -285,7 +296,10 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
 
 template<typename HostRead>
 uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, HostRead&& HostReadOperation,
-                   bool SynchronizeRegularFileSource = true) {
+                   bool SynchronizeRegularFileSource = true, FEX::HLE::GuestReadFileClassification* OutClassification = nullptr) {
+  if (OutClassification != nullptr) {
+    *OutClassification = {};
+  }
   if (!Frame) {
     return ErrorResult(EFAULT);
   }
@@ -324,11 +338,15 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
 
   int StableFD = -1;
   bool BorrowedStableFD = false;
+  FEX::HLE::GuestReadFileClassification Classification {};
   if (SynchronizeRegularFileSource) {
     const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
-      Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD);
+      Frame, FEX::HLE::_SyscallHandler, HostFD(FD), static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification);
     if (SyncResult != 0) {
       return SyncResult;
+    }
+    if (OutClassification != nullptr) {
+      *OutClassification = Classification;
     }
   }
   ScopedHostFD StableSource {BorrowedStableFD ? -1 : StableFD};
@@ -346,7 +364,8 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   std::byte DummyBuffer {};
   std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
+                                           Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -394,8 +413,9 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
 
   int StableFD = -1;
   bool BorrowedStableFD = false;
+  FEX::HLE::GuestReadFileClassification Classification {};
   const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
-    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD);
+    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification);
   if (SyncResult != 0) {
     return SyncResult;
   }
@@ -414,7 +434,8 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   std::byte DummyBuffer {};
   std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
+                                           Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -449,7 +470,8 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
 }
 
 template<typename HostWrite>
-uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, HostWrite&& HostWriteOperation) {
+uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Address, uint64_t Count, HostWrite&& HostWriteOperation,
+                    const struct stat* PreStatus = nullptr) {
   if (!Frame) {
     return ErrorResult(EFAULT);
   }
@@ -489,16 +511,26 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   const int Descriptor = HostFD(FD);
   // Resolve the regular-file duplicate before choosing the bounce-buffer
   // alignment so the allocator sees the descriptor used by the write.
-  const int DuplicatedFD = Amount != 0 && Frame->WasmAddressSpace != nullptr
-                             ? DuplicateWritableRegularFileFD(Descriptor)
-                             : -1;
+  const bool PreStatusNonRegular = PreStatus != nullptr && !S_ISREG(PreStatus->st_mode);
+  bool HasKnownDirectIO = PreStatusNonRegular && !FEX::HLE::ShouldProbeDirectIOForMode(PreStatus->st_mode);
+  bool KnownDirectIO = false;
+  int DuplicatedFD = -1;
+  if (!PreStatusNonRegular && Amount != 0 && Frame->WasmAddressSpace != nullptr) {
+    bool DuplicatedDirectIO = false;
+    DuplicatedFD = DuplicateWritableRegularFileFD(Descriptor, &DuplicatedDirectIO);
+    if (DuplicatedFD >= 0) {
+      HasKnownDirectIO = true;
+      KnownDirectIO = DuplicatedDirectIO;
+    }
+  }
   ScopedHostFD StableFD {DuplicatedFD};
   const int WriteFD = DuplicatedFD >= 0 ? DuplicatedFD : Descriptor;
 
   std::byte DummyBuffer {};
   std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
+  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
+                                           HasKnownDirectIO ? &KnownDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -653,11 +685,19 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
+  FEX::HLE::GuestReadFileClassification Classification {};
   const uint64_t Res = GuestRead(Frame, FD, Buffer, Count,
-                                 [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); });
+                                 [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); },
+                                 true, &Classification);
   if (static_cast<int64_t>(Res) >= 0) {
-    struct stat St {};
-    if (::fstat(static_cast<int>(FD), &St) == 0 && (S_ISSOCK(St.st_mode) || S_ISFIFO(St.st_mode))) {
+    bool IsIpcFD = false;
+    if (Classification.HasMode) {
+      IsIpcFD = FEX::HLE::IsGuestIpcMode(Classification.Mode);
+    } else {
+      struct stat St {};
+      IsIpcFD = ::fstat(static_cast<int>(FD), &St) == 0 && FEX::HLE::IsGuestIpcMode(St.st_mode);
+    }
+    if (IsIpcFD) {
       FEXWasmRefreshSharedMappingsAfterIpcRecv(Frame);
     }
   }
@@ -665,14 +705,14 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
-  {
-    struct stat St {};
-    if (::fstat(static_cast<int>(FD), &St) == 0 && (S_ISSOCK(St.st_mode) || S_ISFIFO(St.st_mode))) {
-      FEXWasmSyncSharedMappingsForIpcSend(Frame);
-    }
+  struct stat St {};
+  const bool HavePreStatus = ::fstat(static_cast<int>(FD), &St) == 0;
+  if (HavePreStatus && FEX::HLE::IsGuestIpcMode(St.st_mode)) {
+    FEXWasmSyncSharedMappingsForIpcSend(Frame);
   }
   return GuestWrite(Frame, FD, Buffer, Count,
-                    [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); });
+                    [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); },
+                    HavePreStatus ? &St : nullptr);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,

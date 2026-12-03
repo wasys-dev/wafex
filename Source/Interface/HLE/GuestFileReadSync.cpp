@@ -4,6 +4,7 @@
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/PrivateFileMapping.h"
 #include "FEXWasm/SharedFileLeaseClient.h"
@@ -129,9 +130,12 @@ std::uint64_t FlushManagedFileSession(const WasmAuxiliaryFileMappingSession& Ses
 
 std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                               bool WholeFile, std::int64_t Offset, std::uint64_t Count, int& StableFD,
-                                              bool& Borrowed) noexcept {
+                                              bool& Borrowed, GuestReadFileClassification* Classification) noexcept {
   StableFD = -1;
   Borrowed = false;
+  if (Classification != nullptr) {
+    *Classification = {};
+  }
   if (Count == 0 || (!WholeFile && Offset < 0) || Frame == nullptr || Handler == nullptr || Frame->Thread == nullptr ||
       Frame->WasmAddressSpace == nullptr) {
     return 0;
@@ -152,6 +156,14 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     // shared-file mappings, so skip F_DUPFD_CLOEXEC + F_GETFL + close on every read().
     struct stat PreStatus {};
     if (::fstat(FD, &PreStatus) == 0 && !S_ISREG(PreStatus.st_mode)) {
+      if (Classification != nullptr) {
+        Classification->HasMode = true;
+        Classification->Mode = PreStatus.st_mode;
+        if (!FEX::HLE::ShouldProbeDirectIOForMode(PreStatus.st_mode)) {
+          Classification->HasDirectIO = true;
+          Classification->IsDirectIO = false;
+        }
+      }
       return 0;
     }
   }
@@ -187,6 +199,21 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
   struct stat InitialFileStatus {};
   if (::fstat(ReadFD, &InitialFileStatus) != 0) {
     return 0;
+  }
+  if (Classification != nullptr) {
+    Classification->HasMode = true;
+    Classification->Mode = InitialFileStatus.st_mode;
+    if (FEX::HLE::ShouldProbeDirectIOForMode(InitialFileStatus.st_mode)) {
+      Classification->HasDirectIO = true;
+#ifdef O_DIRECT
+      Classification->IsDirectIO = (FileFlags & O_DIRECT) != 0;
+#else
+      Classification->IsDirectIO = false;
+#endif
+    } else {
+      Classification->HasDirectIO = true;
+      Classification->IsDirectIO = false;
+    }
   }
   if (!S_ISREG(InitialFileStatus.st_mode) || InitialFileStatus.st_size < 0) {
     if (BorrowOriginalFD) {
@@ -272,13 +299,15 @@ bool FEXWasmBorrowedReadFDIsStale(int FD) noexcept {
 }
 
 std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                               std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept {
-  return PrepareRegularFileReadInputSync(Frame, Handler, FD, true, 0, Count, StableFD, Borrowed);
+                                               std::uint64_t Count, int& StableFD, bool& Borrowed,
+                                               GuestReadFileClassification* Classification) noexcept {
+  return PrepareRegularFileReadInputSync(Frame, Handler, FD, true, 0, Count, StableFD, Borrowed, Classification);
 }
 
 std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                           std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept {
-  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed);
+                                           std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
+                                           GuestReadFileClassification* Classification) noexcept {
+  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed, Classification);
 }
 
 std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
