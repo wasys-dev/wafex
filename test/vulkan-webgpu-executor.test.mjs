@@ -3596,3 +3596,75 @@ test("VulkanWebGPUExecutor flushes recorded encoder before VK_UPLOAD_STAGING wri
   assert.equal(samplers[0].addressModeW, "repeat");
   assert.deepEqual(timeline, ["copyBufferToBuffer", "submit", "writeBuffer:0:64"]);
 });
+
+test("VulkanWebGPUExecutor handles BC1/BC3/BC7 with and without texture-compression-bc and re-resolves mid-pass dynamic compare/cull/frontFace", () => {
+  // 1. BC1/BC3/BC7 mapping with vs without texture-compression-bc
+  const devNoBc = { features: new Set(), queue: { writeTexture: () => {}, submit: () => {} } };
+  const devWithBc = { features: new Set(["texture-compression-bc"]), queue: { writeTexture: () => {}, submit: () => {} } };
+  assert.equal(vkFormatToWebGpu(131, devWithBc), "bc1-rgba-unorm");
+  assert.equal(vkFormatToWebGpu(137, devWithBc), "bc3-rgba-unorm");
+  assert.equal(vkFormatToWebGpu(145, devWithBc), "bc7-rgba-unorm");
+  assert.equal(vkFormatToWebGpu(131, devNoBc), "rgba8unorm");
+  assert.equal(vkFormatToWebGpu(137, devNoBc), "rgba8unorm");
+  assert.equal(vkFormatToWebGpu(145, devNoBc), "rgba8unorm");
+
+  // 2. Fallback rgba8unorm upload for BC1 (flags=1) must pad/use rgba8unorm row stride (16 bytes for 4px)
+  const writeTexCalls = [];
+  const createdPipes = [];
+  const passPipes = [];
+  const mockDev = {
+    features: new Set(), // texture-compression-bc disabled
+    queue: {
+      writeTexture: (dst, data, layout, size) => writeTexCalls.push({ dataLen: data.byteLength, layout, size }),
+      submit: () => {},
+    },
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (d) => ({ ...d, destroy() {} }),
+    createTexture: (d) => ({ ...d, createView: () => ({}), destroy() {} }),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (d) => {
+      const p = { desc: d, getBindGroupLayout: () => ({}) };
+      createdPipes.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => passPipes.push(p),
+        setViewport() {},
+        setScissorRect() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  const spvHdr = new Uint8Array(new Uint32Array([0x07230203, 0x00010000, 0, 2, 0]).buffer);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 4, height: 4, vkFormat: 131, mipLevels: 1, depthOrLayers: 1, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 1, width: 4, height: 4, flags: 1, data: new Uint8Array(8) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, stageHint: 1, code: spvHdr },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, stageHint: 2, code: spvHdr },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, layoutId: 1, depthEnable: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 10, bindPoint: 0 },
+    // Mid-pass dynamic state changes (cull=front, frontFace=cw, depthCompare=greater-equal) must re-resolve pipeline before draw
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 0, value0: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 1, value0: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 5, value0: 6 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(writeTexCalls.length, 1);
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 16);
+  assert.equal(writeTexCalls[0].dataLen, 64);
+  assert.equal(passPipes.at(-1).desc.primitive.cullMode, "front");
+  assert.equal(passPipes.at(-1).desc.primitive.frontFace, "cw");
+  assert.equal(passPipes.at(-1).desc.depthStencil.depthCompare, "greater-equal");
+});

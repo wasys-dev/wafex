@@ -3164,7 +3164,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = state.images.get(cmd.imageId);
           if (tex && cmd.width > 0 && cmd.height > 0 && cmd.data?.byteLength > 0 && typeof device.queue?.writeTexture === "function") {
             const meta = state.imageMeta.get(cmd.imageId);
-            const isCompressed = Boolean(meta?.isCompressed || (cmd.flags & 1) !== 0);
+            const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
             const rowsPerImage = isCompressed
               ? Math.max(1, Math.ceil(cmd.height / 4))
               : Math.max(1, cmd.height);
@@ -3176,10 +3176,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               mipLevel: cmd.mipLevel || 0,
               origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
             };
+            const blockBytes =
+              meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
+            const bytesPerRow = isCompressed
+              ? Math.max(1, Math.ceil(cmd.width / 4)) * blockBytes
+              : (cmd.bytesPerRow || Math.max(1, cmd.width) * 4);
+            const neededBytes = bytesPerRow * rowsPerImage;
+            const rawData = copyNonShared(cmd.data);
+            const uploadData =
+              !isCompressed && rawData.byteLength < neededBytes
+                ? new Uint8Array(neededBytes)
+                : rawData;
             device.queue.writeTexture(
               dst,
-              copyNonShared(cmd.data),
-              { bytesPerRow: cmd.bytesPerRow || cmd.width * 4, rowsPerImage },
+              uploadData,
+              { bytesPerRow, rowsPerImage },
               copySize,
             );
             markImageWritten(cmd.imageId);
@@ -3197,7 +3208,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const copyW = Math.max(1, Math.min(cmd.width, mipW));
             const copyH = Math.max(1, Math.min(cmd.height, mipH));
             const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (meta?.depthOrLayers || 1) - 1));
-            const isCompressed = Boolean(meta?.isCompressed || (cmd.flags & 1) !== 0);
+            const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
             const minRowBytes = isCompressed
