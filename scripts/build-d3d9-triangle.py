@@ -25,6 +25,7 @@ KERNEL32_IMPORTS = (
     "WriteFile",
     "FlushFileBuffers",
     "ExitProcess",
+    "TerminateProcess",
     "GetModuleHandleA",
     "GetLastError",
     "Sleep",
@@ -33,6 +34,7 @@ KERNEL32_IMPORTS = (
 USER32_IMPORTS = (
     "CreateWindowExA",
     "ShowWindow",
+    "DestroyWindow",
 )
 
 D3D9_IMPORTS = (
@@ -377,7 +379,18 @@ def build_text(iat_rvas, strings, no_draw: bool = False, hold_ms: int = 0) -> by
     if hold_ms > 0:
         asm.emit(b"\xb9" + struct.pack("<I", hold_ms))
         asm.call_iat(iat_rvas["Sleep"])
-    asm.emit(b"\x31\xc9")  # ExitProcess(0)
+    # Cleanly release DXVK/D3D9 objects and window outside LdrShutdownProcess before process exit
+    # pDevice->Release() (r13, IUnknown slot 2 = 0x10)
+    asm.emit(b"\x4c\x89\xe9\x49\x8b\x45\x00\xff\x50\x10")
+    # pD3D9->Release() (r12, IUnknown slot 2 = 0x10)
+    asm.emit(b"\x4c\x89\xe1\x49\x8b\x04\x24\xff\x50\x10")
+    # DestroyWindow(hwnd) (rbp)
+    asm.emit(b"\x48\x89\xe9")
+    asm.call_iat(iat_rvas["DestroyWindow"])
+    # TerminateProcess(GetCurrentProcess() = -1, 0) avoids Wine DLL_PROCESS_DETACH loader-lock hang
+    asm.emit(b"\x48\xc7\xc1\xff\xff\xff\xff\x31\xd2")
+    asm.call_iat(iat_rvas["TerminateProcess"])
+    asm.emit(b"\x31\xc9")  # ExitProcess(0) fallback
     asm.call_iat(iat_rvas["ExitProcess"])
 
     for label_name, msg_key, exit_code in (

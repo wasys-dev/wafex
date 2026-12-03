@@ -2774,6 +2774,33 @@ int main() {
 
   fex_vkDestroyDevice(dev, nullptr);
   CHECK(mock.destroy_calls == 1);
+
+  {
+    // Wave 115: fex_vkDestroyDevice unblocks any active infinite fex_vkWaitForFences waiter cleanly
+    VkDevice dev2 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev2) == VK_SUCCESS && dev2 != nullptr);
+    VkFenceCreateInfo fci{};
+    fci.sType = 8;
+    fci.flags = 0;
+    VkFence f_hang = nullptr;
+    CHECK(fex_vkCreateFence(dev2, &fci, nullptr, &f_hang) == VK_SUCCESS && f_hang != nullptr);
+
+    VkResult wait_rc = VK_SUCCESS;
+    std::thread waiter([&]() {
+      wait_rc = fex_vkWaitForFences(dev2, 1, &f_hang, 1, UINT64_MAX);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const auto t0 = std::chrono::steady_clock::now();
+    fex_vkDestroyDevice(dev2, nullptr);
+    waiter.join();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(wait_rc == -4 /* VK_ERROR_DEVICE_LOST */);
+    CHECK(elapsed_ms < 200);
+    CHECK(mock.destroy_calls == 2);
+    fex_vkDestroyFence(nullptr, f_hang, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

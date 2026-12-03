@@ -130,6 +130,8 @@ struct VkDevice_T {
   std::recursive_mutex mu;
   std::mutex fence_wait_mu;
   std::condition_variable fence_wait_cv;
+  std::atomic<bool> destroying{false};
+  std::atomic<uint32_t> active_fence_waiters{0};
   std::vector<uint8_t> ring_storage;
   std::vector<uint8_t> staging_storage;
   uint32_t staging_offset = 0;
@@ -846,6 +848,14 @@ void fex_vkDestroyDevice(VkDevice device, const void* pAllocator) {
   (void)pAllocator;
   if (!device) {
     return;
+  }
+  {
+    std::unique_lock<std::mutex> lk(device->fence_wait_mu);
+    device->destroying.store(true, std::memory_order_release);
+    device->fence_wait_cv.notify_all();
+    (void)device->fence_wait_cv.wait_for(
+        lk, std::chrono::milliseconds(100),
+        [&] { return device->active_fence_waiters.load(std::memory_order_acquire) == 0u; });
   }
   if (device->ctx_handle > 0) {
     fex_gpu_context_destroy(device->ctx_handle);
@@ -3222,6 +3232,9 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
   }
 
   auto fences_satisfied = [&]() -> bool {
+    if (wait_dev->destroying.load(std::memory_order_acquire)) {
+      return true;
+    }
     bool all_ok = true;
     for (uint32_t i = 0; i < fenceCount; ++i) {
       VkFence f = pFences[i];
@@ -3240,12 +3253,25 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
   };
 
   std::unique_lock<std::mutex> lk(wait_dev->fence_wait_mu);
+  if (wait_dev->destroying.load(std::memory_order_acquire)) {
+    return log_wait(-4 /* VK_ERROR_DEVICE_LOST */);
+  }
+  wait_dev->active_fence_waiters.fetch_add(1u, std::memory_order_acq_rel);
+  bool ok = true;
   if (timeout > 1000000000000000ull) {
     wait_dev->fence_wait_cv.wait(lk, fences_satisfied);
-    return log_wait(VK_SUCCESS);
+  } else {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
+    ok = wait_dev->fence_wait_cv.wait_until(lk, deadline, fences_satisfied);
   }
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
-  const bool ok = wait_dev->fence_wait_cv.wait_until(lk, deadline, fences_satisfied);
+  const bool aborted_for_destroy = wait_dev->destroying.load(std::memory_order_acquire);
+  if (wait_dev->active_fence_waiters.fetch_sub(1u, std::memory_order_acq_rel) == 1u &&
+      aborted_for_destroy) {
+    wait_dev->fence_wait_cv.notify_all();
+  }
+  if (aborted_for_destroy) {
+    return log_wait(-4 /* VK_ERROR_DEVICE_LOST */);
+  }
   return log_wait(ok ? VK_SUCCESS : VK_TIMEOUT);
 }
 
