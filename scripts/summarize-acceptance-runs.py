@@ -203,7 +203,7 @@ def load_summary_entry(spec: str) -> tuple[str, dict[str, object]]:
     else:
         path = Path(spec)
         label = path.stem
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix.lower() == ".log":
         return label, parse_summary_from_log_text(text, path)
     try:
@@ -221,7 +221,7 @@ def expand_log_globs(patterns: list[str]) -> list[str]:
     matched: list[str] = []
     seen: set[str] = set()
     for pattern in patterns:
-        hits = sorted(glob.glob(pattern, recursive=True))
+        hits = sorted(hit for hit in glob.glob(pattern, recursive=True) if Path(hit).is_file())
         if not hits:
             raise ValueError(f"--log-glob matched no files: {pattern}")
         for hit in hits:
@@ -258,7 +258,7 @@ def check_profile_rounds(rows: list[dict[str, object]], expected: dict[str, int]
             failures.append(f"missing expected profile {profile} (rounds >= {min_rounds})")
             continue
         if not any(isinstance(row.get("rounds"), int) and row["rounds"] >= min_rounds and row.get("ok") is True for row in matching):
-            best = max(row["rounds"] for row in matching if isinstance(row.get("rounds"), int))
+            best = max((row["rounds"] for row in matching if isinstance(row.get("rounds"), int)), default=0)
             failures.append(f"profile {profile}: no passing run with rounds >= {min_rounds} (best rounds={best})")
     return failures
 

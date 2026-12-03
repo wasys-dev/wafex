@@ -563,3 +563,84 @@ test("summarize-acceptance-runs.py combines --include-round-details, --markdown-
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py mixes .log (even with non-UTF-8 noise) and .summary.json with --expect-profile-rounds d3d11-triangle=1 --include-round-details", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-mix-"));
+  try {
+    const subDir = path.join(dir, "logs", "subdir");
+    fs.mkdirSync(subDir, { recursive: true });
+    const logPath = path.join(dir, "logs", "w123-d3d11.log");
+    const summaryJsonPath = path.join(dir, "w123-d3d9.summary.json");
+    const mdOut = path.join(dir, "mixed.md");
+    const jsonOut = path.join(dir, "mixed.json");
+
+    const logPrefix = Buffer.from("guest stdout: \xff\xfe binary noise\n", "latin1");
+    const logBody = Buffer.from(
+      "ACCEPTANCE_SUMMARY: " +
+        JSON.stringify({
+          mode: "accept",
+          profile: "d3d11-triangle",
+          expect_negative: null,
+          ok: true,
+          app_exit: 0,
+          rounds_count: 1,
+          rounds: [
+            { round: 1, app_exit: 0, gpu_presents: 14, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+          ],
+          gpu_presents: 14,
+          failures: [],
+        }) +
+        "\n",
+      "utf8",
+    );
+    fs.writeFileSync(logPath, Buffer.concat([logPrefix, logBody]));
+
+    fs.writeFileSync(
+      summaryJsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-triangle",
+        expect_negative: null,
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 11, nonBgCount: 15488, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+          { round: 2, app_exit: 0, gpu_presents: 12, nonBgCount: 15490, nonBgBBox: [40, 40, 216, 216], pixel_ok: true },
+        ],
+        gpu_presents: 23,
+        failures: [],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        `d3d9=${summaryJsonPath}`,
+        "--log-glob",
+        path.join(dir, "logs", "*"),
+        "--expect-profile-rounds",
+        "d3d11-triangle=1",
+        "--include-round-details",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.total, 2);
+    assert.match(md, /\| d3d9 \| d3d9-triangle \| accept \| - \| 2 \| 0 \| 23 \| 15488,15490 \| PASS \|/);
+    assert.match(md, /\| w123-d3d11 \| d3d11-triangle \| accept \| - \| 1 \| 0 \| 14 \| 15488 \| PASS \|/);
+    assert.match(md, /\| w123-d3d11 \| 1 \| 14 \| 0 \| 15488 \| \[40, 40, 216, 216\] \| PASS \|/);
+    assert.match(md, /\*\*Expectations:\*\* PASS \(d3d11-triangle>=1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
