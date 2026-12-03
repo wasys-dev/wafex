@@ -1092,24 +1092,49 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
  *
  * @param {string} [dbName]
  */
-export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
+export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntries = 1024 } = {}) {
+  const cap = Math.max(1, maxEntries | 0);
   const mem = new Map();
   let hits = 0;
   let misses = 0;
+  let evictions = 0;
   let idbErrors = 0;
+
+  function touchLru(hash, wgsl) {
+    if (mem.has(hash)) mem.delete(hash);
+    mem.set(hash, wgsl);
+  }
+
+  function evictMemoryIfNeeded() {
+    if (mem.size <= cap) return [];
+    const evicted = [];
+    while (mem.size > cap) {
+      const oldestKey = mem.keys().next().value;
+      mem.delete(oldestKey);
+      evictions++;
+      evicted.push(oldestKey);
+    }
+    return evicted;
+  }
+
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   if (!idb || typeof idb.open !== "function") {
     return {
       backend: "memory",
       async get(hash) {
         const val = mem.get(hash);
-        if (val !== undefined) hits++;
-        else misses++;
+        if (val !== undefined) {
+          hits++;
+          touchLru(hash, val);
+        } else {
+          misses++;
+        }
         return val;
       },
       async set(hash, wgsl) {
         if (typeof hash !== "string" || typeof wgsl !== "string") return;
-        mem.set(hash, wgsl);
+        touchLru(hash, wgsl);
+        evictMemoryIfNeeded();
       },
       async loadAll(targetMap) {
         let count = 0;
@@ -1125,7 +1150,15 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
         return mem.size;
       },
       getStats() {
-        return { backend: "memory", entries: mem.size, hits, misses, idbErrors };
+        return {
+          backend: "memory",
+          entries: mem.size,
+          maxEntries: cap,
+          hits,
+          misses,
+          evictions,
+          idbErrors,
+        };
       },
       async flush() {},
       async close() {},
@@ -1188,7 +1221,9 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
       }
       if (mem.has(hash)) {
         hits++;
-        return mem.get(hash);
+        const val = mem.get(hash);
+        touchLru(hash, val);
+        return val;
       }
       try {
         const db = await openDb();
@@ -1223,7 +1258,8 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
     },
     async set(hash, wgsl) {
       if (typeof hash !== "string" || typeof wgsl !== "string") return;
-      mem.set(hash, wgsl);
+      touchLru(hash, wgsl);
+      const evicted = evictMemoryIfNeeded();
       const writePromise = (async () => {
         try {
           const db = await openDb();
@@ -1239,7 +1275,11 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
             tx.oncomplete = () => finish(false);
             tx.onerror = () => finish(true);
             tx.onabort = () => finish(true);
-            tx.objectStore("wgsl").put({ hash, wgsl });
+            const store = tx.objectStore("wgsl");
+            store.put({ hash, wgsl });
+            for (let i = 0; i < evicted.length; i++) {
+              store.delete?.(evicted[i]);
+            }
           });
         } catch {
           idbErrors++;
@@ -1256,7 +1296,15 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1") {
       return mem.size;
     },
     getStats() {
-      return { backend: "indexeddb", entries: mem.size, hits, misses, idbErrors };
+      return {
+        backend: "indexeddb",
+        entries: mem.size,
+        maxEntries: cap,
+        hits,
+        misses,
+        evictions,
+        idbErrors,
+      };
     },
     async flush() {
       while (pendingWrites.size > 0) {

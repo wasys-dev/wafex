@@ -1213,6 +1213,100 @@ test("GpuServiceWorker emits wgslCacheHits/Misses/Entries in gpu_backend_info an
   }
 });
 
+test("createIndexedDbWgslCache enforces maxEntries LRU eviction across memory and IndexedDB and GpuServiceWorker reports wgslCacheMaxEntries/Evictions", async () => {
+  const { createIndexedDbWgslCache } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
+
+  const deleted = [];
+  const storeMap = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              get(key) {
+                const getReq = {
+                  result: storeMap.has(key) ? { hash: key, wgsl: storeMap.get(key) } : undefined,
+                  onsuccess: null,
+                  onerror: null,
+                };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              getAll() {
+                const rows = [...storeMap.entries()].map(([hash, wgsl]) => ({ hash, wgsl }));
+                const getReq = { result: rows, onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                storeMap.set(row.hash, row.wgsl);
+                completeSoon();
+              },
+              delete(key) {
+                deleted.push(key);
+                storeMap.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createIndexedDbWgslCache("w134c-wgsl-lru", { maxEntries: 2 });
+    await cache.set("s1", "// shader 1");
+    await cache.set("s2", "// shader 2");
+    // Refresh s1 via get() so s2 becomes LRU
+    assert.equal(await cache.get("s1"), "// shader 1");
+    await cache.set("s3", "// shader 3");
+    await cache.flush();
+
+    assert.deepEqual(deleted, ["s2"]);
+    assert.equal(storeMap.has("s1"), true);
+    assert.equal(storeMap.has("s2"), false);
+    assert.equal(storeMap.has("s3"), true);
+    assert.deepEqual(cache.getStats(), {
+      backend: "indexeddb",
+      entries: 2,
+      maxEntries: 2,
+      hits: 1,
+      misses: 0,
+      evictions: 1,
+      idbErrors: 0,
+    });
+    await cache.close();
+
+    const gpuSvcSrc = (await import("node:fs")).readFileSync(
+      new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url),
+      "utf8",
+    );
+    assert.match(gpuSvcSrc, /maxEntries:\s*1024/);
+    assert.match(gpuSvcSrc, /wgslCacheEvictions/);
+    assert.match(gpuSvcSrc, /wgslCacheMaxEntries/);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
 test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
   const origSelf = globalThis.self;
   const origNav = globalThis.navigator;

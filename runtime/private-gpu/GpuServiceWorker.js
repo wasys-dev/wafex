@@ -9,7 +9,7 @@ let prewarmedAdapterDetail = "";
 let prewarmedNagaCompile;
 let prewarmedWgslHydrated = 0;
 let prewarmReason = "not-started";
-const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");
+const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1", { maxEntries: 1024 });
 const onUncapturedError = (ev) => {
   console.warn("[fex-gpu-service] uncapturederror:", ev?.error?.message || String(ev?.error || ev));
 };
@@ -253,8 +253,10 @@ async function ensureInitialized() {
         shaderCompiler: gpuBridge.backendInfo.shaderCompiler,
         wgslCache: prewarmedWgslCache.backend,
         wgslCacheEntries: wgslStats?.entries ?? prewarmedWgslHydrated,
+        wgslCacheMaxEntries: wgslStats?.maxEntries ?? 1024,
         wgslCacheHits: wgslStats?.hits ?? 0,
         wgslCacheMisses: wgslStats?.misses ?? 0,
+        wgslCacheEvictions: wgslStats?.evictions ?? 0,
         wgslCacheErrors: wgslStats?.idbErrors ?? 0,
       });
       return gpuBridge;
@@ -344,8 +346,10 @@ function buildGpuStatus() {
     shaderCompiler: gpuBridge?.backendInfo?.shaderCompiler ?? (prewarmedNagaCompile ? "naga" : "none"),
     wgslCache: prewarmedWgslCache.backend,
     wgslCacheEntries: wgslStats?.entries ?? prewarmedWgslHydrated,
+    wgslCacheMaxEntries: wgslStats?.maxEntries ?? 1024,
     wgslCacheHits: wgslStats?.hits ?? 0,
     wgslCacheMisses: wgslStats?.misses ?? 0,
+    wgslCacheEvictions: wgslStats?.evictions ?? 0,
     wgslCacheErrors: wgslStats?.idbErrors ?? 0,
     attachedPorts: attachedPorts.size,
     shuttingDown,

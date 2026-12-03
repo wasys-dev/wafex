@@ -761,8 +761,10 @@ test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, a
     assert.deepEqual(memCache.getStats(), {
       backend: "memory",
       entries: 1,
+      maxEntries: 1024,
       hits: 1,
       misses: 1,
+      evictions: 0,
       idbErrors: 0,
     });
   } finally {
@@ -838,8 +840,10 @@ test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, a
     assert.deepEqual(c2.getStats(), {
       backend: "indexeddb",
       entries: 1,
+      maxEntries: 1024,
       hits: 1,
       misses: 1,
+      evictions: 0,
       idbErrors: 0,
     });
     await c2.close();
